@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -33,11 +34,17 @@ import {
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import {
+  checkPendingLarkOutboxDeliveries,
   createLazyRuntimeMcpAdapter,
   createSpecialModelResolver,
+  enrichLarkBindingsWithTimezone,
+  isLarkBoundProject,
   isLarkExtensionDisabled,
   mergeExtensionConfig,
+  resolveEffectiveLarkRoutineTimezone,
+  resolveValidatedLarkTimezone,
   seedEphemeralDbFromOwner,
+  trySteerSessionInboxEvent,
 } from './runtime-sdk-helpers.ts'
 import type {
   CreateRuntimeOptions,
@@ -190,75 +197,24 @@ export function createRuntime(
         ) => boolean)
       | undefined
 
-    const engine = new VelaRuntimeEngine({
+    const engine: VelaRuntimeEngine = new VelaRuntimeEngine({
       db,
       agentDir,
       environments,
       drivers: options.drivers,
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
-      trySteerInboxEvent: async (sid, inboxEventId, text, images) => {
-        const sessionRow = db.get<{ driver: string | null }>(
-          'SELECT driver FROM sessions WHERE id = ?',
+      trySteerInboxEvent: (sid, inboxEventId, text, images): Promise<boolean> =>
+        trySteerSessionInboxEvent({
+          db,
           sid,
-        )
-        const driverName = sessionRow?.driver ?? 'vela'
-        if (driverName !== 'vela') {
-          const reserved = db.run(
-            `UPDATE inbox_events
-             SET status = 'processing'
-             WHERE id = ? AND status = 'pending'`,
-            inboxEventId,
-          )
-          if (reserved.changes === 0) return false
-          let accepted = false
-          try {
-            accepted = await engine.steerSession(sid, text, images, true)
-          } catch (error) {
-            db.run(
-              `UPDATE inbox_events
-               SET status = 'pending'
-               WHERE id = ? AND status = 'processing' AND run_id IS NULL`,
-              inboxEventId,
-            )
-            throw error
-          }
-          if (!accepted) {
-            db.run(
-              `UPDATE inbox_events
-               SET status = 'pending'
-               WHERE id = ? AND status = 'processing' AND run_id IS NULL`,
-              inboxEventId,
-            )
-            return false
-          }
-          const now = new Date().toISOString()
-          db.transaction(() => {
-            db.run(
-              `UPDATE inbox_events
-               SET status = 'done', processed_at = COALESCE(processed_at, ?)
-               WHERE id = ? AND status = 'processing'`,
-              now,
-              inboxEventId,
-            )
-            db.run(
-              'UPDATE sessions SET followup_streak = 0, updated_at = ? WHERE id = ?',
-              now,
-              sid,
-            )
-          })
-          return true
-        }
-        if (!trySteerDriverInboxEvent?.(sid, inboxEventId, text, images)) {
-          return false
-        }
-        db.run(
-          'UPDATE sessions SET followup_streak = 0, updated_at = ? WHERE id = ?',
-          new Date().toISOString(),
-          sid,
-        )
-        return true
-      },
+          inboxEventId,
+          text,
+          images,
+          steerEngineSession: (s, t, img, skip): Promise<boolean> =>
+            engine.steerSession(s, t, img, skip),
+          trySteerDriverInboxEvent,
+        }),
       logger,
     })
 
@@ -268,6 +224,7 @@ export function createRuntime(
       )
       registerExtensionHostModules({
         '@glows777/vela/extension-api': () => import('./extension-api.ts'),
+        '@glows777/vela/testing': () => import('./testing/index.ts'),
         zod: () => import('zod'),
       })
     }
@@ -356,76 +313,79 @@ export function createRuntime(
         explicitExtensions,
       ),
     }
+    const inReloadContext = new AsyncLocalStorage<boolean>()
     let reloadQueue: Promise<void> = Promise.resolve()
     const reloadConfigInternal = (force: boolean): Promise<void> => {
-      if (isEphemeral) return Promise.resolve()
-      const next = reloadQueue.then(async () => {
-        if (disposing) return
-        const nextConfigSig = statSignature(configPath)
-        const nextAuthSig = statSignature(authPath)
-        const configChanged = force || nextConfigSig !== lastConfigSig
-        const authChanged = nextAuthSig !== lastAuthSig
-        if (!configChanged && !authChanged) {
-          return
-        }
-        if (!configChanged) {
+      if (isEphemeral || inReloadContext.getStore()) return Promise.resolve()
+      const next = reloadQueue.then(() =>
+        inReloadContext.run(true, async () => {
+          if (disposing) return
+          const nextConfigSig = statSignature(configPath)
+          const nextAuthSig = statSignature(authPath)
+          const configChanged = force || nextConfigSig !== lastConfigSig
+          const authChanged = nextAuthSig !== lastAuthSig
+          if (!configChanged && !authChanged) {
+            return
+          }
+          if (!configChanged) {
+            lastAuthSig = nextAuthSig
+            return
+          }
+          const updated = computeConfigState()
+          if (disposing) return
+          if (
+            !(options.environments instanceof EnvironmentRegistry) &&
+            options.environments === undefined
+          ) {
+            updateEnvironmentRegistryConfig(
+              environments,
+              updated.ownerConfig.environments,
+            )
+          }
+          currentWebhookConfig = {
+            webhooks: updated.ownerConfig.webhooks,
+            eventDefaultTarget: updated.ownerConfig.eventDefaultTarget,
+          }
+          currentLarkConfig = {
+            lark: updated.ownerConfig.lark,
+            ...(updated.larkError ? { larkError: updated.larkError } : {}),
+            disabledByExtension: isLarkExtensionDisabled(
+              updated.ownerConfig.extensions,
+              explicitExtensions,
+            ),
+          }
+          await velaDriver.control.reloadConfig({
+            defaultModel: options.defaultModel ?? updated.ownerConfig.model,
+            defaultThinkingLevel:
+              options.defaultThinkingLevel ?? updated.ownerConfig.thinkingLevel,
+            providers: updated.providers,
+            rawConfigProviders: updated.configProviders,
+            shellPath: updated.ownerConfig.shellPath,
+            limits: updated.limits,
+            defaultTools: updated.ownerConfig.tools,
+            extensionConfig: updated.extensionConfig,
+            extensions: updated.ownerConfig.extensions,
+            enabledModels: updated.ownerConfig.enabledModels,
+            githubRepositories: extractGithubRepositories(
+              updated.ownerConfig.webhooks,
+            ),
+            dreamEnabled: updated.dreamEnabled,
+            autoCompaction: updated.ownerConfig.autoCompaction,
+            offline: options.offline,
+          })
+          if (disposing) return
+          await options.onConfigReloaded?.(currentWebhookConfig)
+          await options.onLarkConfigReloaded?.(currentLarkConfig)
+          lastConfigSig = nextConfigSig
           lastAuthSig = nextAuthSig
-          return
-        }
-        const updated = computeConfigState()
-        if (disposing) return
-        if (
-          !(options.environments instanceof EnvironmentRegistry) &&
-          options.environments === undefined
-        ) {
-          updateEnvironmentRegistryConfig(
-            environments,
-            updated.ownerConfig.environments,
-          )
-        }
-        currentWebhookConfig = {
-          webhooks: updated.ownerConfig.webhooks,
-          eventDefaultTarget: updated.ownerConfig.eventDefaultTarget,
-        }
-        currentLarkConfig = {
-          lark: updated.ownerConfig.lark,
-          ...(updated.larkError ? { larkError: updated.larkError } : {}),
-          disabledByExtension: isLarkExtensionDisabled(
-            updated.ownerConfig.extensions,
-            explicitExtensions,
-          ),
-        }
-        await velaDriver.control.reloadConfig({
-          defaultModel: options.defaultModel ?? updated.ownerConfig.model,
-          defaultThinkingLevel:
-            options.defaultThinkingLevel ?? updated.ownerConfig.thinkingLevel,
-          providers: updated.providers,
-          rawConfigProviders: updated.configProviders,
-          shellPath: updated.ownerConfig.shellPath,
-          limits: updated.limits,
-          defaultTools: updated.ownerConfig.tools,
-          extensionConfig: updated.extensionConfig,
-          extensions: updated.ownerConfig.extensions,
-          enabledModels: updated.ownerConfig.enabledModels,
-          githubRepositories: extractGithubRepositories(
-            updated.ownerConfig.webhooks,
-          ),
-          dreamEnabled: updated.dreamEnabled,
-          autoCompaction: updated.ownerConfig.autoCompaction,
-          offline: options.offline,
-        })
-        if (disposing) return
-        await options.onConfigReloaded?.(currentWebhookConfig)
-        await options.onLarkConfigReloaded?.(currentLarkConfig)
-        lastConfigSig = nextConfigSig
-        lastAuthSig = nextAuthSig
-      })
+        }),
+      )
       reloadQueue = next.catch(() => {})
       return next
     }
 
     const maybeRefreshConfig = (): Promise<void> => {
-      if (isEphemeral) return Promise.resolve()
+      if (isEphemeral || inReloadContext.getStore()) return Promise.resolve()
       const nextConfigSig = statSignature(configPath)
       const nextAuthSig = statSignature(authPath)
       if (nextConfigSig === lastConfigSig) {
@@ -435,34 +395,8 @@ export function createRuntime(
       return reloadConfigInternal(false)
     }
 
-    const hasPendingOutboxDeliveries = (chatId?: string): boolean => {
-      const pending = db.all<{ session_id: string }>(
-        `SELECT session_id FROM outbox WHERE channel = 'lark' AND status IN ('pending', 'sending')`,
-      )
-      if (pending.length === 0) return false
-      if (!chatId) return true
-      const bindingRows = db.all<{
-        session_id: string | null
-        project_id: string | null
-      }>(
-        `SELECT session_id, project_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
-        chatId,
-      )
-      const ownedSessionIds = new Set<string>()
-      const projectIds = new Set<string>()
-      for (const row of bindingRows) {
-        if (row.session_id) ownedSessionIds.add(row.session_id)
-        if (row.project_id) projectIds.add(row.project_id)
-      }
-      for (const projectId of projectIds) {
-        const projectSessions = db.all<{ id: string }>(
-          'SELECT id FROM sessions WHERE project_id = ?',
-          projectId,
-        )
-        for (const s of projectSessions) ownedSessionIds.add(s.id)
-      }
-      return pending.some((row) => ownedSessionIds.has(row.session_id))
-    }
+    const hasPendingOutboxDeliveries = (chatId?: string): boolean =>
+      checkPendingLarkOutboxDeliveries(db, chatId)
 
     let disposing: Promise<void> | undefined
     let settingsApiPromise: Promise<VelaRuntime['settings']> | undefined
@@ -507,18 +441,27 @@ export function createRuntime(
         create: async (input) => engine.projects.create(input),
         update: async (id, patch) => engine.projects.update(id, patch),
         remove: async (id, opts) => {
-          const ownedIds = opts?.deleteSessions
-            ? engine.sessions
-                .list({ projectId: id, includeArchived: true })
-                .map((s) => s.id)
-            : []
-          if (ownedIds.length > 0) {
-            for (const sid of ownedIds) {
+          const projectSessions = engine.sessions
+            .list({ projectId: id, includeArchived: true })
+            .map((s) => s.id)
+          if (opts?.deleteSessions) {
+            for (const sid of projectSessions) {
               await engine.stopSession(sid, 'project_removed').catch(() => {})
-              await velaDriver.control.closeSession(sid).catch(() => {})
             }
           }
-          return engine.projects.remove(id, opts)
+          const removed = engine.projects.remove(id, opts)
+          if (removed) {
+            if (opts?.deleteSessions) {
+              for (const sid of projectSessions) {
+                await velaDriver.control.closeSession(sid).catch(() => {})
+              }
+            } else {
+              for (const sid of projectSessions) {
+                velaDriver.control.invalidateSessionResources(sid)
+              }
+            }
+          }
+          return removed
         },
       },
       trust: {
@@ -631,8 +574,41 @@ export function createRuntime(
         resolve: async (input) => engine.resolveApproval(input),
       },
       timers: {
-        list: async (filter) => engine.timers.list(filter),
-        createRoutine: async (input) => engine.timers.createRoutine(input),
+        list: async (filter) => {
+          if (isLarkBoundProject(db, filter?.projectId)) {
+            await maybeRefreshConfig()
+            resolveValidatedLarkTimezone(
+              currentLarkConfig.lark,
+              currentLarkConfig.larkError,
+            )
+          }
+          return engine.timers.list(filter)
+        },
+        createRoutine: async (input) => {
+          await maybeRefreshConfig()
+          const isLarkTarget =
+            input.channel === 'lark' ||
+            input.target?.channel === 'lark' ||
+            isLarkBoundProject(db, input.projectId)
+          if (isLarkTarget) {
+            const proj = input.projectId
+              ? engine.projects.get(input.projectId)
+              : undefined
+            const effectiveTz = resolveEffectiveLarkRoutineTimezone(
+              db,
+              proj,
+              currentLarkConfig.lark,
+              currentLarkConfig.larkError,
+            )
+            return engine.timers.createRoutine({
+              ...input,
+              ...(input.timezone === undefined && effectiveTz
+                ? { timezone: effectiveTz }
+                : {}),
+            })
+          }
+          return engine.timers.createRoutine(input)
+        },
         createFollowup: async (input) => engine.timers.createFollowup(input),
         update: async (id, patch) => engine.timers.update(id, patch),
         delete: async (id, filter) => engine.timers.delete(id, filter),
@@ -643,7 +619,18 @@ export function createRuntime(
         remove: async (id) => engine.subscriptions.remove(id),
       },
       bindings: {
-        list: async (filter) => engine.bindings.list(filter),
+        list: async (filter) => {
+          const larkCfg =
+            !isEphemeral &&
+            (!filter?.channel || filter.channel === 'lark') &&
+            statSignature(configPath) !== lastConfigSig
+              ? computeConfigState().ownerConfig.lark
+              : currentLarkConfig.lark
+          return enrichLarkBindingsWithTimezone(
+            engine.bindings.list(filter),
+            larkCfg,
+          )
+        },
         get: async (id) => engine.bindings.get(id),
         upsert: async (input) => engine.bindings.upsert(input),
         setEnabled: async (id, enabled) =>

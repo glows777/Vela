@@ -374,10 +374,18 @@ function repairV1InboxAndSubscriptions(db: VelaDatabase): void {
   }
 }
 
-function isSqliteCantOpenError(error: unknown): boolean {
+function isSqliteReadonlyShmError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const errcode = (error as { errcode?: unknown }).errcode
-  return errcode === 14 || /unable to open database file/i.test(error.message)
+  if (
+    typeof errcode === 'number' &&
+    ((errcode & 0xff) === 14 || errcode === 1544 || errcode === 8)
+  ) {
+    return true
+  }
+  return /unable to open database file|attempt to write a readonly database/i.test(
+    error.message,
+  )
 }
 
 function initializeOpenedDatabase(
@@ -458,19 +466,22 @@ export function openDatabase(options: OpenDatabaseOptions): VelaDatabase {
     }
   }
 
-  const raw = readonly
-    ? new DatabaseSync(options.path, { readOnly: true })
-    : new DatabaseSync(options.path)
-
+  let raw: DatabaseSync | undefined
   try {
+    raw = readonly
+      ? new DatabaseSync(options.path, { readOnly: true })
+      : new DatabaseSync(options.path)
     return initializeOpenedDatabase(raw, options, isMemory, readonly)
   } catch (error) {
+    try {
+      raw?.close()
+    } catch {}
     // Cleanly checkpointed + closed WAL databases unlink -wal/-shm; readonly open then hits
     // SQLITE_CANTOPEN unless SQLite skips shm creation via immutable=1 when no sidecars exist.
     if (
       readonly &&
       !isMemory &&
-      isSqliteCantOpenError(error) &&
+      isSqliteReadonlyShmError(error) &&
       existsSync(options.path) &&
       !existsSync(`${options.path}-wal`) &&
       !existsSync(`${options.path}-shm`)

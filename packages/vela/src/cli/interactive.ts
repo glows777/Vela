@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -19,19 +18,20 @@ import {
   type ThinkingLevel,
 } from '../driver/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
-import { copyToClipboard } from './clipboard.ts'
 import { createCliDispatcher } from './dispatcher.ts'
 import type { CliSessionClient } from './runtime-client.ts'
 import { formatContextFileList, headerSessionLabel } from './status-display.ts'
+import {
+  copyLastAnswerInTui,
+  notifyResumedApprovalsInTui,
+  notifyWaitingHumanInTui,
+  promptToolApprovalInTui,
+} from './tui/approval-prompt.ts'
+import { runUserBashInTui } from './tui/background.ts'
 import { ChatLog } from './tui/chat-log.ts'
 import { submitInteractiveInput } from './tui/command-router.ts'
 import { commandCompletions, HOTKEYS } from './tui/commands.ts'
-import {
-  errorMessage,
-  lastAnswer,
-  oneLine,
-  sanitize,
-} from './tui/components.ts'
+import { errorMessage, oneLine } from './tui/components.ts'
 import { keyLabel, VelaEditor } from './tui/editor.ts'
 import {
   handleRuntimeDeltaForTui,
@@ -48,7 +48,10 @@ import { StartupHeader } from './tui/logo.ts'
 import { captureCliLogs } from './tui/logs.ts'
 import { isModelUsable } from './tui/model-availability.ts'
 import { cycleModel, pickModel, selectModel } from './tui/model-selector.ts'
-import { prepareInteractiveSession } from './tui/session-open.ts'
+import {
+  pickSavedSessionInTui,
+  prepareInteractiveSession,
+} from './tui/session-open.ts'
 import { setupWizard } from './tui/setup-wizard.ts'
 import { StatusLine } from './tui/status-line.ts'
 import { registerInteractiveSignalHandlers } from './tui/terminal-signals.ts'
@@ -83,6 +86,8 @@ export class InteractiveMode {
     return this.shuttingDown
   }
   private readonly setupAbort = new AbortController()
+  private sessionDialogAbort = new AbortController()
+  private waitingRunId?: string
   setupSummary?: string
   readonly tui: TuiAltScreen
   private readonly terminal: Terminal
@@ -156,15 +161,44 @@ export class InteractiveMode {
         this.shownError = err
       },
       movePendingBash: this.movePendingBash.bind(this),
-      onRunFinished: () => {
+      onRunStarted: () => {
+        this.waitingRunId = undefined
+      },
+      onRunFinished: (event) => {
         if (!this.session || this.shuttingDown) return
+        const sid = this.session.id
+        this.waitingRunId =
+          event.status === 'waiting_human' ? event.runId : undefined
         void this.session
           .refresh()
-          .then(() => {
+          .then(async () => {
+            if (this.shuttingDown || this.session?.id !== sid) return
             this.updatePending()
+            if (event.status === 'waiting_human') {
+              await notifyWaitingHumanInTui(
+                this.runtime,
+                sid,
+                event.runId,
+                () => !this.shuttingDown && this.session?.id === sid,
+                this.addNotice.bind(this),
+              )
+            }
             this.tui.requestRender()
           })
           .catch(() => {})
+      },
+      onApprovalRequested: (event) => {
+        void promptToolApprovalInTui(
+          {
+            runtime: this.runtime,
+            abortSignal: this.sessionDialogAbort.signal,
+            getSession: () => this.session,
+            isShuttingDown: () => this.shuttingDown,
+            select: this.select.bind(this),
+            addNotice: this.addNotice.bind(this),
+          },
+          event,
+        )
       },
     }
   }
@@ -196,6 +230,9 @@ export class InteractiveMode {
       this.cleanups.push(
         options.registerDisconnectHandler((err) => {
           if (this.shuttingDown) return
+          this.waitingRunId = undefined
+          this.sessionDialogAbort.abort()
+          this.sessionDialogAbort = new AbortController()
           this.session?.markDisconnected()
           this.statusLine.stop()
           this.addNotice(
@@ -241,27 +278,22 @@ export class InteractiveMode {
     const modelOk = await this.openSession(sessionId, resume, true)
     if ((options.setupOnly || !modelOk) && options.agentDir && this.session) {
       try {
+        const withSetupSignal = (signal?: AbortSignal) =>
+          signal
+            ? AbortSignal.any([signal, this.setupAbort.signal])
+            : this.setupAbort.signal
         const wizardHost: Parameters<typeof setupWizard>[0] = {
           runtime: this.runtime,
           session: this.session,
           agentDir: options.agentDir,
           projectSettingsPath: options.projectSettingsPath,
           select: (title, choices, selected, signal) =>
-            this.select(
-              title,
-              choices,
-              selected,
-              signal
-                ? AbortSignal.any([signal, this.setupAbort.signal])
-                : this.setupAbort.signal,
-            ),
+            this.select(title, choices, selected, withSetupSignal(signal)),
           input: (title, placeholder, signal, secret, allowEmpty) =>
             this.input(
               title,
               placeholder,
-              signal
-                ? AbortSignal.any([signal, this.setupAbort.signal])
-                : this.setupAbort.signal,
+              withSetupSignal(signal),
               secret,
               allowEmpty,
             ),
@@ -308,6 +340,9 @@ export class InteractiveMode {
         resume,
         startup,
       )
+    this.waitingRunId = undefined
+    this.sessionDialogAbort.abort()
+    this.sessionDialogAbort = new AbortController()
     this.session = session
     this.resetChat()
     if (resumeFailure) {
@@ -342,6 +377,12 @@ export class InteractiveMode {
         `Resumed session ${inspection.name ?? inspection.sessionId}, ${inspection.entries.length} entries`,
         'dim',
       )
+      this.waitingRunId = await notifyResumedApprovalsInTui(
+        this.runtime,
+        session.id,
+        () => !this.shuttingDown && this.session?.id === session.id,
+        this.addNotice.bind(this),
+      )
     } else if (inspection.parentSession && inspection.branch.length) {
       this.renderHistory(inspection.branch)
       this.addNotice(
@@ -374,23 +415,13 @@ export class InteractiveMode {
     previous.dispose()
   }
 
-  private async pickSession(): Promise<string | undefined> {
-    const saved = await this.runtime.sessions.listSummaries({
+  private pickSession(): Promise<string | undefined> {
+    return pickSavedSessionInTui({
+      runtime: this.runtime,
       cwd: this.options.cwd,
-      excludeChannels: true,
+      addNotice: this.addNotice.bind(this),
+      select: this.select.bind(this),
     })
-    if (!saved.length) {
-      this.addNotice('No saved sessions', 'dim')
-      return undefined
-    }
-    return this.select(
-      'Resume Session',
-      saved.map((s) => ({
-        value: s.id,
-        label: oneLine(sanitize(s.name ?? s.firstMessage)).slice(0, 60),
-        description: `${sanitize(s.id)} · ${s.messageCount} messages · ${s.updatedAt}`,
-      })),
-    )
   }
 
   private resetChat(): void {
@@ -429,37 +460,17 @@ export class InteractiveMode {
     this.pendingBash.clear()
   }
 
-  private async runBash(command: string, excludeFromContext: boolean) {
-    const session = this.session
-    if (!session) return
-    const running = session.isRunning
-    const block = this.log.addBash(
+  private runBash(command: string, excludeFromContext: boolean): Promise<void> {
+    return runUserBashInTui({
+      session: this.session,
       command,
       excludeFromContext,
-      running ? this.pendingBash : this.log.container,
-    )
-    if (!running) this.log.endTurn()
-    this.tui.requestRender()
-    const bashId = randomUUID()
-    let output = ''
-    this.bashOutputListeners.set(bashId, (chunk) => {
-      output += chunk
-      block.update(output)
-      this.tui.requestRender()
+      log: this.log,
+      pendingBash: this.pendingBash,
+      bashOutputListeners: this.bashOutputListeners,
+      requestRender: () => this.tui.requestRender(),
+      addNotice: this.addNotice.bind(this),
     })
-    try {
-      const result = await session.execBash(command, {
-        excludeFromContext,
-        id: bashId,
-      })
-      block.setResult(result)
-    } catch (error) {
-      block.setFailed()
-      this.addNotice(`Shell command failed: ${errorMessage(error)}`, 'error')
-    } finally {
-      this.bashOutputListeners.delete(bashId)
-    }
-    this.tui.requestRender()
   }
 
   private addNotice(
@@ -503,6 +514,7 @@ export class InteractiveMode {
         log: this.log,
         options: this.options,
         getSession: () => this.session,
+        getWaitingRunId: () => this.waitingRunId,
         isShuttingDown: () => this.shuttingDown,
         getClipboardDir: () => this.clipboardDir,
         setClipboardDir: (dir) => {
@@ -553,6 +565,8 @@ export class InteractiveMode {
       {
         runtime: this.runtime,
         session: this.session,
+        sessionAbortSignal: this.sessionDialogAbort.signal,
+        isShuttingDown: () => this.shuttingDown,
         cwd: this.options.cwd,
         agentDir: this.options.agentDir,
         newSessionId: this.options.newSessionId,
@@ -611,29 +625,13 @@ export class InteractiveMode {
     }
   }
 
-  private async copyLastAnswer(): Promise<void> {
-    if (!this.session) return
-    const snap = await this.session.refresh({ includeEntries: true })
-    const msgs = snap.branch.flatMap((e) =>
-      e.type === 'message' ? [e.message] : [],
-    )
-    const text = lastAnswer(msgs)
-    if (!text) {
-      this.addNotice('No answer to copy yet', 'error')
-      return
-    }
-    try {
-      await (
-        this.options.copyToClipboard ??
-        ((value: string) =>
-          copyToClipboard(value, {
-            writeTerminal: (data) => this.terminal.write(data),
-          }))
-      )(text)
-      this.addNotice('Copied the last answer to the clipboard', 'dim')
-    } catch (error) {
-      this.addNotice(errorMessage(error), 'error')
-    }
+  private copyLastAnswer(): Promise<void> {
+    return copyLastAnswerInTui({
+      session: this.session,
+      options: this.options,
+      terminal: this.terminal,
+      addNotice: this.addNotice.bind(this),
+    })
   }
 
   private describeError(error: unknown): string {
@@ -770,6 +768,7 @@ export class InteractiveMode {
     if (this.shuttingDown) return
     this.shuttingDown = true
     this.setupAbort.abort()
+    this.sessionDialogAbort.abort()
     this.statusLine.stop()
     const restore = () => {
       try {

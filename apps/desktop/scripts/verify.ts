@@ -3655,10 +3655,14 @@ async function packaged(appPath: string) {
     process.platform === 'darwin' ? 'Contents/MacOS/Vela' : 'Vela',
   )
   await packagedLarkProject(executablePath)
+  const fakeDockerSocket = resolve(scratch, 'verify-docker-unavailable.sock')
   const app = await _electron.launch({
     executablePath,
     args: [`--user-data-dir=${profile}`],
-    env,
+    env: {
+      ...env,
+      DOCKER_HOST: `unix://${fakeDockerSocket}`,
+    },
     timeout: 30_000,
   })
   try {
@@ -3733,6 +3737,14 @@ async function packaged(appPath: string) {
       'Packaged app unpacks daemon.mjs for ELECTRON_RUN_AS_NODE=1',
     )
     assert(
+      (
+        await stat(
+          resolve(resources, 'app.asar.unpacked/.vite/build/guest.cjs'),
+        )
+      ).isFile(),
+      'Packaged app unpacks guest.cjs for Docker environments',
+    )
+    assert(
       files.some((file) => file.endsWith('/photon_rs_bg.wasm')),
       'Packaged SDK contains its image decoder',
     )
@@ -3791,6 +3803,33 @@ async function packaged(appPath: string) {
           packagedSystemPrompt.includes(resolve(resources, 'docs')),
         `Packaged daemon system prompt must point <docs> at ${resolve(resources, 'docs')}`,
       )
+      const currentSettings = JSON.parse(await readFile(settingsPath, 'utf8'))
+      await Bun.write(
+        settingsPath,
+        JSON.stringify({
+          ...currentSettings,
+          environments: {
+            verifyDocker: { image: 'alpine:3.20' },
+          },
+        }),
+      )
+      await packagedRuntime.reloadConfig()
+      const dockerSession = await packagedRuntime.sessions.create({
+        location: { environment: 'verifyDocker', cwd: '/workspace' },
+      })
+      try {
+        await assert.rejects(
+          () => packagedRuntime.sessions.inspect(dockerSession.id),
+          new RegExp(
+            `Docker at unix://${fakeDockerSocket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`,
+          ),
+          'Packaged daemon must resolve and read unpacked guest.cjs before invoking Docker runner',
+        )
+      } finally {
+        await packagedRuntime.sessions.delete(dockerSession.id)
+        await Bun.write(settingsPath, JSON.stringify(currentSettings))
+        await packagedRuntime.reloadConfig()
+      }
     } finally {
       await packagedRuntime.dispose()
     }

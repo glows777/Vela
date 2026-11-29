@@ -1,5 +1,5 @@
 import { Clock, Trash2 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project, Routine } from '../../shared/bridge.ts'
 import { projectName, projectTag } from '../format.ts'
 import { errorMessage, type Snapshot } from '../store.ts'
@@ -46,34 +46,132 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
     routine: Routine
     trigger: HTMLButtonElement
   }>()
+  const genRef = useRef(new Map<string, number>())
+  const mountedRef = useRef(true)
 
   useEffect(() => {
-    let live = true
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const bumpGen = useCallback((projectId: string): number => {
+    const next = (genRef.current.get(projectId) ?? 0) + 1
+    genRef.current.set(projectId, next)
+    return next
+  }, [])
+
+  const refresh = useCallback(
+    async (projectIds: string[]) => {
+      const targets = projects.filter((project) =>
+        projectIds.includes(project.id),
+      )
+      if (targets.length === 0) return
+      const gens = new Map(
+        targets.map((project) => [project.id, bumpGen(project.id)]),
+      )
+      const loadedGroups = await Promise.all(targets.map(loadGroup))
+      if (!mountedRef.current) return
+      const freshById = new Map<string, Group>()
+      for (const item of loadedGroups) {
+        if (genRef.current.get(item.project.id) === gens.get(item.project.id)) {
+          freshById.set(item.project.id, item)
+        }
+      }
+      if (freshById.size === 0) return
+      setGroups((current) => {
+        const currentById = new Map(
+          current.map((group) => [group.project.id, group]),
+        )
+        const merged: Group[] = []
+        for (const project of projects) {
+          const item = freshById.get(project.id) ?? currentById.get(project.id)
+          if (item) merged.push(item)
+        }
+        return merged
+      })
+    },
+    [bumpGen, projects],
+  )
+
+  useEffect(() => {
+    let active = true
+    const gens = new Map(
+      projects.map((project) => [project.id, bumpGen(project.id)]),
+    )
     void Promise.all(projects.map(loadGroup)).then((next) => {
-      if (!live) return
-      setGroups(next)
+      if (!active || !mountedRef.current) return
+      const nextById = new Map(next.map((item) => [item.project.id, item]))
+      setGroups((current) => {
+        const currentById = new Map(
+          current.map((group) => [group.project.id, group]),
+        )
+        const merged: Group[] = []
+        for (const project of projects) {
+          const initialItem = nextById.get(project.id)
+          if (
+            initialItem &&
+            genRef.current.get(project.id) === gens.get(project.id)
+          ) {
+            merged.push(initialItem)
+          } else {
+            const newer = currentById.get(project.id)
+            if (newer) merged.push(newer)
+          }
+        }
+        return merged
+      })
       setLoaded(true)
     })
     return () => {
-      live = false
+      active = false
     }
-  }, [projects])
+  }, [bumpGen, projects])
 
-  const refresh = async (projectIds: string[]) => {
-    const next = await Promise.all(
-      projects
-        .filter((project) => projectIds.includes(project.id))
-        .map(loadGroup),
-    )
-    setGroups((current) =>
-      current.map(
-        (group) =>
-          next.find((item) => item.project.id === group.project.id) ?? group,
-      ),
-    )
-  }
+  useEffect(() => {
+    const off = vela.onEvent((event) => {
+      if (!mountedRef.current || projects.length === 0) return
+      if (event.type === 'local' && event.value.type === 'run_finished') {
+        const targetId = event.value.projectId
+        const ids =
+          targetId && projects.some((p) => p.id === targetId)
+            ? [targetId]
+            : projects.filter((p) => p.channel === 'local').map((p) => p.id)
+        if (ids.length > 0) void refresh(ids)
+        return
+      }
+      if (
+        event.type === 'session' &&
+        event.channel !== 'local' &&
+        event.value.run?.type === 'finished'
+      ) {
+        const chatId = event.value.session.chatId
+        const ids =
+          chatId && projects.some((p) => p.id === chatId)
+            ? [chatId]
+            : projects.filter((p) => p.channel === 'lark').map((p) => p.id)
+        if (ids.length > 0) void refresh(ids)
+        return
+      }
+      if (
+        event.type === 'channel' &&
+        event.value.type === 'channel_status' &&
+        event.value.connected
+      ) {
+        const ids = projects
+          .filter((p) => p.channel === event.channel)
+          .map((p) => p.id)
+        if (ids.length > 0) void refresh(ids)
+      }
+    })
+    return () => {
+      off()
+    }
+  }, [projects, refresh])
 
   const remove = async (group: Group, routine: Routine) => {
+    bumpGen(group.project.id)
     const clear = () =>
       setGroups((current) =>
         current.map((item) =>

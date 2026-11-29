@@ -73,6 +73,11 @@ export function SessionView({
 
   const lark = session.channel === 'lark'
   const running = session.state === 'running'
+  const stopRunId = running
+    ? session.runId
+    : session.state === 'waiting'
+      ? session.waitingRunId
+      : undefined
   const stage = running
     ? currentStage(snapshot.progress[session.sessionId])
     : undefined
@@ -94,12 +99,22 @@ export function SessionView({
       setRetryingRunId(undefined)
     }
   }, [activeFailure, running])
-  const status = snapshot.statuses[session.sessionId]
   const messages = visibleMessages(snapshot, session.sessionId).filter(
     (message) =>
       !(message.role === 'system' && message.text === session.task) &&
       !(activeFailure?.replyId && message.id === activeFailure.replyId),
   )
+  const waitingReason =
+    session.state === 'waiting' &&
+    session.waitingReason &&
+    !messages.some(
+      (m) =>
+        m.role === 'assistant' &&
+        m.text.trim() === session.waitingReason?.trim(),
+    )
+      ? session.waitingReason
+      : undefined
+  const status = snapshot.statuses[session.sessionId] || waitingReason
   const rawRetryText =
     activeFailure &&
     'retryText' in activeFailure &&
@@ -210,7 +225,7 @@ export function SessionView({
               </Button>
             </>
           ) : null}
-          {running && session.runId ? (
+          {stopRunId ? (
             <Button
               type="button"
               variant="secondary"

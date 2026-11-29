@@ -9,16 +9,16 @@ const velaPackageJson = join(
   dirname(fileURLToPath(import.meta.url)),
   '../../packages/vela/package.json',
 )
-const velaRequire = createRequire(velaPackageJson)
 const velaSdkVersion = JSON.parse(readFileSync(velaPackageJson, 'utf8')).version
 const photonWasm = join(
   dirname(require.resolve('@silvia-odwyer/photon-node')),
   'photon_rs_bg.wasm',
 )
-const jitiBabel = join(
-  dirname(velaRequire.resolve('jiti/package.json')),
+const dockerGuest = join(
+  dirname(velaPackageJson),
   'dist',
-  'babel.cjs',
+  'docker',
+  'guest.cjs',
 )
 
 export default defineConfig({
@@ -39,24 +39,15 @@ export default defineConfig({
       },
     },
     {
-      name: 'jiti-babel',
+      name: 'docker-guest',
       apply: 'build',
       buildStart() {
-        // jiti loads babel.cjs dynamically via createRequire(import.meta.url) under ELECTRON_RUN_AS_NODE.
+        // Docker environments load guest.cjs from the unpacked daemon build directory.
         this.emitFile({
           type: 'asset',
-          fileName: 'babel.cjs',
-          source: readFileSync(jitiBabel),
+          fileName: 'guest.cjs',
+          source: readFileSync(dockerGuest),
         })
-      },
-      transform(code, id) {
-        if (
-          id.replaceAll('\\', '/').endsWith('/jiti/lib/jiti.mjs') &&
-          code.includes('"../dist/babel.cjs"')
-        ) {
-          return code.replace('"../dist/babel.cjs"', '"./babel.cjs"')
-        }
-        return undefined
       },
     },
   ],

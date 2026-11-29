@@ -29,6 +29,7 @@ export type Session = {
   requester: { id: string; name: string }
   updatedAt: string
   waitingReason?: string
+  waitingRunId?: string
   runId?: string
   lastFailure?: SessionFailure
 }

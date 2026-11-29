@@ -564,6 +564,12 @@ export class RuntimeExtensionHost {
     await this.loadPromise
   }
 
+  async drainPendingShutdowns(): Promise<void> {
+    while (this.pendingShutdowns.size > 0) {
+      await Promise.allSettled([...this.pendingShutdowns])
+    }
+  }
+
   get errors(): string[] {
     return [...this.current.errors]
   }

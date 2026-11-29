@@ -19,7 +19,6 @@ import type {
 import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
-  extractMessageText,
   fetchDesktopMessages,
   fetchLastRunSummary,
   type LastRunSummary,
@@ -28,7 +27,6 @@ import {
 
 export {
   DesktopClientIdTracker,
-  extractMessageText,
   fetchDesktopMessages,
   mapLocalRuntimeEvent,
   toDesktopMessage,
@@ -103,6 +101,10 @@ export function resolveSessionOwnership(
       projectId: null,
     }
   }
+  const localProject = projectsById?.get(session.projectId)
+  if (localProject?.archived || localProject?.config?.cliImplicit === true) {
+    return undefined
+  }
   return {
     channel: 'local',
     chatId: session.projectId,
@@ -136,6 +138,8 @@ export function toDesktopSession(
   status?: SessionStatusInfo,
   fallbackTask?: string,
   lastRun?: string | LastRunSummary | null,
+  waitingRunId?: string | null,
+  waitingSummary?: string | null,
 ): Session {
   const lastRunStatus =
     typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
@@ -148,6 +152,14 @@ export function toDesktopSession(
     rawFailure && ownership.channel !== 'local'
       ? (({ retryText: _omit, ...rest }) => rest)(rawFailure)
       : rawFailure
+  const effectiveWaitingRunId = !status?.activeRunId
+    ? (waitingRunId ?? undefined)
+    : undefined
+  const effectiveWaitingReason =
+    waitingSummary?.trim() ||
+    (session.waitingReason && session.waitingReason !== 'approval'
+      ? session.waitingReason
+      : undefined)
   return {
     channel: ownership.channel,
     sessionId: session.id,
@@ -166,7 +178,10 @@ export function toDesktopSession(
         ? { id: 'lark', name: 'Lark' }
         : { id: 'local-user', name: 'You' },
     updatedAt: session.updatedAt,
-    ...(session.waitingReason ? { waitingReason: session.waitingReason } : {}),
+    ...(effectiveWaitingReason
+      ? { waitingReason: effectiveWaitingReason }
+      : {}),
+    ...(effectiveWaitingRunId ? { waitingRunId: effectiveWaitingRunId } : {}),
     ...(status?.activeRunId ? { runId: status.activeRunId } : {}),
     ...(lastFailure ? { lastFailure } : {}),
   }
@@ -349,13 +364,26 @@ export async function renameDesktopSession(
   const status = await runtime.sessions
     .status(renamed.id)
     .catch(() => undefined)
+  const waitingApproval =
+    renamed.state === 'waiting_human'
+      ? (await runtime.approvals.list(renamed.id).catch(() => []))[0]
+      : undefined
+  const waitingRunId = !status?.activeRunId ? waitingApproval?.runId : undefined
   const active = Boolean(status?.activeRunId || renamed.state === 'running')
   const summary = active
     ? { status: 'running' }
     : await fetchLastRunSummary(runtime, new Map(), renamed.id, {
         active: false,
       })
-  return toDesktopSession(renamed, ownership, status, undefined, summary)
+  return toDesktopSession(
+    renamed,
+    ownership,
+    status,
+    undefined,
+    summary,
+    waitingRunId,
+    waitingApproval?.summary,
+  )
 }
 
 export async function deleteDesktopSession(
@@ -549,7 +577,15 @@ export async function stopDesktopTarget(
     const status = await runtime.sessions
       .status(target.id)
       .catch(() => undefined)
-    if (!status?.activeRunId || status.activeRunId !== request.runId) {
+    const canStopWaiting =
+      status?.session.state === 'waiting_human' &&
+      (await runtime.approvals.list(target.id).catch(() => [])).some(
+        (a) => a.runId === request.runId,
+      )
+    if (
+      (!status?.activeRunId || status.activeRunId !== request.runId) &&
+      !canStopWaiting
+    ) {
       return false
     }
     return runtime.stop(target.id, 'Stopped by user', {
@@ -586,7 +622,15 @@ export async function stopDesktopTarget(
     const status = await runtime.sessions
       .status(sessionId)
       .catch(() => undefined)
-    if (!status?.activeRunId || status.activeRunId !== request.runId) {
+    const canStopWaiting =
+      status?.session.state === 'waiting_human' &&
+      (await runtime.approvals.list(sessionId).catch(() => [])).some(
+        (a) => a.runId === request.runId,
+      )
+    if (
+      (!status?.activeRunId || status.activeRunId !== request.runId) &&
+      !canStopWaiting
+    ) {
       return false
     }
     return runtime.stop(sessionId, 'Stopped by user', {
@@ -627,7 +671,8 @@ export async function openLocalDesktopProject(
     const existing = allProjects.find(
       (p) => p.cwd === canonicalCwd && !larkProjectIds.has(p.id),
     )
-    if (existing) {
+    const trimmedName = input.name?.trim()
+    if (existing && existing.config?.cliImplicit !== true) {
       return {
         id: existing.id,
         channel: 'local' as const,
@@ -635,8 +680,8 @@ export async function openLocalDesktopProject(
         name: existing.name,
       }
     }
-    const trimmedName = input.name?.trim()
-    const name = trimmedName || basename(canonicalCwd) || canonicalCwd
+    const name =
+      trimmedName || existing?.name || basename(canonicalCwd) || canonicalCwd
     const created = await runtime.projects.create({
       name,
       cwd: canonicalCwd,

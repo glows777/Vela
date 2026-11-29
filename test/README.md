@@ -1,6 +1,6 @@
 # Vela test reference
 
-How Vela is tested, how to verify a change and how to add tests. Package tests live under `packages/*/test/`, with shared integration tests and helpers under `test/`; anyone (or any agent) picking up the code starts here.
+How Vela is tested, how to verify a change and how to add tests. Package tests live under `packages/vela/test/` and `apps/desktop/test/`, with shared integration tests and helpers under `test/`; anyone (or any agent) picking up the code starts here.
 
 ## Layout
 
@@ -12,19 +12,18 @@ test/
   unit/                 workspace architecture, release and eval-layout contracts, desktop browser-safe helpers
   e2e/                   end-to-end flows: real assembly + faux model
   live/                  real-model smoke tests, skipped by default
-packages/core/src/testing/  core faux, recording, replay and demo support (`@glows777/vela-core/testing`)
-  index.ts               public core testing exports
-  faux.ts                scripted faux model (LanguageModelV4); the CLI's VELA_MODEL=faux: uses it too
-  faux-embedder.ts       deterministic offline embedder
-  test-vela.ts           core-only createTestVela(), no channel or RAG dependency
-  record.ts              recordModel(): records a real model's responses as a faux scenario (the CLI's VELA_RECORD)
-  replay.ts              replayScenario(): reruns a scenario from its recorded inputs
-  demo-model.ts          keyword-driven demo model (VELA_MODEL=mock, for trying the CLI by hand; tests don't use it)
+packages/vela/src/testing/  faux, recording, replay and demo support (`@glows777/vela/testing`)
+  index.ts               public testing exports
+  core/faux.ts           scripted faux model; the CLI's VELA_MODEL=faux: uses it too
+  core/test-vela.ts      createTestVela() test fixture
+  core/record.ts         recordModel(): records a real model's responses as a faux scenario (the CLI's VELA_RECORD)
+  core/replay.ts         replayScenario(): reruns a scenario from its recorded inputs
+  core/demo-model.ts     keyword-driven demo model (VELA_MODEL=mock, for trying the CLI by hand; tests don't use it)
 ```
 
-The umbrella `packages/vela/src/testing/` composes the channel-aware compatibility fixture with optional RAG. `packages/channels/src/testing.ts` provides the channel drain helper. Package unit tests may import their own implementation; cross-package integration tests use public source-mapped exports. `test/support/compat-vela.ts` is privileged test-only inspection of source internals and is never published. Development maps exactly the declared public entries to source, so bare focused tests see edits immediately. Package builds explicitly clear these mappings and consumer checks verify real built exports. Private inspection is test-only source code, never a package export.
+`packages/vela/src/testing/` provides the `@glows777/vela/testing` test helpers, while Runtime/CLI/daemon integration tests drive `createRuntime()`, `connectRuntime()`, and `startDaemonServer()` against real `vela.db` SQLite databases. `test/support/compat-vela.ts` is privileged test-only inspection of source internals and is never published. Development maps the declared public entries to source, so focused tests see edits immediately. Package builds explicitly clear these mappings and consumer checks verify real built exports. Private inspection is test-only source code, never a package export.
 
-`bun run smoke:consumer` builds and packs all six packages with the release packer, then installs each as the only direct Vela dependency in fresh Node and Bun projects outside the workspace. Each typechecks and runs through public exports; core/channels dependency trees reject the four optional heavy integrations. Local registry GETs serve tarballs only: this never publishes packages.
+`bun run smoke:consumer` builds and packs `@glows777/vela` with the release packer, then installs it as the only direct Vela dependency in fresh Node and Bun projects outside the workspace. Each typechecks and runs through public exports (`createRuntime`, `connectRuntime`, `@glows777/vela/extension-api`, `@glows777/vela/testing`, and `vela -p`). Local registry GETs serve tarballs only: this never publishes packages.
 
 ## Running
 
@@ -36,7 +35,7 @@ The umbrella `packages/vela/src/testing/` composes the channel-aware compatibili
 | `bun run test:live` | real model; needs `OPENAI_API_KEY` and `OPENAI_API_MODEL_NAME` | depends on the model |
 | `bun test <file or dir>` | a targeted subset | |
 | `bun run typecheck` | `tsc --noEmit`; must report 0 errors | |
-| `bun run smoke:consumer` | runs `bun run build`, packs all six packages and installs each one alone into an empty Node project (strict NodeNext tsconfig, no @types/bun) and an empty Bun project; in each, type-checks like a consumer and runs it through its public exports (the umbrella also runs `vela -p`). Needs network; CI runs it as its own step (on Node 22.18) | ~1 min |
+| `bun run smoke:consumer` | runs `bun run build`, packs `@glows777/vela` and installs it alone into an empty Node project (strict NodeNext tsconfig, no @types/bun) and an empty Bun project; in each, type-checks like a consumer and runs it through its public exports plus `vela -p`. Needs network; CI runs it as its own step (on Node 22.18) | ~1 min |
 | `bun run lint` | `biome check --error-on-warnings` (formatting, import order, lint); must report 0 errors and 0 warnings (infos don't block); `bun run lint:fix` fixes formatting and imports | |
 
 The suite never touches the network and needs no environment variables, but it needs ripgrep and fd installed: the `grep` / `find` tools run the real `rg` / `fd` (macOS `brew install ripgrep fd`, Ubuntu `apt install ripgrep fd-find`). The test Vela passes no `binDir`, so it only looks on PATH and never downloads. Every test runs in its own temp directory, isolated from the others and removed afterwards.
@@ -46,19 +45,19 @@ CI (`.github/workflows/ci.yml`) runs `bun run test`, `bun run typecheck`, `bun r
 ## Layers
 
 - **unit**: rules and edge cases of a single module (retry classification, loop detection, compaction cut points, summary validation, tool history, security rules, …). Construct the object under test directly; use faux for models.
-- **e2e**: `createTestVela()` assembles the same Vela the CLI does (`createVela()` + the CLI's slash-command dispatcher), with only the model swapped for faux and the directories for temp dirs. Assert on the event sequence, the requests the model received and the files written.
+- **e2e**: new runtime/daemon/CLI suites drive `createRuntime()`, `connectRuntime()`, and `startDaemonServer()` against real `vela.db` SQLite databases, while retained driver-compatibility suites use `createTestVela()` (`test/support/vela.ts`) with faux models and temp dirs. Assert on the event sequence, the requests the model received, SQLite rows, and written workspace files.
 - **e2e/cli.test.ts**: spawns a real `bun packages/vela/src/cli/main.ts` subprocess replaying `VELA_MODEL=faux:<scenario.json>`, and asserts on stdout, stderr and the exit code.
 - **e2e/tui.test.ts**: runs interactive mode (the TUI) in-process. `startTui(vela)` from `test/support/terminal.ts` starts `InteractiveMode` on a fake terminal that implements pi-tui's `Terminal` interface; `terminal.type()` / `press(KEYS.xxx)` send keys, `screen()` returns the whole screen as plain text, and `until('text')` waits for text to appear.
 - **live**: a real model; only checks that things connect, no detailed assertions.
 
 Run the layer that matches what you changed; run the full `bun run test` when you touch the agent loop, assembly, events, context management or the CLI entry point.
 
-`e2e/project-settings-location.test.ts` drives actual SDK assembly and CLI resume across projects: declared resources and defaults, denied trust, saved/manual/explicit choices, settings snapshots, and an A → B → A request ledger whose A system prompt and tool list remain byte-identical. This is prefix-stability evidence, not a live provider cache-billing test. `e2e/project-defaults-location.test.ts` adds actual provider routing, saved/manual/explicit defaults, pinned limits and real shell-wrapper selection. `e2e/project-extensions-location.test.ts` covers same-name A/B tools and commands, denied imports, host `ctx.cwd`, shared instance disposal, changed snapshots and refused project provider/channel registration, including an A → B → A request ledger. `e2e/project-mcp-location.test.ts` runs real stdio MCP fixtures for per-project server isolation and shared-scope lifetime. `e2e/project-extensions-frontends.test.ts` drives active-project `/extensions`, a resumed TUI's `/extensions` listing, completion and slash command, and RPC command discovery.
+`e2e/project-settings-location.test.ts` drives actual SDK assembly and CLI resume across projects: declared resources and defaults, denied trust, saved/manual/explicit choices, settings snapshots, and an A → B → A request ledger whose A system prompt and tool list remain byte-identical. This is prefix-stability evidence, not a live provider cache-billing test. `e2e/project-defaults-location.test.ts` adds actual provider routing, saved/manual/explicit defaults, pinned limits and real shell-wrapper selection. `e2e/project-extensions-location.test.ts` covers same-name A/B tools and commands, denied imports, host `ctx.cwd`, shared instance disposal, changed snapshots and refused project provider registration, including an A → B → A request ledger. `e2e/project-mcp-location.test.ts` runs real stdio MCP fixtures for per-project server isolation and shared-scope lifetime. `e2e/project-extensions-frontends.test.ts` drives active-project `/extensions`, a resumed TUI's `/extensions` listing, completion and slash command, and daemon/runtime command discovery.
 
 ## Faux model
 
 ```ts
-import { createFauxModel, fauxText, fauxToolCall, fauxError, fauxStreamError, fauxHang, fauxSummary } from '@glows777/vela-core/testing'
+import { createFauxModel, fauxText, fauxToolCall, fauxError, fauxStreamError, fauxHang, fauxSummary } from '@glows777/vela/testing'
 
 const model = createFauxModel({
   responses: [                                        // main queue, consumed in order by streamText
@@ -88,7 +87,9 @@ model.maxRequestTokens = N  // change the size limit mid-test
 - `inputTokens` is the request's size (prompt and tool definitions, chars / 4). A request over `maxRequestTokens` fails with `400 prompt is too long: <size> tokens > <limit> maximum`, which the agent loop treats as a context overflow; the failed request is recorded but uses no scripted response, so the summary and the retried step take the next ones. Tests that need to know a size first set `model.maxRequestTokens` after measuring an accepted request.
 - Responses are JSON-serializable `FauxResponse` objects (`text`, `reasoning`, `toolCalls`, `finishReason`, `usage`, `error`, `streamError`, `hang`), so the same script can be saved as a scenario file for CLI replay.
 
-## createTestVela()
+## createTestVela() (retained driver-compatibility fixture)
+
+New Runtime, daemon, and channel integration tests should prefer `createRuntime()` / `connectRuntime()`. Existing driver-level tests use the retained compatibility fixture `createTestVela()` (`test/support/vela.ts` / `@glows777/vela/testing`):
 
 ```ts
 import { cleanupTestVelas, createTestVela, captureConsole } from '../support/vela.ts'
@@ -99,20 +100,19 @@ const t = createTestVela({
   responses: [...], generate: [...], faux: { cache: true },
   files: { 'src/a.ts': '...' },          // pre-seeded into the temp cwd
   skills: [{ name, description, body }], // written to .skills/<name>/SKILL.md
-  embedder: true,                        // load the rag extension with the faux embedder (the memory extension always loads, like the CLI)
   limits: { maxRetries: 1 },             // override limits; tests default to retryBaseMs=0
-  dataDir: 'data', sessionId: 'a', cwd: existingDir,   // dataDir defaults to '.vela-data' (relative to cwd, persisted)
+  dataDir: 'data', sessionId: 'a', cwd: existingDir,   // dataDir defaults to '.vela-data' (relative to cwd, persisted in vela.db)
   extensionConfig: { web: { tavilyKey: 'x' } },        // extension config sections (vela.config)
   logger,                                // inject a logger
   extensions: [myExtension],             // extensions under test
-  session: { ui, tools: [...] }, // options for the default session
+  session: { tools: [...] },             // options for the default session
 })
 
-t.vela                            // what createVela() returned (public API)
-t.internals                       // internals: registry, runner, builder, gateway… (test/support version only)
+t.vela                            // retained driver compatibility handle (test/support/compat-vela.ts)
+t.internals                       // internals: registry, runner, builder… (test/support version only)
 t.session                         // the default session (id = sessionId, 'default' by default)
 await t.run('read a.txt')         // = t.session.prompt()
-t.vela.session('other')           // another session on the same Vela
+t.vela.session('other')           // another session on the same driver instance
 t.eventTypes()                    // events from all sessions: ['agent_start', 'message_start', 'message_end', 'turn_start', ...]
 t.eventsOf('tool_execution_start') // events of one type, typed
 t.eventsIn('other')               // events of one session
@@ -121,11 +121,11 @@ t.model.calls                     // requests the model received
 t.dispatch('/context')            // the CLI's own slash commands; returns false / true / a Promise (async commands); output goes to console.log, capture it with captureConsole()
 await t.command('/skill x')       // async command, waits for it to finish
 await t.run('/memory')            // extension commands go through session.prompt(); their output is notify events: t.eventsOf('notify')
-t.readFile('a.txt'); t.readData('sessions/default/transcript.jsonl'); t.exists('rag/knowledge.db')  // inside the data dir: sessions/ usage/ memory/ rag/
+t.readFile('a.txt'); t.exists('memory') // workspace & data-dir inspection (sessions live in vela.db)
 await t.cleanup({ keepDir: true }) // usually left to cleanupTestVelas()
 ```
 
-CLI slash commands (`t.dispatch` / `t.command`) act on `t.session`; they come from `test/support/vela.ts`, and the `@glows777/vela/testing` version has no command dispatcher. Commands registered by extensions (`/memory`, `/dream`, `/rag`, …) bypass the dispatcher; use `t.run('/name args')`.
+CLI slash commands (`t.dispatch` / `t.command`) act on `t.session`; they come from `test/support/vela.ts`, and the `@glows777/vela/testing` version has no command dispatcher. Commands registered by extensions (`/memory`, `/dream`, …) bypass the dispatcher; use `t.run('/name args')`.
 
 A test Vela opens its default session without resuming it, so a second `createTestVela({ cwd: t.cwd })` on the same data dir must call `await again.session.resume()` (or use another `sessionId`) before prompting: prompting a saved session that was not resumed fails.
 
@@ -192,23 +192,21 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 | e2e/memory-dream | isolated consolidation through SDK commands: corrected notes and sources, private group inboxes, bounded inbox/drop accounting, non-blocking 20-turn/24-hour triggers, config/tool availability gates, usage ledger, invalid-response retention, live saves/direct edits, complete indexes and budgeted legacy cleanup |
 | e2e/memory-dream-review | Destination live edits (including read-only duplicate destinations) and create collisions reject the whole merge batch before any operation, preserve source facts and inbox, and retry from refreshed notes |
 | e2e/memory-dream-retry | Failed and conflict-skipped automatic dreams wait for new turns or elapsed time, retain capped inbox evidence and expose their status; manual retry stays immediate; one JSON code fence is accepted without weakening operation validation |
-| e2e/rag | rag extension: unconfigured startup is silent, only `/rag` is registered and explains configuration without model/database work; no RAG tools without an embedder; ingest relative to cwd then search (offline); empty-store hint; the knowledge base survives restarts and its summary arrives as a tail message; `/rag`, `/rag ingest` and aborting it |
 | e2e/commands | `/status` (session overview, including in the TUI transcript) `/context` `/usage`; text without a leading `/` (`exit`, `status`, ...) is never a command and goes to the model; an extension's tools are usable by the model and listed by `/extensions`; channel messages use the same model and tools and get replies |
 | e2e/confirm-dangerous | user confirmation example: headless calls are blocked with the reason delivered to the model; supplied UI approval runs the command and refusal preserves the file |
 | e2e/extensions | every example in `examples/extensions/` (tool, command + notify, registerProvider, before_agent_start section and prompt replacement, tool_call + confirm, tool_result redaction, setActiveTools, channel); tool_call edits arguments in place and they are revalidated; a throwing handler blocks the call; async factories and session_start / shutdown; factory failures; duplicate registration |
 | e2e/models | choosing models by name (provider, metadata, `providers` pricing in `config.json`); `setModel` switches from the next turn and recomputes limits; per-session models; thinking levels map to `reasoning` (default medium, max→xhigh; models with `reasoning: false` send nothing for off and reject other levels before sending); Vela-wide default thinking; resumed sessions restore model and thinking, warning and keeping the current model when the saved one is unavailable; model objects are not persisted; reasoning another model produced is left out, also after a resume; without a default model, setModel is required first; `/model` `/thinking` |
 | e2e/deepseek-compat | built-in DeepSeek Responses, environment/auth/login precedence, gateway reasoning and inline tool history, per-model hosted search with retained sources, explicit protocol overrides and compatibility merge/validation |
 | e2e/responses-thinking | real session → configured Responses adapter → offline HTTP/SSE: plaintext/summary reasoning streaming and persistence, tool execution and answer preservation; high/max/off effort, stock medium clamping, custom medium override and resumed selection; core: unit/config/responses-thinking covers capability/option precedence, mappings, explicit compatibility/system roles, OAuth, immutable inputs, history pairing, SDK filtering, reasoning lifecycle/raw opt-in and other-host stream isolation |
-| e2e/queue | steer is inserted after the current step, before the next request; a steer received on the last step keeps the loop going; followUp runs in the same loop when the model would stop; one-at-a-time / all; prompting while running requires streamingBehavior; clearQueue + `await abort()`; the queue survives abort; queued messages still run after a failure and prompt then rejects; steer / followUp while idle equal prompt; thinking_delta; abort inside an extension command doesn't hang; no queueing while compact holds the session |
-| e2e/rpc | `--mode rpc` subprocess: prompt dispositions, events carry sessionId, get_state / get_messages / set_session_name / list_sessions, parse errors and unknown commands, new_session / switch_session; prompting while running requires streamingBehavior, steer / follow_up queue, clear_queue, abort replies only after stopping; renaming while running is saved when the run ends; a prompt that fails before the loop starts (no model) gets an extra success:false response; extension UI confirm / select / notify / setStatus go through extension_ui_request / response |
+| e2e/queue | steer is inserted after the current step, before the next request; a steer received on the last step keeps the loop going; one-at-a-time / all; prompting while running requires streamingBehavior; clearQueue + `await abort()`; the queue survives abort; queued messages still run after a failure and prompt then rejects; steer while idle equals prompt; thinking_delta; abort inside an extension command doesn't hang; no queueing while compact holds the session |
 | e2e/sessions | two sessions running at once (history, files, locks and usage stay separate); session id validation; subscribe scope; tools found by tool_search apply only to that session and are declared again in a resumed session; skill activation belongs to the session; close / dispose abort and save; `vela.listSessions()` (newest first, names saved and restored with the session) |
 | e2e/lark-transport | real Lark SDK transport with injected HTTP/WS stubs: `im.message.receive_v1` event through reactions, user lookup, history list, topic handoff, attachments, and `LarkResponseError` handling |
 | e2e/lark-contract | one public naming scheme for `createLarkChannelAdapter`, config, channel and tools; no `feishu` alias or tools |
 | e2e/core-decoupling, e2e/core-entries | see [Core/channel decoupling regressions](#corechannel-decoupling-regressions) |
 | e2e/error-kinds | terminal error kinds through SDK, print, TUI and channels; provider bodies, unchanged retries/raw errors, and no kinds on success or abort |
-| e2e/sdk | the SDK and testing helpers; core doesn't write to the terminal, diagnostics go to the injected logger; without dataDir sessions stay in memory and the temp dir is removed on dispose; custom SessionStorage |
+| e2e/sdk | the Runtime SDK (`createRuntime()`, `connectRuntime()`) and testing helpers; core doesn't write to the terminal, diagnostics go to the injected logger; `ephemeral: true` keeps state in memory and deletes its temp dir on `dispose()` |
 | e2e/session-cwd | SDK A/B working directories for file/search/bash, per-session project instructions and disabled context; session-scoped workspace skills and templates, Vela-wide exports; fork/clone and caller-provided resume cwd |
-| e2e/examples | the runnable examples the docs point to: each `examples/sdk/` script and `examples/rpc-client.ts` (against `vela --mode rpc` with the demo model) runs offline and exits 0 |
+| e2e/examples | the runnable examples the docs point to: each `examples/sdk/` script and `examples/daemon-client.ts` (against `startDaemonServer` with the demo model) runs offline and exits 0 |
 | e2e/tui | submitting a prompt shows the user message, tool blocks (arguments and results) and the streamed answer, with session / model / thinking in the footer; while running, Enter = steer, Alt+Enter = followUp (shown in the queue area), slash commands still run, Esc puts queued messages back in the editor and aborts; a steer typed during streaming is answered in the same run; an extension confirm opens a dialog where the editor is; CLI command output, extension commands and /hotkeys go into the transcript; Ctrl+L picks a model, /thinking picks a level (cursor starts on the current one), Shift+Tab cycles thinking; /name, /new, /resume switch sessions and redraw history; `-r` picks a session before starting; Ctrl+C clears / Ctrl+D quits; Ctrl+B moves a running `bash` call to the background while the footer counts it and `/tasks` lists it |
 | e2e/tui-sdk-warnings | the real OpenAI Responses adapter reports a JSON Schema compatibility warning: interactive mode shows it in the chat log once per session and restores the SDK logger on shutdown; outside interactive mode it still goes through `process.emitWarning` |
 | e2e/custom-provider-setup | Custom provider setup through the real OpenAI Chat Completions, OpenAI Responses and Anthropic Messages adapters with faux HTTP; verification before persistence; headers and model capabilities; final thinking choices; cancellation, failure, retry and reconfiguration preserve existing state; direct optional-input empty-Enter preservation, Escape at both optional fields with no request/write, and invalid-input retry; first prompt and provider/auth reload |
@@ -222,7 +220,7 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 | core: unit/testing/record | record then replay yields the same events; recording errors, broken streams, retries, aborts (hang) and the generate queue |
 | unit/boundary | core modules contain no console, process.stdout/stderr/exit/env or readline |
 | unit/test-isolation | the agent-loop unit tests write nothing into the working directory: rerun in a temp cwd, it stays empty |
-| `<package>`: test/public-api | each package’s public export map matches `packages/<name>/api/public-api.txt`; after changing the public surface run `bun run api:update` |
+| `vela`: test/public-api | `@glows777/vela`’s public export map matches `packages/vela/api/public-api.txt`; after changing the public surface run `bun run api:update` |
 | unit/changelog | CHANGELOG helpers behind `bun run release` and the GitHub release notes: stamping `[Unreleased]`, extracting a version's notes with repo links pointing at the tag, version bumps; the repo changelog has notes for the current version; a candidate retry reads the tag snapshot rather than main after that snapshot's entries are stamped |
 | e2e/tool-interception | awaited tool-call side effects, async block/throw/cancellation, chained input rewrites through hooks/audit/history, and awaited result changes before the next model request |
 | core: unit/security | awaited interception callbacks and extension handler chains, `/hooks` lists registered handler owners |
@@ -250,7 +248,7 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 
 Conventions:
 
-- No network and no environment variables; use `embedder: true` when you need embeddings.
+- No network and no environment variables.
 - No `process.chdir`; paths are relative to `t.cwd`.
 - Assert on events and data, not terminal output; use `captureConsole` only for the output of the command under test.
 - No fixed sleeps; for an "in progress" state use `fauxHang()` or control timing with a Promise inside a tool.
@@ -265,14 +263,14 @@ Tool interception tests register `tool_call` / `tool_result` handlers through ex
 
 ## Core/channel decoupling regressions
 
-`e2e/core-decoupling.test.ts` characterizes first routing binding (including identity and unchanged cwd/tools), matching/conflicting routes, no conflict retry, fork/clone authority, save observers, explicit failure reporting and shutdown ordering. `e2e/core-entries.test.ts` exercises the source-level core assembly/testing entry, public memory/schema contracts, descriptor-owned config/trust, the narrow channel publisher and side-effect-free diagnostic inspection with faux models. Existing channel, group-memory, Lark, serve, CLI/RPC and image suites remain the behavioral regression coverage.
+`e2e/core-decoupling.test.ts` characterizes first routing binding (including identity and unchanged cwd/tools), matching/conflicting routes, no conflict retry, fork/clone authority, save observers, explicit failure reporting and shutdown ordering. `e2e/core-entries.test.ts` exercises the source-level core assembly/testing entry, public memory/schema contracts, descriptor-owned config/trust, and side-effect-free diagnostic inspection with faux models. Existing channel, group-memory, Lark, daemon, CLI and image suites remain the behavioral regression coverage.
 
-The public `@glows777/vela/testing` fixture stays channel-aware with optional RAG. Its shared implementation in `packages/core/src/testing/test-vela.ts` assembles core plus memory by default; the compatibility wrapper injects channel/RAG assembly. Keep getter-backed fixture properties lazy (in particular `model` when a custom model was supplied). Historical eval workers use the channel testing drain helper when present and the historical internal path only for older source snapshots.
+The public `@glows777/vela/testing` fixture (`packages/vela/src/testing/core/test-vela.ts`) assembles the retained driver-compatibility core plus memory by default. Keep getter-backed fixture properties lazy (in particular `model` when a custom model was supplied). Historical eval workers use `scripts/eval/layout.ts` to select revision-local paths.
 
 ## Workspace and historical eval contracts
 
-`bun run quality` reuses Knip (including strict production workspace dependency declarations) and Madge, then checks sizes and `scripts/check-boundaries.ts`. The boundary checker includes type-only edges, public export maps, forbidden heavy core/channel entry graphs and light built-in use of the public extension API. Architecture fixtures reject hoisted-dependency assumptions, private imports, unapproved source aliases, missing internal dependency declarations and computed internal access.
+`bun run quality` reuses Knip (including strict production workspace dependency declarations) and Madge, then checks sizes, `scripts/check-boundaries.ts`, and `scripts/check-docs-consistency.ts`. The boundary checker includes type-only edges, public export maps, layer DAG enforcement, and lazy heavy-dependency confinement. Architecture fixtures reject hoisted-dependency assumptions, private imports, unapproved source aliases, missing internal dependency declarations and computed internal access.
 
-Cycle and 800-line checks cover `.ts` and `.tsx` in the six SDK `packages/*/src` directories and `apps/desktop/src`. Madge resolves desktop aliases from its TypeScript configuration and includes type-only imports. Adopted Arc components use the same lint, dead-code, cycle, and size checks as other desktop source. Build output, dependencies, and tooling scripts are outside these source checks.
+Cycle and 800-line checks cover `.ts` and `.tsx` in `packages/vela/src` and `apps/desktop/src`. Madge resolves desktop aliases from its TypeScript configuration and includes type-only imports. Adopted Arc components use the same lint, dead-code, cycle, and size checks as other desktop source. Build output, dependencies, and tooling scripts are outside these source checks.
 
 `bun test scripts/eval` exercises 177 offline grader/worker regressions with injected faux models. To check the unchanged flat layout too, install the selected historical checkout with its frozen lockfile and run `VELA_EVAL_TEST_RUNTIME=/absolute/historical/checkout bun test scripts/eval`. `scripts/eval/layout.ts` selects revision-local paths; baseline commits, prompts, grader rules and contamination checks stay unchanged. No provider request is needed for these tests.

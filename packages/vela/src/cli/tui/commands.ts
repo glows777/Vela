@@ -33,6 +33,11 @@ const TUI_COMMANDS = [
     name: 'compact',
     description: 'Manually compact the session context (optional focus)',
   },
+  {
+    name: 'approve',
+    description:
+      'Review or resolve pending tool approvals (/approve [yes|no|cancel])',
+  },
   { name: 'copy', description: 'Copy the last answer to the clipboard' },
   { name: 'hotkeys', description: 'Show keyboard shortcuts' },
   { name: 'quit', description: 'Quit Vela' },

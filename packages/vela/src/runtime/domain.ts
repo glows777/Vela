@@ -177,6 +177,84 @@ export class ProjectStore {
     assertSafePathSegment(id, 'projectId')
     const now = new Date().toISOString()
     return this.db.transaction(() => {
+      if (
+        !input.id &&
+        input.cwd &&
+        !input.hubSessionId &&
+        input.config?.cliImplicit !== true
+      ) {
+        const implicitCandidate = this.db.get<Record<string, unknown>>(
+          `SELECT p.* FROM projects p
+           WHERE p.cwd = ? AND p.archived = 0
+             AND NOT EXISTS (
+               SELECT 1 FROM channel_bindings cb WHERE cb.project_id = p.id
+             )
+           ORDER BY p.updated_at DESC LIMIT 1`,
+          input.cwd,
+        ) as ProjectRow | undefined
+        if (implicitCandidate) {
+          const parsedCfg = parseJson<Record<string, unknown>>(
+            implicitCandidate.config_json,
+          )
+          if (parsedCfg?.cliImplicit === true) {
+            const { cliImplicit: _, ...restCfg } = parsedCfg
+            let nextCfgJson: string | null
+            if (input.config === null) {
+              nextCfgJson = null
+            } else if (input.config !== undefined) {
+              const { cliImplicit: _in, ...extraCfg } = input.config
+              nextCfgJson = JSON.stringify({ ...restCfg, ...extraCfg })
+            } else {
+              const serialized = JSON.stringify(restCfg)
+              nextCfgJson = serialized !== '{}' ? serialized : null
+            }
+            const nextDataDir =
+              input.dataDir !== undefined
+                ? input.dataDir
+                : implicitCandidate.data_dir
+            const nextDriver =
+              input.defaultDriver ?? implicitCandidate.default_driver
+            const nextLocationJson =
+              input.defaultLocation !== undefined
+                ? input.defaultLocation
+                  ? JSON.stringify(input.defaultLocation)
+                  : null
+                : implicitCandidate.default_location_json
+            const nextModel =
+              input.defaultModel !== undefined
+                ? input.defaultModel
+                : implicitCandidate.default_model
+            const nextThinking =
+              input.defaultThinkingLevel !== undefined
+                ? input.defaultThinkingLevel
+                : implicitCandidate.default_thinking_level
+            const nextToolsJson =
+              input.defaultTools !== undefined
+                ? input.defaultTools
+                  ? JSON.stringify(input.defaultTools)
+                  : null
+                : implicitCandidate.default_tools_json
+            this.db.run(
+              `UPDATE projects
+               SET name = ?, data_dir = ?, hub_session_id = NULL, default_driver = ?,
+                   default_location_json = ?, default_model = ?, default_thinking_level = ?,
+                   default_tools_json = ?, config_json = ?, updated_at = ?
+               WHERE id = ?`,
+              input.name || implicitCandidate.name,
+              nextDataDir,
+              nextDriver,
+              nextLocationJson,
+              nextModel,
+              nextThinking,
+              nextToolsJson,
+              nextCfgJson,
+              now,
+              implicitCandidate.id,
+            )
+            return this.get(implicitCandidate.id)!
+          }
+        }
+      }
       const autoHub = input.hubSessionId === true
       const hubSessionId =
         typeof input.hubSessionId === 'string'
@@ -255,54 +333,58 @@ export class ProjectStore {
   }
 
   update(id: string, patch: UpdateProjectInput): ProjectRecord {
-    const existing = this.get(id)
-    if (!existing) throw new Error(`Project ${id} not found`)
-    const now = new Date().toISOString()
-    this.db.run(
-      `UPDATE projects
-       SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,
-           default_location_json = ?, default_model = ?, default_thinking_level = ?,
-           default_tools_json = ?, config_json = ?, archived = ?, updated_at = ?
-       WHERE id = ?`,
-      patch.name ?? existing.name,
-      patch.cwd !== undefined ? patch.cwd : existing.cwd,
-      patch.dataDir !== undefined ? patch.dataDir : existing.dataDir,
-      patch.hubSessionId !== undefined
-        ? patch.hubSessionId
-        : existing.hubSessionId,
-      patch.defaultDriver ?? existing.defaultDriver,
-      patch.defaultLocation !== undefined
-        ? patch.defaultLocation
-          ? JSON.stringify(patch.defaultLocation)
-          : null
-        : existing.defaultLocation
-          ? JSON.stringify(existing.defaultLocation)
-          : null,
-      patch.defaultModel !== undefined
-        ? patch.defaultModel
-        : existing.defaultModel,
-      patch.defaultThinkingLevel !== undefined
-        ? patch.defaultThinkingLevel
-        : existing.defaultThinkingLevel,
-      patch.defaultTools !== undefined
-        ? patch.defaultTools
-          ? JSON.stringify(patch.defaultTools)
-          : null
-        : existing.defaultTools
-          ? JSON.stringify(existing.defaultTools)
-          : null,
-      patch.config !== undefined
-        ? patch.config
-          ? JSON.stringify(patch.config)
-          : null
-        : existing.config
-          ? JSON.stringify(existing.config)
-          : null,
-      (patch.archived ?? existing.archived) ? 1 : 0,
-      now,
-      id,
-    )
-    return this.get(id)!
+    return this.db.transaction(() => {
+      const existing = this.get(id)
+      if (!existing) throw new Error(`Project ${id} not found`)
+      const now = new Date().toISOString()
+      const nextConfigJson =
+        patch.config !== undefined
+          ? patch.config
+            ? JSON.stringify(patch.config)
+            : null
+          : existing.config
+            ? JSON.stringify(existing.config)
+            : null
+      this.db.run(
+        `UPDATE projects
+         SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,
+             default_location_json = ?, default_model = ?, default_thinking_level = ?,
+             default_tools_json = ?, config_json = ?, archived = ?, updated_at = ?
+         WHERE id = ?`,
+        patch.name ?? existing.name,
+        patch.cwd !== undefined ? patch.cwd : existing.cwd,
+        patch.dataDir !== undefined ? patch.dataDir : existing.dataDir,
+        patch.hubSessionId !== undefined
+          ? patch.hubSessionId
+          : existing.hubSessionId,
+        patch.defaultDriver ?? existing.defaultDriver,
+        patch.defaultLocation !== undefined
+          ? patch.defaultLocation
+            ? JSON.stringify(patch.defaultLocation)
+            : null
+          : existing.defaultLocation
+            ? JSON.stringify(existing.defaultLocation)
+            : null,
+        patch.defaultModel !== undefined
+          ? patch.defaultModel
+          : existing.defaultModel,
+        patch.defaultThinkingLevel !== undefined
+          ? patch.defaultThinkingLevel
+          : existing.defaultThinkingLevel,
+        patch.defaultTools !== undefined
+          ? patch.defaultTools
+            ? JSON.stringify(patch.defaultTools)
+            : null
+          : existing.defaultTools
+            ? JSON.stringify(existing.defaultTools)
+            : null,
+        nextConfigJson,
+        (patch.archived ?? existing.archived) ? 1 : 0,
+        now,
+        id,
+      )
+      return this.get(id)!
+    })
   }
 
   private assertDeletableSessions(sessionIds: readonly string[]): void {

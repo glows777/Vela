@@ -27,6 +27,10 @@ export function cleanupProjectTimerTargetsInTx(
   for (const timerId of timerIds) {
     db.run('DELETE FROM kv_meta WHERE key = ?', `timer_target:${timerId}`)
   }
+  db.run(
+    'DELETE FROM kv_meta WHERE key = ?',
+    `project_routine_session:${projectId}`,
+  )
   return timerIds.length > 0
 }
 
@@ -63,13 +67,14 @@ export function cleanupSessionMetadataInTx(
   const uploadPrefix = `channel_upload:${sessionId}:`
   const runTargetPrefix = `run_target:${sessionId}:`
   const shortcutPrefix = 'channel_shortcut:'
+  const routineSessionPrefix = 'project_routine_session:'
   db.run(
     `DELETE FROM kv_meta
       WHERE key = ?
          OR substr(key, 1, length(?)) = ?
          OR substr(key, 1, length(?)) = ?
          OR (
-           substr(key, 1, length(?)) = ?
+           (substr(key, 1, length(?)) = ? OR substr(key, 1, length(?)) = ?)
            AND json_valid(value_json)
            AND json_extract(value_json, '$.sessionId') = ?
          )`,
@@ -80,6 +85,8 @@ export function cleanupSessionMetadataInTx(
     runTargetPrefix,
     shortcutPrefix,
     shortcutPrefix,
+    routineSessionPrefix,
+    routineSessionPrefix,
     sessionId,
   )
   for (const runId of runIds) {

@@ -328,7 +328,9 @@ export function forwardToProjectSession(
       const pending = listRuntimePendingApprovals(ctx.db, target.id)
       if (
         !verifiedHuman ||
-        pending.some((a) => a.toolName !== 'wait_for_input')
+        pending.some(
+          (a) => a.toolName !== 'wait_for_input' || a.toolCallRowId !== null,
+        )
       ) {
         throw new Error(
           `Session ${target.id} is waiting for human input or tool approval and cannot accept a forwarded message`,

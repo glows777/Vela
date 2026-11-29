@@ -50,7 +50,7 @@ REPO=$PWD; H=$REPO/.skills/verify-vela/scripts/vela-verify.sh; RUN=verify-$(date
 | `test retry` | two 429 errors, then an answer |
 | anything else | a canned greeting, streamed slowly |
 
-Keywords match the last user message. After a memory save, or once a knowledge base has sources, that index is appended after the prompt, so a later keyword in the same run no longer matches. Use a fresh run for keyword prompts after that.
+Keywords match the last user message. After a memory save, that index is appended after the prompt, so a later keyword in the same run no longer matches. Use a fresh run for keyword prompts after that.
 
 For anything else (extension or MCP tools, memory, web, errors, hangs, exact replies) write a faux scenario and pass `VERIFY_MODEL=faux:/abs/path.json`. Each response is used once, in order:
 
@@ -83,7 +83,7 @@ What to drive for each feature: [journeys.md](journeys.md). Using the SDK and ch
 
 ## Report
 
-- What you drove (commands), what you saw (evidence paths), and the side effects you checked: edited files, session JSONL under `evidence/vela-dir/`, exit codes.
+- What you drove (commands), what you saw (evidence paths), and the side effects you checked: edited files, `vela.db` state under `evidence/vela-dir/`, exit codes.
 - Problems found, including rough edges in what the user sees, not only failures.
 - What you could not reach offline and why. Never count it as verified through another path.
 - Run `cleanup` after every run, failed ones too. Never `pkill bun`: other agents share the box.

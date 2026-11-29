@@ -214,6 +214,9 @@ export class BackgroundJobManager {
           existing.sessionId,
         )
         const { inserted } = enqueueInboxEvent(this.db, {
+          ...(existing.runId
+            ? { id: `job_${existing.runId}_${randomUUID()}` }
+            : {}),
           sessionId: existing.sessionId,
           projectId: session?.project_id ?? null,
           source: 'job',

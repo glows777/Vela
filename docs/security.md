@@ -1,6 +1,6 @@
 # Security
 
-Vela is a local agent. Its tools read and write files and run shell commands with the permissions of the user who started it, and there is no sandbox. Treat commands and code the model produces as untrusted, and limit what the Vela process can reach if a generated action is wrong or hostile.
+Vela is a local agent. By default (`environment: "local"`), its tools read and write files and run shell commands on the host with the permissions of the user who started it, and there is no local OS sandbox. You can bind channel or SDK sessions to an isolated Docker execution environment (`environments` in `config.json`; see [Channels](channels.md) and [Settings](settings.md)) so session file, search, and `bash` tools execute inside that container, while extensions, host MCP servers, and daemon operations still run on the host. Treat commands and code the model produces as untrusted, and limit what the Vela process can reach if a generated action is wrong or hostile.
 
 This page describes what Vela protects and what it does not. To report a vulnerability, see the [security policy](../SECURITY.md).
 
@@ -15,19 +15,19 @@ This page describes what Vela protects and what it does not. To report a vulnera
 | Members of an enabled Lark chat | Yes, all members | Full access: bash, files, memory and extension tools |
 | Model output, tool results, file contents, web pages | No | Can steer the model (prompt injection) |
 
-**The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat, holder of the Local token and accepted webhook input reaches the same operating-system user. Members of chat A can use tools to read chat B's sessions and memory, as well as `~/.vela/auth.json`. Separate transcripts, memory scopes and working directories organize data; they do not isolate it.
+**The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat and accepted webhook input reaches the same Vela daemon, extensions, and shared memory store. Unless a chat's sessions are bound to an isolated Docker execution environment (`environments` in `config.json`), members of chat A can also use local file and shell tools to read chat B's sessions, workspaces, and `~/.vela/auth.json` on the host; even with Docker tool isolation, extensions, global memory notes, and daemon host operations remain shared on the host. Separate transcripts, memory scopes and working directories organize data; they do not provide multi-tenant host isolation on their own.
 
 Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Local token checks and webhook authentication control admission, not what admitted input can make the agent access. Use separate OS users, containers or virtual machines when callers must not share trust.
 
-## Tools run as you
+## Tools run as you (unless bound to a Docker environment)
 
-The built-in tools (`read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`) run in the Vela process with your user's permissions. See [Tools](tools.md).
+In default `local` sessions, the built-in tools (`read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`) run in the Vela process with your user's permissions. When a session's execution location uses a configured Docker environment (`environments` in `config.json`), those session tools execute inside the container instead, while extensions and daemon host operations still run on the host. See [Tools](tools.md) and [Channels](channels.md).
 
 - The working directory is where relative paths resolve and where `bash` starts. It is not a jail: file tools accept absolute paths and `..`, and `bash` can reach anything your user can.
 - Vela does not filter `bash` commands: a command the model writes runs unless a user extension blocks the call. A pattern-based confirmation extension can catch mistakes, but is not a security control and is easy to get around.
 - Vela does not block risky tool calls by default unless you load a user extension with a `tool_call` hook (see [Block dangerous calls](#block-dangerous-calls)).
 
-Anyone in an enabled chat can make Vela run `bash`. That shell runs as the Vela user with Vela's environment and working folder, so it can read `~/.vela/auth.json` (provider keys and OAuth tokens) and `~/.vela/config.json`: group members can read Vela's keys. Run Vela as a dedicated user with its own home, or inside a container or virtual machine, holding only the files, credentials and network access the bot needs; the [`vela daemon` deploy recipe](deploy.md) sets up such a user.
+Anyone in an enabled chat using the default `local` environment can make Vela run `bash` on the host. That shell runs as the Vela user with Vela's environment and working folder, so it can read `~/.vela/auth.json` (provider keys and OAuth tokens) and `~/.vela/config.json`: group members can read Vela's keys unless that group is bound to an isolated Docker `environment` (or the daemon itself runs in a dedicated container/VM). Run Vela as a dedicated user with its own home, or bind untrusted workspaces/groups to a Docker environment or dedicated VM holding only the files, credentials and network access the bot needs; the [`vela daemon` deploy recipe](deploy.md) sets up a dedicated host user.
 
 ## Extensions are trusted code
 
@@ -47,7 +47,7 @@ Project trust only controls what loads at startup. It does not limit what tools 
 
 ## Channels and instance access
 
-There are no roles (like pi). A channel's enabled-chat list controls who can invoke the instance; it is not an isolation boundary between chats. Sessions can select different tools, but those tools still run as the same OS user.
+There are no roles (like pi). A channel's enabled-chat list controls who can invoke the instance; it is not an isolation boundary between chats. Sessions can select different tools or bind to a Docker execution environment for session file/shell tools, while extensions and daemon host operations still run as the same OS user.
 
 ### Channel senders
 
@@ -55,20 +55,20 @@ Lark accepts only chats listed in `lark.chats`, plus direct chats from the open_
 
 **Everyone in an enabled chat shares one session and its full access.** They share its history, and can ask the agent to read/write files, run bash, access memory and use extension/MCP tools. Group members added later inherit this access. Enable only chats whose entire membership you trust, and restrict what the operating-system account can reach. Group @-mention gating controls when the bot runs; it is not a tool-permission boundary. Earlier group messages are sent to the model as context when someone mentions the bot.
 
-Channel ids now omit the sender id. Old per-sender sessions are not automatically combined into shared sessions; see [Gateway lifecycle](channels-reference.md#gateway-lifecycle). Different chats have separate transcripts but still share the same machine, tools, memory and extensions.
+Channel ids now omit the sender id. Old per-sender sessions are not automatically combined into shared sessions; see [Gateway lifecycle](channels-reference.md#gateway-lifecycle). Different chats have separate transcripts, and groups bound to distinct Docker `environments` isolate their session file/shell tools in containers, while local chats, extensions, global memory notes, and daemon operations still share the host instance.
 
 Every sender in a chat gets the same session and the same tools. A custom channel must enforce its own enablement boundary before delivering messages; there is no per-sender restriction, and it cannot hide earlier turns in a shared chat transcript.
 
 ### Limit tools
 
-`tools` is the only per-session tool availability control. Use an allowlist or `+name` / `-name` modifiers when opening a session:
+`tools` is the only per-session tool availability control. Use an allowlist or `+name` / `-name` modifiers in `config.json` or when configuring a CLI/SDK session:
 
-```ts
-const session = vela.session('review', { tools: ['read', 'grep', 'find'] })
-const noShell = vela.session('no-shell', { tools: ['-bash'] })
+```bash
+vela --tools read,grep,find -p "Review src/"
+vela --exclude-tools bash
 ```
 
-`session.setActiveTools(names)` replaces the selection with an allowlist; `session.getActiveTools()` lists the tools currently exposed to the model. An unavailable tool is not offered to the model, and calls to it are rejected. See [Tools](tools.md#choosing-tools-per-session) and [SDK](sdk.md).
+An unavailable tool is not offered to the model, and calls to it are rejected. See [Tools](tools.md#choosing-tools-per-session) and [SDK](sdk.md).
 
 This controls tool availability, not data access. For example, a session with `read` can still read any file accessible to the OS user, including other sessions and credentials. Removing `bash` does not isolate a session or make untrusted callers safe.
 
@@ -82,7 +82,7 @@ Load the example with `vela -e ./examples/extensions/confirm-dangerous.ts`, or i
 
 The model reads text from many places: files, command output, web pages from the `web` extension, memory, and messages from channel senders. Any of it can contain instructions that try to make the model do something else. Vela does not detect or block this.
 
-Enabled Lark chats have full access: if the model reads a hostile file and then calls `bash`, the command runs. Isolate the environment, review changes before you apply them elsewhere, and consider a user extension that confirms risky calls (see [confirm-dangerous.ts](../examples/extensions/confirm-dangerous.ts) for writing your own).
+Enabled Lark chats have full access to their configured execution environment: if the model reads a hostile file and then calls `bash`, the command runs on the host (for default `local` chats) or inside the chat's configured Docker container (while extensions and daemon operations still run on the host). Isolate the environment, review changes before you apply them elsewhere, and consider a user extension that blocks or requests approval for risky calls (see [confirm-dangerous.ts](../examples/extensions/confirm-dangerous.ts) for writing your own).
 
 ## Secrets on disk
 
@@ -92,8 +92,8 @@ Vela writes conversations to disk, and they can contain anything the model saw: 
 
 | What | Where | Notes |
 |---|---|---|
-| Sessions | `<data dir>/sessions/` | Written with mode `0600` in `0700` directories. Includes tool inputs and outputs. See [Sessions](sessions.md) |
-| Full tool output and tool history | Inside each session's directory | Also `0600`. A `tool_result` handler that redacts output changes only what the model sees, not these files |
+| Database & session history | `~/.vela/vela.db` (`$VELA_DIR/vela.db`) | SQLite WAL database written with mode `0600` in a `0700` directory. Includes messages, tool calls, approvals, usage, and trust state. See [Sessions](sessions.md) |
+| Spilled tool output | `<data dir>/sessions/<id>/tool-results/` | Also `0600`. A `tool_result` handler that redacts output changes only what the model sees, not raw spilled output files |
 | Memory | `<data dir>/memory/` | Plain Markdown files, written with mode `0600` in a `0700` directory |
 | Recordings | The file named by `VELA_RECORD` | The raw conversation, including every model response and user input. Written with mode `0600`. Do not commit it without reviewing it |
 | Credentials | `~/.vela/auth.json` | API keys and OAuth tokens stored by `/login`, mode `0600` in a `0700` directory. Never share or commit it; `/logout <provider>` removes an entry |

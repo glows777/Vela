@@ -169,6 +169,7 @@ export class DaemonLarkHost {
       const desiredSemanticConfig = larkChatBindingConfig(chat)
       const desiredConfig: Record<string, unknown> = {
         ...desiredSemanticConfig,
+        ...(timezone ? { effectiveTimezone: timezone } : {}),
         managed: true,
         synced: desiredSemanticConfig,
       }

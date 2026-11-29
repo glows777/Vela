@@ -4,7 +4,7 @@ A channel connects a chat service to Vela. The gateway keeps **one shared sessio
 
 This page covers running Vela in a group chat via `vela daemon`. To write a Runtime channel adapter, see [Channels reference](channels-reference.md); it covers the `ChannelAdapter` contract, lifecycle, custom transports, external event subscriptions and SDK host access.
 
-**Enabling a chat means trusting everyone in it with this machine.** Lark gives every member of an enabled chat full access, in the group session and in topics alike: bash, files, memory and extension tools. There is no sandbox or per-member boundary. See [Security](security.md#channel-senders) before enabling a group.
+**Enabling a chat means trusting everyone in it with that chat's execution environment and Vela instance.** Lark gives every member of an enabled chat full access in the group session and in topics alike: bash, files, memory and extension tools. By default (`environment: "local"`), session tools run directly on the host with no local OS sandbox; binding a group to a configured Docker `environment` runs its file and shell tools inside that container while extensions, global memory, and daemon operations remain on the host. There is no per-member boundary. See [Security](security.md#channel-senders) before enabling a group.
 
 ## Topic tool migration
 
@@ -16,7 +16,7 @@ Ask in the conversation that should receive the file, for example “Send me `ou
 
 ## Isolation scope
 
-Each group's workspace is a default path, **not a security sandbox**. Absolute paths, traversal, symlinks, bash, shared extensions and credentials can still reach host resources. Memory/global-write restrictions apply to the memory API, not OS access. Enabled chats remain the trust boundary; topics share their group's workspace and notes, and all groups intentionally read global notes. Vela provides routine workspace/context separation, not hostile-user containment.
+Each group's workspace directory is a default path, **not a security sandbox on its own**. In the default `local` environment, absolute paths, traversal, symlinks, and `bash` reach host files and credentials; binding a group to a Docker `environment` confines its file, search, and `bash` tools to that container, while shared extensions, global memory notes, and daemon operations still execute on the host. Memory/global-write restrictions apply to the memory API, not OS access. Enabled chats remain the instance trust boundary; topics share their group's workspace and notes, and all groups intentionally read global notes.
 
 ## Lark
 

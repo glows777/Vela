@@ -148,7 +148,7 @@ A CHANGELOG migration path must name a type with the same shape as the removed e
 
 [Issue #455](https://github.com/glows777/Vela/issues/455). A run killed in the middle of a tool call left the saved branch without that call's result. Only `continueInterrupted()` reconciled it, so the ordinary follow-up failed with `AI_MissingToolResultsError`: SDK `resume()` then `prompt()`, and the CLI interactive, print, JSON and RPC resume paths. [#460](https://github.com/glows777/Vela/pull/460) moved the existing reconciliation into the normal follow-up path, keeping finished results and refusing to replay unsafe effects. The e2e and the review item landed; this file did not ([#465](https://github.com/glows777/Vela/issues/465)).
 
-An interrupted tool tail must be model-safe before any new user message, not only when a caller remembers `continueInterrupted()`. A recovery change has to consider every resume entry point: CLI interactive, print, JSON, RPC and the SDK prompt path. The mechanism is `test/e2e/resume-prompt-restart.test.ts`, which kills a real run mid-tool and follows up with a normal prompt, and the crash-recovery item in [REVIEW.md](REVIEW.md). This entry adds no new gate.
+An interrupted tool tail must be model-safe before any new user message, not only when a caller invokes explicit recovery. A recovery change has to consider every resume entry point: CLI interactive, print, JSON, and the Runtime/daemon SDK prompt path. The mechanism is `test/e2e/resume-prompt-restart.test.ts`, which kills a real run mid-tool and follows up with a normal prompt, and the crash-recovery item in [REVIEW.md](REVIEW.md). This entry adds no new gate.
 
 ## A product alert shows the reason a person can act on
 

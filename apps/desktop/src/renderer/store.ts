@@ -733,7 +733,8 @@ function applyChannel(
 
 /** Stops the run this session is in, if it still has one. */
 export async function stop(session: Session, report = pageError()) {
-  if (!session.runId) return
+  const runId = session.runId ?? session.waitingRunId
+  if (!runId) return
   try {
     await vela.stop(
       session.channel,
@@ -742,13 +743,12 @@ export async function stop(session: Session, report = pageError()) {
         ...(session.chatId ? { chatId: session.chatId } : {}),
         ...(session.topic ? { rootId: session.topic.rootId } : {}),
       },
-      session.runId,
+      runId,
     )
   } catch (cause) {
     report(errorMessage(cause))
   }
 }
-
 /** Subscribes once and reads the recorded projects and sessions. */
 export async function start() {
   starting ??= (async () => {
