@@ -398,5 +398,70 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
       (ev) => ev.type === 'stream' && ev.value.type === 'text_delta',
     ),
   ).toBe(true)
+
+  // 3. P2 (4730369578): reserveDurable stops hydration live capture so post-commit deltas
+  //    never jump ahead of the queued message_committed lifecycle boundary.
+  const orderedEvents: Event[] = []
+  const orderDispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (ev) => orderedEvents.push(ev),
+  })
+  let releaseSnap!: (items: StreamDeltaEvent[]) => void
+  const snapPromise = orderDispatcher.hydrateSession(
+    's-step',
+    'r-step',
+    () =>
+      new Promise<StreamDeltaEvent[]>((resolve) => {
+        releaseSnap = resolve
+      }),
+  )
+  await new Promise((r) => setTimeout(r, 5))
+  orderDispatcher.reserveDurable('s-step', 10)
+  orderDispatcher.enqueueDelta({
+    type: 'text_delta',
+    sessionId: 's-step',
+    runId: 'r-step',
+    contentIndex: 0,
+    delta: 'next step',
+  })
+  releaseSnap([])
+  await snapPromise
+  await orderDispatcher.enqueueDurable('s-step', 10, async () => {
+    orderedEvents.push({
+      type: 'stream',
+      channel: 'local',
+      value: {
+        type: 'message_committed',
+        sessionId: 's-step',
+        runId: 'r-step',
+        messageId: 'm-prev',
+        role: 'assistant',
+      },
+    })
+  })
+  await new Promise((r) => setTimeout(r, 15))
+  let stepStreams: Record<
+    string,
+    ReturnType<typeof applyStreamEvent>['streams'][string]
+  > = {}
+  let stepMsgs: Record<string, Message[]> = {}
+  for (const ev of orderedEvents) {
+    if (ev.type === 'stream') {
+      ;({ streams: stepStreams, messages: stepMsgs } = applyStreamEvent({
+        streams: stepStreams,
+        messages: stepMsgs,
+        channel: ev.channel,
+        event: ev.value,
+      }))
+    }
+  }
+  expect(orderedEvents.map((e) => e.type === 'stream' && e.value.type)).toEqual(
+    ['run_started', 'message_committed', 'text_delta'],
+  )
+  expect(stepStreams['s-step']?.text).toBe('next step')
+
   hydDispatcher.dispose()
+  orderDispatcher.dispose()
 })

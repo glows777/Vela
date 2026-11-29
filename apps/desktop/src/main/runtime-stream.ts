@@ -533,6 +533,7 @@ export function createSessionStreamDispatcher(deps: {
   return {
     reserveDurable: (sessionId, seq) => {
       if (!canRun()) return
+      hydratingLive.delete(sessionId)
       const key = keyOf(sessionId, seq)
       if (barriers.has(key)) return
       activeBuckets.delete(sessionId)
@@ -594,6 +595,7 @@ export function createSessionStreamDispatcher(deps: {
     },
     enqueueDurable: (sessionId, seq, fn) => {
       if (!canRun()) return Promise.resolve()
+      hydratingLive.delete(sessionId)
       const key = keyOf(sessionId, seq)
       const barrier = barriers.get(key)
       if (barrier) return barrier.deliver(fn)
