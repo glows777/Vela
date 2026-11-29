@@ -95,7 +95,7 @@ See [CLI](https://github.com/glows777/Vela/tree/main/docs/cli.md) for flags, run
 - Automating: [JSON mode](https://github.com/glows777/Vela/tree/main/docs/json.md), [SDK](https://github.com/glows777/Vela/tree/main/docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
 - Serving chats & background service: [channels](https://github.com/glows777/Vela/tree/main/docs/channels.md), [deploy `vela daemon`](https://github.com/glows777/Vela/tree/main/docs/deploy.md) under a dedicated user with systemd
 - Building on Vela: [SDK](https://github.com/glows777/Vela/tree/main/docs/sdk.md), [extensions](https://github.com/glows777/Vela/tree/main/docs/extensions.md), [built-in extensions](https://github.com/glows777/Vela/tree/main/docs/built-in-extensions.md), [MCP servers](https://github.com/glows777/Vela/tree/main/docs/mcp.md), [channel reference](https://github.com/glows777/Vela/tree/main/docs/channels-reference.md), [testing](https://github.com/glows777/Vela/tree/main/docs/testing.md), [session format](https://github.com/glows777/Vela/tree/main/docs/session-format.md)
-- [Security](https://github.com/glows777/Vela/tree/main/docs/security.md): Vela runs local tools with your permissions by default, and supports isolated Docker execution environments. Read this before running it on untrusted input.
+- [Security](https://github.com/glows777/Vela/tree/main/docs/security.md): Local sessions run tools with your permissions by default; configured Docker environments isolate session file/shell tools in a container while extensions and daemon operations still run on the host. Read this before running Vela on untrusted input.
 
 ## Packages
 

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
-import { posix } from 'node:path'
+import { dirname, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ExecutionEnv } from '../../shared/execution.ts'
 import { containerOperations, createDockerRunner } from './container.ts'
@@ -59,10 +59,11 @@ function restrictedAllow(
 
 export function resolveDockerGuestPath(explicit?: string): string {
   if (explicit) return explicit
+  const moduleDir = dirname(fileURLToPath(import.meta.url))
   const candidates = [
-    fileURLToPath(new URL('./guest.cjs', import.meta.url)),
-    fileURLToPath(new URL('../../docker/guest.cjs', import.meta.url)),
-    fileURLToPath(new URL('../../../dist/docker/guest.cjs', import.meta.url)),
+    resolve(moduleDir, 'guest.cjs'),
+    resolve(moduleDir, '../../docker/guest.cjs'),
+    resolve(moduleDir, '../../../dist/docker/guest.cjs'),
   ]
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[1]!
 }

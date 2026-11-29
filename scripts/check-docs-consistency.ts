@@ -316,19 +316,27 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   }
 
   const rootReadmePath = join(root, 'README.md')
+  const pkgManifestPath = join(root, 'packages/vela/package.json')
   const pkgReadmePath = join(root, 'packages/vela/README.md')
-  if (existsSync(rootReadmePath) && existsSync(pkgReadmePath)) {
-    const [rootReadme, pkgReadme] = await Promise.all([
-      readFile(rootReadmePath, 'utf8'),
-      readFile(pkgReadmePath, 'utf8'),
-    ])
-    if (pkgReadme !== renderPackageReadme(rootReadme)) {
-      errors.push(
-        'packages/vela/README.md: out of sync with root README.md (run `bun run build`)',
-      )
-    }
+  let rootReadme: string | undefined
+  if (existsSync(rootReadmePath)) {
+    rootReadme = await readFile(rootReadmePath, 'utf8')
     if (/\bknowledge base\b/i.test(rootReadme)) {
       errors.push('README.md: references removed built-in knowledge base (rag)')
+    }
+  }
+  if (existsSync(pkgManifestPath)) {
+    if (!existsSync(pkgReadmePath)) {
+      errors.push(
+        'packages/vela/README.md: missing tracked package README (run `bun run build`)',
+      )
+    } else if (rootReadme !== undefined) {
+      const pkgReadme = await readFile(pkgReadmePath, 'utf8')
+      if (pkgReadme !== renderPackageReadme(rootReadme)) {
+        errors.push(
+          'packages/vela/README.md: out of sync with root README.md (run `bun run build`)',
+        )
+      }
     }
   }
   const contributingPath = join(root, 'CONTRIBUTING.md')

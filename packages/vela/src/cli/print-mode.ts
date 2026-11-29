@@ -1,5 +1,6 @@
 import type { AgentErrorKind, ImageContent } from '../driver/index.ts'
 import { failureHint } from '../driver/index.ts'
+import type { RuntimeEvent } from '../runtime/events.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { jsonEvent, toJsonLine, writeStdout } from './json-event.ts'
 import type { CliSessionClient } from './runtime-client.ts'
@@ -61,6 +62,51 @@ export async function runPrintMode(options: {
   }
   const observedRuns = new Map<string, ObservedRun>()
   const pendingAutoDenials = new Set<Promise<void>>()
+  let activePromptEventId: string | undefined
+  const bufferedApprovals: Array<
+    Extract<RuntimeEvent, { type: 'approval_requested' }>
+  > = []
+
+  const isHumanInputRequest = (
+    event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
+  ): boolean =>
+    event.toolName === 'wait_for_input' && event.toolCallId === event.approvalId
+
+  const hasStartedPromptRun = (): boolean =>
+    activePromptEventId !== undefined &&
+    [...observedRuns.values()].some((r) =>
+      r.inboxEventIds?.includes(activePromptEventId!),
+    )
+
+  const maybeHandleApprovalRequested = (
+    event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
+  ): void => {
+    const run = observedRuns.get(event.runId)
+    if (!run) return
+    const ownsRun =
+      activePromptEventId !== undefined &&
+      (Boolean(run.inboxEventIds?.includes(activePromptEventId)) ||
+        (run.trigger === 'job' && hasStartedPromptRun()))
+    if (!ownsRun) return
+    run.approvalSummary = event.summary
+    if (!isHumanInputRequest(event)) {
+      run.autoDeniedApproval = true
+      let task!: Promise<void>
+      task = runtime.approvals
+        .resolve({
+          approvalId: event.approvalId,
+          decision: 'denied',
+          reason:
+            'Tool approval requires an interactive session; run vela interactively to confirm.',
+        })
+        .then(() => {})
+        .catch(() => {})
+        .finally(() => {
+          pendingAutoDenials.delete(task)
+        })
+      pendingAutoDenials.add(task)
+    }
+  }
 
   let headerWritten = mode !== 'json'
   const pendingJsonLines: string[] = []
@@ -93,26 +139,10 @@ export async function runPrintMode(options: {
         failed: false,
       })
     } else if (event.type === 'approval_requested') {
-      const run = observedRuns.get(event.runId)
-      if (run) {
-        run.approvalSummary = event.summary
-        if (event.toolName !== 'wait_for_input') {
-          run.autoDeniedApproval = true
-          let task!: Promise<void>
-          task = runtime.approvals
-            .resolve({
-              approvalId: event.approvalId,
-              decision: 'denied',
-              reason:
-                'Tool approval requires an interactive session; run vela interactively to confirm.',
-            })
-            .then(() => {})
-            .catch(() => {})
-            .finally(() => {
-              pendingAutoDenials.delete(task)
-            })
-          pendingAutoDenials.add(task)
-        }
+      if (activePromptEventId === undefined) {
+        bufferedApprovals.push(event)
+      } else {
+        maybeHandleApprovalRequested(event)
       }
     } else if (event.type === 'message_committed') {
       const msg = event.message as { role?: unknown; content?: unknown }
@@ -188,10 +218,20 @@ export async function runPrintMode(options: {
   try {
     for (const [index, message] of messages.entries()) {
       observedRuns.clear()
+      activePromptEventId = undefined
+      bufferedApprovals.length = 0
       const res = await session.prompt(message, {
         images: index === 0 ? options.images : undefined,
       })
       if (!res.handledCommand) {
+        activePromptEventId = res.eventId
+        if (activePromptEventId !== undefined && bufferedApprovals.length > 0) {
+          for (const queued of bufferedApprovals.splice(0)) {
+            maybeHandleApprovalRequested(queued)
+          }
+        } else {
+          bufferedApprovals.length = 0
+        }
         for (;;) {
           await session.waitForSettled()
           if (pendingAutoDenials.size === 0) break

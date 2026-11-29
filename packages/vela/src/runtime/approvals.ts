@@ -290,7 +290,8 @@ export function resolveRuntimeApproval(
       `SELECT id FROM approvals WHERE run_id = ? AND status = 'pending' LIMIT 1`,
       row.run_id,
     )
-    const isWaitForInput = row.tool_name === 'wait_for_input'
+    const isWaitForInput =
+      row.tool_name === 'wait_for_input' && row.tool_call_row_id === null
     const hasPendingToolCalls = Boolean(
       db.get<{ id: string }>(
         `SELECT id FROM vela_tool_calls
@@ -441,7 +442,10 @@ export function resolveWaitForInputOnUserReplyInTx(
   const pending = listRuntimePendingApprovals(db, input.sessionId)
   if (
     pending.length === 0 ||
-    pending.some((item) => item.toolName !== 'wait_for_input')
+    pending.some(
+      (item) =>
+        item.toolName !== 'wait_for_input' || item.toolCallRowId !== null,
+    )
   ) {
     return false
   }

@@ -1,27 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import type { SessionRecord, TimerRecord, VelaRuntime } from '@glows777/vela'
 import type { Request, Routine } from '../shared/bridge.ts'
-
-export function readDesktopLarkSettings(
-  agentDir: string,
-): Record<string, unknown> {
-  try {
-    const configPath = join(agentDir, 'config.json')
-    if (!existsSync(configPath)) return {}
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as {
-      lark?: unknown
-    }
-    return parsed?.lark &&
-      typeof parsed.lark === 'object' &&
-      !Array.isArray(parsed.lark)
-      ? (parsed.lark as Record<string, unknown>)
-      : {}
-  } catch {
-    return {}
-  }
-}
-
 import {
   localRoutineInstant,
   nextOccurrence,
@@ -152,22 +130,34 @@ function normalizeDesktopRoutineSchedule(
 function resolveDesktopRoutineTimezone(
   projectConfig: Record<string, unknown> | null | undefined,
   channel: string,
-  larkSettings: Record<string, unknown>,
+  larkSettings?: Record<string, unknown>,
 ): string {
   return routineTimezone(
     (typeof projectConfig?.timezone === 'string'
       ? projectConfig.timezone
       : undefined) ??
-      (channel === 'lark' && typeof larkSettings.timezone === 'string'
+      (channel === 'lark' && typeof larkSettings?.timezone === 'string'
         ? larkSettings.timezone
         : undefined),
   )
 }
 
+async function assertRoutineChannelHealthy(
+  runtime: VelaRuntime,
+  channel: string,
+): Promise<void> {
+  if (channel !== 'lark') return
+  const statuses = await runtime.channels.list()
+  const larkStatus = statuses.find((s) => s.name === 'lark')
+  if (larkStatus?.error) {
+    throw new Error(larkStatus.error)
+  }
+}
+
 /** Handles desktop Routine CRUD RPCs via `runtime.timers`. */
 export async function handleDesktopRoutineRequest(
   runtime: VelaRuntime,
-  larkSettings: Record<string, unknown>,
+  larkSettings: Record<string, unknown> | undefined,
   request: Extract<
     Request,
     {
@@ -177,22 +167,23 @@ export async function handleDesktopRoutineRequest(
 ) {
   switch (request.method) {
     case 'listRoutines': {
+      await assertRoutineChannelHealthy(runtime, request.channel)
       const { projectId } = await resolveRoutineScope(
         runtime,
         request.channel,
         request.chatId,
-      )
-      const project = await runtime.projects.get(projectId)
-      const timezone = resolveDesktopRoutineTimezone(
-        project?.config,
-        request.channel,
-        larkSettings,
       )
       const timers = await runtime.timers.list({
         projectId,
         kind: 'routine',
         enabledOnly: true,
       })
+      const project = await runtime.projects.get(projectId)
+      const timezone = resolveDesktopRoutineTimezone(
+        project?.config,
+        request.channel,
+        larkSettings,
+      )
       const sessionList = await runtime.sessions.list({ projectId })
       const byId = new Map(sessionList.map((s) => [s.id, s]))
       return {
@@ -204,11 +195,18 @@ export async function handleDesktopRoutineRequest(
       if (request.channel !== 'local' && request.channel !== 'lark') {
         throw new Error(`Unsupported routine channel ${request.channel}`)
       }
+      await assertRoutineChannelHealthy(runtime, request.channel)
       const { projectId, hubSessionId } = await resolveRoutineScope(
         runtime,
         request.channel,
         request.target.chatId,
       )
+      // Trigger daemon config refresh & Lark validation before reading project timezone.
+      await runtime.timers.list({
+        projectId,
+        kind: 'routine',
+        enabledOnly: true,
+      })
       let sessionId: string | null = hubSessionId
       let targetThreadId: string | undefined
       if (request.channel === 'lark') {

@@ -97,7 +97,7 @@ If stdin is piped, its contents are prepended to the first prompt, separated by 
 
 After printing, Vela stays open for background commands and the turns that handle their results. Those turns do not replace the printed answer. JSON mode continues emitting their events. If a background result turn fails, the CLI exits 1; text mode keeps the original answer it already wrote. A background command that reaches its [unattended time limit](built-in-extensions.md#background) is stopped and reports why, so it cannot keep print mode open indefinitely on its own.
 
-Print mode has no UI: confirmation dialogs from extensions answer "no". Extension commands work (`vela -p /memory`), but the CLI's own slash commands such as `/context` or `/model` do not; they are sent to the model as plain text.
+Print mode has no UI: confirmation dialogs from extensions answer "no" and record a denied approval. If a turn pauses for human input (`wait_for_input`), print mode writes the assistant's question to stdout, reports on stderr that the turn is waiting for input, and exits with code 1 so you can continue the session. Extension commands work (`vela -p /memory`), but the CLI's own slash commands such as `/context` or `/model` do not; they are sent to the model as plain text.
 
 ### JSON mode
 

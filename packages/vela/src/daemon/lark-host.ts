@@ -200,9 +200,11 @@ export class DaemonLarkHost {
           const toolsChanged =
             stableJson(existingProject.defaultTools ?? null) !==
             stableJson(desiredTools)
+          const timezoneChanged =
+            (existingProject.config?.timezone ?? undefined) !==
+            (timezone ?? undefined)
           const configChanged =
-            stableJson(existingProject.config ?? null) !==
-            stableJson(desiredProjectConfig)
+            topicModelChanged || topicThinkingChanged || timezoneChanged
           const reconcileFields = {
             location: locationChanged,
             model: modelChanged,
@@ -219,7 +221,11 @@ export class DaemonLarkHost {
               defaultModel: chat.model ?? null,
               defaultThinkingLevel: chat.thinkingLevel ?? null,
               defaultTools: desiredTools,
-              config: desiredProjectConfig,
+              config: {
+                topicModel: chat.topicModel ?? undefined,
+                topicThinkingLevel: chat.topicThinkingLevel ?? undefined,
+                timezone: timezone ?? undefined,
+              },
             })
             if (hasSessionDefaultChange) {
               await this.runtime.reconcileProjectSessions?.(

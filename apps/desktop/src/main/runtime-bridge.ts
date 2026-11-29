@@ -19,14 +19,12 @@ import type {
 import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
-  extractMessageText,
   fetchDesktopMessages,
   toDesktopMessage,
 } from './runtime-history.ts'
 
 export {
   DesktopClientIdTracker,
-  extractMessageText,
   fetchDesktopMessages,
   mapLocalRuntimeEvent,
   toDesktopMessage,
@@ -100,6 +98,10 @@ export function resolveSessionOwnership(
       chatKind: 'quick',
       projectId: null,
     }
+  }
+  const localProject = projectsById?.get(session.projectId)
+  if (localProject?.archived || localProject?.config?.cliImplicit === true) {
+    return undefined
   }
   return {
     channel: 'local',
@@ -630,8 +632,9 @@ export async function openLocalDesktopProject(
     )
     if (existing) {
       if (existing.config?.cliImplicit === true) {
-        const nextConfig = { ...existing.config, cliImplicit: false }
-        await runtime.projects.update(existing.id, { config: nextConfig })
+        await runtime.projects.update(existing.id, {
+          config: { cliImplicit: undefined },
+        })
       }
       return {
         id: existing.id,

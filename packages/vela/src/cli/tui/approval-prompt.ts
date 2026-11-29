@@ -1,21 +1,85 @@
 import type { SelectItem, Terminal } from '@earendil-works/pi-tui'
+import type { ApprovalRecord } from '../../runtime/approvals.ts'
 import type { RuntimeEvent } from '../../runtime/events.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { copyToClipboard } from '../clipboard.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
-import { errorMessage, lastAnswer } from './components.ts'
+import { errorMessage, lastAnswer, oneLine, sanitize } from './components.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveApprovalHost {
   readonly runtime: VelaRuntime
+  readonly abortSignal?: AbortSignal
   getSession(): CliSessionClient | undefined
   isShuttingDown(): boolean
   select(
     title: string,
     items: SelectItem[],
     selected?: string,
+    signal?: AbortSignal,
   ): Promise<string | undefined>
   addNotice(text: string, level?: LogLevel | 'dim', raw?: boolean): void
+}
+
+function isHumanInputApproval(item: ApprovalRecord): boolean {
+  return item.toolName === 'wait_for_input' && item.toolCallRowId === null
+}
+
+function isHumanInputApprovalEvent(
+  event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
+): boolean {
+  return (
+    event.toolName === 'wait_for_input' && event.toolCallId === event.approvalId
+  )
+}
+
+function cleanText(value: string, maxLen = 200): string {
+  return sanitize(oneLine(value)).slice(0, maxLen)
+}
+
+function watchApprovalLifecycle(
+  runtime: VelaRuntime,
+  sessionId: string,
+  approvalId: string,
+  runId: string,
+  parentSignal?: AbortSignal,
+): {
+  signal: AbortSignal
+  wasExternallyClosed: () => boolean
+  cleanup: () => void
+} {
+  const controller = new AbortController()
+  let externallyClosed = false
+  const closeExternally = () => {
+    if (controller.signal.aborted) return
+    externallyClosed = true
+    controller.abort()
+  }
+  if (parentSignal?.aborted) {
+    closeExternally()
+  } else {
+    parentSignal?.addEventListener('abort', closeExternally, { once: true })
+  }
+  const unsub = runtime.events.subscribe((ev) => {
+    if (ev.sessionId !== sessionId) return
+    if (ev.type === 'approval_resolved' && ev.approvalId === approvalId) {
+      closeExternally()
+    } else if (
+      ev.type === 'run_finished' &&
+      ev.runId === runId &&
+      ev.status !== 'waiting_human'
+    ) {
+      closeExternally()
+    }
+  })
+  return {
+    signal: controller.signal,
+    wasExternallyClosed: () => externallyClosed,
+    cleanup: () => {
+      unsub()
+      parentSignal?.removeEventListener('abort', closeExternally)
+    },
+  }
 }
 
 export async function promptToolApprovalInTui(
@@ -23,22 +87,52 @@ export async function promptToolApprovalInTui(
   event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
 ): Promise<void> {
   if (host.isShuttingDown()) return
-  if (event.toolName === 'wait_for_input') {
+  if (isHumanInputApprovalEvent(event)) {
+    // Actionable reply notice is shown when the run settles into waiting_human
+    // after streaming its question, avoiding steering into an active run.
+    return
+  }
+  const safeTool = cleanText(event.toolName, 64)
+  const safeSummary = cleanText(event.summary, 240)
+  host.addNotice(`[Approval requested] ${safeTool}: ${safeSummary}`, 'warning')
+  const watch = watchApprovalLifecycle(
+    host.runtime,
+    event.sessionId,
+    event.approvalId,
+    event.runId,
+    host.abortSignal,
+  )
+  let choice: string | undefined
+  try {
+    choice = await host.select(
+      `Approve tool "${safeTool}"?`,
+      [
+        { value: 'approved', label: 'Approve' },
+        { value: 'denied', label: 'Deny' },
+        { value: 'cancelled', label: 'Cancel run' },
+      ],
+      'denied',
+      watch.signal,
+    )
+  } finally {
+    watch.cleanup()
+  }
+  if (host.isShuttingDown() || watch.wasExternallyClosed()) return
+  if (choice === undefined) {
     host.addNotice(
-      `[Waiting for input] ${event.summary} (reply in the editor, or press Esc to cancel)`,
+      'Approval left pending — run /approve to decide, or press Esc to stop the run',
       'dim',
     )
     return
   }
-  const choice = await host.select(
-    `Approve ${event.toolName}? ${event.summary}`,
-    [
-      { value: 'approved', label: 'Approve' },
-      { value: 'denied', label: 'Deny' },
-    ],
-    'denied',
-  )
-  if (host.isShuttingDown()) return
+  if (choice === 'cancelled') {
+    await host.runtime
+      .stop(event.sessionId, 'Cancelled by user', {
+        expectedRunId: event.runId,
+      })
+      .catch((err) => host.addNotice(errorMessage(err), 'error'))
+    return
+  }
   const decision = choice === 'approved' ? 'approved' : 'denied'
   await host.runtime.approvals
     .resolve({
@@ -55,14 +149,24 @@ export async function approvePendingCommand(
 ): Promise<void> {
   const session = host.getSession()
   if (!session) return
-  const pending = await host.runtime.approvals.list(session.id)
+  const allPending = await host.runtime.approvals.list(session.id)
+  const pending = allPending.filter((item) => !isHumanInputApproval(item))
   if (pending.length === 0) {
-    host.addNotice('No pending approvals for this session', 'dim')
+    if (allPending.length > 0) {
+      host.addNotice(
+        'Session is waiting for your reply in the editor (or press Esc to stop the run)',
+        'dim',
+      )
+    } else {
+      host.addNotice('No pending approvals for this session', 'dim')
+    }
     return
   }
   const normalized = args.trim().toLowerCase()
   for (const item of pending) {
-    let decision: 'approved' | 'denied' | 'cancelled'
+    const safeTool = cleanText(item.toolName, 64)
+    const safeSummary = cleanText(item.summary, 240)
+    let decision: 'approved' | 'denied' | 'cancelled' | undefined
     if (
       normalized === 'yes' ||
       normalized === 'y' ||
@@ -78,24 +182,72 @@ export async function approvePendingCommand(
     } else if (normalized === 'cancel') {
       decision = 'cancelled'
     } else {
-      const picked = await host.select(
-        `Approve ${item.toolName}? ${item.summary}`,
-        [
-          { value: 'approved', label: 'Approve' },
-          { value: 'denied', label: 'Deny' },
-          { value: 'cancelled', label: 'Cancel run' },
-        ],
-        'denied',
+      host.addNotice(
+        `[Pending approval] ${safeTool}: ${safeSummary}`,
+        'warning',
       )
+      const watch = watchApprovalLifecycle(
+        host.runtime,
+        session.id,
+        item.id,
+        item.runId,
+        host.abortSignal,
+      )
+      let picked: string | undefined
+      try {
+        picked = await host.select(
+          `Approve tool "${safeTool}"?`,
+          [
+            { value: 'approved', label: 'Approve' },
+            { value: 'denied', label: 'Deny' },
+            { value: 'cancelled', label: 'Cancel run' },
+          ],
+          'denied',
+          watch.signal,
+        )
+      } finally {
+        watch.cleanup()
+      }
+      if (host.isShuttingDown() || watch.wasExternallyClosed()) return
+      if (picked === undefined) {
+        host.addNotice(
+          'Approval left pending — run /approve to decide, or press Esc to stop the run',
+          'dim',
+        )
+        return
+      }
       decision =
         picked === 'approved' || picked === 'cancelled' ? picked : 'denied'
+    }
+    if (decision === 'cancelled') {
+      await host.runtime.stop(session.id, 'Cancelled by user', {
+        expectedRunId: item.runId,
+      })
+      host.addNotice(`Run cancelled (${safeTool})`, 'dim')
+      return
     }
     await host.runtime.approvals.resolve({
       approvalId: item.id,
       decision,
       ...(decision === 'denied' ? { reason: 'Denied by user' } : {}),
     })
-    host.addNotice(`Approval ${decision}: ${item.toolName}`, 'dim')
+    host.addNotice(`Approval ${decision}: ${safeTool}`, 'dim')
+  }
+}
+
+export async function notifyWaitingHumanInTui(
+  runtime: VelaRuntime,
+  sessionId: string,
+  runId: string,
+  addNotice: (text: string, level?: LogLevel | 'dim', raw?: boolean) => void,
+): Promise<void> {
+  const pending = await runtime.approvals.list(sessionId).catch(() => [])
+  for (const item of pending) {
+    if (item.runId !== runId || !isHumanInputApproval(item)) continue
+    addNotice(
+      `[Waiting for input] ${cleanText(item.summary, 240)} (reply in the editor, or press Esc to cancel)`,
+      'dim',
+    )
   }
 }
 
@@ -106,14 +258,16 @@ export async function notifyResumedApprovalsInTui(
 ): Promise<void> {
   const pending = await runtime.approvals.list(sessionId).catch(() => [])
   for (const item of pending) {
-    if (item.toolName === 'wait_for_input') {
+    const safeTool = cleanText(item.toolName, 64)
+    const safeSummary = cleanText(item.summary, 240)
+    if (isHumanInputApproval(item)) {
       addNotice(
-        `[Waiting for input] ${item.summary} (reply in the editor, or press Esc to cancel)`,
+        `[Waiting for input] ${safeSummary} (reply in the editor, or press Esc to cancel)`,
         'dim',
       )
     } else {
       addNotice(
-        `[Pending approval] ${item.toolName}: ${item.summary} (run /approve to review, or press Esc to cancel)`,
+        `[Pending approval] ${safeTool}: ${safeSummary} (run /approve to review, or press Esc to cancel)`,
         'warning',
       )
     }

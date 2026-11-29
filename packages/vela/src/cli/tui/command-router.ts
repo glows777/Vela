@@ -12,6 +12,8 @@ import type { LogLevel } from './types.ts'
 export interface InteractiveSubmitHost {
   readonly runtime: VelaRuntime
   readonly session: CliSessionClient | undefined
+  readonly sessionAbortSignal?: AbortSignal
+  readonly isShuttingDown?: () => boolean
   readonly cwd: string
   readonly agentDir?: string
   readonly newSessionId: () => string
@@ -39,6 +41,7 @@ export interface InteractiveSubmitHost {
     title: string,
     items: SelectItem[],
     selected?: string,
+    signal?: AbortSignal,
   ): Promise<string | undefined>
   authHost(): Parameters<typeof loginCommand>[0]
   treeHost(): Parameters<typeof treeCommand>[0]
@@ -92,8 +95,9 @@ export async function submitInteractiveInput(
       await approvePendingCommand(
         {
           runtime: host.runtime,
+          abortSignal: host.sessionAbortSignal,
           getSession: () => host.session,
-          isShuttingDown: () => false,
+          isShuttingDown: () => host.isShuttingDown?.() ?? false,
           select: host.select,
           addNotice: host.addNotice,
         },

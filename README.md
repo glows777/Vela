@@ -95,7 +95,7 @@ See [CLI](docs/cli.md) for flags, run modes and keys.
 - Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
 - Serving chats & background service: [channels](docs/channels.md), [deploy `vela daemon`](docs/deploy.md) under a dedicated user with systemd
 - Building on Vela: [SDK](docs/sdk.md), [extensions](docs/extensions.md), [built-in extensions](docs/built-in-extensions.md), [MCP servers](docs/mcp.md), [channel reference](docs/channels-reference.md), [testing](docs/testing.md), [session format](docs/session-format.md)
-- [Security](docs/security.md): Vela runs local tools with your permissions by default, and supports isolated Docker execution environments. Read this before running it on untrusted input.
+- [Security](docs/security.md): Local sessions run tools with your permissions by default; configured Docker environments isolate session file/shell tools in a container while extensions and daemon operations still run on the host. Read this before running Vela on untrusted input.
 
 ## Packages
 

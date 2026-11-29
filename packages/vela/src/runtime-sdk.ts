@@ -36,9 +36,12 @@ import {
   checkPendingLarkOutboxDeliveries,
   createLazyRuntimeMcpAdapter,
   createSpecialModelResolver,
+  enrichProjectWithLarkTimezone,
+  isLarkBoundProject,
   isLarkExtensionDisabled,
   mergeExtensionConfig,
   seedEphemeralDbFromOwner,
+  trySteerSessionInboxEvent,
 } from './runtime-sdk-helpers.ts'
 import type {
   CreateRuntimeOptions,
@@ -191,75 +194,24 @@ export function createRuntime(
         ) => boolean)
       | undefined
 
-    const engine = new VelaRuntimeEngine({
+    const engine: VelaRuntimeEngine = new VelaRuntimeEngine({
       db,
       agentDir,
       environments,
       drivers: options.drivers,
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
-      trySteerInboxEvent: async (sid, inboxEventId, text, images) => {
-        const sessionRow = db.get<{ driver: string | null }>(
-          'SELECT driver FROM sessions WHERE id = ?',
+      trySteerInboxEvent: (sid, inboxEventId, text, images): Promise<boolean> =>
+        trySteerSessionInboxEvent({
+          db,
           sid,
-        )
-        const driverName = sessionRow?.driver ?? 'vela'
-        if (driverName !== 'vela') {
-          const reserved = db.run(
-            `UPDATE inbox_events
-             SET status = 'processing'
-             WHERE id = ? AND status = 'pending'`,
-            inboxEventId,
-          )
-          if (reserved.changes === 0) return false
-          let accepted = false
-          try {
-            accepted = await engine.steerSession(sid, text, images, true)
-          } catch (error) {
-            db.run(
-              `UPDATE inbox_events
-               SET status = 'pending'
-               WHERE id = ? AND status = 'processing' AND run_id IS NULL`,
-              inboxEventId,
-            )
-            throw error
-          }
-          if (!accepted) {
-            db.run(
-              `UPDATE inbox_events
-               SET status = 'pending'
-               WHERE id = ? AND status = 'processing' AND run_id IS NULL`,
-              inboxEventId,
-            )
-            return false
-          }
-          const now = new Date().toISOString()
-          db.transaction(() => {
-            db.run(
-              `UPDATE inbox_events
-               SET status = 'done', processed_at = COALESCE(processed_at, ?)
-               WHERE id = ? AND status = 'processing'`,
-              now,
-              inboxEventId,
-            )
-            db.run(
-              'UPDATE sessions SET followup_streak = 0, updated_at = ? WHERE id = ?',
-              now,
-              sid,
-            )
-          })
-          return true
-        }
-        if (!trySteerDriverInboxEvent?.(sid, inboxEventId, text, images)) {
-          return false
-        }
-        db.run(
-          'UPDATE sessions SET followup_streak = 0, updated_at = ? WHERE id = ?',
-          new Date().toISOString(),
-          sid,
-        )
-        return true
-      },
+          inboxEventId,
+          text,
+          images,
+          steerEngineSession: (s, t, img, skip): Promise<boolean> =>
+            engine.steerSession(s, t, img, skip),
+          trySteerDriverInboxEvent,
+        }),
       logger,
     })
 
@@ -477,7 +429,12 @@ export function createRuntime(
       reloadConfig: () => reloadConfigInternal(true),
       projects: {
         list: async (opts) => engine.projects.list(opts),
-        get: async (id) => engine.projects.get(id),
+        get: async (id) =>
+          enrichProjectWithLarkTimezone(
+            db,
+            engine.projects.get(id),
+            currentLarkConfig.lark,
+          ),
         getByCwd: async (cwd) => engine.projects.getByCwd(cwd),
         create: async (input) => engine.projects.create(input),
         update: async (id, patch) => engine.projects.update(id, patch),
@@ -608,8 +565,28 @@ export function createRuntime(
         resolve: async (input) => engine.resolveApproval(input),
       },
       timers: {
-        list: async (filter) => engine.timers.list(filter),
-        createRoutine: async (input) => engine.timers.createRoutine(input),
+        list: async (filter) => {
+          await maybeRefreshConfig()
+          if (
+            currentLarkConfig.larkError &&
+            isLarkBoundProject(db, filter?.projectId)
+          ) {
+            throw new Error(currentLarkConfig.larkError)
+          }
+          return engine.timers.list(filter)
+        },
+        createRoutine: async (input) => {
+          await maybeRefreshConfig()
+          if (
+            currentLarkConfig.larkError &&
+            (input.channel === 'lark' ||
+              input.target?.channel === 'lark' ||
+              isLarkBoundProject(db, input.projectId))
+          ) {
+            throw new Error(currentLarkConfig.larkError)
+          }
+          return engine.timers.createRoutine(input)
+        },
         createFollowup: async (input) => engine.timers.createFollowup(input),
         update: async (id, patch) => engine.timers.update(id, patch),
         delete: async (id, filter) => engine.timers.delete(id, filter),

@@ -21,7 +21,7 @@ export interface InteractiveEventHost {
   addNotice(text: string, level?: 'info' | 'warning' | 'error' | 'dim'): void
   setShownError(error: string | undefined): void
   movePendingBash(): void
-  onRunFinished(): void
+  onRunFinished(event: Extract<RuntimeEvent, { type: 'run_finished' }>): void
   onApprovalRequested?(
     event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
   ): void
@@ -193,7 +193,7 @@ export function handleRuntimeEventForTui(
           'error',
         )
       }
-      host.onRunFinished()
+      host.onRunFinished(event)
       break
     }
   }

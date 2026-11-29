@@ -334,22 +334,31 @@ export function createRuntimeControl(
         state.reloadable.defaultThinkingLevel = next.defaultThinkingLevel
       }
       state.sessionResourceSnapshots.clear()
-      const cachedRunners = [...state.sessionRunners.values()]
-      state.sessionRunners.clear()
-      await Promise.all(
-        cachedRunners.map((entry) => retireOrDisposeCachedRunner(entry)),
-      )
+      const retireAllSessionRunners = async () => {
+        const cachedRunners = [...state.sessionRunners.values()]
+        state.sessionRunners.clear()
+        await Promise.all(
+          cachedRunners.map((entry) => retireOrDisposeCachedRunner(entry)),
+        )
+      }
+      await retireAllSessionRunners()
       await state.extHost.reload({
         configured: state.reloadable.extensions,
         explicit: state.options.explicitExtensions,
         extensionConfig: state.reloadable.extensionConfig ?? {},
         unregisterProviders: false,
       })
+      await retireAllSessionRunners()
       await state.extHost.drainPendingShutdowns()
     },
 
     invalidateSessionResources(sessionId: string): void {
       state.sessionResourceSnapshots.delete(sessionId)
+      const cachedRunner = state.sessionRunners.get(sessionId)
+      if (cachedRunner) {
+        state.sessionRunners.delete(sessionId)
+        void retireOrDisposeCachedRunner(cachedRunner)
+      }
     },
 
     async configure(

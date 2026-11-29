@@ -255,54 +255,69 @@ export class ProjectStore {
   }
 
   update(id: string, patch: UpdateProjectInput): ProjectRecord {
-    const existing = this.get(id)
-    if (!existing) throw new Error(`Project ${id} not found`)
-    const now = new Date().toISOString()
-    this.db.run(
-      `UPDATE projects
-       SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,
-           default_location_json = ?, default_model = ?, default_thinking_level = ?,
-           default_tools_json = ?, config_json = ?, archived = ?, updated_at = ?
-       WHERE id = ?`,
-      patch.name ?? existing.name,
-      patch.cwd !== undefined ? patch.cwd : existing.cwd,
-      patch.dataDir !== undefined ? patch.dataDir : existing.dataDir,
-      patch.hubSessionId !== undefined
-        ? patch.hubSessionId
-        : existing.hubSessionId,
-      patch.defaultDriver ?? existing.defaultDriver,
-      patch.defaultLocation !== undefined
-        ? patch.defaultLocation
-          ? JSON.stringify(patch.defaultLocation)
-          : null
-        : existing.defaultLocation
-          ? JSON.stringify(existing.defaultLocation)
-          : null,
-      patch.defaultModel !== undefined
-        ? patch.defaultModel
-        : existing.defaultModel,
-      patch.defaultThinkingLevel !== undefined
-        ? patch.defaultThinkingLevel
-        : existing.defaultThinkingLevel,
-      patch.defaultTools !== undefined
-        ? patch.defaultTools
-          ? JSON.stringify(patch.defaultTools)
-          : null
-        : existing.defaultTools
-          ? JSON.stringify(existing.defaultTools)
-          : null,
-      patch.config !== undefined
-        ? patch.config
-          ? JSON.stringify(patch.config)
-          : null
-        : existing.config
+    return this.db.transaction(() => {
+      const existing = this.get(id)
+      if (!existing) throw new Error(`Project ${id} not found`)
+      const now = new Date().toISOString()
+      let nextConfigJson: string | null
+      if (patch.config === null) {
+        nextConfigJson = null
+      } else if (patch.config !== undefined) {
+        const merged: Record<string, unknown> = { ...(existing.config ?? {}) }
+        for (const [key, val] of Object.entries(patch.config)) {
+          if (val === undefined) {
+            delete merged[key]
+          } else {
+            merged[key] = val
+          }
+        }
+        nextConfigJson =
+          Object.keys(merged).length > 0 ? JSON.stringify(merged) : null
+      } else {
+        nextConfigJson = existing.config
           ? JSON.stringify(existing.config)
-          : null,
-      (patch.archived ?? existing.archived) ? 1 : 0,
-      now,
-      id,
-    )
-    return this.get(id)!
+          : null
+      }
+      this.db.run(
+        `UPDATE projects
+         SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,
+             default_location_json = ?, default_model = ?, default_thinking_level = ?,
+             default_tools_json = ?, config_json = ?, archived = ?, updated_at = ?
+         WHERE id = ?`,
+        patch.name ?? existing.name,
+        patch.cwd !== undefined ? patch.cwd : existing.cwd,
+        patch.dataDir !== undefined ? patch.dataDir : existing.dataDir,
+        patch.hubSessionId !== undefined
+          ? patch.hubSessionId
+          : existing.hubSessionId,
+        patch.defaultDriver ?? existing.defaultDriver,
+        patch.defaultLocation !== undefined
+          ? patch.defaultLocation
+            ? JSON.stringify(patch.defaultLocation)
+            : null
+          : existing.defaultLocation
+            ? JSON.stringify(existing.defaultLocation)
+            : null,
+        patch.defaultModel !== undefined
+          ? patch.defaultModel
+          : existing.defaultModel,
+        patch.defaultThinkingLevel !== undefined
+          ? patch.defaultThinkingLevel
+          : existing.defaultThinkingLevel,
+        patch.defaultTools !== undefined
+          ? patch.defaultTools
+            ? JSON.stringify(patch.defaultTools)
+            : null
+          : existing.defaultTools
+            ? JSON.stringify(existing.defaultTools)
+            : null,
+        nextConfigJson,
+        (patch.archived ?? existing.archived) ? 1 : 0,
+        now,
+        id,
+      )
+      return this.get(id)!
+    })
   }
 
   private assertDeletableSessions(sessionIds: readonly string[]): void {

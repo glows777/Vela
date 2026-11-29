@@ -374,10 +374,18 @@ function repairV1InboxAndSubscriptions(db: VelaDatabase): void {
   }
 }
 
-function isSqliteCantOpenError(error: unknown): boolean {
+function isSqliteReadonlyShmError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const errcode = (error as { errcode?: unknown }).errcode
-  return errcode === 14 || /unable to open database file/i.test(error.message)
+  if (
+    typeof errcode === 'number' &&
+    ((errcode & 0xff) === 14 || errcode === 1544 || errcode === 8)
+  ) {
+    return true
+  }
+  return /unable to open database file|attempt to write a readonly database/i.test(
+    error.message,
+  )
 }
 
 function initializeOpenedDatabase(
@@ -473,7 +481,7 @@ export function openDatabase(options: OpenDatabaseOptions): VelaDatabase {
     if (
       readonly &&
       !isMemory &&
-      isSqliteCantOpenError(error) &&
+      isSqliteReadonlyShmError(error) &&
       existsSync(options.path) &&
       !existsSync(`${options.path}-wal`) &&
       !existsSync(`${options.path}-shm`)

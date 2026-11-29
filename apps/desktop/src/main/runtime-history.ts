@@ -242,7 +242,9 @@ function compareMessagesChronological(
 }
 
 interface CachedSessionFailures {
+  createdAt: string
   afterSeq: number | undefined
+  firstSeq: number | undefined
   byId: Map<string, Message>
 }
 
@@ -251,9 +253,23 @@ const sessionFailuresByRuntime = new WeakMap<
   Map<string, CachedSessionFailures>
 >()
 
+export function evictSessionFailureCache(
+  runtime: VelaRuntime,
+  sessionId?: string,
+): void {
+  const perRuntime = sessionFailuresByRuntime.get(runtime)
+  if (!perRuntime) return
+  if (sessionId === undefined) {
+    perRuntime.clear()
+    return
+  }
+  perRuntime.delete(sessionId)
+}
+
 async function listAllSessionFailureMessages(
   runtime: VelaRuntime,
   sessionId: string,
+  sessionCreatedAt: string,
   afterFailAt?: { createdAt: string; id: string } | null,
 ): Promise<Message[]> {
   if (afterFailAt === null) return []
@@ -263,9 +279,28 @@ async function listAllSessionFailureMessages(
     sessionFailuresByRuntime.set(runtime, perRuntime)
   }
   let cached = perRuntime.get(sessionId)
-  if (!cached) {
-    cached = { afterSeq: undefined, byId: new Map() }
+  if (!cached || cached.createdAt !== sessionCreatedAt) {
+    cached = {
+      createdAt: sessionCreatedAt,
+      afterSeq: undefined,
+      firstSeq: undefined,
+      byId: new Map(),
+    }
     perRuntime.set(sessionId, cached)
+  } else if (cached.firstSeq !== undefined && cached.byId.size > 0) {
+    // Guard against external delete + same-millisecond session recreation cascading old events.
+    const probe = await runtime.events
+      .list({ sessionId, afterSeq: cached.firstSeq - 1, limit: 1 })
+      .catch(() => undefined)
+    if (probe !== undefined && probe[0]?.seq !== cached.firstSeq) {
+      cached = {
+        createdAt: sessionCreatedAt,
+        afterSeq: undefined,
+        firstSeq: undefined,
+        byId: new Map(),
+      }
+      perRuntime.set(sessionId, cached)
+    }
   }
   while (true) {
     const page: RuntimeEvent[] = await runtime.events
@@ -276,6 +311,7 @@ async function listAllSessionFailureMessages(
       })
       .catch(() => [])
     for (const evt of page) {
+      cached.firstSeq ??= evt.seq
       if (evt.type === 'session_reset') {
         cached.byId.clear()
         continue
@@ -314,7 +350,7 @@ const LARK_APP_AUTHOR_NAME = 'Vela app'
 async function resolveMessageSource(
   runtime: VelaRuntime,
   sessionId: string,
-): Promise<'local' | 'lark'> {
+): Promise<{ source: 'local' | 'lark'; createdAt: string }> {
   const session = await runtime.sessions.get(sessionId)
   if (!session) {
     throw new Error(`Session ${sessionId} not found`)
@@ -335,7 +371,7 @@ async function resolveMessageSource(
     if (!larkChannelEnabled || !anyBinding.enabled || !root?.enabled) {
       throw new Error(`Unknown or disabled Lark chat for session ${sessionId}`)
     }
-    return 'lark'
+    return { source: 'lark', createdAt: session.createdAt }
   }
   const larkProjectIds = new Set(
     bindings.map((b) => b.projectId).filter((id): id is string => Boolean(id)),
@@ -350,12 +386,12 @@ async function resolveMessageSource(
         (b) => b.projectId === project.id && !b.threadId && b.enabled,
       )
       if (larkChannelEnabled && root && project.hubSessionId === sessionId) {
-        return 'lark'
+        return { source: 'lark', createdAt: session.createdAt }
       }
       throw new Error(`Unknown or disabled Lark session ${sessionId}`)
     }
   }
-  return 'local'
+  return { source: 'local', createdAt: session.createdAt }
 }
 
 /**
@@ -368,7 +404,10 @@ export async function fetchDesktopMessages(
     | ReadonlyMap<string, string>
     | Pick<DesktopClientIdTracker, 'getForMessage'>,
 ): Promise<{ messages: Message[]; nextCursor?: string }> {
-  const source = await resolveMessageSource(runtime, input.sessionId)
+  const { source, createdAt: sessionCreatedAt } = await resolveMessageSource(
+    runtime,
+    input.sessionId,
+  )
   if (source === 'lark') {
     const page = await runtime.sessions.messages({
       sessionId: input.sessionId,
@@ -439,6 +478,7 @@ export async function fetchDesktopMessages(
   const failures = await listAllSessionFailureMessages(
     runtime,
     input.sessionId,
+    sessionCreatedAt,
     decoded.failAt,
   )
 

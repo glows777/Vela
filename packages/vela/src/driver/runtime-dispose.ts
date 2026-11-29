@@ -30,6 +30,7 @@ export interface CachedSessionRunner {
   runner: ExtensionRunner
   registry: ToolRegistry
   errors: string[]
+  hostSnapshot: { superseded: boolean }
   releaseHost: () => void
   started: boolean
   lastView?: ExtensionSession
@@ -112,7 +113,8 @@ export async function releaseCachedSessionRunner(
   entry: CachedSessionRunner,
 ): Promise<void> {
   entry.refs = Math.max(0, entry.refs - 1)
-  if (entry.retired && entry.refs === 0) {
+  if ((entry.retired || entry.hostSnapshot.superseded) && entry.refs === 0) {
+    entry.retired = true
     await disposeCachedSessionRunner(entry)
   }
 }

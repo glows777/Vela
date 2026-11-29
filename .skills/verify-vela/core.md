@@ -35,7 +35,7 @@ try {
 }
 ```
 
-For checks, `createTestVela()` wraps this with a temp cwd, seeded files and helpers (`run`, `eventsOf`, `eventTypes`, `lastAssistantText`, `messages`, `model.calls`, `exists`, `readFile`):
+For driver-level checks, the retained compatibility harness `createTestVela()` (`@glows777/vela/testing` / `test/support/vela.ts`) wraps a temp cwd, seeded files and helpers (`run`, `eventsOf`, `eventTypes`, `lastAssistantText`, `messages`, `model.calls`, `exists`, `readFile`):
 
 ```ts
 const t = createTestVela({ files: { 'a.txt': 'A' }, responses: [fauxToolCall('read', { path: 'a.txt' }), (req) => fauxText(`saw ${req.toolResults[0].output}`)] })
@@ -52,7 +52,7 @@ Write a script in the run's `work/` that imports `$REPO/packages/vela/src/index.
 
 | Behavior | Recipe | Check | Covered in |
 |---|---|---|---|
-| One turn | `responses: [fauxText('hi')]`, `t.run('x')` | Events start `agent_start`, end `agent_settled`; 2 messages; `sessions/default/transcript.jsonl` exists | e2e/basic |
+| One turn | `responses: [fauxText('hi')]`, `t.run('x')` | Events start `agent_start`, end `agent_settled`; 2 messages persisted in SQLite `vela.db` | e2e/basic |
 | Parallel tools | `[[call('read',{path:'a.txt'}), call('read',{path:'b.txt'})], fauxText('ok')]` | `t.model.calls[1].toolResults.length === 2` | e2e/tools |
 | Retry | `[fauxError('429 Too Many Requests'), fauxText('ok')]` | One `auto_retry_start`, answer `ok` | e2e/resilience |
 | No retry on 4xx | `[fauxError('400 Bad Request: …')]` | `run` rejects with the 400; no `auto_retry_start` | e2e/resilience |
@@ -74,7 +74,7 @@ Write a script in the run's `work/` that imports `$REPO/packages/vela/src/index.
 | Tool image results | Run `examples/sdk/06-tool-images.ts`; call read on a misleading image extension; replace tool content in a hook; change to a text-only model, dispose and resume | Canonical inline image, post-hook resize, text-only omission, resumed vision image; no base64 in caption files or summary text | e2e/tool-images, e2e/tool-image-file-limits, e2e/tool-image-providers |
 | Session cwd | `proj-b/AGENTS.md` exists; `runtime.sessions.create({ location: { environment: 'local', cwd: 'proj-b' } })`; faux `write` `out.txt`, then `(req) => fauxText(req.system.includes('<B rule>') ? 'yes' : 'no')` | `proj-b/out.txt` exists and the Vela cwd has no `out.txt`; the system prompt carries proj-b's AGENTS.md | e2e/session-cwd |
 | Many sessions | `Promise.all([runtime.prompt(a, ...), runtime.prompt(b, ...)])` | Separate histories | e2e/sessions |
-| User bash, dispose | `runtime.sessions.bash(sid, 'echo X')`, then `prompt` | `exitCode` 0; `runtime` operations fail after `dispose()` | e2e/user-bash, e2e/disposal |
+| User bash, dispose | `runtime.sessions.execBash(sid, 'echo X')`, then `prompt` | `exitCode` 0; `runtime` operations fail after `dispose()` | e2e/user-bash, e2e/disposal |
 
 Beyond this table: channels and guests are in [journeys.md](journeys.md#sdk-sdk-channels); memory and MCP in their e2e files.
 

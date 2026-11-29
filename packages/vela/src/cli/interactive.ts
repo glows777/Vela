@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -25,12 +24,14 @@ import { formatContextFileList, headerSessionLabel } from './status-display.ts'
 import {
   copyLastAnswerInTui,
   notifyResumedApprovalsInTui,
+  notifyWaitingHumanInTui,
   promptToolApprovalInTui,
 } from './tui/approval-prompt.ts'
+import { runUserBashInTui } from './tui/background.ts'
 import { ChatLog } from './tui/chat-log.ts'
 import { submitInteractiveInput } from './tui/command-router.ts'
 import { commandCompletions, HOTKEYS } from './tui/commands.ts'
-import { errorMessage, oneLine, sanitize } from './tui/components.ts'
+import { errorMessage, oneLine } from './tui/components.ts'
 import { keyLabel, VelaEditor } from './tui/editor.ts'
 import {
   handleRuntimeDeltaForTui,
@@ -47,7 +48,10 @@ import { StartupHeader } from './tui/logo.ts'
 import { captureCliLogs } from './tui/logs.ts'
 import { isModelUsable } from './tui/model-availability.ts'
 import { cycleModel, pickModel, selectModel } from './tui/model-selector.ts'
-import { prepareInteractiveSession } from './tui/session-open.ts'
+import {
+  pickSavedSessionInTui,
+  prepareInteractiveSession,
+} from './tui/session-open.ts'
 import { setupWizard } from './tui/setup-wizard.ts'
 import { StatusLine } from './tui/status-line.ts'
 import { registerInteractiveSignalHandlers } from './tui/terminal-signals.ts'
@@ -82,6 +86,7 @@ export class InteractiveMode {
     return this.shuttingDown
   }
   private readonly setupAbort = new AbortController()
+  private sessionDialogAbort = new AbortController()
   setupSummary?: string
   readonly tui: TuiAltScreen
   private readonly terminal: Terminal
@@ -155,12 +160,21 @@ export class InteractiveMode {
         this.shownError = err
       },
       movePendingBash: this.movePendingBash.bind(this),
-      onRunFinished: () => {
+      onRunFinished: (event) => {
         if (!this.session || this.shuttingDown) return
+        const sid = this.session.id
         void this.session
           .refresh()
-          .then(() => {
+          .then(async () => {
             this.updatePending()
+            if (event.status === 'waiting_human') {
+              await notifyWaitingHumanInTui(
+                this.runtime,
+                sid,
+                event.runId,
+                this.addNotice.bind(this),
+              )
+            }
             this.tui.requestRender()
           })
           .catch(() => {})
@@ -169,6 +183,7 @@ export class InteractiveMode {
         void promptToolApprovalInTui(
           {
             runtime: this.runtime,
+            abortSignal: this.sessionDialogAbort.signal,
             getSession: () => this.session,
             isShuttingDown: () => this.shuttingDown,
             select: this.select.bind(this),
@@ -207,6 +222,8 @@ export class InteractiveMode {
       this.cleanups.push(
         options.registerDisconnectHandler((err) => {
           if (this.shuttingDown) return
+          this.sessionDialogAbort.abort()
+          this.sessionDialogAbort = new AbortController()
           this.session?.markDisconnected()
           this.statusLine.stop()
           this.addNotice(
@@ -319,6 +336,8 @@ export class InteractiveMode {
         resume,
         startup,
       )
+    this.sessionDialogAbort.abort()
+    this.sessionDialogAbort = new AbortController()
     this.session = session
     this.resetChat()
     if (resumeFailure) {
@@ -390,23 +409,13 @@ export class InteractiveMode {
     previous.dispose()
   }
 
-  private async pickSession(): Promise<string | undefined> {
-    const saved = await this.runtime.sessions.listSummaries({
+  private pickSession(): Promise<string | undefined> {
+    return pickSavedSessionInTui({
+      runtime: this.runtime,
       cwd: this.options.cwd,
-      excludeChannels: true,
+      addNotice: this.addNotice.bind(this),
+      select: this.select.bind(this),
     })
-    if (!saved.length) {
-      this.addNotice('No saved sessions', 'dim')
-      return undefined
-    }
-    return this.select(
-      'Resume Session',
-      saved.map((s) => ({
-        value: s.id,
-        label: oneLine(sanitize(s.name ?? s.firstMessage)).slice(0, 60),
-        description: `${sanitize(s.id)} · ${s.messageCount} messages · ${s.updatedAt}`,
-      })),
-    )
   }
 
   private resetChat(): void {
@@ -445,37 +454,17 @@ export class InteractiveMode {
     this.pendingBash.clear()
   }
 
-  private async runBash(command: string, excludeFromContext: boolean) {
-    const session = this.session
-    if (!session) return
-    const running = session.isRunning
-    const block = this.log.addBash(
+  private runBash(command: string, excludeFromContext: boolean): Promise<void> {
+    return runUserBashInTui({
+      session: this.session,
       command,
       excludeFromContext,
-      running ? this.pendingBash : this.log.container,
-    )
-    if (!running) this.log.endTurn()
-    this.tui.requestRender()
-    const bashId = randomUUID()
-    let output = ''
-    this.bashOutputListeners.set(bashId, (chunk) => {
-      output += chunk
-      block.update(output)
-      this.tui.requestRender()
+      log: this.log,
+      pendingBash: this.pendingBash,
+      bashOutputListeners: this.bashOutputListeners,
+      requestRender: () => this.tui.requestRender(),
+      addNotice: this.addNotice.bind(this),
     })
-    try {
-      const result = await session.execBash(command, {
-        excludeFromContext,
-        id: bashId,
-      })
-      block.setResult(result)
-    } catch (error) {
-      block.setFailed()
-      this.addNotice(`Shell command failed: ${errorMessage(error)}`, 'error')
-    } finally {
-      this.bashOutputListeners.delete(bashId)
-    }
-    this.tui.requestRender()
   }
 
   private addNotice(
@@ -569,6 +558,8 @@ export class InteractiveMode {
       {
         runtime: this.runtime,
         session: this.session,
+        sessionAbortSignal: this.sessionDialogAbort.signal,
+        isShuttingDown: () => this.shuttingDown,
         cwd: this.options.cwd,
         agentDir: this.options.agentDir,
         newSessionId: this.options.newSessionId,
@@ -770,6 +761,7 @@ export class InteractiveMode {
     if (this.shuttingDown) return
     this.shuttingDown = true
     this.setupAbort.abort()
+    this.sessionDialogAbort.abort()
     this.statusLine.stop()
     const restore = () => {
       try {
