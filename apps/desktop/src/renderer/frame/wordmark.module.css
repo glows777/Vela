@@ -10,10 +10,10 @@
 
 h1.base {
   margin: 0;
-  font-size: 22px;
+  font-size: 26px;
 }
 
 .small {
-  font-size: 13px;
-  letter-spacing: 0.14em;
+  font-size: 11px;
+  letter-spacing: var(--vela-tracking-status);
 }

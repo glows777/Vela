@@ -3,9 +3,9 @@
   flex: none;
   align-items: center;
   gap: 10px;
-  height: 44px;
+  height: var(--vela-header-height);
   padding: 0 14px 0 18px;
-  border-bottom: 1px solid color-mix(in oklab, var(--vela-ink) 6%, transparent);
+  border-bottom: 1px solid var(--vela-line);
   background: var(--vela-white);
   -webkit-app-region: drag;
 }
@@ -16,7 +16,7 @@
   overflow: hidden;
   color: var(--vela-ink);
   font-size: var(--vela-text-md);
-  font-weight: 600;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
   -webkit-app-region: no-drag;
@@ -26,15 +26,23 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  height: 22px;
+  padding: 0 8px;
   border-radius: var(--vela-radius-pill);
-  background: var(--vela-diff-remove);
-  color: var(--vela-teal);
   font-family: var(--vela-family-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   -webkit-app-region: no-drag;
+}
+
+.tagLocal {
+  background: var(--vela-diff-remove);
+  color: var(--vela-teal);
+}
+
+.tagLark {
+  background: var(--vela-mint);
+  color: var(--vela-on-mint);
 }
 
 .path {
@@ -63,7 +71,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 24px;
   margin: 0;
+  padding: 0 9px;
+  border: 1px solid var(--vela-accent);
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-paper);
   color: var(--vela-accent-ink);
   font-size: var(--vela-text-label);
   font-weight: 700;
@@ -81,8 +94,8 @@
 .toggle {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: var(--vela-control-sm);
+  height: var(--vela-control-sm);
   padding: 0;
   border: 0;
   border-radius: var(--vela-radius-md);

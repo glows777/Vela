@@ -39,7 +39,14 @@ export function HeaderBar({
       </h2>
       {project ? (
         <>
-          <span className={styles.tag}>{projectTag(project)}</span>
+          <span
+            className={[
+              styles.tag,
+              project.channel === 'lark' ? styles.tagLark : styles.tagLocal,
+            ].join(' ')}
+          >
+            {projectTag(project)}
+          </span>
           {detail ? (
             <span className={styles.path} title={detail}>
               {detail}

@@ -1,6 +1,15 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 export type Connection = { connected: boolean; error?: string }
 
+export type SessionFailure = {
+  runId: string
+  message: string
+  errorKind?: string
+  errorHint?: string
+  replyId?: string
+  retryText?: string
+}
+
 export type Session = {
   /** The channel that owns it: `local` or `lark`. */
   channel: string
@@ -21,6 +30,7 @@ export type Session = {
   updatedAt: string
   waitingReason?: string
   runId?: string
+  lastFailure?: SessionFailure
 }
 
 /** A folder on this computer, named by its folder. */
@@ -50,6 +60,8 @@ export type Message = {
   createdAt: string
   /** Who wrote it in a Lark group; absent in a Local session. */
   senderName?: string
+  /** True when the bot posted a prompt from this desktop app into Lark. */
+  postedByApp?: boolean
   clientMessageId?: string
 }
 
@@ -116,6 +128,8 @@ export type SettingsState = {
   model?: string
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
+  /** Verified home directory for formatting local paths in the renderer. */
+  homeDir?: string
   lark: {
     appId: string
     appSecretSaved: boolean
@@ -260,7 +274,7 @@ type LocalEvent = {
       }
     }
   | { type: 'status'; data: { text: string } }
-  | { type: 'error'; data: { code: string; message: string } }
+  | { type: 'error'; data: { code: string; message: string; hint?: string } }
 )
 
 export interface DesktopBridge {

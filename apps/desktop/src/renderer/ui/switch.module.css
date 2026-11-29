@@ -31,7 +31,7 @@
   width: 20px;
   height: 20px;
   border-radius: var(--vela-radius-round);
-  background: var(--vela-border-strong);
+  background: var(--vela-line);
   transition:
     transform var(--vela-duration-quick) var(--vela-ease-out),
     background-color var(--vela-duration-quick) var(--vela-ease-out);

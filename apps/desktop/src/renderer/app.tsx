@@ -10,7 +10,10 @@ import type { Panel } from './panel.ts'
 import { ProjectPage } from './project/project-page.tsx'
 import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
-import { SettingsPage } from './settings/settings-page.tsx'
+import {
+  SettingsPage,
+  type SettingsSection,
+} from './settings/settings-page.tsx'
 import { FirstRun } from './setup/first-run.tsx'
 import {
   loadProject,
@@ -37,6 +40,10 @@ export function App() {
   const [creating, setCreating] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
+  const [settingsRequest, setSettingsRequest] = useState<{
+    section: SettingsSection
+    seq: number
+  }>({ section: 'general', seq: 0 })
 
   useEffect(() => {
     void start()
@@ -108,14 +115,20 @@ export function App() {
     openProjectPage(projectId, sessionId)
   }
 
+  const openModelsSettings = useCallback(() => {
+    setSettingsRequest((prev) => ({ section: 'models', seq: prev.seq + 1 }))
+    navigate({ name: 'settings' })
+  }, [navigate])
+
+  const allNeeds = needsYou(snapshot)
   const waiting = project
-    ? needsYou(snapshot).some(
+    ? allNeeds.some(
         (session) =>
           sessionProjectId(session) === project.id &&
           session.channel === project.channel,
       )
     : view.name === 'quick'
-      ? needsYou(snapshot).some((session) => session.chatKind === 'quick')
+      ? allNeeds.some((session) => session.chatKind === 'quick')
       : false
 
   if (!snapshot.settings)
@@ -140,13 +153,18 @@ export function App() {
     <div className={styles.app}>
       <Sidebar
         projects={snapshot.projects}
+        sessions={snapshot.sessions}
         connections={snapshot.connections}
+        needsCount={allNeeds.length}
         current={view.name === 'project' ? view.projectId : view.name}
         onHome={() => navigate({ name: 'home' })}
         onQuick={() => openQuickChat()}
         onRoutines={() => navigate({ name: 'routines' })}
         onProject={openProjectPage}
-        onSettings={() => navigate({ name: 'settings' })}
+        onSettings={() => {
+          setSettingsRequest({ section: 'general', seq: 0 })
+          navigate({ name: 'settings' })
+        }}
         newSessionShortcut={isMac ? '⌘N' : 'Ctrl+N'}
         onNewSession={newSession}
         onNewProject={() => setCreating(true)}
@@ -184,12 +202,16 @@ export function App() {
           {view.name === 'routines' ? (
             <RoutinesPage snapshot={snapshot} />
           ) : view.name === 'settings' ? (
-            <SettingsPage settings={snapshot.settings} />
+            <SettingsPage
+              settings={snapshot.settings}
+              requestedSection={settingsRequest}
+            />
           ) : view.name === 'quick' ? (
             <QuickChatPage
               snapshot={snapshot}
               panel={panel}
               onPanel={setPanel}
+              onUpdateKey={openModelsSettings}
             />
           ) : project ? (
             <ProjectPage
@@ -197,6 +219,7 @@ export function App() {
               project={project}
               panel={panel}
               onPanel={setPanel}
+              onUpdateKey={openModelsSettings}
             />
           ) : (
             <Home

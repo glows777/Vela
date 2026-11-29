@@ -747,6 +747,23 @@ test('stopDesktopTarget rejects Lark DM/cross-project target and submitDesktopMe
     cwd: '/worktree',
   })
 
+  for (const status of ['stopped', 'failed', 'interrupted'] as const) {
+    expect(
+      toDesktopSession(
+        hub,
+        {
+          channel: 'local',
+          chatId: proj.id,
+          chatKind: 'direct',
+          projectId: proj.id,
+        },
+        undefined,
+        undefined,
+        status,
+      ).state,
+    ).toBe('stopped')
+  }
+
   // Cross-project chatId check rejects wrong project even for Local sessions.
   const otherProj = await rt.projects.create({ name: 'Other', cwd: '/tmp' })
   await expect(

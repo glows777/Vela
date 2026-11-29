@@ -21,6 +21,8 @@ import {
   DesktopClientIdTracker,
   extractMessageText,
   fetchDesktopMessages,
+  fetchLastRunSummary,
+  type LastRunSummary,
   toDesktopMessage,
 } from './runtime-history.ts'
 
@@ -116,7 +118,12 @@ function mapSessionState(
 ): Session['state'] {
   if (status?.activeRunId || session.state === 'running') return 'running'
   if (session.state === 'waiting_human') return 'waiting'
-  if (session.state === 'stopped' || lastRunStatus === 'stopped') {
+  if (
+    session.state === 'stopped' ||
+    lastRunStatus === 'stopped' ||
+    lastRunStatus === 'failed' ||
+    lastRunStatus === 'interrupted'
+  ) {
     return 'stopped'
   }
   if (session.state === 'idle' && !lastRunStatus) return 'done'
@@ -128,8 +135,19 @@ export function toDesktopSession(
   ownership: SessionOwnership,
   status?: SessionStatusInfo,
   fallbackTask?: string,
-  lastRunStatus?: string | null,
+  lastRun?: string | LastRunSummary | null,
 ): Session {
+  const lastRunStatus =
+    typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
+  const active = Boolean(status?.activeRunId || session.state === 'running')
+  const rawFailure =
+    !active && typeof lastRun === 'object' && lastRun !== null
+      ? lastRun.failure
+      : undefined
+  const lastFailure =
+    rawFailure && ownership.channel !== 'local'
+      ? (({ retryText: _omit, ...rest }) => rest)(rawFailure)
+      : rawFailure
   return {
     channel: ownership.channel,
     sessionId: session.id,
@@ -150,6 +168,7 @@ export function toDesktopSession(
     updatedAt: session.updatedAt,
     ...(session.waitingReason ? { waitingReason: session.waitingReason } : {}),
     ...(status?.activeRunId ? { runId: status.activeRunId } : {}),
+    ...(lastFailure ? { lastFailure } : {}),
   }
 }
 
@@ -330,7 +349,13 @@ export async function renameDesktopSession(
   const status = await runtime.sessions
     .status(renamed.id)
     .catch(() => undefined)
-  return toDesktopSession(renamed, ownership, status)
+  const active = Boolean(status?.activeRunId || renamed.state === 'running')
+  const summary = active
+    ? { status: 'running' }
+    : await fetchLastRunSummary(runtime, new Map(), renamed.id, {
+        active: false,
+      })
+  return toDesktopSession(renamed, ownership, status, undefined, summary)
 }
 
 export async function deleteDesktopSession(
