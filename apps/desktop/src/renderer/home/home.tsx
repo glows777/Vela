@@ -4,6 +4,7 @@ import { Composer } from '../components/composer.tsx'
 import { PageError } from '../components/page-error.tsx'
 import {
   defaultHomePick,
+  formatShortTime,
   larkStartHint,
   needsYou,
   projectName,
@@ -12,6 +13,7 @@ import {
   QUICK_PICK,
   recentSessions,
   sessionProjectId,
+  shortHomePath,
   stateWord,
 } from '../format.ts'
 import type { Snapshot } from '../store.ts'
@@ -19,7 +21,14 @@ import { startSession } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import styles from './home.module.css'
 
-/** Desktop workbench: compact attention & recent sessions above, always-on composer dock below. */
+function homeHeadline(projectCount: number, needsCount: number): string {
+  if (projectCount === 0) return 'Give Vela a task.'
+  const projectsLabel = `${projectCount} ${projectCount === 1 ? 'project' : 'projects'}.`
+  if (needsCount === 0) return `${projectsLabel} All clear.`
+  return `${projectsLabel} ${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you.`
+}
+
+/** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
 export function Home({
   snapshot,
   focusSignal,
@@ -66,6 +75,12 @@ export function Home({
     <div className={styles.page}>
       <div className={styles.scroll}>
         <div className={styles.column}>
+          <header className={styles.hero}>
+            <p className={styles.heroTitle}>
+              {homeHeadline(snapshot.projects.length, needs.length)}
+            </p>
+          </header>
+
           <section className={styles.section} aria-labelledby="needs-you">
             <div className={styles.sectionBar}>
               <h3 id="needs-you" className={styles.label}>
@@ -94,7 +109,7 @@ export function Home({
                         }
                       >
                         <span className={styles.glyph} aria-hidden="true">
-                          ?
+                          待
                         </span>
                         <span className={styles.what}>
                           <span className={styles.attentionMeta}>
@@ -113,7 +128,7 @@ export function Home({
                         </span>
                         <span className={styles.go}>
                           Open
-                          <ArrowRight size={14} aria-hidden="true" />
+                          <ArrowRight size={15} aria-hidden="true" />
                         </span>
                       </button>
                     </li>
@@ -133,6 +148,7 @@ export function Home({
               <ul className={styles.listCard}>
                 {recent.map((session) => {
                   const owner = projectOf(snapshot, session)
+                  const when = formatShortTime(session.updatedAt)
                   return (
                     <li key={session.sessionId} className={styles.listItem}>
                       <button
@@ -150,22 +166,32 @@ export function Home({
                             styles.dot,
                             session.state === 'waiting'
                               ? styles.dotWaiting
-                              : session.state === 'running'
+                              : session.state === 'running' ||
+                                  session.state === 'queued'
                                 ? styles.dotRunning
                                 : styles.dotIdle,
                           ].join(' ')}
                           aria-hidden="true"
                         />
-                        <span className={styles.rowTitle}>
-                          {session.task || 'New session'}
-                        </span>
-                        <span className={styles.meta}>
-                          {owner
-                            ? `${projectName(owner)} · ${projectTag(owner)}`
-                            : 'Quick chat'}
-                        </span>
-                        <span className={styles.word}>
-                          {stateWord[session.state]}
+                        <span className={styles.rowBody}>
+                          <span className={styles.rowTop}>
+                            <span className={styles.rowTitle}>
+                              {session.task || 'New session'}
+                            </span>
+                            {when ? (
+                              <span className={styles.time}>{when}</span>
+                            ) : null}
+                          </span>
+                          <span className={styles.rowSub}>
+                            <span className={styles.meta}>
+                              {owner
+                                ? `${projectName(owner)} · ${projectTag(owner)}`
+                                : 'Quick chat'}
+                            </span>
+                            <span className={styles.word}>
+                              {stateWord[session.state]}
+                            </span>
+                          </span>
                         </span>
                       </button>
                     </li>
@@ -179,8 +205,8 @@ export function Home({
 
       <section className={styles.dock} aria-labelledby="start">
         <div className={styles.dockInner}>
-          <h3 id="start" className={styles.srOnly}>
-            Start a session
+          <h3 id="start" className={styles.dockLabel}>
+            Or start a session
           </h3>
           <Composer
             key={activePick}
@@ -193,7 +219,11 @@ export function Home({
                   larkStartHint(projectName(project))
                 ) : (
                   <>
-                    Runs in <code>{project.cwd}</code> on this computer.
+                    Runs in{' '}
+                    <code>
+                      {shortHomePath(project.cwd, snapshot.settings?.homeDir)}
+                    </code>{' '}
+                    on this computer.
                   </>
                 )
               ) : (

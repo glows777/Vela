@@ -20,6 +20,8 @@ import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
   fetchDesktopMessages,
+  fetchLastRunSummary,
+  type LastRunSummary,
   toDesktopMessage,
 } from './runtime-history.ts'
 
@@ -118,7 +120,12 @@ function mapSessionState(
 ): Session['state'] {
   if (status?.activeRunId || session.state === 'running') return 'running'
   if (session.state === 'waiting_human') return 'waiting'
-  if (session.state === 'stopped' || lastRunStatus === 'stopped') {
+  if (
+    session.state === 'stopped' ||
+    lastRunStatus === 'stopped' ||
+    lastRunStatus === 'failed' ||
+    lastRunStatus === 'interrupted'
+  ) {
     return 'stopped'
   }
   if (session.state === 'idle' && !lastRunStatus) return 'done'
@@ -130,11 +137,24 @@ export function toDesktopSession(
   ownership: SessionOwnership,
   status?: SessionStatusInfo,
   fallbackTask?: string,
-  lastRunStatus?: string | null,
+  lastRun?: string | LastRunSummary | null,
   waitingRunId?: string | null,
   waitingSummary?: string | null,
 ): Session {
-  const effectiveRunId = status?.activeRunId ?? waitingRunId ?? undefined
+  const lastRunStatus =
+    typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
+  const active = Boolean(status?.activeRunId || session.state === 'running')
+  const rawFailure =
+    !active && typeof lastRun === 'object' && lastRun !== null
+      ? lastRun.failure
+      : undefined
+  const lastFailure =
+    rawFailure && ownership.channel !== 'local'
+      ? (({ retryText: _omit, ...rest }) => rest)(rawFailure)
+      : rawFailure
+  const effectiveWaitingRunId = !status?.activeRunId
+    ? (waitingRunId ?? undefined)
+    : undefined
   const effectiveWaitingReason =
     waitingSummary?.trim() ||
     (session.waitingReason && session.waitingReason !== 'approval'
@@ -161,7 +181,9 @@ export function toDesktopSession(
     ...(effectiveWaitingReason
       ? { waitingReason: effectiveWaitingReason }
       : {}),
-    ...(effectiveRunId ? { runId: effectiveRunId } : {}),
+    ...(effectiveWaitingRunId ? { waitingRunId: effectiveWaitingRunId } : {}),
+    ...(status?.activeRunId ? { runId: status.activeRunId } : {}),
+    ...(lastFailure ? { lastFailure } : {}),
   }
 }
 
@@ -342,7 +364,26 @@ export async function renameDesktopSession(
   const status = await runtime.sessions
     .status(renamed.id)
     .catch(() => undefined)
-  return toDesktopSession(renamed, ownership, status)
+  const waitingApproval =
+    renamed.state === 'waiting_human'
+      ? (await runtime.approvals.list(renamed.id).catch(() => []))[0]
+      : undefined
+  const waitingRunId = !status?.activeRunId ? waitingApproval?.runId : undefined
+  const active = Boolean(status?.activeRunId || renamed.state === 'running')
+  const summary = active
+    ? { status: 'running' }
+    : await fetchLastRunSummary(runtime, new Map(), renamed.id, {
+        active: false,
+      })
+  return toDesktopSession(
+    renamed,
+    ownership,
+    status,
+    undefined,
+    summary,
+    waitingRunId,
+    waitingApproval?.summary,
+  )
 }
 
 export async function deleteDesktopSession(

@@ -2,6 +2,8 @@ import { type ComponentPropsWithoutRef, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message } from '../../shared/bridge.ts'
+import { formatClock } from '../format.ts'
+import { Wordmark } from '../frame/wordmark.tsx'
 import { vela } from '../vela.ts'
 import styles from './message.module.css'
 
@@ -55,8 +57,9 @@ const httpLink = (href: string) => {
 }
 
 /**
- * A person's message is a plain-text bubble; Vela answers in Markdown. In a
- * Lark group every person keeps their name, and the app's own posts are the bot's.
+ * A person's message is a plain-text bubble; Vela answers in Markdown under its turn label.
+ * In a Lark group every person keeps their name and timestamp, and the app's own posts
+ * render as right-aligned bubbles signed as the bot.
  */
 export function MessageView({
   message,
@@ -65,6 +68,7 @@ export function MessageView({
   message: Message
   group?: boolean
 }) {
+  const time = formatClock(message.createdAt)
   if (message.role === 'system')
     return (
       <p className={styles.system} data-role="system">
@@ -74,16 +78,36 @@ export function MessageView({
   if (message.role === 'user')
     return group ? (
       <div className={styles.person} data-role="user">
-        <p className={styles.name}>{message.senderName ?? 'Someone'}</p>
-        <p className={styles.bubble}>{message.text}</p>
+        <div className={styles.metaLine}>
+          <span className={styles.name}>{message.senderName ?? 'Someone'}</span>
+          {time ? <time className={styles.time}>{time}</time> : null}
+        </div>
+        <p className={styles.personBubble}>{message.text}</p>
       </div>
     ) : (
       <div className={styles.user} data-role="user">
         <p className={styles.bubble}>{message.text}</p>
       </div>
     )
+  if (group && message.postedByApp) {
+    return (
+      <div className={styles.user} data-role="assistant">
+        <div className={styles.appPost}>
+          <p className={styles.bubble}>{message.text}</p>
+          <p className={styles.appCaption}>
+            Posted as bot{time ? ` · ${time}` : ''}
+          </p>
+        </div>
+      </div>
+    )
+  }
+  if (!message.text.trim()) return null
   return (
     <article className={styles.assistant} data-role="assistant">
+      <div className={styles.turnHeader} aria-hidden="true">
+        <Wordmark small />
+        {group && time ? <time className={styles.time}>{time}</time> : null}
+      </div>
       <div className={styles.text}>
         <Markdown
           skipHtml

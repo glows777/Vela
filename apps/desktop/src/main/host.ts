@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import type {
   ProjectRecord,
   RuntimeSettingsState,
@@ -40,8 +41,9 @@ import {
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
 import {
+  DesktopRunSummaryTracker,
   evictSessionFailureCache,
-  fetchLastRunStatus,
+  fetchLastRunSummary,
 } from './runtime-history.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 
@@ -56,7 +58,7 @@ export interface DesktopHostController {
 export async function startHost(): Promise<DesktopHostController> {
   const clientIdTracker = new DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
-  const lastRunStatusBySession = new Map<string, string>()
+  const runSummaryTracker = new DesktopRunSummaryTracker()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let disposed = false
@@ -69,7 +71,7 @@ export async function startHost(): Promise<DesktopHostController> {
   }
 
   const clearTimersAndCache = () => {
-    lastRunStatusBySession.clear()
+    runSummaryTracker.clear()
     for (const timer of retryTimersBySession.values()) {
       clearTimeout(timer)
     }
@@ -82,6 +84,7 @@ export async function startHost(): Promise<DesktopHostController> {
   const withPreferences = (state: RuntimeSettingsState): SettingsState => ({
     ...state,
     stopDaemonOnQuit: loadPreferences(userDataDir).stopDaemonOnQuit,
+    homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
   })
 
   const getLarkContext = async (rt: VelaRuntime = conn.runtime()) => {
@@ -129,17 +132,20 @@ export async function startHost(): Promise<DesktopHostController> {
     const waitingRunId = !status?.activeRunId
       ? waitingApproval?.runId
       : undefined
-    const lastRunStatus =
-      status?.activeRunId || record.state === 'running'
-        ? 'running'
-        : await fetchLastRunStatus(rt, lastRunStatusBySession, record.id)
+    const active = Boolean(status?.activeRunId || record.state === 'running')
+    const lastRunSummary = active
+      ? { status: 'running' }
+      : await fetchLastRunSummary(rt, runSummaryTracker.cache, record.id, {
+          active: false,
+          generations: runSummaryTracker.generations,
+        })
     return {
       session: toDesktopSession(
         record,
         ownership,
         status,
         fallbackTask,
-        lastRunStatus,
+        lastRunSummary,
         waitingRunId,
         waitingApproval?.summary,
       ),
@@ -150,7 +156,7 @@ export async function startHost(): Promise<DesktopHostController> {
         !ownership.topic &&
         !status?.activeRunId &&
         record.state === 'idle' &&
-        !lastRunStatus,
+        !lastRunSummary.status,
     }
   }
 
@@ -162,18 +168,10 @@ export async function startHost(): Promise<DesktopHostController> {
           rt,
           async (event) => {
             if (disposed || conn.runtime() !== rt) return
-            if (event.type === 'run_started') {
-              lastRunStatusBySession.set(event.sessionId, 'running')
-            } else if (event.type === 'run_finished') {
-              lastRunStatusBySession.set(event.sessionId, event.status)
+            runSummaryTracker.onEvent(event)
+            if (event.type === 'run_finished') {
               clientIdTracker.onRunFinished(event.runId)
-            } else if (
-              event.type === 'approval_resolved' &&
-              event.decision === 'cancelled'
-            ) {
-              lastRunStatusBySession.set(event.sessionId, 'stopped')
             } else if (event.type === 'session_reset') {
-              lastRunStatusBySession.delete(event.sessionId)
               evictSessionFailureCache(rt, event.sessionId)
             }
             const info = await buildDesktopSession(
@@ -182,6 +180,7 @@ export async function startHost(): Promise<DesktopHostController> {
               rt,
             )
             if (!info || disposed || conn.runtime() !== rt) return
+            if (info.channel === 'lark' && !(await isLarkEnabled(rt))) return
             if (event.type === 'run_started' && info.channel === 'local') {
               clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
             }
@@ -468,7 +467,7 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'deleteSession': {
           const deleted = await deleteDesktopSession(rt, request.input)
           if (deleted) {
-            lastRunStatusBySession.delete(request.input.sessionId)
+            runSummaryTracker.cache.delete(request.input.sessionId)
             evictSessionFailureCache(rt, request.input.sessionId)
             publish({
               type: 'channel',

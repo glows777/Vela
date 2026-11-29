@@ -114,7 +114,8 @@ test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carrie
     approvals[0]!.runId,
   )
   expect(desktopSess.state).toBe('waiting')
-  expect(desktopSess.runId).toBe(approvals[0]!.runId)
+  expect(desktopSess.runId).toBeUndefined()
+  expect(desktopSess.waitingRunId).toBe(approvals[0]!.runId)
 
   const stopped = await stopDesktopTarget(rt, {
     method: 'stop',

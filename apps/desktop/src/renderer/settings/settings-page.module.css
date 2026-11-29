@@ -17,10 +17,10 @@
   margin: 0;
   color: var(--vela-ink);
   font-family: var(--vela-family-display);
-  font-size: 48px;
+  font-size: var(--vela-text-display);
   font-weight: 800;
-  letter-spacing: 0.01em;
-  line-height: 1;
+  letter-spacing: var(--vela-tracking-display);
+  line-height: 0.96;
 }
 
 .body {
@@ -37,13 +37,14 @@
 }
 
 .navRow {
-  padding: var(--vela-space-2) var(--vela-space-3);
+  min-height: var(--vela-control-md);
+  padding: 0 var(--vela-space-3);
   border: none;
   border-radius: var(--vela-radius-md);
   background: transparent;
   color: var(--vela-ink);
   font: inherit;
-  font-size: var(--vela-text-sm);
+  font-size: var(--vela-text-md);
   text-align: left;
   cursor: pointer;
 }
@@ -74,14 +75,45 @@
 .heading {
   display: flex;
   flex-direction: column;
-  gap: var(--vela-space-1);
+  gap: 6px;
 }
 
 .title2 {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-title);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-heading);
+  line-height: 1.15;
+}
+
+.title2::before {
+  content: "";
+  width: 28px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--vela-accent);
+}
+
+.subHeading {
   margin: 0;
   color: var(--vela-ink);
   font-size: var(--vela-text-lg);
-  font-weight: 600;
+  font-weight: 700;
+}
+
+.groupLabel {
+  margin: 4px 0 0;
+  padding-top: var(--vela-space-3);
+  border-top: 1px solid var(--vela-line);
+  color: var(--vela-muted);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
 }
 
 .note {

@@ -28,6 +28,7 @@ export function Models({ settings }: { settings: SettingsState }) {
           Change model
         </Button>
       </div>
+      <p className={styles.groupLabel}>Active model</p>
       <dl className={styles.rows}>
         <Row
           label="Model"

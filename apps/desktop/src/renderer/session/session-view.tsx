@@ -6,12 +6,16 @@ import { Conversation } from '../components/conversation.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { StateMark } from '../components/state-mark.tsx'
-import { larkTopicComposer, stateWord, visibleMessages } from '../format.ts'
+import {
+  isKeyError,
+  larkTopicComposer,
+  stateWord,
+  visibleMessages,
+} from '../format.ts'
 import type { Snapshot } from '../store.ts'
 import {
   deleteSession,
   dismissPageError,
-  errorMessage,
   loadSession,
   openLarkChat,
   renameSession,
@@ -35,6 +39,7 @@ export function SessionView({
   onBack,
   onSessionCreated,
   onDeleted,
+  onUpdateKey,
 }: {
   snapshot: Snapshot
   place: string
@@ -45,11 +50,13 @@ export function SessionView({
   onBack?: () => void
   onSessionCreated?: (sessionId: string) => void
   onDeleted?: () => void
+  onUpdateKey?: () => void
 }) {
   const [notice, setNotice] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [draftName, setDraftName] = useState(session.task)
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
+  const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
   const renameInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -66,13 +73,36 @@ export function SessionView({
 
   const lark = session.channel === 'lark'
   const running = session.state === 'running'
-  const stoppable = running || session.state === 'waiting'
+  const stopRunId = running
+    ? session.runId
+    : session.state === 'waiting'
+      ? session.waitingRunId
+      : undefined
   const stage = running
     ? currentStage(snapshot.progress[session.sessionId])
     : undefined
-  const failure = snapshot.failures[session.sessionId]
+  const liveFailure = snapshot.failures[session.sessionId]
+  const matchingLive =
+    liveFailure &&
+    (!session.lastFailure ||
+      !liveFailure.runId ||
+      liveFailure.runId === session.lastFailure.runId)
+  const activeFailure = running
+    ? undefined
+    : matchingLive
+      ? { ...session.lastFailure, ...liveFailure }
+      : (session.lastFailure ?? liveFailure)
+  const retryRunKey = activeFailure?.runId ?? 'live'
+  const retrying = retryingRunId === retryRunKey
+  useEffect(() => {
+    if (!activeFailure || running) {
+      setRetryingRunId(undefined)
+    }
+  }, [activeFailure, running])
   const messages = visibleMessages(snapshot, session.sessionId).filter(
-    (message) => !(message.role === 'system' && message.text === session.task),
+    (message) =>
+      !(message.role === 'system' && message.text === session.task) &&
+      !(activeFailure?.replyId && message.id === activeFailure.replyId),
   )
   const waitingReason =
     session.state === 'waiting' &&
@@ -85,6 +115,13 @@ export function SessionView({
       ? session.waitingReason
       : undefined
   const status = snapshot.statuses[session.sessionId] || waitingReason
+  const rawRetryText =
+    activeFailure &&
+    'retryText' in activeFailure &&
+    typeof activeFailure.retryText === 'string'
+      ? activeFailure.retryText.trim()
+      : ''
+  const retryText = rawRetryText || undefined
 
   const commitRename = async () => {
     const trimmed = draftName.trim()
@@ -93,7 +130,7 @@ export function SessionView({
     try {
       await renameSession(session.sessionId, trimmed)
     } catch (cause) {
-      setNotice(errorMessage(cause))
+      setNotice(cause instanceof Error ? cause.message : String(cause))
     }
   }
 
@@ -136,10 +173,19 @@ export function SessionView({
           ) : (
             <h3 className={styles.title}>{session.task || 'New session'}</h3>
           )}
-          <p className={styles.state}>
+          <p
+            className={styles.state}
+            data-state={session.state}
+            data-failed={activeFailure ? 'true' : undefined}
+          >
             <StateMark state={session.state} />
             <span>{stateWord[session.state]}</span>
-            {stage ? <span className={styles.progress}>{stage}</span> : null}
+            {stage ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className={styles.progress}>{stage}</span>
+              </>
+            ) : null}
           </p>
         </div>
         <div className={styles.right}>
@@ -179,7 +225,7 @@ export function SessionView({
               </Button>
             </>
           ) : null}
-          {stoppable && session.runId ? (
+          {stopRunId ? (
             <Button
               type="button"
               variant="secondary"
@@ -197,7 +243,7 @@ export function SessionView({
         place={`session:${session.sessionId}`}
         centered
       >
-        {messages.length === 0 ? (
+        {messages.length === 0 && !activeFailure ? (
           <p className={styles.empty}>
             {emptyCopy ??
               'Ask Vela anything here. Your conversation stays in this session.'}
@@ -207,7 +253,38 @@ export function SessionView({
             <MessageView key={message.id} message={message} group={lark} />
           ))
         )}
-        {failure ? <ErrorCard message={failure.message} /> : null}
+        {activeFailure ? (
+          <ErrorCard
+            message={activeFailure.message}
+            hint={activeFailure.errorHint}
+            errorKind={activeFailure.errorKind}
+            retrying={retrying}
+            onUpdateKey={onUpdateKey}
+            onRetry={
+              !running && !lark && !session.isHub && retryText
+                ? () => {
+                    if (retrying) return
+                    const currentRunKey = retryRunKey
+                    setRetryingRunId(currentRunKey)
+                    setNotice('')
+                    void sendInSession(project, session, retryText, setNotice)
+                      .then((ok) => {
+                        if (!ok) {
+                          setRetryingRunId((cur) =>
+                            cur === currentRunKey ? undefined : cur,
+                          )
+                        }
+                      })
+                      .catch(() => {
+                        setRetryingRunId((cur) =>
+                          cur === currentRunKey ? undefined : cur,
+                        )
+                      })
+                  }
+                : undefined
+            }
+          />
+        ) : null}
       </Conversation>
       <div className={styles.composerDock}>
         <Composer
@@ -267,14 +344,51 @@ export function SessionView({
   )
 }
 
-function ErrorCard({ message }: { message: string }) {
+function ErrorCard({
+  message,
+  hint,
+  errorKind,
+  retrying = false,
+  onUpdateKey,
+  onRetry,
+}: {
+  message: string
+  hint?: string
+  errorKind?: string
+  retrying?: boolean
+  onUpdateKey?: () => void
+  onRetry?: () => void
+}) {
+  const keyIssue = isKeyError(message, errorKind)
   return (
     <section className={styles.errorCard} role="alert">
+      <p className={styles.errorLabel}>
+        {keyIssue ? 'Model error · Stopped' : 'Error · Stopped'}
+      </p>
       <h3 className={styles.errorTitle}>Vela stopped on an error.</h3>
       <p className={styles.errorText}>
-        Nothing after this point ran, and the session is saved.
+        {hint || 'Nothing after this point ran, and the session is saved.'}
       </p>
       <pre className={styles.raw}>{message}</pre>
+      {(keyIssue && onUpdateKey) || onRetry ? (
+        <div className={styles.errorActions}>
+          {keyIssue && onUpdateKey ? (
+            <Button type="button" variant="primary" onClick={onUpdateKey}>
+              Update the key
+            </Button>
+          ) : null}
+          {onRetry ? (
+            <Button
+              type="button"
+              variant={keyIssue && onUpdateKey ? 'secondary' : 'primary'}
+              disabled={retrying}
+              onClick={onRetry}
+            >
+              Retry
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   )
 }
