@@ -360,9 +360,15 @@ export async function isLarkChannelEnabled(rt: VelaRuntime): Promise<boolean> {
   }
 }
 
+type HydrationTargets = {
+  target: (event: Event) => void
+  others?: (event: Event) => void
+}
+
 export type SessionStreamDispatcher = {
   reserveDurable: (sessionId: string, seq: number) => void
   releaseDurable: (sessionId: string, seq: number) => void
+  clearBarriers: () => void
   enqueueDurable: (
     sessionId: string,
     seq: number,
@@ -373,6 +379,7 @@ export type SessionStreamDispatcher = {
     sessionId: string,
     runId: string,
     fetchBuffered: () => Promise<readonly StreamDeltaEvent[]>,
+    publishTo?: HydrationTargets,
   ) => Promise<void>
   invalidateSession: (sessionId: string) => void
   dispose: () => void
@@ -381,14 +388,63 @@ export type SessionStreamDispatcher = {
 const MAX_BUFFERED_DELTA_BATCH = 512
 
 type DurableBarrier = {
+  sessionId: string
+  seq: number
   deliver: (fn: () => Promise<void>) => Promise<void>
   cancel: () => void
+}
+
+function sameStreamDelta(a: StreamDeltaEvent, b: StreamDeltaEvent): boolean {
+  if (a.type !== b.type || a.sessionId !== b.sessionId || a.runId !== b.runId) {
+    return false
+  }
+  if ('delta' in a && 'delta' in b) {
+    if (a.delta !== b.delta) return false
+    if (a.type === 'tool_output_delta' && b.type === 'tool_output_delta') {
+      return a.toolCallId === b.toolCallId && a.toolName === b.toolName
+    }
+    if ('contentIndex' in a && 'contentIndex' in b) {
+      return a.contentIndex === b.contentIndex
+    }
+    if ('bashId' in a && 'bashId' in b) {
+      return a.bashId === b.bashId
+    }
+    return true
+  }
+  if (a.type === 'toolcall_end' && b.type === 'toolcall_end') {
+    return (
+      a.contentIndex === b.contentIndex &&
+      a.toolCall.toolCallId === b.toolCall.toolCallId &&
+      a.toolCall.toolName === b.toolCall.toolName
+    )
+  }
+  return false
+}
+
+function findDeltaOverlap(
+  snapshot: readonly StreamDeltaEvent[],
+  live: readonly StreamDeltaEvent[],
+): number {
+  const maxK = Math.min(snapshot.length, live.length)
+  for (let k = maxK; k >= 1; k--) {
+    let allMatch = true
+    const offset = snapshot.length - k
+    for (let i = 0; i < k; i++) {
+      if (!sameStreamDelta(snapshot[offset + i]!, live[i]!)) {
+        allMatch = false
+        break
+      }
+    }
+    if (allMatch) return k
+  }
+  return 0
 }
 
 /**
  * Subscription-scoped per-session serialized stream dispatcher.
  * Uses ingress durable barriers so in-flight lookups never allow later deltas to overtake durable
- * lifecycle events, coalesces bursts without dropping frames, and verifies fresh ownership on every batch.
+ * lifecycle events, cancels later barriers when catch-up replays earlier events, deduplicates
+ * live deltas against buffered snapshots, and verifies fresh ownership on every batch.
  */
 export function createSessionStreamDispatcher(deps: {
   isActive: () => boolean
@@ -399,6 +455,7 @@ export function createSessionStreamDispatcher(deps: {
   let disposed = false
   const tails = new Map<string, Promise<void>>()
   const activeBuckets = new Map<string, StreamDeltaEvent[]>()
+  const hydratingLive = new Map<string, StreamDeltaEvent[]>()
   const barriers = new Map<string, DurableBarrier>()
 
   const canRun = () => !disposed && deps.isActive()
@@ -465,6 +522,14 @@ export function createSessionStreamDispatcher(deps: {
     return false
   }
 
+  const clearLaterBarriers = (sessionId: string, seq: number) => {
+    for (const entry of [...barriers.values()]) {
+      if (entry.sessionId === sessionId && entry.seq > seq) {
+        entry.cancel()
+      }
+    }
+  }
+
   return {
     reserveDurable: (sessionId, seq) => {
       if (!canRun()) return
@@ -487,6 +552,8 @@ export function createSessionStreamDispatcher(deps: {
       let delivered = false
 
       const barrier: DurableBarrier = {
+        sessionId,
+        seq,
         deliver: (fn) => {
           if (delivered) return schedule(sessionId, fn)
           delivered = true
@@ -521,16 +588,27 @@ export function createSessionStreamDispatcher(deps: {
     releaseDurable: (sessionId, seq) => {
       barriers.get(keyOf(sessionId, seq))?.cancel()
     },
+    clearBarriers: () => {
+      for (const barrier of [...barriers.values()]) barrier.cancel()
+      barriers.clear()
+    },
     enqueueDurable: (sessionId, seq, fn) => {
       if (!canRun()) return Promise.resolve()
       const key = keyOf(sessionId, seq)
       const barrier = barriers.get(key)
       if (barrier) return barrier.deliver(fn)
+      // Replay/catch-up events must not sit behind barriers reserved for later seq numbers.
+      clearLaterBarriers(sessionId, seq)
       activeBuckets.delete(sessionId)
       return schedule(sessionId, fn)
     },
     enqueueDelta: (delta) => {
       if (!canRun()) return
+      const captured = hydratingLive.get(delta.sessionId)
+      if (captured) {
+        captured.push(delta)
+        return
+      }
       const existing = activeBuckets.get(delta.sessionId)
       if (existing && coalesceIntoBucket(existing, delta)) return
       if (existing) activeBuckets.delete(delta.sessionId)
@@ -543,19 +621,31 @@ export function createSessionStreamDispatcher(deps: {
         await authorizeAndEmit(delta.sessionId, bucket)
       })
     },
-    hydrateSession: (sessionId, runId, fetchBuffered) => {
+    hydrateSession: (sessionId, runId, fetchBuffered, publishTo) => {
       if (!canRun()) return Promise.resolve()
       activeBuckets.delete(sessionId)
       return schedule(sessionId, async () => {
         if (!canRun()) return
         const channel = await resolveAuthorizedChannel(sessionId)
         if (!channel || !canRun()) return
-        const deltas = await fetchBuffered().catch(() => [])
+        const captured: StreamDeltaEvent[] = []
+        hydratingLive.set(sessionId, captured)
+        let deltas: readonly StreamDeltaEvent[] = []
+        try {
+          deltas = await fetchBuffered().catch(() => [])
+        } finally {
+          if (hydratingLive.get(sessionId) === captured) {
+            hydratingLive.delete(sessionId)
+          }
+        }
         if (!canRun()) return
         const stillChannel = await resolveAuthorizedChannel(sessionId)
         if (stillChannel !== channel || !canRun()) return
+
+        const overlap = findDeltaOverlap(deltas, captured)
+        const targetPublish = publishTo?.target ?? deps.publish
         if (runId) {
-          deps.publish({
+          targetPublish({
             type: 'stream',
             channel,
             value: { type: 'run_started', sessionId, runId, reset: true },
@@ -563,20 +653,32 @@ export function createSessionStreamDispatcher(deps: {
         }
         for (const item of deltas) {
           const mapped = mapStreamDeltaEvent(item, channel)
-          if (mapped) deps.publish(mapped)
+          if (mapped) targetPublish(mapped)
+        }
+        for (const item of captured.slice(overlap)) {
+          const mapped = mapStreamDeltaEvent(item, channel)
+          if (mapped) targetPublish(mapped)
+        }
+        if (publishTo?.others && captured.length > 0) {
+          for (const item of captured) {
+            const mapped = mapStreamDeltaEvent(item, channel)
+            if (mapped) publishTo.others(mapped)
+          }
         }
       })
     },
     invalidateSession: (sessionId) => {
       activeBuckets.delete(sessionId)
-      for (const [key, barrier] of barriers.entries()) {
-        if (key.startsWith(`${sessionId}#`)) barrier.cancel()
+      hydratingLive.delete(sessionId)
+      for (const barrier of [...barriers.values()]) {
+        if (barrier.sessionId === sessionId) barrier.cancel()
       }
     },
     dispose: () => {
       disposed = true
       activeBuckets.clear()
-      for (const barrier of barriers.values()) barrier.cancel()
+      hydratingLive.clear()
+      for (const barrier of [...barriers.values()]) barrier.cancel()
       barriers.clear()
       tails.clear()
     },

@@ -1,11 +1,18 @@
 import { expect, test } from 'bun:test'
+import type {
+  RuntimeEvent,
+  StreamDeltaEvent,
+  VelaRuntime,
+} from '@glows777/vela'
+import { createReconnectableEventCatchUp } from '../src/main/runtime-events.ts'
 import {
   createSessionStreamDispatcher,
   formatToolOutputPreview,
   mapStreamRuntimeEvent,
   parseToolOutputDelta,
 } from '../src/main/runtime-stream.ts'
-import type { Event } from '../src/shared/bridge.ts'
+import { applyStreamEvent } from '../src/renderer/session/stream-state.ts'
+import type { Event, Message } from '../src/shared/bridge.ts'
 
 test('createSessionStreamDispatcher preserves durable/delta FIFO and enforces live Lark binding auth', async () => {
   const published: Event[] = []
@@ -202,4 +209,194 @@ test('Round 2 fixes: ingress durable barriers, fresh revalidation, 600-delta bur
   await new Promise((r) => setTimeout(r, 25))
   expect(published).toHaveLength(600)
   dispatcher.dispose()
+})
+
+test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barrier and hydrate deduplicates overlapping deltas', async () => {
+  // 1. P1: live seq=2 ingress during reconnect sync must NOT deadlock replay seq=1.
+  const catchUp = createReconnectableEventCatchUp({ retryDelayMs: 5 })
+  const deliveredSeqs: number[] = []
+  let activeDispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: () => {},
+  })
+
+  let liveListener!: (ev: RuntimeEvent) => void
+  let releaseReplayList!: (events: RuntimeEvent[]) => void
+  let firstConnect = true
+  const makeRuntime = () =>
+    ({
+      events: {
+        list: async ({ afterSeq }: { afterSeq?: number }) => {
+          if (firstConnect) return []
+          if ((afterSeq ?? 0) === 0) {
+            return await new Promise<RuntimeEvent[]>((resolve) => {
+              releaseReplayList = resolve
+            })
+          }
+          return []
+        },
+        subscribe: (fn: (ev: RuntimeEvent) => void) => {
+          liveListener = fn
+          return () => {}
+        },
+      },
+    }) as unknown as VelaRuntime
+
+  const unsub1 = catchUp.bind(
+    makeRuntime(),
+    (ev) =>
+      activeDispatcher.enqueueDurable(ev.sessionId, ev.seq, async () => {
+        deliveredSeqs.push(ev.seq)
+      }),
+    () => true,
+    {
+      onIngress: (ev) => activeDispatcher.reserveDurable(ev.sessionId, ev.seq),
+      onSkipped: (ev) => activeDispatcher.releaseDurable(ev.sessionId, ev.seq),
+      onResetBarriers: () => activeDispatcher.clearBarriers(),
+    },
+  )
+  await catchUp.drain()
+  // Emit seq=0 baseline advance by simulating acked seq=0 via one event on first connection:
+  liveListener({
+    seq: 0,
+    sessionId: 's-sync',
+    runId: 'r0',
+    projectId: null,
+    timestamp: '2026-11-29T10:00:00.000Z',
+    type: 'run_started',
+  })
+  await catchUp.drain()
+  unsub1()
+  activeDispatcher.dispose()
+
+  // Reconnect (`mode = 'sync'`): live seq=2 arrives while sync `list` is still pending, then replay returns seq=1 & seq=2.
+  firstConnect = false
+  deliveredSeqs.length = 0
+  activeDispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: () => {},
+  })
+  const unsub2 = catchUp.bind(
+    makeRuntime(),
+    (ev) =>
+      activeDispatcher.enqueueDurable(ev.sessionId, ev.seq, async () => {
+        deliveredSeqs.push(ev.seq)
+      }),
+    () => true,
+    {
+      onIngress: (ev) => activeDispatcher.reserveDurable(ev.sessionId, ev.seq),
+      onSkipped: (ev) => activeDispatcher.releaseDurable(ev.sessionId, ev.seq),
+      onResetBarriers: () => activeDispatcher.clearBarriers(),
+    },
+  )
+  await new Promise((r) => setTimeout(r, 5))
+  liveListener({
+    seq: 2,
+    sessionId: 's-sync',
+    runId: 'r1',
+    projectId: null,
+    timestamp: '2026-11-29T10:00:02.000Z',
+    type: 'run_finished',
+    status: 'completed',
+  })
+  releaseReplayList([
+    {
+      seq: 1,
+      sessionId: 's-sync',
+      runId: 'r1',
+      projectId: null,
+      timestamp: '2026-11-29T10:00:01.000Z',
+      type: 'run_started',
+    },
+    {
+      seq: 2,
+      sessionId: 's-sync',
+      runId: 'r1',
+      projectId: null,
+      timestamp: '2026-11-29T10:00:02.000Z',
+      type: 'run_finished',
+      status: 'completed',
+    },
+  ])
+  await catchUp.drain()
+  expect(deliveredSeqs).toEqual([1, 2])
+  unsub2()
+  activeDispatcher.dispose()
+
+  // 2. P2: hydrateSession deduplicates live deltas overlapping bufferedDeltas snapshot,
+  //    and targeted hydration resets only the newly subscribed window while preserving others.
+  const mainEvents: Event[] = []
+  const newWindowEvents: Event[] = []
+  const otherWindowEvents: Event[] = []
+  const hydDispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (ev) => mainEvents.push(ev),
+  })
+
+  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const hydPromise = hydDispatcher.hydrateSession(
+    's-hyd',
+    'r-hyd',
+    () =>
+      new Promise<StreamDeltaEvent[]>((resolve) => {
+        resolveBuffered = resolve
+      }),
+    {
+      target: (ev) => newWindowEvents.push(ev),
+      others: (ev) => otherWindowEvents.push(ev),
+    },
+  )
+  await new Promise((r) => setTimeout(r, 5))
+  // Simulate live socket delivering overlapping 'hello' and trailing ' world' while bufferedDeltas is pending.
+  hydDispatcher.enqueueDelta({
+    type: 'text_delta',
+    sessionId: 's-hyd',
+    runId: 'r-hyd',
+    contentIndex: 0,
+    delta: 'hello',
+  })
+  hydDispatcher.enqueueDelta({
+    type: 'text_delta',
+    sessionId: 's-hyd',
+    runId: 'r-hyd',
+    contentIndex: 0,
+    delta: ' world',
+  })
+  resolveBuffered([
+    {
+      type: 'text_delta',
+      sessionId: 's-hyd',
+      runId: 'r-hyd',
+      contentIndex: 0,
+      delta: 'hello',
+    },
+  ])
+  await hydPromise
+
+  let streams = {}
+  let messages: Record<string, Message[]> = {}
+  for (const ev of newWindowEvents) {
+    if (ev.type === 'stream') {
+      ;({ streams, messages } = applyStreamEvent({
+        streams,
+        messages,
+        channel: ev.channel,
+        event: ev.value,
+      }))
+    }
+  }
+  expect(streams['s-hyd']?.text).toBe('hello world')
+  expect(mainEvents).toHaveLength(0)
+  expect(
+    otherWindowEvents.every(
+      (ev) => ev.type === 'stream' && ev.value.type === 'text_delta',
+    ),
+  ).toBe(true)
+  hydDispatcher.dispose()
 })

@@ -31,6 +31,7 @@ export function createReconnectableEventCatchUp(options?: {
       hooks?: {
         onIngress?: (event: RuntimeEvent) => void
         onSkipped?: (event: RuntimeEvent) => void
+        onResetBarriers?: () => void
       },
     ): () => void {
       let mode: 'baseline' | 'sync' | 'live' =
@@ -193,6 +194,7 @@ export function createReconnectableEventCatchUp(options?: {
               // Keep live + remaining buffered events unacknowledged and resync from ackedSeq.
               bufferedLive.unshift(...pending.slice(i))
               mode = 'sync'
+              hooks?.onResetBarriers?.()
               failedLive = true
               break
             }
@@ -220,7 +222,9 @@ export function createReconnectableEventCatchUp(options?: {
 
       const unsub = rt.events.subscribe((event) => {
         if (!isActive()) return
-        hooks?.onIngress?.(event)
+        if (mode === 'live') {
+          hooks?.onIngress?.(event)
+        }
         if (
           mode === 'baseline' &&
           (minLiveSeqDuringBaseline === undefined ||
