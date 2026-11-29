@@ -1,7 +1,7 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .label {
@@ -12,7 +12,7 @@
 
 .input {
   width: 100%;
-  min-height: 40px;
+  min-height: var(--vela-control-md);
   padding: 0 12px;
   border: 1px solid var(--vela-border-strong);
   border-radius: var(--vela-radius-md);

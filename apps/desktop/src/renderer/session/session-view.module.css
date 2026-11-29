@@ -13,7 +13,7 @@
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  padding: 10px max(24px, calc((100% - 720px) / 2)) 6px;
+  padding: 12px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 8px;
 }
 
 .left {
@@ -33,7 +33,7 @@
   background: transparent;
   color: var(--vela-teal);
   font-size: var(--vela-text-xs);
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
 }
 
@@ -46,7 +46,7 @@
   overflow: hidden;
   color: var(--vela-ink);
   font-size: var(--vela-text-md);
-  font-weight: 600;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -56,14 +56,46 @@
   align-items: center;
   gap: 6px;
   flex: none;
+  height: 26px;
   margin: 0;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-diff-remove);
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
+  font-weight: 600;
+}
+
+.state[data-state="running"],
+.state[data-state="queued"] {
+  background: var(--vela-inverse);
+  color: var(--vela-on-inverse);
+}
+
+.state[data-state="running"] svg,
+.state[data-state="queued"] svg {
+  color: var(--vela-mint);
+}
+
+.state[data-state="waiting"],
+.state[data-failed="true"] {
+  border-color: var(--vela-accent);
+  background: var(--vela-paper);
+  color: var(--vela-accent-ink);
+}
+
+.state[data-state="done"] {
+  background: var(--vela-mint);
+  color: var(--vela-on-mint);
+}
+
+.state[data-state="done"] svg {
+  color: var(--vela-on-mint);
 }
 
 .progress {
   overflow: hidden;
-  color: var(--vela-ink);
   font-family: var(--vela-family-mono);
   font-size: var(--vela-text-xs);
   text-overflow: ellipsis;
@@ -85,9 +117,9 @@
 
 .renameInput {
   min-width: 180px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid color-mix(in oklab, var(--vela-ink) 16%, transparent);
+  height: var(--vela-control-sm);
+  padding: 0 10px;
+  border: 1px solid var(--vela-border-strong);
   border-radius: var(--vela-radius-md);
   background: var(--vela-white);
   color: var(--vela-ink);
@@ -97,7 +129,7 @@
 .subtle {
   width: 100%;
   margin: 0;
-  padding: 0 max(24px, calc((100% - 720px) / 2)) 6px;
+  padding: 0 max(24px, calc((100% - var(--vela-chat-max)) / 2)) 6px;
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
   line-height: 1.5;
@@ -109,14 +141,14 @@
   flex-direction: column;
   gap: 6px;
   width: 100%;
-  padding: 10px max(24px, calc((100% - 720px) / 2)) 16px;
+  padding: 10px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 18px;
 }
 
 .empty {
   margin: 0;
   color: var(--vela-muted);
   font-size: var(--vela-text-base);
-  line-height: 1.6;
+  line-height: var(--vela-leading-body);
 }
 
 .notice {
@@ -129,35 +161,55 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: var(--vela-space-2);
-  padding: var(--vela-space-3);
-  border: 1px solid var(--vela-accent);
-  border-radius: var(--vela-radius-paper);
-  background: var(--vela-white);
+  gap: var(--vela-space-3);
+  padding: 18px 20px;
+  border: 1.5px solid var(--vela-accent);
+  border-radius: var(--vela-radius-lg);
+  background: var(--vela-paper);
+  box-shadow: var(--vela-paper-shadow);
+}
+
+.errorLabel {
+  margin: 0;
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
 }
 
 .errorTitle {
   margin: 0;
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
-  font-weight: 600;
+  font-size: var(--vela-text-lg);
+  font-weight: 700;
+  line-height: 1.25;
 }
 
 .errorText {
   margin: 0;
   color: var(--vela-muted);
-  font-size: var(--vela-text-xs);
+  font-size: var(--vela-text-sm);
   line-height: 1.5;
 }
 
 .raw {
   margin: 0;
-  padding: var(--vela-space-2);
+  padding: 12px 14px;
   overflow-x: auto;
+  border: 1px solid var(--vela-terminal-border);
   border-radius: var(--vela-radius-inner);
   background: var(--vela-inverse);
   color: var(--vela-on-inverse);
+  box-shadow: var(--vela-bash-shadow);
   font-family: var(--vela-family-mono);
   font-size: var(--vela-text-xs);
   white-space: pre-wrap;
+}
+
+.errorActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--vela-space-2);
+  padding-top: 2px;
 }

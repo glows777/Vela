@@ -1135,6 +1135,18 @@ const journeyTwo = async (page: Page) => {
   await failure
     .getByText('Vela stopped on an error.', { exact: true })
     .waitFor()
+  await main.locator('span').getByText('Stopped', { exact: true }).waitFor()
+  await failure.getByRole('button', { name: 'Retry', exact: true }).waitFor()
+  const errorOrder = await main
+    .getByRole('region', { name: 'Session messages' })
+    .evaluate((region) => {
+      const children = [...region.children]
+      const alertIndex = children.findIndex(
+        (el) => el.getAttribute('role') === 'alert',
+      )
+      return alertIndex === children.length - 1
+    })
+  assert(errorOrder, 'Error card renders at the failure point after messages')
   assert(
     (await failure.textContent())?.includes('invalid api key'),
     'The card carries what the provider said',
@@ -1148,7 +1160,7 @@ const journeyTwo = async (page: Page) => {
     'The reply the card repeats is hidden',
   )
   checks.push(
-    'A failed run shows one error card and hides the reply that repeats it.',
+    'A failed run shows Stopped, places one error card at the failure point, and hides the reply that repeats it.',
   )
 
   await themes(page, 'journey-2')
@@ -1170,7 +1182,7 @@ const journeyThree = async (page: Page) => {
     page,
     alpha.id,
     'Fix the retry backoff',
-    'done',
+    'stopped',
   )
 
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()

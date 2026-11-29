@@ -20,14 +20,110 @@
   flex-direction: column;
   gap: 6px;
   width: 100%;
-  padding: 10px max(24px, calc((100% - 720px) / 2)) 16px;
+  padding: 10px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 18px;
+}
+
+.readyCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-block: auto;
+  padding: 12px 0;
+}
+
+.readyCard::before {
+  content: "";
+  width: 32px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--vela-accent);
+}
+
+.readyTitle {
+  margin: 0;
+  color: var(--vela-ink);
+  font-family: var(--vela-family-display);
+  font-size: var(--vela-text-display);
+  font-weight: 800;
+  letter-spacing: var(--vela-tracking-display);
+  line-height: 0.96;
 }
 
 .empty {
   margin: 0;
   color: var(--vela-muted);
   font-size: var(--vela-text-base);
-  line-height: 1.6;
+  line-height: var(--vela-leading-body);
+}
+
+.empty code {
+  color: var(--vela-teal);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-sm);
+}
+
+.trySection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tryLabel {
+  margin: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
+}
+
+.chips {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: var(--vela-control-md);
+  padding: 8px 14px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-md);
+  background: var(--vela-bubble);
+  color: var(--vela-ink);
+  font-size: var(--vela-text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--vela-border-strong);
+  background: var(--vela-menu-hover);
+}
+
+.chipText {
+  min-width: 0;
+  font-weight: 500;
+}
+
+.chipKind {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+
+.emptyCard {
+  max-width: 520px;
+  margin: auto;
+  padding: 24px;
 }
 
 .error {
@@ -37,8 +133,8 @@
 }
 
 .offTitle {
-  margin: 0 0 var(--space-2);
+  margin: 0 0 var(--vela-space-2);
   color: var(--vela-ink);
-  font-size: var(--text-lg);
+  font-size: var(--vela-text-lg);
   font-weight: 600;
 }

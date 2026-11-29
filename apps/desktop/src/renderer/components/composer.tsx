@@ -68,7 +68,7 @@ export function Composer({
         ref={field}
         className={styles.text}
         aria-label={label}
-        placeholder={label}
+        placeholder={running ? 'Steer the running task.' : label}
         rows={2}
         value={text}
         onChange={(event) => write(event.target.value)}
@@ -90,7 +90,7 @@ export function Composer({
           aria-label="Send"
           disabled={text.trim() === ''}
         >
-          <ArrowUp size={16} strokeWidth={2.25} aria-hidden="true" />
+          <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
         </button>
       </div>
     </form>

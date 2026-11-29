@@ -75,6 +75,7 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
           </p>
         )}
       </div>
+      <p className={styles.groupLabel}>Connection</p>
       <div className={styles.heading}>
         <Switch
           label="Enable Lark connection on this computer"
@@ -87,6 +88,7 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
           Lark is turned off.
         </p>
       </div>
+      <p className={styles.groupLabel}>Credentials</p>
       <form
         className={form.form}
         onSubmit={(event) => {
@@ -133,8 +135,9 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
           {error}
         </p>
       )}
+      <p className={styles.groupLabel}>Enabled chats</p>
       <div className={styles.heading}>
-        <h3 className={styles.title2}>Enabled chats</h3>
+        <h3 className={styles.subHeading}>Enabled chats</h3>
         <p className={styles.note}>
           {settings.envExpression
             ? 'These chats use an environment expression. Edit it in config.json.'

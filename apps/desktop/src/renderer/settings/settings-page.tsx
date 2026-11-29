@@ -1,24 +1,39 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
 import { General } from './general.tsx'
 import { Lark } from './lark.tsx'
 import { Models } from './models.tsx'
 import styles from './settings-page.module.css'
 
-type Section = 'general' | 'models' | 'lark'
-const SECTIONS: { id: Section; label: string }[] = [
+export type SettingsSection = 'general' | 'models' | 'lark'
+const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'models', label: 'Models' },
   { id: 'lark', label: 'Lark' },
 ]
 
 /** Settings: one left nav, and only the pages this issue needs. */
-export function SettingsPage({ settings }: { settings: SettingsState }) {
-  const [section, setSection] = useState<Section>('general')
+export function SettingsPage({
+  settings,
+  requestedSection,
+}: {
+  settings: SettingsState
+  requestedSection?: { section: SettingsSection; seq: number }
+}) {
+  const [section, setSection] = useState<SettingsSection>(
+    requestedSection?.seq ? requestedSection.section : 'general',
+  )
+
+  useEffect(() => {
+    if (requestedSection && requestedSection.seq > 0) {
+      setSection(requestedSection.section)
+    }
+  }, [requestedSection])
+
   return (
     <div className={styles.page}>
       <div className={styles.column}>
-        <h1 className={styles.title}>Settings</h1>
+        <h1 className={styles.title}>Settings.</h1>
         <div className={styles.body}>
           <nav className={styles.nav} aria-label="Settings sections">
             {SECTIONS.map((item) => (

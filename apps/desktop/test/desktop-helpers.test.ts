@@ -11,12 +11,19 @@ import {
   routineTimezone,
 } from '../src/main/routine-time.ts'
 import {
+  formatClock,
+  formatShortTime,
+  isKeyError,
+  shortHomePath,
+} from '../src/renderer/format.ts'
+import {
   clearLarkCursors,
   readLarkGroupHistory,
 } from '../src/renderer/store-history.ts'
 import {
   applyChannelEventState,
   initialSnapshot,
+  reconcileFailures,
   reconcileLocalMessages,
   submitLocalFlow,
 } from '../src/renderer/store-state.ts'
@@ -442,4 +449,73 @@ test('Round 2 regressions: reconcileLocalMessages drops stale branch tail and re
     fetchMessages: async () => ({ messages: [pageMsg], nextCursor: 'c-1' }),
   })
   expect(hasEarlier).toBe(false)
+})
+
+test('format helpers shorten home paths, format compact timestamps, and classify key errors', () => {
+  expect(shortHomePath('/Users/alice/code/vela', '/Users/alice')).toBe(
+    '~/code/vela',
+  )
+  expect(shortHomePath('/Users/Shared/code/vela', '/Users/alice')).toBe(
+    '/Users/Shared/code/vela',
+  )
+  expect(shortHomePath('/Users/bob/code/vela', '/Users/alice')).toBe(
+    '/Users/bob/code/vela',
+  )
+  expect(shortHomePath('/Users/alice/code/vela')).toBe('/Users/alice/code/vela')
+  expect(shortHomePath('/home/alice/code/vela', '/home/alice')).toBe(
+    '~/code/vela',
+  )
+  expect(shortHomePath('/var/folders/tmp/vela', '/Users/alice')).toBe(
+    '/var/folders/tmp/vela',
+  )
+
+  const now = new Date(2026, 10, 29, 15, 0, 0).getTime()
+  const sameDay = new Date(2026, 10, 29, 9, 5, 0).toISOString()
+  const earlierDay = new Date(2026, 10, 20, 9, 5, 0).toISOString()
+  expect(formatClock(sameDay)).toBe('09:05')
+  expect(formatShortTime(sameDay, now)).toBe('09:05')
+  expect(formatShortTime(earlierDay, now)).toBe('Nov 20')
+  expect(formatShortTime('not-a-date', now)).toBe('')
+
+  expect(isKeyError('invalid api key')).toBe(true)
+  expect(isKeyError('HTTP 401 Unauthorized')).toBe(true)
+  expect(
+    isKeyError('HTTP 403 subscription_sharing_user_not_eligible', 'provider'),
+  ).toBe(false)
+  expect(isKeyError('HTTP 403 Forbidden')).toBe(false)
+  expect(isKeyError('Provider rejected token', 'auth')).toBe(true)
+  expect(isKeyError('Request timed out', 'failed')).toBe(false)
+  expect(isKeyError('Request timed out')).toBe(false)
+
+  // Reconnect reconciliation clears superseded live failures and unhides old replyId.
+  const reconciled = reconcileFailures(
+    [
+      {
+        channel: 'local',
+        sessionId: 's1',
+        chatId: 'p1',
+        chatKind: 'direct',
+        projectId: 'p1',
+        task: 'Task',
+        state: 'stopped',
+        requester: { id: 'local-user', name: 'You' },
+        updatedAt: '2026-11-29T08:05:00.000Z',
+        lastFailure: {
+          runId: 'run-b',
+          message: 'error B',
+          replyId: 'failed-run-b',
+          retryText: 'prompt B',
+        },
+      },
+    ],
+    {
+      s1: {
+        runId: 'run-a',
+        message: 'error A',
+        replyId: 'failed-run-a',
+      },
+    },
+    { 'failed-run-a': true },
+  )
+  expect(reconciled).toEqual({ failures: {}, hidden: {} })
 })

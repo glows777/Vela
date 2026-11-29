@@ -2,12 +2,10 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  border: 1px solid color-mix(in oklab, var(--vela-ink) 12%, transparent);
-  border-radius: 16px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-xl);
   background: var(--vela-paper);
-  box-shadow:
-    0 2px 6px color-mix(in oklab, var(--vela-ink) 4%, transparent),
-    0 10px 28px -12px color-mix(in oklab, var(--vela-ink) 14%, transparent);
+  box-shadow: var(--vela-paper-shadow);
   transition:
     border-color var(--vela-duration-quick) var(--vela-ease-out),
     box-shadow var(--vela-duration-quick) var(--vela-ease-out);
@@ -18,8 +16,8 @@
 }
 
 .composer:has(:focus-visible) {
-  border-color: color-mix(in oklab, var(--vela-ink) 26%, transparent);
-  outline: 2px solid var(--vela-accent);
+  border-color: var(--vela-border-strong);
+  outline: 3px solid var(--vela-accent);
   outline-offset: 2px;
 }
 
@@ -76,12 +74,12 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: var(--vela-control-lg);
+  height: var(--vela-control-lg);
   margin-left: auto;
   padding: 0;
   border: 0;
-  border-radius: var(--vela-radius-pill);
+  border-radius: var(--vela-radius-paper);
   background: var(--vela-button);
   color: var(--vela-on-button);
   cursor: pointer;
