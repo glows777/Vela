@@ -80,9 +80,17 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
         }
       }
       if (freshById.size === 0) return
-      setGroups((current) =>
-        current.map((group) => freshById.get(group.project.id) ?? group),
-      )
+      setGroups((current) => {
+        const currentById = new Map(
+          current.map((group) => [group.project.id, group]),
+        )
+        const merged: Group[] = []
+        for (const project of projects) {
+          const item = freshById.get(project.id) ?? currentById.get(project.id)
+          if (item) merged.push(item)
+        }
+        return merged
+      })
     },
     [bumpGen, projects],
   )
@@ -94,15 +102,25 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
     )
     void Promise.all(projects.map(loadGroup)).then((next) => {
       if (!active || !mountedRef.current) return
+      const nextById = new Map(next.map((item) => [item.project.id, item]))
       setGroups((current) => {
         const currentById = new Map(
           current.map((group) => [group.project.id, group]),
         )
-        return next.map((item) =>
-          genRef.current.get(item.project.id) === gens.get(item.project.id)
-            ? item
-            : (currentById.get(item.project.id) ?? item),
-        )
+        const merged: Group[] = []
+        for (const project of projects) {
+          const initialItem = nextById.get(project.id)
+          if (
+            initialItem &&
+            genRef.current.get(project.id) === gens.get(project.id)
+          ) {
+            merged.push(initialItem)
+          } else {
+            const newer = currentById.get(project.id)
+            if (newer) merged.push(newer)
+          }
+        }
+        return merged
       })
       setLoaded(true)
     })

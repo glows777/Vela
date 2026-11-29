@@ -61,6 +61,7 @@ export async function runPrintMode(options: {
     }
   }
   const observedRuns = new Map<string, ObservedRun>()
+  const ownRunIds = new Set<string>()
   const pendingAutoDenials = new Set<Promise<void>>()
   let activePromptEventId: string | undefined
   const bufferedApprovals: Array<
@@ -72,22 +73,39 @@ export async function runPrintMode(options: {
   ): boolean =>
     event.toolName === 'wait_for_input' && event.toolCallId === event.approvalId
 
-  const hasStartedPromptRun = (): boolean =>
-    activePromptEventId !== undefined &&
-    [...observedRuns.values()].some((r) =>
-      r.inboxEventIds?.includes(activePromptEventId!),
-    )
+  const recomputeOwnRunIds = (): void => {
+    if (activePromptEventId === undefined) return
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const r of observedRuns.values()) {
+        if (ownRunIds.has(r.runId)) continue
+        const matchesPrompt = Boolean(
+          r.inboxEventIds?.includes(activePromptEventId),
+        )
+        const matchesChildJob =
+          r.trigger === 'job' &&
+          Boolean(
+            r.inboxEventIds?.some((id) =>
+              [...ownRunIds].some((parentId) =>
+                id.startsWith(`job_${parentId}_`),
+              ),
+            ),
+          )
+        if (matchesPrompt || matchesChildJob) {
+          ownRunIds.add(r.runId)
+          changed = true
+        }
+      }
+    }
+  }
 
   const maybeHandleApprovalRequested = (
     event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
   ): void => {
+    recomputeOwnRunIds()
     const run = observedRuns.get(event.runId)
-    if (!run) return
-    const ownsRun =
-      activePromptEventId !== undefined &&
-      (Boolean(run.inboxEventIds?.includes(activePromptEventId)) ||
-        (run.trigger === 'job' && hasStartedPromptRun()))
-    if (!ownsRun) return
+    if (!run || !ownRunIds.has(event.runId)) return
     run.approvalSummary = event.summary
     if (!isHumanInputRequest(event)) {
       run.autoDeniedApproval = true
@@ -138,6 +156,7 @@ export async function runPrintMode(options: {
         reply: prev?.reply ?? '',
         failed: false,
       })
+      recomputeOwnRunIds()
     } else if (event.type === 'approval_requested') {
       if (activePromptEventId === undefined) {
         bufferedApprovals.push(event)
@@ -218,6 +237,7 @@ export async function runPrintMode(options: {
   try {
     for (const [index, message] of messages.entries()) {
       observedRuns.clear()
+      ownRunIds.clear()
       activePromptEventId = undefined
       bufferedApprovals.length = 0
       const res = await session.prompt(message, {
@@ -225,6 +245,7 @@ export async function runPrintMode(options: {
       })
       if (!res.handledCommand) {
         activePromptEventId = res.eventId
+        recomputeOwnRunIds()
         if (activePromptEventId !== undefined && bufferedApprovals.length > 0) {
           for (const queued of bufferedApprovals.splice(0)) {
             maybeHandleApprovalRequested(queued)
@@ -237,6 +258,7 @@ export async function runPrintMode(options: {
           if (pendingAutoDenials.size === 0) break
           await Promise.all([...pendingAutoDenials])
         }
+        recomputeOwnRunIds()
         const runsList = [...observedRuns.values()]
         const matchedIdx = res.eventId
           ? runsList.findIndex((r) => r.inboxEventIds?.includes(res.eventId!))
@@ -254,13 +276,11 @@ export async function runPrintMode(options: {
             }
           }
         } else {
-          const initialRun = runsList[matchedIdx]!
+          const matchedRun = runsList[matchedIdx]!
           const trailingRuns = runsList.slice(matchedIdx + 1)
-          const approvalContinuation = initialRun.autoDeniedApproval
-            ? trailingRuns.filter((r) => r.trigger === 'approval').at(-1)
-            : undefined
-          const matchedRun = approvalContinuation ?? initialRun
-          const jobRuns = trailingRuns.filter((r) => r.trigger === 'job')
+          const jobRuns = trailingRuns.filter(
+            (r) => r.trigger === 'job' && ownRunIds.has(r.runId),
+          )
           userRunWaitingHuman = Boolean(matchedRun.waitingHuman)
           lastReply =
             matchedRun.reply ||

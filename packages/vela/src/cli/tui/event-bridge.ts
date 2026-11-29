@@ -21,6 +21,7 @@ export interface InteractiveEventHost {
   addNotice(text: string, level?: 'info' | 'warning' | 'error' | 'dim'): void
   setShownError(error: string | undefined): void
   movePendingBash(): void
+  onRunStarted?(event: Extract<RuntimeEvent, { type: 'run_started' }>): void
   onRunFinished(event: Extract<RuntimeEvent, { type: 'run_finished' }>): void
   onApprovalRequested?(
     event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
@@ -99,6 +100,7 @@ export function handleRuntimeEventForTui(
   if (event.sessionId !== activeSessionId) return
   switch (event.type) {
     case 'run_started':
+      host.onRunStarted?.(event)
       host.log.endTurn()
       host.setShownError(undefined)
       host.statusLine.start('Thinking…')

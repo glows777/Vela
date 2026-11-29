@@ -62,19 +62,24 @@ test('openDatabase readonly falls back to immutable=1 when directory is non-writ
     } catch {}
   })
 
-  if (process.getuid?.() !== 0) {
-    const builtDbIndexUrl = pathToFileURL(
-      resolve(import.meta.dir, '../../dist/db/index.js'),
-    ).href
-    const nodeProbe = spawnSync(
-      'node',
-      [
-        '--no-warnings',
-        '--input-type=module',
-        '-e',
-        `import fs from 'node:fs';
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    // POSIX 0o555 directory write-denial does not apply under root or Windows ACLs.
+    return
+  }
+
+  const srcDbIndexUrl = pathToFileURL(
+    resolve(import.meta.dir, '../../src/db/index.ts'),
+  ).href
+  const nodeProbe = spawnSync(
+    'node',
+    [
+      '--no-warnings',
+      '--experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      `import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { openDatabase } from ${JSON.stringify(builtDbIndexUrl)};
+import { openDatabase } from ${JSON.stringify(srcDbIndexUrl)};
 const dir = ${JSON.stringify(dir)};
 const dbPath = ${JSON.stringify(dbPath)};
 const rw = openDatabase({ path: dbPath });
@@ -95,24 +100,14 @@ const ro = openDatabase({ path: dbPath, readonly: true });
 const row = ro.get('SELECT value_json FROM kv_meta WHERE key = ?', 'k');
 ro.close();
 console.log(JSON.stringify({ rawErrCode, value: row?.value_json }));`,
-      ],
-      { encoding: 'utf8' },
-    )
-    expect(nodeProbe.stderr).toBe('')
-    expect(nodeProbe.status).toBe(0)
-    expect(JSON.parse(nodeProbe.stdout.trim())).toMatchObject({
-      value: '"v"',
-    })
-  } else {
-    const rw = openDatabase({ path: dbPath })
-    rw.run(
-      'INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)',
-      'k',
-      '"v"',
-      new Date().toISOString(),
-    )
-    rw.close()
-  }
+    ],
+    { encoding: 'utf8' },
+  )
+  expect(nodeProbe.stderr).toBe('')
+  expect(nodeProbe.status).toBe(0)
+  expect(JSON.parse(nodeProbe.stdout.trim())).toMatchObject({
+    value: '"v"',
+  })
 
   const ro = openDatabase({ path: dbPath, readonly: true })
   cleanups.push(() => ro.close())
@@ -134,8 +129,13 @@ test('importExtension preserves import.meta.{dir,path,url}, @glows777/vela/testi
     `import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 export function readSibling(): string {
-  const { dir, path } = import.meta
-  if (!path.endsWith('helper.ts')) throw new Error('bad import.meta.path: ' + path)
+  const { dir, dirname, path, filename, file, require: metaReq } = import.meta as unknown as {
+    dir: string; dirname: string; path: string; filename: string; file: string; require: (id: string) => unknown
+  }
+  if (!path.endsWith('helper.ts') || filename !== path || dirname !== dir || file !== 'helper.ts') {
+    throw new Error('bad import.meta fields: ' + JSON.stringify({ dir, dirname, path, filename, file }))
+  }
+  if (typeof metaReq('node:path') !== 'object') throw new Error('bad import.meta.require')
   return readFileSync(join(dir, 'asset.txt'), 'utf8') + ':' + import.meta.dir.endsWith('/sub')
 }
 `,
@@ -169,12 +169,22 @@ export default function (vela: { registerTool(tool: unknown): void }) {
   expect(tools[0]?.name).toBe('probe_ok')
   expect(tools[0]?.description).toBe(extFile)
 
-  // Local-first rule: an extension with its own node_modules/@glows777/vela resolves its local package
+  // Local-first rule for third-party deps (zod) while keeping host SDK instanceof identity
   const localDir = tempDir('vela-jiti-local-pkg-')
-  const localPkgDir = join(localDir, 'node_modules', '@glows777', 'vela')
-  mkdirSync(localPkgDir, { recursive: true })
+  const localZodDir = join(localDir, 'node_modules', 'zod')
+  const localVelaDir = join(localDir, 'node_modules', '@glows777', 'vela')
+  mkdirSync(localZodDir, { recursive: true })
+  mkdirSync(localVelaDir, { recursive: true })
   writeFileSync(
-    join(localPkgDir, 'package.json'),
+    join(localZodDir, 'package.json'),
+    JSON.stringify({ name: 'zod', type: 'module', main: './index.mjs' }),
+  )
+  writeFileSync(
+    join(localZodDir, 'index.mjs'),
+    'export const LOCAL_ZOD_MARKER = "from-local-zod";\n',
+  )
+  writeFileSync(
+    join(localVelaDir, 'package.json'),
     JSON.stringify({
       name: '@glows777/vela',
       type: 'module',
@@ -182,26 +192,34 @@ export default function (vela: { registerTool(tool: unknown): void }) {
     }),
   )
   writeFileSync(
-    join(localPkgDir, 'ext.mjs'),
-    'export const LOCAL_MARKER = "from-local-node-modules";\n',
+    join(localVelaDir, 'ext.mjs'),
+    'export class ToolExecutionResult {}\n',
   )
   const localExtFile = join(localDir, 'local-ext.ts')
   writeFileSync(
     localExtFile,
-    `import { LOCAL_MARKER } from '@glows777/vela/extension-api'
+    `import { LOCAL_ZOD_MARKER } from 'zod'
+import { ToolExecutionResult } from '@glows777/vela/extension-api'
 export default function (vela: { registerTool(tool: unknown): void }) {
-  vela.registerTool({ name: String(LOCAL_MARKER) })
+  vela.registerTool({
+    name: String(LOCAL_ZOD_MARKER),
+    res: new ToolExecutionResult({ ok: true }, [{ type: 'text', text: 'ok' }]),
+  })
 }
 `,
   )
+  const hostExtApi = await import('../../src/extension-api.ts')
   const loadedLocal = await importExtension(localExtFile, 'localExt')
-  const localNames: string[] = []
+  const localTools: Array<{ name: string; res: unknown }> = []
   await loadedLocal({
-    registerTool(tool: { name: string }) {
-      localNames.push(tool.name)
+    registerTool(tool: { name: string; res: unknown }) {
+      localTools.push(tool)
     },
   } as never)
-  expect(localNames).toEqual(['from-local-node-modules'])
+  expect(localTools[0]?.name).toBe('from-local-zod')
+  expect(localTools[0]?.res instanceof hostExtApi.ToolExecutionResult).toBe(
+    true,
+  )
 })
 
 test('runPrintMode prints wait_for_input question, auto-denies own tool approvals (including wait_for_input pre-hook), and ignores other runs', async () => {
@@ -397,6 +415,30 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
             type: 'run_finished',
             runId: 'own-run',
             status: 'completed',
+          })
+          // Older background job finishing after own-run started must NOT have its approval denied
+          emitEvent({
+            seq: 6,
+            sessionId: 'shared-s',
+            projectId: null,
+            timestamp: new Date().toISOString(),
+            type: 'run_started',
+            runId: 'foreign-job-run',
+            trigger: 'job',
+            inboxEventIds: ['job_older-run_123'],
+          })
+          emitEvent({
+            seq: 7,
+            sessionId: 'shared-s',
+            projectId: null,
+            timestamp: new Date().toISOString(),
+            type: 'approval_requested',
+            runId: 'foreign-job-run',
+            approvalId: 'foreign-job-approval',
+            toolCallId: 'tc-job-1',
+            toolName: 'bash',
+            summary: 'foreign job bash',
+            input: {},
           })
           return { handledCommand: false, eventId: 'own-inbox' }
         },
@@ -760,4 +802,101 @@ test('hubless Local Project default routine never hijacks a user session named R
       `project_routine_session:${localProj.id}`,
     ),
   ).toBeUndefined()
+})
+
+test('CachedSessionRunner disposal is idempotent and rejected projects.remove preserves prepared snapshots', async () => {
+  const { releaseCachedSessionRunner, retireOrDisposeCachedRunner } =
+    await import('../../src/driver/runtime-dispose.ts')
+  let sessionShutdowns = 0
+  let runnerShutdowns = 0
+  let hostReleases = 0
+  const entry = {
+    key: 'k1',
+    runner: {
+      sessionShutdown: async () => {
+        sessionShutdowns += 1
+      },
+      shutdown: async () => {
+        runnerShutdowns += 1
+      },
+    } as never,
+    registry: {} as never,
+    errors: [],
+    hostSnapshot: { superseded: true },
+    releaseHost: () => {
+      hostReleases += 1
+    },
+    started: true,
+    lastView: {} as never,
+    refs: 1,
+  }
+  await releaseCachedSessionRunner(entry)
+  await retireOrDisposeCachedRunner(entry)
+  expect({ sessionShutdowns, runnerShutdowns, hostReleases }).toEqual({
+    sessionShutdowns: 1,
+    runnerShutdowns: 1,
+    hostReleases: 1,
+  })
+
+  // Refused projects.remove (due to active run) must NOT invalidate prepared session snapshot
+  const agentDir = tempDir('vela-refused-rm-agent-')
+  const workDir = tempDir('vela-refused-rm-work-')
+  writeFileSync(join(workDir, 'AGENTS.md'), 'Pinned rule v1')
+  let unblockTool!: () => void
+  const toolGate = new Promise<void>((r) => {
+    unblockTool = r
+  })
+  const holdExt: VelaExtension = (vela) => {
+    vela.registerTool({
+      name: 'hold_tool',
+      description: 'hold',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => {
+        await toolGate
+        return 'released'
+      },
+    } as never)
+  }
+  const model = createFauxModel({
+    responses: [
+      fauxToolCall('hold_tool', {}),
+      fauxText('done 1'),
+      fauxText('done 2'),
+    ],
+  })
+  const rt = createRuntime({
+    agentDir,
+    defaultModel: model,
+    extensions: [holdExt],
+    mcp: false,
+    trustOverride: () => true,
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  const proj = await rt.projects.create({ name: 'BusyProj', cwd: workDir })
+  const sess = await rt.sessions.create({
+    projectId: proj.id,
+    kind: 'work',
+    location: { environment: 'local', cwd: workDir },
+  })
+  let startedResolve!: () => void
+  const startedPromise = new Promise<void>((r) => {
+    startedResolve = r
+  })
+  rt.events.subscribe((ev) => {
+    if (ev.sessionId === sess.id && ev.type === 'tool_started') startedResolve()
+  })
+  await rt.prompt(sess.id, { text: 'hold' })
+  await startedPromise
+
+  writeFileSync(join(workDir, 'AGENTS.md'), 'Edited rule v2')
+  await expect(rt.projects.remove(proj.id)).rejects.toThrow(/Cannot delete/)
+
+  unblockTool()
+  await rt.waitForIdle(sess.id)
+
+  await rt.prompt(sess.id, { text: 'next turn' })
+  await rt.waitForIdle(sess.id)
+  expect(model.calls[2]?.system).toBe(model.calls[0]?.system)
 })

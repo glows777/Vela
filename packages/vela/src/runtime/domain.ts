@@ -177,6 +177,42 @@ export class ProjectStore {
     assertSafePathSegment(id, 'projectId')
     const now = new Date().toISOString()
     return this.db.transaction(() => {
+      if (
+        !input.id &&
+        input.cwd &&
+        input.hubSessionId === false &&
+        input.config?.cliImplicit !== true
+      ) {
+        const implicitCandidate = this.db.get<Record<string, unknown>>(
+          `SELECT p.* FROM projects p
+           WHERE p.cwd = ? AND p.archived = 0
+             AND NOT EXISTS (
+               SELECT 1 FROM channel_bindings cb WHERE cb.project_id = p.id
+             )
+           ORDER BY p.updated_at DESC LIMIT 1`,
+          input.cwd,
+        ) as ProjectRow | undefined
+        if (implicitCandidate) {
+          const parsedCfg = parseJson<Record<string, unknown>>(
+            implicitCandidate.config_json,
+          )
+          if (parsedCfg?.cliImplicit === true) {
+            const { cliImplicit: _, ...restCfg } = parsedCfg
+            const nextCfgJson =
+              Object.keys(restCfg).length > 0 ? JSON.stringify(restCfg) : null
+            this.db.run(
+              `UPDATE projects
+               SET name = ?, config_json = ?, updated_at = ?
+               WHERE id = ?`,
+              input.name || implicitCandidate.name,
+              nextCfgJson,
+              now,
+              implicitCandidate.id,
+            )
+            return this.get(implicitCandidate.id)!
+          }
+        }
+      }
       const autoHub = input.hubSessionId === true
       const hubSessionId =
         typeof input.hubSessionId === 'string'
@@ -259,25 +295,14 @@ export class ProjectStore {
       const existing = this.get(id)
       if (!existing) throw new Error(`Project ${id} not found`)
       const now = new Date().toISOString()
-      let nextConfigJson: string | null
-      if (patch.config === null) {
-        nextConfigJson = null
-      } else if (patch.config !== undefined) {
-        const merged: Record<string, unknown> = { ...(existing.config ?? {}) }
-        for (const [key, val] of Object.entries(patch.config)) {
-          if (val === undefined) {
-            delete merged[key]
-          } else {
-            merged[key] = val
-          }
-        }
-        nextConfigJson =
-          Object.keys(merged).length > 0 ? JSON.stringify(merged) : null
-      } else {
-        nextConfigJson = existing.config
-          ? JSON.stringify(existing.config)
-          : null
-      }
+      const nextConfigJson =
+        patch.config !== undefined
+          ? patch.config
+            ? JSON.stringify(patch.config)
+            : null
+          : existing.config
+            ? JSON.stringify(existing.config)
+            : null
       this.db.run(
         `UPDATE projects
          SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,

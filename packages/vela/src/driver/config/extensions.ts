@@ -41,8 +41,8 @@ async function loadHostVirtualModule(
   diskPath?: string,
 ): Promise<unknown> {
   const loader =
-    (diskPath ? () => import(pathToFileURL(diskPath).href) : undefined) ??
-    hostLoaders[specifier]
+    hostLoaders[specifier] ??
+    (diskPath ? () => import(pathToFileURL(diskPath).href) : undefined)
   if (!loader) return undefined
   const loaded = await loader()
   return loaded && typeof loaded === 'object'
@@ -82,6 +82,36 @@ interface BabelNodePath {
   replaceWith(replacement: Record<string, unknown>): void
 }
 
+function runtimeCallBuiltIn(
+  mod: string,
+  fn: string,
+  argName: string,
+): Record<string, unknown> {
+  return {
+    type: 'CallExpression',
+    callee: {
+      type: 'MemberExpression',
+      object: {
+        type: 'CallExpression',
+        callee: { type: 'Identifier', name: 'require' },
+        arguments: [{ type: 'StringLiteral', value: mod }],
+      },
+      property: { type: 'Identifier', name: fn },
+      computed: false,
+    },
+    arguments: [{ type: 'Identifier', name: argName }],
+  }
+}
+
+function runtimeFileUrlAst(): Record<string, unknown> {
+  return {
+    type: 'MemberExpression',
+    object: runtimeCallBuiltIn('node:url', 'pathToFileURL', '__filename'),
+    property: { type: 'Identifier', name: 'href' },
+    computed: false,
+  }
+}
+
 function importMetaPathsPlugin() {
   return {
     name: 'vela-import-meta-paths',
@@ -95,32 +125,43 @@ function importMetaPathsPlugin() {
           node.object.property?.name === 'meta' &&
           node.property?.type === 'Identifier'
         ) {
-          if (node.property.name === 'dir') {
+          const prop = node.property.name
+          if (prop === 'dir' || prop === 'dirname') {
             path.replaceWith({ type: 'Identifier', name: '__dirname' })
-          } else if (node.property.name === 'path') {
+          } else if (prop === 'path' || prop === 'filename') {
             path.replaceWith({ type: 'Identifier', name: '__filename' })
+          } else if (prop === 'require') {
+            path.replaceWith({ type: 'Identifier', name: 'require' })
+          } else if (prop === 'file') {
+            path.replaceWith(
+              runtimeCallBuiltIn('node:path', 'basename', '__filename'),
+            )
+          } else if (prop === 'url') {
+            path.replaceWith(runtimeFileUrlAst())
           }
         }
       },
       MetaProperty: {
-        exit(path: BabelNodePath, state: { filename?: string }) {
+        exit(path: BabelNodePath) {
           const { node } = path
           if (node.meta?.name !== 'import' || node.property?.name !== 'meta')
             return
-          const fileUrl = state.filename
-            ? pathToFileURL(state.filename).href
-            : import.meta.url
           path.replaceWith({
             type: 'ObjectExpression',
             properties: [
               {
                 type: 'ObjectProperty',
                 key: { type: 'Identifier', name: 'url' },
-                value: { type: 'StringLiteral', value: fileUrl },
+                value: runtimeFileUrlAst(),
               },
               {
                 type: 'ObjectProperty',
                 key: { type: 'Identifier', name: 'dir' },
+                value: { type: 'Identifier', name: '__dirname' },
+              },
+              {
+                type: 'ObjectProperty',
+                key: { type: 'Identifier', name: 'dirname' },
                 value: { type: 'Identifier', name: '__dirname' },
               },
               {
@@ -130,8 +171,27 @@ function importMetaPathsPlugin() {
               },
               {
                 type: 'ObjectProperty',
+                key: { type: 'Identifier', name: 'filename' },
+                value: { type: 'Identifier', name: '__filename' },
+              },
+              {
+                type: 'ObjectProperty',
+                key: { type: 'Identifier', name: 'file' },
+                value: runtimeCallBuiltIn(
+                  'node:path',
+                  'basename',
+                  '__filename',
+                ),
+              },
+              {
+                type: 'ObjectProperty',
                 key: { type: 'Identifier', name: 'resolve' },
                 value: { type: 'Identifier', name: 'jitiESMResolve' },
+              },
+              {
+                type: 'ObjectProperty',
+                key: { type: 'Identifier', name: 'require' },
+                value: { type: 'Identifier', name: 'require' },
               },
               {
                 type: 'ObjectProperty',
@@ -151,26 +211,21 @@ function importMetaPathsPlugin() {
   }
 }
 
-function getJiti(
-  fallbackVela: boolean,
-  fallbackZod: boolean,
-): Promise<JitiInstance> {
-  const cacheKey = `${fallbackVela ? '1' : '0'}:${fallbackZod ? '1' : '0'}`
+function getJiti(fallbackZod: boolean): Promise<JitiInstance> {
+  const cacheKey = fallbackZod ? 'zod:1' : 'zod:0'
   const existing = jitiPromises.get(cacheKey)
   if (existing) return existing
   const pending = (async () => {
     const { createJiti } = await import('jiti/static')
     const disk = resolveDiskModules()
     const virtualModules: Record<string, unknown> = {}
-    if (fallbackVela) {
-      for (const spec of [
-        '@glows777/vela/extension-api',
-        '@glows777/vela',
-        '@glows777/vela/testing',
-      ] as const) {
-        const mod = await loadHostVirtualModule(spec, disk.get(spec))
-        if (mod !== undefined) virtualModules[spec] = mod
-      }
+    for (const spec of [
+      '@glows777/vela/extension-api',
+      '@glows777/vela',
+      '@glows777/vela/testing',
+    ] as const) {
+      const mod = await loadHostVirtualModule(spec, disk.get(spec))
+      if (mod !== undefined) virtualModules[spec] = mod
     }
     if (fallbackZod) {
       const zod = await loadHostVirtualModule('zod')
@@ -197,17 +252,15 @@ function getJiti(
 /**
  * Loads an extension file whose default export is `(vela) => {}`. The returned
  * function is named after the extension, which sets its tool prefix and config section.
- * Resolves local `node_modules` packages first, falling back to exact host virtual
- * modules for `@glows777/vela`, `@glows777/vela/extension-api`, `@glows777/vela/testing`, and `zod`.
+ * Binds `@glows777/vela{,/extension-api,/testing}` to the host SDK so runtime classes
+ * (`ToolExecutionResult`) share `instanceof` identity, while resolving local `node_modules`
+ * packages (including a local `zod`) before falling back to the host `zod`.
  */
 export async function importExtension(
   path: string,
   name: string,
 ): Promise<VelaExtension> {
-  const jiti = await getJiti(
-    !hasLocalPackage(path, '@glows777/vela'),
-    !hasLocalPackage(path, 'zod'),
-  )
+  const jiti = await getJiti(!hasLocalPackage(path, 'zod'))
   const factory = await jiti.import(path, { default: true })
   if (typeof factory !== 'function')
     throw new Error(`Extension ${path} has no default export (vela) => {}`)

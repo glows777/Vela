@@ -3643,20 +3643,13 @@ async function packaged(appPath: string) {
     process.platform === 'darwin' ? 'Contents/MacOS/Vela' : 'Vela',
   )
   await packagedLarkProject(executablePath)
-  const fakeDockerBin = resolve(scratch, 'fake-docker-bin')
-  const dockerGuestMarker = resolve(scratch, 'docker-guest-verified')
-  await mkdir(fakeDockerBin, { recursive: true })
-  await Bun.write(
-    resolve(fakeDockerBin, 'docker'),
-    `#!/bin/sh\nprintf docker-guest-verified > "${dockerGuestMarker}"\necho FAKE_DOCKER_AFTER_GUEST >&2\nexit 1\n`,
-  )
-  await chmod(resolve(fakeDockerBin, 'docker'), 0o755)
+  const fakeDockerSocket = resolve(scratch, 'verify-docker-unavailable.sock')
   const app = await _electron.launch({
     executablePath,
     args: [`--user-data-dir=${profile}`],
     env: {
       ...env,
-      PATH: `${fakeDockerBin}:${process.env.PATH ?? ''}`,
+      DOCKER_HOST: `unix://${fakeDockerSocket}`,
     },
     timeout: 30_000,
   })
@@ -3804,7 +3797,7 @@ async function packaged(appPath: string) {
         JSON.stringify({
           ...currentSettings,
           environments: {
-            verifyDocker: { type: 'docker', image: 'alpine:3.20' },
+            verifyDocker: { image: 'alpine:3.20' },
           },
         }),
       )
@@ -3815,13 +3808,10 @@ async function packaged(appPath: string) {
       try {
         await assert.rejects(
           () => packagedRuntime.sessions.inspect(dockerSession.id),
-          /FAKE_DOCKER_AFTER_GUEST/,
-          'Packaged daemon must resolve and read unpacked guest.cjs before invoking docker',
-        )
-        assert.equal(
-          await readFile(dockerGuestMarker, 'utf8'),
-          'docker-guest-verified',
-          'Packaged daemon reached docker CLI after loading unpacked guest.cjs',
+          new RegExp(
+            `Docker at unix://${fakeDockerSocket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`,
+          ),
+          'Packaged daemon must resolve and read unpacked guest.cjs before invoking Docker runner',
         )
       } finally {
         await packagedRuntime.sessions.delete(dockerSession.id)

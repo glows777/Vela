@@ -3,9 +3,10 @@ import { type VelaDatabase, withReadonlyDb } from './db/index.ts'
 import type { VelaExtension } from './driver/extensions/types.ts'
 import type { RuntimeMcpAdapter } from './driver/runtime-adapter.ts'
 import type { ResolveSpecialModelFn } from './driver/runtime-types.ts'
-import type { ProjectRecord } from './runtime/index.ts'
+import type { ChannelBinding, ProjectRecord } from './runtime/index.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { ModelInput } from './shared/provider-types.ts'
+import { routineTimezone } from './shared/routine-time.ts'
 
 export function createLazyRuntimeMcpAdapter(
   hostEnv: Record<string, string | undefined> | undefined,
@@ -189,21 +190,56 @@ export function isLarkBoundProject(
   )
 }
 
-export function enrichProjectWithLarkTimezone(
-  db: VelaDatabase,
-  project: ProjectRecord | undefined,
+export function resolveValidatedLarkTimezone(
   larkSection: Record<string, unknown> | undefined,
-): ProjectRecord | undefined {
-  if (!project || typeof project.config?.timezone === 'string') return project
-  const tz =
+  larkError: string | undefined,
+): string | undefined {
+  if (larkError) throw new Error(larkError)
+  if (larkSection?.timezone === undefined) return undefined
+  return routineTimezone(larkSection.timezone)
+}
+
+export function enrichLarkBindingsWithTimezone(
+  bindings: ChannelBinding[],
+  larkSection: Record<string, unknown> | undefined,
+): ChannelBinding[] {
+  const rawTz =
     typeof larkSection?.timezone === 'string' && larkSection.timezone.trim()
       ? larkSection.timezone.trim()
       : undefined
-  if (!tz || !isLarkBoundProject(db, project.id)) return project
-  return {
-    ...project,
-    config: { ...(project.config ?? {}), timezone: tz },
+  if (!rawTz) return bindings
+  let validTz: string | undefined
+  try {
+    validTz = routineTimezone(rawTz)
+  } catch {
+    return bindings
   }
+  return bindings.map((b) =>
+    b.channel === 'lark' &&
+    !b.threadId &&
+    typeof b.config?.effectiveTimezone !== 'string'
+      ? {
+          ...b,
+          config: { ...(b.config ?? {}), effectiveTimezone: validTz },
+        }
+      : b,
+  )
+}
+
+export function resolveEffectiveLarkRoutineTimezone(
+  db: VelaDatabase,
+  project: ProjectRecord | undefined,
+  larkSection: Record<string, unknown> | undefined,
+  larkError: string | undefined,
+): string | undefined {
+  const larkTz = resolveValidatedLarkTimezone(larkSection, larkError)
+  const projTz =
+    typeof project?.config?.timezone === 'string' &&
+    project.config.timezone.trim()
+      ? routineTimezone(project.config.timezone.trim())
+      : undefined
+  if (projTz) return projTz
+  return project && isLarkBoundProject(db, project.id) ? larkTz : larkTz
 }
 
 export function trySteerSessionInboxEvent(params: {

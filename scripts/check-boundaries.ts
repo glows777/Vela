@@ -28,6 +28,7 @@ const LAYER_ALLOWED: Record<string, readonly string[]> = {
     'driver',
     'mcp',
     'lark',
+    'testing',
   ],
   cli: [
     'shared',

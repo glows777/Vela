@@ -36,6 +36,7 @@ export interface CachedSessionRunner {
   lastView?: ExtensionSession
   refs: number
   retired?: boolean
+  disposePromise?: Promise<void>
 }
 
 export interface DriverSharedState {
@@ -87,17 +88,18 @@ export interface DriverSharedState {
   disposed: boolean
 }
 
-async function disposeCachedSessionRunner(
-  entry: CachedSessionRunner,
-): Promise<void> {
-  try {
-    if (entry.started && entry.lastView) {
-      await entry.runner.sessionShutdown(entry.lastView).catch(() => {})
+function disposeCachedSessionRunner(entry: CachedSessionRunner): Promise<void> {
+  entry.disposePromise ??= (async () => {
+    try {
+      if (entry.started && entry.lastView) {
+        await entry.runner.sessionShutdown(entry.lastView).catch(() => {})
+      }
+      await entry.runner.shutdown().catch(() => {})
+    } finally {
+      entry.releaseHost()
     }
-    await entry.runner.shutdown().catch(() => {})
-  } finally {
-    entry.releaseHost()
-  }
+  })()
+  return entry.disposePromise
 }
 
 export async function retireOrDisposeCachedRunner(

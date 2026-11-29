@@ -164,9 +164,9 @@ export async function startHost(): Promise<DesktopHostController> {
             if (disposed || conn.runtime() !== rt) return
             if (event.type === 'run_started') {
               lastRunStatusBySession.set(event.sessionId, 'running')
-              clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
             } else if (event.type === 'run_finished') {
               lastRunStatusBySession.set(event.sessionId, event.status)
+              clientIdTracker.onRunFinished(event.runId)
             } else if (
               event.type === 'approval_resolved' &&
               event.decision === 'cancelled'
@@ -182,6 +182,9 @@ export async function startHost(): Promise<DesktopHostController> {
               rt,
             )
             if (!info || disposed || conn.runtime() !== rt) return
+            if (event.type === 'run_started' && info.channel === 'local') {
+              clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
+            }
             publishDesktopRuntimeEvent({
               event,
               info,

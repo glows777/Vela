@@ -630,12 +630,8 @@ export async function openLocalDesktopProject(
     const existing = allProjects.find(
       (p) => p.cwd === canonicalCwd && !larkProjectIds.has(p.id),
     )
-    if (existing) {
-      if (existing.config?.cliImplicit === true) {
-        await runtime.projects.update(existing.id, {
-          config: { cliImplicit: undefined },
-        })
-      }
+    const trimmedName = input.name?.trim()
+    if (existing && existing.config?.cliImplicit !== true) {
       return {
         id: existing.id,
         channel: 'local' as const,
@@ -643,8 +639,8 @@ export async function openLocalDesktopProject(
         name: existing.name,
       }
     }
-    const trimmedName = input.name?.trim()
-    const name = trimmedName || basename(canonicalCwd) || canonicalCwd
+    const name =
+      trimmedName || existing?.name || basename(canonicalCwd) || canonicalCwd
     const created = await runtime.projects.create({
       name,
       cwd: canonicalCwd,

@@ -79,7 +79,7 @@ The script adds these settings only to `bun install`, not the CLI. It serves the
 
 | Feature | Drive | Check |
 |---|---|---|
-| Extension tool | faux `hello-tool_greet`; `run … --mode json -e $PWD/examples/extensions/hello-tool.ts "x"` | `tool_execution_end` result `Hello, Liam!` |
+| Extension tool | faux `hello-tool_greet`; `run … --mode json -e $PWD/examples/extensions/hello-tool.ts "x"` | `tool_finished` result `Hello, Liam!` |
 | Extension command | `run … -e $PWD/examples/extensions/todo-command.ts -p "/todo buy milk"` | `Added: buy milk` |
 | `--no-extensions` | The greet faux with `--mode json --no-extensions` and no `-e` | The tool is unavailable and the available-tools list has no built-ins. `-e` still loads beside this flag, so the hello-tool run is the wrong check |
 | Project trust | Put `.vela/extensions/x.ts` or `.skills/<name>/SKILL.md` in `work/` | `-p` skips it with a `[trust]` note on stderr; `--approve` loads it; the TUI asks `(y/N)` |

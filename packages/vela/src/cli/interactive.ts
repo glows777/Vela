@@ -87,6 +87,7 @@ export class InteractiveMode {
   }
   private readonly setupAbort = new AbortController()
   private sessionDialogAbort = new AbortController()
+  private waitingRunId?: string
   setupSummary?: string
   readonly tui: TuiAltScreen
   private readonly terminal: Terminal
@@ -160,18 +161,25 @@ export class InteractiveMode {
         this.shownError = err
       },
       movePendingBash: this.movePendingBash.bind(this),
+      onRunStarted: () => {
+        this.waitingRunId = undefined
+      },
       onRunFinished: (event) => {
         if (!this.session || this.shuttingDown) return
         const sid = this.session.id
+        this.waitingRunId =
+          event.status === 'waiting_human' ? event.runId : undefined
         void this.session
           .refresh()
           .then(async () => {
+            if (this.shuttingDown || this.session?.id !== sid) return
             this.updatePending()
             if (event.status === 'waiting_human') {
               await notifyWaitingHumanInTui(
                 this.runtime,
                 sid,
                 event.runId,
+                () => !this.shuttingDown && this.session?.id === sid,
                 this.addNotice.bind(this),
               )
             }
@@ -222,6 +230,7 @@ export class InteractiveMode {
       this.cleanups.push(
         options.registerDisconnectHandler((err) => {
           if (this.shuttingDown) return
+          this.waitingRunId = undefined
           this.sessionDialogAbort.abort()
           this.sessionDialogAbort = new AbortController()
           this.session?.markDisconnected()
@@ -269,27 +278,22 @@ export class InteractiveMode {
     const modelOk = await this.openSession(sessionId, resume, true)
     if ((options.setupOnly || !modelOk) && options.agentDir && this.session) {
       try {
+        const withSetupSignal = (signal?: AbortSignal) =>
+          signal
+            ? AbortSignal.any([signal, this.setupAbort.signal])
+            : this.setupAbort.signal
         const wizardHost: Parameters<typeof setupWizard>[0] = {
           runtime: this.runtime,
           session: this.session,
           agentDir: options.agentDir,
           projectSettingsPath: options.projectSettingsPath,
           select: (title, choices, selected, signal) =>
-            this.select(
-              title,
-              choices,
-              selected,
-              signal
-                ? AbortSignal.any([signal, this.setupAbort.signal])
-                : this.setupAbort.signal,
-            ),
+            this.select(title, choices, selected, withSetupSignal(signal)),
           input: (title, placeholder, signal, secret, allowEmpty) =>
             this.input(
               title,
               placeholder,
-              signal
-                ? AbortSignal.any([signal, this.setupAbort.signal])
-                : this.setupAbort.signal,
+              withSetupSignal(signal),
               secret,
               allowEmpty,
             ),
@@ -336,6 +340,7 @@ export class InteractiveMode {
         resume,
         startup,
       )
+    this.waitingRunId = undefined
     this.sessionDialogAbort.abort()
     this.sessionDialogAbort = new AbortController()
     this.session = session
@@ -372,9 +377,10 @@ export class InteractiveMode {
         `Resumed session ${inspection.name ?? inspection.sessionId}, ${inspection.entries.length} entries`,
         'dim',
       )
-      await notifyResumedApprovalsInTui(
+      this.waitingRunId = await notifyResumedApprovalsInTui(
         this.runtime,
         session.id,
+        () => !this.shuttingDown && this.session?.id === session.id,
         this.addNotice.bind(this),
       )
     } else if (inspection.parentSession && inspection.branch.length) {
@@ -508,6 +514,7 @@ export class InteractiveMode {
         log: this.log,
         options: this.options,
         getSession: () => this.session,
+        getWaitingRunId: () => this.waitingRunId,
         isShuttingDown: () => this.shuttingDown,
         getClipboardDir: () => this.clipboardDir,
         setClipboardDir: (dir) => {

@@ -23,6 +23,7 @@ export interface InteractiveKeyHost {
   readonly log: ChatLog
   readonly options: InteractiveOptions
   getSession(): CliSessionClient | undefined
+  getWaitingRunId(): string | undefined
   isShuttingDown(): boolean
   getClipboardDir(): string | undefined
   setClipboardDir(dir: string): void
@@ -65,17 +66,10 @@ export function wireInteractiveKeys(
     } else if (editor.getText().trimStart().startsWith('!')) {
       editor.setText('')
     } else {
-      void host.runtime.sessions
-        .status(session.id)
-        .then(async (st) => {
-          if (st.session.state !== 'waiting_human') return
-          const pending = await host.runtime.approvals.list(session.id)
-          const targetRunId = pending[0]?.runId
-          if (!targetRunId) return
-          await host.runtime.stop(session.id, 'Stopped by user', {
-            expectedRunId: targetRunId,
-          })
-        })
+      const targetRunId = host.getWaitingRunId()
+      if (!targetRunId) return
+      void host.runtime
+        .stop(session.id, 'Stopped by user', { expectedRunId: targetRunId })
         .catch((error) => host.addNotice(errorMessage(error), 'error'))
     }
   })

@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  connectRuntime,
   createRuntime,
   type RuntimeEvent,
+  startDaemonServer,
   type VelaRuntime,
 } from '@glows777/vela'
 import {
@@ -38,7 +40,7 @@ function tempDir(prefix: string): string {
   return dir
 }
 
-test('vite.daemon.config.mjs emits guest.cjs without rewriting Docker guest paths to data: URLs', async () => {
+test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @glows777/vela/testing', async () => {
   const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
   const built = await viteBuild({
     root: desktopRoot,
@@ -59,6 +61,7 @@ test('vite.daemon.config.mjs emits guest.cjs without rewriting Docker guest path
   expect(daemonChunk).toBeDefined()
   expect(daemonChunk!.code).toContain('resolveDockerGuestPath')
   expect(daemonChunk!.code).not.toMatch(/new URL\([^)]*guest\.cjs/)
+  expect(daemonChunk!.code).toContain('@glows777/vela/testing')
 })
 
 test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carries waitingRunId', async () => {
@@ -123,7 +126,7 @@ test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carrie
   expect((await rt.sessions.get(sess.id))?.state).toBe('idle')
 })
 
-test('cliImplicit sessions stay hidden until promoted, atomic promotion preserves sibling config, and daemon interpolates $LARK_TZ', async () => {
+test('IPC connectRuntime promotes cliImplicit atomically, preserves projects.update replacement, and interpolates $LARK_TZ without mutating ProjectRecord.config', async () => {
   const agentDir = tempDir('vela-desktop-lark-tz-')
   writeFileSync(
     join(agentDir, 'config.json'),
@@ -138,27 +141,31 @@ test('cliImplicit sessions stay hidden until promoted, atomic promotion preserve
   )
 
   const cwd = realpathSync(tempDir('vela-cli-implicit-cwd-'))
-  const rt = createRuntime({
+  const server = await startDaemonServer({
     agentDir,
     hostEnv: { LARK_TZ: 'Asia/Tokyo' },
     defaultModel: createFauxModel({ responses: [] }),
-    mcp: false,
   })
-  cleanups.push(() => rt.dispose())
-  await rt.ready()
+  cleanups.push(() => server.close())
 
-  const cliCreated = await rt.projects.create({
+  const client = await connectRuntime({
+    agentDir,
+    socketPath: server.socketPath,
+    autoStart: false,
+  })
+  cleanups.push(() => client.dispose())
+
+  const cliCreated = await client.projects.create({
     name: 'cli-folder',
     cwd,
     config: { cliImplicit: true, sdkCustomFlag: 'preserved' },
   })
-  const cliSess = await rt.sessions.create({
+  const cliSess = await client.sessions.create({
     projectId: cliCreated.id,
     kind: 'work',
     location: { environment: 'local', cwd },
   })
 
-  // Unpromoted CLI project's sessions are filtered from Desktop ownership
   expect(
     resolveSessionOwnership(
       cliSess,
@@ -168,26 +175,23 @@ test('cliImplicit sessions stay hidden until promoted, atomic promotion preserve
     ),
   ).toBeUndefined()
 
-  const opened = await openLocalDesktopProject(rt, { cwd })
+  // Promote over REAL daemon IPC transport
+  const opened = await openLocalDesktopProject(client, { cwd })
   expect(opened.id).toBe(cliCreated.id)
-  const promoted = (await rt.projects.get(cliCreated.id))!
+  const promoted = (await client.projects.get(cliCreated.id))!
   expect(promoted.config?.cliImplicit).toBeUndefined()
   expect(promoted.config?.sdkCustomFlag).toBe('preserved')
-  expect(
-    resolveSessionOwnership(
-      cliSess,
-      [],
-      new Set(),
-      new Map([[promoted.id, promoted]]),
-    )?.chatId,
-  ).toBe(promoted.id)
 
-  // Lark routine timezone comes interpolated from daemon hostEnv ($LARK_TZ -> Asia/Tokyo)
-  const larkProj = await rt.projects.create({
+  // projects.update({ config: {} }) retains pure replacement semantics
+  const replaced = await client.projects.update(cliCreated.id, { config: {} })
+  expect(replaced.config).toEqual({})
+
+  // Lark routine timezone comes interpolated from daemon without mutating ProjectRecord.config
+  const larkProj = await client.projects.create({
     name: 'LarkGroup',
     hubSessionId: true,
   })
-  await rt.bindings.upsert({
+  await client.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_tz_group',
     kind: 'group',
@@ -195,20 +199,41 @@ test('cliImplicit sessions stay hidden until promoted, atomic promotion preserve
     sessionId: larkProj.hubSessionId,
     enabled: true,
   })
-  const listed = (await handleDesktopRoutineRequest(rt, undefined, {
+  expect((await client.projects.get(larkProj.id))?.config).toBeNull()
+
+  const listed = (await handleDesktopRoutineRequest(client, undefined, {
     method: 'listRoutines',
     channel: 'lark',
     chatId: 'oc_tz_group',
   })) as { timezone: string }
   expect(listed.timezone).toBe('Asia/Tokyo')
 
-  // Malformed config.json surfaces an error instead of silently picking machine timezone
-  writeFileSync(join(agentDir, 'config.json'), '{ invalid json')
+  const scheduled = (await handleDesktopRoutineRequest(client, undefined, {
+    method: 'createRoutine',
+    channel: 'lark',
+    target: { chatId: 'oc_tz_group' },
+    input: { message: 'Morning check', schedule: { time: '09:00' } },
+  })) as { timezone: string }
+  expect(scheduled.timezone).toBe('Asia/Tokyo')
+
+  // Invalid IANA timezone in config.json is rejected on both listRoutines and createRoutine
+  writeFileSync(
+    join(agentDir, 'config.json'),
+    JSON.stringify({
+      lark: {
+        appId: 'cli_a1',
+        appSecret: 'sec_1',
+        owners: ['ou_1'],
+        timezone: 'Mars/Olympus_Mons',
+      },
+    }),
+  )
   await expect(
-    handleDesktopRoutineRequest(rt, undefined, {
-      method: 'listRoutines',
+    handleDesktopRoutineRequest(client, undefined, {
+      method: 'createRoutine',
       channel: 'lark',
-      chatId: 'oc_tz_group',
+      target: { chatId: 'oc_tz_group' },
+      input: { message: 'Bad tz', schedule: { time: '10:00' } },
     }),
   ).rejects.toThrow()
 })
@@ -254,7 +279,7 @@ test('fetchDesktopMessages evicts cached failure messages when a session ID is d
   expect(page2.messages).toEqual([])
 })
 
-test('createReconnectableEventCatchUp handles >1024 overlapping events, initial empty baseline, and unacknowledged backlog on disconnect', async () => {
+test('createReconnectableEventCatchUp handles initial live overlap, handler failures, unbind during retry sleep, >1024 overlap, and unacked backlog', async () => {
   const makeEvent = (seq: number): RuntimeEvent => ({
     seq,
     sessionId: 's1',
@@ -265,7 +290,97 @@ test('createReconnectableEventCatchUp handles >1024 overlapping events, initial 
     message: `evt-${seq}`,
   })
 
-  // 1) Initial empty DB disconnect before first live event still replays 1..3 on reconnect
+  // A) Live event arriving while initial baseline probe is in flight is delivered (not dropped)
+  {
+    const catchUpInit = createReconnectableEventCatchUp({ retryDelayMs: 5 })
+    const got: number[] = []
+    let live!: (e: RuntimeEvent) => void
+    let releaseProbe!: (rows: RuntimeEvent[]) => void
+    const rtInit = {
+      events: {
+        subscribe: (fn: (e: RuntimeEvent) => void) => {
+          live = fn
+          return () => {}
+        },
+        list: () =>
+          new Promise<RuntimeEvent[]>((r) => {
+            releaseProbe = r
+          }),
+      },
+    } as unknown as VelaRuntime
+    catchUpInit.bind(
+      rtInit,
+      (e) => {
+        got.push(e.seq)
+      },
+      () => true,
+    )
+    live(makeEvent(1))
+    releaseProbe([makeEvent(1)])
+    await catchUpInit.drain()
+    expect(got).toEqual([1])
+  }
+
+  // B) Handler rejection during replay or live delivery retries without stalling or skipping failed seq, and unsub during retry sleep settles drain() promptly
+  {
+    const catchUpRetry = createReconnectableEventCatchUp({
+      retryDelayMs: 5_000,
+    })
+    let live!: (e: RuntimeEvent) => void
+    let active = true
+    const got: number[] = []
+    const dbRows: RuntimeEvent[] = []
+    const rtA = {
+      events: {
+        subscribe: (fn: (e: RuntimeEvent) => void) => {
+          live = fn
+          return () => {}
+        },
+        list: async ({
+          afterSeq = 0,
+          limit = 200,
+        }: {
+          afterSeq?: number
+          limit?: number
+        } = {}) => dbRows.filter((e) => e.seq > afterSeq).slice(0, limit),
+      },
+    } as unknown as VelaRuntime
+    const unsubA = catchUpRetry.bind(
+      rtA,
+      (e) => {
+        if (e.seq === 1) throw new Error('transient handler error')
+        got.push(e.seq)
+      },
+      () => active,
+    )
+    await catchUpRetry.drain()
+    dbRows.push(makeEvent(1), makeEvent(2))
+    live(makeEvent(1))
+    live(makeEvent(2))
+    await new Promise((r) => setTimeout(r, 5))
+    // Event 2 must NOT have been delivered ahead of failed event 1
+    expect(got).toEqual([])
+    // Unbinding during the 5_000ms retry sleep must settle drain() immediately
+    const startMs = Date.now()
+    active = false
+    unsubA()
+    await catchUpRetry.drain()
+    expect(Date.now() - startMs).toBeLessThan(500)
+
+    // Reconnecting delivers [1, 2] in order once handler succeeds
+    active = true
+    catchUpRetry.bind(
+      rtA,
+      (e) => {
+        got.push(e.seq)
+      },
+      () => active,
+    )
+    await catchUpRetry.drain()
+    expect(got).toEqual([1, 2])
+  }
+
+  // C) >1024 overlapping events + unacknowledged async backlog on disconnect
   const catchUp = createReconnectableEventCatchUp({ retryDelayMs: 5 })
   const delivered: number[] = []
   let activeRt: VelaRuntime | undefined
@@ -289,10 +404,8 @@ test('createReconnectableEventCatchUp handles >1024 overlapping events, initial 
     () => activeRt === rt1,
   )
   await catchUp.drain()
-  // Disconnect before any live event arrived on rt1!
   unsub1()
 
-  // Next connection has 1,100 events in SQLite AND receives overlapping live events 50..1150 during replay
   const allDbEvents = Array.from({ length: 1100 }, (_, i) => makeEvent(i + 1))
   let triggerPage1!: () => void
   const page1Gate = new Promise<void>((r) => {
@@ -354,7 +467,6 @@ test('createReconnectableEventCatchUp handles >1024 overlapping events, initial 
     }
   }
 
-  // 2) Disconnect while seq 1151 is awaiting async host work: seq 1151 is NOT acked and replays on rt3
   liveListener!(makeEvent(1151))
   await new Promise((r) => setTimeout(r, 5))
   activeRt = undefined

@@ -169,6 +169,7 @@ export class DaemonLarkHost {
       const desiredSemanticConfig = larkChatBindingConfig(chat)
       const desiredConfig: Record<string, unknown> = {
         ...desiredSemanticConfig,
+        ...(timezone ? { effectiveTimezone: timezone } : {}),
         managed: true,
         synced: desiredSemanticConfig,
       }
@@ -200,11 +201,9 @@ export class DaemonLarkHost {
           const toolsChanged =
             stableJson(existingProject.defaultTools ?? null) !==
             stableJson(desiredTools)
-          const timezoneChanged =
-            (existingProject.config?.timezone ?? undefined) !==
-            (timezone ?? undefined)
           const configChanged =
-            topicModelChanged || topicThinkingChanged || timezoneChanged
+            stableJson(existingProject.config ?? null) !==
+            stableJson(desiredProjectConfig)
           const reconcileFields = {
             location: locationChanged,
             model: modelChanged,
@@ -221,11 +220,7 @@ export class DaemonLarkHost {
               defaultModel: chat.model ?? null,
               defaultThinkingLevel: chat.thinkingLevel ?? null,
               defaultTools: desiredTools,
-              config: {
-                topicModel: chat.topicModel ?? undefined,
-                topicThinkingLevel: chat.topicThinkingLevel ?? undefined,
-                timezone: timezone ?? undefined,
-              },
+              config: desiredProjectConfig,
             })
             if (hasSessionDefaultChange) {
               await this.runtime.reconcileProjectSessions?.(

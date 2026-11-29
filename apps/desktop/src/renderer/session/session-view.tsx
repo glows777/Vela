@@ -71,12 +71,20 @@ export function SessionView({
     ? currentStage(snapshot.progress[session.sessionId])
     : undefined
   const failure = snapshot.failures[session.sessionId]
-  const status =
-    snapshot.statuses[session.sessionId] ||
-    (session.state === 'waiting' ? session.waitingReason : undefined)
   const messages = visibleMessages(snapshot, session.sessionId).filter(
     (message) => !(message.role === 'system' && message.text === session.task),
   )
+  const waitingReason =
+    session.state === 'waiting' &&
+    session.waitingReason &&
+    !messages.some(
+      (m) =>
+        m.role === 'assistant' &&
+        m.text.trim() === session.waitingReason?.trim(),
+    )
+      ? session.waitingReason
+      : undefined
+  const status = snapshot.statuses[session.sessionId] || waitingReason
 
   const commitRename = async () => {
     const trimmed = draftName.trim()

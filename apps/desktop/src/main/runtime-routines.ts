@@ -77,6 +77,7 @@ async function resolveRoutineScope(
   projectId: string
   hubSessionId: string | null
   rootBindingId?: string
+  effectiveLarkTimezone?: string
 }> {
   const bindings = await runtime.bindings.list({ channel: 'lark' })
   if (channel === 'local') {
@@ -106,6 +107,10 @@ async function resolveRoutineScope(
     projectId: root.projectId,
     hubSessionId: root.sessionId ?? project.hubSessionId ?? null,
     rootBindingId: root.id,
+    effectiveLarkTimezone:
+      typeof root.config?.effectiveTimezone === 'string'
+        ? root.config.effectiveTimezone
+        : undefined,
   }
 }
 
@@ -130,28 +135,20 @@ function normalizeDesktopRoutineSchedule(
 function resolveDesktopRoutineTimezone(
   projectConfig: Record<string, unknown> | null | undefined,
   channel: string,
+  effectiveLarkTimezone?: string,
   larkSettings?: Record<string, unknown>,
 ): string {
   return routineTimezone(
     (typeof projectConfig?.timezone === 'string'
       ? projectConfig.timezone
       : undefined) ??
-      (channel === 'lark' && typeof larkSettings?.timezone === 'string'
-        ? larkSettings.timezone
+      (channel === 'lark'
+        ? (effectiveLarkTimezone ??
+          (typeof larkSettings?.timezone === 'string'
+            ? larkSettings.timezone
+            : undefined))
         : undefined),
   )
-}
-
-async function assertRoutineChannelHealthy(
-  runtime: VelaRuntime,
-  channel: string,
-): Promise<void> {
-  if (channel !== 'lark') return
-  const statuses = await runtime.channels.list()
-  const larkStatus = statuses.find((s) => s.name === 'lark')
-  if (larkStatus?.error) {
-    throw new Error(larkStatus.error)
-  }
 }
 
 /** Handles desktop Routine CRUD RPCs via `runtime.timers`. */
@@ -167,24 +164,30 @@ export async function handleDesktopRoutineRequest(
 ) {
   switch (request.method) {
     case 'listRoutines': {
-      await assertRoutineChannelHealthy(runtime, request.channel)
-      const { projectId } = await resolveRoutineScope(
+      const initialScope = await resolveRoutineScope(
         runtime,
         request.channel,
         request.chatId,
       )
       const timers = await runtime.timers.list({
-        projectId,
+        projectId: initialScope.projectId,
         kind: 'routine',
         enabledOnly: true,
       })
-      const project = await runtime.projects.get(projectId)
+      const refreshedScope =
+        request.channel === 'lark'
+          ? await resolveRoutineScope(runtime, request.channel, request.chatId)
+          : initialScope
+      const project = await runtime.projects.get(refreshedScope.projectId)
       const timezone = resolveDesktopRoutineTimezone(
         project?.config,
         request.channel,
+        refreshedScope.effectiveLarkTimezone,
         larkSettings,
       )
-      const sessionList = await runtime.sessions.list({ projectId })
+      const sessionList = await runtime.sessions.list({
+        projectId: refreshedScope.projectId,
+      })
       const byId = new Map(sessionList.map((s) => [s.id, s]))
       return {
         timezone,
@@ -195,18 +198,25 @@ export async function handleDesktopRoutineRequest(
       if (request.channel !== 'local' && request.channel !== 'lark') {
         throw new Error(`Unsupported routine channel ${request.channel}`)
       }
-      await assertRoutineChannelHealthy(runtime, request.channel)
-      const { projectId, hubSessionId } = await resolveRoutineScope(
+      const initialScope = await resolveRoutineScope(
         runtime,
         request.channel,
         request.target.chatId,
       )
-      // Trigger daemon config refresh & Lark validation before reading project timezone.
+      // Trigger daemon config refresh & Lark timezone validation before resolving schedule.
       await runtime.timers.list({
-        projectId,
+        projectId: initialScope.projectId,
         kind: 'routine',
         enabledOnly: true,
       })
+      const { projectId, hubSessionId, effectiveLarkTimezone } =
+        request.channel === 'lark'
+          ? await resolveRoutineScope(
+              runtime,
+              request.channel,
+              request.target.chatId,
+            )
+          : initialScope
       let sessionId: string | null = hubSessionId
       let targetThreadId: string | undefined
       if (request.channel === 'lark') {
@@ -240,6 +250,7 @@ export async function handleDesktopRoutineRequest(
       const zone = resolveDesktopRoutineTimezone(
         project?.config,
         request.channel,
+        effectiveLarkTimezone,
         larkSettings,
       )
       const schedule = normalizeDesktopRoutineSchedule(

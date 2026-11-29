@@ -9,6 +9,7 @@ export function registerBuiltinExtensionHostModules(
 ): void {
   registerExtensionHostModules({
     '@glows777/vela/extension-api': () => import('../extension-api.ts'),
+    '@glows777/vela/testing': () => import('../testing/index.ts'),
     '@glows777/vela': async () => {
       const [
         client,
