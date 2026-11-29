@@ -1,37 +1,43 @@
-import { PanelRight, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { PanelRight } from 'lucide-react'
 import type { Project } from '../../shared/bridge.ts'
-import { projectName, projectTag } from '../format.ts'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { projectName, projectTag, shortHomePath } from '../format.ts'
 import styles from './header-bar.module.css'
 
 /**
  * 44px conversation bar: page name, source and folder or Lark chat ID, a waiting
- * indicator, Remove project (on Local projects), and the right-side sessions toggle.
+ * indicator, and the right-side sessions toggle.
  */
 export function HeaderBar({
   project,
+  homeDir,
   title,
   waiting = false,
   panelOpen,
   onTogglePanel,
-  onRemoveProject,
 }: {
   project?: Project
+  homeDir?: string
   /** The page name when no project is open; Home otherwise. */
   title?: string
   waiting?: boolean
   panelOpen?: boolean
   onTogglePanel?: () => void
-  onRemoveProject?: () => void
 }) {
-  const [confirmRemove, setConfirmRemove] = useState<HTMLButtonElement>()
-  const detail =
+  const fullDetail =
     project?.channel === 'lark'
       ? project.name
         ? project.id
         : undefined
       : project?.cwd
+  const detail =
+    project?.channel === 'local'
+      ? shortHomePath(
+          project.cwd,
+          (project.location?.environment ?? 'local') === 'local'
+            ? homeDir
+            : undefined,
+        )
+      : fullDetail
   return (
     <header className={styles.bar}>
       <h2 className={styles.title}>
@@ -48,7 +54,7 @@ export function HeaderBar({
             {projectTag(project)}
           </span>
           {detail ? (
-            <span className={styles.path} title={detail}>
+            <span className={styles.path} title={fullDetail}>
               {detail}
             </span>
           ) : null}
@@ -60,17 +66,6 @@ export function HeaderBar({
             <span className={styles.dot} aria-hidden="true" />
             Waiting for you
           </p>
-        ) : null}
-        {project?.channel === 'local' && onRemoveProject ? (
-          <button
-            type="button"
-            className={styles.toggle}
-            aria-label="Remove project"
-            title="Remove project"
-            onClick={(event) => setConfirmRemove(event.currentTarget)}
-          >
-            <Trash2 size={15} aria-hidden="true" />
-          </button>
         ) : null}
         {onTogglePanel ? (
           <button
@@ -84,18 +79,6 @@ export function HeaderBar({
           </button>
         ) : null}
       </div>
-      {confirmRemove && project?.channel === 'local' && onRemoveProject ? (
-        <ConfirmDialog
-          title="Remove project"
-          description={`Remove “${projectName(project)}” from Vela? Its Vela chat history will be deleted; files in ${project.cwd} stay on this computer.`}
-          trigger={confirmRemove}
-          onCancel={() => setConfirmRemove(undefined)}
-          onConfirm={() => {
-            setConfirmRemove(undefined)
-            onRemoveProject()
-          }}
-        />
-      ) : null}
     </header>
   )
 }

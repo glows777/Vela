@@ -1,6 +1,16 @@
 import { Buffer } from 'node:buffer'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
-import type { Message, Request, SessionFailure } from '../shared/bridge.ts'
+import type {
+  Message,
+  MessageToolCall,
+  Request,
+  SessionFailure,
+} from '../shared/bridge.ts'
+import {
+  extractThinkingText,
+  extractToolCalls,
+  extractToolResults,
+} from './runtime-stream.ts'
 
 type RuntimeMessageRecord = Awaited<
   ReturnType<VelaRuntime['sessions']['messages']>
@@ -50,7 +60,17 @@ export function toDesktopMessage(
   if (msg.role === 'tool' || !msg.role) return undefined
   if (msg.role === 'system' && msg.display !== true) return undefined
   if (msg.kind === 'custom_message' && msg.display !== true) return undefined
-  if (!msg.text && msg.role === 'assistant') return undefined
+  const thinking =
+    msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
+  const tools = msg.role === 'assistant' ? extractToolCalls(msg.content) : []
+  if (
+    !msg.text &&
+    !thinking &&
+    tools.length === 0 &&
+    msg.role === 'assistant'
+  ) {
+    return undefined
+  }
   return {
     id: msg.id,
     sessionId: msg.sessionId,
@@ -59,6 +79,8 @@ export function toDesktopMessage(
     createdAt: msg.createdAt,
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(clientMessageId ? { clientMessageId } : {}),
+    ...(thinking ? { thinking } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
   }
 }
 
@@ -450,6 +472,7 @@ export async function fetchDesktopMessages(
   const want = Math.max(1, input.limit ?? 100)
 
   const visibleMsgs: Array<{ msg: Message; seq: number }> = []
+  const toolCallsById = new Map<string, MessageToolCall>()
   let msgCursor: string | undefined =
     decoded.msgCursor === null
       ? undefined
@@ -464,8 +487,25 @@ export async function fetchDesktopMessages(
       limit: Math.max(want - visibleMsgs.length + 1, 20),
     })
     for (const row of page.messages as RuntimeMessageRecord[]) {
+      if (row.role === 'tool') {
+        for (const res of extractToolResults(row.content)) {
+          const target = toolCallsById.get(res.toolCallId)
+          if (!target) continue
+          if (res.output !== undefined) target.output = res.output
+          if (res.isError) {
+            target.isError = true
+            target.status = 'error'
+          }
+        }
+        continue
+      }
       const mapped = toDesktopMessage(row, getClientId(row.id))
       if (mapped) {
+        if (mapped.tools?.length) {
+          for (const tool of mapped.tools) {
+            toolCallsById.set(tool.id, tool)
+          }
+        }
         visibleMsgs.push({ msg: mapped, seq: row.seq })
       }
     }

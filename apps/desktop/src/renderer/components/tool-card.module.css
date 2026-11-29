@@ -1,0 +1,242 @@
+.rowWrap {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--vela-rule-soft);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-paper);
+  overflow: hidden;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--vela-ink);
+  font-family: var(--vela-family-sans);
+  font-size: var(--vela-text-sm);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--vela-duration-quick) var(--vela-ease-out);
+}
+
+.row:hover {
+  background: var(--vela-menu-hover);
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.liveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--vela-radius-round);
+  background: var(--vela-live);
+}
+
+.okIcon {
+  color: var(--vela-teal);
+}
+
+.errIcon {
+  color: var(--vela-accent-ink);
+}
+
+.name {
+  flex: none;
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
+  color: var(--vela-teal);
+}
+
+.arg {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vela-muted);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 0 0 auto;
+}
+
+.duration {
+  flex: none;
+  color: var(--vela-muted);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+}
+
+.chevron {
+  flex: none;
+  color: var(--vela-muted);
+  transition: transform var(--vela-duration-quick) var(--vela-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-2);
+  padding: var(--vela-space-2) var(--vela-space-3) var(--vela-space-3);
+  border-top: 1px solid var(--vela-rule-soft);
+}
+
+.pre {
+  margin: 0;
+  padding: var(--vela-space-2);
+  border-radius: var(--vela-radius-sm);
+  background: var(--vela-bubble);
+  color: var(--vela-ink);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  line-height: 1.5;
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.preError {
+  color: var(--vela-accent-ink);
+}
+
+.diff {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--vela-radius-sm);
+  overflow: auto;
+  max-height: 14rem;
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  line-height: 1.5;
+}
+
+.diffAdd,
+.diffRemove {
+  display: flex;
+  gap: 8px;
+  padding: 1px 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diffAdd {
+  background: var(--vela-selected);
+  color: var(--vela-on-selected);
+}
+
+.diffRemove {
+  background: var(--vela-diff-remove);
+  color: var(--vela-muted);
+}
+
+.bashCard {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--vela-terminal-border);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-inverse);
+  color: var(--vela-on-inverse);
+  box-shadow: var(--vela-bash-shadow);
+  overflow: hidden;
+}
+
+.bashHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--vela-terminal-border);
+  background: var(--vela-inverse-raised);
+}
+
+.bashTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--vela-terminal-tool);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+}
+
+.bashTitle code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bashMeta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--vela-terminal-tool);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+}
+
+.bashDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--vela-radius-round);
+  background: var(--vela-on-live);
+  animation: bashPulse 1.6s var(--vela-ease-out) infinite;
+}
+
+.bashOutput {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 13rem;
+  overflow: auto;
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+@keyframes bashPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bashDot {
+    animation: none;
+  }
+
+  .row,
+  .chevron {
+    transition-property: opacity;
+    transition-duration: var(--vela-duration-quick);
+  }
+}

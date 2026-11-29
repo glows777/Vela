@@ -1,8 +1,9 @@
-import { ArrowRight } from 'lucide-react'
+import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { useEffect } from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
+import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import {
@@ -22,6 +23,7 @@ import {
   reportPageError,
   sendInNewLocalSession,
   sendInProject,
+  stop,
   watchLarkProject,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
@@ -151,6 +153,50 @@ export function ProjectPage({
                   </code>
                   . Ask a short question or try one below.
                 </p>
+                {project.checks ? (
+                  <ul className={styles.checks} aria-label="Folder checklist">
+                    {[
+                      {
+                        ok: project.checks.folderExists,
+                        label: project.checks.folderExists
+                          ? 'Folder is ready on disk'
+                          : 'Folder could not be reached on disk',
+                      },
+                      {
+                        ok: project.checks.hasGit,
+                        label: project.checks.hasGit
+                          ? 'Git repository detected'
+                          : 'No git repository detected yet',
+                      },
+                      {
+                        ok: project.checks.hasAgentsMd,
+                        label: project.checks.hasAgentsMd
+                          ? 'AGENTS.md found'
+                          : 'No AGENTS.md yet (add one to guide Vela)',
+                      },
+                    ].map((check) => (
+                      <li
+                        key={check.label}
+                        className={styles.checkRow}
+                        data-check-ok={check.ok ? 'true' : 'false'}
+                      >
+                        <span
+                          className={
+                            check.ok ? styles.checkOk : styles.checkWarn
+                          }
+                          aria-hidden="true"
+                        >
+                          {check.ok ? (
+                            <Check size={13} />
+                          ) : (
+                            <AlertCircle size={13} />
+                          )}
+                        </span>
+                        <span>{check.label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 <div className={styles.trySection}>
                   <p className={styles.tryLabel}>Try one</p>
                   <div className={styles.chips}>
@@ -261,6 +307,9 @@ export function ProjectPage({
 
   const timeline = projectTimeline(snapshot, project)
   const earlier = snapshot.earlier[project.sessionId] === true
+  const groupSession = snapshot.sessions[project.sessionId]
+  const groupStream = snapshot.streams[project.sessionId]
+  const groupRunning = groupSession?.state === 'running'
   return (
     <div className={styles.page}>
       <div className={styles.chat}>
@@ -279,7 +328,7 @@ export function ProjectPage({
               Show earlier messages
             </Button>
           ) : null}
-          {timeline.length === 0 ? (
+          {timeline.length === 0 && !groupStream ? (
             <p className={styles.empty}>
               Ask Vela a short question here. It posts in the group as the bot;
               bigger work opens a topic.
@@ -306,13 +355,18 @@ export function ProjectPage({
               ),
             )
           )}
+          <LiveStreamTurn stream={groupStream} group />
         </Conversation>
         <div className={styles.composerDock}>
           <Composer
             key={project.id}
             label="Message Vela in this group"
             draftKey={`project:${project.id}`}
+            running={groupRunning}
             hint={larkGroupComposer}
+            onStop={
+              groupSession?.runId ? () => void stop(groupSession) : undefined
+            }
             onSend={(text) => sendInProject(project, text)}
           />
           {snapshot.error ? (

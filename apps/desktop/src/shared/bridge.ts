@@ -34,12 +34,20 @@ export type Session = {
   lastFailure?: SessionFailure
 }
 
+/** Verification checks surfaced on a new Local project's ready card. */
+export type LocalProjectChecks = {
+  folderExists: boolean
+  hasGit: boolean
+  hasAgentsMd: boolean
+}
+
 /** A folder on this computer, named by its folder. */
 export type LocalProject = {
   id: string
   channel: 'local'
   cwd: string
   location?: { environment: string; cwd: string }
+  checks?: LocalProjectChecks
   name: string
 }
 
@@ -53,6 +61,16 @@ type LarkProject = {
 
 export type Project = LocalProject | LarkProject
 
+export type MessageToolCall = {
+  id: string
+  name: string
+  input?: unknown
+  output?: string
+  isError?: boolean
+  durationMs?: number
+  status: 'running' | 'done' | 'error'
+}
+
 export type Message = {
   id: string
   sessionId: string
@@ -64,6 +82,10 @@ export type Message = {
   /** True when the bot posted a prompt from this desktop app into Lark. */
   postedByApp?: boolean
   clientMessageId?: string
+  /** Persisted reasoning summary for assistant turns when recorded. */
+  thinking?: string
+  /** Persisted tool invocations rendered as collapsible rows. */
+  tools?: MessageToolCall[]
 }
 
 /**
@@ -215,6 +237,45 @@ type ChannelEventPayload =
       sessionId?: string
     }
 
+export type StreamEvent =
+  | { type: 'run_started'; sessionId: string; runId: string }
+  | { type: 'text_delta'; sessionId: string; runId: string; delta: string }
+  | { type: 'thinking_delta'; sessionId: string; runId: string; delta: string }
+  | {
+      type: 'tool_started'
+      sessionId: string
+      runId: string
+      toolCallId: string
+      toolName: string
+      input?: unknown
+    }
+  | {
+      type: 'tool_output_delta'
+      sessionId: string
+      runId?: string
+      toolCallId?: string
+      toolName?: string
+      delta: string
+    }
+  | {
+      type: 'tool_finished'
+      sessionId: string
+      runId: string
+      toolCallId: string
+      toolName: string
+      isError: boolean
+      durationMs?: number
+      output?: string
+    }
+  | {
+      type: 'message_committed'
+      sessionId: string
+      runId: string
+      messageId: string
+      role: 'user' | 'assistant' | 'tool' | 'system' | null
+    }
+  | { type: 'run_finished'; sessionId: string; runId: string }
+
 export type Event =
   | {
       type: 'session'
@@ -244,6 +305,7 @@ export type Event =
   | { type: 'connection'; channel: string; value: Connection }
   | { type: 'channel'; channel: string; value: ChannelEventPayload }
   | { type: 'local'; channel: 'local'; value: LocalEvent }
+  | { type: 'stream'; channel: string; value: StreamEvent }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
 
 type LocalEvent = {

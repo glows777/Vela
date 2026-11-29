@@ -9,6 +9,7 @@ import type {
   SubmitReceipt,
 } from '../shared/bridge.ts'
 import type { SessionProgress } from './session/progress.ts'
+import type { LiveStreamState } from './session/stream-state.ts'
 
 type Progress = SessionProgress
 
@@ -31,6 +32,8 @@ export interface Snapshot {
   messages: Record<string, Message[]>
   /** Latest progress per running session, from Local `progress` events. */
   progress: Record<string, Progress>
+  /** Live streaming turns (`thinking_delta`, `text_delta`, `tool_*`) by session id. */
+  streams: Record<string, LiveStreamState>
   /**
    * A failed run per session, shown as one card. `replyId` stays hidden while
    * the card is up and comes back if a newer run replaces it.
@@ -54,6 +57,7 @@ export const initialSnapshot: Snapshot = {
   sessions: {},
   messages: {},
   progress: {},
+  streams: {},
   failures: {},
   hidden: {},
   statuses: {},
@@ -74,6 +78,31 @@ export const withoutKey = <Value>(
 
 export const sessionMap = (sessions: Session[]) =>
   Object.fromEntries(sessions.map((session) => [session.sessionId, session]))
+
+export function removeProjectSnapshotState(
+  snapshot: Snapshot,
+  projectId: string,
+  onClearSession: (sessionId: string) => void,
+): Partial<Snapshot> {
+  const sessions = { ...snapshot.sessions }
+  const messages = { ...snapshot.messages }
+  const streams = { ...snapshot.streams }
+  for (const [sid, session] of Object.entries(sessions)) {
+    if (session.projectId === projectId) {
+      delete sessions[sid]
+      delete messages[sid]
+      delete streams[sid]
+      onClearSession(sid)
+    }
+  }
+  return {
+    projects: snapshot.projects.filter((p) => p.id !== projectId),
+    sessions,
+    messages,
+    streams,
+    error: '',
+  }
+}
 
 /** Clears cached live failures superseded by newer refreshed/reconnected session states. */
 export function reconcileFailures(
@@ -386,6 +415,7 @@ export function applyLocalEventState(params: {
       messages: withoutKey(snapshot.messages, sessionId),
       failures: withoutKey(snapshot.failures, sessionId),
       progress: withoutKey(snapshot.progress, sessionId),
+      streams: withoutKey(snapshot.streams, sessionId),
       hidden: shown?.replyId
         ? withoutKey(snapshot.hidden, shown.replyId)
         : snapshot.hidden,
@@ -608,6 +638,7 @@ export function applyChannelEventState(params: {
   }
   const reset = value.type === 'channel_status' && value.reset === true
   if (reset) {
+    params.publish({ streams: {} })
     params.invalidateAllLocalHistory()
     params.clearLarkCursors()
     const { visibleLocal, visibleGroup, visibleTopic } = params

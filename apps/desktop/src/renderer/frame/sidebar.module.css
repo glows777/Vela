@@ -167,6 +167,37 @@
   cursor: default;
 }
 
+.projectItem {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.projectItem .row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.removeBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-md);
+  background: transparent;
+  color: var(--vela-muted);
+  cursor: pointer;
+}
+
+.removeBtn:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-accent-ink);
+}
+
 .icon {
   display: inline-flex;
   flex: none;

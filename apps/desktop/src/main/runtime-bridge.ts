@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
-import { realpathSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import type {
   ChannelBinding,
   ProjectRecord,
@@ -12,6 +12,7 @@ import type {
 import type {
   LarkSubmit,
   LocalProject,
+  LocalProjectChecks,
   LocalSubmit,
   Request,
   Session,
@@ -640,6 +641,19 @@ export async function stopDesktopTarget(
   return false
 }
 
+/** Inspects a Local project folder once for ready-card guidance (directory, git repo, AGENTS.md). */
+export function probeLocalProjectChecks(cwd: string): LocalProjectChecks {
+  try {
+    return {
+      folderExists: existsSync(cwd),
+      hasGit: existsSync(join(cwd, '.git')),
+      hasAgentsMd: existsSync(join(cwd, 'AGENTS.md')),
+    }
+  } catch {
+    return { folderExists: false, hasGit: false, hasAgentsMd: false }
+  }
+}
+
 export async function openLocalDesktopProject(
   runtime: VelaRuntime,
   input: { cwd: string; name?: string },
@@ -673,10 +687,12 @@ export async function openLocalDesktopProject(
     )
     const trimmedName = input.name?.trim()
     if (existing && existing.config?.cliImplicit !== true) {
+      const existingCwd = existing.cwd ?? canonicalCwd
       return {
         id: existing.id,
         channel: 'local' as const,
-        cwd: existing.cwd ?? canonicalCwd,
+        cwd: existingCwd,
+        checks: probeLocalProjectChecks(existingCwd),
         name: existing.name,
       }
     }
@@ -687,10 +703,12 @@ export async function openLocalDesktopProject(
       cwd: canonicalCwd,
       hubSessionId: false,
     })
+    const createdCwd = created.cwd ?? canonicalCwd
     return {
       id: created.id,
       channel: 'local' as const,
-      cwd: created.cwd ?? canonicalCwd,
+      cwd: createdCwd,
+      checks: probeLocalProjectChecks(createdCwd),
       name: created.name,
     }
   })()

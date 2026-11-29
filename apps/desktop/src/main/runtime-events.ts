@@ -6,6 +6,7 @@ import {
   formatFailedTaskReply,
   toDesktopMessage,
 } from './runtime-history.ts'
+import { mapStreamRuntimeEvent } from './runtime-stream.ts'
 
 /**
  * Subscribes to `rt.events` while replaying missed `afterSeq` events across daemon reconnects
@@ -256,6 +257,13 @@ export function publishDesktopRuntimeEvent(params: {
     isDisposed,
     publish,
   } = params
+  const emitStream = () => {
+    const stream = mapStreamRuntimeEvent(event)
+    if (stream) {
+      publish({ type: 'stream', channel: info.channel, value: stream })
+    }
+  }
+
   if (info.channel === 'local') {
     let mappedMsg: Message | undefined
     let extraClientIds: string[] = []
@@ -362,6 +370,7 @@ export function publishDesktopRuntimeEvent(params: {
       timer.unref?.()
       retryTimersBySession.set(event.sessionId, timer)
     }
+    emitStream()
     return
   }
 
@@ -439,6 +448,7 @@ export function publishDesktopRuntimeEvent(params: {
       },
     })
   }
+  emitStream()
 }
 
 export function mapLocalRuntimeEvent(

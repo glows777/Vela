@@ -6,6 +6,8 @@ import { formatClock } from '../format.ts'
 import { Wordmark } from '../frame/wordmark.tsx'
 import { vela } from '../vela.ts'
 import styles from './message.module.css'
+import { ThinkingBlock } from './thinking-block.tsx'
+import { ToolCard } from './tool-card.tsx'
 
 function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   const [copy, setCopy] = useState('Copy')
@@ -101,32 +103,50 @@ export function MessageView({
       </div>
     )
   }
-  if (!message.text.trim()) return null
+  if (
+    !message.text.trim() &&
+    !message.thinking?.trim() &&
+    !message.tools?.length
+  ) {
+    return null
+  }
   return (
     <article className={styles.assistant} data-role="assistant">
       <div className={styles.turnHeader} aria-hidden="true">
         <Wordmark small />
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
-      <div className={styles.text}>
-        <Markdown
-          skipHtml
-          disallowedElements={['img']}
-          remarkPlugins={[remarkGfm]}
-          urlTransform={httpLink}
-          components={{
-            a: MessageLink,
-            pre: CodeBlock,
-            table: ({ children }) => (
-              <div className={styles.table}>
-                <table>{children}</table>
-              </div>
-            ),
-          }}
-        >
-          {message.text}
-        </Markdown>
-      </div>
+      {message.thinking ? (
+        <ThinkingBlock text={message.thinking} active={false} />
+      ) : null}
+      {message.text.trim() ? (
+        <div className={styles.text}>
+          <Markdown
+            skipHtml
+            disallowedElements={['img']}
+            remarkPlugins={[remarkGfm]}
+            urlTransform={httpLink}
+            components={{
+              a: MessageLink,
+              pre: CodeBlock,
+              table: ({ children }) => (
+                <div className={styles.table}>
+                  <table>{children}</table>
+                </div>
+              ),
+            }}
+          >
+            {message.text}
+          </Markdown>
+        </div>
+      ) : null}
+      {message.tools?.length ? (
+        <div className={styles.tools}>
+          {message.tools.map((tool) => (
+            <ToolCard key={tool.id} tool={tool} />
+          ))}
+        </div>
+      ) : null}
     </article>
   )
 }

@@ -54,7 +54,7 @@ const profile = resolve(scratch, 'user-data')
 const project = resolve(scratch, 'project')
 const alpha = resolve(scratch, 'alpha')
 const beta = resolve(scratch, 'beta')
-const gamma = resolve(scratch, 'gamma')
+const gamma = resolve(home, 'gamma')
 const larkWorkspace = resolve(scratch, 'lark-local')
 const scenario = resolve(scratch, 'faux.json')
 const larkScenario = resolve(scratch, 'lark-faux.json')
@@ -174,7 +174,10 @@ await Bun.write(
       { text: 'Second answer' },
       // Journey 2: a second Local session created, renamed, stopped, continued, failed,
       // then asked a question that journey 3 answers in the same session.
-      { text: 'I will read the retry module first.' },
+      {
+        reasoning: 'Let me inspect the retry interval and sleep command.',
+        text: 'I will read the retry module first.',
+      },
       // Slow enough for the panel to show the live tool before it ends
       { toolCalls: [{ name: 'bash', input: { command: 'sleep 3' } }] },
       { hang: true },
@@ -807,6 +810,27 @@ const longPathHeader = async (page: Page) => {
     .getByRole('banner')
     .getByRole('heading', { name: 'Long path' })
     .waitFor()
+  const readyChecklist = page
+    .locator('main')
+    .getByRole('list', { name: 'Folder checklist' })
+  await readyChecklist.waitFor()
+  await readyChecklist
+    .getByText('Folder is ready on disk', { exact: true })
+    .waitFor()
+  await readyChecklist
+    .getByText('No git repository detected yet', { exact: true })
+    .waitFor()
+  await readyChecklist
+    .getByText('No AGENTS.md yet (add one to guide Vela)', { exact: true })
+    .waitFor()
+  assert.equal(
+    await page
+      .getByRole('banner')
+      .getByRole('button', { name: /Remove project/i })
+      .count(),
+    0,
+    'Project delete stays out of the compact top header',
+  )
 
   for (const { name, width, height } of [
     { name: 'wide', width: 1280, height: 800 },
@@ -1064,26 +1088,66 @@ const journeyTwo = async (page: Page) => {
   await main
     .getByText('I will read the retry module first.', { exact: true })
     .waitFor({ timeout: 30_000 })
+  const thoughtBtn = main.getByRole('button', { name: 'Thought', exact: true })
+  await thoughtBtn.waitFor()
+  assert.equal(
+    await thoughtBtn.getAttribute('aria-expanded'),
+    'false',
+    'Completed thinking block starts collapsed',
+  )
+  await thoughtBtn.click()
+  assert.equal(await thoughtBtn.getAttribute('aria-expanded'), 'true')
+  await main
+    .getByText('Let me inspect the retry interval and sleep command.', {
+      exact: true,
+    })
+    .waitFor()
+  await thoughtBtn.click()
   checks.push(
-    'Selecting the session opens it full-width with its title and reply.',
+    'Selecting the session opens it full-width with its title, reply, and collapsible thinking.',
   )
 
   await waitForIdle(page, topic.sessionId)
   await sendIn(page, 'Message Vela', 'Keep going')
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'running')
-  await main.getByText('bash', { exact: true }).waitFor({ timeout: 30_000 })
-  await main.getByRole('button', { name: 'Stop' }).waitFor()
-  await main.locator('span').getByText('Working', { exact: true }).waitFor()
-  checks.push('A running session shows one state word, the live tool and Stop.')
-
-  // The tool ended and the request after it is what runs now: its name must not stay (#571)
+  const stateLine = main.locator('[data-state]')
+  await stateLine
+    .getByText('bash', { exact: true })
+    .waitFor({ timeout: 30_000 })
   await main
+    .locator('[data-tool-name="bash"][data-tool-status="running"]')
+    .waitFor({ timeout: 30_000 })
+  const composerStop = main.locator('form button[aria-label="Stop"]')
+  await composerStop.waitFor()
+  await main.locator('span').getByText('Working', { exact: true }).waitFor()
+  const composerInput = main.getByLabel('Message Vela')
+  await composerInput.fill('steer draft')
+  await main.locator('form button[aria-label="Send"]').waitFor()
+  assert.equal(await composerStop.count(), 0)
+  await composerInput.fill('')
+  await composerStop.waitFor()
+  checks.push(
+    'A running session shows one state word, the dark live bash card, and an adaptive Stop/Send composer button.',
+  )
+
+  // The tool ended and the request after it is what runs now: topbar progress clears while tool card collapses (#571 / S5a-2)
+  await stateLine
     .getByText('bash', { exact: true })
     .waitFor({ state: 'detached', timeout: 30_000 })
+  const doneBashToggle = main.locator(
+    '[data-tool-name="bash"][data-tool-status="done"] button',
+  )
+  await doneBashToggle.waitFor({ timeout: 30_000 })
+  assert.equal(await doneBashToggle.getAttribute('aria-expanded'), 'false')
+  await doneBashToggle.click()
+  assert.equal(await doneBashToggle.getAttribute('aria-expanded'), 'true')
+  await doneBashToggle.click()
   await main.locator('span').getByText('Working', { exact: true }).waitFor()
-  checks.push('A finished tool clears cleanly: the state word alone remains.')
+  checks.push(
+    'A finished tool transitions cleanly to a collapsed row and clears topbar progress.',
+  )
 
-  await main.getByRole('button', { name: 'Stop' }).click()
+  await composerStop.click()
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
   await waitForIdle(page, topic.sessionId)
   await main.locator('span').getByText('Stopped', { exact: true }).waitFor()
@@ -1117,7 +1181,7 @@ const journeyTwo = async (page: Page) => {
     'Retrying ends with its backoff, while the retried request is still pending.',
   )
 
-  await main.getByRole('button', { name: 'Stop' }).click()
+  await main.getByRole('button', { name: 'Stop' }).first().click()
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
   await waitForIdle(page, topic.sessionId)
 
@@ -3543,9 +3607,20 @@ async function restartJourney() {
       'Quick chat supports creating, renaming, and deleting projectless sessions.',
     )
 
-    // Remove project from Vela while keeping the folder intact on disk.
+    // Remove project from sidebar while keeping the folder intact on disk, and verify ~ header path shortening.
     await sidebar.getByRole('button', { name: 'Gamma Local' }).click()
-    await page.getByRole('button', { name: 'Remove project' }).click()
+    await page
+      .getByRole('banner')
+      .getByText('~/gamma', { exact: true })
+      .waitFor()
+    assert.equal(
+      await page
+        .getByRole('banner')
+        .getByRole('button', { name: /Remove project/i })
+        .count(),
+      0,
+    )
+    await sidebar.getByRole('button', { name: 'Remove project' }).click()
     await page
       .getByRole('dialog')
       .getByRole('button', { name: 'Remove project', exact: true })

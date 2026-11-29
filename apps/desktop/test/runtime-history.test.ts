@@ -1,13 +1,19 @@
 import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { RuntimeEvent, SessionRecord, VelaRuntime } from '@glows777/vela'
 import {
+  probeLocalProjectChecks,
   renameDesktopSession,
   toDesktopSession,
 } from '../src/main/runtime-bridge.ts'
 import {
   DesktopRunSummaryTracker,
+  fetchDesktopMessages,
   fetchLastRunSummary,
   type LastRunSummary,
+  toDesktopMessage,
 } from '../src/main/runtime-history.ts'
 
 function baseEvent(seq: number, sessionId: string) {
@@ -442,4 +448,133 @@ test('fetchLastRunSummary omits retryText for image or synthetic inputs and guar
   expect(tracker.cache.get('sess-race')?.status).toBe('failed')
   expect(readResult.status).toBe('failed')
   expect(readResult.failure?.retryText).toBe('live prompt')
+})
+
+test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_result outputs cleanly', async () => {
+  const mapped = toDesktopMessage({
+    id: 'm-think',
+    sessionId: 'sess-1',
+    runId: 'run-1',
+    kind: 'message',
+    role: 'assistant',
+    text: '',
+    content: [
+      { type: 'thinking', text: 'Inspecting workspace...' },
+      {
+        type: 'tool_call',
+        toolCallId: 'tc-ls',
+        toolName: 'ls',
+        input: { directory: '.' },
+      },
+    ],
+    createdAt: '2026-11-29T08:00:01.000Z',
+  })
+  expect(mapped).toBeDefined()
+  expect(mapped?.thinking).toBe('Inspecting workspace...')
+  expect(mapped?.tools).toEqual([
+    {
+      id: 'tc-ls',
+      name: 'ls',
+      input: { directory: '.' },
+      status: 'done',
+    },
+  ])
+
+  const runtime = {
+    sessions: {
+      get: async () => sampleSession,
+      messages: async () => ({
+        messages: [
+          {
+            id: 'm-asst',
+            sessionId: 'sess-1',
+            runId: 'run-1',
+            seq: 1,
+            kind: 'message',
+            role: 'assistant',
+            text: 'Running check.',
+            content: [
+              { type: 'thinking', text: 'Need to inspect result.' },
+              { type: 'text', text: 'Running check.' },
+              {
+                type: 'tool_call',
+                toolCallId: 'tc-1',
+                toolName: 'bash',
+                input: { command: 'echo ok' },
+              },
+            ],
+            createdAt: '2026-11-29T08:00:01.000Z',
+          },
+          {
+            id: 'm-tool',
+            sessionId: 'sess-1',
+            runId: 'run-1',
+            seq: 2,
+            kind: 'message',
+            role: 'tool',
+            text: '',
+            content: [
+              {
+                type: 'tool_result',
+                toolCallId: 'tc-1',
+                output: { type: 'text', value: 'ok\n' },
+                isError: false,
+              },
+            ],
+            createdAt: '2026-11-29T08:00:02.000Z',
+          },
+        ],
+        nextCursor: undefined,
+      }),
+    },
+    bindings: { list: async () => [] },
+    channels: { list: async () => [] },
+    projects: {
+      get: async () => ({
+        id: 'proj-1',
+        name: 'Proj',
+        cwd: '/tmp/proj',
+        hubSessionId: null,
+        archived: false,
+        createdAt: sampleSession.createdAt,
+        updatedAt: sampleSession.updatedAt,
+      }),
+    },
+    events: { list: async () => [] },
+  } as unknown as VelaRuntime
+
+  const page = await fetchDesktopMessages(
+    runtime,
+    { sessionId: 'sess-1', limit: 50 },
+    new Map(),
+  )
+  expect(page.messages).toHaveLength(1)
+  expect(page.messages[0]?.thinking).toBe('Need to inspect result.')
+  expect(page.messages[0]?.tools?.[0]).toEqual({
+    id: 'tc-1',
+    name: 'bash',
+    input: { command: 'echo ok' },
+    output: 'ok\n',
+    status: 'done',
+  })
+})
+
+test('probeLocalProjectChecks detects directory, git repo, and AGENTS.md', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-checks-'))
+  try {
+    expect(probeLocalProjectChecks(dir)).toEqual({
+      folderExists: true,
+      hasGit: false,
+      hasAgentsMd: false,
+    })
+    mkdirSync(join(dir, '.git'))
+    writeFileSync(join(dir, 'AGENTS.md'), '# Guide\n')
+    expect(probeLocalProjectChecks(dir)).toEqual({
+      folderExists: true,
+      hasGit: true,
+      hasAgentsMd: true,
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

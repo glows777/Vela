@@ -11,6 +11,7 @@ import type {
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
+import { applyStreamEvent } from './session/stream-state.ts'
 import {
   clearLarkCursors,
   readLarkGroupHistory,
@@ -27,6 +28,7 @@ import {
   readDesktopFrame,
   reconcileFailures,
   reconcileLocalMessages,
+  removeProjectSnapshotState,
   type Snapshot,
   sessionMap,
   submitLarkFlow,
@@ -434,21 +436,9 @@ export async function removeProject(projectId: string): Promise<boolean> {
   try {
     const removed = await vela.removeProject({ projectId })
     if (removed) {
-      const nextSessions = { ...snapshot.sessions }
-      const nextMessages = { ...snapshot.messages }
-      for (const [sid, session] of Object.entries(nextSessions)) {
-        if (session.projectId === projectId) {
-          delete nextSessions[sid]
-          delete nextMessages[sid]
-          clearLocalSessionState(sid)
-        }
-      }
-      publish({
-        projects: snapshot.projects.filter((p) => p.id !== projectId),
-        sessions: nextSessions,
-        messages: nextMessages,
-        error: '',
-      })
+      publish(
+        removeProjectSnapshotState(snapshot, projectId, clearLocalSessionState),
+      )
     }
     return removed
   } catch (cause) {
@@ -495,6 +485,7 @@ export async function deleteSession(
         messages: withoutKey(snapshot.messages, sessionId),
         failures: withoutKey(snapshot.failures, sessionId),
         progress: withoutKey(snapshot.progress, sessionId),
+        streams: withoutKey(snapshot.streams, sessionId),
       })
       report('')
     }
@@ -754,7 +745,16 @@ export async function start() {
   starting ??= (async () => {
     vela.onEvent((event) => {
       if (event.type === 'local') apply(event.value)
-      else if (event.type === 'session' && event.channel !== 'local') {
+      else if (event.type === 'stream') {
+        publish(
+          applyStreamEvent({
+            streams: snapshot.streams,
+            messages: snapshot.messages,
+            channel: event.channel,
+            event: event.value,
+          }),
+        )
+      } else if (event.type === 'session' && event.channel !== 'local') {
         mergeSessions([event.value.session])
       } else if (
         event.type === 'status' &&
