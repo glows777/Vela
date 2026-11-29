@@ -479,7 +479,12 @@ export async function prepareSessionSetup(params: {
     sessionId,
     async () => {
       let existing = state.sessionRunners.get(sessionId)
-      if (existing && existing.key === runnerKey) {
+      if (
+        existing &&
+        existing.key === runnerKey &&
+        !existing.retired &&
+        !existing.hostSnapshot.superseded
+      ) {
         hostLease.release()
         existing.refs += 1
         return existing
@@ -517,11 +522,15 @@ export async function prepareSessionSetup(params: {
         runner: created.runner,
         registry: sessionExtRegistry,
         errors: created.errors,
+        hostSnapshot: hostLease.snapshot,
         releaseHost: hostLease.release,
         started: false,
         refs: 1,
+        ...(hostLease.snapshot.superseded ? { retired: true } : {}),
       }
-      state.sessionRunners.set(sessionId, existing)
+      if (!hostLease.snapshot.superseded) {
+        state.sessionRunners.set(sessionId, existing)
+      }
       return existing
     },
   )

@@ -30,11 +30,13 @@ export interface CachedSessionRunner {
   runner: ExtensionRunner
   registry: ToolRegistry
   errors: string[]
+  hostSnapshot: { superseded: boolean }
   releaseHost: () => void
   started: boolean
   lastView?: ExtensionSession
   refs: number
   retired?: boolean
+  disposePromise?: Promise<void>
 }
 
 export interface DriverSharedState {
@@ -86,17 +88,18 @@ export interface DriverSharedState {
   disposed: boolean
 }
 
-async function disposeCachedSessionRunner(
-  entry: CachedSessionRunner,
-): Promise<void> {
-  try {
-    if (entry.started && entry.lastView) {
-      await entry.runner.sessionShutdown(entry.lastView).catch(() => {})
+function disposeCachedSessionRunner(entry: CachedSessionRunner): Promise<void> {
+  entry.disposePromise ??= (async () => {
+    try {
+      if (entry.started && entry.lastView) {
+        await entry.runner.sessionShutdown(entry.lastView).catch(() => {})
+      }
+      await entry.runner.shutdown().catch(() => {})
+    } finally {
+      entry.releaseHost()
     }
-    await entry.runner.shutdown().catch(() => {})
-  } finally {
-    entry.releaseHost()
-  }
+  })()
+  return entry.disposePromise
 }
 
 export async function retireOrDisposeCachedRunner(
@@ -112,7 +115,8 @@ export async function releaseCachedSessionRunner(
   entry: CachedSessionRunner,
 ): Promise<void> {
   entry.refs = Math.max(0, entry.refs - 1)
-  if (entry.retired && entry.refs === 0) {
+  if ((entry.retired || entry.hostSnapshot.superseded) && entry.refs === 0) {
+    entry.retired = true
     await disposeCachedSessionRunner(entry)
   }
 }

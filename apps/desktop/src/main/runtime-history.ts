@@ -163,6 +163,10 @@ export class DesktopClientIdTracker {
       }
     }
     if (ids[0]) {
+      if (this.byMessageId.size >= 2000 && !this.byMessageId.has(messageId)) {
+        const oldest = this.byMessageId.keys().next().value
+        if (oldest !== undefined) this.byMessageId.delete(oldest)
+      }
       this.byMessageId.set(messageId, ids[0])
     }
     return ids
@@ -237,25 +241,79 @@ function compareMessagesChronological(
     : a.createdAt.localeCompare(b.createdAt)
 }
 
+interface CachedSessionFailures {
+  createdAt: string
+  afterSeq: number | undefined
+  firstSeq: number | undefined
+  byId: Map<string, Message>
+}
+
+const sessionFailuresByRuntime = new WeakMap<
+  VelaRuntime,
+  Map<string, CachedSessionFailures>
+>()
+
+export function evictSessionFailureCache(
+  runtime: VelaRuntime,
+  sessionId?: string,
+): void {
+  const perRuntime = sessionFailuresByRuntime.get(runtime)
+  if (!perRuntime) return
+  if (sessionId === undefined) {
+    perRuntime.clear()
+    return
+  }
+  perRuntime.delete(sessionId)
+}
+
 async function listAllSessionFailureMessages(
   runtime: VelaRuntime,
   sessionId: string,
+  sessionCreatedAt: string,
   afterFailAt?: { createdAt: string; id: string } | null,
 ): Promise<Message[]> {
   if (afterFailAt === null) return []
-  const byId = new Map<string, Message>()
-  let afterSeq: number | undefined
+  let perRuntime = sessionFailuresByRuntime.get(runtime)
+  if (!perRuntime) {
+    perRuntime = new Map()
+    sessionFailuresByRuntime.set(runtime, perRuntime)
+  }
+  let cached = perRuntime.get(sessionId)
+  if (!cached || cached.createdAt !== sessionCreatedAt) {
+    cached = {
+      createdAt: sessionCreatedAt,
+      afterSeq: undefined,
+      firstSeq: undefined,
+      byId: new Map(),
+    }
+    perRuntime.set(sessionId, cached)
+  } else if (cached.firstSeq !== undefined && cached.byId.size > 0) {
+    // Guard against external delete + same-millisecond session recreation cascading old events.
+    const probe = await runtime.events
+      .list({ sessionId, afterSeq: cached.firstSeq - 1, limit: 1 })
+      .catch(() => undefined)
+    if (probe !== undefined && probe[0]?.seq !== cached.firstSeq) {
+      cached = {
+        createdAt: sessionCreatedAt,
+        afterSeq: undefined,
+        firstSeq: undefined,
+        byId: new Map(),
+      }
+      perRuntime.set(sessionId, cached)
+    }
+  }
   while (true) {
     const page: RuntimeEvent[] = await runtime.events
       .list({
         sessionId,
-        ...(afterSeq !== undefined ? { afterSeq } : {}),
+        ...(cached.afterSeq !== undefined ? { afterSeq: cached.afterSeq } : {}),
         limit: 200,
       })
       .catch(() => [])
     for (const evt of page) {
+      cached.firstSeq ??= evt.seq
       if (evt.type === 'session_reset') {
-        byId.clear()
+        cached.byId.clear()
         continue
       }
       if (
@@ -264,27 +322,27 @@ async function listAllSessionFailureMessages(
         evt.error
       ) {
         const id = `failed-${evt.runId}`
-        const item: Message = {
+        cached.byId.set(id, {
           id,
           sessionId,
           role: 'assistant',
           text: formatFailedTaskReply(evt.error, evt.errorHint),
           createdAt: evt.timestamp,
-        }
-        if (
-          !afterFailAt ||
-          compareMessagesChronological(item, afterFailAt) > 0
-        ) {
-          byId.set(id, item)
-        }
+        })
       }
     }
-    if (page.length < 200) break
     const lastSeq = page.at(-1)?.seq
-    if (lastSeq === undefined) break
-    afterSeq = lastSeq
+    if (lastSeq !== undefined) cached.afterSeq = lastSeq
+    if (page.length < 200 || lastSeq === undefined) break
   }
-  return [...byId.values()].sort(compareMessagesChronological)
+  const values = [...cached.byId.values()]
+  return (
+    afterFailAt
+      ? values.filter(
+          (item) => compareMessagesChronological(item, afterFailAt) > 0,
+        )
+      : values
+  ).sort(compareMessagesChronological)
 }
 
 const LARK_APP_AUTHOR_NAME = 'Vela app'
@@ -292,7 +350,7 @@ const LARK_APP_AUTHOR_NAME = 'Vela app'
 async function resolveMessageSource(
   runtime: VelaRuntime,
   sessionId: string,
-): Promise<'local' | 'lark'> {
+): Promise<{ source: 'local' | 'lark'; createdAt: string }> {
   const session = await runtime.sessions.get(sessionId)
   if (!session) {
     throw new Error(`Session ${sessionId} not found`)
@@ -313,7 +371,7 @@ async function resolveMessageSource(
     if (!larkChannelEnabled || !anyBinding.enabled || !root?.enabled) {
       throw new Error(`Unknown or disabled Lark chat for session ${sessionId}`)
     }
-    return 'lark'
+    return { source: 'lark', createdAt: session.createdAt }
   }
   const larkProjectIds = new Set(
     bindings.map((b) => b.projectId).filter((id): id is string => Boolean(id)),
@@ -328,12 +386,12 @@ async function resolveMessageSource(
         (b) => b.projectId === project.id && !b.threadId && b.enabled,
       )
       if (larkChannelEnabled && root && project.hubSessionId === sessionId) {
-        return 'lark'
+        return { source: 'lark', createdAt: session.createdAt }
       }
       throw new Error(`Unknown or disabled Lark session ${sessionId}`)
     }
   }
-  return 'local'
+  return { source: 'local', createdAt: session.createdAt }
 }
 
 /**
@@ -346,7 +404,10 @@ export async function fetchDesktopMessages(
     | ReadonlyMap<string, string>
     | Pick<DesktopClientIdTracker, 'getForMessage'>,
 ): Promise<{ messages: Message[]; nextCursor?: string }> {
-  const source = await resolveMessageSource(runtime, input.sessionId)
+  const { source, createdAt: sessionCreatedAt } = await resolveMessageSource(
+    runtime,
+    input.sessionId,
+  )
   if (source === 'lark') {
     const page = await runtime.sessions.messages({
       sessionId: input.sessionId,
@@ -418,6 +479,7 @@ export async function fetchDesktopMessages(
   const failures = await listAllSessionFailureMessages(
     runtime,
     input.sessionId,
+    sessionCreatedAt,
     decoded.failAt,
   )
 
@@ -548,6 +610,11 @@ export class DesktopRunSummaryTracker {
       }
       return
     }
+    if (event.type === 'approval_resolved' && event.decision === 'cancelled') {
+      this.bump(event.sessionId)
+      this.cache.set(event.sessionId, { status: 'stopped' })
+      return
+    }
     if (event.type === 'run_finished') {
       this.bump(event.sessionId)
       const sawStart = this.startedRuns.delete(event.runId)
@@ -629,6 +696,12 @@ export async function fetchLastRunSummary(
           }
         } else if (evt.type === 'run_started') {
           latestStatus = 'running'
+          latestFailure = undefined
+        } else if (
+          evt.type === 'approval_resolved' &&
+          evt.decision === 'cancelled'
+        ) {
+          latestStatus = 'stopped'
           latestFailure = undefined
         } else if (evt.type === 'run_finished') {
           latestStatus = evt.status

@@ -3,8 +3,10 @@ import { type VelaDatabase, withReadonlyDb } from './db/index.ts'
 import type { VelaExtension } from './driver/extensions/types.ts'
 import type { RuntimeMcpAdapter } from './driver/runtime-adapter.ts'
 import type { ResolveSpecialModelFn } from './driver/runtime-types.ts'
+import type { ChannelBinding, ProjectRecord } from './runtime/index.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { ModelInput } from './shared/provider-types.ts'
+import { routineTimezone } from './shared/routine-time.ts'
 
 export function createLazyRuntimeMcpAdapter(
   hostEnv: Record<string, string | undefined> | undefined,
@@ -57,6 +59,38 @@ export function isLarkExtensionDisabled(
     }
   }
   return disabled
+}
+
+export function checkPendingLarkOutboxDeliveries(
+  db: VelaDatabase,
+  chatId?: string,
+): boolean {
+  const pending = db.all<{ session_id: string }>(
+    `SELECT session_id FROM outbox WHERE channel = 'lark' AND status IN ('pending', 'sending')`,
+  )
+  if (pending.length === 0) return false
+  if (!chatId) return true
+  const bindingRows = db.all<{
+    session_id: string | null
+    project_id: string | null
+  }>(
+    `SELECT session_id, project_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
+    chatId,
+  )
+  const ownedSessionIds = new Set<string>()
+  const projectIds = new Set<string>()
+  for (const row of bindingRows) {
+    if (row.session_id) ownedSessionIds.add(row.session_id)
+    if (row.project_id) projectIds.add(row.project_id)
+  }
+  for (const projectId of projectIds) {
+    const projectSessions = db.all<{ id: string }>(
+      'SELECT id FROM sessions WHERE project_id = ?',
+      projectId,
+    )
+    for (const s of projectSessions) ownedSessionIds.add(s.id)
+  }
+  return pending.some((row) => ownedSessionIds.has(row.session_id))
 }
 
 export function createSpecialModelResolver(): ResolveSpecialModelFn {
@@ -141,4 +175,155 @@ export function seedEphemeralDbFromOwner(
   } catch {
     /* ignore unreadable owner db when seeding ephemeral state */
   }
+}
+
+export function isLarkBoundProject(
+  db: VelaDatabase,
+  projectId: string | null | undefined,
+): boolean {
+  if (!projectId) return false
+  return Boolean(
+    db.get<{ ok: number }>(
+      "SELECT 1 AS ok FROM channel_bindings WHERE channel = 'lark' AND project_id = ? LIMIT 1",
+      projectId,
+    ),
+  )
+}
+
+export function resolveValidatedLarkTimezone(
+  larkSection: Record<string, unknown> | undefined,
+  larkError: string | undefined,
+): string | undefined {
+  if (larkError) throw new Error(larkError)
+  if (larkSection?.timezone === undefined) return undefined
+  return routineTimezone(larkSection.timezone)
+}
+
+export function enrichLarkBindingsWithTimezone(
+  bindings: ChannelBinding[],
+  larkSection: Record<string, unknown> | undefined,
+): ChannelBinding[] {
+  const rawTz =
+    typeof larkSection?.timezone === 'string' && larkSection.timezone.trim()
+      ? larkSection.timezone.trim()
+      : undefined
+  if (!rawTz) return bindings
+  let validTz: string | undefined
+  try {
+    validTz = routineTimezone(rawTz)
+  } catch {
+    return bindings
+  }
+  return bindings.map((b) =>
+    b.channel === 'lark' &&
+    !b.threadId &&
+    typeof b.config?.effectiveTimezone !== 'string'
+      ? {
+          ...b,
+          config: { ...(b.config ?? {}), effectiveTimezone: validTz },
+        }
+      : b,
+  )
+}
+
+export function resolveEffectiveLarkRoutineTimezone(
+  db: VelaDatabase,
+  project: ProjectRecord | undefined,
+  larkSection: Record<string, unknown> | undefined,
+  larkError: string | undefined,
+): string | undefined {
+  const larkTz = resolveValidatedLarkTimezone(larkSection, larkError)
+  const projTz =
+    typeof project?.config?.timezone === 'string' &&
+    project.config.timezone.trim()
+      ? routineTimezone(project.config.timezone.trim())
+      : undefined
+  if (projTz) return projTz
+  return project && isLarkBoundProject(db, project.id) ? larkTz : larkTz
+}
+
+export function trySteerSessionInboxEvent(params: {
+  db: VelaDatabase
+  sid: string
+  inboxEventId: string
+  text: string
+  images: Array<{ data: string; mimeType: string }> | undefined
+  steerEngineSession: (
+    sid: string,
+    text: string,
+    images: Array<{ data: string; mimeType: string }> | undefined,
+    skipInbox?: boolean,
+  ) => Promise<boolean>
+  trySteerDriverInboxEvent:
+    | ((
+        sid: string,
+        inboxEventId: string,
+        text: string,
+        images: Array<{ data: string; mimeType: string }> | undefined,
+      ) => boolean)
+    | undefined
+}): Promise<boolean> {
+  return (async () => {
+    const { db, sid, inboxEventId, text, images } = params
+    const sessionRow = db.get<{ driver: string | null }>(
+      'SELECT driver FROM sessions WHERE id = ?',
+      sid,
+    )
+    const driverName = sessionRow?.driver ?? 'vela'
+    if (driverName !== 'vela') {
+      const reserved = db.run(
+        `UPDATE inbox_events
+         SET status = 'processing'
+         WHERE id = ? AND status = 'pending'`,
+        inboxEventId,
+      )
+      if (reserved.changes === 0) return false
+      let accepted = false
+      try {
+        accepted = await params.steerEngineSession(sid, text, images, true)
+      } catch (error) {
+        db.run(
+          `UPDATE inbox_events
+           SET status = 'pending'
+           WHERE id = ? AND status = 'processing' AND run_id IS NULL`,
+          inboxEventId,
+        )
+        throw error
+      }
+      if (!accepted) {
+        db.run(
+          `UPDATE inbox_events
+           SET status = 'pending'
+           WHERE id = ? AND status = 'processing' AND run_id IS NULL`,
+          inboxEventId,
+        )
+        return false
+      }
+      const now = new Date().toISOString()
+      db.transaction(() => {
+        db.run(
+          `UPDATE inbox_events
+           SET status = 'done', processed_at = COALESCE(processed_at, ?)
+           WHERE id = ? AND status = 'processing'`,
+          now,
+          inboxEventId,
+        )
+        db.run(
+          'UPDATE sessions SET followup_streak = 0, updated_at = ? WHERE id = ?',
+          now,
+          sid,
+        )
+      })
+      return true
+    }
+    if (!params.trySteerDriverInboxEvent?.(sid, inboxEventId, text, images)) {
+      return false
+    }
+    db.run(
+      'UPDATE sessions SET followup_streak = 0, updated_at = ? WHERE id = ?',
+      new Date().toISOString(),
+      sid,
+    )
+    return true
+  })()
 }

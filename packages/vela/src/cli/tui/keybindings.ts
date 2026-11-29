@@ -23,6 +23,7 @@ export interface InteractiveKeyHost {
   readonly log: ChatLog
   readonly options: InteractiveOptions
   getSession(): CliSessionClient | undefined
+  getWaitingRunId(): string | undefined
   isShuttingDown(): boolean
   getClipboardDir(): string | undefined
   setClipboardDir(dir: string): void
@@ -64,6 +65,12 @@ export function wireInteractiveKeys(
         .catch((error) => host.addNotice(errorMessage(error), 'error'))
     } else if (editor.getText().trimStart().startsWith('!')) {
       editor.setText('')
+    } else {
+      const targetRunId = host.getWaitingRunId()
+      if (!targetRunId) return
+      void host.runtime
+        .stop(session.id, 'Stopped by user', { expectedRunId: targetRunId })
+        .catch((error) => host.addNotice(errorMessage(error), 'error'))
     }
   })
   actions.set('dequeue', () => {

@@ -106,7 +106,7 @@ The wizard asks, in order:
 
    If Vela cannot retrieve the group name, the prompt starts with `Enable <chat id>?` instead. Check the ID before enabling the group.
 
-   Enabling a group trusts everyone in it with this machine. There is no sandbox or per-member boundary; read [Security](security.md#channel-senders) before enabling a group.
+   Enabling a group trusts everyone in it with Vela's tools: by default (`local`), file and shell tools run directly on this machine with no local OS sandbox (unless you bind the group to a configured Docker `environment`, while extensions and daemon operations still run on the host), and there is no per-member boundary. Read [Security](security.md#channel-senders) before enabling a group.
 
 6. **Save.** It writes top-level `lark` with the app ID, secret and chat ID to `~/.vela/config.json` (mode `0600`), sends a confirmation message to the group, and prints a summary.
 

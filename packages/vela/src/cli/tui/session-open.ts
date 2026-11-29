@@ -1,9 +1,34 @@
+import type { SelectItem } from '@earendil-works/pi-tui'
 import type { RuntimeSessionInspection } from '../../driver/runtime-types.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { CliSessionClient, ensureCliProject } from '../runtime-client.ts'
-import { errorMessage } from './components.ts'
+import { errorMessage, oneLine, sanitize } from './components.ts'
 import { isModelUsable } from './model-availability.ts'
-import type { InteractiveOptions } from './types.ts'
+import type { InteractiveOptions, LogLevel } from './types.ts'
+
+export async function pickSavedSessionInTui(params: {
+  runtime: VelaRuntime
+  cwd: string
+  addNotice(text: string, level?: LogLevel | 'dim'): void
+  select(title: string, items: SelectItem[]): Promise<string | undefined>
+}): Promise<string | undefined> {
+  const saved = await params.runtime.sessions.listSummaries({
+    cwd: params.cwd,
+    excludeChannels: true,
+  })
+  if (!saved.length) {
+    params.addNotice('No saved sessions', 'dim')
+    return undefined
+  }
+  return params.select(
+    'Resume Session',
+    saved.map((s) => ({
+      value: s.id,
+      label: oneLine(sanitize(s.name ?? s.firstMessage)).slice(0, 60),
+      description: `${sanitize(s.id)} · ${s.messageCount} messages · ${s.updatedAt}`,
+    })),
+  )
+}
 
 /** Opens or creates the target session on `VelaRuntime`, applies CLI config, and checks model readiness. */
 export async function prepareInteractiveSession(

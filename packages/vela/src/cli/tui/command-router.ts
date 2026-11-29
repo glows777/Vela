@@ -3,6 +3,7 @@ import type { ImageContent, ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { createCliDispatcher } from '../dispatcher.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
+import { approvePendingCommand } from './approval-prompt.ts'
 import { loginCommand, logoutCommand } from './auth-dialogs.ts'
 import { errorMessage } from './components.ts'
 import { forkCommand, treeCommand } from './session-tree.ts'
@@ -11,6 +12,8 @@ import type { LogLevel } from './types.ts'
 export interface InteractiveSubmitHost {
   readonly runtime: VelaRuntime
   readonly session: CliSessionClient | undefined
+  readonly sessionAbortSignal?: AbortSignal
+  readonly isShuttingDown?: () => boolean
   readonly cwd: string
   readonly agentDir?: string
   readonly newSessionId: () => string
@@ -38,6 +41,7 @@ export interface InteractiveSubmitHost {
     title: string,
     items: SelectItem[],
     selected?: string,
+    signal?: AbortSignal,
   ): Promise<string | undefined>
   authHost(): Parameters<typeof loginCommand>[0]
   treeHost(): Parameters<typeof treeCommand>[0]
@@ -86,6 +90,19 @@ export async function submitInteractiveInput(
       return
     case '/copy':
       await host.copyLastAnswer()
+      return
+    case '/approve':
+      await approvePendingCommand(
+        {
+          runtime: host.runtime,
+          abortSignal: host.sessionAbortSignal,
+          getSession: () => host.session,
+          isShuttingDown: () => host.isShuttingDown?.() ?? false,
+          select: host.select,
+          addNotice: host.addNotice,
+        },
+        args,
+      ).catch((error) => host.addNotice(errorMessage(error), 'error'))
       return
     case '/new':
       await host

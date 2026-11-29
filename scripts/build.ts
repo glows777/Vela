@@ -1,10 +1,18 @@
 /** Build real workspace artifacts in dependency order; public imports resolve through export maps. */
-import { chmod, cp, rm } from 'node:fs/promises'
+import { chmod, cp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
 import { buildDockerGuest } from './build-docker-guest.ts'
 
 const root = resolve(import.meta.dir, '..')
+const REPO_TREE_MAIN = 'https://github.com/glows777/Vela/tree/main'
+
+export function renderPackageReadme(rootReadme: string): string {
+  return rootReadme.replace(
+    /\]\(((?:docs|examples|packages|apps)(?:\/[^)\s]*)?|(?:CONTRIBUTING\.md|LICENSE))\)/g,
+    (_m, rel: string) => `](${REPO_TREE_MAIN}/${rel})`,
+  )
+}
 
 export async function copyPackageAssets(
   root: string,
@@ -13,11 +21,14 @@ export async function copyPackageAssets(
 ) {
   for (const file of ['LICENSE', 'CHANGELOG.md'])
     await cp(join(root, file), join(dir, file))
-  if (umbrella)
+  if (umbrella) {
+    const rootReadme = await readFile(join(root, 'README.md'), 'utf8')
+    await writeFile(join(dir, 'README.md'), renderPackageReadme(rootReadme))
     for (const folder of ['docs', 'examples']) {
       await rm(join(dir, folder), { recursive: true, force: true })
       await cp(join(root, folder), join(dir, folder), { recursive: true })
     }
+  }
 }
 
 if (import.meta.main) {

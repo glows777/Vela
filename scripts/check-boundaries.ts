@@ -28,6 +28,7 @@ const LAYER_ALLOWED: Record<string, readonly string[]> = {
     'driver',
     'mcp',
     'lark',
+    'testing',
   ],
   cli: [
     'shared',
@@ -476,8 +477,7 @@ export async function checkBoundaries(root: string): Promise<string[]> {
             ((srcLayer === 'cli' ||
               srcLayer === 'testing' ||
               srcLayer === 'daemon') &&
-              (dstBase === 'vela.ts' ||
-                dstBase === 'runtime-sdk.ts' ||
+              (dstBase === 'runtime-sdk.ts' ||
                 dstBase === 'runtime-sdk-types.ts' ||
                 dstBase === 'settings.ts' ||
                 dstBase === 'load-config.ts'))
