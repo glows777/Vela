@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
+import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { StateMark } from '../components/state-mark.tsx'
@@ -104,6 +105,7 @@ export function SessionView({
       !(message.role === 'system' && message.text === session.task) &&
       !(activeFailure?.replyId && message.id === activeFailure.replyId),
   )
+  const stream = snapshot.streams[session.sessionId]
   const waitingReason =
     session.state === 'waiting' &&
     session.waitingReason &&
@@ -243,7 +245,7 @@ export function SessionView({
         place={`session:${session.sessionId}`}
         centered
       >
-        {messages.length === 0 && !activeFailure ? (
+        {messages.length === 0 && !activeFailure && !stream ? (
           <p className={styles.empty}>
             {emptyCopy ??
               'Ask Vela anything here. Your conversation stays in this session.'}
@@ -253,6 +255,7 @@ export function SessionView({
             <MessageView key={message.id} message={message} group={lark} />
           ))
         )}
+        <LiveStreamTurn stream={stream} group={lark} />
         {activeFailure ? (
           <ErrorCard
             message={activeFailure.message}
@@ -299,6 +302,11 @@ export function SessionView({
           draftKey={`session:${session.sessionId}`}
           running={running}
           hint={lark ? larkTopicComposer : hint}
+          onStop={
+            stopRunId
+              ? () => void stop(session, lark ? setNotice : undefined)
+              : undefined
+          }
           onSend={(text) => {
             setNotice('')
             if (session.isHub && !lark) {

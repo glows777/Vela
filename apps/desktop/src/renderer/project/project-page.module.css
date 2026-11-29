@@ -138,3 +138,38 @@
   font-size: var(--vela-text-lg);
   font-weight: 600;
 }
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--vela-rule-soft);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-bubble);
+  list-style: none;
+}
+
+.checkRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  line-height: 1.4;
+}
+
+.checkOk,
+.checkWarn {
+  display: inline-flex;
+  flex: none;
+}
+
+.checkOk {
+  color: var(--vela-teal);
+}
+
+.checkWarn {
+  color: var(--vela-accent-ink);
+}

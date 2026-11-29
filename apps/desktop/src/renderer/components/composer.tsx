@@ -1,4 +1,4 @@
-import { ArrowUp } from 'lucide-react'
+import { ArrowUp, Square } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { restoreDraft } from '../../shared/draft.ts'
 import styles from './composer.module.css'
@@ -19,6 +19,7 @@ export function Composer({
   running = false,
   focusSignal = 0,
   onSend,
+  onStop,
   children,
 }: {
   label: string
@@ -28,6 +29,8 @@ export function Composer({
   running?: boolean
   focusSignal?: number
   onSend: (text: string) => Promise<boolean>
+  /** When running and empty, turns the 44px primary action into a filled Stop square. */
+  onStop?: () => void
   children?: ReactNode
 }) {
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '')
@@ -84,14 +87,26 @@ export function Composer({
         {children}
         {hint ? <p className={styles.hint}>{hint}</p> : null}
         <span className={styles.spacer} />
-        <button
-          type="submit"
-          className={styles.send}
-          aria-label="Send"
-          disabled={text.trim() === ''}
-        >
-          <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
-        </button>
+        {running && text.trim() === '' && onStop ? (
+          <button
+            type="button"
+            className={styles.send}
+            data-composer-stop="true"
+            aria-label="Stop"
+            onClick={onStop}
+          >
+            <Square size={14} fill="currentColor" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className={styles.send}
+            aria-label="Send"
+            disabled={text.trim() === ''}
+          >
+            <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </form>
   )

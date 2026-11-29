@@ -1,6 +1,17 @@
 import { Buffer } from 'node:buffer'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
-import type { Message, Request, SessionFailure } from '../shared/bridge.ts'
+import type {
+  Message,
+  MessageToolCall,
+  Request,
+  SessionFailure,
+} from '../shared/bridge.ts'
+import {
+  extractThinkingText,
+  extractToolCalls,
+  foldToolResults,
+  isLarkChannelEnabled,
+} from './runtime-stream.ts'
 
 type RuntimeMessageRecord = Awaited<
   ReturnType<VelaRuntime['sessions']['messages']>
@@ -50,7 +61,17 @@ export function toDesktopMessage(
   if (msg.role === 'tool' || !msg.role) return undefined
   if (msg.role === 'system' && msg.display !== true) return undefined
   if (msg.kind === 'custom_message' && msg.display !== true) return undefined
-  if (!msg.text && msg.role === 'assistant') return undefined
+  const thinking =
+    msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
+  const tools = msg.role === 'assistant' ? extractToolCalls(msg.content) : []
+  if (
+    !msg.text &&
+    !thinking &&
+    tools.length === 0 &&
+    msg.role === 'assistant'
+  ) {
+    return undefined
+  }
   return {
     id: msg.id,
     sessionId: msg.sessionId,
@@ -59,6 +80,8 @@ export function toDesktopMessage(
     createdAt: msg.createdAt,
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(clientMessageId ? { clientMessageId } : {}),
+    ...(thinking ? { thinking } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
   }
 }
 
@@ -355,12 +378,10 @@ async function resolveMessageSource(
   if (!session) {
     throw new Error(`Session ${sessionId} not found`)
   }
-  const [bindings, statuses] = await Promise.all([
+  const [bindings, larkChannelEnabled] = await Promise.all([
     runtime.bindings.list({ channel: 'lark' }),
-    runtime.channels.list().catch(() => []),
+    isLarkChannelEnabled(runtime),
   ])
-  const larkChannelEnabled =
-    statuses.find((s) => s.name === 'lark')?.enabled !== false
   const anyBinding = bindings.find((b) => b.sessionId === sessionId)
   if (anyBinding) {
     const root = anyBinding.threadId
@@ -414,27 +435,39 @@ export async function fetchDesktopMessages(
       cursor: input.cursor,
       limit: input.limit,
     })
-    return {
-      messages: page.messages
-        .map((row) => {
-          if (
-            row.role === 'user' &&
-            !row.senderId &&
-            row.senderName === LARK_APP_AUTHOR_NAME
-          ) {
-            return {
-              id: row.id,
-              sessionId: row.sessionId,
-              role: 'assistant' as const,
-              text: `${row.senderName}: ${row.text}`,
-              createdAt: row.createdAt,
-              senderName: 'Vela',
-              postedByApp: true,
-            }
-          }
-          return toDesktopMessage(row)
+    const larkMsgs: Message[] = []
+    const larkToolsById = new Map<string, MessageToolCall>()
+    for (const row of page.messages as RuntimeMessageRecord[]) {
+      if (row.role === 'tool') {
+        foldToolResults(row.content, larkToolsById)
+        continue
+      }
+      if (
+        row.role === 'user' &&
+        !row.senderId &&
+        row.senderName === LARK_APP_AUTHOR_NAME
+      ) {
+        larkMsgs.push({
+          id: row.id,
+          sessionId: row.sessionId,
+          role: 'assistant' as const,
+          text: `${row.senderName}: ${row.text}`,
+          createdAt: row.createdAt,
+          senderName: 'Vela',
+          postedByApp: true,
         })
-        .filter((m): m is Message => Boolean(m)),
+        continue
+      }
+      const mapped = toDesktopMessage(row)
+      if (mapped) {
+        if (mapped.tools?.length) {
+          for (const tool of mapped.tools) larkToolsById.set(tool.id, tool)
+        }
+        larkMsgs.push(mapped)
+      }
+    }
+    return {
+      messages: larkMsgs,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     }
   }
@@ -450,6 +483,7 @@ export async function fetchDesktopMessages(
   const want = Math.max(1, input.limit ?? 100)
 
   const visibleMsgs: Array<{ msg: Message; seq: number }> = []
+  const toolCallsById = new Map<string, MessageToolCall>()
   let msgCursor: string | undefined =
     decoded.msgCursor === null
       ? undefined
@@ -464,8 +498,17 @@ export async function fetchDesktopMessages(
       limit: Math.max(want - visibleMsgs.length + 1, 20),
     })
     for (const row of page.messages as RuntimeMessageRecord[]) {
+      if (row.role === 'tool') {
+        foldToolResults(row.content, toolCallsById)
+        continue
+      }
       const mapped = toDesktopMessage(row, getClientId(row.id))
       if (mapped) {
+        if (mapped.tools?.length) {
+          for (const tool of mapped.tools) {
+            toolCallsById.set(tool.id, tool)
+          }
+        }
         visibleMsgs.push({ msg: mapped, seq: row.seq })
       }
     }
