@@ -9,31 +9,70 @@ type LiveToolState = MessageToolCall & {
 }
 
 export type LiveStreamState = {
+  channel: 'local' | 'lark'
   runId: string
   text: string
   thinking: string
   thinkingActive: boolean
   tools: LiveToolState[]
+  textStepCommitted?: boolean
+  thinkingStepCommitted?: boolean
 }
 
 export type LiveMessagesPatch = Record<string, Message[]>
+export type FinishedRunsPatch = Record<string, string[]>
 
 const STREAM_TOOL_OUTPUT_TAIL_MAX = 16_000
+const FINISHED_RUNS_LIMIT = 8
 
-function appendTail(current: string | undefined, delta: string): string {
-  const combined = (current ?? '') + delta
-  if (combined.length <= STREAM_TOOL_OUTPUT_TAIL_MAX) return combined
-  return combined.slice(combined.length - STREAM_TOOL_OUTPUT_TAIL_MAX)
+function clipTail(text: string): string {
+  if (text.length <= STREAM_TOOL_OUTPUT_TAIL_MAX) return text
+  return text.slice(text.length - STREAM_TOOL_OUTPUT_TAIL_MAX)
 }
 
-function emptyStream(runId: string): LiveStreamState {
+function appendTail(current: string | undefined, delta: string): string {
+  return clipTail((current ?? '') + delta)
+}
+
+function appendStepBlock(
+  current: string,
+  delta: string,
+  separateStep?: boolean,
+): string {
+  if (!separateStep || !current || !delta) return current + delta
+  if (current.endsWith('\n\n') || delta.startsWith('\n\n')) {
+    return current + delta
+  }
+  const joiner =
+    current.endsWith('\n') || delta.startsWith('\n') ? '\n' : '\n\n'
+  return `${current}${joiner}${delta}`
+}
+
+function emptyStream(
+  runId: string,
+  channel: 'local' | 'lark',
+): LiveStreamState {
   return {
+    channel,
     runId,
     text: '',
     thinking: '',
     thinkingActive: false,
     tools: [],
   }
+}
+
+function recordFinishedRun(
+  finishedRuns: FinishedRunsPatch,
+  sessionId: string,
+  runId: string | undefined,
+): FinishedRunsPatch {
+  if (!runId) return finishedRuns
+  const prev = finishedRuns[sessionId] ?? []
+  const next = [...prev.filter((id) => id !== runId), runId].slice(
+    -FINISHED_RUNS_LIMIT,
+  )
+  return { ...finishedRuns, [sessionId]: next }
 }
 
 function hasCommittedTool(
@@ -80,39 +119,66 @@ function patchCommittedMessagesTool(
 export function applyStreamEvent(params: {
   streams: Record<string, LiveStreamState>
   messages: LiveMessagesPatch
+  finishedRuns?: FinishedRunsPatch
   channel: string
   event: StreamEvent
   nowMs?: number
 }): {
   streams: Record<string, LiveStreamState>
   messages: LiveMessagesPatch
+  finishedRuns: FinishedRunsPatch
 } {
-  const { streams, messages, channel, event, nowMs = Date.now() } = params
+  const {
+    streams,
+    messages,
+    finishedRuns = {},
+    channel,
+    event,
+    nowMs = Date.now(),
+  } = params
   const { sessionId } = event
+  const streamChannel: 'local' | 'lark' = channel === 'lark' ? 'lark' : 'local'
+  const isFinishedRun = (runId: string | undefined) =>
+    Boolean(runId && finishedRuns[sessionId]?.includes(runId))
 
   if (event.type === 'run_started') {
+    if (!event.reset && isFinishedRun(event.runId)) {
+      return { streams, messages, finishedRuns }
+    }
+    const existing = streams[sessionId]
+    if (!event.reset && existing && existing.runId === event.runId) {
+      return { streams, messages, finishedRuns }
+    }
     return {
-      streams: { ...streams, [sessionId]: emptyStream(event.runId) },
+      streams: {
+        ...streams,
+        [sessionId]: emptyStream(event.runId, streamChannel),
+      },
       messages,
+      finishedRuns,
     }
   }
 
   if (event.type === 'run_finished') {
+    const nextFinished = recordFinishedRun(finishedRuns, sessionId, event.runId)
     const cur = streams[sessionId]
-    if (!cur) return { streams, messages }
+    if (!cur) return { streams, messages, finishedRuns: nextFinished }
     if (event.runId && cur.runId && cur.runId !== event.runId) {
-      return { streams, messages }
+      return { streams, messages, finishedRuns: nextFinished }
     }
     const next = { ...streams }
     delete next[sessionId]
-    return { streams: next, messages }
+    return { streams: next, messages, finishedRuns: nextFinished }
   }
 
   const cur = streams[sessionId]
-  if (event.runId && cur?.runId && cur.runId !== event.runId) {
-    return { streams, messages }
+  if (isFinishedRun(event.runId)) {
+    return { streams, messages, finishedRuns }
   }
-  const active = cur ?? emptyStream(event.runId ?? '')
+  if (event.runId && cur?.runId && cur.runId !== event.runId) {
+    return { streams, messages, finishedRuns }
+  }
+  const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
 
   switch (event.type) {
     case 'thinking_delta':
@@ -121,11 +187,17 @@ export function applyStreamEvent(params: {
           ...streams,
           [sessionId]: {
             ...active,
-            thinking: active.thinking + event.delta,
+            thinking: appendStepBlock(
+              active.thinking,
+              event.delta,
+              active.thinkingStepCommitted,
+            ),
             thinkingActive: true,
+            thinkingStepCommitted: false,
           },
         },
         messages,
+        finishedRuns,
       }
     case 'text_delta':
       return {
@@ -134,10 +206,16 @@ export function applyStreamEvent(params: {
           [sessionId]: {
             ...active,
             thinkingActive: false,
-            text: active.text + event.delta,
+            text: appendStepBlock(
+              active.text,
+              event.delta,
+              active.textStepCommitted,
+            ),
+            textStepCommitted: false,
           },
         },
         messages,
+        finishedRuns,
       }
     case 'tool_started': {
       if (
@@ -159,6 +237,7 @@ export function applyStreamEvent(params: {
             ? { ...streams, [sessionId]: { ...active, thinkingActive: false } }
             : streams,
           messages: patched.messages,
+          finishedRuns,
         }
       }
       const nextTool: LiveToolState = {
@@ -183,21 +262,19 @@ export function applyStreamEvent(params: {
           },
         },
         messages,
+        finishedRuns,
       }
     }
     case 'tool_output_delta': {
-      const matchTool = (tool: MessageToolCall) =>
-        event.toolCallId
-          ? tool.id === event.toolCallId
-          : tool.status === 'running' &&
-            (!event.toolName || tool.name === event.toolName)
+      if (!event.toolCallId) return { streams, messages, finishedRuns }
+      const matchTool = (tool: MessageToolCall) => tool.id === event.toolCallId
+      const nextOutput = (prev: string | undefined) =>
+        event.replace ? clipTail(event.delta) : appendTail(prev, event.delta)
 
       const liveIdx = active.tools.findLastIndex(matchTool)
       if (liveIdx >= 0) {
         const nextTools = active.tools.map((t, i) =>
-          i === liveIdx
-            ? { ...t, output: appendTail(t.output, event.delta) }
-            : t,
+          i === liveIdx ? { ...t, output: nextOutput(t.output) } : t,
         )
         return {
           streams: {
@@ -205,6 +282,7 @@ export function applyStreamEvent(params: {
             [sessionId]: { ...active, tools: nextTools },
           },
           messages,
+          finishedRuns,
         }
       }
       if (channel === 'local') {
@@ -212,11 +290,17 @@ export function applyStreamEvent(params: {
           messages,
           sessionId,
           matchTool,
-          (t) => ({ ...t, output: appendTail(t.output, event.delta) }),
+          (t) => ({
+            ...t,
+            status: t.status === 'pending' ? 'running' : t.status,
+            output: nextOutput(t.output),
+          }),
         )
-        if (patched.matched) return { streams, messages: patched.messages }
+        if (patched.matched) {
+          return { streams, messages: patched.messages, finishedRuns }
+        }
       }
-      return { streams, messages }
+      return { streams, messages, finishedRuns }
     }
     case 'tool_finished': {
       const updateTool = (t: LiveToolState): LiveToolState => {
@@ -256,29 +340,103 @@ export function applyStreamEvent(params: {
           (t) => updateTool(t as LiveToolState),
         )
         if (patched.matched) {
-          return { streams: nextStreams, messages: patched.messages }
+          return {
+            streams: nextStreams,
+            messages: patched.messages,
+            finishedRuns,
+          }
         }
       }
-      return { streams: nextStreams, messages }
+      return { streams: nextStreams, messages, finishedRuns }
     }
     case 'message_committed': {
-      if (channel === 'local' && event.role === 'assistant' && cur) {
-        const stillRunning = cur.tools.filter((t) => t.status === 'running')
+      if (event.role === 'assistant' && cur) {
+        if (channel === 'local') {
+          const stillRunning = cur.tools.filter((t) => t.status === 'running')
+          return {
+            streams: {
+              ...streams,
+              [sessionId]: {
+                ...cur,
+                text: '',
+                thinking: '',
+                thinkingActive: false,
+                textStepCommitted: false,
+                thinkingStepCommitted: false,
+                tools: stillRunning,
+              },
+            },
+            messages,
+            finishedRuns,
+          }
+        }
         return {
           streams: {
             ...streams,
             [sessionId]: {
               ...cur,
-              text: '',
-              thinking: '',
               thinkingActive: false,
-              tools: stillRunning,
+              textStepCommitted: Boolean(cur.text),
+              thinkingStepCommitted: Boolean(cur.thinking),
             },
           },
           messages,
+          finishedRuns,
         }
       }
-      return { streams, messages }
+      return { streams, messages, finishedRuns }
     }
+  }
+}
+
+/**
+ * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed`
+ * has already committed that step into `messages[sessionId]`, preventing duplicate turns.
+ */
+export function stripCommittedStreamTurn(
+  streams: Record<string, LiveStreamState>,
+  sessionId: string,
+  committedMessages: readonly Message[],
+): Record<string, LiveStreamState> {
+  const cur = streams[sessionId]
+  if (cur?.channel !== 'lark') return streams
+  const currentTurnCommitted: string[] = []
+  for (let i = committedMessages.length - 1; i >= 0; i--) {
+    const m = committedMessages[i]!
+    if (m.role === 'user' || m.postedByApp) break
+    if (m.role === 'assistant' && m.text.trim()) {
+      currentTurnCommitted.unshift(m.text.trim())
+    }
+  }
+  if (currentTurnCommitted.length === 0) return streams
+  const combinedCommitted = currentTurnCommitted.join('\n\n')
+  const trimmedStream = cur.text.trim()
+  if (!trimmedStream) return streams
+
+  let remainingText = cur.text
+  if (
+    trimmedStream === combinedCommitted ||
+    combinedCommitted.endsWith(trimmedStream)
+  ) {
+    remainingText = ''
+  } else if (trimmedStream.startsWith(combinedCommitted)) {
+    remainingText = trimmedStream.slice(combinedCommitted.length).trimStart()
+  } else {
+    const lastPart = currentTurnCommitted.at(-1)!
+    if (trimmedStream === lastPart) remainingText = ''
+    else return streams
+  }
+
+  if (remainingText === cur.text) return streams
+  return {
+    ...streams,
+    [sessionId]: {
+      ...cur,
+      text: remainingText,
+      textStepCommitted: false,
+      ...(remainingText === '' && !cur.thinkingActive
+        ? { thinking: '', thinkingStepCommitted: false }
+        : {}),
+    },
   }
 }

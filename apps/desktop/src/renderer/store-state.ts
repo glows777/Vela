@@ -9,7 +9,11 @@ import type {
   SubmitReceipt,
 } from '../shared/bridge.ts'
 import type { SessionProgress } from './session/progress.ts'
-import type { LiveStreamState } from './session/stream-state.ts'
+import {
+  type FinishedRunsPatch,
+  type LiveStreamState,
+  stripCommittedStreamTurn,
+} from './session/stream-state.ts'
 
 type Progress = SessionProgress
 
@@ -34,6 +38,8 @@ export interface Snapshot {
   progress: Record<string, Progress>
   /** Live streaming turns (`thinking_delta`, `text_delta`, `tool_*`) by session id. */
   streams: Record<string, LiveStreamState>
+  /** Recently finished `runId`s per session so late buffered deltas cannot resurrect closed turns. */
+  finishedRuns: FinishedRunsPatch
   /**
    * A failed run per session, shown as one card. `replyId` stays hidden while
    * the card is up and comes back if a newer run replaces it.
@@ -58,6 +64,7 @@ export const initialSnapshot: Snapshot = {
   messages: {},
   progress: {},
   streams: {},
+  finishedRuns: {},
   failures: {},
   hidden: {},
   statuses: {},
@@ -66,10 +73,7 @@ export const initialSnapshot: Snapshot = {
   error: '',
 }
 
-export const withoutKey = <Value>(
-  record: Record<string, Value>,
-  key?: string,
-) => {
+const withoutKey = <Value>(record: Record<string, Value>, key?: string) => {
   if (key === undefined || record[key] === undefined) return record
   const next = { ...record }
   delete next[key]
@@ -87,11 +91,13 @@ export function removeProjectSnapshotState(
   const sessions = { ...snapshot.sessions }
   const messages = { ...snapshot.messages }
   const streams = { ...snapshot.streams }
+  const finishedRuns = { ...snapshot.finishedRuns }
   for (const [sid, session] of Object.entries(sessions)) {
     if (session.projectId === projectId) {
       delete sessions[sid]
       delete messages[sid]
       delete streams[sid]
+      delete finishedRuns[sid]
       onClearSession(sid)
     }
   }
@@ -100,7 +106,41 @@ export function removeProjectSnapshotState(
     sessions,
     messages,
     streams,
+    finishedRuns,
     error: '',
+  }
+}
+
+export function deleteSessionSnapshotState(
+  snapshot: Snapshot,
+  sessionId: string,
+): Partial<Snapshot> {
+  return {
+    sessions: withoutKey(snapshot.sessions, sessionId),
+    messages: withoutKey(snapshot.messages, sessionId),
+    failures: withoutKey(snapshot.failures, sessionId),
+    progress: withoutKey(snapshot.progress, sessionId),
+    streams: withoutKey(snapshot.streams, sessionId),
+    finishedRuns: withoutKey(snapshot.finishedRuns, sessionId),
+  }
+}
+
+export function reconcileLarkMessagesSnapshot(
+  snapshot: Snapshot,
+  sessionId: string,
+  messages: Message[],
+  hasEarlier?: boolean,
+): Partial<Snapshot> {
+  return {
+    messages: { ...snapshot.messages, [sessionId]: messages },
+    streams: stripCommittedStreamTurn(snapshot.streams, sessionId, messages),
+    ...(hasEarlier === undefined
+      ? {}
+      : {
+          earlier: hasEarlier
+            ? { ...snapshot.earlier, [sessionId]: true }
+            : withoutKey(snapshot.earlier, sessionId),
+        }),
   }
 }
 
@@ -619,8 +659,8 @@ export function applyChannelEventState(params: {
 }): void {
   const { channel, value } = params
   const snapshot = params.getSnapshot()
+  const prevLocalConnected = snapshot.connections.local?.connected
   if (channel === 'local' && value.type === 'channel_status') {
-    const prevConnected = snapshot.connections.local?.connected
     params.publish({
       connections: {
         ...snapshot.connections,
@@ -632,19 +672,47 @@ export function applyChannelEventState(params: {
     })
     if (!value.connected && value.error) {
       params.publish({ error: value.error })
-    } else if (value.connected && prevConnected === false && snapshot.error) {
+    } else if (
+      value.connected &&
+      prevLocalConnected === false &&
+      snapshot.error
+    ) {
       params.publish({ error: '' })
     }
   }
   const reset = value.type === 'channel_status' && value.reset === true
   if (reset) {
-    params.publish({ streams: {} })
-    params.invalidateAllLocalHistory()
+    const isLarkReset = channel === 'lark'
+    const isReconnectReset = channel === 'local' && prevLocalConnected === false
+    if (isReconnectReset) {
+      params.publish({ streams: {}, finishedRuns: {} })
+    } else if (isLarkReset) {
+      const preservedStreams: Record<string, LiveStreamState> = {}
+      for (const [sid, stream] of Object.entries(snapshot.streams)) {
+        if (stream.channel !== 'lark') preservedStreams[sid] = stream
+      }
+      params.publish({ streams: preservedStreams })
+    }
+    if (!isLarkReset) params.invalidateAllLocalHistory()
     params.clearLarkCursors()
     const { visibleLocal, visibleGroup, visibleTopic } = params
     void params.refresh().then(() => {
+      const latest = params.getSnapshot()
+      if (!isLarkReset && !isReconnectReset) {
+        const activeStreams: Record<string, LiveStreamState> = {}
+        for (const [sid, stream] of Object.entries(latest.streams)) {
+          const sess = latest.sessions[sid]
+          if (sess && sess.state === 'running') activeStreams[sid] = stream
+        }
+        if (
+          Object.keys(activeStreams).length !==
+          Object.keys(latest.streams).length
+        ) {
+          params.publish({ streams: activeStreams })
+        }
+      }
       reloadAfterChannelReset({
-        snapshot: params.getSnapshot(),
+        snapshot: latest,
         visibleLocal,
         visibleGroup,
         visibleTopic,

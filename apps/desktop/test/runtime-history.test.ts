@@ -476,7 +476,7 @@ test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_
       id: 'tc-ls',
       name: 'ls',
       input: { directory: '.' },
-      status: 'done',
+      status: 'pending',
     },
   ])
 
@@ -557,11 +557,40 @@ test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_
     output: 'ok\n',
     status: 'done',
   })
+
+  // Unexecuted tool_call without matching tool_result stays pending rather than done.
+  expect(
+    toDesktopMessage({
+      id: 'm-pending',
+      sessionId: 'sess-1',
+      runId: 'r-p',
+      kind: 'assistant',
+      role: 'assistant',
+      text: '',
+      content: [
+        {
+          type: 'tool_call',
+          toolCallId: 'tc-pending',
+          toolName: 'bash',
+          input: { command: 'echo wait' },
+        },
+      ],
+      createdAt: '2026-11-29T08:00:03.000Z',
+    })?.tools?.[0]?.status,
+  ).toBe('pending')
 })
 
-test('probeLocalProjectChecks detects directory, git repo, and AGENTS.md', () => {
+test('probeLocalProjectChecks detects directory, nested/worktree git repo, and AGENTS.md', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-checks-'))
   try {
+    const plainFile = join(dir, 'not-a-dir.txt')
+    writeFileSync(plainFile, 'hello')
+    expect(probeLocalProjectChecks(plainFile)).toEqual({
+      folderExists: false,
+      hasGit: false,
+      hasAgentsMd: false,
+    })
+
     expect(probeLocalProjectChecks(dir)).toEqual({
       folderExists: true,
       hasGit: false,
@@ -569,7 +598,26 @@ test('probeLocalProjectChecks detects directory, git repo, and AGENTS.md', () =>
     })
     mkdirSync(join(dir, '.git'))
     writeFileSync(join(dir, 'AGENTS.md'), '# Guide\n')
-    expect(probeLocalProjectChecks(dir)).toEqual({
+    const nested = join(dir, 'apps', 'desktop')
+    mkdirSync(nested, { recursive: true })
+    expect(probeLocalProjectChecks(nested)).toEqual({
+      folderExists: true,
+      hasGit: true,
+      hasAgentsMd: true,
+    })
+
+    const wt = join(dir, 'wt')
+    const gitTarget = join(dir, 'real-gitdir')
+    mkdirSync(wt)
+    mkdirSync(gitTarget)
+    writeFileSync(join(wt, '.git'), `gitdir: ${gitTarget}\n`)
+    expect(probeLocalProjectChecks(wt)).toEqual({
+      folderExists: true,
+      hasGit: true,
+      hasAgentsMd: false,
+    })
+    writeFileSync(join(wt, 'AGENTS.md'), '# Worktree guide\n')
+    expect(probeLocalProjectChecks(wt)).toEqual({
       folderExists: true,
       hasGit: true,
       hasAgentsMd: true,

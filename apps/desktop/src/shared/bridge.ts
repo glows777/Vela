@@ -68,7 +68,7 @@ export type MessageToolCall = {
   output?: string
   isError?: boolean
   durationMs?: number
-  status: 'running' | 'done' | 'error'
+  status: 'pending' | 'running' | 'done' | 'error'
 }
 
 export type Message = {
@@ -238,7 +238,7 @@ type ChannelEventPayload =
     }
 
 export type StreamEvent =
-  | { type: 'run_started'; sessionId: string; runId: string }
+  | { type: 'run_started'; sessionId: string; runId: string; reset?: boolean }
   | { type: 'text_delta'; sessionId: string; runId: string; delta: string }
   | { type: 'thinking_delta'; sessionId: string; runId: string; delta: string }
   | {
@@ -256,6 +256,7 @@ export type StreamEvent =
       toolCallId?: string
       toolName?: string
       delta: string
+      replace?: boolean
     }
   | {
       type: 'tool_finished'

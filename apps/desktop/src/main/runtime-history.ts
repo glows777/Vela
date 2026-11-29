@@ -9,7 +9,7 @@ import type {
 import {
   extractThinkingText,
   extractToolCalls,
-  extractToolResults,
+  foldToolResults,
 } from './runtime-stream.ts'
 
 type RuntimeMessageRecord = Awaited<
@@ -436,27 +436,39 @@ export async function fetchDesktopMessages(
       cursor: input.cursor,
       limit: input.limit,
     })
-    return {
-      messages: page.messages
-        .map((row) => {
-          if (
-            row.role === 'user' &&
-            !row.senderId &&
-            row.senderName === LARK_APP_AUTHOR_NAME
-          ) {
-            return {
-              id: row.id,
-              sessionId: row.sessionId,
-              role: 'assistant' as const,
-              text: `${row.senderName}: ${row.text}`,
-              createdAt: row.createdAt,
-              senderName: 'Vela',
-              postedByApp: true,
-            }
-          }
-          return toDesktopMessage(row)
+    const larkMsgs: Message[] = []
+    const larkToolsById = new Map<string, MessageToolCall>()
+    for (const row of page.messages as RuntimeMessageRecord[]) {
+      if (row.role === 'tool') {
+        foldToolResults(row.content, larkToolsById)
+        continue
+      }
+      if (
+        row.role === 'user' &&
+        !row.senderId &&
+        row.senderName === LARK_APP_AUTHOR_NAME
+      ) {
+        larkMsgs.push({
+          id: row.id,
+          sessionId: row.sessionId,
+          role: 'assistant' as const,
+          text: `${row.senderName}: ${row.text}`,
+          createdAt: row.createdAt,
+          senderName: 'Vela',
+          postedByApp: true,
         })
-        .filter((m): m is Message => Boolean(m)),
+        continue
+      }
+      const mapped = toDesktopMessage(row)
+      if (mapped) {
+        if (mapped.tools?.length) {
+          for (const tool of mapped.tools) larkToolsById.set(tool.id, tool)
+        }
+        larkMsgs.push(mapped)
+      }
+    }
+    return {
+      messages: larkMsgs,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     }
   }
@@ -488,15 +500,7 @@ export async function fetchDesktopMessages(
     })
     for (const row of page.messages as RuntimeMessageRecord[]) {
       if (row.role === 'tool') {
-        for (const res of extractToolResults(row.content)) {
-          const target = toolCallsById.get(res.toolCallId)
-          if (!target) continue
-          if (res.output !== undefined) target.output = res.output
-          if (res.isError) {
-            target.isError = true
-            target.status = 'error'
-          }
-        }
+        foldToolResults(row.content, toolCallsById)
         continue
       }
       const mapped = toDesktopMessage(row, getClientId(row.id))

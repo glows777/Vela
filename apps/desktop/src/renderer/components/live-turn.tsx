@@ -3,6 +3,7 @@ import remarkGfm from 'remark-gfm'
 import { Wordmark } from '../frame/wordmark.tsx'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import styles from './live-turn.module.css'
+import { CodeBlock, httpLink, MessageLink } from './message.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { ToolCard } from './tool-card.tsx'
 
@@ -44,6 +45,11 @@ export function LiveStreamTurn({
             skipHtml
             disallowedElements={['img']}
             remarkPlugins={[remarkGfm]}
+            urlTransform={httpLink}
+            components={{
+              a: MessageLink,
+              pre: CodeBlock,
+            }}
           >
             {stream.text}
           </Markdown>

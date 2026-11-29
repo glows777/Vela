@@ -9,7 +9,7 @@ import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { ToolCard } from './tool-card.tsx'
 
-function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
+export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   const [copy, setCopy] = useState('Copy')
   const block = useRef<HTMLPreElement>(null)
   return (
@@ -32,7 +32,7 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   )
 }
 
-function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
+export function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
   const [failed, setFailed] = useState(false)
   if (!href) return <>{children}</>
   return (
@@ -52,7 +52,7 @@ function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
   )
 }
 
-const httpLink = (href: string) => {
+export const httpLink = (href: string) => {
   if (!URL.canParse(href)) return ''
   const url = new URL(href)
   return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''

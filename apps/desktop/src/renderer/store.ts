@@ -21,12 +21,14 @@ import {
 import {
   applyChannelEventState,
   applyLocalEventState,
+  deleteSessionSnapshotState,
   initialSnapshot,
   type LiveFailure,
   type LocalSendOutcome,
   mergeSessionMessages,
   readDesktopFrame,
   reconcileFailures,
+  reconcileLarkMessagesSnapshot,
   reconcileLocalMessages,
   removeProjectSnapshotState,
   type Snapshot,
@@ -35,7 +37,6 @@ import {
   submitLocalFlow,
   syncVisibleLarkState,
   topicTitle,
-  withoutKey,
 } from './store-state.ts'
 import { vela } from './vela.ts'
 
@@ -238,16 +239,14 @@ function loadLarkGroupPage(
     older,
     shown: (sessionId) => snapshot.messages[sessionId] ?? [],
     onPage: (sessionId, messages, hasEarlier) => {
-      publish({
-        messages: { ...snapshot.messages, [sessionId]: messages },
-        ...(hasEarlier === undefined
-          ? {}
-          : {
-              earlier: hasEarlier
-                ? { ...snapshot.earlier, [sessionId]: true }
-                : withoutKey(snapshot.earlier, sessionId),
-            }),
-      })
+      publish(
+        reconcileLarkMessagesSnapshot(
+          snapshot,
+          sessionId,
+          messages,
+          hasEarlier,
+        ),
+      )
     },
   })
 }
@@ -257,9 +256,7 @@ function loadLarkTopicMessages(sessionId: string): Promise<string | undefined> {
     sessionId,
     shown: (sessionId) => snapshot.messages[sessionId] ?? [],
     onMessages: (sessionId, messages) => {
-      publish({
-        messages: { ...snapshot.messages, [sessionId]: messages },
-      })
+      publish(reconcileLarkMessagesSnapshot(snapshot, sessionId, messages))
     },
   })
 }
@@ -480,13 +477,7 @@ export async function deleteSession(
     const deleted = await vela.deleteSession({ sessionId })
     if (deleted) {
       clearLocalSessionState(sessionId)
-      publish({
-        sessions: withoutKey(snapshot.sessions, sessionId),
-        messages: withoutKey(snapshot.messages, sessionId),
-        failures: withoutKey(snapshot.failures, sessionId),
-        progress: withoutKey(snapshot.progress, sessionId),
-        streams: withoutKey(snapshot.streams, sessionId),
-      })
+      publish(deleteSessionSnapshotState(snapshot, sessionId))
       report('')
     }
     return deleted
@@ -750,6 +741,7 @@ export async function start() {
           applyStreamEvent({
             streams: snapshot.streams,
             messages: snapshot.messages,
+            finishedRuns: snapshot.finishedRuns,
             channel: event.channel,
             event: event.value,
           }),

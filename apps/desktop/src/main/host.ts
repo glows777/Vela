@@ -3,7 +3,6 @@ import type {
   ProjectRecord,
   RuntimeSettingsState,
   SessionRecord,
-  StreamDeltaEvent,
   VelaRuntime,
 } from '@glows777/vela'
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
@@ -48,7 +47,10 @@ import {
   fetchLastRunSummary,
 } from './runtime-history.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
-import { mapStreamDeltaEvent } from './runtime-stream.ts'
+import {
+  createSessionStreamDispatcher,
+  type SessionStreamDispatcher,
+} from './runtime-stream.ts'
 
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
@@ -63,9 +65,8 @@ export async function startHost(): Promise<DesktopHostController> {
   const eventCatchUp = createReconnectableEventCatchUp()
   const runSummaryTracker = new DesktopRunSummaryTracker()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
-  const sessionChannelById = new Map<string, 'local' | 'lark'>()
-  const pendingDeltaChannelLookups = new Map<string, StreamDeltaEvent[]>()
-  let larkEnabledCache: boolean | undefined
+  let activeDispatcher: SessionStreamDispatcher | undefined
+  let activeDispatcherRt: VelaRuntime | undefined
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let disposed = false
 
@@ -78,16 +79,23 @@ export async function startHost(): Promise<DesktopHostController> {
 
   const clearTimersAndCache = () => {
     runSummaryTracker.clear()
-    sessionChannelById.clear()
-    pendingDeltaChannelLookups.clear()
-    larkEnabledCache = undefined
+    activeDispatcher?.dispose()
+    activeDispatcher = undefined
+    activeDispatcherRt = undefined
     for (const timer of retryTimersBySession.values()) {
       clearTimeout(timer)
     }
     retryTimersBySession.clear()
   }
 
-  const conn = await createManagedDaemonClient(publish, clearTimersAndCache)
+  let hydrateRunningStreams = async (_rt: VelaRuntime) => {}
+  const conn = await createManagedDaemonClient(
+    publish,
+    clearTimersAndCache,
+    (nextRt) => {
+      void hydrateRunningStreams(nextRt).catch(() => {})
+    },
+  )
   const userDataDir = safeUserDataDir(conn.agentDir)
 
   const withPreferences = (state: RuntimeSettingsState): SettingsState => ({
@@ -126,7 +134,6 @@ export async function startHost(): Promise<DesktopHostController> {
       ctx.projectsById,
     )
     if (!ownership) return undefined
-    sessionChannelById.set(record.id, ownership.channel)
     const status = await rt.sessions.status(record.id).catch(() => undefined)
     let fallbackTask: string | undefined
     if (ownership.topic && !record.name?.trim()) {
@@ -173,50 +180,118 @@ export async function startHost(): Promise<DesktopHostController> {
   const isLarkEnabled = async (rt: VelaRuntime): Promise<boolean> => {
     try {
       const state = await rt.settings.get()
-      larkEnabledCache = state.lark.enabled
       return state.lark.enabled
     } catch {
-      const statuses = await rt.channels.list().catch(() => [])
-      const lark = statuses.find((s) => s.name === 'lark')
-      const enabled = lark ? lark.enabled : true
-      larkEnabledCache = enabled
-      return enabled
+      try {
+        const statuses = await rt.channels.list()
+        return statuses.find((s) => s.name === 'lark')?.enabled === true
+      } catch {
+        return false
+      }
     }
+  }
+
+  const resolveSessionOwnershipFresh = async (
+    rt: VelaRuntime,
+    sessionId: string,
+  ) => {
+    const [record, ctx] = await Promise.all([
+      rt.sessions.get(sessionId),
+      getLarkContext(rt),
+    ])
+    if (!record || record.archived) return undefined
+    return resolveSessionOwnership(
+      record,
+      ctx.bindings,
+      ctx.larkProjectIds,
+      ctx.projectsById,
+    )
+  }
+
+  hydrateRunningStreams = async (rt: VelaRuntime) => {
+    if (
+      disposed ||
+      conn.runtime() !== rt ||
+      activeDispatcherRt !== rt ||
+      !activeDispatcher
+    ) {
+      return
+    }
+    const dispatcher = activeDispatcher
+    const all = await rt.sessions
+      .list({ includeArchived: false })
+      .catch(() => [])
+    const running = all.filter((record) => record.state === 'running')
+    await Promise.all(
+      running.map(async (record) => {
+        if (disposed || conn.runtime() !== rt) return
+        const status = await rt.sessions
+          .status(record.id)
+          .catch(() => undefined)
+        const runId = status?.activeRunId ?? ''
+        await dispatcher.hydrateSession(record.id, runId, () =>
+          rt.events.bufferedDeltas(record.id),
+        )
+      }),
+    )
   }
 
   try {
     const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
+      activeDispatcher?.dispose()
+      const dispatcher = createSessionStreamDispatcher({
+        isActive: () => !disposed && conn.runtime() === rt,
+        resolveChannel: async (sessionId) => {
+          const ownership = await resolveSessionOwnershipFresh(rt, sessionId)
+          return ownership?.channel
+        },
+        isLarkAuthorized: async (sessionId) => {
+          const [enabled, ownership] = await Promise.all([
+            isLarkEnabled(rt).catch(() => false),
+            resolveSessionOwnershipFresh(rt, sessionId).catch(() => undefined),
+          ])
+          return enabled && ownership?.channel === 'lark'
+        },
+        publish,
+      })
+      activeDispatcher = dispatcher
+      activeDispatcherRt = rt
+
       const subs: (() => void)[] = []
       subs.push(
         eventCatchUp.bind(
           rt,
-          async (event) => {
-            if (disposed || conn.runtime() !== rt) return
-            runSummaryTracker.onEvent(event)
-            if (event.type === 'run_finished') {
-              clientIdTracker.onRunFinished(event.runId)
-            } else if (event.type === 'session_reset') {
-              evictSessionFailureCache(rt, event.sessionId)
-            }
-            const info = await buildDesktopSession(
-              event.sessionId,
-              undefined,
-              rt,
-            )
-            if (!info || disposed || conn.runtime() !== rt) return
-            if (info.channel === 'lark' && !(await isLarkEnabled(rt))) return
-            if (event.type === 'run_started' && info.channel === 'local') {
-              clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
-            }
-            publishDesktopRuntimeEvent({
-              event,
-              info,
-              clientIdTracker,
-              retryTimersBySession,
-              isDisposed: () => disposed,
-              publish,
-            })
-          },
+          (event) =>
+            dispatcher.enqueueDurable(event.sessionId, async () => {
+              if (disposed || conn.runtime() !== rt) return
+              runSummaryTracker.onEvent(event)
+              if (event.type === 'run_finished') {
+                clientIdTracker.onRunFinished(event.runId)
+              } else if (event.type === 'session_reset') {
+                evictSessionFailureCache(rt, event.sessionId)
+                dispatcher.invalidateSession(event.sessionId)
+              }
+              const info = await buildDesktopSession(
+                event.sessionId,
+                undefined,
+                rt,
+              )
+              if (!info || disposed || conn.runtime() !== rt) return
+              if (info.channel === 'lark' && !(await isLarkEnabled(rt))) {
+                return
+              }
+              if (event.type === 'run_started' && info.channel === 'local') {
+                clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
+              }
+              publishDesktopRuntimeEvent({
+                event,
+                info,
+                clientIdTracker,
+                retryTimersBySession,
+                isDisposed: () => disposed,
+                publish,
+              })
+            }),
           () => !disposed && conn.runtime() === rt,
         ),
       )
@@ -224,9 +299,6 @@ export async function startHost(): Promise<DesktopHostController> {
       subs.push(
         rt.channels.subscribe((event) => {
           if (event.type === 'channel_status') {
-            if (event.channel === 'lark') {
-              void isLarkEnabled(rt).catch(() => {})
-            }
             publish({
               type: 'connection',
               channel: event.channel,
@@ -261,61 +333,19 @@ export async function startHost(): Promise<DesktopHostController> {
         }),
       )
 
-      void isLarkEnabled(rt).catch(() => {})
       subs.push(
         rt.events.subscribeDeltas((delta) => {
           if (disposed || conn.runtime() !== rt) return
-          const emitDelta = (
-            item: StreamDeltaEvent,
-            channel: 'local' | 'lark',
-          ) => {
-            if (channel === 'lark' && larkEnabledCache !== true) return
-            const mapped = mapStreamDeltaEvent(item, channel)
-            if (mapped) publish(mapped)
-          }
-          const knownChannel = sessionChannelById.get(delta.sessionId)
-          if (knownChannel) {
-            if (knownChannel === 'lark' && larkEnabledCache === undefined) {
-              // Ensure Lark enabled state is verified before streaming Lark deltas.
-            } else {
-              emitDelta(delta, knownChannel)
-              return
-            }
-          }
-          const queued = pendingDeltaChannelLookups.get(delta.sessionId)
-          if (queued) {
-            if (queued.length < 256) queued.push(delta)
-            return
-          }
-          pendingDeltaChannelLookups.set(delta.sessionId, [delta])
-          void (async () => {
-            const info = await buildDesktopSession(
-              delta.sessionId,
-              undefined,
-              rt,
-            ).catch(() => undefined)
-            const resolvedChannel = info?.channel
-            if (resolvedChannel === 'lark') {
-              await isLarkEnabled(rt).catch(() => false)
-            }
-            const buffered = pendingDeltaChannelLookups.get(delta.sessionId)
-            pendingDeltaChannelLookups.delete(delta.sessionId)
-            if (
-              !buffered ||
-              !resolvedChannel ||
-              disposed ||
-              conn.runtime() !== rt
-            ) {
-              return
-            }
-            for (const item of buffered) {
-              emitDelta(item, resolvedChannel)
-            }
-          })()
+          dispatcher.enqueueDelta(delta)
         }),
       )
 
       return () => {
+        if (activeDispatcher === dispatcher) {
+          activeDispatcher = undefined
+          activeDispatcherRt = undefined
+        }
+        dispatcher.dispose()
         for (const unsub of subs.splice(0)) {
           unsub()
         }
@@ -323,6 +353,7 @@ export async function startHost(): Promise<DesktopHostController> {
     }
 
     conn.setSubscriptionBinder(bindSubscriptions)
+    void hydrateRunningStreams(conn.runtime()).catch(() => {})
 
     const sessionsFor = async (
       rt: VelaRuntime,
@@ -502,18 +533,13 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'saveModel':
           return withPreferences(await rt.settings.saveModel(request.input))
         case 'saveLark': {
-          larkEnabledCache = undefined
           if (
             ('enabled' in request.input && request.input.enabled === false) ||
             (!('enabled' in request.input) && !('removeChat' in request.input))
           ) {
             pendingLarkDiscovery = undefined
           }
-          const updated = withPreferences(
-            await rt.settings.saveLark(request.input),
-          )
-          larkEnabledCache = updated.lark.enabled
-          return updated
+          return withPreferences(await rt.settings.saveLark(request.input))
         }
         case 'savePreferences': {
           savePreferences(request.input, userDataDir)
@@ -545,7 +571,7 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'deleteSession': {
           const deleted = await deleteDesktopSession(rt, request.input)
           if (deleted) {
-            sessionChannelById.delete(request.input.sessionId)
+            activeDispatcher?.invalidateSession(request.input.sessionId)
             runSummaryTracker.cache.delete(request.input.sessionId)
             evictSessionFailureCache(rt, request.input.sessionId)
             publish({

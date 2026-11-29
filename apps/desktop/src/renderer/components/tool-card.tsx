@@ -50,9 +50,16 @@ function numberedLines(text: string | undefined, prefix: string) {
   })
 }
 
-function EditDiffView({ input }: { input: unknown }) {
-  if (typeof input !== 'object' || input === null) return null
-  const rec = input as Record<string, unknown>
+type EditHunk = {
+  key: string
+  oldStr?: string
+  newStr?: string
+}
+
+function readSingleHunk(
+  rec: Record<string, unknown>,
+  key: string,
+): EditHunk | undefined {
   const oldStr =
     typeof rec.old_string === 'string'
       ? rec.old_string
@@ -65,23 +72,53 @@ function EditDiffView({ input }: { input: unknown }) {
       : typeof rec.newText === 'string'
         ? rec.newText
         : undefined
-  if (oldStr === undefined && newStr === undefined) return null
-  const removed = numberedLines(oldStr, 'r')
-  const added = numberedLines(newStr, 'a')
+  if (oldStr === undefined && newStr === undefined) return undefined
+  return { key, oldStr, newStr }
+}
+
+function extractEditHunks(input: unknown): EditHunk[] {
+  if (typeof input !== 'object' || input === null) return []
+  const rec = input as Record<string, unknown>
+  if (Array.isArray(rec.edits)) {
+    const hunks: EditHunk[] = []
+    for (const item of rec.edits) {
+      if (typeof item !== 'object' || item === null) continue
+      const hunk = readSingleHunk(
+        item as Record<string, unknown>,
+        `e-${hunks.length}`,
+      )
+      if (hunk) hunks.push(hunk)
+    }
+    if (hunks.length > 0) return hunks
+  }
+  const single = readSingleHunk(rec, 'single')
+  return single ? [single] : []
+}
+
+export function EditDiffView({ input }: { input: unknown }) {
+  const hunks = extractEditHunks(input)
+  if (hunks.length === 0) return null
   return (
     <div className={styles.diff}>
-      {removed.map((entry) => (
-        <div key={entry.key} className={styles.diffRemove}>
-          <span>-</span>
-          <span>{entry.line}</span>
-        </div>
-      ))}
-      {added.map((entry) => (
-        <div key={entry.key} className={styles.diffAdd}>
-          <span>+</span>
-          <span>{entry.line}</span>
-        </div>
-      ))}
+      {hunks.flatMap((hunk) => {
+        const removed = numberedLines(hunk.oldStr, `${hunk.key}-r`).map(
+          (entry) => (
+            <div key={entry.key} className={styles.diffRemove}>
+              <span>-</span>
+              <span>{entry.line}</span>
+            </div>
+          ),
+        )
+        const added = numberedLines(hunk.newStr, `${hunk.key}-a`).map(
+          (entry) => (
+            <div key={entry.key} className={styles.diffAdd}>
+              <span>+</span>
+              <span>{entry.line}</span>
+            </div>
+          ),
+        )
+        return [...removed, ...added]
+      })}
     </div>
   )
 }
@@ -148,13 +185,15 @@ export function ToolCard({ tool }: { tool: ToolData }) {
   const duration = formatDuration(tool.durationMs)
   const inputText = formatInputBlock(tool.input)
   const hasEditDiff =
-    tool.name === 'edit' &&
-    typeof tool.input === 'object' &&
-    tool.input !== null &&
-    ('old_string' in tool.input ||
-      'new_string' in tool.input ||
-      'oldText' in tool.input ||
-      'newText' in tool.input)
+    tool.name === 'edit' && extractEditHunks(tool.input).length > 0
+  const statusLabel =
+    tool.status === 'running'
+      ? 'running'
+      : tool.status === 'pending'
+        ? 'pending'
+        : tool.status === 'error' || tool.isError
+          ? 'failed'
+          : 'completed'
 
   return (
     <div
@@ -171,12 +210,15 @@ export function ToolCard({ tool }: { tool: ToolData }) {
         <span className={styles.mark} aria-hidden="true">
           {tool.status === 'running' ? (
             <span className={styles.liveDot} />
+          ) : tool.status === 'pending' ? (
+            <span className={styles.pendingDot} />
           ) : tool.status === 'error' || tool.isError ? (
             <AlertCircle size={13} className={styles.errIcon} />
           ) : (
             <Check size={13} className={styles.okIcon} />
           )}
         </span>
+        <span className={styles.srOnly}>{statusLabel}, </span>
         <code className={styles.name}>{tool.name}</code>
         {arg ? <span className={styles.arg}>{arg}</span> : null}
         <span className={styles.spacer} />

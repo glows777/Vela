@@ -22,6 +22,32 @@ function readTextArray(content: unknown): string {
     .join('\n')
 }
 
+function parseToolOutputDelta(
+  raw: string,
+): { text: string; replace: boolean } | undefined {
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (typeof parsed === 'object' && parsed !== null) {
+        const obj = parsed as Record<string, unknown>
+        if (Array.isArray(obj.content)) {
+          const text = readTextArray(obj.content)
+          return text
+            ? { text: clipToolOutput(text), replace: true }
+            : undefined
+        }
+        const formatted = formatToolOutputPreview(obj)
+        return formatted ? { text: formatted, replace: true } : undefined
+      }
+    } catch {
+      // Plain text starting with `{` — fall through to incremental delta.
+    }
+  }
+  return { text: raw, replace: false }
+}
+
 /** Converts a Runtime tool result payload into a bounded readable preview string. */
 function formatToolOutputPreview(raw: unknown): string | undefined {
   if (raw == null) return undefined
@@ -117,7 +143,7 @@ export function extractToolCalls(content: unknown): MessageToolCall[] {
         id: rec.toolCallId,
         name: rec.toolName,
         ...(rec.input !== undefined ? { input: rec.input } : {}),
-        status: 'done',
+        status: 'pending',
       }
       calls.push(entry)
       byId.set(entry.id, entry)
@@ -130,16 +156,16 @@ export function extractToolCalls(content: unknown): MessageToolCall[] {
       const isError = isToolResultError(rec)
       const output = formatToolOutputPreview(rec.output)
       if (output !== undefined) target.output = output
+      target.status = isError ? 'error' : 'done'
       if (isError) {
         target.isError = true
-        target.status = 'error'
       }
     }
   }
   return calls
 }
 
-export function extractToolResults(
+function extractToolResults(
   content: unknown,
 ): Array<{ toolCallId: string; output?: string; isError: boolean }> {
   if (!Array.isArray(content)) return []
@@ -163,6 +189,20 @@ export function extractToolResults(
     })
   }
   return results
+}
+
+/** Applies persisted `tool_result` outputs and errors onto matching `tool_call` entries. */
+export function foldToolResults(
+  content: unknown,
+  byId: ReadonlyMap<string, MessageToolCall>,
+): void {
+  for (const res of extractToolResults(content)) {
+    const target = byId.get(res.toolCallId)
+    if (!target) continue
+    target.status = res.isError ? 'error' : 'done'
+    if (res.output !== undefined) target.output = res.output
+    if (res.isError) target.isError = true
+  }
 }
 
 /** Maps a high-frequency in-memory Runtime delta frame onto the unified desktop `stream` event. */
@@ -193,7 +233,9 @@ export function mapStreamDeltaEvent(
           delta: delta.delta,
         },
       }
-    case 'tool_output_delta':
+    case 'tool_output_delta': {
+      const parsed = parseToolOutputDelta(delta.delta)
+      if (!parsed) return undefined
       return {
         type: 'stream',
         channel,
@@ -203,21 +245,14 @@ export function mapStreamDeltaEvent(
           runId: delta.runId,
           toolCallId: delta.toolCallId,
           toolName: delta.toolName,
-          delta: delta.delta,
+          delta: parsed.text,
+          ...(parsed.replace ? { replace: true } : {}),
         },
       }
+    }
     case 'bash_output_delta':
-      return {
-        type: 'stream',
-        channel,
-        value: {
-          type: 'tool_output_delta',
-          sessionId: delta.sessionId,
-          ...(delta.runId ? { runId: delta.runId } : {}),
-          toolName: 'bash',
-          delta: delta.delta,
-        },
-      }
+      // Interactive CLI `execBash` (`bashId`) output is separate from agent tool cards.
+      return undefined
     default:
       return undefined
   }
@@ -282,5 +317,145 @@ export function mapStreamRuntimeEvent(
       }
     default:
       return undefined
+  }
+}
+
+export type SessionStreamDispatcher = {
+  enqueueDurable: (sessionId: string, fn: () => Promise<void>) => Promise<void>
+  enqueueDelta: (delta: StreamDeltaEvent) => void
+  hydrateSession: (
+    sessionId: string,
+    runId: string,
+    fetchBuffered: () => Promise<readonly StreamDeltaEvent[]>,
+  ) => Promise<void>
+  invalidateSession: (sessionId: string) => void
+  dispose: () => void
+}
+
+const MAX_BUFFERED_DELTA_BATCH = 512
+
+/**
+ * Subscription-scoped per-session serialized stream dispatcher.
+ * Preserves exact FIFO order between async durable events and in-memory delta batches,
+ * avoids cross-reconnect queue leaks, and verifies current authorization before emitting Lark deltas.
+ */
+export function createSessionStreamDispatcher(deps: {
+  isActive: () => boolean
+  resolveChannel: (sessionId: string) => Promise<'local' | 'lark' | undefined>
+  isLarkAuthorized: (sessionId: string) => Promise<boolean>
+  publish: (event: Event) => void
+}): SessionStreamDispatcher {
+  let disposed = false
+  const tails = new Map<string, Promise<void>>()
+  const activeBuckets = new Map<string, StreamDeltaEvent[]>()
+  const localConfirmed = new Set<string>()
+
+  const canRun = () => !disposed && deps.isActive()
+
+  const schedule = (sessionId: string, step: () => Promise<void>) => {
+    const prev = tails.get(sessionId) ?? Promise.resolve()
+    const run = prev.then(() => {
+      if (!canRun()) return
+      return step()
+    })
+    const safe = run
+      .catch(() => {})
+      .finally(() => {
+        if (tails.get(sessionId) === safe) tails.delete(sessionId)
+      })
+    tails.set(sessionId, safe)
+    return run
+  }
+
+  const resolveAuthorizedChannel = async (
+    sessionId: string,
+    preferCachedLocal: boolean,
+  ): Promise<'local' | 'lark' | undefined> => {
+    let channel: 'local' | 'lark' | undefined =
+      preferCachedLocal && localConfirmed.has(sessionId) ? 'local' : undefined
+    if (!channel) {
+      channel = await deps.resolveChannel(sessionId).catch(() => undefined)
+      if (!channel || !canRun()) return undefined
+      if (channel === 'local') localConfirmed.add(sessionId)
+    }
+    if (channel === 'lark') {
+      const ok = await deps.isLarkAuthorized(sessionId).catch(() => false)
+      if (!ok || !canRun()) return undefined
+    }
+    return channel
+  }
+
+  const authorizeAndEmit = async (
+    sessionId: string,
+    items: readonly StreamDeltaEvent[],
+  ) => {
+    if (!canRun() || items.length === 0) return
+    const channel = await resolveAuthorizedChannel(sessionId, true)
+    if (!channel || !canRun()) return
+    for (const item of items) {
+      const mapped = mapStreamDeltaEvent(item, channel)
+      if (mapped) deps.publish(mapped)
+    }
+  }
+
+  return {
+    enqueueDurable: (sessionId, fn) => {
+      if (!canRun()) return Promise.resolve()
+      activeBuckets.delete(sessionId)
+      return schedule(sessionId, fn)
+    },
+    enqueueDelta: (delta) => {
+      if (!canRun()) return
+      const existing = activeBuckets.get(delta.sessionId)
+      if (existing) {
+        if (existing.length < MAX_BUFFERED_DELTA_BATCH) existing.push(delta)
+        return
+      }
+      const bucket = [delta]
+      activeBuckets.set(delta.sessionId, bucket)
+      void schedule(delta.sessionId, async () => {
+        if (activeBuckets.get(delta.sessionId) === bucket) {
+          activeBuckets.delete(delta.sessionId)
+        }
+        await authorizeAndEmit(delta.sessionId, bucket)
+      })
+    },
+    hydrateSession: (sessionId, runId, fetchBuffered) => {
+      if (!canRun()) return Promise.resolve()
+      activeBuckets.delete(sessionId)
+      return schedule(sessionId, async () => {
+        if (!canRun()) return
+        const channel = await resolveAuthorizedChannel(sessionId, false)
+        if (!channel || !canRun()) return
+        const deltas = await fetchBuffered().catch(() => [])
+        if (!canRun()) return
+        const recheck =
+          channel === 'lark'
+            ? await deps.isLarkAuthorized(sessionId).catch(() => false)
+            : true
+        if (!recheck || !canRun()) return
+        if (runId) {
+          deps.publish({
+            type: 'stream',
+            channel,
+            value: { type: 'run_started', sessionId, runId, reset: true },
+          })
+        }
+        for (const item of deltas) {
+          const mapped = mapStreamDeltaEvent(item, channel)
+          if (mapped) deps.publish(mapped)
+        }
+      })
+    },
+    invalidateSession: (sessionId) => {
+      localConfirmed.delete(sessionId)
+      activeBuckets.delete(sessionId)
+    },
+    dispose: () => {
+      disposed = true
+      activeBuckets.clear()
+      localConfirmed.clear()
+      tails.clear()
+    },
   }
 }
