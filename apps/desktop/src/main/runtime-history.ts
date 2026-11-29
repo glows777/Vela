@@ -10,6 +10,7 @@ import {
   extractThinkingText,
   extractToolCalls,
   foldToolResults,
+  isLarkChannelEnabled,
 } from './runtime-stream.ts'
 
 type RuntimeMessageRecord = Awaited<
@@ -377,12 +378,10 @@ async function resolveMessageSource(
   if (!session) {
     throw new Error(`Session ${sessionId} not found`)
   }
-  const [bindings, statuses] = await Promise.all([
+  const [bindings, larkChannelEnabled] = await Promise.all([
     runtime.bindings.list({ channel: 'lark' }),
-    runtime.channels.list().catch(() => []),
+    isLarkChannelEnabled(runtime),
   ])
-  const larkChannelEnabled =
-    statuses.find((s) => s.name === 'lark')?.enabled !== false
   const anyBinding = bindings.find((b) => b.sessionId === sessionId)
   if (anyBinding) {
     const root = anyBinding.threadId

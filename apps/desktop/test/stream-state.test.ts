@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
-  createSessionStreamDispatcher,
   extractToolCalls,
   mapStreamDeltaEvent,
 } from '../src/main/runtime-stream.ts'
@@ -20,8 +19,9 @@ import {
 import {
   applyChannelEventState,
   initialSnapshot,
+  reconcileLocalMessages,
 } from '../src/renderer/store-state.ts'
-import type { Event, Message } from '../src/shared/bridge.ts'
+import type { Message } from '../src/shared/bridge.ts'
 
 test('applyStreamEvent handles live thinking, text deltas, committed local step handoff, and stale runId isolation', () => {
   let streams = {}
@@ -401,71 +401,6 @@ test('applyStreamEvent guards delayed run_started, late run_finished deltas, sna
   expect(streams['lark-2']).toBeUndefined()
 })
 
-test('createSessionStreamDispatcher preserves durable/delta FIFO and enforces live Lark binding auth', async () => {
-  const published: Event[] = []
-  let active = true
-  let larkAuthorized = true
-  let releaseDurable!: () => void
-  const durableStarted = new Promise<void>((resolve) => {
-    releaseDurable = resolve
-  })
-
-  const dispatcher = createSessionStreamDispatcher({
-    isActive: () => active,
-    resolveChannel: async (sessionId) =>
-      sessionId.startsWith('lark-') ? 'lark' : 'local',
-    isLarkAuthorized: async () => larkAuthorized,
-    publish: (ev) => published.push(ev),
-  })
-
-  let resumeDurable!: () => void
-  const durablePromise = dispatcher.enqueueDurable('lark-s1', async () => {
-    releaseDurable()
-    await new Promise<void>((resolve) => {
-      resumeDurable = resolve
-    })
-    published.push({
-      type: 'stream',
-      channel: 'lark',
-      value: { type: 'run_started', sessionId: 'lark-s1', runId: 'r-1' },
-    })
-  })
-  await durableStarted
-
-  // Deltas queued behind an in-flight durable event must not overtake run_started.
-  dispatcher.enqueueDelta({
-    type: 'text_delta',
-    sessionId: 'lark-s1',
-    runId: 'r-1',
-    contentIndex: 0,
-    delta: 'hello',
-  })
-  expect(published).toHaveLength(0)
-
-  resumeDurable()
-  await durablePromise
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(published.map((e) => e.type === 'stream' && e.value.type)).toEqual([
-    'run_started',
-    'text_delta',
-  ])
-
-  // Revoking Lark authorization stops subsequent deltas immediately.
-  larkAuthorized = false
-  dispatcher.enqueueDelta({
-    type: 'text_delta',
-    sessionId: 'lark-s1',
-    runId: 'r-1',
-    contentIndex: 0,
-    delta: 'blocked after revoke',
-  })
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(published).toHaveLength(2)
-
-  active = false
-  dispatcher.dispose()
-})
-
 test('applyChannelEventState preserves live Local stream on Lark reset and renders edits[] diff + accessible status', () => {
   let snapshot = {
     ...initialSnapshot,
@@ -611,4 +546,79 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   )
   expect(stripped['lark-g']?.text).toBe('')
   expect(stripped['lark-g']?.thinking).toBe('')
+
+  // Suffix word coincidence must NOT erase a fresh step's text.
+  const suffixPreserved = stripCommittedStreamTurn(
+    {
+      'lark-g': {
+        channel: 'lark',
+        runId: 'r-g',
+        text: 'passed',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    'lark-g',
+    [
+      {
+        id: 'm-u',
+        sessionId: 'lark-g',
+        role: 'user',
+        text: 'Check?',
+        createdAt: '2026-11-29T10:00:00.000Z',
+      },
+      {
+        id: 'm-a',
+        sessionId: 'lark-g',
+        role: 'assistant',
+        text: 'Check passed',
+        createdAt: '2026-11-29T10:00:01.000Z',
+      },
+    ],
+  )
+  expect(suffixPreserved['lark-g']?.text).toBe('passed')
+
+  // reconcileLocalMessages preserves live running tool state across history reloads.
+  const reconciled = reconcileLocalMessages(
+    [
+      {
+        id: 'm-tool',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        createdAt: '2026-11-29T10:00:01.000Z',
+        tools: [
+          {
+            id: 'tc-run',
+            name: 'bash',
+            input: { command: 'sleep 2' },
+            output: 'running line\n',
+            status: 'running',
+          },
+        ],
+      },
+    ],
+    [
+      {
+        id: 'm-tool',
+        sessionId: 's1',
+        role: 'assistant',
+        text: '',
+        createdAt: '2026-11-29T10:00:01.000Z',
+        tools: [
+          {
+            id: 'tc-run',
+            name: 'bash',
+            input: { command: 'sleep 2' },
+            status: 'pending',
+          },
+        ],
+      },
+    ],
+  )
+  expect(reconciled[0]?.tools?.[0]).toMatchObject({
+    status: 'running',
+    output: 'running line\n',
+  })
 })

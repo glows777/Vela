@@ -28,6 +28,10 @@ export function createReconnectableEventCatchUp(options?: {
       rt: VelaRuntime,
       onEvent: (event: RuntimeEvent) => Promise<void> | void,
       isCurrent: () => boolean,
+      hooks?: {
+        onIngress?: (event: RuntimeEvent) => void
+        onSkipped?: (event: RuntimeEvent) => void
+      },
     ): () => void {
       let mode: 'baseline' | 'sync' | 'live' =
         ackedSeq === undefined ? 'baseline' : 'sync'
@@ -104,8 +108,14 @@ export function createReconnectableEventCatchUp(options?: {
       }
 
       const deliverOne = async (event: RuntimeEvent): Promise<boolean> => {
-        if (!isActive()) return false
-        if (ackedSeq !== undefined && event.seq <= ackedSeq) return true
+        if (!isActive()) {
+          hooks?.onSkipped?.(event)
+          return false
+        }
+        if (ackedSeq !== undefined && event.seq <= ackedSeq) {
+          hooks?.onSkipped?.(event)
+          return true
+        }
         await onEvent(event)
         if (!isActive()) return false
         if (ackedSeq === undefined || event.seq > ackedSeq) {
@@ -172,7 +182,10 @@ export function createReconnectableEventCatchUp(options?: {
           let failedLive = false
           for (let i = 0; i < pending.length; i++) {
             const live = pending[i]!
-            if (ackedSeq !== undefined && live.seq <= ackedSeq) continue
+            if (ackedSeq !== undefined && live.seq <= ackedSeq) {
+              hooks?.onSkipped?.(live)
+              continue
+            }
             try {
               const ok = await deliverOne(live)
               if (!ok) return
@@ -207,6 +220,7 @@ export function createReconnectableEventCatchUp(options?: {
 
       const unsub = rt.events.subscribe((event) => {
         if (!isActive()) return
+        hooks?.onIngress?.(event)
         if (
           mode === 'baseline' &&
           (minLiveSeqDuringBaseline === undefined ||
@@ -222,6 +236,9 @@ export function createReconnectableEventCatchUp(options?: {
 
       return () => {
         closed = true
+        for (const buffered of bufferedLive.splice(0)) {
+          hooks?.onSkipped?.(buffered)
+        }
         if (ackedSeq === undefined && minLiveSeqDuringBaseline !== undefined) {
           ackedSeq = Math.max(0, minLiveSeqDuringBaseline - 1)
         }

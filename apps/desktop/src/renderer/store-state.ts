@@ -414,14 +414,36 @@ export function reconcileLocalMessages(
     }
     pendingUnmatched.push(m)
   }
-  const incomingIds = new Set(incoming.map((m) => m.id))
+  const existingById = new Map(existingList.map((m) => [m.id, m]))
+  const mergedIncoming = incoming.map((inc) => {
+    if (!inc.tools?.length) return inc
+    const prevTools = existingById.get(inc.id)?.tools
+    if (!prevTools?.length) return inc
+    const prevById = new Map(prevTools.map((t) => [t.id, t]))
+    let changed = false
+    const nextTools = inc.tools.map((tool) => {
+      if (tool.status !== 'pending') return tool
+      const prev = prevById.get(tool.id)
+      if (prev?.status !== 'running') return tool
+      changed = true
+      return {
+        ...tool,
+        status: 'running' as const,
+        ...(prev.output !== undefined && tool.output === undefined
+          ? { output: prev.output }
+          : {}),
+      }
+    })
+    return changed ? { ...inc, tools: nextTools } : inc
+  })
+  const incomingIds = new Set(mergedIncoming.map((m) => m.id))
   const newerLive = existingList.filter(
     (m) =>
       !m.id.startsWith('pending:') &&
       !incomingIds.has(m.id) &&
       Boolean(liveSinceReadStart?.has(m.id)),
   )
-  return byTime([...incoming, ...pendingUnmatched, ...newerLive])
+  return byTime([...mergedIncoming, ...pendingUnmatched, ...newerLive])
 }
 
 export function applyLocalEventState(params: {

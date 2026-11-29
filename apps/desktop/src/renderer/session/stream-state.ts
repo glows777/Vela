@@ -416,15 +416,13 @@ export function stripCommittedStreamTurn(
   let remainingText = cur.text
   if (
     trimmedStream === combinedCommitted ||
-    combinedCommitted.endsWith(trimmedStream)
+    trimmedStream === currentTurnCommitted.at(-1)
   ) {
     remainingText = ''
-  } else if (trimmedStream.startsWith(combinedCommitted)) {
+  } else if (trimmedStream.startsWith(`${combinedCommitted}\n`)) {
     remainingText = trimmedStream.slice(combinedCommitted.length).trimStart()
   } else {
-    const lastPart = currentTurnCommitted.at(-1)!
-    if (trimmedStream === lastPart) remainingText = ''
-    else return streams
+    return streams
   }
 
   if (remainingText === cur.text) return streams

@@ -49,6 +49,7 @@ import {
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   createSessionStreamDispatcher,
+  isLarkChannelEnabled as isLarkEnabled,
   type SessionStreamDispatcher,
 } from './runtime-stream.ts'
 
@@ -177,20 +178,6 @@ export async function startHost(): Promise<DesktopHostController> {
     }
   }
 
-  const isLarkEnabled = async (rt: VelaRuntime): Promise<boolean> => {
-    try {
-      const state = await rt.settings.get()
-      return state.lark.enabled
-    } catch {
-      try {
-        const statuses = await rt.channels.list()
-        return statuses.find((s) => s.name === 'lark')?.enabled === true
-      } catch {
-        return false
-      }
-    }
-  }
-
   const resolveSessionOwnershipFresh = async (
     rt: VelaRuntime,
     sessionId: string,
@@ -262,7 +249,7 @@ export async function startHost(): Promise<DesktopHostController> {
         eventCatchUp.bind(
           rt,
           (event) =>
-            dispatcher.enqueueDurable(event.sessionId, async () => {
+            dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
               runSummaryTracker.onEvent(event)
               if (event.type === 'run_finished') {
@@ -293,6 +280,12 @@ export async function startHost(): Promise<DesktopHostController> {
               })
             }),
           () => !disposed && conn.runtime() === rt,
+          {
+            onIngress: (event) =>
+              dispatcher.reserveDurable(event.sessionId, event.seq),
+            onSkipped: (event) =>
+              dispatcher.releaseDurable(event.sessionId, event.seq),
+          },
         ),
       )
 

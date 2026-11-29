@@ -1197,6 +1197,20 @@ const journeyTwo = async (page: Page) => {
   await liveTurn.waitFor({ state: 'detached', timeout: 30_000 })
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
   await waitForIdle(page, topic.sessionId)
+  const steeredPersisted = await page.evaluate(
+    async ({ sessionId }) => {
+      const pageData = await window.vela.messages({ sessionId, limit: 50 })
+      return pageData.messages.some(
+        (m) => m.role === 'user' && m.text.includes('Steer while bash runs'),
+      )
+    },
+    { sessionId: topic.sessionId },
+  )
+  assert.equal(
+    steeredPersisted,
+    true,
+    'Submitted steering message persisted in daemon message history',
+  )
   await main.locator('span').getByText('Stopped', { exact: true }).waitFor()
   assert.equal(await main.getByRole('button', { name: 'Stop' }).count(), 0)
   checks.push(

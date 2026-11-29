@@ -1,4 +1,8 @@
-import type { RuntimeEvent, StreamDeltaEvent } from '@glows777/vela'
+import type {
+  RuntimeEvent,
+  StreamDeltaEvent,
+  VelaRuntime,
+} from '@glows777/vela'
 import type { Event, MessageToolCall, StreamEvent } from '../shared/bridge.ts'
 
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
@@ -6,6 +10,11 @@ const TOOL_OUTPUT_PREVIEW_MAX = 12_000
 function clipToolOutput(text: string): string {
   if (text.length <= TOOL_OUTPUT_PREVIEW_MAX) return text
   return `${text.slice(0, TOOL_OUTPUT_PREVIEW_MAX)}\n…(truncated)`
+}
+
+function clipToolOutputTail(text: string): string {
+  if (text.length <= TOOL_OUTPUT_PREVIEW_MAX) return text
+  return `…(truncated)\n${text.slice(text.length - TOOL_OUTPUT_PREVIEW_MAX)}`
 }
 
 function readTextArray(content: unknown): string {
@@ -22,7 +31,22 @@ function readTextArray(content: unknown): string {
     .join('\n')
 }
 
-function parseToolOutputDelta(
+function formatContentParts(content: readonly unknown[]): string | undefined {
+  const parts = content
+    .map((item) => {
+      if (typeof item !== 'object' || item === null) return ''
+      const part = item as Record<string, unknown>
+      if (part.type === 'text' && typeof part.text === 'string') {
+        return part.text
+      }
+      if (part.type === 'image') return '[image]'
+      return ''
+    })
+    .filter(Boolean)
+  return parts.length > 0 ? parts.join('\n') : undefined
+}
+
+export function parseToolOutputDelta(
   raw: string,
 ): { text: string; replace: boolean } | undefined {
   if (!raw) return undefined
@@ -35,7 +59,7 @@ function parseToolOutputDelta(
         if (Array.isArray(obj.content)) {
           const text = readTextArray(obj.content)
           return text
-            ? { text: clipToolOutput(text), replace: true }
+            ? { text: clipToolOutputTail(text), replace: true }
             : undefined
         }
         const formatted = formatToolOutputPreview(obj)
@@ -49,12 +73,16 @@ function parseToolOutputDelta(
 }
 
 /** Converts a Runtime tool result payload into a bounded readable preview string. */
-function formatToolOutputPreview(raw: unknown): string | undefined {
+export function formatToolOutputPreview(raw: unknown): string | undefined {
   if (raw == null) return undefined
   if (typeof raw === 'string') {
     return raw ? clipToolOutput(raw) : undefined
   }
   if (typeof raw !== 'object') return String(raw)
+  if (Array.isArray(raw)) {
+    const formatted = formatContentParts(raw)
+    if (formatted) return clipToolOutput(formatted)
+  }
   const obj = raw as Record<string, unknown>
   if (
     (obj.type === 'text' || obj.type === 'error-text') &&
@@ -75,22 +103,12 @@ function formatToolOutputPreview(raw: unknown): string | undefined {
     }
   }
   if (obj.type === 'content' && Array.isArray(obj.value)) {
-    const parts = obj.value
-      .map((item) => {
-        if (typeof item !== 'object' || item === null) return ''
-        const part = item as Record<string, unknown>
-        if (part.type === 'text' && typeof part.text === 'string') {
-          return part.text
-        }
-        if (part.type === 'image') return '[image]'
-        return ''
-      })
-      .filter(Boolean)
-    return parts.length > 0 ? clipToolOutput(parts.join('\n')) : undefined
+    const formatted = formatContentParts(obj.value)
+    return formatted ? clipToolOutput(formatted) : undefined
   }
   if (Array.isArray(obj.content)) {
-    const text = readTextArray(obj.content)
-    if (text) return clipToolOutput(text)
+    const formatted = formatContentParts(obj.content)
+    if (formatted) return clipToolOutput(formatted)
   }
   try {
     return clipToolOutput(JSON.stringify(raw, null, 2))
@@ -309,6 +327,13 @@ export function mapStreamRuntimeEvent(
         sessionId: event.sessionId,
         runId: event.runId,
       }
+    case 'auto_retry_start':
+      return {
+        type: 'run_started',
+        sessionId: event.sessionId,
+        runId: event.runId,
+        reset: true,
+      }
     case 'session_reset':
       return {
         type: 'run_finished',
@@ -320,8 +345,29 @@ export function mapStreamRuntimeEvent(
   }
 }
 
+/** Fail-closed check for whether Lark integration is currently enabled on the runtime. */
+export async function isLarkChannelEnabled(rt: VelaRuntime): Promise<boolean> {
+  try {
+    const state = await rt.settings.get()
+    return state.lark.enabled
+  } catch {
+    try {
+      const statuses = await rt.channels.list()
+      return statuses.find((s) => s.name === 'lark')?.enabled === true
+    } catch {
+      return false
+    }
+  }
+}
+
 export type SessionStreamDispatcher = {
-  enqueueDurable: (sessionId: string, fn: () => Promise<void>) => Promise<void>
+  reserveDurable: (sessionId: string, seq: number) => void
+  releaseDurable: (sessionId: string, seq: number) => void
+  enqueueDurable: (
+    sessionId: string,
+    seq: number,
+    fn: () => Promise<void>,
+  ) => Promise<void>
   enqueueDelta: (delta: StreamDeltaEvent) => void
   hydrateSession: (
     sessionId: string,
@@ -334,10 +380,15 @@ export type SessionStreamDispatcher = {
 
 const MAX_BUFFERED_DELTA_BATCH = 512
 
+type DurableBarrier = {
+  deliver: (fn: () => Promise<void>) => Promise<void>
+  cancel: () => void
+}
+
 /**
  * Subscription-scoped per-session serialized stream dispatcher.
- * Preserves exact FIFO order between async durable events and in-memory delta batches,
- * avoids cross-reconnect queue leaks, and verifies current authorization before emitting Lark deltas.
+ * Uses ingress durable barriers so in-flight lookups never allow later deltas to overtake durable
+ * lifecycle events, coalesces bursts without dropping frames, and verifies fresh ownership on every batch.
  */
 export function createSessionStreamDispatcher(deps: {
   isActive: () => boolean
@@ -348,9 +399,10 @@ export function createSessionStreamDispatcher(deps: {
   let disposed = false
   const tails = new Map<string, Promise<void>>()
   const activeBuckets = new Map<string, StreamDeltaEvent[]>()
-  const localConfirmed = new Set<string>()
+  const barriers = new Map<string, DurableBarrier>()
 
   const canRun = () => !disposed && deps.isActive()
+  const keyOf = (sessionId: string, seq: number) => `${sessionId}#${seq}`
 
   const schedule = (sessionId: string, step: () => Promise<void>) => {
     const prev = tails.get(sessionId) ?? Promise.resolve()
@@ -369,15 +421,9 @@ export function createSessionStreamDispatcher(deps: {
 
   const resolveAuthorizedChannel = async (
     sessionId: string,
-    preferCachedLocal: boolean,
   ): Promise<'local' | 'lark' | undefined> => {
-    let channel: 'local' | 'lark' | undefined =
-      preferCachedLocal && localConfirmed.has(sessionId) ? 'local' : undefined
-    if (!channel) {
-      channel = await deps.resolveChannel(sessionId).catch(() => undefined)
-      if (!channel || !canRun()) return undefined
-      if (channel === 'local') localConfirmed.add(sessionId)
-    }
+    const channel = await deps.resolveChannel(sessionId).catch(() => undefined)
+    if (!channel || !canRun()) return undefined
     if (channel === 'lark') {
       const ok = await deps.isLarkAuthorized(sessionId).catch(() => false)
       if (!ok || !canRun()) return undefined
@@ -390,7 +436,7 @@ export function createSessionStreamDispatcher(deps: {
     items: readonly StreamDeltaEvent[],
   ) => {
     if (!canRun() || items.length === 0) return
-    const channel = await resolveAuthorizedChannel(sessionId, true)
+    const channel = await resolveAuthorizedChannel(sessionId)
     if (!channel || !canRun()) return
     for (const item of items) {
       const mapped = mapStreamDeltaEvent(item, channel)
@@ -398,19 +444,96 @@ export function createSessionStreamDispatcher(deps: {
     }
   }
 
+  const coalesceIntoBucket = (
+    bucket: StreamDeltaEvent[],
+    delta: StreamDeltaEvent,
+  ): boolean => {
+    const last = bucket.at(-1)
+    if (
+      last &&
+      last.runId === delta.runId &&
+      ((last.type === 'text_delta' && delta.type === 'text_delta') ||
+        (last.type === 'thinking_delta' && delta.type === 'thinking_delta'))
+    ) {
+      bucket[bucket.length - 1] = { ...last, delta: last.delta + delta.delta }
+      return true
+    }
+    if (bucket.length < MAX_BUFFERED_DELTA_BATCH) {
+      bucket.push(delta)
+      return true
+    }
+    return false
+  }
+
   return {
-    enqueueDurable: (sessionId, fn) => {
+    reserveDurable: (sessionId, seq) => {
+      if (!canRun()) return
+      const key = keyOf(sessionId, seq)
+      if (barriers.has(key)) return
+      activeBuckets.delete(sessionId)
+
+      let settleReady!: (fn: (() => Promise<void>) | undefined) => void
+      const ready = new Promise<(() => Promise<void>) | undefined>(
+        (resolve) => {
+          settleReady = resolve
+        },
+      )
+      let resolveResult!: () => void
+      let rejectResult!: (err: unknown) => void
+      const result = new Promise<void>((resolve, reject) => {
+        resolveResult = resolve
+        rejectResult = reject
+      })
+      let delivered = false
+
+      const barrier: DurableBarrier = {
+        deliver: (fn) => {
+          if (delivered) return schedule(sessionId, fn)
+          delivered = true
+          barriers.delete(key)
+          settleReady(fn)
+          return result
+        },
+        cancel: () => {
+          if (delivered) return
+          delivered = true
+          barriers.delete(key)
+          settleReady(undefined)
+          resolveResult()
+        },
+      }
+      barriers.set(key, barrier)
+      void schedule(sessionId, async () => {
+        const fn = await ready
+        barriers.delete(key)
+        if (!fn || !canRun()) {
+          resolveResult()
+          return
+        }
+        try {
+          await fn()
+          resolveResult()
+        } catch (err) {
+          rejectResult(err)
+        }
+      })
+    },
+    releaseDurable: (sessionId, seq) => {
+      barriers.get(keyOf(sessionId, seq))?.cancel()
+    },
+    enqueueDurable: (sessionId, seq, fn) => {
       if (!canRun()) return Promise.resolve()
+      const key = keyOf(sessionId, seq)
+      const barrier = barriers.get(key)
+      if (barrier) return barrier.deliver(fn)
       activeBuckets.delete(sessionId)
       return schedule(sessionId, fn)
     },
     enqueueDelta: (delta) => {
       if (!canRun()) return
       const existing = activeBuckets.get(delta.sessionId)
-      if (existing) {
-        if (existing.length < MAX_BUFFERED_DELTA_BATCH) existing.push(delta)
-        return
-      }
+      if (existing && coalesceIntoBucket(existing, delta)) return
+      if (existing) activeBuckets.delete(delta.sessionId)
       const bucket = [delta]
       activeBuckets.set(delta.sessionId, bucket)
       void schedule(delta.sessionId, async () => {
@@ -425,15 +548,12 @@ export function createSessionStreamDispatcher(deps: {
       activeBuckets.delete(sessionId)
       return schedule(sessionId, async () => {
         if (!canRun()) return
-        const channel = await resolveAuthorizedChannel(sessionId, false)
+        const channel = await resolveAuthorizedChannel(sessionId)
         if (!channel || !canRun()) return
         const deltas = await fetchBuffered().catch(() => [])
         if (!canRun()) return
-        const recheck =
-          channel === 'lark'
-            ? await deps.isLarkAuthorized(sessionId).catch(() => false)
-            : true
-        if (!recheck || !canRun()) return
+        const stillChannel = await resolveAuthorizedChannel(sessionId)
+        if (stillChannel !== channel || !canRun()) return
         if (runId) {
           deps.publish({
             type: 'stream',
@@ -448,13 +568,16 @@ export function createSessionStreamDispatcher(deps: {
       })
     },
     invalidateSession: (sessionId) => {
-      localConfirmed.delete(sessionId)
       activeBuckets.delete(sessionId)
+      for (const [key, barrier] of barriers.entries()) {
+        if (key.startsWith(`${sessionId}#`)) barrier.cancel()
+      }
     },
     dispose: () => {
       disposed = true
       activeBuckets.clear()
-      localConfirmed.clear()
+      for (const barrier of barriers.values()) barrier.cancel()
+      barriers.clear()
       tails.clear()
     },
   }

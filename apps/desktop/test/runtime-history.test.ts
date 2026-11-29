@@ -578,6 +578,48 @@ test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_
       createdAt: '2026-11-29T08:00:03.000Z',
     })?.tools?.[0]?.status,
   ).toBe('pending')
+  // Unknown / failing Lark channel status must fail closed instead of leaking Lark history.
+  await expect(
+    fetchDesktopMessages(
+      {
+        sessions: {
+          get: async () => sampleSession,
+          messages: async () => ({ messages: [], nextCursor: undefined }),
+        },
+        bindings: {
+          list: async () => [
+            {
+              id: 'b1',
+              channel: 'lark',
+              kind: 'group',
+              externalId: 'oc_1',
+              threadId: null,
+              projectId: 'proj-1',
+              sessionId: 'sess-1',
+              enabled: true,
+              config: null,
+              createdAt: sampleSession.createdAt,
+              updatedAt: sampleSession.updatedAt,
+            },
+          ],
+        },
+        channels: {
+          list: async () => {
+            throw new Error('channel status unavailable')
+          },
+        },
+        settings: {
+          get: async () => {
+            throw new Error('settings unavailable')
+          },
+        },
+        projects: { get: async () => null },
+        events: { list: async () => [] },
+      } as unknown as VelaRuntime,
+      { sessionId: 'sess-1', limit: 50 },
+      new Map(),
+    ),
+  ).rejects.toThrow(/Unknown or disabled Lark chat/)
 })
 
 test('probeLocalProjectChecks detects directory, nested/worktree git repo, and AGENTS.md', () => {
