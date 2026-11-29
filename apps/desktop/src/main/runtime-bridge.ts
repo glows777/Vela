@@ -140,10 +140,14 @@ export function toDesktopSession(
   const lastRunStatus =
     typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
   const active = Boolean(status?.activeRunId || session.state === 'running')
-  const lastFailure =
+  const rawFailure =
     !active && typeof lastRun === 'object' && lastRun !== null
       ? lastRun.failure
       : undefined
+  const lastFailure =
+    rawFailure && ownership.channel !== 'local'
+      ? (({ retryText: _omit, ...rest }) => rest)(rawFailure)
+      : rawFailure
   return {
     channel: ownership.channel,
     sessionId: session.id,

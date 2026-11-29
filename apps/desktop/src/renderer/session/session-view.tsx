@@ -77,11 +77,16 @@ export function SessionView({
     ? currentStage(snapshot.progress[session.sessionId])
     : undefined
   const liveFailure = snapshot.failures[session.sessionId]
+  const matchingLive =
+    liveFailure &&
+    (!session.lastFailure ||
+      !liveFailure.runId ||
+      liveFailure.runId === session.lastFailure.runId)
   const activeFailure = running
     ? undefined
-    : liveFailure
+    : matchingLive
       ? { ...session.lastFailure, ...liveFailure }
-      : session.lastFailure
+      : (session.lastFailure ?? liveFailure)
   const retryRunKey = activeFailure?.runId ?? 'live'
   const retrying = retryingRunId === retryRunKey
   useEffect(() => {
@@ -95,7 +100,13 @@ export function SessionView({
       !(message.role === 'system' && message.text === session.task) &&
       !(activeFailure?.replyId && message.id === activeFailure.replyId),
   )
-  const retryText = activeFailure?.retryText?.trim() || undefined
+  const rawRetryText =
+    activeFailure &&
+    'retryText' in activeFailure &&
+    typeof activeFailure.retryText === 'string'
+      ? activeFailure.retryText.trim()
+      : ''
+  const retryText = rawRetryText || undefined
 
   const commitRename = async () => {
     const trimmed = draftName.trim()
@@ -230,6 +241,7 @@ export function SessionView({
         {activeFailure ? (
           <ErrorCard
             message={activeFailure.message}
+            hint={activeFailure.errorHint}
             errorKind={activeFailure.errorKind}
             retrying={retrying}
             onUpdateKey={onUpdateKey}
@@ -319,12 +331,14 @@ export function SessionView({
 
 function ErrorCard({
   message,
+  hint,
   errorKind,
   retrying = false,
   onUpdateKey,
   onRetry,
 }: {
   message: string
+  hint?: string
   errorKind?: string
   retrying?: boolean
   onUpdateKey?: () => void
@@ -338,7 +352,7 @@ function ErrorCard({
       </p>
       <h3 className={styles.errorTitle}>Vela stopped on an error.</h3>
       <p className={styles.errorText}>
-        Nothing after this point ran, and the session is saved.
+        {hint || 'Nothing after this point ran, and the session is saved.'}
       </p>
       <pre className={styles.raw}>{message}</pre>
       {(keyIssue && onUpdateKey) || onRetry ? (

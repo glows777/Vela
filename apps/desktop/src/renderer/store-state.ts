@@ -15,6 +15,7 @@ type Progress = SessionProgress
 export type LiveFailure = {
   message: string
   errorKind?: string
+  errorHint?: string
   runId?: string
   replyId?: string
 }
@@ -73,6 +74,34 @@ export const withoutKey = <Value>(
 
 export const sessionMap = (sessions: Session[]) =>
   Object.fromEntries(sessions.map((session) => [session.sessionId, session]))
+
+/** Clears cached live failures superseded by newer refreshed/reconnected session states. */
+export function reconcileFailures(
+  sessions: readonly Session[],
+  failures: Snapshot['failures'],
+  hidden: Snapshot['hidden'],
+) {
+  let nextFailures = failures
+  let nextHidden = hidden
+  for (const session of sessions) {
+    const shown = nextFailures[session.sessionId]
+    if (!shown) continue
+    const superseded =
+      session.state === 'running' ||
+      (session.lastFailure &&
+        shown.runId &&
+        shown.runId !== session.lastFailure.runId) ||
+      (!session.lastFailure && session.state !== 'stopped')
+    if (superseded) {
+      nextFailures = withoutKey(nextFailures, session.sessionId)
+      if (shown.replyId) nextHidden = withoutKey(nextHidden, shown.replyId)
+    }
+  }
+  return {
+    ...(nextFailures !== failures ? { failures: nextFailures } : {}),
+    ...(nextHidden !== hidden ? { hidden: nextHidden } : {}),
+  }
+}
 
 export const topicTitle = (text: string) =>
   text
@@ -403,6 +432,7 @@ export function applyLocalEventState(params: {
             [sessionId!]: {
               message: attempt.message,
               ...(attempt.errorKind ? { errorKind: attempt.errorKind } : {}),
+              ...(attempt.errorHint ? { errorHint: attempt.errorHint } : {}),
               ...((attempt.runId ?? value.runId)
                 ? { runId: attempt.runId ?? value.runId }
                 : {}),
@@ -423,6 +453,7 @@ export function applyLocalEventState(params: {
     attempts.set(sessionId, {
       message: value.data.message,
       ...(value.data.code ? { errorKind: value.data.code } : {}),
+      ...(value.data.hint ? { errorHint: value.data.hint } : {}),
       ...(value.runId ? { runId: value.runId } : {}),
     })
   }

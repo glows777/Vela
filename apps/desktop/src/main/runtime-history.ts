@@ -368,6 +368,7 @@ export async function fetchDesktopMessages(
               text: `${row.senderName}: ${row.text}`,
               createdAt: row.createdAt,
               senderName: 'Vela',
+              postedByApp: true,
             }
           }
           return toDesktopMessage(row)
@@ -474,46 +475,90 @@ export type LastRunSummary = {
   failure?: SessionFailure
 }
 
+const SYNTHETIC_INPUT_PREFIX =
+  /^\[(Scheduled routine|Follow-up timer|External event )/
+
+function extractRetryableUserText(content: unknown): string | undefined {
+  if (Array.isArray(content)) {
+    const hasNonText = content.some(
+      (part) =>
+        typeof part !== 'object' ||
+        part === null ||
+        (part as { type?: unknown }).type !== 'text',
+    )
+    if (hasNonText) return undefined
+  }
+  const text = extractMessageText(content).trim()
+  if (!text || SYNTHETIC_INPUT_PREFIX.test(text)) return undefined
+  return text
+}
+
+function isTrackableUserCommit(
+  event: Extract<RuntimeEvent, { type: 'message_committed' }>,
+): boolean {
+  return (
+    !event.customType &&
+    event.display !== false &&
+    event.message.role === 'user' &&
+    Boolean(event.runId)
+  )
+}
+
 /** Tracks per-session last run status and failure metadata across live events and history reads. */
 export class DesktopRunSummaryTracker {
   readonly cache = new Map<string, LastRunSummary>()
-  private readonly liveUserText = new Map<string, string>()
+  readonly generations = new Map<string, number>()
+  private readonly startedRuns = new Set<string>()
+  private readonly liveUserText = new Map<string, string | undefined>()
+
+  private bump(sessionId: string) {
+    this.generations.set(sessionId, (this.generations.get(sessionId) ?? 0) + 1)
+  }
 
   clear() {
     this.cache.clear()
+    this.generations.clear()
+    this.startedRuns.clear()
     this.liveUserText.clear()
   }
 
   onEvent(event: RuntimeEvent) {
     if (event.type === 'session_reset') {
+      this.bump(event.sessionId)
       this.cache.delete(event.sessionId)
       return
     }
     if (event.type === 'run_started') {
+      this.bump(event.sessionId)
+      this.startedRuns.add(event.runId)
       this.cache.set(event.sessionId, { status: 'running' })
       return
     }
     if (event.type === 'message_committed') {
       if (
-        !event.customType &&
-        event.display !== false &&
-        event.message.role === 'user' &&
+        isTrackableUserCommit(event) &&
         event.runId &&
+        this.startedRuns.has(event.runId) &&
         !this.liveUserText.has(event.runId)
       ) {
-        const text = extractMessageText(event.message.content).trim()
-        if (text) this.liveUserText.set(event.runId, text)
+        this.liveUserText.set(
+          event.runId,
+          extractRetryableUserText(event.message.content),
+        )
       }
       return
     }
     if (event.type === 'run_finished') {
+      this.bump(event.sessionId)
+      const sawStart = this.startedRuns.delete(event.runId)
+      const hasRecorded = this.liveUserText.has(event.runId)
       const retryText = this.liveUserText.get(event.runId)
       this.liveUserText.delete(event.runId)
       if (
         (event.status === 'failed' || event.status === 'interrupted') &&
         event.error
       ) {
-        if (retryText !== undefined) {
+        if (sawStart && hasRecorded) {
           this.cache.set(event.sessionId, {
             status: event.status,
             failure: {
@@ -522,11 +567,11 @@ export class DesktopRunSummaryTracker {
               ...(event.errorKind ? { errorKind: event.errorKind } : {}),
               ...(event.errorHint ? { errorHint: event.errorHint } : {}),
               replyId: `failed-${event.runId}`,
-              retryText,
+              ...(retryText !== undefined ? { retryText } : {}),
             },
           })
         } else {
-          // Force history replay so `retryText` resolves from persisted `message_committed`.
+          // Mid-run attach or unseen initiating commit: rebuild from history events.
           this.cache.delete(event.sessionId)
         }
         return
@@ -550,14 +595,15 @@ export async function fetchLastRunSummary(
   runtime: VelaRuntime,
   cache: Map<string, LastRunSummary>,
   sessionId: string,
-  options?: { active?: boolean },
+  options?: { active?: boolean; generations?: ReadonlyMap<string, number> },
 ): Promise<LastRunSummary> {
   const cached = cache.get(sessionId)
   if (cached !== undefined) return resolveRunSummary(cached, options?.active)
+  const startGeneration = options?.generations?.get(sessionId)
   let afterSeq: number | undefined
   let latestStatus: string | undefined
   let latestFailure: SessionFailure | undefined
-  const userTextByRunId = new Map<string, string>()
+  const userTextByRunId = new Map<string, string | undefined>()
   try {
     while (true) {
       const events = await runtime.events.list({
@@ -572,14 +618,14 @@ export async function fetchLastRunSummary(
           userTextByRunId.clear()
         } else if (evt.type === 'message_committed') {
           if (
-            !evt.customType &&
-            evt.display !== false &&
-            evt.message.role === 'user' &&
+            isTrackableUserCommit(evt) &&
             evt.runId &&
             !userTextByRunId.has(evt.runId)
           ) {
-            const text = extractMessageText(evt.message.content).trim()
-            if (text) userTextByRunId.set(evt.runId, text)
+            userTextByRunId.set(
+              evt.runId,
+              extractRetryableUserText(evt.message.content),
+            )
           }
         } else if (evt.type === 'run_started') {
           latestStatus = 'running'
@@ -597,7 +643,7 @@ export async function fetchLastRunSummary(
               ...(evt.errorKind ? { errorKind: evt.errorKind } : {}),
               ...(evt.errorHint ? { errorHint: evt.errorHint } : {}),
               replyId: `failed-${evt.runId}`,
-              ...(retryText ? { retryText } : {}),
+              ...(retryText !== undefined ? { retryText } : {}),
             }
           } else {
             latestFailure = undefined
@@ -615,6 +661,12 @@ export async function fetchLastRunSummary(
   const summary: LastRunSummary = {
     ...(latestStatus ? { status: latestStatus } : {}),
     ...(latestFailure ? { failure: latestFailure } : {}),
+  }
+  if (
+    options?.generations &&
+    options.generations.get(sessionId) !== startGeneration
+  ) {
+    return resolveRunSummary(cache.get(sessionId) ?? summary, options.active)
   }
   cache.set(sessionId, summary)
   return resolveRunSummary(summary, options?.active)

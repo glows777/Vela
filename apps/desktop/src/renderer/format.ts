@@ -34,8 +34,15 @@ export const projectNameIsId = (project: Project) =>
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path
 
-export const shortHomePath = (path: string) =>
-  path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+export function shortHomePath(path: string, homeDir?: string): string {
+  if (!homeDir) return path
+  const normalized = homeDir.replace(/\/+$/, '')
+  if (!normalized) return path
+  if (path === normalized) return '~'
+  return path.startsWith(`${normalized}/`)
+    ? `~${path.slice(normalized.length)}`
+    : path
+}
 
 export function formatClock(iso: string): string {
   const ts = Date.parse(iso)

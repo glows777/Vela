@@ -25,6 +25,7 @@ import {
   type LocalSendOutcome,
   mergeSessionMessages,
   readDesktopFrame,
+  reconcileFailures,
   reconcileLocalMessages,
   type Snapshot,
   sessionMap,
@@ -134,7 +135,10 @@ function replaceMessages(
 function mergeSessions(sessions: Session[]) {
   const merged = { ...snapshot.sessions }
   for (const session of sessions) merged[session.sessionId] = session
-  publish({ sessions: merged })
+  publish({
+    sessions: merged,
+    ...reconcileFailures(sessions, snapshot.failures, snapshot.hidden),
+  })
 }
 
 const historyGeneration = new Map<string, number>()
@@ -363,6 +367,7 @@ async function refresh() {
       projects,
       sessions: sessionMap(sessions),
       connections,
+      ...reconcileFailures(sessions, snapshot.failures, snapshot.hidden),
     })
   } catch (cause) {
     report(errorMessage(cause))
@@ -382,6 +387,7 @@ async function reload() {
       projects: frame.projects,
       sessions: sessionMap(frame.sessions),
       connections: frame.connections,
+      ...reconcileFailures(frame.sessions, snapshot.failures, snapshot.hidden),
     })
     report('')
   } catch (cause) {

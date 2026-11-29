@@ -179,6 +179,7 @@ export function mapLocalRuntimeEvent(
               data: {
                 code: event.errorKind ?? 'failed',
                 message: event.error,
+                ...(event.errorHint ? { hint: event.errorHint } : {}),
               },
             },
           },

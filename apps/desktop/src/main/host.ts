@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import type {
   ProjectRecord,
   RuntimeSettingsState,
@@ -82,6 +83,7 @@ export async function startHost(): Promise<DesktopHostController> {
   const withPreferences = (state: RuntimeSettingsState): SettingsState => ({
     ...state,
     stopDaemonOnQuit: loadPreferences(userDataDir).stopDaemonOnQuit,
+    homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
   })
 
   const getLarkContext = async (rt: VelaRuntime = conn.runtime()) => {
@@ -127,6 +129,7 @@ export async function startHost(): Promise<DesktopHostController> {
       ? { status: 'running' }
       : await fetchLastRunSummary(rt, runSummaryTracker.cache, record.id, {
           active: false,
+          generations: runSummaryTracker.generations,
         })
     return {
       session: toDesktopSession(
@@ -276,6 +279,8 @@ export async function startHost(): Promise<DesktopHostController> {
                 }
                 return
               }
+
+              if (!(await isLarkEnabled(rt))) return
 
               if (event.type === 'run_started') {
                 publish({

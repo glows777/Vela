@@ -1,5 +1,6 @@
 import { ChevronRight, MessageSquareDashed, Plus, X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { useId } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
 import { formatShortTime, groupSessions, stateWord } from '../format.ts'
@@ -37,6 +38,7 @@ export function SessionPanel({
   onClose: () => void
 }) {
   const reduced = useReducedMotion()
+  const panelId = useId()
   const groups = groupSessions(sessions)
 
   return (
@@ -113,11 +115,13 @@ export function SessionPanel({
                   <ul className={styles.list}>
                     {group.sessions.map((session) => {
                       const when = formatShortTime(session.updatedAt)
+                      const metaId = `${panelId}-${session.sessionId}`
                       return (
                         <li key={session.sessionId}>
                           <button
                             type="button"
                             className={styles.row}
+                            aria-describedby={metaId}
                             aria-current={
                               session.sessionId === activeSessionId
                                 ? 'true'
@@ -136,7 +140,11 @@ export function SessionPanel({
                                 aria-hidden="true"
                               />
                             </span>
-                            <span className={styles.rowMeta} aria-hidden="true">
+                            <span
+                              id={metaId}
+                              className={styles.rowMeta}
+                              aria-hidden="true"
+                            >
                               {when
                                 ? `${stateWord[session.state]} · ${when}`
                                 : stateWord[session.state]}

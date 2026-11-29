@@ -219,8 +219,11 @@ export function Home({
                   larkStartHint(projectName(project))
                 ) : (
                   <>
-                    Runs in <code>{shortHomePath(project.cwd)}</code> on this
-                    computer.
+                    Runs in{' '}
+                    <code>
+                      {shortHomePath(project.cwd, snapshot.settings?.homeDir)}
+                    </code>{' '}
+                    on this computer.
                   </>
                 )
               ) : (

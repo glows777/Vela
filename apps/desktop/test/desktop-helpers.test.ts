@@ -23,6 +23,7 @@ import {
 import {
   applyChannelEventState,
   initialSnapshot,
+  reconcileFailures,
   reconcileLocalMessages,
   submitLocalFlow,
 } from '../src/renderer/store-state.ts'
@@ -451,9 +452,22 @@ test('Round 2 regressions: reconcileLocalMessages drops stale branch tail and re
 })
 
 test('format helpers shorten home paths, format compact timestamps, and classify key errors', () => {
-  expect(shortHomePath('/Users/alice/code/vela')).toBe('~/code/vela')
-  expect(shortHomePath('/home/alice/code/vela')).toBe('~/code/vela')
-  expect(shortHomePath('/var/folders/tmp/vela')).toBe('/var/folders/tmp/vela')
+  expect(shortHomePath('/Users/alice/code/vela', '/Users/alice')).toBe(
+    '~/code/vela',
+  )
+  expect(shortHomePath('/Users/Shared/code/vela', '/Users/alice')).toBe(
+    '/Users/Shared/code/vela',
+  )
+  expect(shortHomePath('/Users/bob/code/vela', '/Users/alice')).toBe(
+    '/Users/bob/code/vela',
+  )
+  expect(shortHomePath('/Users/alice/code/vela')).toBe('/Users/alice/code/vela')
+  expect(shortHomePath('/home/alice/code/vela', '/home/alice')).toBe(
+    '~/code/vela',
+  )
+  expect(shortHomePath('/var/folders/tmp/vela', '/Users/alice')).toBe(
+    '/var/folders/tmp/vela',
+  )
 
   const now = new Date(2026, 10, 29, 15, 0, 0).getTime()
   const sameDay = new Date(2026, 10, 29, 9, 5, 0).toISOString()
@@ -472,4 +486,36 @@ test('format helpers shorten home paths, format compact timestamps, and classify
   expect(isKeyError('Provider rejected token', 'auth')).toBe(true)
   expect(isKeyError('Request timed out', 'failed')).toBe(false)
   expect(isKeyError('Request timed out')).toBe(false)
+
+  // Reconnect reconciliation clears superseded live failures and unhides old replyId.
+  const reconciled = reconcileFailures(
+    [
+      {
+        channel: 'local',
+        sessionId: 's1',
+        chatId: 'p1',
+        chatKind: 'direct',
+        projectId: 'p1',
+        task: 'Task',
+        state: 'stopped',
+        requester: { id: 'local-user', name: 'You' },
+        updatedAt: '2026-11-29T08:05:00.000Z',
+        lastFailure: {
+          runId: 'run-b',
+          message: 'error B',
+          replyId: 'failed-run-b',
+          retryText: 'prompt B',
+        },
+      },
+    ],
+    {
+      s1: {
+        runId: 'run-a',
+        message: 'error A',
+        replyId: 'failed-run-a',
+      },
+    },
+    { 'failed-run-a': true },
+  )
+  expect(reconciled).toEqual({ failures: {}, hidden: {} })
 })

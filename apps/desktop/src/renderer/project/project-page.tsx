@@ -85,14 +85,16 @@ export function ProjectPage({
       cwd: project.cwd,
     }
     const activeLoc = active?.location ?? projectLoc
+    const homeDir = snapshot.settings?.homeDir
     const formatLoc = (loc: { environment: string; cwd: string }) =>
       loc.environment === 'local' ? (
         <>
-          Runs in <code>{shortHomePath(loc.cwd)}</code> on this computer.
+          Runs in <code>{shortHomePath(loc.cwd, homeDir)}</code> on this
+          computer.
         </>
       ) : (
         <>
-          Runs in <code>{shortHomePath(loc.cwd)}</code> ({loc.environment}).
+          Runs in <code>{loc.cwd}</code> ({loc.environment}).
         </>
       )
     return (
@@ -108,7 +110,14 @@ export function ProjectPage({
               active.isHub ? (
                 <>
                   Legacy project hub history. Sending starts a new work session
-                  in <code>{shortHomePath(projectLoc.cwd)}</code>.
+                  in{' '}
+                  <code>
+                    {shortHomePath(
+                      projectLoc.cwd,
+                      projectLoc.environment === 'local' ? homeDir : undefined,
+                    )}
+                  </code>
+                  .
                 </>
               ) : (
                 formatLoc(activeLoc)
@@ -134,8 +143,13 @@ export function ProjectPage({
                 </p>
                 <p className={styles.empty}>
                   Start a session in{' '}
-                  <code>{shortHomePath(projectLoc.cwd)}</code>. Ask a short
-                  question or try one below.
+                  <code>
+                    {shortHomePath(
+                      projectLoc.cwd,
+                      projectLoc.environment === 'local' ? homeDir : undefined,
+                    )}
+                  </code>
+                  . Ask a short question or try one below.
                 </p>
                 <div className={styles.trySection}>
                   <p className={styles.tryLabel}>Try one</p>

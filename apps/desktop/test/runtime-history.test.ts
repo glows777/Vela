@@ -192,6 +192,29 @@ test('orphaned running status maps to stopped and renameDesktopSession preserves
   )
   expect(larkFailed.state).toBe('stopped')
   expect(larkFailed.lastFailure?.runId).toBe('run-lark')
+  expect(larkFailed.lastFailure?.retryText).toBeUndefined()
+
+  const larkWithRetry = toDesktopSession(
+    sampleSession,
+    {
+      channel: 'lark',
+      chatId: 'oc_1',
+      chatKind: 'group',
+      projectId: 'proj-1',
+      topic: { rootId: 'om_root', threadId: 'omt_1' },
+    },
+    undefined,
+    undefined,
+    {
+      status: 'failed',
+      failure: {
+        runId: 'run-lark',
+        message: 'provider timeout',
+        retryText: 'should not leak to lark',
+      },
+    },
+  )
+  expect(larkWithRetry.lastFailure?.retryText).toBeUndefined()
 
   const failedEvents: RuntimeEvent[] = [
     { ...baseEvent(1, 'sess-1'), type: 'run_started', runId: 'run-fail' },
@@ -273,4 +296,150 @@ test('DesktopRunSummaryTracker invalidates mid-run failure cache when user promp
       retryText: 'retry me',
     },
   })
+
+  // Mid-run attach sees a late steering commit without seeing `run_started`: must force replay.
+  tracker.onEvent({
+    ...baseEvent(6, 'sess-3'),
+    type: 'message_committed',
+    runId: 'run-mid',
+    messageId: 'm-steer',
+    message: { role: 'user', content: 'only the staging folder' },
+  })
+  tracker.onEvent({
+    ...baseEvent(7, 'sess-3'),
+    type: 'run_finished',
+    runId: 'run-mid',
+    status: 'failed',
+    error: 'boom',
+  })
+  expect(tracker.cache.has('sess-3')).toBe(false)
+})
+
+test('fetchLastRunSummary omits retryText for image or synthetic inputs and guards slow history reads against live failures', async () => {
+  const imageAndSteerEvents: RuntimeEvent[] = [
+    { ...baseEvent(1, 'sess-img'), type: 'run_started', runId: 'run-img' },
+    {
+      ...baseEvent(2, 'sess-img'),
+      type: 'message_committed',
+      runId: 'run-img',
+      messageId: 'm-img',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'image', data: 'abc', mimeType: 'image/png' },
+          { type: 'text', text: 'check screenshot' },
+        ],
+      },
+    },
+    {
+      ...baseEvent(3, 'sess-img'),
+      type: 'message_committed',
+      runId: 'run-img',
+      messageId: 'm-steer',
+      message: { role: 'user', content: 'later steer text' },
+    },
+    {
+      ...baseEvent(4, 'sess-img'),
+      type: 'run_finished',
+      runId: 'run-img',
+      status: 'failed',
+      error: 'failed',
+    },
+  ]
+  const imgSummary = await fetchLastRunSummary(
+    makeRuntimeForHistory(imageAndSteerEvents, {
+      ...sampleSession,
+      id: 'sess-img',
+    }),
+    new Map<string, LastRunSummary>(),
+    'sess-img',
+    { active: false },
+  )
+  expect(imgSummary.failure?.retryText).toBeUndefined()
+
+  const routineEvents: RuntimeEvent[] = [
+    { ...baseEvent(1, 'sess-rot'), type: 'run_started', runId: 'run-rot' },
+    {
+      ...baseEvent(2, 'sess-rot'),
+      type: 'message_committed',
+      runId: 'run-rot',
+      messageId: 'm-rot',
+      message: {
+        role: 'user',
+        content: '[Scheduled routine] Run nightly audit',
+      },
+    },
+    {
+      ...baseEvent(3, 'sess-rot'),
+      type: 'run_finished',
+      runId: 'run-rot',
+      status: 'failed',
+      error: 'failed',
+    },
+  ]
+  const rotSummary = await fetchLastRunSummary(
+    makeRuntimeForHistory(routineEvents, {
+      ...sampleSession,
+      id: 'sess-rot',
+    }),
+    new Map<string, LastRunSummary>(),
+    'sess-rot',
+    { active: false },
+  )
+  expect(rotSummary.failure?.retryText).toBeUndefined()
+
+  // Generation guard prevents stale history read from overwriting live failure cache.
+  const tracker = new DesktopRunSummaryTracker()
+  let releaseRead!: () => void
+  const slowRuntime = {
+    events: {
+      list: () =>
+        new Promise<RuntimeEvent[]>((resolve) => {
+          releaseRead = () =>
+            resolve([
+              {
+                ...baseEvent(1, 'sess-race'),
+                type: 'run_started',
+                runId: 'r0',
+              },
+              {
+                ...baseEvent(2, 'sess-race'),
+                type: 'run_finished',
+                runId: 'r0',
+                status: 'done',
+              },
+            ])
+        }),
+    },
+  } as unknown as VelaRuntime
+  const pendingRead = fetchLastRunSummary(
+    slowRuntime,
+    tracker.cache,
+    'sess-race',
+    { active: false, generations: tracker.generations },
+  )
+  tracker.onEvent({
+    ...baseEvent(3, 'sess-race'),
+    type: 'run_started',
+    runId: 'r1',
+  })
+  tracker.onEvent({
+    ...baseEvent(4, 'sess-race'),
+    type: 'message_committed',
+    runId: 'r1',
+    messageId: 'm-r1',
+    message: { role: 'user', content: 'live prompt' },
+  })
+  tracker.onEvent({
+    ...baseEvent(5, 'sess-race'),
+    type: 'run_finished',
+    runId: 'r1',
+    status: 'failed',
+    error: 'live boom',
+  })
+  releaseRead()
+  const readResult = await pendingRead
+  expect(tracker.cache.get('sess-race')?.status).toBe('failed')
+  expect(readResult.status).toBe('failed')
+  expect(readResult.failure?.retryText).toBe('live prompt')
 })

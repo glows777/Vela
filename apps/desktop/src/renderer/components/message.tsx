@@ -89,7 +89,7 @@ export function MessageView({
         <p className={styles.bubble}>{message.text}</p>
       </div>
     )
-  if (group && message.text.startsWith('Vela app: ')) {
+  if (group && message.postedByApp) {
     return (
       <div className={styles.user} data-role="assistant">
         <div className={styles.appPost}>
