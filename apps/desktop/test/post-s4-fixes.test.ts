@@ -187,6 +187,37 @@ test('IPC connectRuntime promotes cliImplicit atomically, preserves projects.upd
   const replaced = await client.projects.update(cliCreated.id, { config: {} })
   expect(replaced.config).toEqual({})
 
+  // SDK projects.create promotion applies defaultModel, defaultTools, defaultLocation, and config while preserving existing keys
+  const sdkRepoDir = realpathSync(tempDir('vela-sdk-repo-'))
+  const cliSdkImplicit = await client.projects.create({
+    name: 'sdk-implicit',
+    cwd: sdkRepoDir,
+    hubSessionId: false,
+    defaultThinkingLevel: 'low',
+    config: { cliImplicit: true, preservedKey: 'yes' },
+  })
+  const sdkPromoted = await client.projects.create({
+    name: 'SDK Explicit',
+    cwd: sdkRepoDir,
+    hubSessionId: false,
+    defaultModel: 'deepseek/deepseek-chat',
+    defaultTools: ['read', 'grep'],
+    defaultLocation: { environment: 'local', cwd: sdkRepoDir },
+    config: { timezone: 'UTC' },
+  })
+  expect(sdkPromoted.id).toBe(cliSdkImplicit.id)
+  expect(sdkPromoted.defaultModel).toBe('deepseek/deepseek-chat')
+  expect(sdkPromoted.defaultThinkingLevel).toBe('low')
+  expect(sdkPromoted.defaultTools).toEqual(['read', 'grep'])
+  expect(sdkPromoted.defaultLocation).toEqual({
+    environment: 'local',
+    cwd: sdkRepoDir,
+  })
+  expect(sdkPromoted.config).toEqual({
+    preservedKey: 'yes',
+    timezone: 'UTC',
+  })
+
   // Lark routine timezone comes interpolated from daemon without mutating ProjectRecord.config
   const larkProj = await client.projects.create({
     name: 'LarkGroup',

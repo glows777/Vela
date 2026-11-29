@@ -180,7 +180,7 @@ export class ProjectStore {
       if (
         !input.id &&
         input.cwd &&
-        input.hubSessionId === false &&
+        !input.hubSessionId &&
         input.config?.cliImplicit !== true
       ) {
         const implicitCandidate = this.db.get<Record<string, unknown>>(
@@ -198,13 +198,55 @@ export class ProjectStore {
           )
           if (parsedCfg?.cliImplicit === true) {
             const { cliImplicit: _, ...restCfg } = parsedCfg
-            const nextCfgJson =
-              Object.keys(restCfg).length > 0 ? JSON.stringify(restCfg) : null
+            let nextCfgJson: string | null
+            if (input.config === null) {
+              nextCfgJson = null
+            } else if (input.config !== undefined) {
+              const { cliImplicit: _in, ...extraCfg } = input.config
+              nextCfgJson = JSON.stringify({ ...restCfg, ...extraCfg })
+            } else {
+              const serialized = JSON.stringify(restCfg)
+              nextCfgJson = serialized !== '{}' ? serialized : null
+            }
+            const nextDataDir =
+              input.dataDir !== undefined
+                ? input.dataDir
+                : implicitCandidate.data_dir
+            const nextDriver =
+              input.defaultDriver ?? implicitCandidate.default_driver
+            const nextLocationJson =
+              input.defaultLocation !== undefined
+                ? input.defaultLocation
+                  ? JSON.stringify(input.defaultLocation)
+                  : null
+                : implicitCandidate.default_location_json
+            const nextModel =
+              input.defaultModel !== undefined
+                ? input.defaultModel
+                : implicitCandidate.default_model
+            const nextThinking =
+              input.defaultThinkingLevel !== undefined
+                ? input.defaultThinkingLevel
+                : implicitCandidate.default_thinking_level
+            const nextToolsJson =
+              input.defaultTools !== undefined
+                ? input.defaultTools
+                  ? JSON.stringify(input.defaultTools)
+                  : null
+                : implicitCandidate.default_tools_json
             this.db.run(
               `UPDATE projects
-               SET name = ?, config_json = ?, updated_at = ?
+               SET name = ?, data_dir = ?, hub_session_id = NULL, default_driver = ?,
+                   default_location_json = ?, default_model = ?, default_thinking_level = ?,
+                   default_tools_json = ?, config_json = ?, updated_at = ?
                WHERE id = ?`,
               input.name || implicitCandidate.name,
+              nextDataDir,
+              nextDriver,
+              nextLocationJson,
+              nextModel,
+              nextThinking,
+              nextToolsJson,
               nextCfgJson,
               now,
               implicitCandidate.id,
