@@ -165,6 +165,17 @@ export function App() {
           setSettingsRequest({ section: 'general', seq: 0 })
           navigate({ name: 'settings' })
         }}
+        onRemoveProject={(projectId) => {
+          void removeProject(projectId).then((removed) => {
+            if (
+              removed &&
+              view.name === 'project' &&
+              view.projectId === projectId
+            ) {
+              navigate({ name: 'home' })
+            }
+          })
+        }}
         newSessionShortcut={isMac ? '⌘N' : 'Ctrl+N'}
         onNewSession={newSession}
         onNewProject={() => setCreating(true)}
@@ -172,6 +183,7 @@ export function App() {
       <div className={styles.main}>
         <HeaderBar
           project={project}
+          homeDir={snapshot.settings?.homeDir}
           title={
             view.name === 'quick'
               ? 'Quick chat'
@@ -186,15 +198,6 @@ export function App() {
           onTogglePanel={
             hasSessionsRail
               ? () => setPanel((cur) => ({ ...cur, open: !cur.open }))
-              : undefined
-          }
-          onRemoveProject={
-            project?.channel === 'local'
-              ? () => {
-                  void removeProject(project.id).then((removed) => {
-                    if (removed) navigate({ name: 'home' })
-                  })
-                }
               : undefined
           }
         />

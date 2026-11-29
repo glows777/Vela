@@ -11,6 +11,7 @@ import type {
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
+import { applyStreamEvent } from './session/stream-state.ts'
 import {
   clearLarkCursors,
   readLarkGroupHistory,
@@ -20,20 +21,22 @@ import {
 import {
   applyChannelEventState,
   applyLocalEventState,
+  deleteSessionSnapshotState,
   initialSnapshot,
   type LiveFailure,
   type LocalSendOutcome,
   mergeSessionMessages,
   readDesktopFrame,
   reconcileFailures,
+  reconcileLarkMessagesSnapshot,
   reconcileLocalMessages,
+  removeProjectSnapshotState,
   type Snapshot,
   sessionMap,
   submitLarkFlow,
   submitLocalFlow,
   syncVisibleLarkState,
   topicTitle,
-  withoutKey,
 } from './store-state.ts'
 import { vela } from './vela.ts'
 
@@ -236,16 +239,14 @@ function loadLarkGroupPage(
     older,
     shown: (sessionId) => snapshot.messages[sessionId] ?? [],
     onPage: (sessionId, messages, hasEarlier) => {
-      publish({
-        messages: { ...snapshot.messages, [sessionId]: messages },
-        ...(hasEarlier === undefined
-          ? {}
-          : {
-              earlier: hasEarlier
-                ? { ...snapshot.earlier, [sessionId]: true }
-                : withoutKey(snapshot.earlier, sessionId),
-            }),
-      })
+      publish(
+        reconcileLarkMessagesSnapshot(
+          snapshot,
+          sessionId,
+          messages,
+          hasEarlier,
+        ),
+      )
     },
   })
 }
@@ -255,9 +256,7 @@ function loadLarkTopicMessages(sessionId: string): Promise<string | undefined> {
     sessionId,
     shown: (sessionId) => snapshot.messages[sessionId] ?? [],
     onMessages: (sessionId, messages) => {
-      publish({
-        messages: { ...snapshot.messages, [sessionId]: messages },
-      })
+      publish(reconcileLarkMessagesSnapshot(snapshot, sessionId, messages))
     },
   })
 }
@@ -434,21 +433,9 @@ export async function removeProject(projectId: string): Promise<boolean> {
   try {
     const removed = await vela.removeProject({ projectId })
     if (removed) {
-      const nextSessions = { ...snapshot.sessions }
-      const nextMessages = { ...snapshot.messages }
-      for (const [sid, session] of Object.entries(nextSessions)) {
-        if (session.projectId === projectId) {
-          delete nextSessions[sid]
-          delete nextMessages[sid]
-          clearLocalSessionState(sid)
-        }
-      }
-      publish({
-        projects: snapshot.projects.filter((p) => p.id !== projectId),
-        sessions: nextSessions,
-        messages: nextMessages,
-        error: '',
-      })
+      publish(
+        removeProjectSnapshotState(snapshot, projectId, clearLocalSessionState),
+      )
     }
     return removed
   } catch (cause) {
@@ -490,12 +477,7 @@ export async function deleteSession(
     const deleted = await vela.deleteSession({ sessionId })
     if (deleted) {
       clearLocalSessionState(sessionId)
-      publish({
-        sessions: withoutKey(snapshot.sessions, sessionId),
-        messages: withoutKey(snapshot.messages, sessionId),
-        failures: withoutKey(snapshot.failures, sessionId),
-        progress: withoutKey(snapshot.progress, sessionId),
-      })
+      publish(deleteSessionSnapshotState(snapshot, sessionId))
       report('')
     }
     return deleted
@@ -754,7 +736,17 @@ export async function start() {
   starting ??= (async () => {
     vela.onEvent((event) => {
       if (event.type === 'local') apply(event.value)
-      else if (event.type === 'session' && event.channel !== 'local') {
+      else if (event.type === 'stream') {
+        publish(
+          applyStreamEvent({
+            streams: snapshot.streams,
+            messages: snapshot.messages,
+            finishedRuns: snapshot.finishedRuns,
+            channel: event.channel,
+            event: event.value,
+          }),
+        )
+      } else if (event.type === 'session' && event.channel !== 'local') {
         mergeSessions([event.value.session])
       } else if (
         event.type === 'status' &&

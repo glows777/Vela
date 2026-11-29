@@ -6,6 +6,7 @@ import {
   formatFailedTaskReply,
   toDesktopMessage,
 } from './runtime-history.ts'
+import { mapStreamRuntimeEvent } from './runtime-stream.ts'
 
 /**
  * Subscribes to `rt.events` while replaying missed `afterSeq` events across daemon reconnects
@@ -27,6 +28,11 @@ export function createReconnectableEventCatchUp(options?: {
       rt: VelaRuntime,
       onEvent: (event: RuntimeEvent) => Promise<void> | void,
       isCurrent: () => boolean,
+      hooks?: {
+        onIngress?: (event: RuntimeEvent) => void
+        onSkipped?: (event: RuntimeEvent) => void
+        onResetBarriers?: () => void
+      },
     ): () => void {
       let mode: 'baseline' | 'sync' | 'live' =
         ackedSeq === undefined ? 'baseline' : 'sync'
@@ -103,8 +109,14 @@ export function createReconnectableEventCatchUp(options?: {
       }
 
       const deliverOne = async (event: RuntimeEvent): Promise<boolean> => {
-        if (!isActive()) return false
-        if (ackedSeq !== undefined && event.seq <= ackedSeq) return true
+        if (!isActive()) {
+          hooks?.onSkipped?.(event)
+          return false
+        }
+        if (ackedSeq !== undefined && event.seq <= ackedSeq) {
+          hooks?.onSkipped?.(event)
+          return true
+        }
         await onEvent(event)
         if (!isActive()) return false
         if (ackedSeq === undefined || event.seq > ackedSeq) {
@@ -171,7 +183,10 @@ export function createReconnectableEventCatchUp(options?: {
           let failedLive = false
           for (let i = 0; i < pending.length; i++) {
             const live = pending[i]!
-            if (ackedSeq !== undefined && live.seq <= ackedSeq) continue
+            if (ackedSeq !== undefined && live.seq <= ackedSeq) {
+              hooks?.onSkipped?.(live)
+              continue
+            }
             try {
               const ok = await deliverOne(live)
               if (!ok) return
@@ -179,6 +194,7 @@ export function createReconnectableEventCatchUp(options?: {
               // Keep live + remaining buffered events unacknowledged and resync from ackedSeq.
               bufferedLive.unshift(...pending.slice(i))
               mode = 'sync'
+              hooks?.onResetBarriers?.()
               failedLive = true
               break
             }
@@ -206,6 +222,9 @@ export function createReconnectableEventCatchUp(options?: {
 
       const unsub = rt.events.subscribe((event) => {
         if (!isActive()) return
+        if (mode === 'live') {
+          hooks?.onIngress?.(event)
+        }
         if (
           mode === 'baseline' &&
           (minLiveSeqDuringBaseline === undefined ||
@@ -221,6 +240,9 @@ export function createReconnectableEventCatchUp(options?: {
 
       return () => {
         closed = true
+        for (const buffered of bufferedLive.splice(0)) {
+          hooks?.onSkipped?.(buffered)
+        }
         if (ackedSeq === undefined && minLiveSeqDuringBaseline !== undefined) {
           ackedSeq = Math.max(0, minLiveSeqDuringBaseline - 1)
         }
@@ -256,6 +278,13 @@ export function publishDesktopRuntimeEvent(params: {
     isDisposed,
     publish,
   } = params
+  const emitStream = () => {
+    const stream = mapStreamRuntimeEvent(event)
+    if (stream) {
+      publish({ type: 'stream', channel: info.channel, value: stream })
+    }
+  }
+
   if (info.channel === 'local') {
     let mappedMsg: Message | undefined
     let extraClientIds: string[] = []
@@ -362,6 +391,7 @@ export function publishDesktopRuntimeEvent(params: {
       timer.unref?.()
       retryTimersBySession.set(event.sessionId, timer)
     }
+    emitStream()
     return
   }
 
@@ -439,6 +469,7 @@ export function publishDesktopRuntimeEvent(params: {
       },
     })
   }
+  emitStream()
 }
 
 export function mapLocalRuntimeEvent(

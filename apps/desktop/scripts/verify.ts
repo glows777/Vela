@@ -54,7 +54,7 @@ const profile = resolve(scratch, 'user-data')
 const project = resolve(scratch, 'project')
 const alpha = resolve(scratch, 'alpha')
 const beta = resolve(scratch, 'beta')
-const gamma = resolve(scratch, 'gamma')
+const gamma = resolve(home, 'gamma')
 const larkWorkspace = resolve(scratch, 'lark-local')
 const scenario = resolve(scratch, 'faux.json')
 const larkScenario = resolve(scratch, 'lark-faux.json')
@@ -138,6 +138,8 @@ await Bun.write(
     // Steps play in order, so every journey waits for a session to be idle before its
     // next input. A hand-off costs three: the hub's tool call, the hub's suppressed
     // reply and the new session's first answer.
+    chunkSize: 16,
+    chunkDelayMs: 10,
     responses: [
       // Bridge journey and journey 1.
       {
@@ -174,10 +176,26 @@ await Bun.write(
       { text: 'Second answer' },
       // Journey 2: a second Local session created, renamed, stopped, continued, failed,
       // then asked a question that journey 3 answers in the same session.
-      { text: 'I will read the retry module first.' },
-      // Slow enough for the panel to show the live tool before it ends
-      { toolCalls: [{ name: 'bash', input: { command: 'sleep 3' } }] },
-      { hang: true },
+      {
+        reasoning: 'Let me inspect the retry interval and sleep command.',
+        text: 'I will read the retry module first.',
+      },
+      // Slow enough for the panel to show the live bash output, adaptive stop, and steering
+      {
+        toolCalls: [
+          {
+            name: 'bash',
+            input: {
+              command: 'printf "tick-1\\n"; sleep 4; printf "tick-2\\n"',
+            },
+          },
+        ],
+      },
+      {
+        reasoning: 'Checking streamed live reasoning.',
+        text: 'Streaming live reply before stop.',
+        hang: true,
+      },
       // A refused request, retried into one that stays in flight unanswered (#571)
       { error: '429 Too Many Requests - Rate limit exceeded' },
       { hang: true },
@@ -807,6 +825,27 @@ const longPathHeader = async (page: Page) => {
     .getByRole('banner')
     .getByRole('heading', { name: 'Long path' })
     .waitFor()
+  const readyChecklist = page
+    .locator('main')
+    .getByRole('list', { name: 'Folder checklist' })
+  await readyChecklist.waitFor()
+  await readyChecklist
+    .getByText('Folder is ready on disk', { exact: true })
+    .waitFor()
+  await readyChecklist
+    .getByText('No git repository detected yet', { exact: true })
+    .waitFor()
+  await readyChecklist
+    .getByText('No AGENTS.md yet (add one to guide Vela)', { exact: true })
+    .waitFor()
+  assert.equal(
+    await page
+      .getByRole('banner')
+      .getByRole('button', { name: /Remove project/i })
+      .count(),
+    0,
+    'Project delete stays out of the compact top header',
+  )
 
   for (const { name, width, height } of [
     { name: 'wide', width: 1280, height: 800 },
@@ -1064,28 +1103,114 @@ const journeyTwo = async (page: Page) => {
   await main
     .getByText('I will read the retry module first.', { exact: true })
     .waitFor({ timeout: 30_000 })
+  const thoughtBtn = main.getByRole('button', { name: 'Thought', exact: true })
+  await thoughtBtn.waitFor()
+  assert.equal(
+    await thoughtBtn.getAttribute('aria-expanded'),
+    'false',
+    'Completed thinking block starts collapsed',
+  )
+  await thoughtBtn.click()
+  assert.equal(await thoughtBtn.getAttribute('aria-expanded'), 'true')
+  await main
+    .getByText('Let me inspect the retry interval and sleep command.', {
+      exact: true,
+    })
+    .waitFor()
+  await thoughtBtn.click()
   checks.push(
-    'Selecting the session opens it full-width with its title and reply.',
+    'Selecting the session opens it full-width with its title, reply, and collapsible thinking.',
   )
 
   await waitForIdle(page, topic.sessionId)
   await sendIn(page, 'Message Vela', 'Keep going')
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'running')
-  await main.getByText('bash', { exact: true }).waitFor({ timeout: 30_000 })
-  await main.getByRole('button', { name: 'Stop' }).waitFor()
+  const stateLine = main.locator('[data-state]')
+  await stateLine
+    .getByText('bash', { exact: true })
+    .waitFor({ timeout: 30_000 })
+  const runningBash = main.locator(
+    '[data-tool-name="bash"][data-tool-status="running"]',
+  )
+  await runningBash.waitFor({ timeout: 30_000 })
+  await runningBash
+    .locator('pre')
+    .getByText('tick-1')
+    .waitFor({ timeout: 30_000 })
+  const liveBashText = await runningBash.locator('pre').textContent()
+  assert.ok(
+    liveBashText && !liveBashText.includes('"content"'),
+    'Live bash card decodes cumulative stdout snapshots instead of raw JSON',
+  )
+  const composerStop = main.locator('form button[aria-label="Stop"]')
+  await composerStop.waitFor()
   await main.locator('span').getByText('Working', { exact: true }).waitFor()
-  checks.push('A running session shows one state word, the live tool and Stop.')
-
-  // The tool ended and the request after it is what runs now: its name must not stay (#571)
+  const composerInput = main.getByLabel('Message Vela')
+  await composerInput.fill('Steer while bash runs')
+  const composerSend = main.locator('form button[aria-label="Send"]')
+  await composerSend.waitFor()
+  assert.equal(await composerStop.count(), 0)
+  await composerSend.click()
+  await composerStop.waitFor()
   await main
+    .getByText('Steer while bash runs', { exact: true })
+    .waitFor({ timeout: 30_000 })
+  checks.push(
+    'A running session shows one state word, decoded live bash output, and adaptive Send/Stop steering.',
+  )
+
+  // The tool ended and the next streaming step hangs mid-turn before commit (#571 / S5a-2)
+  await stateLine
     .getByText('bash', { exact: true })
     .waitFor({ state: 'detached', timeout: 30_000 })
+  const doneBashToggle = main.locator(
+    '[data-tool-name="bash"][data-tool-status="done"] button',
+  )
+  await doneBashToggle.waitFor({ timeout: 30_000 })
+  assert.equal(await doneBashToggle.getAttribute('aria-expanded'), 'false')
+  await doneBashToggle.click()
+  assert.equal(await doneBashToggle.getAttribute('aria-expanded'), 'true')
+  const doneBashOutput = main
+    .locator('[data-tool-name="bash"][data-tool-status="done"] pre')
+    .last()
+  await doneBashOutput.getByText('tick-2').waitFor({ timeout: 30_000 })
+  await doneBashToggle.click()
+  const liveTurn = main.locator('[data-streaming="true"]')
+  await liveTurn.waitFor({ timeout: 30_000 })
+  await liveTurn
+    .getByText('Streaming live reply before stop.', { exact: true })
+    .waitFor({ timeout: 30_000 })
+  const liveThinkingBtn = liveTurn.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await liveThinkingBtn.waitFor()
+  await liveThinkingBtn.click()
+  await liveTurn
+    .getByText('Checking streamed live reasoning.', { exact: true })
+    .waitFor()
   await main.locator('span').getByText('Working', { exact: true }).waitFor()
-  checks.push('A finished tool clears cleanly: the state word alone remains.')
+  checks.push(
+    'Finished bash collapses with decoded output, and the next turn streams thinking and text live.',
+  )
 
-  await main.getByRole('button', { name: 'Stop' }).click()
+  await composerStop.click()
+  await liveTurn.waitFor({ state: 'detached', timeout: 30_000 })
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
   await waitForIdle(page, topic.sessionId)
+  const steeredPersisted = await page.evaluate(
+    async ({ sessionId }) => {
+      const pageData = await window.vela.messages({ sessionId, limit: 50 })
+      return pageData.messages.some(
+        (m) => m.role === 'user' && m.text.includes('Steer while bash runs'),
+      )
+    },
+    { sessionId: topic.sessionId },
+  )
+  assert.equal(
+    steeredPersisted,
+    true,
+    'Submitted steering message persisted in daemon message history',
+  )
   await main.locator('span').getByText('Stopped', { exact: true }).waitFor()
   assert.equal(await main.getByRole('button', { name: 'Stop' }).count(), 0)
   checks.push(
@@ -1117,7 +1242,7 @@ const journeyTwo = async (page: Page) => {
     'Retrying ends with its backoff, while the retried request is still pending.',
   )
 
-  await main.getByRole('button', { name: 'Stop' }).click()
+  await main.getByRole('button', { name: 'Stop' }).first().click()
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
   await waitForIdle(page, topic.sessionId)
 
@@ -3543,9 +3668,20 @@ async function restartJourney() {
       'Quick chat supports creating, renaming, and deleting projectless sessions.',
     )
 
-    // Remove project from Vela while keeping the folder intact on disk.
+    // Remove project from sidebar while keeping the folder intact on disk, and verify ~ header path shortening.
     await sidebar.getByRole('button', { name: 'Gamma Local' }).click()
-    await page.getByRole('button', { name: 'Remove project' }).click()
+    await page
+      .getByRole('banner')
+      .getByText('~/gamma', { exact: true })
+      .waitFor()
+    assert.equal(
+      await page
+        .getByRole('banner')
+        .getByRole('button', { name: /Remove project/i })
+        .count(),
+      0,
+    )
+    await sidebar.getByRole('button', { name: 'Remove project' }).click()
     await page
       .getByRole('dialog')
       .getByRole('button', { name: 'Remove project', exact: true })

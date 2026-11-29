@@ -5,15 +5,22 @@ import {
   Plus,
   SlidersHorizontal,
   SquarePen,
+  Trash2,
 } from 'lucide-react'
-import type { ReactNode } from 'react'
-import type { Connection, Project, Session } from '../../shared/bridge.ts'
+import { type ReactNode, useState } from 'react'
+import type {
+  Connection,
+  LocalProject,
+  Project,
+  Session,
+} from '../../shared/bridge.ts'
 import {
   projectName,
   projectNameIsId,
   projectTag,
   sessionProjectId,
 } from '../format.ts'
+import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import styles from './sidebar.module.css'
 import { Wordmark } from './wordmark.tsx'
 
@@ -96,6 +103,7 @@ export function Sidebar({
   onRoutines,
   onProject,
   onSettings,
+  onRemoveProject,
   newSessionShortcut,
   onNewSession,
   onNewProject,
@@ -110,11 +118,16 @@ export function Sidebar({
   onRoutines: () => void
   onProject: (projectId: string) => void
   onSettings: () => void
+  onRemoveProject?: (projectId: string) => void
   newSessionShortcut: string
   onNewSession: () => void
   onNewProject: () => void
 }) {
   const lark = connections.lark
+  const [confirmRemove, setConfirmRemove] = useState<{
+    project: LocalProject
+    trigger: HTMLButtonElement
+  }>()
   return (
     <aside className={styles.sidebar} aria-label="Sidebar">
       <div className={styles.windowDrag} />
@@ -181,8 +194,12 @@ export function Sidebar({
             <ul className={styles.list}>
               {projects.map((project) => {
                 const tone = projectTone(project, sessions)
+                const activeLocal =
+                  current === project.id &&
+                  project.channel === 'local' &&
+                  Boolean(onRemoveProject)
                 return (
-                  <li key={project.id}>
+                  <li key={project.id} className={styles.projectItem}>
                     <button
                       type="button"
                       className={styles.row}
@@ -216,6 +233,22 @@ export function Sidebar({
                         {projectTag(project)}
                       </span>
                     </button>
+                    {activeLocal ? (
+                      <button
+                        type="button"
+                        className={styles.removeBtn}
+                        aria-label="Remove project"
+                        title="Remove project"
+                        onClick={(event) =>
+                          setConfirmRemove({
+                            project,
+                            trigger: event.currentTarget,
+                          })
+                        }
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    ) : null}
                   </li>
                 )
               })}
@@ -231,6 +264,19 @@ export function Sidebar({
           />
         </div>
       </div>
+      {confirmRemove && onRemoveProject ? (
+        <ConfirmDialog
+          title="Remove project"
+          description={`Remove “${projectName(confirmRemove.project)}” from Vela? Its Vela chat history will be deleted; files in ${confirmRemove.project.cwd} stay on this computer.`}
+          trigger={confirmRemove.trigger}
+          onCancel={() => setConfirmRemove(undefined)}
+          onConfirm={() => {
+            const id = confirmRemove.project.id
+            setConfirmRemove(undefined)
+            onRemoveProject(id)
+          }}
+        />
+      ) : null}
     </aside>
   )
 }

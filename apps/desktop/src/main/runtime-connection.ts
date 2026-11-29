@@ -83,6 +83,7 @@ export interface ManagedDaemonClient {
 export async function createManagedDaemonClient(
   publish: (event: Event) => void,
   onClearCaches: () => void,
+  onReconnected?: (rt: VelaRuntime) => void,
 ): Promise<ManagedDaemonClient> {
   const daemonEntry = resolveDaemonEntry()
   let disconnected = false
@@ -165,6 +166,7 @@ export async function createManagedDaemonClient(
             channel: 'local',
             value: { type: 'channel_status', connected: true, reset: true },
           })
+          onReconnected?.(next)
           return next
         } catch (error) {
           lastError = error

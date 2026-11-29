@@ -5,7 +5,14 @@ import type {
   SessionRecord,
   VelaRuntime,
 } from '@glows777/vela'
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import {
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  shell,
+  type WebContents,
+} from 'electron'
 import {
   EVENT,
   type Event,
@@ -23,6 +30,7 @@ import {
   fetchDesktopMessages,
   getLarkProjectIds,
   openLocalDesktopProject,
+  probeLocalProjectChecks,
   removeDesktopProject,
   renameDesktopSession,
   resolveSessionOwnership,
@@ -46,6 +54,11 @@ import {
   fetchLastRunSummary,
 } from './runtime-history.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
+import {
+  createSessionStreamDispatcher,
+  isLarkChannelEnabled as isLarkEnabled,
+  type SessionStreamDispatcher,
+} from './runtime-stream.ts'
 
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
@@ -60,6 +73,9 @@ export async function startHost(): Promise<DesktopHostController> {
   const eventCatchUp = createReconnectableEventCatchUp()
   const runSummaryTracker = new DesktopRunSummaryTracker()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
+  let activeDispatcher: SessionStreamDispatcher | undefined
+  let activeDispatcherRt: VelaRuntime | undefined
+  let hydratedSenders = new WeakSet<WebContents>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let disposed = false
 
@@ -72,13 +88,27 @@ export async function startHost(): Promise<DesktopHostController> {
 
   const clearTimersAndCache = () => {
     runSummaryTracker.clear()
+    activeDispatcher?.dispose()
+    activeDispatcher = undefined
+    activeDispatcherRt = undefined
+    hydratedSenders = new WeakSet()
     for (const timer of retryTimersBySession.values()) {
       clearTimeout(timer)
     }
     retryTimersBySession.clear()
   }
 
-  const conn = await createManagedDaemonClient(publish, clearTimersAndCache)
+  let hydrateRunningStreams = async (
+    _rt: VelaRuntime,
+    _targetSender?: WebContents,
+  ) => {}
+  const conn = await createManagedDaemonClient(
+    publish,
+    clearTimersAndCache,
+    (nextRt) => {
+      void hydrateRunningStreams(nextRt).catch(() => {})
+    },
+  )
   const userDataDir = safeUserDataDir(conn.agentDir)
 
   const withPreferences = (state: RuntimeSettingsState): SettingsState => ({
@@ -160,40 +190,141 @@ export async function startHost(): Promise<DesktopHostController> {
     }
   }
 
+  const resolveSessionOwnershipFresh = async (
+    rt: VelaRuntime,
+    sessionId: string,
+  ) => {
+    const [record, ctx] = await Promise.all([
+      rt.sessions.get(sessionId),
+      getLarkContext(rt),
+    ])
+    if (!record || record.archived) return undefined
+    return resolveSessionOwnership(
+      record,
+      ctx.bindings,
+      ctx.larkProjectIds,
+      ctx.projectsById,
+    )
+  }
+
+  hydrateRunningStreams = async (
+    rt: VelaRuntime,
+    targetSender?: WebContents,
+  ) => {
+    if (
+      disposed ||
+      conn.runtime() !== rt ||
+      activeDispatcherRt !== rt ||
+      !activeDispatcher
+    ) {
+      return
+    }
+    const dispatcher = activeDispatcher
+    const publishTo = targetSender
+      ? {
+          target: (ev: Event) => {
+            if (!disposed && !targetSender.isDestroyed()) {
+              targetSender.send(EVENT, ev)
+            }
+          },
+          others: (ev: Event) => {
+            if (disposed) return
+            for (const window of BrowserWindow.getAllWindows()) {
+              if (
+                !window.isDestroyed() &&
+                window.webContents !== targetSender
+              ) {
+                window.webContents.send(EVENT, ev)
+              }
+            }
+          },
+        }
+      : undefined
+    const all = await rt.sessions
+      .list({ includeArchived: false })
+      .catch(() => [])
+    const running = all.filter((record) => record.state === 'running')
+    await Promise.all(
+      running.map(async (record) => {
+        if (disposed || conn.runtime() !== rt) return
+        const status = await rt.sessions
+          .status(record.id)
+          .catch(() => undefined)
+        const runId = status?.activeRunId ?? ''
+        await dispatcher.hydrateSession(
+          record.id,
+          runId,
+          () => rt.events.bufferedDeltas(record.id),
+          publishTo,
+        )
+      }),
+    )
+  }
+
   try {
     const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
+      activeDispatcher?.dispose()
+      const dispatcher = createSessionStreamDispatcher({
+        isActive: () => !disposed && conn.runtime() === rt,
+        resolveChannel: async (sessionId) => {
+          const ownership = await resolveSessionOwnershipFresh(rt, sessionId)
+          return ownership?.channel
+        },
+        isLarkAuthorized: async (sessionId) => {
+          const [enabled, ownership] = await Promise.all([
+            isLarkEnabled(rt).catch(() => false),
+            resolveSessionOwnershipFresh(rt, sessionId).catch(() => undefined),
+          ])
+          return enabled && ownership?.channel === 'lark'
+        },
+        publish,
+      })
+      activeDispatcher = dispatcher
+      activeDispatcherRt = rt
+
       const subs: (() => void)[] = []
       subs.push(
         eventCatchUp.bind(
           rt,
-          async (event) => {
-            if (disposed || conn.runtime() !== rt) return
-            runSummaryTracker.onEvent(event)
-            if (event.type === 'run_finished') {
-              clientIdTracker.onRunFinished(event.runId)
-            } else if (event.type === 'session_reset') {
-              evictSessionFailureCache(rt, event.sessionId)
-            }
-            const info = await buildDesktopSession(
-              event.sessionId,
-              undefined,
-              rt,
-            )
-            if (!info || disposed || conn.runtime() !== rt) return
-            if (info.channel === 'lark' && !(await isLarkEnabled(rt))) return
-            if (event.type === 'run_started' && info.channel === 'local') {
-              clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
-            }
-            publishDesktopRuntimeEvent({
-              event,
-              info,
-              clientIdTracker,
-              retryTimersBySession,
-              isDisposed: () => disposed,
-              publish,
-            })
-          },
+          (event) =>
+            dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
+              if (disposed || conn.runtime() !== rt) return
+              runSummaryTracker.onEvent(event)
+              if (event.type === 'run_finished') {
+                clientIdTracker.onRunFinished(event.runId)
+              } else if (event.type === 'session_reset') {
+                evictSessionFailureCache(rt, event.sessionId)
+                dispatcher.invalidateSession(event.sessionId)
+              }
+              const info = await buildDesktopSession(
+                event.sessionId,
+                undefined,
+                rt,
+              )
+              if (!info || disposed || conn.runtime() !== rt) return
+              if (info.channel === 'lark' && !(await isLarkEnabled(rt))) {
+                return
+              }
+              if (event.type === 'run_started' && info.channel === 'local') {
+                clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
+              }
+              publishDesktopRuntimeEvent({
+                event,
+                info,
+                clientIdTracker,
+                retryTimersBySession,
+                isDisposed: () => disposed,
+                publish,
+              })
+            }),
           () => !disposed && conn.runtime() === rt,
+          {
+            onIngress: (event) =>
+              dispatcher.reserveDurable(event.sessionId, event.seq),
+            onSkipped: (event) =>
+              dispatcher.releaseDurable(event.sessionId, event.seq),
+            onResetBarriers: () => dispatcher.clearBarriers(),
+          },
         ),
       )
 
@@ -234,7 +365,19 @@ export async function startHost(): Promise<DesktopHostController> {
         }),
       )
 
+      subs.push(
+        rt.events.subscribeDeltas((delta) => {
+          if (disposed || conn.runtime() !== rt) return
+          dispatcher.enqueueDelta(delta)
+        }),
+      )
+
       return () => {
+        if (activeDispatcher === dispatcher) {
+          activeDispatcher = undefined
+          activeDispatcherRt = undefined
+        }
+        dispatcher.dispose()
         for (const unsub of subs.splice(0)) {
           unsub()
         }
@@ -242,17 +385,6 @@ export async function startHost(): Promise<DesktopHostController> {
     }
 
     conn.setSubscriptionBinder(bindSubscriptions)
-
-    const isLarkEnabled = async (rt: VelaRuntime): Promise<boolean> => {
-      try {
-        const state = await rt.settings.get()
-        return state.lark.enabled
-      } catch {
-        const statuses = await rt.channels.list().catch(() => [])
-        const lark = statuses.find((s) => s.name === 'lark')
-        return lark ? lark.enabled : true
-      }
-    }
 
     const sessionsFor = async (
       rt: VelaRuntime,
@@ -338,6 +470,9 @@ export async function startHost(): Promise<DesktopHostController> {
           channel: 'local' as const,
           cwd: effectiveCwd,
           ...(effectiveLocation ? { location: effectiveLocation } : {}),
+          ...((effectiveLocation?.environment ?? 'local') === 'local'
+            ? { checks: probeLocalProjectChecks(effectiveCwd) }
+            : {}),
           name: p.name,
         })
       }
@@ -410,7 +545,11 @@ export async function startHost(): Promise<DesktopHostController> {
       throw new Error(`Unknown channel: ${channel}`)
     }
 
-    const executeRequest = async (rt: VelaRuntime, request: Request) => {
+    const executeRequest = async (
+      rt: VelaRuntime,
+      request: Request,
+      sender?: WebContents,
+    ) => {
       switch (request.method) {
         case 'channels': {
           const state = await rt.settings.get().catch(() => undefined)
@@ -424,8 +563,14 @@ export async function startHost(): Promise<DesktopHostController> {
               : []),
           ]
         }
-        case 'settings':
-          return withPreferences(await rt.settings.get())
+        case 'settings': {
+          const state = withPreferences(await rt.settings.get())
+          if (sender && !hydratedSenders.has(sender)) {
+            hydratedSenders.add(sender)
+            void hydrateRunningStreams(rt, sender).catch(() => {})
+          }
+          return state
+        }
         case 'saveModel':
           return withPreferences(await rt.settings.saveModel(request.input))
         case 'saveLark': {
@@ -467,6 +612,7 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'deleteSession': {
           const deleted = await deleteDesktopSession(rt, request.input)
           if (deleted) {
+            activeDispatcher?.invalidateSession(request.input.sessionId)
             runSummaryTracker.cache.delete(request.input.sessionId)
             evictSessionFailureCache(rt, request.input.sessionId)
             publish({
@@ -554,7 +700,7 @@ export async function startHost(): Promise<DesktopHostController> {
       }
     }
 
-    const handle = async (request: Request) => {
+    const handle = async (request: Request, sender?: WebContents) => {
       const mutating = MUTATING_REQUEST_METHODS.has(request.method)
       if (conn.disconnected) {
         if (mutating) {
@@ -565,8 +711,9 @@ export async function startHost(): Promise<DesktopHostController> {
         }
         await conn.reconnect()
       }
+
       try {
-        return await executeRequest(conn.runtime(), request)
+        return await executeRequest(conn.runtime(), request, sender)
       } catch (error) {
         if (!isDisconnectError(error) || disposed) throw error
         if (mutating) {
@@ -574,11 +721,13 @@ export async function startHost(): Promise<DesktopHostController> {
           throw error
         }
         const recovered = await conn.reconnect({ force: true })
-        return executeRequest(recovered, request)
+        return executeRequest(recovered, request, sender)
       }
     }
 
-    ipcMain.handle(REQUEST, (_event, request: Request) => handle(request))
+    ipcMain.handle(REQUEST, (event, request: Request) =>
+      handle(request, event.sender),
+    )
 
     const dispose = async () => {
       if (disposed) return
