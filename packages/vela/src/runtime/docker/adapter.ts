@@ -57,13 +57,14 @@ function restrictedAllow(
   return allow
 }
 
-function resolveDockerGuestPath(explicit?: string): string {
+export function resolveDockerGuestPath(explicit?: string): string {
   if (explicit) return explicit
   const candidates = [
+    fileURLToPath(new URL('./guest.cjs', import.meta.url)),
     fileURLToPath(new URL('../../docker/guest.cjs', import.meta.url)),
     fileURLToPath(new URL('../../../dist/docker/guest.cjs', import.meta.url)),
   ]
-  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[1]!
 }
 
 // Validate the installed guest before creating or starting an owned container.

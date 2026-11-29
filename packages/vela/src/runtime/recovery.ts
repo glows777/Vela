@@ -449,6 +449,7 @@ export function stopSessionRunsInDb(
   reason: string,
   activeOwners: ReadonlySet<string> = new Set(),
   expectedRunId?: string,
+  eventBus?: RuntimeEventBus,
 ): { cancelled: boolean; liveOtherRuns: boolean } {
   const now = new Date().toISOString()
   return db.transaction(() => {
@@ -516,6 +517,18 @@ export function stopSessionRunsInDb(
         `run_handoff_depth:${r.id}`,
         `run_input_meta:${r.id}`,
       )
+      if (eventBus && updated.changes > 0) {
+        eventBus.append({
+          sessionId,
+          projectId: session?.projectId ?? null,
+          runId: r.id,
+          payload: {
+            type: 'run_finished',
+            runId: r.id,
+            status: 'stopped',
+          },
+        })
+      }
     }
     const otherLiveRun = expectedRunId
       ? db.get<{ id: string }>(
@@ -674,6 +687,7 @@ export async function stopSessionInRuntime(params: {
       reason,
       activeOwners,
       expectedRunId,
+      eventBus,
     )
     if (dbStopped.cancelled) cancelledRun = true
     if (

@@ -35,6 +35,7 @@ export async function runPrintMode(options: {
   let writing = Promise.resolve()
   let lastReply = ''
   let userRunFailed = false
+  let userRunWaitingHuman = false
   let failure:
     | {
         message: string
@@ -42,12 +43,16 @@ export async function runPrintMode(options: {
         errorHint?: string
       }
     | undefined
+
   interface ObservedRun {
     runId: string
     trigger: string
     inboxEventIds?: readonly string[]
     reply: string
     failed: boolean
+    waitingHuman?: boolean
+    autoDeniedApproval?: boolean
+    approvalSummary?: string
     failure?: {
       message: string
       kind: AgentErrorKind | undefined
@@ -55,6 +60,7 @@ export async function runPrintMode(options: {
     }
   }
   const observedRuns = new Map<string, ObservedRun>()
+  const pendingAutoDenials = new Set<Promise<void>>()
 
   let headerWritten = mode !== 'json'
   const pendingJsonLines: string[] = []
@@ -72,13 +78,42 @@ export async function runPrintMode(options: {
       enqueueJsonLine(jsonEvent(event))
     }
     if (event.type === 'run_started') {
+      const prev = observedRuns.get(event.runId)
+      const mergedInboxIds = [
+        ...new Set([
+          ...(prev?.inboxEventIds ?? []),
+          ...(event.inboxEventIds ?? []),
+        ]),
+      ]
       observedRuns.set(event.runId, {
         runId: event.runId,
-        trigger: event.trigger,
-        inboxEventIds: event.inboxEventIds,
-        reply: '',
+        trigger: prev?.trigger ?? event.trigger,
+        ...(mergedInboxIds.length > 0 ? { inboxEventIds: mergedInboxIds } : {}),
+        reply: prev?.reply ?? '',
         failed: false,
       })
+    } else if (event.type === 'approval_requested') {
+      const run = observedRuns.get(event.runId)
+      if (run) {
+        run.approvalSummary = event.summary
+        if (event.toolName !== 'wait_for_input') {
+          run.autoDeniedApproval = true
+          let task!: Promise<void>
+          task = runtime.approvals
+            .resolve({
+              approvalId: event.approvalId,
+              decision: 'denied',
+              reason:
+                'Tool approval requires an interactive session; run vela interactively to confirm.',
+            })
+            .then(() => {})
+            .catch(() => {})
+            .finally(() => {
+              pendingAutoDenials.delete(task)
+            })
+          pendingAutoDenials.add(task)
+        }
+      }
     } else if (event.type === 'message_committed') {
       const msg = event.message as { role?: unknown; content?: unknown }
       if (msg.role === 'assistant' && event.runId) {
@@ -108,8 +143,11 @@ export async function runPrintMode(options: {
         run.failure ??= { message: 'Stopped', kind: undefined }
       } else if (event.status === 'waiting_human') {
         run.failed = true
+        run.waitingHuman = true
         run.failure ??= {
-          message: 'Waiting for human approval or input',
+          message: run.approvalSummary
+            ? `Waiting for human approval or input: ${run.approvalSummary}`
+            : 'Waiting for human approval or input',
           kind: undefined,
         }
       }
@@ -154,7 +192,11 @@ export async function runPrintMode(options: {
         images: index === 0 ? options.images : undefined,
       })
       if (!res.handledCommand) {
-        await session.waitForSettled()
+        for (;;) {
+          await session.waitForSettled()
+          if (pendingAutoDenials.size === 0) break
+          await Promise.all([...pendingAutoDenials])
+        }
         const runsList = [...observedRuns.values()]
         const matchedIdx = res.eventId
           ? runsList.findIndex((r) => r.inboxEventIds?.includes(res.eventId!))
@@ -172,18 +214,28 @@ export async function runPrintMode(options: {
             }
           }
         } else {
-          const matchedRun = runsList[matchedIdx]!
-          const jobRuns = runsList
-            .slice(matchedIdx + 1)
-            .filter((r) => r.trigger === 'job')
-          lastReply = matchedRun.reply
+          const initialRun = runsList[matchedIdx]!
+          const trailingRuns = runsList.slice(matchedIdx + 1)
+          const approvalContinuation = initialRun.autoDeniedApproval
+            ? trailingRuns.filter((r) => r.trigger === 'approval').at(-1)
+            : undefined
+          const matchedRun = approvalContinuation ?? initialRun
+          const jobRuns = trailingRuns.filter((r) => r.trigger === 'job')
+          userRunWaitingHuman = Boolean(matchedRun.waitingHuman)
+          lastReply =
+            matchedRun.reply ||
+            (userRunWaitingHuman ? (matchedRun.approvalSummary ?? '') : '')
           userRunFailed = matchedRun.failed
           failure = matchedRun.failure ?? jobRuns.find((r) => r.failed)?.failure
         }
       }
       if (failure) break
     }
-    if (mode === 'text' && lastReply && !userRunFailed) {
+    if (
+      mode === 'text' &&
+      lastReply &&
+      (!userRunFailed || userRunWaitingHuman)
+    ) {
       await writeStdout(`${lastReply}\n`)
     }
     if (failure) {

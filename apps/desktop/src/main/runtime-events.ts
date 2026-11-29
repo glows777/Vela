@@ -1,6 +1,86 @@
-import type { RuntimeEvent } from '@glows777/vela'
+import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import type { Event, Message, Session } from '../shared/bridge.ts'
 import { formatFailedTaskReply } from './runtime-history.ts'
+
+/**
+ * Subscribes to `rt.events` while replaying missed `afterSeq` events across daemon reconnects
+ * in strict monotonic `seq` order without duplicate delivery.
+ */
+export function createReconnectableEventCatchUp() {
+  let highWaterSeq: number | undefined
+  const seenSeqs = new Set<number>()
+
+  const markSeen = (seq: number): boolean => {
+    if (seenSeqs.has(seq)) return false
+    seenSeqs.add(seq)
+    if (seenSeqs.size > 1024) {
+      const oldest = seenSeqs.values().next().value
+      if (oldest !== undefined) seenSeqs.delete(oldest)
+    }
+    if (highWaterSeq === undefined || seq > highWaterSeq) {
+      highWaterSeq = seq
+    }
+    return true
+  }
+
+  return {
+    bind(
+      rt: VelaRuntime,
+      onEvent: (event: RuntimeEvent) => void,
+      isCurrent: () => boolean,
+    ): () => void {
+      const catchUpFrom = highWaterSeq
+      let catchingUp = catchUpFrom !== undefined
+      const bufferedLive: RuntimeEvent[] = []
+
+      const unsub = rt.events.subscribe((event) => {
+        if (!isCurrent()) return
+        if (catchingUp) {
+          bufferedLive.push(event)
+          return
+        }
+        if (markSeen(event.seq)) {
+          onEvent(event)
+        }
+      })
+
+      if (catchUpFrom !== undefined) {
+        void (async () => {
+          let cursor = catchUpFrom
+          try {
+            while (isCurrent()) {
+              const page = await rt.events
+                .list({ afterSeq: cursor, limit: 200 })
+                .catch(() => [])
+              if (!isCurrent()) return
+              for (const evt of page) {
+                if (markSeen(evt.seq)) {
+                  onEvent(evt)
+                }
+              }
+              const lastSeq = page.at(-1)?.seq
+              if (page.length < 200 || lastSeq === undefined) break
+              cursor = lastSeq
+            }
+          } finally {
+            catchingUp = false
+            if (isCurrent()) {
+              for (const live of bufferedLive.splice(0)) {
+                if (markSeen(live.seq)) {
+                  onEvent(live)
+                }
+              }
+            } else {
+              bufferedLive.length = 0
+            }
+          }
+        })()
+      }
+
+      return unsub
+    },
+  }
+}
 
 export function mapLocalRuntimeEvent(
   event: RuntimeEvent,
@@ -156,6 +236,15 @@ export function mapLocalRuntimeEvent(
             type: 'progress',
             data: { stage: 'compaction', state: 'failed' },
           },
+        },
+      ]
+    case 'approval_requested':
+    case 'approval_resolved':
+      return [
+        {
+          type: 'local',
+          channel: 'local',
+          value: { ...base, type: 'session', data: desktopSession },
         },
       ]
     case 'run_finished': {

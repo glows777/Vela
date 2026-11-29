@@ -3,6 +3,7 @@ import type { ImageContent, ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { createCliDispatcher } from '../dispatcher.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
+import { approvePendingCommand } from './approval-prompt.ts'
 import { loginCommand, logoutCommand } from './auth-dialogs.ts'
 import { errorMessage } from './components.ts'
 import { forkCommand, treeCommand } from './session-tree.ts'
@@ -86,6 +87,18 @@ export async function submitInteractiveInput(
       return
     case '/copy':
       await host.copyLastAnswer()
+      return
+    case '/approve':
+      await approvePendingCommand(
+        {
+          runtime: host.runtime,
+          getSession: () => host.session,
+          isShuttingDown: () => false,
+          select: host.select,
+          addNotice: host.addNotice,
+        },
+        args,
+      ).catch((error) => host.addNotice(errorMessage(error), 'error'))
       return
     case '/new':
       await host

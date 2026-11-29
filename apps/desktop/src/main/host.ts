@@ -39,8 +39,12 @@ import {
   MUTATING_REQUEST_METHODS,
   safeUserDataDir,
 } from './runtime-connection.ts'
+import { createReconnectableEventCatchUp } from './runtime-events.ts'
 import { fetchLastRunStatus } from './runtime-history.ts'
-import { handleDesktopRoutineRequest } from './runtime-routines.ts'
+import {
+  handleDesktopRoutineRequest,
+  readDesktopLarkSettings,
+} from './runtime-routines.ts'
 
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
@@ -52,6 +56,7 @@ export interface DesktopHostController {
 
 export async function startHost(): Promise<DesktopHostController> {
   const clientIdTracker = new DesktopClientIdTracker()
+  const eventCatchUp = createReconnectableEventCatchUp()
   const lastRunStatusBySession = new Map<string, string>()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
@@ -119,6 +124,13 @@ export async function startHost(): Promise<DesktopHostController> {
         .catch(() => undefined)
       fallbackTask = firstPage?.messages[0]?.text.trim() || undefined
     }
+    const waitingApproval =
+      record.state === 'waiting_human'
+        ? (await rt.approvals.list(record.id).catch(() => []))[0]
+        : undefined
+    const waitingRunId = !status?.activeRunId
+      ? waitingApproval?.runId
+      : undefined
     const lastRunStatus =
       status?.activeRunId || record.state === 'running'
         ? 'running'
@@ -130,6 +142,8 @@ export async function startHost(): Promise<DesktopHostController> {
         status,
         fallbackTask,
         lastRunStatus,
+        waitingRunId,
+        waitingApproval?.summary,
       ),
       chatId: ownership.chatId,
       channel: ownership.channel,
@@ -146,216 +160,227 @@ export async function startHost(): Promise<DesktopHostController> {
     const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
       const subs: (() => void)[] = []
       subs.push(
-        rt.events.subscribe((event) => {
-          if (event.type === 'run_started') {
-            lastRunStatusBySession.set(event.sessionId, 'running')
-            clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
-          } else if (event.type === 'run_finished') {
-            lastRunStatusBySession.set(event.sessionId, event.status)
-          } else if (event.type === 'session_reset') {
-            lastRunStatusBySession.delete(event.sessionId)
-          }
-          eventChain = eventChain
-            .then(async () => {
-              if (disposed || conn.runtime() !== rt) return
-              const info = await buildDesktopSession(
-                event.sessionId,
-                undefined,
-                rt,
-              )
-              if (!info) return
-              if (info.channel === 'local') {
-                let mappedMsg: Message | undefined
-                let extraClientIds: string[] = []
-                if (event.type === 'message_committed') {
-                  const msgText = extractMessageText(event.message.content)
-                  const rawRole = event.message.role
-                  const msgRole =
-                    rawRole === 'user' ||
-                    rawRole === 'assistant' ||
-                    rawRole === 'tool' ||
-                    rawRole === 'system'
-                      ? rawRole
-                      : null
-                  const baseMsg = {
-                    id: event.messageId,
-                    sessionId: event.sessionId,
-                    runId: event.runId,
-                    kind: event.customType ? 'custom_message' : 'message',
-                    role: msgRole,
-                    text: msgText,
-                    content: event.message.content,
-                    display: event.display,
-                    createdAt: event.timestamp,
+        eventCatchUp.bind(
+          rt,
+          (event) => {
+            if (event.type === 'run_started') {
+              lastRunStatusBySession.set(event.sessionId, 'running')
+              clientIdTracker.onRunStarted(event.runId, event.inboxEventIds)
+            } else if (event.type === 'run_finished') {
+              lastRunStatusBySession.set(event.sessionId, event.status)
+            } else if (
+              event.type === 'approval_resolved' &&
+              event.decision === 'cancelled'
+            ) {
+              lastRunStatusBySession.set(event.sessionId, 'stopped')
+            } else if (event.type === 'session_reset') {
+              lastRunStatusBySession.delete(event.sessionId)
+            }
+            eventChain = eventChain
+              .then(async () => {
+                if (disposed || conn.runtime() !== rt) return
+                const info = await buildDesktopSession(
+                  event.sessionId,
+                  undefined,
+                  rt,
+                )
+                if (!info) return
+                if (info.channel === 'local') {
+                  let mappedMsg: Message | undefined
+                  let extraClientIds: string[] = []
+                  if (event.type === 'message_committed') {
+                    const msgText = extractMessageText(event.message.content)
+                    const rawRole = event.message.role
+                    const msgRole =
+                      rawRole === 'user' ||
+                      rawRole === 'assistant' ||
+                      rawRole === 'tool' ||
+                      rawRole === 'system'
+                        ? rawRole
+                        : null
+                    const baseMsg = {
+                      id: event.messageId,
+                      sessionId: event.sessionId,
+                      runId: event.runId,
+                      kind: event.customType ? 'custom_message' : 'message',
+                      role: msgRole,
+                      text: msgText,
+                      content: event.message.content,
+                      display: event.display,
+                      createdAt: event.timestamp,
+                    }
+                    const visiblePreview = toDesktopMessage(baseMsg)
+                    if (visiblePreview) {
+                      const consumed =
+                        visiblePreview.role === 'user'
+                          ? clientIdTracker.consumeForUserMessage(
+                              event.sessionId,
+                              event.runId,
+                              msgText,
+                              event.messageId,
+                            )
+                          : []
+                      const [firstId, ...restIds] = consumed
+                      extraClientIds = restIds
+                      mappedMsg = firstId
+                        ? { ...visiblePreview, clientMessageId: firstId }
+                        : visiblePreview
+                    }
                   }
-                  const visiblePreview = toDesktopMessage(baseMsg)
-                  if (visiblePreview) {
-                    const consumed =
-                      visiblePreview.role === 'user'
-                        ? clientIdTracker.consumeForUserMessage(
-                            event.sessionId,
-                            event.runId,
-                            msgText,
-                            event.messageId,
-                          )
-                        : []
-                    const [firstId, ...restIds] = consumed
-                    extraClientIds = restIds
-                    mappedMsg = firstId
-                      ? { ...visiblePreview, clientMessageId: firstId }
-                      : visiblePreview
+                  if (
+                    event.type === 'run_started' ||
+                    event.type === 'tool_started' ||
+                    event.type === 'auto_retry_end'
+                  ) {
+                    const pendingTimer = retryTimersBySession.get(
+                      event.sessionId,
+                    )
+                    if (pendingTimer) {
+                      clearTimeout(pendingTimer)
+                      retryTimersBySession.delete(event.sessionId)
+                    }
                   }
+                  for (const desktopEvent of mapLocalRuntimeEvent(
+                    event,
+                    info.chatId,
+                    info.session,
+                    mappedMsg,
+                  )) {
+                    publish(desktopEvent)
+                  }
+                  if (mappedMsg && extraClientIds.length > 0) {
+                    extraClientIds.forEach((extraId, idx) => {
+                      publish({
+                        type: 'local',
+                        channel: 'local',
+                        value: {
+                          version: 1,
+                          id: `evt-${event.seq}-batch-${idx + 1}`,
+                          time: event.timestamp,
+                          ...(info.chatId ? { projectId: info.chatId } : {}),
+                          sessionId: event.sessionId,
+                          ...(event.type === 'message_committed' && event.runId
+                            ? { runId: event.runId }
+                            : {}),
+                          type: 'message',
+                          data: { ...mappedMsg!, clientMessageId: extraId },
+                        },
+                      })
+                    })
+                  }
+                  if (event.type === 'run_finished') {
+                    clientIdTracker.onRunFinished(event.runId)
+                  }
+                  if (event.type === 'auto_retry_start') {
+                    const timer = setTimeout(() => {
+                      if (retryTimersBySession.get(event.sessionId) !== timer) {
+                        return
+                      }
+                      retryTimersBySession.delete(event.sessionId)
+                      if (disposed) return
+                      publish({
+                        type: 'local',
+                        channel: 'local',
+                        value: {
+                          version: 1,
+                          id: `evt-${event.seq}-retry-end`,
+                          time: new Date().toISOString(),
+                          ...(info.chatId ? { projectId: info.chatId } : {}),
+                          sessionId: event.sessionId,
+                          ...(event.runId ? { runId: event.runId } : {}),
+                          type: 'progress',
+                          data: { stage: 'retry', state: 'finished' },
+                        },
+                      })
+                    }, event.delayMs)
+                    timer.unref?.()
+                    retryTimersBySession.set(event.sessionId, timer)
+                  }
+                  return
                 }
-                if (
-                  event.type === 'run_started' ||
-                  event.type === 'tool_started' ||
+
+                if (event.type === 'run_started') {
+                  publish({
+                    type: 'session',
+                    channel: 'lark',
+                    value: {
+                      session: info.session,
+                      run: { type: 'started', runId: event.runId },
+                    },
+                  })
+                } else if (event.type === 'run_finished') {
+                  const outcome =
+                    event.status === 'failed' || event.status === 'interrupted'
+                      ? 'failed'
+                      : event.status === 'stopped'
+                        ? 'stopped'
+                        : event.silent
+                          ? 'silent'
+                          : 'done'
+                  publish({
+                    type: 'session',
+                    channel: 'lark',
+                    value: {
+                      session: info.session,
+                      run: { type: 'finished', runId: event.runId, outcome },
+                    },
+                  })
+                  publish({
+                    type: 'status',
+                    channel: 'lark',
+                    value: {
+                      chatId: info.chatId ?? '',
+                      rootId:
+                        info.session.topic?.rootId ?? info.session.sessionId,
+                      sessionId: info.session.sessionId,
+                      text: '',
+                    },
+                  })
+                } else if (event.type === 'tool_started') {
+                  publish({
+                    type: 'status',
+                    channel: 'lark',
+                    value: {
+                      chatId: info.chatId ?? '',
+                      rootId:
+                        info.session.topic?.rootId ?? info.session.sessionId,
+                      sessionId: info.session.sessionId,
+                      text: event.toolName,
+                    },
+                  })
+                } else if (
+                  event.type === 'tool_finished' ||
                   event.type === 'auto_retry_end'
                 ) {
-                  const pendingTimer = retryTimersBySession.get(event.sessionId)
-                  if (pendingTimer) {
-                    clearTimeout(pendingTimer)
-                    retryTimersBySession.delete(event.sessionId)
-                  }
-                }
-                for (const desktopEvent of mapLocalRuntimeEvent(
-                  event,
-                  info.chatId,
-                  info.session,
-                  mappedMsg,
-                )) {
-                  publish(desktopEvent)
-                }
-                if (mappedMsg && extraClientIds.length > 0) {
-                  extraClientIds.forEach((extraId, idx) => {
-                    publish({
-                      type: 'local',
-                      channel: 'local',
-                      value: {
-                        version: 1,
-                        id: `evt-${event.seq}-batch-${idx + 1}`,
-                        time: event.timestamp,
-                        ...(info.chatId ? { projectId: info.chatId } : {}),
-                        sessionId: event.sessionId,
-                        ...(event.type === 'message_committed' && event.runId
-                          ? { runId: event.runId }
-                          : {}),
-                        type: 'message',
-                        data: { ...mappedMsg!, clientMessageId: extraId },
-                      },
-                    })
+                  publish({
+                    type: 'status',
+                    channel: 'lark',
+                    value: {
+                      chatId: info.chatId ?? '',
+                      rootId:
+                        info.session.topic?.rootId ?? info.session.sessionId,
+                      sessionId: info.session.sessionId,
+                      text: '',
+                    },
+                  })
+                } else if (event.type === 'auto_retry_start') {
+                  publish({
+                    type: 'status',
+                    channel: 'lark',
+                    value: {
+                      chatId: info.chatId ?? '',
+                      rootId:
+                        info.session.topic?.rootId ?? info.session.sessionId,
+                      sessionId: info.session.sessionId,
+                      text: 'Retrying after a transient error',
+                    },
                   })
                 }
-                if (event.type === 'run_finished') {
-                  clientIdTracker.onRunFinished(event.runId)
-                }
-                if (event.type === 'auto_retry_start') {
-                  const timer = setTimeout(() => {
-                    if (retryTimersBySession.get(event.sessionId) !== timer) {
-                      return
-                    }
-                    retryTimersBySession.delete(event.sessionId)
-                    if (disposed) return
-                    publish({
-                      type: 'local',
-                      channel: 'local',
-                      value: {
-                        version: 1,
-                        id: `evt-${event.seq}-retry-end`,
-                        time: new Date().toISOString(),
-                        ...(info.chatId ? { projectId: info.chatId } : {}),
-                        sessionId: event.sessionId,
-                        ...(event.runId ? { runId: event.runId } : {}),
-                        type: 'progress',
-                        data: { stage: 'retry', state: 'finished' },
-                      },
-                    })
-                  }, event.delayMs)
-                  timer.unref?.()
-                  retryTimersBySession.set(event.sessionId, timer)
-                }
-                return
-              }
-
-              if (event.type === 'run_started') {
-                publish({
-                  type: 'session',
-                  channel: 'lark',
-                  value: {
-                    session: info.session,
-                    run: { type: 'started', runId: event.runId },
-                  },
-                })
-              } else if (event.type === 'run_finished') {
-                const outcome =
-                  event.status === 'failed' || event.status === 'interrupted'
-                    ? 'failed'
-                    : event.status === 'stopped'
-                      ? 'stopped'
-                      : event.silent
-                        ? 'silent'
-                        : 'done'
-                publish({
-                  type: 'session',
-                  channel: 'lark',
-                  value: {
-                    session: info.session,
-                    run: { type: 'finished', runId: event.runId, outcome },
-                  },
-                })
-                publish({
-                  type: 'status',
-                  channel: 'lark',
-                  value: {
-                    chatId: info.chatId ?? '',
-                    rootId:
-                      info.session.topic?.rootId ?? info.session.sessionId,
-                    sessionId: info.session.sessionId,
-                    text: '',
-                  },
-                })
-              } else if (event.type === 'tool_started') {
-                publish({
-                  type: 'status',
-                  channel: 'lark',
-                  value: {
-                    chatId: info.chatId ?? '',
-                    rootId:
-                      info.session.topic?.rootId ?? info.session.sessionId,
-                    sessionId: info.session.sessionId,
-                    text: event.toolName,
-                  },
-                })
-              } else if (
-                event.type === 'tool_finished' ||
-                event.type === 'auto_retry_end'
-              ) {
-                publish({
-                  type: 'status',
-                  channel: 'lark',
-                  value: {
-                    chatId: info.chatId ?? '',
-                    rootId:
-                      info.session.topic?.rootId ?? info.session.sessionId,
-                    sessionId: info.session.sessionId,
-                    text: '',
-                  },
-                })
-              } else if (event.type === 'auto_retry_start') {
-                publish({
-                  type: 'status',
-                  channel: 'lark',
-                  value: {
-                    chatId: info.chatId ?? '',
-                    rootId:
-                      info.session.topic?.rootId ?? info.session.sessionId,
-                    sessionId: info.session.sessionId,
-                    text: 'Retrying after a transient error',
-                  },
-                })
-              }
-            })
-            .catch(() => {})
-        }),
+              })
+              .catch(() => {})
+          },
+          () => !disposed && conn.runtime() === rt,
+        ),
       )
 
       subs.push(
@@ -488,6 +513,7 @@ export async function startHost(): Promise<DesktopHostController> {
       const localProjects: LocalProject[] = []
       for (const p of allProjects) {
         if (ctx.larkProjectIds.has(p.id)) continue
+        if (p.config?.cliImplicit === true) continue
         const effectiveLocation =
           p.defaultLocation ??
           (p.cwd ? { environment: 'local', cwd: p.cwd } : undefined)
@@ -705,7 +731,11 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'createRoutine':
         case 'editRoutine':
         case 'cancelRoutine':
-          return handleDesktopRoutineRequest(rt, {}, request)
+          return handleDesktopRoutineRequest(
+            rt,
+            readDesktopLarkSettings(conn.agentDir),
+            request,
+          )
         default:
           throw new Error('Unknown desktop request')
       }

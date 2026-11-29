@@ -129,7 +129,15 @@ export function toDesktopSession(
   status?: SessionStatusInfo,
   fallbackTask?: string,
   lastRunStatus?: string | null,
+  waitingRunId?: string | null,
+  waitingSummary?: string | null,
 ): Session {
+  const effectiveRunId = status?.activeRunId ?? waitingRunId ?? undefined
+  const effectiveWaitingReason =
+    waitingSummary?.trim() ||
+    (session.waitingReason && session.waitingReason !== 'approval'
+      ? session.waitingReason
+      : undefined)
   return {
     channel: ownership.channel,
     sessionId: session.id,
@@ -148,8 +156,10 @@ export function toDesktopSession(
         ? { id: 'lark', name: 'Lark' }
         : { id: 'local-user', name: 'You' },
     updatedAt: session.updatedAt,
-    ...(session.waitingReason ? { waitingReason: session.waitingReason } : {}),
-    ...(status?.activeRunId ? { runId: status.activeRunId } : {}),
+    ...(effectiveWaitingReason
+      ? { waitingReason: effectiveWaitingReason }
+      : {}),
+    ...(effectiveRunId ? { runId: effectiveRunId } : {}),
   }
 }
 
@@ -524,7 +534,15 @@ export async function stopDesktopTarget(
     const status = await runtime.sessions
       .status(target.id)
       .catch(() => undefined)
-    if (!status?.activeRunId || status.activeRunId !== request.runId) {
+    const canStopWaiting =
+      status?.session.state === 'waiting_human' &&
+      (await runtime.approvals.list(target.id).catch(() => [])).some(
+        (a) => a.runId === request.runId,
+      )
+    if (
+      (!status?.activeRunId || status.activeRunId !== request.runId) &&
+      !canStopWaiting
+    ) {
       return false
     }
     return runtime.stop(target.id, 'Stopped by user', {
@@ -561,7 +579,15 @@ export async function stopDesktopTarget(
     const status = await runtime.sessions
       .status(sessionId)
       .catch(() => undefined)
-    if (!status?.activeRunId || status.activeRunId !== request.runId) {
+    const canStopWaiting =
+      status?.session.state === 'waiting_human' &&
+      (await runtime.approvals.list(sessionId).catch(() => [])).some(
+        (a) => a.runId === request.runId,
+      )
+    if (
+      (!status?.activeRunId || status.activeRunId !== request.runId) &&
+      !canStopWaiting
+    ) {
       return false
     }
     return runtime.stop(sessionId, 'Stopped by user', {
@@ -603,6 +629,10 @@ export async function openLocalDesktopProject(
       (p) => p.cwd === canonicalCwd && !larkProjectIds.has(p.id),
     )
     if (existing) {
+      if (existing.config?.cliImplicit === true) {
+        const nextConfig = { ...existing.config, cliImplicit: false }
+        await runtime.projects.update(existing.id, { config: nextConfig })
+      }
       return {
         id: existing.id,
         channel: 'local' as const,

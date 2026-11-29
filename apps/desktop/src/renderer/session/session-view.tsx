@@ -66,11 +66,14 @@ export function SessionView({
 
   const lark = session.channel === 'lark'
   const running = session.state === 'running'
+  const stoppable = running || session.state === 'waiting'
   const stage = running
     ? currentStage(snapshot.progress[session.sessionId])
     : undefined
   const failure = snapshot.failures[session.sessionId]
-  const status = snapshot.statuses[session.sessionId]
+  const status =
+    snapshot.statuses[session.sessionId] ||
+    (session.state === 'waiting' ? session.waitingReason : undefined)
   const messages = visibleMessages(snapshot, session.sessionId).filter(
     (message) => !(message.role === 'system' && message.text === session.task),
   )
@@ -168,7 +171,7 @@ export function SessionView({
               </Button>
             </>
           ) : null}
-          {running && session.runId ? (
+          {stoppable && session.runId ? (
             <Button
               type="button"
               variant="secondary"

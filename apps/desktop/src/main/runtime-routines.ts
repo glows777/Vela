@@ -1,5 +1,27 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { SessionRecord, TimerRecord, VelaRuntime } from '@glows777/vela'
 import type { Request, Routine } from '../shared/bridge.ts'
+
+export function readDesktopLarkSettings(
+  agentDir: string,
+): Record<string, unknown> {
+  try {
+    const configPath = join(agentDir, 'config.json')
+    if (!existsSync(configPath)) return {}
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as {
+      lark?: unknown
+    }
+    return parsed?.lark &&
+      typeof parsed.lark === 'object' &&
+      !Array.isArray(parsed.lark)
+      ? (parsed.lark as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
 import {
   localRoutineInstant,
   nextOccurrence,

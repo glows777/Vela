@@ -19,19 +19,18 @@ import {
   type ThinkingLevel,
 } from '../driver/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
-import { copyToClipboard } from './clipboard.ts'
 import { createCliDispatcher } from './dispatcher.ts'
 import type { CliSessionClient } from './runtime-client.ts'
 import { formatContextFileList, headerSessionLabel } from './status-display.ts'
+import {
+  copyLastAnswerInTui,
+  notifyResumedApprovalsInTui,
+  promptToolApprovalInTui,
+} from './tui/approval-prompt.ts'
 import { ChatLog } from './tui/chat-log.ts'
 import { submitInteractiveInput } from './tui/command-router.ts'
 import { commandCompletions, HOTKEYS } from './tui/commands.ts'
-import {
-  errorMessage,
-  lastAnswer,
-  oneLine,
-  sanitize,
-} from './tui/components.ts'
+import { errorMessage, oneLine, sanitize } from './tui/components.ts'
 import { keyLabel, VelaEditor } from './tui/editor.ts'
 import {
   handleRuntimeDeltaForTui,
@@ -165,6 +164,18 @@ export class InteractiveMode {
             this.tui.requestRender()
           })
           .catch(() => {})
+      },
+      onApprovalRequested: (event) => {
+        void promptToolApprovalInTui(
+          {
+            runtime: this.runtime,
+            getSession: () => this.session,
+            isShuttingDown: () => this.shuttingDown,
+            select: this.select.bind(this),
+            addNotice: this.addNotice.bind(this),
+          },
+          event,
+        )
       },
     }
   }
@@ -341,6 +352,11 @@ export class InteractiveMode {
       this.addNotice(
         `Resumed session ${inspection.name ?? inspection.sessionId}, ${inspection.entries.length} entries`,
         'dim',
+      )
+      await notifyResumedApprovalsInTui(
+        this.runtime,
+        session.id,
+        this.addNotice.bind(this),
       )
     } else if (inspection.parentSession && inspection.branch.length) {
       this.renderHistory(inspection.branch)
@@ -611,29 +627,13 @@ export class InteractiveMode {
     }
   }
 
-  private async copyLastAnswer(): Promise<void> {
-    if (!this.session) return
-    const snap = await this.session.refresh({ includeEntries: true })
-    const msgs = snap.branch.flatMap((e) =>
-      e.type === 'message' ? [e.message] : [],
-    )
-    const text = lastAnswer(msgs)
-    if (!text) {
-      this.addNotice('No answer to copy yet', 'error')
-      return
-    }
-    try {
-      await (
-        this.options.copyToClipboard ??
-        ((value: string) =>
-          copyToClipboard(value, {
-            writeTerminal: (data) => this.terminal.write(data),
-          }))
-      )(text)
-      this.addNotice('Copied the last answer to the clipboard', 'dim')
-    } catch (error) {
-      this.addNotice(errorMessage(error), 'error')
-    }
+  private copyLastAnswer(): Promise<void> {
+    return copyLastAnswerInTui({
+      session: this.session,
+      options: this.options,
+      terminal: this.terminal,
+      addNotice: this.addNotice.bind(this),
+    })
   }
 
   private describeError(error: unknown): string {

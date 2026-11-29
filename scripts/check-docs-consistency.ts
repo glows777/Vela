@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { Glob } from 'bun'
+import { renderPackageReadme } from './build.ts'
 
 const RETIRED_IDENTIFIERS = [
   /\bsessionStorage\b/,
@@ -103,6 +104,7 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   for (const extra of [
     'README.md',
     'packages/vela/README.md',
+    'CONTRIBUTING.md',
     '.skills/verify-vela/SKILL.md',
     '.skills/verify-vela/core.md',
     '.skills/verify-vela/journeys.md',
@@ -309,6 +311,32 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
     ) {
       errors.push(
         'CHANGELOG.md [Unreleased]: must agree with docs/sdk.md and runtime-sdk.ts that createRuntime() hostEnv defaults to {} (#593)',
+      )
+    }
+  }
+
+  const rootReadmePath = join(root, 'README.md')
+  const pkgReadmePath = join(root, 'packages/vela/README.md')
+  if (existsSync(rootReadmePath) && existsSync(pkgReadmePath)) {
+    const [rootReadme, pkgReadme] = await Promise.all([
+      readFile(rootReadmePath, 'utf8'),
+      readFile(pkgReadmePath, 'utf8'),
+    ])
+    if (pkgReadme !== renderPackageReadme(rootReadme)) {
+      errors.push(
+        'packages/vela/README.md: out of sync with root README.md (run `bun run build`)',
+      )
+    }
+    if (/\bknowledge base\b/i.test(rootReadme)) {
+      errors.push('README.md: references removed built-in knowledge base (rag)')
+    }
+  }
+  const contributingPath = join(root, 'CONTRIBUTING.md')
+  if (existsSync(contributingPath)) {
+    const contributing = await readFile(contributingPath, 'utf8')
+    if (/\ball six\b/i.test(contributing)) {
+      errors.push(
+        'CONTRIBUTING.md: references retired multi-package ("all six") workspace',
       )
     }
   }

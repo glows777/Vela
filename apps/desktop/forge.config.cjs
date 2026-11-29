@@ -4,7 +4,8 @@ const { dirname, join } = require('node:path')
 module.exports = {
   packagerConfig: {
     asar: {
-      unpack: '**/.vite/build/{daemon.mjs,photon_rs_bg.wasm,babel.cjs}',
+      unpack:
+        '**/.vite/build/{daemon.mjs,photon_rs_bg.wasm,babel.cjs,guest.cjs}',
     },
     extraResource: [
       'src/assets/fonts/Barlow-LICENSE.txt',

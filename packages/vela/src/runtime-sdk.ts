@@ -33,6 +33,7 @@ import {
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import {
+  checkPendingLarkOutboxDeliveries,
   createLazyRuntimeMcpAdapter,
   createSpecialModelResolver,
   isLarkExtensionDisabled,
@@ -435,34 +436,8 @@ export function createRuntime(
       return reloadConfigInternal(false)
     }
 
-    const hasPendingOutboxDeliveries = (chatId?: string): boolean => {
-      const pending = db.all<{ session_id: string }>(
-        `SELECT session_id FROM outbox WHERE channel = 'lark' AND status IN ('pending', 'sending')`,
-      )
-      if (pending.length === 0) return false
-      if (!chatId) return true
-      const bindingRows = db.all<{
-        session_id: string | null
-        project_id: string | null
-      }>(
-        `SELECT session_id, project_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
-        chatId,
-      )
-      const ownedSessionIds = new Set<string>()
-      const projectIds = new Set<string>()
-      for (const row of bindingRows) {
-        if (row.session_id) ownedSessionIds.add(row.session_id)
-        if (row.project_id) projectIds.add(row.project_id)
-      }
-      for (const projectId of projectIds) {
-        const projectSessions = db.all<{ id: string }>(
-          'SELECT id FROM sessions WHERE project_id = ?',
-          projectId,
-        )
-        for (const s of projectSessions) ownedSessionIds.add(s.id)
-      }
-      return pending.some((row) => ownedSessionIds.has(row.session_id))
-    }
+    const hasPendingOutboxDeliveries = (chatId?: string): boolean =>
+      checkPendingLarkOutboxDeliveries(db, chatId)
 
     let disposing: Promise<void> | undefined
     let settingsApiPromise: Promise<VelaRuntime['settings']> | undefined
@@ -507,15 +482,17 @@ export function createRuntime(
         create: async (input) => engine.projects.create(input),
         update: async (id, patch) => engine.projects.update(id, patch),
         remove: async (id, opts) => {
-          const ownedIds = opts?.deleteSessions
-            ? engine.sessions
-                .list({ projectId: id, includeArchived: true })
-                .map((s) => s.id)
-            : []
-          if (ownedIds.length > 0) {
-            for (const sid of ownedIds) {
+          const projectSessions = engine.sessions
+            .list({ projectId: id, includeArchived: true })
+            .map((s) => s.id)
+          if (opts?.deleteSessions) {
+            for (const sid of projectSessions) {
               await engine.stopSession(sid, 'project_removed').catch(() => {})
               await velaDriver.control.closeSession(sid).catch(() => {})
+            }
+          } else {
+            for (const sid of projectSessions) {
+              velaDriver.control.invalidateSessionResources(sid)
             }
           }
           return engine.projects.remove(id, opts)

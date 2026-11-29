@@ -3721,6 +3721,14 @@ async function packaged(appPath: string) {
       'Packaged app unpacks daemon.mjs for ELECTRON_RUN_AS_NODE=1',
     )
     assert(
+      (
+        await stat(
+          resolve(resources, 'app.asar.unpacked/.vite/build/guest.cjs'),
+        )
+      ).isFile(),
+      'Packaged app unpacks guest.cjs for Docker environments',
+    )
+    assert(
       files.some((file) => file.endsWith('/photon_rs_bg.wasm')),
       'Packaged SDK contains its image decoder',
     )

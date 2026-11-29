@@ -663,12 +663,47 @@ export class TimerScheduler {
     )
     if (!project) return undefined
     if (project.hub_session_id) return project.hub_session_id
-    const latest = this.db.get<{ id: string }>(
-      'SELECT id FROM sessions WHERE project_id = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 1',
+    if (timer.kind !== 'routine') {
+      const latest = this.db.get<{ id: string }>(
+        'SELECT id FROM sessions WHERE project_id = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 1',
+        timer.projectId,
+      )
+      return latest?.id
+    }
+    const routineMetaKey = `project_routine_session:${timer.projectId}`
+    const savedRoutineMeta = this.db.get<{ value_json: string }>(
+      'SELECT value_json FROM kv_meta WHERE key = ?',
+      routineMetaKey,
+    )
+    if (savedRoutineMeta) {
+      try {
+        const parsed = JSON.parse(savedRoutineMeta.value_json) as {
+          sessionId?: unknown
+        }
+        if (typeof parsed.sessionId === 'string') {
+          const existing = this.db.get<{ id: string }>(
+            'SELECT id FROM sessions WHERE id = ? AND project_id = ? AND archived = 0',
+            parsed.sessionId,
+            timer.projectId,
+          )
+          if (existing) return existing.id
+        }
+      } catch {}
+    }
+    const namedRoutineSession = this.db.get<{ id: string }>(
+      "SELECT id FROM sessions WHERE project_id = ? AND archived = 0 AND name = 'Routines' ORDER BY created_at ASC LIMIT 1",
       timer.projectId,
     )
-    if (latest) return latest.id
-    if (timer.kind !== 'routine') return undefined
+    if (namedRoutineSession) {
+      this.db.run(
+        `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        routineMetaKey,
+        JSON.stringify({ sessionId: namedRoutineSession.id }),
+        new Date().toISOString(),
+      )
+      return namedRoutineSession.id
+    }
     const sessionId = randomUUID()
     const now = new Date().toISOString()
     const locationJson =
@@ -678,9 +713,9 @@ export class TimerScheduler {
         : null)
     this.db.run(
       `INSERT INTO sessions (
-         id, project_id, kind, driver, model, thinking_level, location_json,
+         id, project_id, kind, driver, name, model, thinking_level, location_json,
          state, created_at, updated_at
-       ) VALUES (?, ?, 'work', ?, ?, ?, ?, 'idle', ?, ?)`,
+       ) VALUES (?, ?, 'work', ?, 'Routines', ?, ?, ?, 'idle', ?, ?)`,
       sessionId,
       timer.projectId,
       project.default_driver,
@@ -688,6 +723,13 @@ export class TimerScheduler {
       project.default_thinking_level,
       locationJson,
       now,
+      now,
+    )
+    this.db.run(
+      `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      routineMetaKey,
+      JSON.stringify({ sessionId }),
       now,
     )
     return sessionId

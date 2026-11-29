@@ -4,9 +4,9 @@ Vela is a self-hosted AI coworker for your team's group chats. You run it on you
 
 Add Vela to a group chat and it works like a teammate: it answers short questions in the group, opens a topic for each larger task, keeps the topic's progress card up to date, remembers what the group told it and can wake itself on a schedule. Chat platforms plug in through a standard [channel](docs/channels-reference.md) interface; Lark (Feishu) ships built in. Configure your model and channels on a machine you trust and enable the chats you want it in.
 
-Underneath is a general agent you can also use on its own. Give it a task and a working folder, and it reads files, runs commands, edits code and fetches web pages until the task is done. Use it in your terminal, script it with JSON mode, connect over the local daemon socket with `connectRuntime()`, or embed it as an SDK that runs many sessions in one process. Extend it with plain TypeScript [extensions](docs/extensions.md) that add tools, slash commands, model providers and channels, or connect [MCP servers](docs/mcp.md).
+Underneath is a general agent you can also use on its own. Give it a task and a working folder, and it reads files, runs commands, edits code and fetches web pages until the task is done. Use it in your terminal, script it with JSON mode, connect over the local daemon socket with `connectRuntime()`, or embed it as an SDK that runs many sessions in one process. Extend it with plain TypeScript [extensions](docs/extensions.md) that add tools, slash commands and model providers, plug in chat platforms through [`ChannelAdapter`](docs/channels-reference.md), or connect [MCP servers](docs/mcp.md).
 
-The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. Vela adds concurrent sessions, a resident single-writer daemon (`vela daemon`), a standard channel interface with enabled-chat lists, per-chat and per-session `tools`, and built-in memory and knowledge base extensions.
+The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agent loop with no turn limit, and pi's CLI modes and keybindings. Vela adds concurrent sessions, a resident single-writer daemon (`vela daemon`), a standard channel interface with enabled-chat lists, per-chat and per-session `tools`, and built-in memory, web, MCP and background task support.
 
 ## Getting started
 
@@ -95,7 +95,7 @@ See [CLI](docs/cli.md) for flags, run modes and keys.
 - Automating: [JSON mode](docs/json.md), [SDK](docs/sdk.md) (`connectRuntime()`, `createRuntime()`)
 - Serving chats & background service: [channels](docs/channels.md), [deploy `vela daemon`](docs/deploy.md) under a dedicated user with systemd
 - Building on Vela: [SDK](docs/sdk.md), [extensions](docs/extensions.md), [built-in extensions](docs/built-in-extensions.md), [MCP servers](docs/mcp.md), [channel reference](docs/channels-reference.md), [testing](docs/testing.md), [session format](docs/session-format.md)
-- [Security](docs/security.md): Vela runs tools with your permissions and has no sandbox. Read this before running it on untrusted input.
+- [Security](docs/security.md): Vela runs local tools with your permissions by default, and supports isolated Docker execution environments. Read this before running it on untrusted input.
 
 ## Packages
 

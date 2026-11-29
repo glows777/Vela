@@ -20,6 +20,12 @@ const jitiBabel = join(
   'dist',
   'babel.cjs',
 )
+const dockerGuest = join(
+  dirname(velaPackageJson),
+  'dist',
+  'docker',
+  'guest.cjs',
+)
 
 export default defineConfig({
   define: {
@@ -35,6 +41,18 @@ export default defineConfig({
           type: 'asset',
           fileName: 'photon_rs_bg.wasm',
           source: readFileSync(photonWasm),
+        })
+      },
+    },
+    {
+      name: 'docker-guest',
+      apply: 'build',
+      buildStart() {
+        // Docker environments load guest.cjs from the unpacked daemon build directory.
+        this.emitFile({
+          type: 'asset',
+          fileName: 'guest.cjs',
+          source: readFileSync(dockerGuest),
         })
       },
     },

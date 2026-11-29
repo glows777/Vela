@@ -59,6 +59,38 @@ export function isLarkExtensionDisabled(
   return disabled
 }
 
+export function checkPendingLarkOutboxDeliveries(
+  db: VelaDatabase,
+  chatId?: string,
+): boolean {
+  const pending = db.all<{ session_id: string }>(
+    `SELECT session_id FROM outbox WHERE channel = 'lark' AND status IN ('pending', 'sending')`,
+  )
+  if (pending.length === 0) return false
+  if (!chatId) return true
+  const bindingRows = db.all<{
+    session_id: string | null
+    project_id: string | null
+  }>(
+    `SELECT session_id, project_id FROM channel_bindings WHERE channel = 'lark' AND external_id = ?`,
+    chatId,
+  )
+  const ownedSessionIds = new Set<string>()
+  const projectIds = new Set<string>()
+  for (const row of bindingRows) {
+    if (row.session_id) ownedSessionIds.add(row.session_id)
+    if (row.project_id) projectIds.add(row.project_id)
+  }
+  for (const projectId of projectIds) {
+    const projectSessions = db.all<{ id: string }>(
+      'SELECT id FROM sessions WHERE project_id = ?',
+      projectId,
+    )
+    for (const s of projectSessions) ownedSessionIds.add(s.id)
+  }
+  return pending.some((row) => ownedSessionIds.has(row.session_id))
+}
+
 export function createSpecialModelResolver(): ResolveSpecialModelFn {
   return async ({ modelRef, recordPath, fallbackModel }) => {
     const testing = await import('./testing/core/index.ts')

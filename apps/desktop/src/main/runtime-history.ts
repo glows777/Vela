@@ -163,6 +163,10 @@ export class DesktopClientIdTracker {
       }
     }
     if (ids[0]) {
+      if (this.byMessageId.size >= 2000 && !this.byMessageId.has(messageId)) {
+        const oldest = this.byMessageId.keys().next().value
+        if (oldest !== undefined) this.byMessageId.delete(oldest)
+      }
       this.byMessageId.set(messageId, ids[0])
     }
     return ids
@@ -237,25 +241,43 @@ function compareMessagesChronological(
     : a.createdAt.localeCompare(b.createdAt)
 }
 
+interface CachedSessionFailures {
+  afterSeq: number | undefined
+  byId: Map<string, Message>
+}
+
+const sessionFailuresByRuntime = new WeakMap<
+  VelaRuntime,
+  Map<string, CachedSessionFailures>
+>()
+
 async function listAllSessionFailureMessages(
   runtime: VelaRuntime,
   sessionId: string,
   afterFailAt?: { createdAt: string; id: string } | null,
 ): Promise<Message[]> {
   if (afterFailAt === null) return []
-  const byId = new Map<string, Message>()
-  let afterSeq: number | undefined
+  let perRuntime = sessionFailuresByRuntime.get(runtime)
+  if (!perRuntime) {
+    perRuntime = new Map()
+    sessionFailuresByRuntime.set(runtime, perRuntime)
+  }
+  let cached = perRuntime.get(sessionId)
+  if (!cached) {
+    cached = { afterSeq: undefined, byId: new Map() }
+    perRuntime.set(sessionId, cached)
+  }
   while (true) {
     const page: RuntimeEvent[] = await runtime.events
       .list({
         sessionId,
-        ...(afterSeq !== undefined ? { afterSeq } : {}),
+        ...(cached.afterSeq !== undefined ? { afterSeq: cached.afterSeq } : {}),
         limit: 200,
       })
       .catch(() => [])
     for (const evt of page) {
       if (evt.type === 'session_reset') {
-        byId.clear()
+        cached.byId.clear()
         continue
       }
       if (
@@ -264,27 +286,27 @@ async function listAllSessionFailureMessages(
         evt.error
       ) {
         const id = `failed-${evt.runId}`
-        const item: Message = {
+        cached.byId.set(id, {
           id,
           sessionId,
           role: 'assistant',
           text: formatFailedTaskReply(evt.error, evt.errorHint),
           createdAt: evt.timestamp,
-        }
-        if (
-          !afterFailAt ||
-          compareMessagesChronological(item, afterFailAt) > 0
-        ) {
-          byId.set(id, item)
-        }
+        })
       }
     }
-    if (page.length < 200) break
     const lastSeq = page.at(-1)?.seq
-    if (lastSeq === undefined) break
-    afterSeq = lastSeq
+    if (lastSeq !== undefined) cached.afterSeq = lastSeq
+    if (page.length < 200 || lastSeq === undefined) break
   }
-  return [...byId.values()].sort(compareMessagesChronological)
+  const values = [...cached.byId.values()]
+  return (
+    afterFailAt
+      ? values.filter(
+          (item) => compareMessagesChronological(item, afterFailAt) > 0,
+        )
+      : values
+  ).sort(compareMessagesChronological)
 }
 
 const LARK_APP_AUTHOR_NAME = 'Vela app'

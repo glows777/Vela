@@ -1,6 +1,6 @@
 # Vela test reference
 
-How Vela is tested, how to verify a change and how to add tests. Package tests live under `packages/*/test/`, with shared integration tests and helpers under `test/`; anyone (or any agent) picking up the code starts here.
+How Vela is tested, how to verify a change and how to add tests. Package tests live under `packages/vela/test/` and `apps/desktop/test/`, with shared integration tests and helpers under `test/`; anyone (or any agent) picking up the code starts here.
 
 ## Layout
 
@@ -12,19 +12,18 @@ test/
   unit/                 workspace architecture, release and eval-layout contracts, desktop browser-safe helpers
   e2e/                   end-to-end flows: real assembly + faux model
   live/                  real-model smoke tests, skipped by default
-packages/core/src/testing/  core faux, recording, replay and demo support (`@glows777/vela-core/testing`)
-  index.ts               public core testing exports
-  faux.ts                scripted faux model (LanguageModelV4); the CLI's VELA_MODEL=faux: uses it too
-  faux-embedder.ts       deterministic offline embedder
-  test-vela.ts           core-only createTestVela(), no channel or RAG dependency
-  record.ts              recordModel(): records a real model's responses as a faux scenario (the CLI's VELA_RECORD)
-  replay.ts              replayScenario(): reruns a scenario from its recorded inputs
-  demo-model.ts          keyword-driven demo model (VELA_MODEL=mock, for trying the CLI by hand; tests don't use it)
+packages/vela/src/testing/  faux, recording, replay and demo support (`@glows777/vela/testing`)
+  index.ts               public testing exports
+  core/faux.ts           scripted faux model; the CLI's VELA_MODEL=faux: uses it too
+  core/test-vela.ts      createTestVela() test fixture
+  core/record.ts         recordModel(): records a real model's responses as a faux scenario (the CLI's VELA_RECORD)
+  core/replay.ts         replayScenario(): reruns a scenario from its recorded inputs
+  core/demo-model.ts     keyword-driven demo model (VELA_MODEL=mock, for trying the CLI by hand; tests don't use it)
 ```
 
-The umbrella `packages/vela/src/testing/` composes the channel-aware compatibility fixture with optional RAG. `packages/channels/src/testing.ts` provides the channel drain helper. Package unit tests may import their own implementation; cross-package integration tests use public source-mapped exports. `test/support/compat-vela.ts` is privileged test-only inspection of source internals and is never published. Development maps exactly the declared public entries to source, so bare focused tests see edits immediately. Package builds explicitly clear these mappings and consumer checks verify real built exports. Private inspection is test-only source code, never a package export.
+`packages/vela/src/testing/` provides the `@glows777/vela/testing` test helpers, while Runtime/CLI/daemon integration tests drive `createRuntime()`, `connectRuntime()`, and `startDaemonServer()` against real `vela.db` SQLite databases. `test/support/compat-vela.ts` is privileged test-only inspection of source internals and is never published. Development maps the declared public entries to source, so focused tests see edits immediately. Package builds explicitly clear these mappings and consumer checks verify real built exports. Private inspection is test-only source code, never a package export.
 
-`bun run smoke:consumer` builds and packs all six packages with the release packer, then installs each as the only direct Vela dependency in fresh Node and Bun projects outside the workspace. Each typechecks and runs through public exports; core/channels dependency trees reject the four optional heavy integrations. Local registry GETs serve tarballs only: this never publishes packages.
+`bun run smoke:consumer` builds and packs `@glows777/vela` with the release packer, then installs it as the only direct Vela dependency in fresh Node and Bun projects outside the workspace. Each typechecks and runs through public exports (`createRuntime`, `connectRuntime`, `@glows777/vela/extension-api`, `@glows777/vela/testing`, and `vela -p`). Local registry GETs serve tarballs only: this never publishes packages.
 
 ## Running
 
@@ -36,7 +35,7 @@ The umbrella `packages/vela/src/testing/` composes the channel-aware compatibili
 | `bun run test:live` | real model; needs `OPENAI_API_KEY` and `OPENAI_API_MODEL_NAME` | depends on the model |
 | `bun test <file or dir>` | a targeted subset | |
 | `bun run typecheck` | `tsc --noEmit`; must report 0 errors | |
-| `bun run smoke:consumer` | runs `bun run build`, packs all six packages and installs each one alone into an empty Node project (strict NodeNext tsconfig, no @types/bun) and an empty Bun project; in each, type-checks like a consumer and runs it through its public exports (the umbrella also runs `vela -p`). Needs network; CI runs it as its own step (on Node 22.18) | ~1 min |
+| `bun run smoke:consumer` | runs `bun run build`, packs `@glows777/vela` and installs it alone into an empty Node project (strict NodeNext tsconfig, no @types/bun) and an empty Bun project; in each, type-checks like a consumer and runs it through its public exports plus `vela -p`. Needs network; CI runs it as its own step (on Node 22.18) | ~1 min |
 | `bun run lint` | `biome check --error-on-warnings` (formatting, import order, lint); must report 0 errors and 0 warnings (infos don't block); `bun run lint:fix` fixes formatting and imports | |
 
 The suite never touches the network and needs no environment variables, but it needs ripgrep and fd installed: the `grep` / `find` tools run the real `rg` / `fd` (macOS `brew install ripgrep fd`, Ubuntu `apt install ripgrep fd-find`). The test Vela passes no `binDir`, so it only looks on PATH and never downloads. Every test runs in its own temp directory, isolated from the others and removed afterwards.
@@ -53,12 +52,12 @@ CI (`.github/workflows/ci.yml`) runs `bun run test`, `bun run typecheck`, `bun r
 
 Run the layer that matches what you changed; run the full `bun run test` when you touch the agent loop, assembly, events, context management or the CLI entry point.
 
-`e2e/project-settings-location.test.ts` drives actual SDK assembly and CLI resume across projects: declared resources and defaults, denied trust, saved/manual/explicit choices, settings snapshots, and an A → B → A request ledger whose A system prompt and tool list remain byte-identical. This is prefix-stability evidence, not a live provider cache-billing test. `e2e/project-defaults-location.test.ts` adds actual provider routing, saved/manual/explicit defaults, pinned limits and real shell-wrapper selection. `e2e/project-extensions-location.test.ts` covers same-name A/B tools and commands, denied imports, host `ctx.cwd`, shared instance disposal, changed snapshots and refused project provider/channel registration, including an A → B → A request ledger. `e2e/project-mcp-location.test.ts` runs real stdio MCP fixtures for per-project server isolation and shared-scope lifetime. `e2e/project-extensions-frontends.test.ts` drives active-project `/extensions`, a resumed TUI's `/extensions` listing, completion and slash command, and RPC command discovery.
+`e2e/project-settings-location.test.ts` drives actual SDK assembly and CLI resume across projects: declared resources and defaults, denied trust, saved/manual/explicit choices, settings snapshots, and an A → B → A request ledger whose A system prompt and tool list remain byte-identical. This is prefix-stability evidence, not a live provider cache-billing test. `e2e/project-defaults-location.test.ts` adds actual provider routing, saved/manual/explicit defaults, pinned limits and real shell-wrapper selection. `e2e/project-extensions-location.test.ts` covers same-name A/B tools and commands, denied imports, host `ctx.cwd`, shared instance disposal, changed snapshots and refused project provider registration, including an A → B → A request ledger. `e2e/project-mcp-location.test.ts` runs real stdio MCP fixtures for per-project server isolation and shared-scope lifetime. `e2e/project-extensions-frontends.test.ts` drives active-project `/extensions`, a resumed TUI's `/extensions` listing, completion and slash command, and daemon/runtime command discovery.
 
 ## Faux model
 
 ```ts
-import { createFauxModel, fauxText, fauxToolCall, fauxError, fauxStreamError, fauxHang, fauxSummary } from '@glows777/vela-core/testing'
+import { createFauxModel, fauxText, fauxToolCall, fauxError, fauxStreamError, fauxHang, fauxSummary } from '@glows777/vela/testing'
 
 const model = createFauxModel({
   responses: [                                        // main queue, consumed in order by streamText
@@ -206,9 +205,9 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 | e2e/lark-contract | one public naming scheme for `createLarkChannelAdapter`, config, channel and tools; no `feishu` alias or tools |
 | e2e/core-decoupling, e2e/core-entries | see [Core/channel decoupling regressions](#corechannel-decoupling-regressions) |
 | e2e/error-kinds | terminal error kinds through SDK, print, TUI and channels; provider bodies, unchanged retries/raw errors, and no kinds on success or abort |
-| e2e/sdk | the SDK and testing helpers; core doesn't write to the terminal, diagnostics go to the injected logger; without dataDir sessions stay in memory and the temp dir is removed on dispose; custom SessionStorage |
+| e2e/sdk | the Runtime SDK (`createRuntime()`, `connectRuntime()`) and testing helpers; core doesn't write to the terminal, diagnostics go to the injected logger; `ephemeral: true` keeps state in memory and deletes its temp dir on `dispose()` |
 | e2e/session-cwd | SDK A/B working directories for file/search/bash, per-session project instructions and disabled context; session-scoped workspace skills and templates, Vela-wide exports; fork/clone and caller-provided resume cwd |
-| e2e/examples | the runnable examples the docs point to: each `examples/sdk/` script and `examples/rpc-client.ts` (against `vela --mode rpc` with the demo model) runs offline and exits 0 |
+| e2e/examples | the runnable examples the docs point to: each `examples/sdk/` script and `examples/daemon-client.ts` (against `startDaemonServer` with the demo model) runs offline and exits 0 |
 | e2e/tui | submitting a prompt shows the user message, tool blocks (arguments and results) and the streamed answer, with session / model / thinking in the footer; while running, Enter = steer, Alt+Enter = followUp (shown in the queue area), slash commands still run, Esc puts queued messages back in the editor and aborts; a steer typed during streaming is answered in the same run; an extension confirm opens a dialog where the editor is; CLI command output, extension commands and /hotkeys go into the transcript; Ctrl+L picks a model, /thinking picks a level (cursor starts on the current one), Shift+Tab cycles thinking; /name, /new, /resume switch sessions and redraw history; `-r` picks a session before starting; Ctrl+C clears / Ctrl+D quits; Ctrl+B moves a running `bash` call to the background while the footer counts it and `/tasks` lists it |
 | e2e/tui-sdk-warnings | the real OpenAI Responses adapter reports a JSON Schema compatibility warning: interactive mode shows it in the chat log once per session and restores the SDK logger on shutdown; outside interactive mode it still goes through `process.emitWarning` |
 | e2e/custom-provider-setup | Custom provider setup through the real OpenAI Chat Completions, OpenAI Responses and Anthropic Messages adapters with faux HTTP; verification before persistence; headers and model capabilities; final thinking choices; cancellation, failure, retry and reconfiguration preserve existing state; direct optional-input empty-Enter preservation, Escape at both optional fields with no request/write, and invalid-input retry; first prompt and provider/auth reload |
@@ -222,7 +221,7 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 | core: unit/testing/record | record then replay yields the same events; recording errors, broken streams, retries, aborts (hang) and the generate queue |
 | unit/boundary | core modules contain no console, process.stdout/stderr/exit/env or readline |
 | unit/test-isolation | the agent-loop unit tests write nothing into the working directory: rerun in a temp cwd, it stays empty |
-| `<package>`: test/public-api | each package’s public export map matches `packages/<name>/api/public-api.txt`; after changing the public surface run `bun run api:update` |
+| `vela`: test/public-api | `@glows777/vela`’s public export map matches `packages/vela/api/public-api.txt`; after changing the public surface run `bun run api:update` |
 | unit/changelog | CHANGELOG helpers behind `bun run release` and the GitHub release notes: stamping `[Unreleased]`, extracting a version's notes with repo links pointing at the tag, version bumps; the repo changelog has notes for the current version; a candidate retry reads the tag snapshot rather than main after that snapshot's entries are stamped |
 | e2e/tool-interception | awaited tool-call side effects, async block/throw/cancellation, chained input rewrites through hooks/audit/history, and awaited result changes before the next model request |
 | core: unit/security | awaited interception callbacks and extension handler chains, `/hooks` lists registered handler owners |

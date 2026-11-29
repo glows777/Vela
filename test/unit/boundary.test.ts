@@ -20,6 +20,8 @@ const FORBIDDEN: [RegExp, string][] = [
   [/\bprocess\.exit\b/, 'process.exit'],
   [/\bprocess\.env\b/, 'process.env'],
   [/['"]node:readline['"]/, 'node:readline'],
+  [/\bBun\b/, 'Bun global'],
+  [/['"]bun(?::|['"])/, 'bun module'],
 ]
 
 /** Strip comments so prose mentioning process.env and the like is not flagged */
@@ -42,6 +44,25 @@ test('core modules do not write to the terminal, exit, read env or use readline'
       for (const [pattern, name] of FORBIDDEN)
         if (pattern.test(line))
           violations.push(`packages/${path}:${i + 1} uses ${name}`)
+    })
+  }
+  expect(violations).toEqual([])
+})
+
+test('published package sources do not reference Bun globals or bun: modules', async () => {
+  const violations: string[] = []
+  for await (const file of new Bun.Glob('*/src/**/*.ts').scan(SRC)) {
+    const path = file.replaceAll('\\', '/')
+    const lines = stripComments(await Bun.file(join(SRC, file)).text()).split(
+      '\n',
+    )
+    lines.forEach((line, i) => {
+      if (/\bBun\b/.test(line)) {
+        violations.push(`packages/${path}:${i + 1} uses Bun global`)
+      }
+      if (/['"]bun(?::|['"])/.test(line)) {
+        violations.push(`packages/${path}:${i + 1} imports bun module`)
+      }
     })
   }
   expect(violations).toEqual([])

@@ -28,6 +28,7 @@ import { resolveLocation } from './execution/location.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
 import type { ExtensionRunner } from './extensions/runner.ts'
 import type { ExtensionSession } from './extensions/types.ts'
+import { computeLocalResourceSignature } from './local-resource-signature.ts'
 import type { ModelMessage } from './messages.ts'
 import { localDateString } from './prompt/environment.ts'
 import type { SystemPromptBuilder } from './prompt/index.ts'
@@ -250,6 +251,10 @@ export async function prepareSessionSetup(params: {
     location,
     state.options.environments.dataDir,
   )
+  const localDiskSig =
+    location.environment === 'local'
+      ? computeLocalResourceSignature(state.options.agentDir, location.cwd)
+      : null
   const resourceSnapshotKey = JSON.stringify([
     location.environment,
     location.cwd,
@@ -260,6 +265,7 @@ export async function prepareSessionSetup(params: {
     Boolean(override?.noContextFiles),
     Boolean(override?.loadUntrustedContextFiles),
     effectiveEnv,
+    localDiskSig,
   ])
   let cachedSnapshot = state.sessionResourceSnapshots.get(sessionId)
   if (!cachedSnapshot || cachedSnapshot.key !== resourceSnapshotKey) {

@@ -73,6 +73,28 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
     )
   }
 
+  useEffect(() => {
+    let live = true
+    const off = vela.onEvent((event) => {
+      if (!live) return
+      const shouldRefreshAll =
+        (event.type === 'local' && event.value.type === 'run_finished') ||
+        (event.type === 'session' && event.value.run?.type === 'finished') ||
+        (event.type === 'channel' &&
+          event.value.type === 'channel_status' &&
+          event.value.connected)
+      if (!shouldRefreshAll || projects.length === 0) return
+      void Promise.all(projects.map(loadGroup)).then((next) => {
+        if (!live) return
+        setGroups(next)
+      })
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [projects])
+
   const remove = async (group: Group, routine: Routine) => {
     const clear = () =>
       setGroups((current) =>

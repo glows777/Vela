@@ -64,6 +64,15 @@ export function wireInteractiveKeys(
         .catch((error) => host.addNotice(errorMessage(error), 'error'))
     } else if (editor.getText().trimStart().startsWith('!')) {
       editor.setText('')
+    } else {
+      void host.runtime.sessions
+        .status(session.id)
+        .then(async (st) => {
+          if (st.session.state === 'waiting_human') {
+            await host.runtime.stop(session.id, 'Stopped by user')
+          }
+        })
+        .catch((error) => host.addNotice(errorMessage(error), 'error'))
     }
   })
   actions.set('dequeue', () => {

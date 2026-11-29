@@ -22,6 +22,9 @@ export interface InteractiveEventHost {
   setShownError(error: string | undefined): void
   movePendingBash(): void
   onRunFinished(): void
+  onApprovalRequested?(
+    event: Extract<RuntimeEvent, { type: 'approval_requested' }>,
+  ): void
 }
 
 /**
@@ -168,6 +171,10 @@ export function handleRuntimeEventForTui(
       break
     case 'notify':
       host.addNotice(event.message, event.level)
+      break
+    case 'approval_requested':
+      host.statusLine.stop()
+      host.onApprovalRequested?.(event)
       break
     case 'run_finished': {
       host.log.endTurn()

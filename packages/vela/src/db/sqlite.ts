@@ -458,13 +458,16 @@ export function openDatabase(options: OpenDatabaseOptions): VelaDatabase {
     }
   }
 
-  const raw = readonly
-    ? new DatabaseSync(options.path, { readOnly: true })
-    : new DatabaseSync(options.path)
-
+  let raw: DatabaseSync | undefined
   try {
+    raw = readonly
+      ? new DatabaseSync(options.path, { readOnly: true })
+      : new DatabaseSync(options.path)
     return initializeOpenedDatabase(raw, options, isMemory, readonly)
   } catch (error) {
+    try {
+      raw?.close()
+    } catch {}
     // Cleanly checkpointed + closed WAL databases unlink -wal/-shm; readonly open then hits
     // SQLITE_CANTOPEN unless SQLite skips shm creation via immutable=1 when no sidecars exist.
     if (

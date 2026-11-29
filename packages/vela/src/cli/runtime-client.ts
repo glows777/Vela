@@ -52,7 +52,11 @@ export async function ensureCliProject(
     (canonicalCwd !== cwd ? await runtime.projects.getByCwd(cwd) : undefined)
   if (existing) return existing.id
   const name = basename(canonicalCwd) || 'project'
-  const created = await runtime.projects.create({ name, cwd: canonicalCwd })
+  const created = await runtime.projects.create({
+    name,
+    cwd: canonicalCwd,
+    config: { cliImplicit: true },
+  })
   return created.id
 }
 

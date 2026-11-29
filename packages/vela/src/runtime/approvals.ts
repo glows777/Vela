@@ -374,6 +374,18 @@ export function resolveRuntimeApproval(
           `run_handoff_depth:${row.run_id}`,
           `run_input_meta:${row.run_id}`,
         )
+        if (nextRunStatus === 'stopped') {
+          eventBus.append({
+            sessionId: row.session_id,
+            projectId: sessionRow?.project_id ?? null,
+            runId: row.run_id,
+            payload: {
+              type: 'run_finished',
+              runId: row.run_id,
+              status: 'stopped',
+            },
+          })
+        }
       }
     }
     const shouldWake =
