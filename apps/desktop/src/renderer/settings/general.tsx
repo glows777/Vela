@@ -18,6 +18,7 @@ export function General({ settings }: { settings: SettingsState }) {
           </p>
         </div>
       </div>
+      <p className={styles.groupLabel}>Files</p>
       <dl className={styles.rows}>
         <Row label="Vela folder" value={settings.folder} file="VELA_DIR" />
         <Row
@@ -26,6 +27,7 @@ export function General({ settings }: { settings: SettingsState }) {
           file="config.json"
         />
       </dl>
+      <p className={styles.groupLabel}>Lifecycle</p>
       <div className={styles.heading}>
         <Switch
           label="Stop background service when quitting Vela"

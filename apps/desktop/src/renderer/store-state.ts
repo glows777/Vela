@@ -12,6 +12,13 @@ import type { SessionProgress } from './session/progress.ts'
 
 type Progress = SessionProgress
 
+export type LiveFailure = {
+  message: string
+  errorKind?: string
+  runId?: string
+  replyId?: string
+}
+
 export interface Snapshot {
   ready: boolean
   /** What Settings and the setup gate show; absent until the first read. */
@@ -27,7 +34,7 @@ export interface Snapshot {
    * A failed run per session, shown as one card. `replyId` stays hidden while
    * the card is up and comes back if a newer run replaces it.
    */
-  failures: Record<string, { message: string; replyId?: string }>
+  failures: Record<string, LiveFailure>
   /** Replies that repeat a failure the card already shows. */
   hidden: Record<string, true>
   /** The last status line a Lark topic recorded, by session id. */
@@ -322,7 +329,7 @@ export function reconcileLocalMessages(
 export function applyLocalEventState(params: {
   value: Extract<Event, { type: 'local' }>['value']
   snapshot: Snapshot
-  attempts: Map<string, { message: string; replyId?: string }>
+  attempts: Map<string, LiveFailure>
   publish: (change: Partial<Snapshot>) => void
   mergeSessions: (sessions: Session[]) => void
   mergeMessages: (sessionId: string, incoming: Message[]) => void
@@ -395,6 +402,10 @@ export function applyLocalEventState(params: {
             ...snapshot.failures,
             [sessionId!]: {
               message: attempt.message,
+              ...(attempt.errorKind ? { errorKind: attempt.errorKind } : {}),
+              ...((attempt.runId ?? value.runId)
+                ? { runId: attempt.runId ?? value.runId }
+                : {}),
               ...(attempt.replyId ? { replyId: attempt.replyId } : {}),
             },
           }
@@ -409,7 +420,11 @@ export function applyLocalEventState(params: {
   if (value.type === 'error' && sessionId) {
     const session = snapshot.sessions[sessionId]
     if (!session) return
-    attempts.set(sessionId, { message: value.data.message })
+    attempts.set(sessionId, {
+      message: value.data.message,
+      ...(value.data.code ? { errorKind: value.data.code } : {}),
+      ...(value.runId ? { runId: value.runId } : {}),
+    })
   }
 }
 

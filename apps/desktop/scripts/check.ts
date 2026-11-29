@@ -2,8 +2,10 @@ import { builtinModules } from 'node:module'
 import { relative, resolve } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
+import tokens from '../design/tokens.json'
 
 const root = resolve(import.meta.dir, '..')
+const definedTokens = new Set(Object.keys(tokens.tokens))
 for await (const path of new Glob('src/styles/**/*.css').scan(root)) {
   const source = await Bun.file(resolve(root, path)).text()
   for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
@@ -12,6 +14,22 @@ for await (const path of new Glob('src/styles/**/*.css').scan(root)) {
     throw new Error(
       `Unprefixed Vela token ${name} in ${path}. Use --vela-* in design/tokens.json.`,
     )
+  }
+}
+for await (const path of new Glob('src/**/*.css').scan(root)) {
+  const source = await Bun.file(resolve(root, path)).text()
+  const localDeclarations = new Set<string>()
+  for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
+    localDeclarations.add(match[1]!.slice(2))
+  }
+  for (const match of source.matchAll(/var\(\s*(--[\w-]+)/g)) {
+    const varName = match[1]!
+    const key = varName.slice(2)
+    if (!definedTokens.has(key) && !localDeclarations.has(key)) {
+      throw new Error(
+        `Undefined CSS variable ${varName} in ${path}. Define it in design/tokens.json (--vela-*) or locally.`,
+      )
+    }
   }
 }
 const forbidden = new Set([

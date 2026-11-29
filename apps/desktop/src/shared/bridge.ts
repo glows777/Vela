@@ -1,6 +1,15 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 export type Connection = { connected: boolean; error?: string }
 
+export type SessionFailure = {
+  runId: string
+  message: string
+  errorKind?: string
+  errorHint?: string
+  replyId?: string
+  retryText?: string
+}
+
 export type Session = {
   /** The channel that owns it: `local` or `lark`. */
   channel: string
@@ -21,6 +30,7 @@ export type Session = {
   updatedAt: string
   waitingReason?: string
   runId?: string
+  lastFailure?: SessionFailure
 }
 
 /** A folder on this computer, named by its folder. */

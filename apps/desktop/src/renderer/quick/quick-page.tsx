@@ -19,10 +19,12 @@ export function QuickChatPage({
   snapshot,
   panel,
   onPanel,
+  onUpdateKey,
 }: {
   snapshot: Snapshot
   panel: Panel
   onPanel: (panel: Panel) => void
+  onUpdateKey?: () => void
 }) {
   const sessions = quickSessions(snapshot)
   const active =
@@ -50,6 +52,7 @@ export function QuickChatPage({
             onPanel({ open: panel.open, sessionId })
           }
           onDeleted={() => onPanel({ open: panel.open })}
+          onUpdateKey={onUpdateKey}
         />
       ) : (
         <div className={styles.chat}>

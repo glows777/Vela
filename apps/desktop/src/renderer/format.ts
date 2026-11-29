@@ -34,6 +34,47 @@ export const projectNameIsId = (project: Project) =>
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path
 
+export const shortHomePath = (path: string) =>
+  path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
+
+export function formatClock(iso: string): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  return new Intl.DateTimeFormat('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(ts)
+}
+
+export function formatShortTime(iso: string, now = Date.now()): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  const ref = new Date(now)
+  if (
+    d.getFullYear() === ref.getFullYear() &&
+    d.getMonth() === ref.getMonth() &&
+    d.getDate() === ref.getDate()
+  ) {
+    return formatClock(iso)
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+  }).format(ts)
+}
+
+export function isKeyError(message: string, errorKind?: string): boolean {
+  if (errorKind === 'auth') return true
+  if (errorKind && errorKind !== 'failed' && errorKind !== 'unknown') {
+    return false
+  }
+  return /(api[\s_-]?key|unauthorized|authentication|invalid[\s_-]?credential|invalid.*key|\b401\b)/i.test(
+    message,
+  )
+}
+
 const newestFirst = (one: Session, other: Session) =>
   other.updatedAt.localeCompare(one.updatedAt)
 

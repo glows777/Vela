@@ -21,6 +21,7 @@ import {
   applyChannelEventState,
   applyLocalEventState,
   initialSnapshot,
+  type LiveFailure,
   type LocalSendOutcome,
   mergeSessionMessages,
   readDesktopFrame,
@@ -40,7 +41,7 @@ export type { Snapshot }
 let snapshot = initialSnapshot
 const listeners = new Set<() => void>()
 let starting: Promise<void> | undefined
-const attempts = new Map<string, { message: string; replyId?: string }>()
+const attempts = new Map<string, LiveFailure>()
 const complete = new Set<string>()
 const loading = new Map<string, Promise<boolean>>()
 
@@ -567,36 +568,20 @@ export async function startSession(
   const body = text.trim()
   if (!body) return false
   const reportHome = pageError('home')
+  const generation = viewGeneration
+  if (destination === 'quick' || destination.channel === 'local') {
+    return sendInNewLocalSession(
+      destination === 'quick' ? null : destination.id,
+      body,
+      (sessionId) => {
+        if (generation === viewGeneration) openDestination(sessionId)
+      },
+      reportHome,
+    )
+  }
   if (body.length > 100_000) {
     reportHome('Message is too long (maximum 100,000 characters)')
     return false
-  }
-  const generation = viewGeneration
-  if (destination === 'quick' || destination.channel === 'local') {
-    const targetProjectId = destination === 'quick' ? null : destination.id
-    let session: Session
-    try {
-      session = await createSession(targetProjectId, body.slice(0, 60))
-    } catch (cause) {
-      reportHome(errorMessage(cause))
-      return false
-    }
-    const outcome = await sendLocal(
-      targetProjectId,
-      session.sessionId,
-      body,
-      reportHome,
-    )
-    if (outcome === 'rejected') {
-      await deleteSession(session.sessionId, (err) => {
-        if (err) reportHome(err)
-      })
-      return false
-    }
-    if (generation === viewGeneration) {
-      openDestination(session.sessionId)
-    }
-    return true
   }
   return submitLark(
     {
@@ -652,10 +637,20 @@ export async function sendInNewLocalSession(
 ) {
   const body = text.trim()
   if (!body) return false
-  const created = await createSession(projectId, body.slice(0, 60))
+  if (body.length > 100_000) {
+    report('Message is too long (maximum 100,000 characters)')
+    return false
+  }
+  let created: Session
+  try {
+    created = await createSession(projectId, body.slice(0, 60))
+  } catch (cause) {
+    report(errorMessage(cause))
+    return false
+  }
   const outcome = await sendLocal(projectId, created.sessionId, body, report)
   if (outcome === 'rejected') {
-    void deleteSession(created.sessionId, (err) => {
+    await deleteSession(created.sessionId, (err) => {
       if (err) report(err)
     })
     return false

@@ -1,3 +1,4 @@
+import { ArrowRight } from 'lucide-react'
 import { useEffect } from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
@@ -9,6 +10,7 @@ import {
   projectName,
   projectSessions,
   projectTimeline,
+  shortHomePath,
 } from '../format.ts'
 import type { Panel } from '../panel.ts'
 import { SessionPanel } from '../session/session-panel.tsx'
@@ -26,6 +28,21 @@ import { Button } from '../ui/button.tsx'
 import styles from './project-page.module.css'
 import { SessionCard } from './session-card.tsx'
 
+const STARTER_ASKS = [
+  {
+    prompt: 'Summarize what this repository is for and how it is structured.',
+    kind: 'Quick overview',
+  },
+  {
+    prompt: 'Find where tests and build scripts live in this folder.',
+    kind: 'Starts a session',
+  },
+  {
+    prompt: 'Review recent changes or open issues to tackle next.',
+    kind: 'Starts a session',
+  },
+] as const
+
 /**
  * Local projects open directly into the active full-width session with a right session list;
  * Lark groups show the group timeline by default and open Topics full-width with Back.
@@ -35,11 +52,13 @@ export function ProjectPage({
   project,
   panel,
   onPanel,
+  onUpdateKey,
 }: {
   snapshot: Snapshot
   project: Project
   panel: Panel
   onPanel: (panel: Panel) => void
+  onUpdateKey?: () => void
 }) {
   useEffect(() => watchLarkProject(project), [project])
 
@@ -69,11 +88,11 @@ export function ProjectPage({
     const formatLoc = (loc: { environment: string; cwd: string }) =>
       loc.environment === 'local' ? (
         <>
-          Runs in <code>{loc.cwd}</code> on this computer.
+          Runs in <code>{shortHomePath(loc.cwd)}</code> on this computer.
         </>
       ) : (
         <>
-          Runs in <code>{loc.cwd}</code> ({loc.environment}).
+          Runs in <code>{shortHomePath(loc.cwd)}</code> ({loc.environment}).
         </>
       )
     return (
@@ -89,7 +108,7 @@ export function ProjectPage({
               active.isHub ? (
                 <>
                   Legacy project hub history. Sending starts a new work session
-                  in <code>{projectLoc.cwd}</code>.
+                  in <code>{shortHomePath(projectLoc.cwd)}</code>.
                 </>
               ) : (
                 formatLoc(activeLoc)
@@ -100,6 +119,7 @@ export function ProjectPage({
               onPanel({ open: panel.open, sessionId })
             }
             onDeleted={() => onPanel({ open: panel.open })}
+            onUpdateKey={onUpdateKey}
           />
         ) : (
           <div className={styles.chat}>
@@ -108,9 +128,46 @@ export function ProjectPage({
               place={`project:${project.id}`}
               centered
             >
-              <p className={styles.empty}>
-                Start a session in <code>{projectLoc.cwd}</code>.
-              </p>
+              <section className={styles.readyCard}>
+                <p className={styles.readyTitle}>
+                  {projectName(project)} is ready.
+                </p>
+                <p className={styles.empty}>
+                  Start a session in{' '}
+                  <code>{shortHomePath(projectLoc.cwd)}</code>. Ask a short
+                  question or try one below.
+                </p>
+                <div className={styles.trySection}>
+                  <p className={styles.tryLabel}>Try one</p>
+                  <div className={styles.chips}>
+                    {STARTER_ASKS.map((item) => (
+                      <button
+                        key={item.prompt}
+                        type="button"
+                        className={styles.chip}
+                        onClick={() =>
+                          void sendInNewLocalSession(
+                            project.id,
+                            item.prompt,
+                            (sessionId) =>
+                              onPanel({ open: panel.open, sessionId }),
+                            (msg) =>
+                              reportPageError(`project:${project.id}`, msg),
+                          ).catch((cause) =>
+                            reportPageError(`project:${project.id}`, cause),
+                          )
+                        }
+                      >
+                        <span className={styles.chipText}>{item.prompt}</span>
+                        <span className={styles.chipKind}>
+                          {item.kind}
+                          <ArrowRight size={13} aria-hidden="true" />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
             </Conversation>
             <div className={styles.composerDock}>
               <Composer
@@ -169,6 +226,7 @@ export function ProjectPage({
           session={activeTopic}
           project={project}
           onBack={() => onPanel({ open: panel.open })}
+          onUpdateKey={onUpdateKey}
         />
         <SessionPanel
           sessions={topics}
@@ -271,9 +329,9 @@ function LarkOff({
   return (
     <div className={styles.page}>
       <div className={styles.chat}>
-        <section className={styles.empty} role="status">
+        <section className={styles.emptyCard} role="status">
           <h2 className={styles.offTitle}>Lark is off.</h2>
-          <p>
+          <p className={styles.empty}>
             {projectName(project)} is a Lark group, and this app cannot reach
             Lark right now, so it does not read the group or its topics. Local
             projects keep working.
