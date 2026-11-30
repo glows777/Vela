@@ -19,7 +19,7 @@ interface ModelHost {
       focus: Component
     },
   ): Promise<T>
-  renderHeader(modelOk: boolean): void
+  renderBanner(modelOk: boolean): void
   updateBorder(): void
 }
 
@@ -90,7 +90,7 @@ async function switchModel(host: ModelHost, ref: string): Promise<void> {
       `Model: ${info.ref} · thinking: ${host.session.thinkingLevel}`,
       'dim',
     )
-    host.renderHeader(true)
+    host.renderBanner(true)
   } catch (error) {
     host.addNotice(errorMessage(error), 'error')
   }

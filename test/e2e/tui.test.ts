@@ -721,18 +721,51 @@ test('a steer typed while the model streams is answered in the same run', async 
   ])
 })
 
-test('the startup header leaves the extension list to /extensions', async () => {
+test('the startup banner leaves the extension list to /extensions', async () => {
   const t = createTestVela({ extensions: [todo] })
   const tui = await startTui(t.vela)
   await tui.started
 
-  const header = tui.screen()
-  expect(header).toContain('Vela v')
-  expect(header).not.toContain('Extensions:')
+  const banner = tui.screen()
+  expect(banner).toContain('Vela v')
+  expect(banner).not.toContain('Extensions:')
 
   tui.submit('/extensions')
   // The same list is one command away
   await tui.until('[extensions]\n   memory\n     Tools: memory')
+})
+
+test('the startup banner scrolls with the transcript and comes back on PageUp', async () => {
+  // More markdown list rows than the 40-row fake terminal has room for below the dock
+  const answer = Array.from({ length: 80 }, (_, i) => `- row ${i + 1}`)
+    .concat('- THE END')
+    .join('\n')
+  const t = createTestVela({ responses: [fauxText(answer)] })
+  const tui = await startTui(t.vela)
+  await tui.started
+  // The banner is the transcript's first block, so it opens on screen like a pinned header did
+  await tui.viewportUntil('Vela v')
+
+  tui.submit('write the list')
+  await tui.until('THE END')
+  await tui.viewportUntil((rows) => rows.join('\n').includes('THE END'))
+  const bottom = tui.viewport()
+  // The newest output pushed the banner out of view, while the editor and footer stay docked
+  expect(bottom.join('\n')).not.toContain('Vela v')
+  expect(bottom.join('\n')).toMatch(/↑\d/)
+
+  // Scrolling up reaches the banner again (one PageUp is one screen, so a few are needed)
+  const showsBanner = () => tui.viewport().join('\n').includes('Vela v')
+  for (let page = 0; page < 10 && !showsBanner(); page++) {
+    tui.terminal.press(KEYS.pageUp)
+    await Bun.sleep(40)
+  }
+  expect(tui.viewport().join('\n')).toContain('Vela v')
+
+  // Ctrl+End returns to the latest output and follows it again
+  tui.terminal.press(KEYS.ctrlEnd)
+  await tui.viewportUntil((rows) => rows.join('\n').includes('THE END'))
+  expect(tui.viewport().join('\n')).not.toContain('Vela v')
 })
 
 test('slash commands: CLI command output, extension commands and /hotkeys go to the chat', async () => {
