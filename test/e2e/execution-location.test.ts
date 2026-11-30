@@ -937,6 +937,39 @@ test('aborting a user command during session setup starts no session and leaks n
   expect(lifecycle).toEqual([])
 })
 
+test('aborting a user command while session_start runs shuts the session down after the hook finishes', async () => {
+  const lifecycle: string[] = []
+  const entered = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const t = createTestVela({
+    sessionId: 'abort-starting',
+    extensions: [
+      (vela) => {
+        vela.on('session_start', async () => {
+          lifecycle.push('start')
+          entered.resolve()
+          await gate.promise
+          lifecycle.push('registered')
+        })
+        vela.on('session_shutdown', () => {
+          lifecycle.push('shutdown')
+        })
+      },
+    ],
+  })
+  await t.ready()
+  const command = t.runtime.sessions.execBash('abort-starting', 'echo hi')
+  await entered.promise
+  await t.runtime.sessions.abortBash('abort-starting')
+  expect((await command).cancelled).toBe(true)
+  // Dispose while the hook is still running, then let it finish
+  const disposed = t.cleanup()
+  await Bun.sleep(10)
+  gate.resolve()
+  await disposed
+  expect(lifecycle).toEqual(['start', 'registered', 'shutdown'])
+})
+
 test('immediately aborting a default user command prevents its side effect', async () => {
   const dir = tempDir()
   const t = createTestVela({

@@ -10,7 +10,7 @@ export async function sharedSnapshotLoad<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   let cached = cache.get(sessionId)
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
     const shared = cached?.key === key
     if (!cached || !shared) {
       const entry = { key, load: load() }
@@ -23,9 +23,10 @@ export async function sharedSnapshotLoad<T>(
     try {
       return await cached.load
     } catch (error) {
-      // A shared load can fail because its first caller was cancelled: load again once with our own signal
-      if (!shared || attempt > 0 || signal?.aborted) throw error
-      // Join a replacement another waiter already started, if any
+      // Our own load failed, or we were cancelled: report it
+      if (!shared || signal?.aborted) throw error
+      // Another caller's load failed (e.g. it was cancelled): join a replacement
+      // a fellow waiter already started, or start one with our own signal
       const latest = cache.get(sessionId)
       cached = latest !== cached ? latest : undefined
     }

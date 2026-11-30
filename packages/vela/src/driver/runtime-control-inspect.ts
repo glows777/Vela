@@ -279,6 +279,8 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
       const execPromise = (async (): Promise<BashResult> => {
         let prepared: PreparedSessionEnv | undefined
         let setupPromise: Promise<unknown> | undefined
+        // Set once setup runs `session_start`; shutdown must then wait for it to finish
+        let starting = false
         try {
           const row = state.db.get<{ project_id: string | null }>(
             'SELECT project_id FROM sessions WHERE id = ?',
@@ -343,6 +345,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
               })
               // Cancelled while setting up: never start a session nobody will use
               if (controller.signal.aborted) return undefined
+              starting = true
               await prepared.ensureSessionStarted(extView)
               return { env, bg }
             })()
@@ -469,11 +472,18 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
             // Release a lease setup already holds now, even if it is still blocked on
             // the environment; one acquired later is released when setup settles.
             // (releaseSession is idempotent)
-            void prepared?.releaseSession().catch(() => {})
-            void (setupPromise ?? Promise.resolve())
+            if (!starting) void prepared?.releaseSession().catch(() => {})
+            const cleanup = (setupPromise ?? Promise.resolve())
               .catch(() => {})
               .then(() => prepared?.releaseSession())
               .catch(() => {})
+            if (starting) {
+              // `session_start` is running: dispose waits for it, so shutdown runs after it
+              state.activeBashPromises.add(cleanup)
+              void cleanup.finally(() =>
+                state.activeBashPromises.delete(cleanup),
+              )
+            }
           } else {
             await prepared?.releaseSession()
           }
