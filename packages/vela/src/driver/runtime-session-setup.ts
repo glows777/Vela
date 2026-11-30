@@ -63,6 +63,7 @@ import type {
 } from './runtime-types.ts'
 import type { SessionStore } from './session/index.ts'
 import { createSessionPrompt } from './session/prompt-builder.ts'
+import { sharedSnapshotLoad } from './shared-snapshot-load.ts'
 import { ToolRegistry } from './tools/registry.ts'
 
 export type { DriverSharedState }
@@ -261,7 +262,6 @@ export async function prepareSessionSetup(params: {
     Boolean(override?.loadUntrustedContextFiles),
     effectiveEnv,
   ])
-  // Concurrent setups of one session (e.g. overlapping inspections) share one in-flight load.
   const loadSnapshot = async () => {
     const resources = await loadTrustedRuntimeResources({
       db: state.db,
@@ -299,28 +299,13 @@ export async function prepareSessionSetup(params: {
     }
     return { resources, projectSettings }
   }
-  let cachedSnapshot = state.sessionResourceSnapshots.get(sessionId)
-  let snapshot: Awaited<NonNullable<typeof cachedSnapshot>['load']> | undefined
-  for (let attempt = 0; !snapshot; attempt++) {
-    const shared = cachedSnapshot?.key === resourceSnapshotKey
-    if (!shared) {
-      const entry = { key: resourceSnapshotKey, load: loadSnapshot() }
-      cachedSnapshot = entry
-      state.sessionResourceSnapshots.set(sessionId, entry)
-      entry.load.catch(() => {
-        if (state.sessionResourceSnapshots.get(sessionId) === entry)
-          state.sessionResourceSnapshots.delete(sessionId)
-      })
-    }
-    try {
-      snapshot = await cachedSnapshot!.load
-    } catch (error) {
-      // A shared load can fail because its first caller was cancelled: load again once with our own signal
-      if (!shared || attempt > 0 || signal?.aborted) throw error
-      cachedSnapshot = undefined
-    }
-  }
-  const { resources, projectSettings } = snapshot
+  const { resources, projectSettings } = await sharedSnapshotLoad(
+    state.sessionResourceSnapshots,
+    sessionId,
+    resourceSnapshotKey,
+    loadSnapshot,
+    signal,
+  )
   resolvedProjectShellPath = projectSettings?.settings.shellPath
   const effectiveAutoCompaction =
     state.options.explicitAutoCompaction ??

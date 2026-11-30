@@ -445,3 +445,31 @@ test("t.run() reports its own prompt's failure, not a queued follow-up's success
   })
   await expect(t.run('First')).rejects.toThrow('400')
 })
+
+test('t.run() reports a failure of its run after an approval resumes it', async () => {
+  let t!: ReturnType<typeof createTestVela>
+  t = createTestVela({
+    limits: { maxRetries: 0 },
+    responses: [
+      fauxToolCall('bash', { command: 'echo hi' }),
+      fauxError('400 Bad Request'),
+    ],
+    toolApprovalCheck: (toolName) =>
+      toolName === 'bash' ? { requireApproval: true } : undefined,
+  })
+  const unsub = t.runtime.events.subscribe((event) => {
+    if (event.type !== 'run_finished' || event.status !== 'waiting_human')
+      return
+    void t.runtime.approvals.list(t.sessionId).then(([approval]) =>
+      t.runtime.approvals.resolve({
+        approvalId: approval!.id,
+        decision: 'approved',
+      }),
+    )
+  })
+  try {
+    await expect(t.run('go')).rejects.toThrow('400')
+  } finally {
+    unsub()
+  }
+})

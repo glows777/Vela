@@ -389,3 +389,52 @@ test('a command that finishes while a tool waits for approval is saved durably a
     rmSync(t.cwd, { recursive: true, force: true })
   }
 })
+
+test('commands queued during an approval keep their order and are dropped by a reset', async () => {
+  const approvalFixture = () =>
+    createTestVela({
+      responses: [
+        fauxToolCall('bash', { command: 'echo tool' }),
+        fauxText('tool done'),
+        (req) => fauxText(JSON.stringify(req.prompt)),
+      ],
+      toolApprovalCheck: (toolName) =>
+        toolName === 'bash' ? { requireApproval: true } : undefined,
+    })
+  const resolveApproval = async (t: ReturnType<typeof createTestVela>) => {
+    const [approval] = await t.runtime.approvals.list(t.sessionId)
+    await t.runtime.approvals.resolve({
+      approvalId: approval!.id,
+      decision: 'approved',
+    })
+    await t.runtime.waitForIdle(t.sessionId)
+  }
+
+  // Order: a result queued during the approval stays ahead of a later idle command
+  const ordered = approvalFixture()
+  await ordered.run('go')
+  await execBash(ordered, 'printf earlier')
+  await resolveApproval(ordered)
+  await execBash(ordered, 'printf later')
+  const outputs = (await entries(ordered))
+    .filter((e) => e.type === 'bash_execution')
+    .map((e) => (e.type === 'bash_execution' ? e.output : ''))
+  expect(outputs).toEqual(['earlier', 'later'])
+  await ordered.run('next')
+  await ordered.cleanup()
+
+  // Reset: a result queued before the reset never reaches the fresh conversation
+  const reset = createTestVela({
+    responses: [
+      fauxToolCall('bash', { command: 'echo tool' }),
+      (req) => fauxText(JSON.stringify(req.prompt)),
+    ],
+    toolApprovalCheck: (toolName) =>
+      toolName === 'bash' ? { requireApproval: true } : undefined,
+  })
+  await reset.run('go')
+  await execBash(reset, 'printf stale-output')
+  await reset.runtime.sessions.reset(reset.sessionId)
+  await reset.run('clean prompt')
+  expect(reset.lastAssistantText()).not.toContain('stale-output')
+})

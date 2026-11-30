@@ -374,10 +374,13 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
           e.inboxEventIds?.includes(eventId) === true,
       )?.runId
       const finished = runId
-        ? recent.find(
-            (e): e is Extract<RuntimeEvent, { type: 'run_finished' }> =>
-              e.type === 'run_finished' && e.runId === runId,
-          )
+        ? recent
+            .filter(
+              (e): e is Extract<RuntimeEvent, { type: 'run_finished' }> =>
+                e.type === 'run_finished' && e.runId === runId,
+            )
+            // A run resumed after an approval finishes again under the same id
+            .at(-1)
         : undefined
       if (finished?.status === 'failed') {
         throw new Error(finished.error ?? 'Run failed')

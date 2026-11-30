@@ -1,4 +1,5 @@
 import type { VelaDatabase } from '../db/index.ts'
+import { readPendingBash, writePendingBash } from '../runtime/pending-bash.ts'
 import type { ModelMessage } from './messages.ts'
 import {
   type BashExecutionEntry,
@@ -12,16 +13,6 @@ export type PendingBashEntry = Omit<
   'id' | 'parentId' | 'timestamp'
 >
 
-const pendingKey = (sessionId: string) => `pending_bash:${sessionId}`
-
-function readPending(db: VelaDatabase, sessionId: string): PendingBashEntry[] {
-  const row = db.get<{ value_json: string }>(
-    'SELECT value_json FROM kv_meta WHERE key = ?',
-    pendingKey(sessionId),
-  )
-  return row ? (JSON.parse(row.value_json) as PendingBashEntry[]) : []
-}
-
 /**
  * Durably queues a finished `!` command for a session that is running or waiting for tool
  * results (e.g. an approval), so the result survives a restart before the next turn attaches it.
@@ -32,15 +23,9 @@ export function queuePendingBash(
   entry: PendingBashEntry,
 ): void {
   db.transaction(() => {
-    const list = readPending(db, sessionId)
+    const list = readPendingBash<PendingBashEntry>(db, sessionId)
     list.push(entry)
-    db.run(
-      `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-      pendingKey(sessionId),
-      JSON.stringify(list),
-      new Date().toISOString(),
-    )
+    writePendingBash(db, sessionId, list)
   })
 }
 
@@ -54,9 +39,9 @@ export function appendPendingBash(
   store: SessionStore,
 ): ModelMessage[] {
   return store.runInTransaction(() => {
-    const list = readPending(db, sessionId)
+    const list = readPendingBash<PendingBashEntry>(db, sessionId)
     if (list.length === 0) return []
-    db.run('DELETE FROM kv_meta WHERE key = ?', pendingKey(sessionId))
+    writePendingBash(db, sessionId, [])
     return list.flatMap((entry) => {
       const msg = entry.excludeFromContext
         ? undefined

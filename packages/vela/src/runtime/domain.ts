@@ -6,6 +6,7 @@ import {
   ChannelBindingStore,
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
+import { clearPendingBash } from './pending-bash.ts'
 
 export { ChannelBindingStore, type UpsertChannelBindingInput }
 
@@ -674,6 +675,7 @@ export class SessionStoreControl {
         )
       }
       const cleaned = cleanupSessionMetadataInTx(this.db, id)
+      clearPendingBash(this.db, id)
       const res = this.db.run('DELETE FROM sessions WHERE id = ?', id)
       return {
         deleted: res.changes > 0,
@@ -713,6 +715,7 @@ export class SessionStoreControl {
         now,
         id,
       )
+      clearPendingBash(this.db, id)
       return this.get(id)!
     })
   }

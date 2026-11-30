@@ -5,7 +5,7 @@ import { THINKING_LEVELS } from '../providers/models/index.ts'
 import { listPendingUserInboxTexts } from '../runtime/control-inbox.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import type { ModelMessage } from './messages.ts'
-import { queuePendingBash } from './pending-bash.ts'
+import { appendPendingBash, queuePendingBash } from './pending-bash.ts'
 import { createRuntimeBackgroundController } from './runtime-background.ts'
 import {
   createExtensionSessionView,
@@ -452,7 +452,11 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
                   role: 'user',
                   content: bashExecutionToText(entry as BashExecutionEntry),
                 } satisfies ModelMessage)
-            latestStore.appendBashExecution(entry, msg)
+            latestStore.runInTransaction(() => {
+              // Older results queued while the session was busy go first, keeping completion order
+              appendPendingBash(state.db, sessionId, latestStore)
+              latestStore.appendBashExecution(entry, msg)
+            })
             await latestStore.flush()
           }
           return result
@@ -462,7 +466,10 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
             state.activeBash.delete(sessionId)
           }
           if (controller.signal.aborted) {
-            // Setup may still be running; release whatever lease it ends up holding
+            // Release a lease setup already holds now, even if it is still blocked on
+            // the environment; one acquired later is released when setup settles.
+            // (releaseSession is idempotent)
+            void prepared?.releaseSession().catch(() => {})
             void (setupPromise ?? Promise.resolve())
               .catch(() => {})
               .then(() => prepared?.releaseSession())
