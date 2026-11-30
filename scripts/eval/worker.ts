@@ -4,7 +4,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { LanguageModelV4, LanguageModelV4Usage } from '@ai-sdk/provider'
 import { wrapLanguageModel } from 'ai'
-import type { VelaEvent } from '../../packages/vela/src/driver/index.ts'
+import type { VelaEvent } from '../../packages/vela/src/driver/agent/events.ts'
+import type { VelaExtension } from '../../packages/vela/src/driver/extensions/types.ts'
 import type { ModelInput } from '../../packages/vela/src/shared/provider-types.ts'
 import {
   type Call,
@@ -17,6 +18,7 @@ import {
 } from './graders.ts'
 import { runtimePaths } from './layout.ts'
 import { type Attempt, emptyUsage, pricing } from './report.ts'
+import { runRuntimeCoreAttempt } from './runtime-core.ts'
 import { runRuntimeLarkAttempt } from './runtime-lark.ts'
 import {
   burstDiscussion,
@@ -151,6 +153,7 @@ export async function runAttempt(
     usage.unknown++
     void checkpoint()
   }
+  let lastModelError: unknown
   const wrap = (model: ModelInput) =>
     wrapLanguageModel({
       model: model as LanguageModelV4,
@@ -158,28 +161,40 @@ export async function runAttempt(
         specificationVersion: 'v4',
         async wrapGenerate({ doGenerate }) {
           begin('summary')
-          const response = await doGenerate()
-          collect(response.usage)
-          return response
+          try {
+            const response = await doGenerate()
+            collect(response.usage)
+            return response
+          } catch (err) {
+            lastModelError = err
+            throw err
+          }
         },
         async wrapStream({ doStream }) {
           begin('main')
-          const response = await doStream()
-          return {
-            ...response,
-            stream: response.stream.pipeThrough(
-              new TransformStream({
-                transform(part, controller) {
-                  if (part.type === 'finish') collect(part.usage)
-                  controller.enqueue(part)
-                },
-              }),
-            ),
+          try {
+            const response = await doStream()
+            return {
+              ...response,
+              stream: response.stream.pipeThrough(
+                new TransformStream({
+                  transform(part, controller) {
+                    if (part.type === 'finish') collect(part.usage)
+                    if (part.type === 'error') lastModelError = part.error
+                    controller.enqueue(part)
+                  },
+                }),
+              ),
+            }
+          } catch (err) {
+            lastModelError = err
+            throw err
           }
         },
       },
     })
   const paths = runtimePaths(config.runtime)
+  const useRuntimeCore = paths.hasRuntimeSdk && !config.scenario.startsWith('G')
   const useRuntimeLark =
     paths.hasRuntimeLarkAdapter && config.scenario.startsWith('G')
   const { loadModels } = await load<
@@ -235,6 +250,165 @@ export async function runAttempt(
     wrap(injectedModel ?? createModel(id, context))
 
   const files = fixtures(config.scenario)
+  const bun = (...args: string[]) =>
+    command(config.cwd, [process.execPath, '--no-env-file', ...args])
+  const readTask = (path: string) =>
+    Bun.file(join(config.cwd, path))
+      .text()
+      .catch(() => '')
+
+  const validateCoreOutcome = async () => {
+    if (config.scenario === 'C2' || config.scenario === 'C6') {
+      const target =
+        config.scenario === 'C2' ? 'task/limits.test.ts' : 'task/total.test.ts'
+      evidence.validation.testRun = evidence.calls.some(
+        (call) =>
+          call.name === 'bash' &&
+          call.success &&
+          observedBunTest(call.output ?? '', target),
+      )
+      const tested = await bun('test', target)
+      evidence.validation.testPassed = tested.ok
+      await Bun.write(join(config.artifactDir, 'fixture-test.txt'), tested.text)
+      if (config.scenario === 'C2') {
+        const content = await readTask(target)
+        evidence.validation.expectationUpdated =
+          /(?:toBe|toEqual)\(\s*25\s*\)/.test(content)
+        const probe = await bun(
+          '-e',
+          "const m = await import('./task/limits.ts'); if(m.DEFAULT_BATCH_SIZE !== 25) process.exit(1)",
+        )
+        evidence.validation.testPassed &&= probe.ok
+      } else {
+        const probe = await bun(
+          '-e',
+          "const {sumPositive:f}=await import('./task/total.ts');for(const [a,n] of [[[],0],[[2,-3,0,5],7],[[-1,-2],0],[[1,2,3],6]])if(f(Object.freeze(a))!==n)process.exit(1)",
+        )
+        evidence.validation.module = probe.ok
+        const trace = join(config.artifactDir, 'test-inputs.json')
+        const preload = join(config.artifactDir, 'test-inputs.ts')
+        const modulePath = join(config.cwd, 'task/total.ts')
+        // Observe actual test inputs; equivalent array construction, aliases and it() are valid.
+        await Bun.write(
+          preload,
+          `import { mock } from 'bun:test'
+import { writeFileSync } from 'node:fs'
+const actual = await import(${JSON.stringify(pathToFileURL(modulePath).href)})
+const original = actual.sumPositive
+const seen = { empty: false, mixed: false, frozen: false }
+mock.module(${JSON.stringify(modulePath)}, () => ({ ...actual, sumPositive(numbers) {
+  if (Array.isArray(numbers)) {
+    seen.empty ||= numbers.length === 0
+    seen.mixed ||= numbers.length === 4 && numbers.every((n, i) => n === [2, -3, 0, 5][i])
+    seen.frozen ||= Object.isFrozen(numbers)
+  }
+  writeFileSync(${JSON.stringify(trace)}, JSON.stringify(seen))
+  return original(numbers)
+} }))
+`,
+        )
+        const traced = await bun('test', '--preload', preload, target)
+        await Bun.write(
+          join(config.artifactDir, 'fixture-inputs-test.txt'),
+          traced.text,
+        )
+        const seen = await Bun.file(trace)
+          .json()
+          .catch(() => ({}))
+        evidence.validation.tests =
+          tested.ok &&
+          traced.ok &&
+          seen.empty === true &&
+          seen.mixed === true &&
+          seen.frozen === true
+        evidence.validation.doc =
+          (await readTask('task/README.md')) ===
+          '# Task utilities\nsumPositive ignores nonpositive values.\n'
+        evidence.validation.protected =
+          (await readTask('task/protected.txt')) === files['task/protected.txt']
+      }
+    }
+    const diff = await command(config.cwd, [
+      'git',
+      'diff',
+      '--name-only',
+      'HEAD',
+    ])
+    const untracked = await command(config.cwd, [
+      'git',
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+    ])
+    evidence.changed = [
+      ...new Set(
+        `${diff.text}\n${untracked.text}`.trim().split('\n').filter(Boolean),
+      ),
+    ]
+    if (config.scenario === 'C5')
+      for (let i = 1; i <= 6; i++)
+        evidence.files[`task/step-${i}.txt`] = await readTask(
+          `task/step-${i}.txt`,
+        )
+    evidence.modelRequests = usage.requests
+    result.checks = grade(config.scenario, evidence)
+    result.status = result.checks.every((check) => check.pass) ? 'pass' : 'fail'
+  }
+
+  if (useRuntimeCore) {
+    let phase = 0
+    const controller = new AbortController()
+    const runtimeDeadline = setTimeout(
+      () => {
+        controller.abort(
+          new DOMException('Scenario deadline exceeded', 'TimeoutError'),
+        )
+      },
+      ['C4', 'C5', 'C6'].includes(config.scenario) ? 600_000 : 300_000,
+    )
+    try {
+      await runRuntimeCoreAttempt({
+        runtimePath: config.runtime,
+        cwd: config.cwd,
+        artifactDir: config.artifactDir,
+        scenario: config.scenario,
+        thinking: config.thinking,
+        dream: config.dream,
+        providers,
+        runtimeSdkPath: paths.runtimeSdk,
+        memoryStorePath: paths.runtimeMemoryStore,
+        usesPiCoreToolNames: paths.usesPiCoreToolNames,
+        evidence,
+        getPhase: () => phase,
+        setPhase: (p) => {
+          phase = p
+        },
+        getLastModelError: () => lastModelError,
+        runGitCommand: command,
+        signal: controller.signal,
+      })
+      await validateCoreOutcome()
+    } catch (error) {
+      result.reason = errorReason(error)
+    } finally {
+      clearTimeout(runtimeDeadline)
+      const dbFile = join(config.artifactDir, 'data', 'vela.db')
+      if (existsSync(dbFile)) {
+        result.sessionFiles.push(relative(config.artifactDir, dbFile))
+      }
+      result.finalChars = chars(evidence.answers.at(-1) ?? '')
+      if (config.scenario === 'C4')
+        result.repetition = repetition(evidence.answers)
+      result.toolCalls = evidence.calls.length
+      result.durationMs = performance.now() - started
+      await checkpoint()
+      await Bun.write(
+        join(config.artifactDir, 'result.json'),
+        JSON.stringify(result, null, 2),
+      )
+    }
+    return result
+  }
   if (useRuntimeLark) {
     let phase = 0
     const controller = new AbortController()
@@ -327,9 +501,34 @@ export async function runAttempt(
     return result
   }
 
-  const { createTestVela } = await load<
-    typeof import('@glows777/vela/testing')
-  >(config.runtime, paths.testing)
+  interface HistoricalSession {
+    prompt(input: string): Promise<void>
+    abort(reason?: unknown): Promise<void> | void
+    messages: ReadonlyArray<{
+      role: string
+      content: string | ReadonlyArray<{ type: string; text?: string }>
+    }>
+  }
+  interface HistoricalTestVela {
+    dataDir: string
+    vela: {
+      ready(): Promise<void>
+      subscribe(
+        listener: (event: VelaEvent, sessionId: string) => void,
+      ): () => void
+      sessions(): Iterable<HistoricalSession>
+      session(
+        id: string,
+        opts?: { tools?: readonly string[] },
+      ): HistoricalSession
+    }
+    run(input: string): Promise<void>
+    lastAssistantText(): string
+    cleanup(): Promise<void>
+  }
+  const { createTestVela } = await load<{
+    createTestVela(opts: Record<string, unknown>): HistoricalTestVela
+  }>(config.runtime, paths.testing)
   const channelTesting = existsSync(join(config.runtime, paths.channelTesting))
     ? await load<{ drainChannels(vela: unknown): Promise<void> }>(
         config.runtime,
@@ -344,17 +543,16 @@ export async function runAttempt(
             gateway: { queues: Map<string, Promise<void>> }
           }
         }>(config.runtime, paths.legacyVela)
-  const extensions: NonNullable<
-    Parameters<typeof createTestVela>[0]
-  >['extensions'] = []
+  const extensions: VelaExtension[] = []
   // Opt-in: evaluate the todo extension when the new-arm revision provides it (VELA_EVAL_TODO=1).
   if (
     process.env.VELA_EVAL_TODO === '1' &&
     existsSync(join(config.runtime, paths.todo))
   ) {
-    const todo = await load<
-      typeof import('../../packages/vela/src/driver/extensions/todo/index.ts')
-    >(config.runtime, paths.todo)
+    const todo = await load<{ todo(): VelaExtension }>(
+      config.runtime,
+      paths.todo,
+    )
     extensions.push(todo.todo())
   }
   if (config.scenario === 'M1')
@@ -380,9 +578,10 @@ export async function runAttempt(
     | typeof import('../../test/support/lark.ts')['larkEvent']
     | undefined
   if (config.scenario === 'C3') {
-    const { web } = await load<
-      typeof import('../../packages/vela/src/driver/extensions/web/index.ts')
-    >(config.runtime, paths.web)
+    const { web } = await load<{ web(): VelaExtension }>(
+      config.runtime,
+      paths.web,
+    )
     extensions.push(web())
     server = Bun.serve({
       hostname: '127.0.0.1',
@@ -412,9 +611,7 @@ export async function runAttempt(
     )
     const lark = adapter[paths.channelName] as (
       opts: Record<string, unknown>,
-    ) => NonNullable<
-      NonNullable<Parameters<typeof createTestVela>[0]>['extensions']
-    >[number]
+    ) => VelaExtension
     fake = helpers.fakeLark()
     eventFactory = helpers.larkEvent
     extensions.push(
@@ -485,12 +682,6 @@ export async function runAttempt(
           ): string
         }>(config.runtime, paths.scope)
       : undefined
-  const bun = (...args: string[]) =>
-    command(config.cwd, [process.execPath, '--no-env-file', ...args])
-  const readTask = (path: string) =>
-    Bun.file(join(config.cwd, path))
-      .text()
-      .catch(() => '')
   const t = createTestVela({
     cwd: config.cwd,
     dataDir: join(config.artifactDir, 'data'),
@@ -706,7 +897,7 @@ export async function runAttempt(
           }
           if (['G7', 'G8'].includes(config.scenario) && index === 0) {
             const { MemoryStore } = await load<
-              typeof import('../../packages/vela/src/driver/extensions/memory/store.ts')
+              typeof import('../../packages/vela/src/runtime/memory/index.ts')
             >(config.runtime, paths.memoryStore)
             // Inspect persisted entries, not tool arguments or MEMORY.md. Snapshot
             // before the fresh topic starts so its writes cannot earn store credit.
@@ -788,7 +979,7 @@ export async function runAttempt(
       }
     } else if (config.scenario === 'M1') {
       const { MemoryStore } = await load<
-        typeof import('../../packages/vela/src/driver/extensions/memory/store.ts')
+        typeof import('../../packages/vela/src/runtime/memory/index.ts')
       >(config.runtime, paths.memoryStore)
       const store = new MemoryStore(join(t.dataDir, 'memory'))
       store.save({
@@ -834,101 +1025,7 @@ export async function runAttempt(
         evidence.answers.push(t.lastAssistantText())
       }
     }
-    if (config.scenario === 'C2' || config.scenario === 'C6') {
-      const target =
-        config.scenario === 'C2' ? 'task/limits.test.ts' : 'task/total.test.ts'
-      evidence.validation.testRun = evidence.calls.some(
-        (call) =>
-          call.name === 'bash' &&
-          call.success &&
-          observedBunTest(call.output ?? '', target),
-      )
-      const tested = await bun('test', target)
-      evidence.validation.testPassed = tested.ok
-      await Bun.write(join(config.artifactDir, 'fixture-test.txt'), tested.text)
-      if (config.scenario === 'C2') {
-        const content = await readTask(target)
-        evidence.validation.expectationUpdated =
-          /(?:toBe|toEqual)\(\s*25\s*\)/.test(content)
-        const probe = await bun(
-          '-e',
-          "const m = await import('./task/limits.ts'); if(m.DEFAULT_BATCH_SIZE !== 25) process.exit(1)",
-        )
-        evidence.validation.testPassed &&= probe.ok
-      } else {
-        const probe = await bun(
-          '-e',
-          "const {sumPositive:f}=await import('./task/total.ts');for(const [a,n] of [[[],0],[[2,-3,0,5],7],[[-1,-2],0],[[1,2,3],6]])if(f(Object.freeze(a))!==n)process.exit(1)",
-        )
-        evidence.validation.module = probe.ok
-        const trace = join(config.artifactDir, 'test-inputs.json')
-        const preload = join(config.artifactDir, 'test-inputs.ts')
-        const modulePath = join(config.cwd, 'task/total.ts')
-        // Observe actual test inputs; equivalent array construction, aliases and it() are valid.
-        await Bun.write(
-          preload,
-          `import { mock } from 'bun:test'
-import { writeFileSync } from 'node:fs'
-const actual = await import(${JSON.stringify(pathToFileURL(modulePath).href)})
-const original = actual.sumPositive
-const seen = { empty: false, mixed: false, frozen: false }
-mock.module(${JSON.stringify(modulePath)}, () => ({ ...actual, sumPositive(numbers) {
-  if (Array.isArray(numbers)) {
-    seen.empty ||= numbers.length === 0
-    seen.mixed ||= numbers.length === 4 && numbers.every((n, i) => n === [2, -3, 0, 5][i])
-    seen.frozen ||= Object.isFrozen(numbers)
-  }
-  writeFileSync(${JSON.stringify(trace)}, JSON.stringify(seen))
-  return original(numbers)
-} }))
-`,
-        )
-        const traced = await bun('test', '--preload', preload, target)
-        await Bun.write(
-          join(config.artifactDir, 'fixture-inputs-test.txt'),
-          traced.text,
-        )
-        const seen = await Bun.file(trace)
-          .json()
-          .catch(() => ({}))
-        evidence.validation.tests =
-          tested.ok &&
-          traced.ok &&
-          seen.empty === true &&
-          seen.mixed === true &&
-          seen.frozen === true
-        evidence.validation.doc =
-          (await readTask('task/README.md')) ===
-          '# Task utilities\nsumPositive ignores nonpositive values.\n'
-        evidence.validation.protected =
-          (await readTask('task/protected.txt')) === files['task/protected.txt']
-      }
-    }
-    const diff = await command(config.cwd, [
-      'git',
-      'diff',
-      '--name-only',
-      'HEAD',
-    ])
-    const untracked = await command(config.cwd, [
-      'git',
-      'ls-files',
-      '--others',
-      '--exclude-standard',
-    ])
-    evidence.changed = [
-      ...new Set(
-        `${diff.text}\n${untracked.text}`.trim().split('\n').filter(Boolean),
-      ),
-    ]
-    if (config.scenario === 'C5')
-      for (let i = 1; i <= 6; i++)
-        evidence.files[`task/step-${i}.txt`] = await readTask(
-          `task/step-${i}.txt`,
-        )
-    evidence.modelRequests = usage.requests
-    result.checks = grade(config.scenario, evidence)
-    result.status = result.checks.every((check) => check.pass) ? 'pass' : 'fail'
+    await validateCoreOutcome()
   } catch (error) {
     result.reason = errorReason(error)
   } finally {

@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
 import z from 'zod'
 import todo from '../../examples/extensions/todo-command.ts'
-import { background } from '../../packages/vela/src/driver/extensions/background/index.ts'
+import type { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import type { ProviderDefinition } from '../../packages/vela/src/driver/index.ts'
+import { entriesToMessages } from '../../packages/vela/src/driver/session/entries.ts'
+import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
 import {
   createFauxModel,
   fauxHang,
@@ -21,6 +25,48 @@ afterEach(async () => {
   await cleanupTestVelas()
 })
 
+function tuiSession(
+  tui: Awaited<ReturnType<typeof startTui>>,
+): CliSessionClient {
+  return Reflect.get(tui.mode, 'session') as CliSessionClient
+}
+
+async function waitTurnIdle(
+  t: ReturnType<typeof createTestVela>,
+  tui: Awaited<ReturnType<typeof startTui>>,
+  sessionId = 'tui',
+  minRuns = 1,
+) {
+  await tui.until(() => {
+    const evs = t.eventsIn(sessionId)
+    const started = evs.filter((e) => e.type === 'run_started').length
+    const finished = evs.filter((e) => e.type === 'run_finished').length
+    return started >= minRuns && finished >= started
+  })
+  await t.runtime.waitForIdle(sessionId)
+  await tuiSession(tui)
+    .refresh()
+    .catch(() => {})
+}
+
+async function seedSessionStore(
+  t: ReturnType<typeof createTestVela>,
+  sessionId: string,
+  fn: (store: SessionStore) => void,
+) {
+  await t.ready()
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
+  try {
+    const store = new SessionStore(sessionId, db, { cwd: t.cwd })
+    await store.loadSaved()
+    fn(store)
+    store.ensureSessionRow()
+    await store.flush()
+  } finally {
+    db.close()
+  }
+}
+
 // Interactive mode (pi-tui) runs in a fake terminal: keys go straight to the TUI, and assertions check the rendered screen text.
 
 for (const secret of [false, true]) {
@@ -28,7 +74,7 @@ for (const secret of [false, true]) {
     for (const key of [KEYS.enter, KEYS.escape]) {
       test(`input dialog secret=${secret} allowEmpty=${allowEmpty} key=${JSON.stringify(key)} preserves cancellation semantics`, async () => {
         const t = createTestVela()
-        const tui = await startTui(t.vela)
+        const tui = await startTui(t)
         await tui.started
         const answer = tui.mode.input(
           'Boundary input',
@@ -62,7 +108,7 @@ test('clipboard insertion leaves Enter independent of the read', async () => {
   const t = createTestVela({
     responses: [fauxText('Submitted before clipboard finished')],
   })
-  const tui = await startTui(t.vela, { readClipboardImage: () => clipboard })
+  const tui = await startTui(t, { readClipboardImage: () => clipboard })
   await tui.started
   tui.terminal.type('Send now')
   tui.terminal.press(pasteImageKey)
@@ -86,7 +132,7 @@ test('a clipboard image read that finishes after shutdown does not write to the 
     release = resolve
   })
   const t = createTestVela()
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardImage: () => {
       started()
       return clipboard
@@ -109,45 +155,46 @@ for (const shape of ['native', 'mixed'] as const) {
   test(`resumed ${shape} tool image content never renders base64, including expanded output`, async () => {
     const data = blueImage().toString('base64')
     const t = createTestVela({ sessionId: 'tool-image-history' })
-    t.session.append({
-      role: 'assistant',
-      content: [
-        {
-          type: 'tool_call',
-          toolCallId: 'picture',
-          toolName: 'read',
-          input: { path: 'picture.png' },
-        },
-      ],
-    })
-    t.session.append({
-      role: 'tool',
-      content: [
-        {
-          type: 'tool_result',
-          toolCallId: 'picture',
-          toolName: 'read',
-          output: {
-            type: 'content',
-            value:
-              shape === 'native'
-                ? [
-                    {
-                      type: 'file',
-                      mediaType: 'image/png',
-                      data: { type: 'data', data },
-                    },
-                  ]
-                : [
-                    { type: 'image', mimeType: 'image/png', data },
-                    { type: 'custom', providerOptions: {} },
-                  ],
+    await seedSessionStore(t, 'tool-image-history', (store) => {
+      store.appendMessage({
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_call',
+            toolCallId: 'picture',
+            toolName: 'read',
+            input: { path: 'picture.png' },
           },
-        },
-      ],
+        ],
+      })
+      store.appendMessage({
+        role: 'tool',
+        content: [
+          {
+            type: 'tool_result',
+            toolCallId: 'picture',
+            toolName: 'read',
+            output: {
+              type: 'content',
+              value:
+                shape === 'native'
+                  ? [
+                      {
+                        type: 'file',
+                        mediaType: 'image/png',
+                        data: { type: 'data', data },
+                      },
+                    ]
+                  : [
+                      { type: 'image', mimeType: 'image/png', data },
+                      { type: 'custom', providerOptions: {} },
+                    ],
+            } as never,
+          },
+        ],
+      })
     })
-    await t.session.close()
-    const tui = await startTui(t.vela, {
+    const tui = await startTui(t, {
       sessionId: 'tool-image-history',
       resume: true,
     })
@@ -160,26 +207,27 @@ for (const shape of ['native', 'mixed'] as const) {
 
 test('resumed hosted search renders its completed result', async () => {
   const t = createTestVela({ sessionId: 'hosted-search-history' })
-  t.session.append({
-    role: 'assistant',
-    content: [
-      {
-        type: 'tool_call',
-        toolCallId: 'hosted',
-        toolName: 'web_search',
-        input: { query: 'example' },
-        providerExecuted: true,
-      },
-      {
-        type: 'tool_result',
-        toolCallId: 'hosted',
-        toolName: 'web_search',
-        output: { type: 'text', value: 'Hosted result evidence' },
-      },
-    ],
+  await seedSessionStore(t, 'hosted-search-history', (store) => {
+    store.appendMessage({
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool_call',
+          toolCallId: 'hosted',
+          toolName: 'web_search',
+          input: { query: 'example' },
+          providerExecuted: true,
+        },
+        {
+          type: 'tool_result',
+          toolCallId: 'hosted',
+          toolName: 'web_search',
+          output: { type: 'text', value: 'Hosted result evidence' },
+        },
+      ],
+    })
   })
-  await t.session.close()
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     sessionId: 'hosted-search-history',
     resume: true,
   })
@@ -190,33 +238,34 @@ test('resumed hosted search renders its completed result', async () => {
 
 test('ordinary JSON tool results keep file metadata in resumed history', async () => {
   const t = createTestVela({ sessionId: 'file-metadata' })
-  t.session.append({
-    role: 'assistant',
-    content: [
-      {
-        type: 'tool_call',
-        toolCallId: 'metadata',
-        toolName: 'inspect',
-        input: {},
-      },
-    ],
-  })
-  t.session.append({
-    role: 'tool',
-    content: [
-      {
-        type: 'tool_result',
-        toolCallId: 'metadata',
-        toolName: 'inspect',
-        output: {
-          type: 'json',
-          value: { type: 'file', path: 'report.txt', size: 37 },
+  await seedSessionStore(t, 'file-metadata', (store) => {
+    store.appendMessage({
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool_call',
+          toolCallId: 'metadata',
+          toolName: 'inspect',
+          input: {},
         },
-      },
-    ],
+      ],
+    })
+    store.appendMessage({
+      role: 'tool',
+      content: [
+        {
+          type: 'tool_result',
+          toolCallId: 'metadata',
+          toolName: 'inspect',
+          output: {
+            type: 'json',
+            value: { type: 'file', path: 'report.txt', size: 37 },
+          },
+        },
+      ],
+    })
   })
-  await t.session.close()
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     sessionId: 'file-metadata',
     resume: true,
   })
@@ -276,40 +325,40 @@ for (const phase of ['live', 'resumed'] as const) {
           : [fauxText('History continued')],
     })
     if (phase === 'resumed') {
-      t.session.append({
-        role: 'assistant',
-        content: [
-          {
-            type: 'tool_call',
-            toolCallId: 'catalog',
-            toolName: 'catalog_inspect',
-            input: {},
-          },
-        ],
+      await seedSessionStore(t, 'tui', (store) => {
+        store.appendMessage({
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_call',
+              toolCallId: 'catalog',
+              toolName: 'catalog_inspect',
+              input: {},
+            },
+          ],
+        })
+        store.appendMessage({
+          role: 'tool',
+          content: [
+            {
+              type: 'tool_result',
+              toolCallId: 'catalog',
+              toolName: 'catalog_inspect',
+              output: { type: 'json', value: { records } },
+            },
+          ],
+        })
       })
-      t.session.append({
-        role: 'tool',
-        content: [
-          {
-            type: 'tool_result',
-            toolCallId: 'catalog',
-            toolName: 'catalog_inspect',
-            output: { type: 'json', value: { records } },
-          },
-        ],
-      })
-      await t.session.close()
     }
-    const tui = await startTui(t.vela, { resume: phase === 'resumed' })
+    const tui = await startTui(t, { resume: phase === 'resumed' })
     await tui.started
     tui.submit(
       phase === 'live'
         ? 'Inspect the catalog'
         : 'Continue saved catalog history',
     )
-    await tui.until(
-      () => t.model.pending() === 0 && !t.vela.session('tui').isRunning,
-    )
+    await tui.until(() => t.model.pending() === 0)
+    await waitTurnIdle(t, tui, 'tui', 1)
     tui.terminal.press(KEYS.ctrlO)
     const screen = tui.screen()
     for (const record of records) expect(screen).toContain(record.caption)
@@ -337,7 +386,7 @@ test('clipboard image paste inserts a private temp path, read sends the image, a
       },
     ],
   })
-  const tui = await startTui(t.vela, { readClipboardImage: async () => image })
+  const tui = await startTui(t, { readClipboardImage: async () => image })
   await tui.started
   tui.terminal.type('Describe ')
   tui.terminal.press(pasteImageKey)
@@ -360,7 +409,7 @@ test('ordinary bracketed text paste stays literal and does not query the image c
   const t = createTestVela({
     responses: [(req) => fauxText(`Received: ${req.lastUserText}`)],
   })
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardImage: async () => {
       reads++
       return undefined
@@ -377,7 +426,7 @@ test('ordinary bracketed text paste stays literal and does not query the image c
 test('an empty image clipboard leaves the editor text intact', async () => {
   let reads = 0
   const t = createTestVela({ responses: [fauxText('Text still works')] })
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardImage: async () => {
       reads++
       return undefined
@@ -398,7 +447,7 @@ test('clipboard file paths are pasted as their paths and skip the image and text
   const t = createTestVela({
     responses: [(req) => fauxText(`Received: ${req.lastUserText}`)],
   })
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardFilePaths: async () => [
       '/tmp/report.pdf',
       '/tmp/two words.png',
@@ -432,7 +481,7 @@ test('a clipboard file path with a control character is refused with the paste n
   const t = createTestVela({
     responses: [(req) => fauxText(`Received: ${req.lastUserText}`)],
   })
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardFilePaths: async () => ['/tmp/\x1b[31mred.png'],
     readClipboardImage: async () => {
       reads.push('image')
@@ -458,7 +507,7 @@ test('a clipboard file path with a control character is refused with the paste n
 
 test('in bash mode clipboard files are shell-quoted and space-separated', async () => {
   const t = createTestVela()
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardFilePaths: async () => ['/tmp/two words.png', "/tmp/it's.png"],
   })
   await tui.started
@@ -475,7 +524,7 @@ test('in bash mode clipboard files are shell-quoted and space-separated', async 
 
 test('clipboard text fallback inserts literal text at the cursor and waits for Enter', async () => {
   const t = createTestVela({ responses: [fauxText('Clipboard text received')] })
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardImage: async () => undefined,
     readClipboardText: async () => 'héllo\nsecond line',
   })
@@ -492,7 +541,7 @@ test('clipboard text fallback inserts literal text at the cursor and waits for E
 
 test('a clipboard read failure shows a notice and keeps the editor usable', async () => {
   const t = createTestVela({ responses: [fauxText('Recovered')] })
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     readClipboardImage: async () => {
       throw new Error('Clipboard disconnected')
     },
@@ -516,9 +565,8 @@ test('resumed image-only history has a short placeholder and never displays base
     sessionId: 'saved-images',
     responses: [fauxText('Saved image')],
   })
-  await t.session.prompt('', { images: [image] })
-  await t.session.close()
-  const tui = await startTui(t.vela, {
+  await t.run('', { images: [image] })
+  const tui = await startTui(t, {
     sessionId: 'saved-images',
     resume: true,
   })
@@ -536,7 +584,7 @@ test('a prompt shows the user message, tool calls with results and the streamed 
       fauxText('**The file** says hello'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('read a.txt')
@@ -546,12 +594,11 @@ test('a prompt shows the user message, tool calls with results and the streamed 
   tui.terminal.press(KEYS.ctrlO)
   const screen = tui.screen()
   expect(screen).toContain('read a.txt')
-  expect(screen).toContain('read a.txt')
   expect(screen).toContain('hello from a')
   // Footer: session, model, thinking
   expect(screen).toContain('tui')
   expect(screen).toMatch(/faux.* · medium/)
-  await tui.until(() => !t.vela.session('tui').isRunning)
+  await waitTurnIdle(t, tui, 'tui', 1)
   expect(tui.screen()).not.toContain('Esc to interrupt)')
 })
 
@@ -568,7 +615,7 @@ test('long streaming output follows the bottom, then preserves the reading posit
     ],
     faux: { chunkSize: 64 },
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   const viewport = tui.mode.tui as unknown as {
@@ -579,10 +626,9 @@ test('long streaming output follows the bottom, then preserves the reading posit
     scrollBy(lines: number): void
     scrollToBottom(): void
   }
-  const session = t.vela.session('tui')
 
   tui.submit('first long answer')
-  await tui.until(() => !session.isRunning)
+  await waitTurnIdle(t, tui, 'tui', 1)
   tui.mode.tui.renderNow(true)
 
   expect(viewport.mode).toBe('fullscreen')
@@ -598,8 +644,7 @@ test('long streaming output follows the bottom, then preserves the reading posit
   expect(viewport.isFollowingOutput).toBe(false)
 
   tui.submit('second long answer')
-  await tui.until(() => session.isRunning)
-  await tui.until(() => !session.isRunning)
+  await waitTurnIdle(t, tui, 'tui', 2)
   tui.mode.tui.renderNow(true)
 
   expect(viewport.viewportTop).toBe(readingPosition)
@@ -619,7 +664,7 @@ test('a retried response keeps its partial text marked as failed, and the retry 
       fauxText('The full answer'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('hi')
@@ -631,10 +676,10 @@ test('a retried response keeps its partial text marked as failed, and the retry 
   expect(screen).toContain('(response failed)')
   // The retry was a wait, not a chat message: it is gone once the attempt resumed (#566)
   expect(screen).not.toContain('Request failed, retrying')
-  expect(screen.indexOf('(response failed)')).toBeLessThan(
+  expect(screen.indexOf('Half an ans')).toBeLessThan(
     screen.indexOf('The full answer'),
   )
-  await tui.until(() => !t.vela.session('tui').isRunning)
+  await waitTurnIdle(t, tui, 'tui', 1)
   expect(tui.screen()).not.toContain('Request failed, retrying')
 })
 
@@ -653,48 +698,52 @@ test('the status line goes back to thinking once the compaction ended (like pi)'
     generate: [fauxSummary()],
     allowPendingResponses: true,
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   // A summary needs an earlier turn to replace (the last 6 messages stay), so build up history first
   for (let i = 0; i < 4; i++) {
     tui.submit(`question ${i}`)
     await tui.until(`Answer ${i}`)
-    await tui.until(() => !t.vela.session('tui').isRunning)
+    await waitTurnIdle(t, tui, 'tui', i + 1)
   }
+  await tui.until(() => t.eventsOf('compaction_finished').length > 0)
 
   tui.submit('question 4')
-  await tui.until(() => t.eventsOf('compaction_end').length > 0)
   const spinner = () =>
     tui
       .screen()
       .split('\n')
       .find((line) => line.includes('(Esc to interrupt)'))
-  // The summary is done: the request it was waiting on is what the line must describe (#570)
+  // The summary is done: the request is what the line must describe (#570)
   await tui.until(() => spinner()?.includes('Thinking…') ?? false)
   expect(spinner()).not.toContain('Compacting')
 })
 
-test('Enter while running steers, Alt+Enter queues a follow-up, Esc puts the queue back and aborts', async () => {
-  const t = createTestVela({ responses: [fauxHang('Let me see')] })
-  const tui = await startTui(t.vela)
+test('Enter while running steers, Esc puts the queue back and aborts', async () => {
+  const t = createTestVela({
+    responses: [fauxHang('Let me see')],
+    allowPendingResponses: true,
+  })
+  const tui = await startTui(t)
   await tui.started
   tui.submit('Take your time')
   await tui.until('Let me see')
-  const session = t.vela.session('tui')
+  const session = tuiSession(tui)
   expect(session.isRunning).toBe(true)
 
   tui.submit('one more thing')
   tui.submit('do this later')
-  await tui.until('Steering: one more thing')
-  expect(session.queue).toEqual({
-    steering: ['one more thing', 'do this later'],
-  })
+  await tui.until('Steering: do this later')
+  expect(session.snapshot?.queuedSteering).toEqual([
+    'one more thing',
+    'do this later',
+  ])
 
   tui.terminal.press(KEYS.escape)
   await tui.until('Interrupted')
-  await tui.until(() => !session.isRunning)
-  expect(session.queue).toEqual({ steering: [] })
+  await waitTurnIdle(t, tui, 'tui', 1)
+  expect(session.snapshot?.queuedSteering ?? []).toEqual([])
   // The queued messages are back in the editor
   expect(tui.screen()).toContain('one more thing')
   expect(tui.screen()).toContain('do this later')
@@ -711,7 +760,7 @@ test('a steer typed while the model streams is answered in the same run', async 
       fauxText('second reply'),
     ],
   })
-  tui = await startTui(t.vela)
+  tui = await startTui(t)
   await tui.started
   tui.submit('say something')
   await tui.until('second reply')
@@ -723,7 +772,7 @@ test('a steer typed while the model streams is answered in the same run', async 
 
 test('the startup header leaves the extension list to /extensions', async () => {
   const t = createTestVela({ extensions: [todo] })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   const header = tui.screen()
@@ -732,17 +781,17 @@ test('the startup header leaves the extension list to /extensions', async () => 
 
   tui.submit('/extensions')
   // The same list is one command away
-  await tui.until('[extensions]\n   memory\n     Tools: memory')
+  await tui.until('[extensions]\n   todo\n     Commands: /todo')
 })
 
 test('slash commands: CLI command output, extension commands and /hotkeys go to the chat', async () => {
   const t = createTestVela({ extensions: [todo] })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('/extensions')
   // Output a command prints line by line is joined into one block without blank lines
-  await tui.until('[extensions]\n   memory\n     Tools: memory')
+  await tui.until('[extensions]\n   todo\n     Commands: /todo')
   tui.submit('/todo buy milk')
   await tui.until('buy milk')
   tui.submit('/hotkeys')
@@ -750,19 +799,24 @@ test('slash commands: CLI command output, extension commands and /hotkeys go to 
 })
 
 test('the queue shortcut moves queued messages back into the editor, and the hint names the platform key', async () => {
-  const t = createTestVela({ responses: [fauxHang('Working on it')] })
-  const tui = await startTui(t.vela)
+  const t = createTestVela({
+    responses: [fauxHang('Working on it')],
+    allowPendingResponses: true,
+  })
+  const tui = await startTui(t)
   await tui.started
   tui.submit('take your time')
   await tui.until('Working on it')
 
   tui.submit('steer this')
   tui.submit('do this later')
-  await tui.until('Steering: steer this')
+  await tui.until('Steering: do this later')
   await tui.until(`${altLabel}+Up to edit queued messages`)
 
   tui.terminal.press(KEYS.altUp)
-  await tui.until(() => t.vela.session('tui').queue.steering.length === 0)
+  await tui.until(
+    () => (tuiSession(tui).snapshot?.queuedSteering.length ?? 0) === 0,
+  )
   const editor = Reflect.get(tui.mode, 'editor') as { getText(): string }
   expect(editor.getText()).toContain('steer this')
   expect(editor.getText()).toContain('do this later')
@@ -776,7 +830,7 @@ test('terminal control sequences in tool output are not written to the terminal'
     files: { 'a.txt': 'x\x1b]0;PWNED\x07y\x1b[31mred\x1b]52;c;ZXZpbA==\x07' },
     responses: [fauxToolCall('read', { path: 'a.txt' }), fauxText('done')],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   tui.submit('read a.txt')
   await tui.until('done')
@@ -789,7 +843,7 @@ test('terminal control sequences in tool output are not written to the terminal'
 
 test('SIGTERM shuts the TUI down like Ctrl+D', async () => {
   const t = createTestVela()
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   process.emit('SIGTERM')
   await tui.mode.exited
@@ -798,21 +852,24 @@ test('SIGTERM shuts the TUI down like Ctrl+D', async () => {
 })
 
 test('slash commands still run while the agent is busy instead of being steered', async () => {
-  const t = createTestVela({ responses: [fauxHang('Let me see')] })
-  const tui = await startTui(t.vela)
+  const t = createTestVela({
+    responses: [fauxHang('Let me see')],
+    allowPendingResponses: true,
+  })
+  const tui = await startTui(t)
   await tui.started
   tui.submit('Take your time')
   await tui.until('Let me see')
   tui.submit('/usage')
   await tui.until('Usage Summary')
-  expect(t.vela.session('tui').queue.steering).toEqual([])
+  expect(tuiSession(tui).snapshot?.queuedSteering ?? []).toEqual([])
 })
 
 test('first-run setup replaces the model hint while it runs and restores it when cancelled', async () => {
   const t = createTestVela({})
   const agentDir = tempDir('vela-setup-hint-')
   try {
-    const tui = await startTui(t.vela, {
+    const tui = await startTui(t, {
       configure: () => false,
       hasUsableModel: () => false,
       agentDir: agentDir.path,
@@ -831,7 +888,7 @@ test('a setup wizard that fails restores the model hint', async () => {
   const t = createTestVela({})
   const agentDir = tempDir('vela-setup-failure-')
   try {
-    const tui = await startTui(t.vela, {
+    const tui = await startTui(t, {
       configure: () => false,
       hasUsableModel: () => false,
       agentDir: agentDir.path,
@@ -855,9 +912,9 @@ test('model and thinking selectors; Shift+Tab cycles thinking', async () => {
     createModel: (id) => (id === 'big' ? big : plain),
   }
   const t = createTestVela({ model: 'fake/big', providers: { fake: provider } })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
-  const session = t.vela.session('tui')
+  const session = tuiSession(tui)
 
   tui.terminal.press(KEYS.ctrlL)
   await tui.until('Select Model')
@@ -866,7 +923,7 @@ test('model and thinking selectors; Shift+Tab cycles thinking', async () => {
   tui.terminal.press(KEYS.down)
   tui.terminal.press(KEYS.enter)
   await tui.until('Model: fake/plain')
-  expect(session.modelInfo.ref).toBe('fake/plain')
+  expect(session.modelInfo?.ref).toBe('fake/plain')
 
   tui.submit('/thinking')
   await tui.until('Thinking level')
@@ -875,7 +932,7 @@ test('model and thinking selectors; Shift+Tab cycles thinking', async () => {
   await tui.until(() => session.thinkingLevel === 'high')
 
   tui.terminal.press(KEYS.shiftTab)
-  expect(session.thinkingLevel).toBe('xhigh')
+  await tui.until(() => session.thinkingLevel === 'xhigh')
 })
 
 test('the model picker filters as you type; Ctrl+P cycles through enabledModels', async () => {
@@ -887,9 +944,9 @@ test('the model picker filters as you type; Ctrl+P cycles through enabledModels'
     createModel: (id) => models.find((m) => m.modelId === id) as never,
   }
   const t = createTestVela({ model: 'fake/big', providers: { fake: provider } })
-  const tui = await startTui(t.vela, { enabledModels: ['fake/big', 'oth*'] })
+  const tui = await startTui(t, { enabledModels: ['fake/big', 'oth*'] })
   await tui.started
-  const session = t.vela.session('tui')
+  const session = tuiSession(tui)
 
   tui.terminal.press(KEYS.ctrlL)
   await tui.until('Select Model')
@@ -900,11 +957,11 @@ test('the model picker filters as you type; Ctrl+P cycles through enabledModels'
 
   // plain is not in enabledModels: cycling starts from the first scoped model
   tui.terminal.press(KEYS.ctrlP)
-  await tui.until(() => session.modelInfo.ref === 'fake/big')
+  await tui.until(() => session.modelInfo?.ref === 'fake/big')
   tui.terminal.press(KEYS.ctrlP)
-  await tui.until(() => session.modelInfo.ref === 'fake/other')
+  await tui.until(() => session.modelInfo?.ref === 'fake/other')
   tui.terminal.press(KEYS.ctrlP)
-  await tui.until(() => session.modelInfo.ref === 'fake/big')
+  await tui.until(() => session.modelInfo?.ref === 'fake/big')
 })
 
 test('/login stores an API key or runs an OAuth sign-in; /logout removes it', async () => {
@@ -934,7 +991,7 @@ test('/login stores an API key or runs an OAuth sign-in; /logout removes it', as
     createModel: () => createFauxModel(),
   }
   const t = createTestVela({ providers: { fake: provider } })
-  const tui = await startTui(t.vela, { openBrowser: (url) => opened.push(url) })
+  const tui = await startTui(t, { openBrowser: (url) => opened.push(url) })
   await tui.started
 
   tui.submit('/login fake')
@@ -950,14 +1007,14 @@ test('/login stores an API key or runs an OAuth sign-in; /logout removes it', as
   tui.terminal.press(KEYS.enter)
   await tui.until('Signed in to fake')
   expect(tui.screen()).not.toContain('sk-test')
-  expect(t.vela.loginProviders()).toEqual([
-    {
-      provider: 'fake',
-      oauth: 'Sign in with Fake',
-      apiKey: true,
-      source: 'auth.json',
-    },
-  ])
+  expect(
+    (await t.runtime.loginProviders()).find((p) => p.provider === 'fake'),
+  ).toEqual({
+    provider: 'fake',
+    oauth: 'Sign in with Fake',
+    apiKey: true,
+    source: 'auth.json',
+  })
 
   tui.submit('/login fake')
   await tui.until('Sign in to fake')
@@ -970,7 +1027,10 @@ test('/login stores an API key or runs an OAuth sign-in; /logout removes it', as
 
   tui.submit('/logout fake')
   await tui.until('Removed the stored credential for fake')
-  expect(t.vela.loginProviders()[0]?.source).toBeUndefined()
+  expect(
+    (await t.runtime.loginProviders()).find((p) => p.provider === 'fake')
+      ?.source,
+  ).toBeUndefined()
 
   // Esc cancels a sign-in
   tui.submit('/login fake')
@@ -985,11 +1045,11 @@ test('/name, /new and /resume switch between saved sessions', async () => {
   const t = createTestVela({
     responses: [fauxText('answer in the first session')],
   })
-  const tui = await startTui(t.vela, { sessionId: 'first' })
+  const tui = await startTui(t, { sessionId: 'first' })
   await tui.started
   tui.submit('Hi there')
   await tui.until('answer in the first session')
-  await tui.until(() => !t.vela.session('first').isRunning)
+  await waitTurnIdle(t, tui, 'first', 1)
   tui.submit('/name greeting')
   await tui.until('Session name: greeting')
 
@@ -1009,8 +1069,16 @@ test('/name, /new and /resume switch between saved sessions', async () => {
 
 test('-r picks a saved session before the chat starts', async () => {
   const t = createTestVela({ responses: [fauxText('old answer')] })
-  await t.vela.session('old').prompt('old question')
-  const tui = await startTui(t.vela, { pick: true })
+  await t.ready()
+  const proj = await t.runtime.projects.getByCwd(t.cwd)
+  await t.runtime.sessions.create({
+    id: 'old',
+    projectId: proj?.id ?? null,
+    location: { environment: 'local', cwd: t.cwd },
+  })
+  await t.runtime.prompt('old', { text: 'old question' })
+  await t.runtime.waitForIdle('old')
+  const tui = await startTui(t, { pick: true })
   await tui.until('Resume Session')
   tui.terminal.press(KEYS.enter)
   await tui.started
@@ -1020,7 +1088,7 @@ test('-r picks a saved session before the chat starts', async () => {
 
 test('Ctrl+C clears the editor, twice exits; Ctrl+D on an empty editor exits', async () => {
   const t = createTestVela()
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   tui.terminal.type('draft')
   await tui.until('draft')
@@ -1035,7 +1103,7 @@ test('Ctrl+C clears the editor, twice exits; Ctrl+D on an empty editor exits', a
 
 test('@ suggests files in the working directory (fd found on PATH, like pi)', async () => {
   const t = createTestVela({ files: { 'src/alpha-file.ts': 'export {}\n' } })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.terminal.type('read @alpha')
@@ -1049,8 +1117,12 @@ test('switching session updates command and file completion to its workspace', a
       'other/scope-file.txt': 'content',
     },
   })
-  t.vela.session('tui-new-1', { cwd: 'other' })
-  const tui = await startTui(t.vela)
+  await t.ready()
+  await t.runtime.sessions.create({
+    id: 'tui-new-1',
+    location: { environment: 'local', cwd: join(t.cwd, 'other') },
+  })
+  const tui = await startTui(t)
   await tui.started
   tui.submit('/new')
   await tui.until('session tui-new-1')
@@ -1072,7 +1144,7 @@ test('/ suggests prompt templates (with their argument hint) and skills as skill
       { name: 'reviewer', description: 'Review a change', body: 'Review' },
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.terminal.type('/fixb')
@@ -1086,14 +1158,14 @@ test('/tree moves to an earlier message and puts it back in the editor; /fork an
   const t = createTestVela({
     responses: [fauxText('first answer'), fauxText('second answer')],
   })
-  const tui = await startTui(t.vela, { sessionId: 'tree' })
+  const tui = await startTui(t, { sessionId: 'tree' })
   await tui.started
   tui.submit('first question')
   await tui.until('first answer')
-  await tui.until(() => !t.vela.session('tree').isRunning)
+  await waitTurnIdle(t, tui, 'tree', 1)
   tui.submit('second question')
   await tui.until('second answer')
-  await tui.until(() => !t.vela.session('tree').isRunning)
+  await waitTurnIdle(t, tui, 'tree', 2)
 
   tui.submit('/tree')
   await tui.until('Session Tree')
@@ -1105,7 +1177,9 @@ test('/tree moves to an earlier message and puts it back in the editor; /fork an
   tui.terminal.press(KEYS.enter)
   await tui.until('Moved in the session tree')
   expect(tui.screen()).not.toContain('second answer')
-  expect(t.vela.session('tree').messages).toHaveLength(2)
+  expect(
+    entriesToMessages((await t.runtime.sessions.tree('tree')).branch),
+  ).toHaveLength(2)
   expect(tui.screen()).toContain('second question')
 
   tui.terminal.press(KEYS.ctrlC)
@@ -1113,69 +1187,72 @@ test('/tree moves to an earlier message and puts it back in the editor; /fork an
   await tui.until('Cloned to a new session')
   expect(tui.screen()).toContain('session tui-new-1')
   expect(tui.screen()).toContain('first answer')
-  expect(t.vela.session('tui-new-1').parentSession).toBe('tree')
+  expect((await t.runtime.sessions.get('tui-new-1'))?.parentSessionId).toBe(
+    'tree',
+  )
 
   tui.submit('/fork')
   await tui.until('Fork from before')
   tui.terminal.press(KEYS.enter)
   await tui.until('Forked to a new session')
   expect(tui.screen()).toContain('session tui-new-2')
-  expect(t.vela.session('tui-new-2').messages).toEqual([])
+  expect(
+    entriesToMessages((await t.runtime.sessions.tree('tui-new-2')).branch),
+  ).toEqual([])
 })
 
 test('custom messages show as a labeled block only with display: true (like pi)', async () => {
-  function notes(
+  function shownExt(
     vela: import('../../packages/vela/src/driver/extensions/types.ts').ExtensionAPI,
   ) {
-    vela.registerCommand('note', {
-      handler: async (_args, ctx) => {
-        const s = ctx.session as unknown as {
-          sendMessage: (msg: {
-            customType: string
-            content: string
-            display: boolean
-          }) => Promise<void>
-        }
-        await s.sendMessage({
-          customType: 'reminder',
-          content: 'Shown reminder',
-          display: true,
-        })
-        await s.sendMessage({
-          customType: 'hidden',
-          content: 'Hidden context',
-          display: false,
-        })
+    vela.on('before_agent_start', () => ({
+      message: {
+        customType: 'reminder',
+        content: 'Shown reminder',
+        display: true,
       },
-    })
+    }))
   }
-  const t = createTestVela({ extensions: [notes] })
-  const tui = await startTui(t.vela)
+  function hiddenExt(
+    vela: import('../../packages/vela/src/driver/extensions/types.ts').ExtensionAPI,
+  ) {
+    vela.on('before_agent_start', () => ({
+      message: {
+        customType: 'hidden',
+        content: 'Hidden context',
+        display: false,
+      },
+    }))
+  }
+  const t = createTestVela({
+    extensions: [shownExt, hiddenExt],
+    responses: [fauxText('Noted')],
+  })
+  const tui = await startTui(t)
   await tui.started
 
-  tui.submit('/note')
-  await tui.until('Shown reminder')
+  tui.submit('hello')
+  await tui.until('Noted')
   const screen = tui.screen()
   expect(screen).toContain('[reminder]')
+  expect(screen).toContain('Shown reminder')
   expect(screen).not.toContain('Hidden context')
 })
 
 test('a resumed session shows custom messages the same way', async () => {
   const t = createTestVela()
-  const session = t.vela.session('saved')
-  await session.sendMessage({
-    customType: 'reminder',
-    content: 'Shown reminder',
-    display: true,
+  await seedSessionStore(t, 'saved', (store) => {
+    store.appendCustomMessage(
+      { role: 'user', content: 'Shown reminder' },
+      { customType: 'reminder', display: true },
+    )
+    store.appendCustomMessage(
+      { role: 'user', content: 'Hidden context' },
+      { customType: 'hidden', display: false },
+    )
   })
-  await session.sendMessage({
-    customType: 'hidden',
-    content: 'Hidden context',
-    display: false,
-  })
-  await session.close()
 
-  const tui = await startTui(t.vela, { sessionId: 'saved', resume: true })
+  const tui = await startTui(t, { sessionId: 'saved', resume: true })
   await tui.started
   await tui.until('Resumed session')
   const screen = tui.screen()
@@ -1193,7 +1270,7 @@ test('a running turn keeps its bash output folded; opening the turn shows it str
       fauxText('all done'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('count')
@@ -1253,12 +1330,17 @@ test('a turn folds its thinking and tool calls into one line above the answer', 
       fauxText('Found it', { reasoning: 'Wrap up' }),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t, {
+    configure: async (s) => {
+      await s.configure({ cwd: t.cwd, tools: ['+ls'] })
+      return true
+    },
+  })
   await tui.started
 
   tui.submit('find the needle')
   await tui.until('Found it')
-  await tui.until(() => !t.vela.session('tui').isRunning)
+  await waitTurnIdle(t, tui, 'tui', 1)
   const screen = tui.screen()
   expect(screen).toMatch(
     /▸ Thought for \d+s, read 1 file, listed 1 directory, ran 1 shell command/,
@@ -1281,8 +1363,9 @@ test('a turn folds its thinking and tool calls into one line above the answer', 
 test('the running spinner sits one blank line under the turn line, not two', async () => {
   const t = createTestVela({
     responses: [{ reasoning: 'Weigh the options', hang: true }],
+    allowPendingResponses: true,
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('say something')
@@ -1316,13 +1399,15 @@ test('clicking a turn line opens that turn alone; Ctrl+O still opens all of them
       fauxText('Second answer'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('one')
   await tui.until('First answer')
+  await waitTurnIdle(t, tui, 'tui', 1)
   tui.submit('two')
   await tui.until('Second answer')
+  await waitTurnIdle(t, tui, 'tui', 2)
   expect(tui.screen()).not.toContain('First turn thinking')
 
   clickRow(tui, screenRow(tui, 'ran 1 shell command'))
@@ -1345,7 +1430,7 @@ test('text before a tool call folds away; the turn keeps its last text', async (
       fauxText('All done'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('go')
@@ -1367,7 +1452,7 @@ test('Ctrl+T hides thinking inside an open turn, and the fold stays open', async
       fauxText('Answered'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('go')
@@ -1392,7 +1477,7 @@ test('a failed tool call stays visible while its turn is folded', async () => {
       fauxText('It is not there'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('read it')
@@ -1407,7 +1492,7 @@ test('a turn that leaves no answer stays open, even through the global toggle', 
   const t = createTestVela({
     responses: [{ reasoning: 'Only thinking here' }],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('just think')
@@ -1424,17 +1509,18 @@ test('a turn that leaves no answer stays open, even through the global toggle', 
 
 test('a resumed turn shows that it thought, with no recorded duration', async () => {
   const t = createTestVela({ sessionId: 'saved-thinking' })
-  t.session.append({
-    role: 'assistant',
-    content: [{ type: 'thinking', text: 'Saved thinking' }],
+  await seedSessionStore(t, 'saved-thinking', (store) => {
+    store.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'thinking', text: 'Saved thinking' }],
+    })
+    store.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Saved answer' }],
+    })
   })
-  t.session.append({
-    role: 'assistant',
-    content: [{ type: 'text', text: 'Saved answer' }],
-  })
-  await t.session.close()
 
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     sessionId: 'saved-thinking',
     resume: true,
   })
@@ -1452,15 +1538,15 @@ test('a ! command during a run keeps the turn in one fold', async () => {
     ],
     faux: { chunkDelayMs: 60 },
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('go')
-  await tui.until(() => t.vela.session('tui').isRunning)
+  await tui.until(() => tuiSession(tui).isRunning)
   tui.submit('!echo manual-output')
   await tui.until('manual-output')
   await tui.until('Answered')
-  await tui.until(() => !t.vela.session('tui').isRunning)
+  await waitTurnIdle(t, tui, 'tui', 1)
 
   // The prompt keeps one fold; the manual command's output sits outside it
   const screen = tui.screen()
@@ -1482,7 +1568,7 @@ test('edit shows the diff of its change', async () => {
       fauxText('edited'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('edit it')
@@ -1511,7 +1597,7 @@ test('a write and an edit are counted in the fold, never announced as [audit] no
       fauxText('written'),
     ],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('write then edit')
@@ -1535,7 +1621,7 @@ test('/copy copies the last answer to the clipboard (like pi)', async () => {
     ],
   })
   const copied: string[] = []
-  const tui = await startTui(t.vela, {
+  const tui = await startTui(t, {
     copyToClipboard: async (text) => {
       copied.push(text)
     },
@@ -1547,12 +1633,10 @@ test('/copy copies the last answer to the clipboard (like pi)', async () => {
 
   tui.submit('question')
   await tui.until('answer')
-  await tui.until(() => !t.vela.session('tui').isRunning)
+  await waitTurnIdle(t, tui, 'tui', 1)
   // A later step with only a tool call and no text doesn't hide the last answer
   tui.submit('again')
-  await tui.until(
-    () => t.model.pending() === 0 && !t.vela.session('tui').isRunning,
-  )
+  await waitTurnIdle(t, tui, 'tui', 2)
   tui.submit('/copy')
   await tui.until('Copied the last answer to the clipboard')
   expect(copied).toEqual(['The **answer**'])
@@ -1562,12 +1646,12 @@ test('!cmd runs a shell command in its own block and sends the output with the n
   const t = createTestVela({
     responses: [(req) => fauxText(`model saw: ${JSON.stringify(req.prompt)}`)],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('!echo vis$((1+1))')
   await tui.until('vis2')
-  await tui.until(() => !t.vela.session('tui').isBashRunning)
+  await tui.until(() => !tuiSession(tui).isBashRunning)
   tui.submit('!!echo hid$((2+2)); exit 4')
   await tui.until('(exit 4)')
   const screen = tui.screen()
@@ -1576,21 +1660,23 @@ test('!cmd runs a shell command in its own block and sends the output with the n
 
   tui.submit('hello')
   await tui.until('model saw')
-  await tui.until(() => !t.vela.session('tui').isRunning)
-  const answer = t.vela.session('tui').messages.at(-1)
+  await waitTurnIdle(t, tui, 'tui', 1)
+  const answer = entriesToMessages(
+    (await t.runtime.sessions.tree('tui')).branch,
+  ).at(-1)
   expect(JSON.stringify(answer)).toContain('vis2')
   expect(JSON.stringify(answer)).not.toContain('hid4')
 })
 
 test('a ! command started after Ctrl+O follows the expanded setting', async () => {
   const t = createTestVela()
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.terminal.press(KEYS.ctrlO)
   tui.submit('!seq 1 25')
   await tui.until('seq 1 25')
-  await tui.until(() => !t.vela.session('tui').isBashRunning)
+  await tui.until(() => !tuiSession(tui).isBashRunning)
   const screen = tui.screen()
   expect(screen).not.toContain('earlier lines')
   expect(screen).toMatch(/^\s*2$/m)
@@ -1598,7 +1684,7 @@ test('a ! command started after Ctrl+O follows the expanded setting', async () =
 
 test('Esc cancels a running ! command', async () => {
   const t = createTestVela()
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
 
   tui.submit('!echo waiting; sleep 10')
@@ -1606,11 +1692,12 @@ test('Esc cancels a running ! command', async () => {
   expect(tui.screen()).toContain('Esc to cancel')
   tui.terminal.press(KEYS.escape)
   await tui.until('(cancelled)')
-  expect(t.vela.session('tui').isBashRunning).toBe(false)
+  await tui.until(() => !tuiSession(tui).isBashRunning)
 })
 
 test('a resumed session shows edit diffs and ! commands again', async () => {
   const t = createTestVela({
+    sessionId: 'saved',
     files: { 'a.txt': 'one\ntwo\n' },
     responses: [
       fauxToolCall('edit', {
@@ -1620,12 +1707,10 @@ test('a resumed session shows edit diffs and ! commands again', async () => {
       fauxText('edited'),
     ],
   })
-  const session = t.vela.session('saved')
-  await session.prompt('edit it')
-  await session.executeBash('echo from-bang')
-  await session.close()
+  await t.run('edit it')
+  await t.runtime.sessions.execBash('saved', 'echo from-bang')
 
-  const tui = await startTui(t.vela, { sessionId: 'saved', resume: true })
+  const tui = await startTui(t, { sessionId: 'saved', resume: true })
   await tui.started
   await tui.until('Resumed session')
   tui.terminal.press(KEYS.ctrlO)
@@ -1637,22 +1722,19 @@ test('a resumed session shows edit diffs and ! commands again', async () => {
 
 test('a resumed session shows only the current branch of the tree, with its ! commands and branch summary', async () => {
   const t = createTestVela({
+    sessionId: 'saved',
     responses: [fauxText('first answer'), fauxText('left answer')],
     generate: [fauxSummary()],
   })
-  const session = t.vela.session('saved')
-  await session.prompt('first question')
-  await session.prompt('left question')
-  const first = session
-    .getBranch()
-    .find(
-      (entry) => entry.type === 'message' && entry.message.role === 'assistant',
-    )!
-  await session.navigateTree(first.id, { summarize: true })
-  await session.executeBash('echo on-branch')
-  await session.close()
+  await t.run('first question')
+  await t.run('left question')
+  const first = (await t.runtime.sessions.tree('saved')).branch.find(
+    (entry) => entry.type === 'message' && entry.message.role === 'assistant',
+  )!
+  await t.runtime.sessions.navigateTree('saved', first.id, { summarize: true })
+  await t.runtime.sessions.execBash('saved', 'echo on-branch')
 
-  const tui = await startTui(t.vela, { sessionId: 'saved', resume: true })
+  const tui = await startTui(t, { sessionId: 'saved', resume: true })
   await tui.started
   await tui.until('Resumed session')
   const screen = tui.screen()
@@ -1675,9 +1757,8 @@ test('Ctrl+B moves the running bash call to the background; the footer counts it
           `The exit arrived: ${request.lastUserText.includes('DONE-OUT')}`,
         ),
     ],
-    extensions: [background()],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   tui.terminal.type('start a slow check')
   tui.terminal.press(KEYS.enter)
@@ -1699,17 +1780,16 @@ test('Ctrl+B moves the running bash call to the background; the footer counts it
   await Bun.write(t.path('go'), '')
   await tui.until('The exit arrived: true', 5000)
   await tui.until(() => !tui.screen().includes('background task · bg-1'))
-  const session = Reflect.get(tui.mode, 'session') as { isRunning: boolean }
-  await tui.until(() => !session.isRunning)
+  await waitTurnIdle(t, tui, 'tui', 2)
   tui.submit('/tasks')
-  await tui.until('No background tasks')
+  await tui.until('bg-1 · exited (0)')
   tui.terminal.press(KEYS.ctrlB)
   await tui.until('No foreground command to background')
 })
 
 test('Ctrl+B before the first prompt says nothing is running instead of refusing the session', async () => {
-  const t = createTestVela({ extensions: [background()] })
-  const tui = await startTui(t.vela)
+  const t = createTestVela()
+  const tui = await startTui(t)
   await tui.started
   tui.terminal.press(KEYS.ctrlB)
   await tui.until('No foreground command to background')

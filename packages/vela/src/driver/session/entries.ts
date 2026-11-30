@@ -407,9 +407,3 @@ export interface SessionSummary {
   channel?: string
   archived?: boolean
 }
-
-/** A custom message's or entry's type must be a non-empty string. */
-export function assertCustomType(customType: unknown): void {
-  if (typeof customType !== 'string' || !customType.trim())
-    throw new Error('customType must be a non-empty string')
-}

@@ -86,19 +86,18 @@ if (hosted) {
   await t.run('Search once')
   void t.run('Continue the next task')
   while (hosted.calls.length < 2) await Bun.sleep(5)
-  await t.session.save()
   console.log('CRASH_READY')
 } else if (phase?.startsWith('repair')) {
-  await t.session.resume()
+  await t.ready()
   t.model.doStream = () => {
     console.log('CRASH_READY')
     return new Promise<never>(() => {})
   }
-  void t.session.continueInterrupted()
+  void t.runtime.recover()
 } else {
   void t.run('Finish both siblings exactly once')
   const historySaved = () => {
-    const dbPath = join(t.vela.dataDir, 'vela.db')
+    const dbPath = join(t.dataDir, 'vela.db')
     if (!existsSync(dbPath)) return false
     const db = openDatabase({ path: dbPath, readonly: true })
     try {

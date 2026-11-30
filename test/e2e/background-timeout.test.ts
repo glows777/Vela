@@ -1,6 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test'
 import { fauxText, fauxToolCall } from '@glows777/vela/testing'
-import { background } from '../../packages/vela/src/driver/extensions/background/index.ts'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
 setDefaultTimeout(20_000)
@@ -27,13 +26,12 @@ test('foreground bash honors explicit timeout and hard-kills without moving to b
       }),
       fauxText('Timed out cleanly.'),
     ],
-    extensions: [background()],
   })
   await t.run('run a slow foreground command')
   const result = t.model.calls[1]!.toolResults[0]!
   expect(result.output).toContain('Command timed out after 0.3 seconds')
   expect(result.raw).toMatchObject({ type: 'error-text' })
-  expect(await t.session.backgroundTasks()).toEqual([])
+  expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual([])
 })
 
 test('run_in_background with explicit timeout stops the job and delivers a time-limit notice', async () => {
@@ -52,13 +50,14 @@ test('run_in_background with explicit timeout stops the job and delivers a time-
         return fauxText('It was stopped.')
       },
     ],
-    extensions: [background()],
   })
   await t.run('start it in the background')
   expect(t.model.calls[1]!.toolResults[0]!.output).toContain(
     'Command running in background with ID: bg-1.',
   )
   await until(() => t.model.calls.length === 3, 'the stop delivery')
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.refreshMessages()
   expect(t.lastAssistantText()).toBe('It was stopped.')
 })
 
@@ -69,20 +68,22 @@ test('manual backgroundTasks moves a running foreground command and delivers its
       fauxText('Moved it.'),
       (request) => fauxText(request.lastUserText),
     ],
-    extensions: [background()],
   })
   const running = t.run('start the check')
   await until(
-    () => t.eventsOf('tool_execution_update').length > 0,
+    () => t.deltas.some((d) => d.type === 'tool_output_delta'),
     'the running call to produce output',
   )
-  expect(await t.session.backgroundTasks('faux-call-1-1')).toEqual(['bg-1'])
+  expect(
+    await t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-1-1'),
+  ).toEqual(['bg-1'])
   await running
   expect(t.model.calls[1]!.toolResults[0]!.output).toContain(
     'Command was manually moved to the background with ID: bg-1.',
   )
   await until(() => t.model.calls.length === 3, 'the exit turn')
-  expect(await t.session.backgroundTasks()).toEqual([])
+  await t.runtime.waitForIdle(t.sessionId)
+  expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual([])
   expect(t.model.calls[2]!.lastUserText).toStartWith(
     'Background command bg-1 finished with exit code 0.',
   )

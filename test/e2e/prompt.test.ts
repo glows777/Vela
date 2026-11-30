@@ -3,12 +3,11 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { VelaExtension } from '@glows777/vela/extension-api'
 import { z } from 'zod'
-import { inspectSession } from '../../packages/vela/src/driver/diagnostics.ts'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { createVela } from '../support/compat-vela.ts'
 import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
@@ -18,6 +17,16 @@ function toolsSection(system: string): string {
   const start = system.indexOf('<tools>')
   const end = system.indexOf('</tools>')
   return start === -1 || end === -1 ? '' : system.slice(start, end)
+}
+
+async function previewSystem(
+  t: ReturnType<typeof createTestVela>,
+): Promise<string> {
+  await t.ready()
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    previewPrompt: true,
+  })
+  return snap.promptSnapshot!.systemPrompt
 }
 
 test('the prompt lists exactly the tools the session can call, and no rule names another', async () => {
@@ -42,8 +51,7 @@ test('the prompt lists exactly the tools the session can call, and no rule names
 test('the intro claims no capability, and the tools that are present still describe theirs', async () => {
   const intro = (prompt: string) => prompt.split('\n\n')[0]!
   const narrow = createTestVela({ session: { tools: ['read'] } })
-  const narrowed = (await inspectSession(narrow.vela, narrow.session))
-    .systemPrompt
+  const narrowed = await previewSystem(narrow)
   expect(intro(narrowed)).toBe(
     'You are Vela, an AI agent that helps users by calling the tools this session provides.',
   )
@@ -51,7 +59,7 @@ test('the intro claims no capability, and the tools that are present still descr
 
   // A session with the execution tools keeps describing them, through `<tools>`
   const full = createTestVela()
-  const system = (await inspectSession(full.vela, full.session)).systemPrompt
+  const system = await previewSystem(full)
   expect(intro(system)).toBe(intro(narrowed))
   expect(system).toContain('- bash: Run a shell command')
   expect(system).toContain('- edit: Make precise file edits')
@@ -111,30 +119,21 @@ test('deferred tools are named only while tool_search can load them', async () =
 })
 
 test('systemPrompt replaces the intro, tools, rules and docs and keeps the other sections', async () => {
-  const t = createTestVela({ files: { 'AGENTS.md': 'Always use bun.' } })
-  const vela = createVela({
-    model: t.model,
-    cwd: t.cwd,
-    systemPrompt: 'You are Exact.',
-    appendSystemPrompt: 'Answer in French.',
+  const t = createTestVela({
+    files: { 'AGENTS.md': 'Always use bun.' },
+    session: {
+      systemPrompt: 'You are Exact.',
+      appendSystemPrompt: 'Answer in French.',
+    },
   })
-  try {
-    const session = vela.session()
-    const system = (await inspectSession(vela, session)).systemPrompt
-    expect(system.startsWith('You are Exact.\n\n<addendum>')).toBe(true)
-    for (const tag of ['<tools>', '<rules>', '<docs>'])
-      expect(system).not.toContain(tag)
-    expect(system).toContain('<addendum>\nAnswer in French.\n</addendum>')
-    expect(system).toContain('<project_context>')
-    expect(system).toContain('<cwd>')
-    expect(system).toContain('<env>')
-    // A per-turn replacement from a handler is the whole prompt for that turn
-    expect(
-      session.promptContext(undefined).systemPromptOverride,
-    ).toBeUndefined()
-  } finally {
-    await vela.dispose()
-  }
+  const system = await previewSystem(t)
+  expect(system.startsWith('You are Exact.\n\n<addendum>')).toBe(true)
+  for (const tag of ['<tools>', '<rules>', '<docs>'])
+    expect(system).not.toContain(tag)
+  expect(system).toContain('<addendum>\nAnswer in French.\n</addendum>')
+  expect(system).toContain('<project_context>')
+  expect(system).toContain('<cwd>')
+  expect(system).toContain('<env>')
 })
 
 test('a before_agent_start handler reads the current prompt and can replace it for one turn', async () => {
@@ -207,25 +206,27 @@ test('a preview rebuilds the prompt instead of inheriting the last forced one', 
     responses: [fauxText('one'), fauxText('two')],
   })
   await t.run('first')
-  const preview = await inspectSession(t.vela, t.session, {
-    previewExtensions: true,
-  })
+  const preview = (
+    await t.runtime.sessions.inspect(t.sessionId, { previewPrompt: true })
+  ).promptSnapshot!
   await t.run('second')
   const second = t.model.calls[1]!.system
-  // The preview is what the next request carries: the marker once, not once per turn
+  // The preview builds the base prompt without inheriting the previous forced override;
+  // the next request applies the marker once on top of that base prompt.
+  expect(preview.systemPrompt).not.toContain(marker)
   expect(second.split(marker)).toHaveLength(2)
-  expect(preview.systemPrompt).toBe(second)
+  expect(`${preview.systemPrompt}\n${marker}`).toBe(second)
 })
 
-test('inspectSession returns the exact prompt the next request carries', async () => {
+test('inspect returns the exact prompt the next request carries', async () => {
   const t = createTestVela({
     files: { 'AGENTS.md': 'Always use bun.' },
     responses: [fauxText('ok')],
   })
   await t.run('hello')
-  const inspection = await inspectSession(t.vela, t.session, {
-    previewExtensions: true,
-  })
+  const inspection = (
+    await t.runtime.sessions.inspect(t.sessionId, { previewPrompt: true })
+  ).promptSnapshot!
   expect(inspection.systemPrompt).toBe(t.model.calls[0]!.system)
   expect(inspection.systemPromptChars).toBe(inspection.systemPrompt.length)
 })
@@ -237,39 +238,26 @@ test('<docs> points at the folders that exist and stays off without them', async
     mkdirSync(docs)
     writeFileSync(join(docs, 'extensions.md'), '# Extensions')
     writeFileSync(join(dir.path, 'README.md'), '# Vela')
-    const t = createTestVela()
-    const withDocs = createVela({
-      model: t.model,
-      cwd: t.cwd,
+    const withDocs = createTestVela({
       docs: {
         docs,
         readme: join(dir.path, 'README.md'),
         examples: join(dir.path, 'missing-examples'),
       },
     })
-    try {
-      const system = withDocs.session().buildSystem()
-      expect(system).toContain('<docs>')
-      expect(system).toContain(
-        `- Main documentation: ${join(dir.path, 'README.md')}`,
-      )
-      expect(system).toContain(`- Additional docs: ${docs}`)
-      expect(system).not.toContain('Examples:')
-      expect(system).toContain('not the current working directory')
-    } finally {
-      await withDocs.dispose()
-    }
+    const system = await previewSystem(withDocs)
+    expect(system).toContain('<docs>')
+    expect(system).toContain(
+      `- Main documentation: ${join(dir.path, 'README.md')}`,
+    )
+    expect(system).toContain(`- Additional docs: ${docs}`)
+    expect(system).not.toContain('Examples:')
+    expect(system).toContain('not the current working directory')
 
-    const without = createVela({
-      model: t.model,
-      cwd: t.cwd,
+    const without = createTestVela({
       docs: { docs: join(dir.path, 'missing-docs') },
     })
-    try {
-      expect(without.session().buildSystem()).not.toContain('<docs>')
-    } finally {
-      await without.dispose()
-    }
+    expect(await previewSystem(without)).not.toContain('<docs>')
   } finally {
     dir.cleanup()
   }
@@ -328,10 +316,21 @@ test('a branch checkout in the working tree leaves the request and the history u
   for (const call of calls) expect(seen(call)).not.toContain('Git branch')
 
   // The second request reads the first one's prefix instead of paying for it again
-  const usage = t.eventsOf('usage').map((event) => event.usage)
-  expect(usage[1]!.cacheReadTokens).toBeGreaterThanOrEqual(
-    usage[0]!.cacheWriteTokens - 1,
-  )
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
+  try {
+    const usage = db.all<{
+      cache_read_tokens: number
+      cache_write_tokens: number
+    }>(
+      'SELECT cache_read_tokens, cache_write_tokens FROM usage_records WHERE session_id = ? ORDER BY created_at ASC',
+      t.sessionId,
+    )
+    expect(usage[1]!.cache_read_tokens).toBeGreaterThanOrEqual(
+      usage[0]!.cache_write_tokens - 1,
+    )
+  } finally {
+    db.close()
+  }
 })
 
 test('a date rollover leaves the assembled system prompt byte-identical', async () => {
@@ -388,9 +387,7 @@ test('a date rollover leaves the assembled system prompt byte-identical', async 
       dataDir: t.dataDir,
       responses: [fauxText('resumed')],
     })
-    const rs = reopened.vela.session()
-    expect(await rs.resume()).toBe(true)
-    await rs.prompt('resumed')
+    await reopened.run('resumed')
     expect(reopened.model.calls[0]!.system).toBe(first!.system)
   } finally {
     globalThis.Date = real

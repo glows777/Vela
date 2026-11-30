@@ -1,7 +1,7 @@
 /**
  * `vela/testing`: tools for testing Vela and extensions offline.
- * The faux model plays back scripted responses, the faux embedder returns deterministic vectors,
- * createTestVela() assembles a real Vela in a temp directory, and recordModel / replayScenario
+ * The faux model plays back scripted responses, `createTestVela()` assembles a real
+ * `createRuntime()` instance in a temp directory, and `recordModel` / `replayScenario`
  * record and replay real sessions.
  */
 
@@ -32,6 +32,8 @@ export {
   cleanupTestVelas,
   createTestVela,
   type FixtureSkill,
+  type TestRunOptions,
+  type TestSessionSeedOptions,
   type TestVela,
   type TestVelaOptions,
   tempDir,

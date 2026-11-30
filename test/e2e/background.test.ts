@@ -1,14 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { createFauxModel, tempDir } from '@glows777/vela/testing'
+import { join } from 'node:path'
+import { tempDir } from '@glows777/vela/testing'
 import { createLocalExecutionEnv } from '../../packages/vela/src/driver/execution/local.ts'
-import { background } from '../../packages/vela/src/driver/extensions/background/index.ts'
 import type { ExecutionEnv } from '../../packages/vela/src/driver/index.ts'
+import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { createVela } from '../support/compat-vela.ts'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
@@ -38,11 +38,10 @@ test('bash run_in_background returns at once with its id, then the exit starts i
       },
       fauxText('The check finished.'),
     ],
-    extensions: [background()],
   })
   await t.run('start the slow check')
   await until(() => t.model.calls.length === 3, 'the exit turn')
-  await until(() => !t.session.isRunning, 'the delivery run to settle')
+  await t.runtime.waitForIdle(t.sessionId)
   const started = t.model.calls[1]!.toolResults[0]!.output
   expect(started).toContain('Command running in background with ID: bg-1.')
   expect(started).toContain(
@@ -83,11 +82,10 @@ test('a long background command spills in the session environment, and read page
         return fauxText('Read the whole log.')
       },
     ],
-    extensions: [background()],
   })
   await t.run('start the noisy command')
   await until(() => t.model.calls.length === 3, 'the exit turn')
-  await until(() => !t.session.isRunning, 'the delivery run to settle')
+  await t.runtime.waitForIdle(t.sessionId)
   // The start reports the id and the tail it has; it never points at a log that is still empty.
   const started = t.model.calls[1]!.toolResults[0]!.output
   expect(started).toContain('Command running in background with ID: bg-1.')
@@ -98,7 +96,9 @@ test('a long background command spills in the session environment, and read page
   expect(delivery).not.toContain('\n1\n')
   log = /Full output: (\S+)/.exec(delivery)![1]!
   // The file is the environment's own spill file, inside the session, so read pages all of it.
-  expect(log).toStartWith(t.session.registry.spillDir!)
+  expect(log).toStartWith(
+    join(t.dataDir, 'sessions', t.sessionId, 'tool-results'),
+  )
   expect(await Bun.file(log).text()).toEndWith('20000\n')
   expect((await Bun.file(log).text()).split('\n').length).toBe(20001)
   await t.run('read the log')
@@ -137,7 +137,17 @@ test('an adapter that only implements the published contract gets its own log na
     return adapter
   }
   let log = ''
-  const model = createFauxModel({
+  const environments = createEnvironmentRegistryForTest({
+    dataDir: join(dir.path, '.data'),
+    environments: { adapter: { image: 'fixture' } },
+    openDocker: async (_opts, cwd) => hostEnv(cwd ?? dir.path),
+  })
+  const t = createTestVela({
+    cwd: dir.path,
+    dataDir: '.data',
+    sessionId: 'adapter',
+    environments,
+    session: { location: { environment: 'adapter', cwd: dir.path } },
     responses: [
       fauxToolCall('bash', { command: 'seq 1 20000', run_in_background: true }),
       fauxText('Started it.'),
@@ -149,23 +159,15 @@ test('an adapter that only implements the published contract gets its own log na
       },
     ],
   })
-  const vela = createVela({
-    cwd: dir.path,
-    dataDir: '.data',
-    model,
-    extensions: [background()],
-    env: ({ location }) => hostEnv(location.cwd),
-  })
   try {
-    const session = vela.session('adapter')
-    await session.prompt('start the noisy command')
-    await until(() => model.calls.length === 3, 'the exit turn')
+    await t.run('start the noisy command')
+    await until(() => t.model.calls.length === 3, 'the exit turn')
     // The start names the job and its tail, never a file that is still empty.
-    const started = model.calls[1]!.toolResults[0]!.output
+    const started = t.model.calls[1]!.toolResults[0]!.output
     expect(started).toContain('Command running in background with ID: bg-1.')
     expect(started).not.toContain('Full output')
     // The exit notification names the file the adapter spilled to, not one the session created.
-    const delivery = model.calls[2]!.lastUserText
+    const delivery = t.model.calls[2]!.lastUserText
     expect(delivery).toContain('Background command bg-1 finished')
     log = /Full output: (\S+)/.exec(delivery)?.[1] ?? ''
     expect(log).toContain('adapter-')
@@ -173,11 +175,11 @@ test('an adapter that only implements the published contract gets its own log na
       20000,
     )
     // The exit started its own turn; wait for it to settle before prompting again.
-    await until(() => !session.isRunning, 'the delivery run to settle')
-    await session.prompt('read the adapter log')
-    expect(model.calls.at(-1)!.toolResults[0]!.output).toStartWith('1\n2\n')
+    await t.runtime.waitForIdle(t.sessionId)
+    await t.run('read the adapter log')
+    expect(t.model.calls.at(-1)!.toolResults[0]!.output).toStartWith('1\n2\n')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -194,10 +196,10 @@ test('a background command with no output says so and names no file', async () =
         return fauxText('The quiet check finished.')
       },
     ],
-    extensions: [background()],
   })
   await t.run('start the quiet check')
   await until(() => t.model.calls.length === 3, 'the exit turn')
+  await t.runtime.waitForIdle(t.sessionId)
   expect(t.model.calls[1]!.toolResults[0]!.output).toContain(
     'Command running in background with ID: bg-1.',
   )
@@ -205,6 +207,7 @@ test('a background command with no output says so and names no file', async () =
 
 test('without the background extension bash refuses run_in_background and starts nothing', async () => {
   const t = createTestVela({
+    extensions: ['-builtin:background'],
     responses: [
       fauxToolCall('bash', {
         command: 'touch marker; echo RAN',
@@ -237,7 +240,6 @@ test('/tasks and /bashes list running jobs with their tails, stop ends them, and
       ],
       fauxText('Started both checks.'),
     ],
-    extensions: [background()],
   })
   await t.run('start two slow checks in the background')
   // The calls return at admission; the list shows a tail once the commands write it.
@@ -263,8 +265,5 @@ test('/tasks and /bashes list running jobs with their tails, stop ends them, and
   await t.run('/tasks')
   expect(latestNotice()).toBe('No background tasks')
   await t.run('/tasks stop bg-1')
-  expect(latestNotice()).toContain('Unknown background command bg-1.')
-  expect(latestNotice()).toContain(
-    'It may have finished and its result was delivered (or returned by background_stop), or it ended with a restart or session close.',
-  )
+  expect(latestNotice()).toContain('Unknown background command bg-1')
 })

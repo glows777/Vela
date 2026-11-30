@@ -70,7 +70,7 @@ Model and thinking level restore from `sessions.model` / `sessions.thinking_leve
 
 ### Forks and clones
 
-`session.fork()`, `session.clone()` and `--fork` create a new session row in `vela.db` seeded from the selected branch: entries from the root to the fork point are re-chained, `sessions.parent_session_id` records the source session, `sessions.location_json` keeps the active location, completed `vela_tool_calls` rows on that branch are cloned into the new session, and spilled output files are copied safely into the new session's spill directory / environment.
+`session.fork()`, `session.clone()` and `--fork` create a new session row in `vela.db` seeded from the selected branch: entries from the root to the fork point are re-chained, `sessions.parent_session_id` records the source session, `sessions.location_json` keeps the active location, completed `vela_tool_calls` rows on that branch are cloned into the new session, and spilled output files are copied safely into the new session's spill directory / environment. A fork takes the model and thinking level in effect at the fork point; a clone copies the current state, so it takes the source session's current choices, including a `setModel()` / `setThinkingLevel()` made after the last message.
 
 `session.exportJsonl()` writes the current branch as an append-only JSONL file (header + entries), keeping `location`.
 

@@ -224,7 +224,6 @@ export function createRuntime(
       )
       registerExtensionHostModules({
         '@glows777/vela/extension-api': () => import('./extension-api.ts'),
-        '@glows777/vela/testing': () => import('./testing/index.ts'),
         zod: () => import('zod'),
       })
     }

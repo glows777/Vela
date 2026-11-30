@@ -1,14 +1,24 @@
 import { expect, test } from 'bun:test'
+import { openDatabase } from '../../../../src/db/index.ts'
 import { ExtensionRunner } from '../../../../src/driver/extensions/runner.ts'
 import type { ExtensionAPI } from '../../../../src/driver/extensions/types.ts'
+import { createExtensionSessionView } from '../../../../src/driver/runtime-extensions.ts'
+import { SessionStore } from '../../../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
-import { createVela } from '../../../../src/driver/vela.ts'
 import { ModelRegistry } from '../../../../src/providers/models/index.ts'
 import { silentLogger } from '../../../../src/shared/logger.ts'
 
 test('project runner composes host/project/core order, session cwd and own disposal', async () => {
-  const vela = createVela({ cwd: '/tmp' })
-  const session = vela.session('scoped', { cwd: '/tmp/project-b' })
+  const db = openDatabase({ path: ':memory:' })
+  const store = new SessionStore('scoped', db, { ephemeral: true })
+  const session = createExtensionSessionView({
+    sessionId: 'scoped',
+    cwd: '/tmp/project-b',
+    messages: [],
+    registry: new ToolRegistry(),
+    store,
+    projectId: null,
+  })
   const seen: string[] = []
   const warnings: string[] = []
   const models = new ModelRegistry()
@@ -99,7 +109,7 @@ test('project runner composes host/project/core order, session cwd and own dispo
     await host.shutdown()
     expect(seen.at(-1)).toBe('host-shutdown')
   } finally {
-    await vela.dispose()
+    db.close()
   }
 })
 

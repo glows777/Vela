@@ -1,8 +1,14 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadProjectExtensionEntries } from '../../../../src/driver/config/project-extensions.ts'
 import { loadConfig } from '../../../../src/driver/config/settings.ts'
+import {
+  RuntimeExtensionHost,
+  resolveEffectiveDisabledBuiltins,
+} from '../../../../src/driver/runtime-extensions.ts'
+import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
+import { ModelRegistry } from '../../../../src/providers/models/index.ts'
+import { silentLogger } from '../../../../src/shared/logger.ts'
 import { tempDir } from '../../../../src/testing/core/index.ts'
 
 function write(path: string) {
@@ -12,7 +18,11 @@ function write(path: string) {
   )
 }
 
-test('startup public extension view stays ordered while host provenance excludes project code and builtin overrides', () => {
+function writeNoopExtension(path: string) {
+  writeFileSync(path, 'export default function () {}\n')
+}
+
+test('startup public extension view stays ordered while host provenance excludes project code and builtin overrides', async () => {
   const dir = tempDir()
   try {
     const user = join(dir.path, 'user'),
@@ -61,57 +71,161 @@ test('startup public extension view stays ordered while host provenance excludes
     })
     expect(config.userExtensionConfig.plugin).toEqual({ value: 'user' })
     expect(config.extensionConfig.plugin).toEqual({ value: 'project' })
-    const scoped = loadProjectExtensionEntries(
-      { id: 'node:local', cwd },
-      {
+
+    const userB = join(dir.path, 'user-b')
+    const cwdB = join(dir.path, 'B')
+    const projectB = join(cwdB, '.vela')
+    mkdirSync(join(userB, 'extensions'), { recursive: true })
+    mkdirSync(join(projectB, 'extensions'), { recursive: true })
+    writeNoopExtension(join(projectB, 'extensions', 'project-discovered.ts'))
+    writeNoopExtension(join(projectB, 'project-listed.ts'))
+
+    const host = new RuntimeExtensionHost({
+      agentDir: userB,
+      models: new ModelRegistry(),
+      logger: silentLogger,
+    })
+    await host.reload({
+      configured: ['-builtin:memory'],
+      extensionConfig: {},
+    })
+    const lease = await host.acquireHostSnapshot()
+    try {
+      const projectExtensions = [
+        '+builtin:memory',
+        join(projectB, 'project-listed.ts'),
+      ]
+      const disabled = resolveEffectiveDisabledBuiltins({
+        hostDisabled: lease.snapshot.disabledBuiltins,
+        projectExtensions,
+      })
+      expect(disabled.has('memory')).toBe(false)
+      const scoped = await host.createSessionRunner({
+        cwd: cwdB,
         trusted: true,
-        agentDir: user,
-        settings: {
-          extensions: ['+builtin:memory', join(project, 'project-listed.ts')],
-        },
-      },
-    )
-    expect(scoped.entries.map((e) => e.name)).toEqual([
-      'project-discovered',
-      'project-listed',
-    ])
-    expect(scoped.diagnostics).toEqual([])
+        isLocalLocation: true,
+        projectExtensions,
+        extraExtensions: [],
+        noExtensions: false,
+        extensionConfig: {},
+        registry: new ToolRegistry(),
+        hostSnapshot: lease.snapshot,
+      })
+      expect(
+        scoped.runner
+          .loaded()
+          .filter((e) => e.name !== 'auditLog')
+          .map((e) => e.name),
+      ).toEqual(['project-discovered', 'project-listed'])
+      expect(scoped.errors).toEqual([])
+      await scoped.runner.shutdown()
+    } finally {
+      lease.release()
+      await host.shutdown()
+    }
   } finally {
     dir.cleanup()
   }
 })
 
-test('denied and remote locations never discover or import local project code; remote reports skip', () => {
+test('denied and remote locations never discover or import local project code; missing explicit local file reports error', async () => {
   const dir = tempDir()
   try {
+    const agentDir = join(dir.path, 'agent')
+    mkdirSync(agentDir, { recursive: true })
     mkdirSync(join(dir.path, '.vela/extensions'), { recursive: true })
     write(join(dir.path, '.vela/extensions', 'must-not-load.ts'))
-    const options = {
-      trusted: false,
-      settings: { extensions: ['/missing-explicit-file.ts'] },
+
+    const host = new RuntimeExtensionHost({
+      agentDir,
+      models: new ModelRegistry(),
+      logger: silentLogger,
+    })
+    await host.reload({ extensionConfig: {} })
+    const lease = await host.acquireHostSnapshot()
+    try {
+      const denied = await host.createSessionRunner({
+        cwd: dir.path,
+        trusted: false,
+        isLocalLocation: true,
+        projectExtensions: ['/missing-explicit-file.ts'],
+        extraExtensions: [],
+        noExtensions: false,
+        extensionConfig: {},
+        registry: new ToolRegistry(),
+        hostSnapshot: lease.snapshot,
+      })
+      expect(
+        denied.runner.loaded().filter((e) => e.name !== 'auditLog'),
+      ).toEqual([])
+      expect(denied.errors).toEqual([])
+      await denied.runner.shutdown()
+
+      const remote = await host.createSessionRunner({
+        cwd: dir.path,
+        trusted: true,
+        isLocalLocation: false,
+        projectExtensions: ['/missing-explicit-file.ts'],
+        extraExtensions: [],
+        noExtensions: false,
+        extensionConfig: {},
+        registry: new ToolRegistry(),
+        hostSnapshot: lease.snapshot,
+      })
+      expect(
+        remote.runner.loaded().filter((e) => e.name !== 'auditLog'),
+      ).toEqual([])
+      expect(remote.errors).toEqual([])
+      await remote.runner.shutdown()
+
+      const missingDir = join(dir.path, 'missing-ext-project')
+      mkdirSync(join(missingDir, '.vela'), { recursive: true })
+      const missingLocal = await host.createSessionRunner({
+        cwd: missingDir,
+        trusted: true,
+        isLocalLocation: true,
+        projectExtensions: ['/missing-explicit-file.ts'],
+        extraExtensions: [],
+        noExtensions: false,
+        extensionConfig: {},
+        registry: new ToolRegistry(),
+        hostSnapshot: lease.snapshot,
+      })
+      expect(missingLocal.errors.join(' ')).toContain(
+        'Extension path does not exist',
+      )
+      await missingLocal.runner.shutdown()
+    } finally {
+      lease.release()
+      await host.shutdown()
     }
-    expect(
-      loadProjectExtensionEntries({ id: 'node:local', cwd: dir.path }, options),
-    ).toEqual({ entries: [], diagnostics: [] })
-    const remote = loadProjectExtensionEntries(
-      { id: 'test:remote', cwd: dir.path },
-      { ...options, trusted: true },
-    )
-    expect(remote.entries).toEqual([])
-    expect(remote.diagnostics.join(' ')).toContain('cannot execute on the host')
-    expect(remote.diagnostics.join(' ')).toContain('test:remote')
-    expect(() =>
-      loadProjectExtensionEntries(
-        { id: 'node:local', cwd: dir.path },
-        { ...options, trusted: true },
-      ),
-    ).toThrow('Extension path does not exist')
-    expect(
-      loadProjectExtensionEntries(
-        { id: 'node:local', cwd: dir.path },
-        { trusted: true, agentDir: join(dir.path, '.vela'), settings: {} },
-      ).entries,
-    ).toEqual([])
+
+    const sameDirHost = new RuntimeExtensionHost({
+      agentDir: join(dir.path, '.vela'),
+      models: new ModelRegistry(),
+      logger: silentLogger,
+    })
+    const sameLease = await sameDirHost.acquireHostSnapshot()
+    try {
+      const sameScoped = await sameDirHost.createSessionRunner({
+        cwd: dir.path,
+        trusted: true,
+        isLocalLocation: true,
+        projectExtensions: [],
+        extraExtensions: [],
+        noExtensions: false,
+        extensionConfig: {},
+        registry: new ToolRegistry(),
+        hostSnapshot: sameLease.snapshot,
+      })
+      expect(
+        sameScoped.runner.loaded().filter((e) => e.name !== 'auditLog'),
+      ).toEqual([])
+      await sameScoped.runner.shutdown()
+    } finally {
+      sameLease.release()
+      await sameDirHost.shutdown()
+    }
   } finally {
     dir.cleanup()
   }

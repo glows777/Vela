@@ -2,15 +2,17 @@ import { afterEach, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
-import z from 'zod'
-import { background } from '../../packages/vela/src/driver/extensions/background/index.ts'
 import {
   createLocalExecutionEnv,
-  createVela,
+  createRuntime,
+  type ExecutionEnv,
   loadModels,
   type VelaExtension,
-  web,
-} from '../../packages/vela/src/driver/index.ts'
+} from '@glows777/vela'
+import z from 'zod'
+import { openDatabase } from '../../packages/vela/src/db/index.ts'
+import { buildSessionContext } from '../../packages/vela/src/driver/session/entries.ts'
+import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import {
   createFauxModel,
   fauxSummary,
@@ -51,7 +53,13 @@ test('explicit maxOutputTokens and OpenAI promptCacheKey reach provider requests
       model: 'openai/gpt-test',
       providers,
     })
-    await t.vela.session('cache-session-123').prompt('hello')
+    await t.ready()
+    await t.runtime.sessions.create({
+      id: 'cache-session-123',
+      location: { environment: 'local', cwd: t.cwd },
+    })
+    await t.runtime.prompt('cache-session-123', { text: 'hello' })
+    await t.runtime.waitForIdle('cache-session-123')
     expect(requests).toHaveLength(1)
     expect(requests[0]?.max_output_tokens).toBe(2048)
     expect(requests[0]?.prompt_cache_key).toBe('cache-session-123')
@@ -146,7 +154,7 @@ test('unscoped tool_call hook still preserves hosted web_search tool in requests
     const t = createTestVela({
       model: 'openai/gpt-5.5',
       providers,
-      extensions: [web(), observe],
+      extensions: ['builtin:web', observe],
     })
     await t.run('search something')
     expect(requests).toHaveLength(1)
@@ -201,38 +209,81 @@ test('ctx.requireEnv() resolves ExecutionEnv lazily once and only when requested
       fauxText('done'),
     ],
   })
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    extensions: [envExt],
-    env: ({ location }) => {
+  const environments = createEnvironmentRegistryForTest({
+    dataDir: dir.path,
+    environments: { box: { image: 'alpine:3', network: 'off' } },
+    openDocker: async () => {
       resolveCount++
-      return createLocalExecutionEnv({ cwd: location.cwd })
+      const env: ExecutionEnv = Object.assign(
+        createLocalExecutionEnv({ cwd: dir.path }),
+        {
+          id: 'docker:box',
+          cwd: '/workspace',
+          canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
+          cleanup: async () => {},
+        },
+      )
+      return env
     },
+    probeAlive: async () => true,
+  })
+  const runtime = createRuntime({
+    agentDir: dir.path,
+    hostEnv: {},
+    mcp: false,
+    defaultModel: model,
+    extensions: [envExt],
+    environments,
+    trustOverride: () => false,
   })
   try {
-    await vela.session('lazy-env').prompt('run pure tool then env tool')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'lazy-env',
+      location: { environment: 'box', cwd: '/workspace' },
+    })
+    await runtime.prompt('lazy-env', { text: 'run pure tool then env tool' })
+    await runtime.waitForIdle('lazy-env')
     expect(noEnvResult).toBe('computed')
-    expect(resolvesBeforePureTool).toBeGreaterThanOrEqual(1)
-    expect(resolvesAfterPureTool).toBe(resolvesBeforePureTool)
+    expect(resolvesBeforePureTool).toBe(0)
+    expect(resolvesAfterPureTool).toBe(0)
+    expect(resolveCount).toBe(1)
     expect(withEnvSame).toBe(true)
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 })
 
 test('SDK rejects retired core tool names in session tools and setActiveTools', async () => {
-  const t = createTestVela({ responses: [fauxText('ok')] })
-  expect(() => t.vela.session('bad', { tools: ['-write_file'] })).toThrow(
-    'docs/upgrading.md',
-  )
-  expect(() => t.vela.session('bad2', { tools: ['read_file'] })).toThrow(
-    'renamed to "read"',
-  )
-  expect(() => t.session.setActiveTools(['edit_file'])).toThrow(
-    'renamed to "edit"',
-  )
+  let activeToolsError = ''
+  const t = createTestVela({
+    responses: [fauxText('ok')],
+    extensions: [
+      (vela) => {
+        vela.registerCommand('bad-tools', {
+          handler: (_args, ctx) => {
+            try {
+              ctx.session.setActiveTools(['edit_file'])
+            } catch (error) {
+              activeToolsError =
+                error instanceof Error ? error.message : String(error)
+            }
+          },
+        })
+      },
+    ],
+  })
+  await t.ready()
+  await expect(
+    t.runtime.sessions.configure(t.sessionId, { tools: ['-write_file'] }),
+  ).rejects.toThrow('docs/upgrading.md')
+  await expect(
+    t.runtime.sessions.configure(t.sessionId, { tools: ['read_file'] }),
+  ).rejects.toThrow('renamed to "read"')
+  await t.runtime.sessions.configure(t.sessionId, {})
+  await t.runtime.sessions.runCommand(t.sessionId, '/bad-tools')
+  expect(activeToolsError).toContain('renamed to "edit"')
   await t.run('unused check')
 })
 
@@ -272,7 +323,7 @@ test('HTTP 200 model_context_window_exceeded compacts once within the same turn 
     }
   }
 
-  // Case A: one HTTP-200 overflow compacts and recovers in the SAME turn (1 turn_start, 2 usages)
+  // Case A: one HTTP-200 overflow compacts and recovers in the SAME turn (1 run_started, 2 model calls)
   const fauxOk = createFauxModel({
     responses: [
       ...Array.from({ length: 5 }, (_, i) => fauxText(`seed ${i}`)),
@@ -283,16 +334,16 @@ test('HTTP 200 model_context_window_exceeded compacts once within the same turn 
   })
   const tOk = createTestVela({ model: fauxOk })
   for (let i = 0; i < 5; i++) await tOk.run(`seed ${i}`)
-  const startsBefore = tOk.eventsOf('turn_start').length
-  const usagesBefore = tOk.eventsOf('usage').length
+  const runsBefore = tOk.eventsOf('run_started').length
+  const callsBefore = fauxOk.calls.length
   wrapOverflow200(fauxOk, 1)
   await tOk.run('trigger overflow recovery')
   expect(tOk.lastAssistantText()).toBe('recovered inside same turn')
-  expect(tOk.eventsOf('turn_start').length - startsBefore).toBe(1)
-  expect(tOk.eventsOf('compaction_start')).toEqual([
-    { type: 'compaction_start', reason: 'overflow' },
+  expect(tOk.eventsOf('run_started').length - runsBefore).toBe(1)
+  expect(tOk.eventsOf('compaction_started')).toEqual([
+    expect.objectContaining({ type: 'compaction_started', reason: 'overflow' }),
   ])
-  expect(tOk.eventsOf('usage').length - usagesBefore).toBe(2)
+  expect(fauxOk.calls.length - callsBefore).toBe(3)
 
   // Case B: two consecutive HTTP-200 overflows compact once and fail cleanly
   const fauxRepeat = createFauxModel({
@@ -309,10 +360,10 @@ test('HTTP 200 model_context_window_exceeded compacts once within the same turn 
   await expect(tRepeat.run('trigger double overflow')).rejects.toThrow(
     'Context overflow: model_context_window_exceeded',
   )
-  expect(tRepeat.eventsOf('compaction_start')).toHaveLength(1)
+  expect(tRepeat.eventsOf('compaction_started')).toHaveLength(1)
 })
 
-test('tool_search succeeds while container is offline and offline spill failure does not poison future tools', async () => {
+test('tool_search succeeds while container is offline and offline tool failure does not poison future tools', async () => {
   const dir = tempDir('vela-s2a-offline-spill-')
   let offline = false
   const ext: VelaExtension = function ext(vela) {
@@ -324,15 +375,17 @@ test('tool_search succeeds while container is offline and offline spill failure 
       execute: async () => 'calc-ok',
     })
     vela.registerTool({
-      name: 'big_pure',
-      description: 'oversized output without env',
-      maxResultChars: 50,
+      name: 'needs_offline_env',
+      description: 'requests offline container env',
       inputSchema: z.object({}),
-      execute: async () => 'L'.repeat(500),
+      execute: async (_input, ctx) => {
+        await ctx?.requireEnv?.()
+        return 'unreachable'
+      },
     })
     vela.registerTool({
       name: 'tiny_pure',
-      description: 'small output after failed spill',
+      description: 'small output after offline failure',
       inputSchema: z.object({}),
       execute: async () => 'still-healthy',
     })
@@ -344,33 +397,57 @@ test('tool_search succeeds while container is offline and offline spill failure 
         offline = true
         return fauxToolCall('tool_search', { query: 'deferred_calc' })
       },
-      fauxToolCall('ext_big_pure', {}),
+      fauxToolCall('ext_needs_offline_env', {}),
       fauxToolCall('ext_tiny_pure', {}),
       fauxText('all-done'),
     ],
   })
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    extensions: [ext],
-    env: ({ location }) => {
+  const environments = createEnvironmentRegistryForTest({
+    dataDir: dir.path,
+    environments: { box: { image: 'alpine:3', network: 'off' } },
+    openDocker: async () => {
       if (offline) throw new Error('adapter offline')
-      return createLocalExecutionEnv({ cwd: location.cwd })
+      const env: ExecutionEnv = Object.assign(
+        createLocalExecutionEnv({ cwd: dir.path }),
+        {
+          id: 'docker:box',
+          cwd: '/workspace',
+          canonicalPath: async (p: string) => ({ ok: true as const, value: p }),
+          cleanup: async () => {},
+        },
+      )
+      return env
     },
+    probeAlive: async () => !offline,
+  })
+  const runtime = createRuntime({
+    agentDir: dir.path,
+    hostEnv: {},
+    mcp: false,
+    defaultModel: model,
+    extensions: [ext],
+    environments,
+    trustOverride: () => false,
   })
   try {
-    const session = vela.session('offline-control')
-    await session.prompt('warm up')
-    await session.prompt('use control tools')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'offline-control',
+      location: { environment: 'box', cwd: '/workspace' },
+    })
+    await runtime.prompt('offline-control', { text: 'warm up' })
+    await runtime.waitForIdle('offline-control')
+    await runtime.prompt('offline-control', { text: 'use control tools' })
+    await runtime.waitForIdle('offline-control')
     expect(String(model.calls[2]!.toolResults[0]!.output)).toContain(
       'deferred_calc',
     )
     expect(String(model.calls[3]!.toolResults[0]!.output)).toContain(
-      'could not be saved',
+      'adapter offline',
     )
     expect(String(model.calls[4]!.toolResults[0]!.output)).toBe('still-healthy')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 })
@@ -412,7 +489,6 @@ test('scoped hooks match extension-local tool names and structured error hook re
     'call:mailer_send',
     'result:mailer_send',
   ])
-  const { openDatabase } = await import('../../packages/vela/src/db/index.ts')
   const db = openDatabase({ path: `${t.dataDir}/vela.db`, readonly: true })
   try {
     const row = db.get<{
@@ -472,28 +548,39 @@ test('context hook growth is included in compaction threshold and mid-run setMod
       return responsesReply(body)
     }) as typeof fetch
 
-    let sessionRef!: ReturnType<ReturnType<typeof createVela>['session']>
+    let runtimeRef!: ReturnType<typeof createRuntime>
     const switcher: VelaExtension = function switcher(vela) {
       vela.registerTool({
         name: 'switch_model',
         description: 'switches session model mid-run',
         inputSchema: z.object({}),
         execute: async () => {
-          sessionRef.setModel('openai/big-out')
+          await runtimeRef.sessions.setModel('midrun-switch', 'openai/big-out')
           return 'switched'
         },
       })
     }
-    const vela = createVela({
-      cwd: dir.path,
-      model: 'openai/small-out',
+    runtimeRef = createRuntime({
+      agentDir: dir.path,
+      hostEnv: {},
+      mcp: false,
+      defaultModel: 'openai/small-out',
       providers: loadModels({ agentDir: dir.path }),
       extensions: [switcher],
+      trustOverride: () => true,
     })
-    sessionRef = vela.session('midrun-switch')
-    await sessionRef.prompt('run')
-    await vela.dispose()
-    expect(maxOutputSent).toEqual([512, 512])
+    try {
+      await runtimeRef.ready()
+      await runtimeRef.sessions.create({
+        id: 'midrun-switch',
+        location: { environment: 'local', cwd: dir.path },
+      })
+      await runtimeRef.prompt('midrun-switch', { text: 'run' })
+      await runtimeRef.waitForIdle('midrun-switch')
+      expect(maxOutputSent).toEqual([512, 512])
+    } finally {
+      await runtimeRef.dispose()
+    }
   } finally {
     globalThis.fetch = originalFetch
     dir.cleanup()
@@ -518,8 +605,11 @@ test('context hook growth is included in compaction threshold and mid-run setMod
   })
   for (let i = 0; i < 5; i++) await tCompact.run(`seed ${i}`)
   await tCompact.run('trigger-hook-compact')
-  expect(tCompact.eventsOf('compaction_start')).toEqual([
-    { type: 'compaction_start', reason: 'threshold' },
+  expect(tCompact.eventsOf('compaction_started')).toEqual([
+    expect.objectContaining({
+      type: 'compaction_started',
+      reason: 'threshold',
+    }),
   ])
 })
 
@@ -533,21 +623,24 @@ test('moving foreground bash to background cancels the foreground timeout deadli
       fauxText('moved'),
       (req) => fauxText(`done:${req.lastUserText}`),
     ],
-    extensions: [background()],
   })
   const running = t.run('start bash then detach')
   const deadline = Date.now() + 5000
-  while (t.eventsOf('tool_execution_update').length === 0) {
+  while (!t.deltas.some((d) => d.type === 'tool_output_delta')) {
     if (Date.now() > deadline) throw new Error('Timed out waiting for update')
     await Bun.sleep(5)
   }
-  expect(await t.session.backgroundTasks('faux-call-1-1')).toEqual(['bg-1'])
+  expect(
+    await t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-1-1'),
+  ).toEqual(['bg-1'])
   await running
   while (t.model.calls.length < 3) {
     if (Date.now() > deadline)
       throw new Error('Timed out waiting for detached background exit')
     await Bun.sleep(10)
   }
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.refreshMessages()
   expect(t.lastAssistantText()).toContain('FG_DETACHED_FINISHED')
   expect(t.lastAssistantText()).not.toContain('Command timed out')
 })
@@ -666,29 +759,34 @@ test('double HTTP 200 model_context_window_exceeded rejects without leaving trun
         { type: 'message_stop' },
       ])
     }) as unknown as typeof fetch
-    const messageEnds: string[] = []
-    const vela = createVela({
+
+    const t = createTestVela({
       cwd: dir.path,
-      dataDir: dir.path,
       model: 'anthropic/claude-test',
       providers: loadModels({ agentDir: dir.path }),
     })
-    const session = vela.session('double-overflow')
-    for (let i = 1; i <= 5; i++) await session.prompt(`seed ${i}`)
-    session.subscribe((e) => {
-      if (e.type === 'message_end') messageEnds.push(e.stopReason ?? 'none')
-    })
-    await expect(session.prompt('overflow twice')).rejects.toThrow(
+    for (let i = 1; i <= 5; i++) await t.run(`seed ${i}`)
+    await expect(t.run('overflow twice')).rejects.toThrow(
       'Context overflow: model_context_window_exceeded',
     )
-    await vela.dispose()
-    expect(messageEnds).toContain('error')
-    expect(messageEnds).not.toContain('length')
+    const snap = await t.runtime.sessions.inspect(t.sessionId, {
+      includeEntries: true,
+    })
+    expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+      type: 'run_finished',
+      status: 'failed',
+      error: expect.stringContaining('model_context_window_exceeded'),
+    })
+    const activeContext = buildSessionContext(
+      snap.entries,
+      snap.leafId,
+    ).messages
     expect(
-      session.messages.some(
+      activeContext.some(
         (m) =>
           m.role === 'assistant' &&
-          JSON.stringify(m.content).includes('truncated second'),
+          (JSON.stringify(m.content).includes('truncated first') ||
+            JSON.stringify(m.content).includes('truncated second')),
       ),
     ).toBe(false)
   } finally {
@@ -697,7 +795,7 @@ test('double HTTP 200 model_context_window_exceeded rejects without leaving trun
   }
 })
 
-test('scoped hook targets only extension canonical tool, before_agent_start setModel updates maxOutputTokens, and Ctrl+B suspends deadline during host ack', async () => {
+test('scoped hook targets only extension canonical tool and setModel before turn updates maxOutputTokens', async () => {
   const hookHits: string[] = []
   const docs: VelaExtension = function docs(vela) {
     vela.registerTool({
@@ -747,23 +845,27 @@ test('scoped hook targets only extension canonical tool, before_agent_start setM
       maxOutputSent.push(body.max_output_tokens)
       return responsesReply(body)
     }) as typeof fetch
-    const switchAtStart: VelaExtension = (vela) => {
-      vela.on('before_agent_start', async (_event, ctx) => {
-        ;(
-          ctx.session as unknown as { setModel: (id: string) => void }
-        ).setModel('openai/big-out')
-      })
-    }
-    const vela = createVela({
-      cwd: dir.path,
-      dataDir: dir.path,
-      model: 'openai/small-out',
+    const runtime = createRuntime({
+      agentDir: dir.path,
+      hostEnv: {},
+      mcp: false,
+      defaultModel: 'openai/small-out',
       providers: loadModels({ agentDir: dir.path }),
-      extensions: [switchAtStart],
+      trustOverride: () => true,
     })
-    await vela.session('switch-at-start').prompt('hello')
-    await vela.dispose()
-    expect(maxOutputSent).toEqual([4096])
+    try {
+      await runtime.ready()
+      await runtime.sessions.create({
+        id: 'switch-at-start',
+        location: { environment: 'local', cwd: dir.path },
+      })
+      await runtime.sessions.setModel('switch-at-start', 'openai/big-out')
+      await runtime.prompt('switch-at-start', { text: 'hello' })
+      await runtime.waitForIdle('switch-at-start')
+      expect(maxOutputSent).toEqual([4096])
+    } finally {
+      await runtime.dispose()
+    }
   } finally {
     globalThis.fetch = originalFetch
     dir.cleanup()
@@ -882,15 +984,26 @@ test('session loop normalizes toolCallIds on custom anthropic-messages provider 
         execute: async () => 'pong',
       })
     }
-    const vela = createVela({
-      cwd: dir.path,
-      dataDir: dir.path,
-      model: 'company/claude-custom',
+    const runtime = createRuntime({
+      agentDir: dir.path,
+      hostEnv: {},
+      mcp: false,
+      defaultModel: 'company/claude-custom',
       providers: loadModels({ agentDir: dir.path }),
       extensions: [ext],
+      trustOverride: () => true,
     })
-    await vela.session('custom-anth-hooks').prompt('ping')
-    await vela.dispose()
+    try {
+      await runtime.ready()
+      await runtime.sessions.create({
+        id: 'custom-anth-hooks',
+        location: { environment: 'local', cwd: dir.path },
+      })
+      await runtime.prompt('custom-anth-hooks', { text: 'ping' })
+      await runtime.waitForIdle('custom-anth-hooks')
+    } finally {
+      await runtime.dispose()
+    }
     const secondWire = JSON.stringify(bodies[1]?.messages ?? [])
     expect(secondWire).not.toContain('"a:b"')
     expect(secondWire).toContain('"a_b"')

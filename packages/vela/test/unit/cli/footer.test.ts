@@ -1,14 +1,16 @@
 import { afterEach, expect, test } from 'bun:test'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
-import { legacyVelaAsRuntime } from '../../../../../test/support/legacy-vela-runtime.ts'
-import type { CliSessionClient } from '../../../src/cli/runtime-client.ts'
+import { CliSessionClient } from '../../../src/cli/runtime-client.ts'
 import { Footer } from '../../../src/cli/tui/footer.ts'
-import { createVela, type Vela } from '../../../src/driver/vela.ts'
 import { memoryCredentialStore } from '../../../src/providers/auth/store.ts'
 import type {
   Credential,
   OAuthLogin,
 } from '../../../src/providers/auth/types.ts'
+import {
+  createRuntime,
+  type LocalVelaRuntime,
+} from '../../../src/runtime-sdk.ts'
 import { createFauxModel } from '../../../src/testing/core/faux.ts'
 
 const REF = 'plan/gpt-6.2-sol'
@@ -20,15 +22,19 @@ const planLogin: OAuthLogin = {
   login: async () => ({ type: 'api_key', key: 'k' }),
 }
 
-const open: Vela[] = []
+const open: Array<{ runtime: LocalVelaRuntime; client: CliSessionClient }> = []
 afterEach(async () => {
-  for (const vela of open.splice(0)) await vela.dispose()
+  for (const item of open.splice(0)) {
+    item.client.dispose()
+    await item.runtime.dispose()
+  }
 })
 
 /** The rendered footer of a session at `medium`, funded by `credential` (undefined for no credential) */
 async function render(credential: Credential | undefined): Promise<string> {
-  const vela = createVela({
-    model: REF,
+  const runtime = createRuntime({
+    ephemeral: true,
+    defaultModel: REF,
     credentials: memoryCredentialStore(credential ? { plan: credential } : {}),
     providers: {
       plan: {
@@ -38,14 +44,12 @@ async function render(credential: Credential | undefined): Promise<string> {
       },
     },
   })
-  open.push(vela)
-  const { runtime, clientFor } = legacyVelaAsRuntime(vela)
-  const session = vela.session('footer')
-  const client: CliSessionClient = clientFor(session)
+  await runtime.ready()
+  await runtime.sessions.create({ id: 'footer', kind: 'work' })
+  const client = new CliSessionClient(runtime, 'footer')
+  open.push({ runtime, client })
   await client.refresh()
-  const lines = new Footer(runtime.agentDir || vela.cwd, () => client).render(
-    120,
-  )
+  const lines = new Footer(runtime.agentDir, () => client).render(120)
   return stripTerminalSequences(lines.join('\n'))
 }
 

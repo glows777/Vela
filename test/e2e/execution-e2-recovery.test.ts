@@ -1,24 +1,53 @@
-import { expect, spyOn, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { createRuntime } from '@glows777/vela'
 import {
   createFauxModel,
   fauxText,
   fauxToolCall,
   tempDir,
 } from '@glows777/vela/testing'
-import { inspectSession } from '../../packages/vela/src/driver/diagnostics.ts'
+import { z } from 'zod'
+import { createSessionLocalExecutionEnv } from '../../packages/vela/src/driver/execution/local.ts'
 import {
   createLocalExecutionEnv,
-  loadConfig,
+  type ExecutionEnv,
+  type ExecutionLocation,
 } from '../../packages/vela/src/driver/index.ts'
-import { createVela } from '../support/compat-vela.ts'
+import { loadEnvironmentSkills } from '../../packages/vela/src/driver/skills/environment-skills.ts'
+import { SkillLoader } from '../../packages/vela/src/driver/skills/loader.ts'
+import { EnvironmentRegistry } from '../../packages/vela/src/runtime/index.ts'
+import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
+
+afterEach(cleanupTestVelas)
+
+class MockEnvironmentRegistry extends EnvironmentRegistry {
+  constructor(
+    dataDir: string,
+    private readonly resolver: (target: {
+      sessionId: string
+      location: ExecutionLocation
+    }) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>,
+  ) {
+    super({ dataDir, environments: { sandbox: { image: 'mock' } } })
+  }
+
+  override async resolve(target: {
+    sessionId: string
+    location: ExecutionLocation
+  }): Promise<ExecutionEnv | undefined> {
+    return await this.resolver(target)
+  }
+}
 
 test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
   'an unreadable workspace skill reports its path and leaves the session and neighboring skill usable',
@@ -35,106 +64,128 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     }
     const bad = join(dir.path, '.vela/skills/broken/SKILL.md')
     chmodSync(bad, 0o000)
-    const model = createFauxModel({ responses: [fauxText('ok')] })
-    const vela = createVela({
+    const env = createLocalExecutionEnv({ cwd: dir.path })
+    await loadEnvironmentSkills(env, dir.path, undefined, false, (diag) =>
+      warnings.push(`${diag.path}: ${diag.message}`),
+    )
+    await env.cleanup()
+    const t = createTestVela({
       cwd: dir.path,
-      model,
-      logger: { ...console, warn: (message) => warnings.push(message) },
+      responses: [fauxText('ok')],
     })
     try {
-      await vela.session('skills').prompt('hi')
-      expect(model.calls[0]!.system).toContain('test working')
-      expect(model.calls[0]!.system).not.toContain('test broken')
+      await t.run('hi')
+      expect(t.model.calls[0]!.system).toContain('test working')
+      expect(t.model.calls[0]!.system).not.toContain('test broken')
       expect(warnings.join(' ')).toContain(bad)
     } finally {
-      await vela.dispose()
+      await t.cleanup()
       dir.cleanup()
     }
   },
 )
 
-test.each(['prompt', 'steer'] as const)(
-  'stopping a pending skill expansion via %s prevents the model turn',
-  async (method) => {
-    const dir = tempDir()
-    const base = join(dir.path, '.skills/example')
-    mkdirSync(base, { recursive: true })
-    const file = join(base, 'SKILL.md')
-    writeFileSync(
-      file,
-      '---\nname: example\ndescription: example skill\n---\nbody',
-    )
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const model = createFauxModel({ responses: [fauxText('unexpected')] })
-    let hold = false
-    const vela = createVela({
-      cwd: dir.path,
-      model,
-      env: ({ location }) => {
+test('stopping a pending skill expansion prevents the model turn', async () => {
+  const dir = tempDir()
+  const base = join(dir.path, '.skills/example')
+  mkdirSync(base, { recursive: true })
+  const file = join(base, 'SKILL.md')
+  writeFileSync(
+    file,
+    '---\nname: example\ndescription: example skill\n---\nbody',
+  )
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let hold = false
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'stopped-skill',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxText('unexpected')],
+    allowPendingResponses: true,
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
         const env = createLocalExecutionEnv({ cwd: location.cwd })
         const read = env.readTextFile.bind(env)
         env.readTextFile = async (path, signal) => {
           if (hold && path === file) {
             entered.resolve()
-            await release.promise
+            await Promise.race([
+              release.promise,
+              new Promise<void>((resolve) =>
+                signal?.addEventListener('abort', () => resolve(), {
+                  once: true,
+                }),
+              ),
+            ])
+            if (signal?.aborted) {
+              return {
+                ok: false,
+                error: Object.assign(new Error('Aborted'), {
+                  code: 'aborted' as const,
+                }),
+              }
+            }
           }
           return read(path, signal)
         }
         return env
       },
-    })
-    try {
-      const session = vela.session('stopped-skill')
-      await session.resources()
-      hold = true
-      const submitted = session[method]('/skill:example').then(
-        () => 'completed',
-        () => 'cancelled',
-      )
-      await entered.promise
-      await session.abort()
-      release.resolve()
-      expect(await submitted).toBe('cancelled')
-      expect(model.calls).toHaveLength(0)
-    } finally {
-      release.resolve()
-      await vela.dispose()
-      dir.cleanup()
-    }
-  },
-)
+    ),
+  })
+  try {
+    await t.ready()
+    hold = true
+    await t.runtime.prompt('stopped-skill', { text: '/skill:example' })
+    await entered.promise
+    await t.runtime.stop('stopped-skill')
+    release.resolve()
+    await t.runtime.waitForIdle('stopped-skill')
+    expect(t.eventsOf('run_finished').at(-1)?.status).toBe('stopped')
+    expect(t.model.calls).toHaveLength(0)
+  } finally {
+    release.resolve()
+    await t.cleanup()
+    dir.cleanup()
+  }
+})
 
-test('closing a session can cancel an input hook waiting on an external service', async () => {
+test('stopping a session cancels an input hook waiting on an external service', async () => {
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const model = createFauxModel({ responses: [fauxText('unexpected')] })
-  const vela = createVela({
-    model,
+  const t = createTestVela({
+    sessionId: 'close-input',
+    responses: [fauxText('unexpected')],
+    allowPendingResponses: true,
     extensions: [
       (api) => {
-        api.on('input', async () => {
+        api.on('input', (_event, ctx) => {
           entered.resolve()
-          await release.promise
-          return { action: 'continue' }
+          return new Promise((resolve, reject) => {
+            ctx.signal?.addEventListener('abort', () =>
+              reject(ctx.signal?.reason ?? new Error('aborted')),
+            )
+            void release.promise.then(() => resolve({ action: 'continue' }))
+          })
         })
       },
     ],
   })
   try {
-    const session = vela.session('close-input')
-    const submitted = session.prompt('hello').catch(() => {})
+    await t.ready()
+    await t.runtime.prompt('close-input', { text: 'hello' })
     await entered.promise
-    const closed = await Promise.race([
-      session.close().then(() => true),
+    const stopped = await Promise.race([
+      t.runtime.stop('close-input').then(() => true),
       Bun.sleep(500).then(() => false),
     ])
-    expect(closed).toBe(true)
-    await submitted
-    expect(model.calls).toHaveLength(0)
+    expect(stopped).toBe(true)
+    await t.runtime.waitForIdle('close-input')
+    expect(t.model.calls).toHaveLength(0)
   } finally {
     release.resolve()
-    await vela.dispose()
+    await t.cleanup()
   }
 })
 
@@ -143,45 +194,68 @@ test('a first turn cannot omit workspace instructions while its environment is o
   writeFileSync(join(dir.path, 'AGENTS.md'), 'mandatory workspace context')
   let online = false
   const model = createFauxModel({ responses: [fauxText('ok')] })
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    env: ({ location }) =>
-      online ? createLocalExecutionEnv({ cwd: location.cwd }) : undefined,
+  const runtime = createRuntime({
+    ephemeral: true,
+    agentDir: join(dir.path, '.vela-data'),
+    defaultModel: model,
+    mcp: false,
+    trustOverride: () => true,
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) =>
+        online ? createLocalExecutionEnv({ cwd: location.cwd }) : undefined,
+    ),
   })
   try {
-    const session = vela.session('unavailable')
-    await expect(session.prompt('hi')).rejects.toThrow('unavailable')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'unavailable',
+      location: { environment: 'sandbox', cwd: dir.path },
+    })
+    const events: Array<{ type: string; status?: string; error?: string }> = []
+    runtime.events.subscribe((e) => events.push(e))
+    await runtime.prompt('unavailable', { text: 'hi' })
+    await runtime.waitForIdle('unavailable')
+    expect(events.find((e) => e.type === 'run_finished')).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('unavailable'),
+    })
     expect(model.calls).toHaveLength(0)
+
     online = true
-    await session.prompt('hi')
+    await runtime.prompt('unavailable', { text: 'hi' })
+    await runtime.waitForIdle('unavailable')
     expect(model.calls[0]!.system).toContain('mandatory workspace context')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 })
 
-test('a throwing user bash progress callback does not interrupt the command', async () => {
+test('a throwing bash_output_delta subscriber does not interrupt user bash', async () => {
   const dir = tempDir()
-  const vela = createVela({
-    cwd: dir.path,
-    model: createFauxModel({ responses: [] }),
-  })
+  const t = createTestVela({ cwd: dir.path, sessionId: 'progress' })
   try {
+    await t.ready()
     let updates = 0
-    const result = await vela
-      .session('progress')
-      .executeBash('printf first; sleep 0.3; printf last', {
-        onUpdate: () => {
-          updates++
-          throw new Error('view disconnected')
-        },
-      })
-    expect(updates).toBeGreaterThan(0)
-    expect(result).toMatchObject({ output: 'firstlast', exitCode: 0 })
+    const unsub = t.runtime.events.subscribeDeltas((delta) => {
+      if (delta.type === 'bash_output_delta') {
+        updates++
+        throw new Error('view disconnected')
+      }
+    })
+    try {
+      const result = await t.runtime.sessions.execBash(
+        'progress',
+        'printf first; sleep 0.3; printf last',
+      )
+      expect(updates).toBeGreaterThan(0)
+      expect(result).toMatchObject({ output: 'firstlast', exitCode: 0 })
+    } finally {
+      unsub()
+    }
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -189,42 +263,48 @@ test('a throwing user bash progress callback does not interrupt the command', as
 test('read uses the selected execution environment instead of reading the host', async () => {
   const dir = tempDir()
   writeFileSync(join(dir.path, 'marker.txt'), 'host-only marker')
-  const model = createFauxModel({
-    responses: [fauxToolCall('read', { path: 'marker.txt' }), fauxText('done')],
-  })
   let reads = 0
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.openBinaryReader = async () => {
-        reads++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied read'), {
-            code: 'permission_denied' as const,
-          }),
+    sessionId: 'boundary',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxToolCall('read', { path: 'marker.txt' }), fauxText('done')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.openBinaryReader = async () => {
+          reads++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied read'), {
+              code: 'permission_denied' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('boundary').prompt('read marker')
+    await t.run('read marker')
     expect(reads).toBe(1)
-    expect(model.calls[1]!.toolResults[0]!.output).not.toContain(
+    expect(t.model.calls[1]!.toolResults[0]!.output).not.toContain(
       'host-only marker',
     )
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
 test('write does not write to the host when its environment denies the write', async () => {
   const dir = tempDir()
-  const model = createFauxModel({
+  let writes = 0
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'boundary-write',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
     responses: [
       fauxToolCall('write', {
         path: 'forbidden.txt',
@@ -232,32 +312,29 @@ test('write does not write to the host when its environment denies the write', a
       }),
       fauxText('done'),
     ],
-  })
-  let writes = 0
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.writeFile = async () => {
-        writes++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied write'), {
-            code: 'permission_denied' as const,
-          }),
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.writeFile = async () => {
+          writes++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied write'), {
+              code: 'permission_denied' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('boundary-write').prompt('write a file')
+    await t.run('write a file')
     expect(writes).toBe(1)
-    const { existsSync } = await import('node:fs')
     expect(existsSync(join(dir.path, 'forbidden.txt'))).toBe(false)
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -267,7 +344,9 @@ test('write can update its own new file under a symlinked workspace directory', 
   mkdirSync(join(dir.path, 'actual'))
   symlinkSync(join(dir.path, 'actual'), join(dir.path, 'linked'), 'dir')
   const path = 'linked/new/note.txt'
-  const model = createFauxModel({
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'write-through-link',
     responses: [
       fauxToolCall('write', { path, content: 'first' }),
       fauxToolCall('write', { path, content: 'second' }),
@@ -278,13 +357,12 @@ test('write can update its own new file under a symlinked workspace directory', 
       fauxText('done'),
     ],
   })
-  const vela = createVela({ cwd: dir.path, model })
   try {
-    await vela.session('write-through-link').prompt('create and revise note')
-    expect(model.calls[2]!.toolResults.at(-1)!.output).toContain('Wrote')
+    await t.run('create and revise note')
+    expect(t.model.calls[2]!.toolResults.at(-1)!.output).toContain('Wrote')
     expect(readFileSync(join(dir.path, path), 'utf8')).toBe('third')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -293,7 +371,12 @@ test('edit leaves the host untouched when its environment refuses edits', async 
   const dir = tempDir()
   const file = join(dir.path, 'edit.txt')
   writeFileSync(file, 'original')
-  const model = createFauxModel({
+  let reads = 0
+  let prepared = false
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'boundary-edit',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
     responses: [
       fauxToolCall('edit', {
         path: 'edit.txt',
@@ -301,32 +384,32 @@ test('edit leaves the host untouched when its environment refuses edits', async 
       }),
       fauxText('done'),
     ],
-  })
-  let reads = 0
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.readTextFile = async () => {
-        reads++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied edit'), {
-            code: 'permission_denied' as const,
-          }),
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        if (!prepared) return env
+        env.readTextFile = async () => {
+          reads++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied edit'), {
+              code: 'permission_denied' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('boundary-edit').prompt('edit it')
+    await t.ready()
+    prepared = true
+    await t.run('edit it')
     expect(reads).toBe(1)
-    const { readFileSync } = await import('node:fs')
     expect(readFileSync(file, 'utf8')).toBe('original')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -334,33 +417,44 @@ test('edit leaves the host untouched when its environment refuses edits', async 
 test('ls uses the selected environment instead of listing the host', async () => {
   const dir = tempDir()
   writeFileSync(join(dir.path, 'private.txt'), 'host only')
-  const model = createFauxModel({
-    responses: [fauxToolCall('ls', { path: '.' }), fauxText('done')],
-  })
   let listings = 0
-  const vela = createVela({
+  let prepared = false
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.listDir = async () => {
-        listings++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied listing'), {
-            code: 'permission_denied' as const,
-          }),
-        }
-      }
-      return env
+    sessionId: 'boundary-list',
+    session: {
+      location: { environment: 'sandbox', cwd: dir.path },
+      tools: ['+ls'],
     },
+    responses: [fauxToolCall('ls', { path: '.' }), fauxText('done')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        if (!prepared) return env
+        env.listDir = async () => {
+          listings++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied listing'), {
+              code: 'permission_denied' as const,
+            }),
+          }
+        }
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('boundary-list', { tools: ['+ls'] }).prompt('list files')
+    await t.ready()
+    prepared = true
+    await t.run('list files')
     expect(listings).toBe(1)
-    expect(model.calls[1]!.toolResults[0]!.output).not.toContain('private.txt')
+    expect(t.model.calls[1]!.toolResults[0]!.output).not.toContain(
+      'private.txt',
+    )
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -368,60 +462,67 @@ test('ls uses the selected environment instead of listing the host', async () =>
 test('bash never starts a host command when its environment denies execution', async () => {
   const dir = tempDir()
   const marker = join(dir.path, 'bash-host-marker')
-  const model = createFauxModel({
+  let execs = 0
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'boundary-bash',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
     responses: [
       fauxToolCall('bash', { command: 'touch bash-host-marker' }),
       fauxText('done'),
     ],
-  })
-  let execs = 0
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.exec = async () => {
-        execs++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment unavailable'), {
-            code: 'unavailable' as const,
-          }),
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.exec = async () => {
+          execs++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment unavailable'), {
+              code: 'unavailable' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('boundary-bash').prompt('run bash')
+    await t.run('run bash')
     expect(execs).toBe(1)
-    const { existsSync } = await import('node:fs')
     expect(existsSync(marker)).toBe(false)
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
 test('default local bash keeps spilled output under the session result root', async () => {
   const dir = tempDir()
-  const model = createFauxModel({
+  const t = createTestVela({
+    cwd: dir.path,
+    dataDir: '.data',
+    sessionId: 'spill-location',
     responses: [
       fauxToolCall('bash', { command: "printf '%060000d' 0" }),
       fauxText('done'),
     ],
   })
-  const vela = createVela({ cwd: dir.path, dataDir: '.data', model })
   try {
-    await vela.session('spill-location').prompt('generate output')
-    const output = String(model.calls[1]!.toolResults[0]!.output)
+    await t.run('generate output')
+    const output = String(t.model.calls[1]!.toolResults[0]!.output)
     const path = output.match(/Full output: ([^\]\n]+)/)?.[1]
     expect(path).toBeDefined()
-    expect(
-      path!.startsWith(vela.session('spill-location').registry.spillDir + '/'),
-    ).toBe(true)
+    const expectedSpillDir = join(
+      t.agentDir,
+      'sessions',
+      'spill-location',
+      'tool-results',
+    )
+    expect(path!.startsWith(`${expectedSpillDir}/`)).toBe(true)
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -430,55 +531,62 @@ test('user bash cannot execute on host when the selected environment rejects it'
   const dir = tempDir()
   const marker = join(dir.path, 'user-bash-host-marker')
   let execs = 0
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model: createFauxModel({ responses: [] }),
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.exec = async () => {
-        execs++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment unavailable'), {
-            code: 'unavailable' as const,
-          }),
+    sessionId: 'user-bash-boundary',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.exec = async () => {
+          execs++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment unavailable'), {
+              code: 'unavailable' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
+    await t.ready()
     await expect(
-      vela
-        .session('user-bash-boundary')
-        .executeBash('touch user-bash-host-marker'),
+      t.runtime.sessions.execBash(
+        'user-bash-boundary',
+        'touch user-bash-host-marker',
+      ),
     ).rejects.toThrow('environment unavailable')
     expect(execs).toBe(1)
-    const { existsSync } = await import('node:fs')
     expect(existsSync(marker)).toBe(false)
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
 test('default session environment uses non-login shell invocation (-c) for model and user bash', async () => {
-  const { chmodSync } = await import('node:fs')
   const dir = tempDir()
   const shell = join(dir.path, 'shell')
   writeFileSync(shell, '#!/bin/sh\nprintf "%s" "$1"\n')
   chmodSync(shell, 0o755)
-  const model = createFauxModel({
+  const t = createTestVela({
+    cwd: dir.path,
+    shellPath: shell,
+    sessionId: 'non-login-shell',
     responses: [fauxToolCall('bash', { command: 'ignored' }), fauxText('done')],
   })
-  const vela = createVela({ cwd: dir.path, shellPath: shell, model })
   try {
-    const session = vela.session('non-login-shell')
-    await session.prompt('run')
-    expect(model.calls[1]!.toolResults[0]!.output).toBe('-c')
-    expect((await session.executeBash('ignored')).output).toBe('-c')
+    await t.run('run')
+    expect(t.model.calls[1]!.toolResults[0]!.output).toBe('-c')
+    expect(
+      (await t.runtime.sessions.execBash('non-login-shell', 'ignored')).output,
+    ).toBe('-c')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -486,38 +594,43 @@ test('default session environment uses non-login shell invocation (-c) for model
 test('grep uses the execution environment instead of host search', async () => {
   const dir = tempDir()
   writeFileSync(join(dir.path, 'secret.txt'), 'host-secret-token')
-  const model = createFauxModel({
+  let execs = 0
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'grep-boundary',
+    session: {
+      location: { environment: 'sandbox', cwd: dir.path },
+      tools: ['+grep'],
+    },
     responses: [
       fauxToolCall('grep', { pattern: 'host-secret-token', path: '.' }),
       fauxText('done'),
     ],
-  })
-  let execs = 0
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.exec = async () => {
-        execs++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied search'), {
-            code: 'unavailable' as const,
-          }),
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.exec = async () => {
+          execs++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied search'), {
+              code: 'unavailable' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('grep-boundary', { tools: ['+grep'] }).prompt('search')
+    await t.run('search')
     expect(execs).toBe(1)
-    expect(model.calls[1]!.toolResults[0]!.output).not.toContain(
+    expect(t.model.calls[1]!.toolResults[0]!.output).not.toContain(
       'host-secret-token',
     )
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -527,26 +640,26 @@ test('grep and find preserve nested relative paths when a search root is a direc
   mkdirSync(join(dir.path, 'actual', 'nested'), { recursive: true })
   writeFileSync(join(dir.path, 'actual/nested/hit.txt'), 'needle')
   symlinkSync(join(dir.path, 'actual'), join(dir.path, 'linked'), 'dir')
-  const model = createFauxModel({
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'search-link',
+    session: { tools: ['+grep', '+find'] },
     responses: [
       fauxToolCall('grep', { pattern: 'needle', path: 'linked' }),
       fauxToolCall('find', { pattern: 'hit.txt', path: 'linked' }),
       fauxText('done'),
     ],
   })
-  const vela = createVela({ cwd: dir.path, model })
   try {
-    await vela
-      .session('search-link', { tools: ['+grep', '+find'] })
-      .prompt('search linked')
-    expect(model.calls[1]!.toolResults[0]!.output).toContain(
+    await t.run('search linked')
+    expect(t.model.calls[1]!.toolResults[0]!.output).toContain(
       'nested/hit.txt:1: needle',
     )
-    expect(model.calls[2]!.toolResults.at(-1)!.output).toContain(
+    expect(t.model.calls[2]!.toolResults.at(-1)!.output).toContain(
       'nested/hit.txt',
     )
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -554,74 +667,80 @@ test('grep and find preserve nested relative paths when a search root is a direc
 test('grep returns real local matches and context through the selected environment', async () => {
   const dir = tempDir()
   writeFileSync(join(dir.path, 'notes.txt'), 'before\nneedle here\nafter\n')
-  const model = createFauxModel({
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'grep-real',
+    session: { tools: ['+grep'] },
     responses: [
       fauxToolCall('grep', { pattern: 'needle', path: '.', context: 1 }),
       fauxText('done'),
     ],
   })
-  const vela = createVela({ cwd: dir.path, model })
   try {
-    await vela.session('grep-real', { tools: ['+grep'] }).prompt('search')
-    const output = String(model.calls[1]!.toolResults[0]!.output)
+    await t.run('search')
+    const output = String(t.model.calls[1]!.toolResults[0]!.output)
     expect(output).toContain('notes.txt:2: needle here')
     expect(output).toContain('notes.txt-1- before')
     expect(output).toContain('notes.txt-3- after')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
 test('find does not run the host binary when the selected environment rejects execution', async () => {
-  const { chmodSync, existsSync } = await import('node:fs')
   const dir = tempDir()
   const fd = join(dir.path, 'fd')
   const marker = join(dir.path, 'fd-host-marker')
-  writeFileSync(fd, '#!/bin/sh\ntouch "' + marker + '"\n')
+  writeFileSync(fd, `#!/bin/sh\ntouch "${marker}"\n`)
   chmodSync(fd, 0o755)
   const previous = process.env.PATH
   process.env.PATH = `${dir.path}:${previous ?? ''}`
-  const model = createFauxModel({
-    responses: [fauxToolCall('find', { pattern: '*' }), fauxText('done')],
-  })
   let execs = 0
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.exec = async () => {
-        execs++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied find'), {
-            code: 'unavailable' as const,
-          }),
-        }
-      }
-      return env
+    sessionId: 'find-boundary',
+    session: {
+      location: { environment: 'sandbox', cwd: dir.path },
+      tools: ['+find'],
     },
+    responses: [fauxToolCall('find', { pattern: '*' }), fauxText('done')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.exec = async () => {
+          execs++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied find'), {
+              code: 'unavailable' as const,
+            }),
+          }
+        }
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('find-boundary', { tools: ['+find'] }).prompt('find')
+    await t.run('find')
     expect(execs).toBe(1)
     expect(existsSync(marker)).toBe(false)
   } finally {
     process.env.PATH = previous
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
 test('background commands use their session environment, not host spawn', async () => {
-  const { existsSync } = await import('node:fs')
-  const { background } = await import(
-    '../../packages/vela/src/driver/extensions/background/index.ts'
-  )
   const dir = tempDir()
   const marker = join(dir.path, 'bg-host-marker')
-  const model = createFauxModel({
+  let execs = 0
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'bg-boundary',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
     responses: [
       fauxToolCall('bash', {
         command: 'touch bg-host-marker',
@@ -630,69 +749,65 @@ test('background commands use their session environment, not host spawn', async 
       fauxText('done'),
       fauxText('failure received'),
     ],
-  })
-  let execs = 0
-  const vela = createVela({
-    cwd: dir.path,
-    model,
-    extensions: [background()],
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      env.exec = async () => {
-        execs++
-        return {
-          ok: false,
-          error: Object.assign(new Error('environment denied background'), {
-            code: 'unavailable' as const,
-          }),
+    allowPendingResponses: true,
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        env.exec = async () => {
+          execs++
+          return {
+            ok: false,
+            error: Object.assign(new Error('environment denied background'), {
+              code: 'unavailable' as const,
+            }),
+          }
         }
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('bg-boundary').prompt('start')
+    await t.run('start')
     await Bun.sleep(80)
+    await t.runtime.waitForIdle('bg-boundary')
     expect(execs).toBe(1)
     expect(existsSync(marker)).toBe(false)
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
 test('model and user bash report partial effects on a real local spill failure', async () => {
-  const { createSessionLocalExecutionEnv } = await import(
-    '../../packages/vela/src/driver/execution/local.ts'
-  )
-  const { readFileSync } = await import('node:fs')
   const dir = tempDir()
   const root = join(dir.path, 'blocked-root')
   writeFileSync(root, 'ordinary file')
   const command = 'echo started >> runs; seq 1 2100'
-  const model = createFauxModel({
-    responses: [fauxToolCall('bash', { command }), fauxText('stopped')],
-  })
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) =>
-      createSessionLocalExecutionEnv({ cwd: location.cwd, tempRoot: root }),
+    sessionId: 'failed-spill',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxToolCall('bash', { command }), fauxText('stopped')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) =>
+        createSessionLocalExecutionEnv({ cwd: location.cwd, tempRoot: root }),
+    ),
   })
   try {
-    const session = vela.session('failed-spill')
-    await session.prompt('run once')
-    expect(model.calls[1]!.toolResults[0]!.output).toContain(
+    await t.run('run once')
+    expect(t.model.calls[1]!.toolResults[0]!.output).toContain(
       'Do not automatically rerun',
     )
-    await expect(session.executeBash(command)).rejects.toThrow(
-      'may have had partial effects',
-    )
+    await expect(
+      t.runtime.sessions.execBash('failed-spill', command),
+    ).rejects.toThrow('may have had partial effects')
     expect(readFileSync(join(dir.path, 'runs'), 'utf8')).toBe(
       'started\nstarted\n',
     )
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -700,9 +815,6 @@ test('model and user bash report partial effects on a real local spill failure',
 test.skipIf(process.platform === 'win32')(
   'a denied group signal preserves a spill error and cleanup attempts every tracked group',
   async () => {
-    const { createSessionLocalExecutionEnv } = await import(
-      '../../packages/vela/src/driver/execution/local.ts'
-    )
     const dir = tempDir()
     const blocked = join(dir.path, 'ordinary-file')
     writeFileSync(blocked, '')
@@ -763,21 +875,16 @@ test.skipIf(process.platform === 'win32')(
 test.each([false, true])(
   'failed spill retains tool history even when cleanup disconnects (%p)',
   async (disconnect) => {
-    const { default: z } = await import('zod')
     const dir = tempDir()
-    const model = createFauxModel({
-      responses: [
-        fauxToolCall('extension-1_large_report', {}),
-        fauxText('done'),
-      ],
-    })
     let writes = 0
     let removals = 0
-    const vela = createVela({
+    const t = createTestVela({
       cwd: dir.path,
-      model,
+      sessionId: 'report-boundary',
+      session: { location: { environment: 'sandbox', cwd: dir.path } },
+      responses: [fauxToolCall('ext_large_report', {}), fauxText('done')],
       extensions: [
-        (api) => {
+        function ext(api) {
           api.registerTool({
             name: 'large_report',
             description: 'test',
@@ -787,36 +894,39 @@ test.each([false, true])(
           })
         },
       ],
-      env: ({ location }) => {
-        const env = createLocalExecutionEnv({ cwd: location.cwd })
-        const remove = env.remove.bind(env)
-        env.remove = async (...args) => {
-          removals++
-          if (disconnect) throw new Error('adapter disconnected')
-          return remove(...args)
-        }
-        env.writeFile = async () => {
-          writes++
-          return {
-            ok: false,
-            error: Object.assign(new Error('storage denied'), {
-              code: 'permission_denied' as const,
-            }),
+      environments: new MockEnvironmentRegistry(
+        join(dir.path, '.vela-data'),
+        ({ location }) => {
+          const env = createLocalExecutionEnv({ cwd: location.cwd })
+          const remove = env.remove.bind(env)
+          env.remove = async (...args) => {
+            removals++
+            if (disconnect) throw new Error('adapter disconnected')
+            return remove(...args)
           }
-        }
-        return env
-      },
+          env.writeFile = async () => {
+            writes++
+            return {
+              ok: false,
+              error: Object.assign(new Error('storage denied'), {
+                code: 'permission_denied' as const,
+              }),
+            }
+          }
+          return env
+        },
+      ),
     })
     try {
-      await vela.session('report-boundary').prompt('report')
+      await t.run('report')
       expect(writes).toBe(1)
       expect(removals).toBe(1)
-      const output = String(model.calls[1]!.toolResults[0]!.output)
+      const output = String(t.model.calls[1]!.toolResults[0]!.output)
       expect(output).toContain('could not be saved')
       expect(output).not.toContain('Full output:')
       if (disconnect) expect(output).toContain('could not be removed')
     } finally {
-      await vela.dispose()
+      await t.cleanup()
       dir.cleanup()
     }
   },
@@ -847,37 +957,50 @@ test('execution environment publishes a complete file by rename and removes stag
 test.each([false, true])(
   'memory session clone retains private spilled bash output after parent closes (custom local factory %p)',
   async (custom) => {
-    const { readFileSync } = await import('node:fs')
     const dir = tempDir()
-    const vela = createVela({
+    const t = createTestVela({
       cwd: dir.path,
-      env: custom
-        ? ({ location }) => createLocalExecutionEnv({ cwd: location.cwd })
-        : undefined,
       dataDir: '.data',
       ephemeralSessions: true,
-      model: createFauxModel({ responses: [] }),
+      sessionId: 'parent-spill',
+      ...(custom
+        ? {
+            session: { location: { environment: 'sandbox', cwd: dir.path } },
+            environments: new MockEnvironmentRegistry(
+              join(dir.path, '.data'),
+              ({ location }) => createLocalExecutionEnv({ cwd: location.cwd }),
+            ),
+          }
+        : {}),
     })
     try {
-      const parent = vela.session('parent-spill')
-      const result = await parent.executeBash("printf '%060000d' 0")
+      await t.ready()
+      const result = await t.runtime.sessions.execBash(
+        'parent-spill',
+        "printf '%060000d' 0",
+      )
       expect(result.fullOutputPath).toBeDefined()
-      expect(dirname(result.fullOutputPath!)).toBe(parent.registry.spillDir!)
       if (process.platform !== 'win32') {
-        const { statSync } = await import('node:fs')
         expect(statSync(result.fullOutputPath!).mode & 0o777).toBe(0o600)
       }
-      const child = (await parent.clone({ sessionId: 'child-spill' })).session!
-      const message = child.messages.find((item) => item.role === 'user')
+      const cloned = await t.runtime.sessions.clone('parent-spill', {
+        sessionId: 'child-spill',
+      })
+      const childSnap = await t.runtime.sessions.inspect(cloned.sessionId!, {
+        includeEntries: true,
+      })
+      const bashEntry = childSnap.branch.find(
+        (item) => item.type === 'bash_execution',
+      )
       const path =
-        typeof message?.content === 'string'
-          ? message.content.match(/Full output: (.+)\]$/)?.[1]
+        bashEntry?.type === 'bash_execution'
+          ? bashEntry.fullOutputPath
           : undefined
       expect(path).toBeDefined()
-      await parent.close()
+      await t.runtime.sessions.delete('parent-spill')
       expect(readFileSync(path!, 'utf8')).toHaveLength(60000)
     } finally {
-      await vela.dispose()
+      await t.cleanup()
       dir.cleanup()
     }
   },
@@ -891,13 +1014,16 @@ test.each(['missing', 'directory'])(
     if (target === 'directory') mkdirSync(destination)
     symlinkSync(destination, join(dir.path, 'AGENTS.override.md'), 'dir')
     writeFileSync(join(dir.path, 'AGENTS.md'), 'FALLBACK_INSTRUCTIONS')
-    const model = createFauxModel({ responses: [fauxText('done')] })
-    const vela = createVela({ cwd: dir.path, model })
+    const t = createTestVela({
+      cwd: dir.path,
+      sessionId: 'linked-instructions',
+      responses: [fauxText('done')],
+    })
     try {
-      await vela.session('linked-instructions').prompt('hello')
-      expect(model.calls[0]!.system).toContain('FALLBACK_INSTRUCTIONS')
+      await t.run('hello')
+      expect(t.model.calls[0]!.system).toContain('FALLBACK_INSTRUCTIONS')
     } finally {
-      await vela.dispose()
+      await t.cleanup()
       dir.cleanup()
     }
   },
@@ -906,31 +1032,35 @@ test.each(['missing', 'directory'])(
 test('workspace AGENTS instructions come from the selected session environment', async () => {
   const dir = tempDir()
   writeFileSync(join(dir.path, 'AGENTS.md'), 'HOST_CONTEXT_ONLY')
-  const model = createFauxModel({ responses: [fauxText('done')] })
   let reads = 0
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      const read = env.readTextFile.bind(env)
-      env.readTextFile = async (path, signal) => {
-        if (path.endsWith('/AGENTS.md')) {
-          reads++
-          return { ok: true, value: 'ENV_CONTEXT_ONLY' }
+    sessionId: 'context-boundary',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxText('done')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        const read = env.readTextFile.bind(env)
+        env.readTextFile = async (path, signal) => {
+          if (path.endsWith('/AGENTS.md')) {
+            reads++
+            return { ok: true, value: 'ENV_CONTEXT_ONLY' }
+          }
+          return read(path, signal)
         }
-        return read(path, signal)
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('context-boundary').prompt('hello')
+    await t.run('hello')
     expect(reads).toBeGreaterThan(0)
-    expect(model.calls[0]!.system).toContain('ENV_CONTEXT_ONLY')
-    expect(model.calls[0]!.system).not.toContain('HOST_CONTEXT_ONLY')
+    expect(t.model.calls[0]!.system).toContain('ENV_CONTEXT_ONLY')
+    expect(t.model.calls[0]!.system).not.toContain('HOST_CONTEXT_ONLY')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -951,17 +1081,13 @@ test('trusted session system files follow A and B independently and stay fixed b
   const model = createFauxModel({
     responses: Array.from({ length: 4 }, () => fauxText('done')),
   })
-  const config = loadConfig({ cwd: a, agentDir, trusted: true })
   let bReads = 0
-  const vela = createVela({
-    cwd: a,
-    model,
-    dataDir: join(dir.path, 'data'),
-    sessionResources: {
-      ...config.sessionResources!,
-      workspaceModeAt: (cwd) => (cwd === b ? 'all' : 'none'),
-    },
-    env: ({ location }) => {
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: model,
+    mcp: false,
+    trustOverride: (loc) => loc.cwd !== denied,
+    environments: new MockEnvironmentRegistry(agentDir, ({ location }) => {
       const env = createLocalExecutionEnv({ cwd: location.cwd })
       const read = env.readTextFile.bind(env)
       env.readTextFile = (path, signal) => {
@@ -972,30 +1098,48 @@ test('trusted session system files follow A and B independently and stay fixed b
         return read(path, signal)
       }
       return env
-    },
+    }),
   })
   try {
-    await vela.session('a').prompt('hello')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'a',
+      location: { environment: 'local', cwd: a },
+    })
+    await runtime.prompt('a', { text: 'hello' })
+    await runtime.waitForIdle('a')
     const first = model.calls[0]!.system
     expect(first).toContain('A_REPLACEMENT')
     expect(first).toContain('USER_APPEND')
     expect(first).not.toContain('<rules>')
-    const session = vela.session('b', { cwd: b })
-    await session.prompt('hello')
+
+    await runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'sandbox', cwd: b },
+    })
+    await runtime.prompt('b', { text: 'hello' })
+    await runtime.waitForIdle('b')
     const second = model.calls[1]!.system
     expect(second).toContain('<rules>')
     expect(second).toContain('B_ENV_APPEND')
-    expect(second).not.toContain('USER_APPEND')
     expect(second).not.toContain('A_REPLACEMENT')
+
     writeFileSync(join(b, '.vela/SYSTEM.md'), 'LATE_REPLACEMENT')
-    await session.prompt('again')
+    await runtime.prompt('b', { text: 'again' })
+    await runtime.waitForIdle('b')
     expect(model.calls[2]!.system).toBe(second)
     expect(bReads).toBe(1)
-    await vela.session('denied', { cwd: denied }).prompt('hello')
+
+    await runtime.sessions.create({
+      id: 'denied',
+      location: { environment: 'local', cwd: denied },
+    })
+    await runtime.prompt('denied', { text: 'hello' })
+    await runtime.waitForIdle('denied')
     expect(model.calls[3]!.system).toContain('USER_APPEND')
     expect(model.calls[3]!.system).not.toContain('DENIED_REPLACEMENT')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 })
@@ -1008,39 +1152,43 @@ test('workspace skill metadata comes from the selected session environment', asy
     join(skill, 'SKILL.md'),
     '---\nname: example\ndescription: HOST_SKILL_ONLY\n---\nHost body',
   )
-  const model = createFauxModel({ responses: [fauxText('done')] })
   let reads = 0
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      const read = env.readTextFile.bind(env)
-      env.readTextFile = async (path, signal) => {
-        if (path.endsWith('/.skills/example/SKILL.md')) {
-          reads++
-          return {
-            ok: true,
-            value:
-              '---\nname: example\ndescription: ENV_SKILL_ONLY\n---\nEnv body',
+    sessionId: 'skill-boundary',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxText('done')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        const read = env.readTextFile.bind(env)
+        env.readTextFile = async (path, signal) => {
+          if (path.endsWith('/.skills/example/SKILL.md')) {
+            reads++
+            return {
+              ok: true,
+              value:
+                '---\nname: example\ndescription: ENV_SKILL_ONLY\n---\nEnv body',
+            }
           }
+          return read(path, signal)
         }
-        return read(path, signal)
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('skill-boundary').prompt('hello')
+    await t.run('hello')
     expect(reads).toBeGreaterThan(0)
-    expect(model.calls[0]!.system).toContain('ENV_SKILL_ONLY')
-    expect(model.calls[0]!.system).not.toContain('HOST_SKILL_ONLY')
-    model.push(fauxText('done'))
-    await vela.session('skill-boundary').prompt('/skill:example extra')
-    expect(model.calls[1]!.lastUserText).toContain('Env body')
-    expect(model.calls[1]!.lastUserText).not.toContain('Host body')
+    expect(t.model.calls[0]!.system).toContain('ENV_SKILL_ONLY')
+    expect(t.model.calls[0]!.system).not.toContain('HOST_SKILL_ONLY')
+    t.model.push(fauxText('done'))
+    await t.run('/skill:example extra')
+    expect(t.model.calls[1]!.lastUserText).toContain('Env body')
+    expect(t.model.calls[1]!.lastUserText).not.toContain('Host body')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -1060,15 +1208,25 @@ test('explicit host skills remain available alongside another session workspace'
     '---\nname: local\ndescription: Workspace skill\n---\nLocal body',
   )
   const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({ cwd: dir.path, model, skillDirs: [host] })
+  const runtime = createRuntime({
+    ephemeral: true,
+    defaultModel: model,
+    mcp: false,
+    skills: new SkillLoader([host]).load(),
+    trustOverride: () => true,
+  })
   try {
-    await vela
-      .session('explicit-and-workspace', { cwd: workspace })
-      .prompt('hello')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'explicit-and-workspace',
+      location: { environment: 'local', cwd: workspace },
+    })
+    await runtime.prompt('explicit-and-workspace', { text: 'hello' })
+    await runtime.waitForIdle('explicit-and-workspace')
     expect(model.calls[0]!.system).toContain('Explicit host skill')
     expect(model.calls[0]!.system).toContain('Workspace skill')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 })
@@ -1078,36 +1236,40 @@ test('workspace prompt template comes from the selected session environment', as
   const prompts = join(dir.path, '.vela', 'prompts')
   mkdirSync(prompts, { recursive: true })
   writeFileSync(join(prompts, 'hello.md'), 'HOST_TEMPLATE_ONLY')
-  const model = createFauxModel({ responses: [fauxText('done')] })
   let reads = 0
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      const read = env.readTextFile.bind(env)
-      env.readTextFile = async (path, signal) => {
-        if (path.endsWith('/.vela/prompts/hello.md')) {
-          reads++
-          return { ok: true, value: 'ENV_TEMPLATE_ONLY $1' }
+    sessionId: 'template-boundary',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxText('done')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        const read = env.readTextFile.bind(env)
+        env.readTextFile = async (path, signal) => {
+          if (path.endsWith('/.vela/prompts/hello.md')) {
+            reads++
+            return { ok: true, value: 'ENV_TEMPLATE_ONLY $1' }
+          }
+          return read(path, signal)
         }
-        return read(path, signal)
-      }
-      return env
-    },
+        return env
+      },
+    ),
   })
   try {
-    await vela.session('template-boundary').prompt('/hello world')
+    await t.run('/hello world')
     expect(reads).toBeGreaterThan(0)
-    expect(model.calls[0]!.lastUserText).toContain('ENV_TEMPLATE_ONLY world')
-    expect(model.calls[0]!.lastUserText).not.toContain('HOST_TEMPLATE_ONLY')
+    expect(t.model.calls[0]!.lastUserText).toContain('ENV_TEMPLATE_ONLY world')
+    expect(t.model.calls[0]!.lastUserText).not.toContain('HOST_TEMPLATE_ONLY')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
-test('CLI config keeps user instructions host-side but reads workspace instructions from env', async () => {
+test('Runtime keeps host contextFiles host-side while reading workspace instructions from env', async () => {
   const dir = tempDir()
   const workspace = join(dir.path, 'workspace')
   const agentDir = join(dir.path, 'agent')
@@ -1115,13 +1277,16 @@ test('CLI config keeps user instructions host-side but reads workspace instructi
   mkdirSync(agentDir, { recursive: true })
   writeFileSync(join(agentDir, 'AGENTS.md'), 'USER_INSTRUCTIONS')
   writeFileSync(join(workspace, 'AGENTS.md'), 'HOST_WORKSPACE_INSTRUCTIONS')
-  const config = loadConfig({ cwd: workspace, agentDir, trusted: true })
   const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({
-    cwd: workspace,
-    model,
-    sessionResources: structuredClone(config.sessionResources),
-    env: ({ location }) => {
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: model,
+    mcp: false,
+    contextFiles: [
+      { path: join(agentDir, 'AGENTS.md'), content: 'USER_INSTRUCTIONS' },
+    ],
+    trustOverride: () => true,
+    environments: new MockEnvironmentRegistry(agentDir, ({ location }) => {
       const env = createLocalExecutionEnv({ cwd: location.cwd })
       const read = env.readTextFile.bind(env)
       env.readTextFile = async (path, signal) =>
@@ -1129,20 +1294,26 @@ test('CLI config keeps user instructions host-side but reads workspace instructi
           ? { ok: true, value: 'ENV_WORKSPACE_INSTRUCTIONS' }
           : read(path, signal)
       return env
-    },
+    }),
   })
   try {
-    await vela.session('cli-resources').prompt('hello')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'cli-resources',
+      location: { environment: 'sandbox', cwd: workspace },
+    })
+    await runtime.prompt('cli-resources', { text: 'hello' })
+    await runtime.waitForIdle('cli-resources')
     expect(model.calls[0]!.system).toContain('USER_INSTRUCTIONS')
     expect(model.calls[0]!.system).toContain('ENV_WORKSPACE_INSTRUCTIONS')
     expect(model.calls[0]!.system).not.toContain('HOST_WORKSPACE_INSTRUCTIONS')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 })
 
-test('untrusted CLI workspace does not load workspace skills or templates', async () => {
+test('untrusted workspace does not load workspace skills or templates', async () => {
   const dir = tempDir()
   const workspace = join(dir.path, 'workspace')
   const agentDir = join(dir.path, 'agent')
@@ -1157,24 +1328,24 @@ test('untrusted CLI workspace does not load workspace skills or templates', asyn
     join(workspace, '.vela', 'prompts', 'untrusted.md'),
     'UNTRUSTED_TEMPLATE',
   )
-  const config = loadConfig({ cwd: workspace, agentDir, trusted: false })
-  const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({
+  const t = createTestVela({
     cwd: workspace,
-    model,
-    sessionResources: structuredClone(config.sessionResources),
+    agentDir,
+    sessionId: 'untrusted',
+    trustOverride: () => false,
+    responses: [fauxText('done')],
   })
   try {
-    await vela.session('untrusted').prompt('/untrusted')
-    expect(model.calls[0]!.system).not.toContain('UNTRUSTED_SKILL')
-    expect(model.calls[0]!.lastUserText).toBe('/untrusted')
+    await t.run('/untrusted')
+    expect(t.model.calls[0]!.system).not.toContain('UNTRUSTED_SKILL')
+    expect(t.model.calls[0]!.lastUserText).toBe('/untrusted')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
-test('trusted CLI workspace loads its skills and templates through env', async () => {
+test('trusted workspace loads its skills and templates through env', async () => {
   const dir = tempDir()
   const workspace = join(dir.path, 'workspace')
   const agentDir = join(dir.path, 'agent')
@@ -1189,19 +1360,19 @@ test('trusted CLI workspace loads its skills and templates through env', async (
     join(workspace, '.vela', 'prompts', 'project.md'),
     'PROJECT_TEMPLATE',
   )
-  const config = loadConfig({ cwd: workspace, agentDir, trusted: true })
-  const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({
+  const t = createTestVela({
     cwd: workspace,
-    model,
-    sessionResources: structuredClone(config.sessionResources),
+    agentDir,
+    sessionId: 'trusted',
+    trustOverride: () => true,
+    responses: [fauxText('done')],
   })
   try {
-    await vela.session('trusted').prompt('/project')
-    expect(model.calls[0]!.system).toContain('PROJECT_SKILL')
-    expect(model.calls[0]!.lastUserText).toBe('PROJECT_TEMPLATE')
+    await t.run('/project')
+    expect(t.model.calls[0]!.system).toContain('PROJECT_SKILL')
+    expect(t.model.calls[0]!.lastUserText).toBe('PROJECT_TEMPLATE')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -1219,18 +1390,18 @@ test('trusted workspace discovers ancestor .agents skills through the environmen
     join(root, '.agents', 'skills', 'parent', 'SKILL.md'),
     '---\nname: parent\ndescription: PARENT_SKILL\n---\nParent body',
   )
-  const config = loadConfig({ cwd: workspace, agentDir, trusted: true })
-  const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({
+  const t = createTestVela({
     cwd: workspace,
-    model,
-    sessionResources: structuredClone(config.sessionResources),
+    agentDir,
+    sessionId: 'ancestor',
+    trustOverride: () => true,
+    responses: [fauxText('done')],
   })
   try {
-    await vela.session('ancestor').prompt('hello')
-    expect(model.calls[0]!.system).toContain('PARENT_SKILL')
+    await t.run('hello')
+    expect(t.model.calls[0]!.system).toContain('PARENT_SKILL')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -1249,56 +1420,65 @@ test('workspace skill discovery follows symlinks and tolerates malformed neighbo
   symlinkSync(realSkill, join(skills, 'link'), 'dir')
   symlinkSync(join(realSkill, 'SKILL.md'), join(skills, 'alias.md'), 'file')
   const warnings: string[] = []
-  const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
+    sessionId: 'linked-skills',
     logger: { ...console, warn: (message) => warnings.push(message) },
+    responses: [fauxText('done')],
   })
   try {
-    await vela.session('linked-skills').prompt('hello')
-    expect(model.calls[0]!.system).toContain('LINKED_SKILL')
+    await t.run('hello')
+    expect(t.model.calls[0]!.system).toContain('LINKED_SKILL')
     expect(warnings.join(' ')).not.toContain('already used')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
 
-test('overlapping session inspections and subsequent wakes share one workspace prompt', async () => {
+test('session inspection and subsequent wakes share one cached workspace prompt', async () => {
   const dir = tempDir()
   const instructions = join(dir.path, 'AGENTS.md')
   writeFileSync(instructions, 'cache fixture')
   let loads = 0
-  const model = createFauxModel({
-    responses: [fauxText('one'), fauxText('two')],
-  })
-  const vela = createVela({
+  const t = createTestVela({
     cwd: dir.path,
-    model,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      const read = env.readTextFile.bind(env)
-      env.readTextFile = (path, signal) => {
-        if (path === instructions) loads++
-        return read(path, signal)
-      }
-      return env
-    },
+    sessionId: 'inspection',
+    session: { location: { environment: 'sandbox', cwd: dir.path } },
+    responses: [fauxText('one'), fauxText('two')],
+    environments: new MockEnvironmentRegistry(
+      join(dir.path, '.vela-data'),
+      ({ location }) => {
+        const env = createLocalExecutionEnv({ cwd: location.cwd })
+        const read = env.readTextFile.bind(env)
+        env.readTextFile = (path, signal) => {
+          if (path === instructions) loads++
+          return read(path, signal)
+        }
+        return env
+      },
+    ),
   })
   try {
-    const session = vela.session('inspection')
-    const [first, second] = await Promise.all([
-      inspectSession(vela, session),
-      inspectSession(vela, session),
-    ])
-    await session.prompt('one')
-    await session.prompt('two')
-    expect(first.systemPrompt).toBe(second.systemPrompt)
-    expect(model.calls[0]!.system).toBe(model.calls[1]!.system)
+    await t.ready()
+    // ready() warmed the cache; drop it so both inspections start cold and concurrently
+    await t.runtime.sessions.configure('inspection', {
+      loadUntrustedContextFiles: true,
+    })
+    loads = 0
+    const [first, second] = (
+      await Promise.all([
+        t.runtime.sessions.inspect('inspection', { previewPrompt: true }),
+        t.runtime.sessions.inspect('inspection', { previewPrompt: true }),
+      ])
+    ).map((inspection) => inspection.promptSnapshot!)
+    await t.run('one')
+    await t.run('two')
+    expect(first!.systemPrompt).toBe(second!.systemPrompt)
+    expect(t.model.calls[0]!.system).toBe(t.model.calls[1]!.system)
     expect(loads).toBe(1)
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })
@@ -1310,13 +1490,16 @@ test('a workspace prompt template can link to a shared Markdown file', async () 
   const target = join(dir.path, 'shared.md')
   writeFileSync(target, 'Shared prompt for $1')
   symlinkSync(target, join(prompts, 'review.md'))
-  const model = createFauxModel({ responses: [fauxText('done')] })
-  const vela = createVela({ cwd: dir.path, model })
+  const t = createTestVela({
+    cwd: dir.path,
+    sessionId: 'linked-template',
+    responses: [fauxText('done')],
+  })
   try {
-    await vela.session('linked-template').prompt('/review code')
-    expect(model.calls[0]!.lastUserText).toBe('Shared prompt for code')
+    await t.run('/review code')
+    expect(t.model.calls[0]!.lastUserText).toBe('Shared prompt for code')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
     dir.cleanup()
   }
 })

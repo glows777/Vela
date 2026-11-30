@@ -1,9 +1,12 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { MemoryDream } from '../../packages/vela/src/driver/memory/dream.ts'
-import { MemoryStore } from '../../packages/vela/src/runtime/memory/store.ts'
+import {
+  MemoryStore,
+  resolveMemoryDirs,
+} from '../../packages/vela/src/runtime/memory/index.ts'
 import {
   fauxError,
   fauxText,
@@ -17,20 +20,35 @@ import {
 
 afterEach(cleanupTestVelas)
 
-const read = (t: TestVela, path: string) =>
-  readFileSync(t.dataPath(path), 'utf8')
+async function projectMemory(t: TestVela) {
+  await t.ready()
+  const project = (await t.runtime.projects.getByCwd(t.cwd))!
+  const memoryDir = resolveMemoryDirs(t.agentDir, project.id).localDir
+  return { projectId: project.id, memoryDir }
+}
+
+async function readNote(t: TestVela, filename: string) {
+  const { memoryDir } = await projectMemory(t)
+  return readFileSync(join(memoryDir, filename), 'utf8')
+}
+
+async function noteExists(t: TestVela, filename: string) {
+  const { memoryDir } = await projectMemory(t)
+  return existsSync(join(memoryDir, filename))
+}
+
 const generations = (t: TestVela) =>
   t.model.calls.filter((call) => call.kind === 'generate').length
 const result = (ops: unknown[] = []) =>
   fauxText(JSON.stringify({ ops, report: 'Consolidated recent evidence' }))
 
-function dreamAudit(t: TestVela) {
+async function dreamAudit(t: TestVela) {
+  const { projectId, memoryDir } = await projectMemory(t)
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
-    const memoryDir = t.dataPath('memory')
     return new MemoryDream(new MemoryStore(memoryDir), db, {
-      kind: 'tagged',
-      key: `dir:${resolve(memoryDir)}`,
+      kind: 'project',
+      projectId,
     }).auditState()
   } finally {
     db.close()
@@ -38,15 +56,36 @@ function dreamAudit(t: TestVela) {
 }
 
 async function status(t: TestVela) {
-  await t.session.prompt('/memory')
+  await t.run('/memory')
   return t.eventsOf('notify').at(-1)!.message
+}
+
+async function runIn(t: TestVela, sid: string, input: string) {
+  const { projectId } = await projectMemory(t)
+  if (!(await t.runtime.sessions.get(sid))) {
+    await t.runtime.sessions.create({
+      id: sid,
+      projectId,
+      kind: 'work',
+      location: { environment: 'local', cwd: t.cwd },
+    })
+  }
+  if (input.trimStart().startsWith('/')) {
+    const cmd = await t.runtime.sessions.runCommand(sid, input)
+    if (cmd.handled) return
+  }
+  await t.runtime.prompt(sid, { text: input })
+  await t.runtime.waitForIdle(sid)
 }
 
 async function turn(t: TestVela, label: string, large = false) {
   t.model.push(fauxText(large ? 'Answer '.repeat(300) : 'Noted'))
-  await t.vela
-    .session(label.replaceAll(' ', '-'))
-    .prompt(large ? `${label}: ${'Durable fact '.repeat(180)}` : label)
+  const sid = label.replace(/[^a-zA-Z0-9_-]/g, '-')
+  await runIn(
+    t,
+    sid,
+    large ? `${label}: ${'Durable fact '.repeat(180)}` : label,
+  )
 }
 
 function holdNextDream(t: TestVela) {
@@ -62,7 +101,7 @@ function holdNextDream(t: TestVela) {
   )
   return {
     entered: entered.promise,
-    async finish(joined = t.session.prompt('/dream')) {
+    async finish(joined = t.run('/dream')) {
       release.resolve()
       try {
         await joined
@@ -84,7 +123,7 @@ test('failed automatic dreams wait for 20 new turns despite inbox eviction, whil
 
   for (let i = 1; i <= 5; i++) await turn(t, `after-failure-${i}`, true)
   const unexpectedRetry = (await status(t)).includes('; running')
-  if (unexpectedRetry) await t.session.prompt('/dream')
+  if (unexpectedRetry) await t.run('/dream')
   expect({
     generations: generations(t),
     failedStatus: /Last dream .*failed:.*429/i.test(failedStatus),
@@ -93,7 +132,7 @@ test('failed automatic dreams wait for 20 new turns despite inbox eviction, whil
 
   t.model.pushGenerate(fauxError('429 Too Many Requests'))
   const manual = holdNextDream(t)
-  const manuallyRetrying = t.session.prompt('/dream')
+  const manuallyRetrying = t.run('/dream')
   await manual.entered
   // Count this newly collected turn from the attempt snapshot, not completion.
   await turn(t, 'during-manual-attempt', true)
@@ -111,8 +150,8 @@ test('failed automatic dreams wait for 20 new turns despite inbox eviction, whil
 
   for (let i = 1; i <= 19; i++) await turn(t, `new-${i}`, true)
   expect(generations(t)).toBe(3)
-  expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
-  const preSuccessAudit = dreamAudit(t)
+  expect(await noteExists(t, '.dream')).toBe(false)
+  const preSuccessAudit = await dreamAudit(t)
   expect(preSuccessAudit.dropped).toBeGreaterThan(0)
   expect(preSuccessAudit.pendingTurns.length).toBeLessThan(64)
 
@@ -122,7 +161,7 @@ test('failed automatic dreams wait for 20 new turns despite inbox eviction, whil
   await retry.entered
   await retry.finish()
   expect(generations(t)).toBe(4)
-  expect(dreamAudit(t).pendingTurns).toEqual([])
+  expect((await dreamAudit(t)).pendingTurns).toEqual([])
   expect(await status(t)).not.toMatch(/failed|skipped/i)
 
   for (let i = 1; i < 20; i++) await turn(t, `after-success-${i}`)
@@ -133,7 +172,7 @@ test('failed automatic dreams wait for 20 new turns despite inbox eviction, whil
   await successful.entered
   await successful.finish()
   expect(generations(t)).toBe(5)
-  expect(dreamAudit(t).pendingTurns).toEqual([])
+  expect((await dreamAudit(t)).pendingTurns).toEqual([])
 })
 
 test('a conflict-skipped dream reports its outcome and waits 24 hours from the attempt rather than the retained inbox age', async () => {
@@ -151,7 +190,7 @@ test('a conflict-skipped dream reports its outcome and waits 24 hours from the a
       fauxToolCall('memory', { action: 'save', ...note }),
       fauxText('Saved'),
     )
-    await t.session.prompt('Remember the release schedule')
+    await t.run('Remember the release schedule')
     now += 25 * 3600_000
     t.model.pushGenerate(
       result([
@@ -176,16 +215,16 @@ test('a conflict-skipped dream reports its outcome and waits 24 hours from the a
       }),
       fauxText('Saved latest schedule'),
     )
-    await t.vela.session('live').prompt('Actually save Wednesday')
+    await runIn(t, 'live', 'Actually save Wednesday')
     await conflict.finish()
     const skippedStatus = await status(t)
-    expect(read(t, 'memory/project_release-day.md')).toContain('Wednesday')
-    expect(dreamAudit(t).pendingTurns).toHaveLength(3)
+    expect(await readNote(t, 'project_release-day.md')).toContain('Wednesday')
+    expect((await dreamAudit(t)).pendingTurns).toHaveLength(3)
 
     now += 3600_000
     await turn(t, 'One hour after the skipped attempt')
     const unexpectedRetry = (await status(t)).includes('; running')
-    if (unexpectedRetry) await t.session.prompt('/dream')
+    if (unexpectedRetry) await t.run('/dream')
     expect({
       generations: generations(t),
       skippedStatus: /Last dream .*skipped:.*notes changed/i.test(
@@ -204,7 +243,7 @@ test('a conflict-skipped dream reports its outcome and waits 24 hours from the a
     await retry.entered
     await retry.finish()
     expect(generations(t)).toBe(2)
-    expect(dreamAudit(t).pendingTurns).toEqual([])
+    expect((await dreamAudit(t)).pendingTurns).toEqual([])
     expect(await status(t)).not.toMatch(/failed|skipped/i)
   } finally {
     clock.mockRestore()
@@ -237,20 +276,19 @@ test('manual dream accepts one surrounding fence, a stray closing fence or trail
   ]
   for (const [index, reply] of accepted.entries()) {
     t.model.push(fauxText('Noted'))
-    await t.session.prompt(`Remember that releases happen on Tuesday ${index}`)
+    await t.run(`Remember that releases happen on Tuesday ${index}`)
     t.model.pushGenerate(fauxText(reply))
-    await t.session.prompt('/dream')
+    await t.run('/dream')
     expect(await status(t)).not.toMatch(/failed|skipped/i)
-    expect(existsSync(t.dataPath(`memory/project_release-${index}.md`))).toBe(
-      true,
-    )
-    expect(dreamAudit(t).pendingTurns).toEqual([])
+    expect(await noteExists(t, `project_release-${index}.md`)).toBe(true)
+    expect((await dreamAudit(t)).pendingTurns).toEqual([])
   }
 
   t.model.push(fauxText('Noted'))
-  await t.session.prompt('Keep this evidence until a valid consolidation')
-  const retained = dreamAudit(t).pendingTurns
-  const noteBefore = read(t, 'memory/project_release-0.md')
+  await t.run('Keep this evidence until a valid consolidation')
+  const retained = (await dreamAudit(t)).pendingTurns
+  const noteBefore = await readNote(t, 'project_release-0.md')
+  const { memoryDir } = await projectMemory(t)
   for (const invalid of [
     `Here is the JSON:\n${fenced(JSON.stringify({ ops: [], report: 'Leading text' }))}`,
     `${body(0)}\n${body(0)}`,
@@ -269,23 +307,23 @@ test('manual dream accepts one surrounding fence, a stray closing fence or trail
     t.model.pushGenerate(fauxText(invalid))
     // The correction round repeats the same rejected reply; no third call follows.
     t.model.pushGenerate(fauxText(invalid))
-    await t.session.prompt('/dream')
+    await t.run('/dream')
     expect(await status(t)).toMatch(/failed/i)
     expect(generations(t) - before).toBe(2)
-    expect(dreamAudit(t).pendingTurns).toEqual(retained)
-    expect(read(t, 'memory/project_release-0.md')).toBe(noteBefore)
-    expect(existsSync(t.dataPath('escape.md'))).toBe(false)
+    expect((await dreamAudit(t)).pendingTurns).toEqual(retained)
+    expect(await readNote(t, 'project_release-0.md')).toBe(noteBefore)
+    expect(existsSync(join(memoryDir, '..', 'escape.md'))).toBe(false)
   }
   // The failure log keeps what the model actually sent; the status line stays short.
   const long = `not JSON ${'p'.repeat(2000)}-TAIL-END`
   t.model.pushGenerate(fauxText(long))
   t.model.pushGenerate(fauxText(long))
-  await t.session.prompt('/dream')
-  const audit = dreamAudit(t)
+  await t.run('/dream')
+  const audit = await dreamAudit(t)
   const entry = audit.logs.at(-1)!.report
   const tail = entry.slice(entry.indexOf('Response tail:'))
   expect(tail.trimEnd()).toBe(`Response tail:\n${long.slice(-500)}`)
   expect(entry).toContain('Inbox retained')
   expect(audit.lastRun?.failed).not.toContain('Response tail')
-  expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
+  expect(await noteExists(t, '.dream')).toBe(false)
 })

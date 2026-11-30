@@ -1,7 +1,12 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRuntime } from '@glows777/vela'
+import {
+  type CreateRuntimeOptions,
+  createLocalExecutionEnv,
+  createRuntime,
+  type ExecutionEnv,
+} from '@glows777/vela'
 import {
   createFauxModel,
   fauxText,
@@ -9,54 +14,38 @@ import {
   tempDir,
 } from '@glows777/vela/testing'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { inspectSession } from '../../packages/vela/src/driver/diagnostics.ts'
-import {
-  createLocalExecutionEnv,
-  loadConfig,
-  type VelaOptions,
-} from '../../packages/vela/src/driver/index.ts'
-import { createVela } from '../support/compat-vela.ts'
+import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 
-interface Record {
+interface LedgerRecord {
   kind: string
   label: string
   version?: number
   session?: string
   cwd?: string
 }
+
 function setup(
   denied = false,
-  host: Pick<VelaOptions, 'env' | 'db' | 'ephemeralSessions'> = {},
+  host: Pick<
+    CreateRuntimeOptions,
+    'db' | 'environments' | 'ephemeralSessions'
+  > = {},
 ) {
   const dir = tempDir()
-  const a = join(dir.path, 'A'),
-    b = join(dir.path, 'B'),
-    agentDir = join(dir.path, 'user'),
-    ledger = join(dir.path, 'ledger.jsonl')
-  mkdirSync(agentDir)
-  const settings = (cwd: string, version: number) =>
-    writeFileSync(
-      join(cwd, '.vela/config.json'),
-      JSON.stringify({
-        extensions: ['./projectProbe.ts'],
-        extensionConfig: { projectProbe: { version } },
-      }),
-    )
-  for (const [cwd, label] of [
-    [a, 'A'],
-    [b, 'B'],
-  ] as const) {
-    mkdirSync(join(cwd, '.vela'), { recursive: true })
-    writeFileSync(
-      join(cwd, '.vela/projectProbe.ts'),
-      `
+  const a = join(dir.path, 'A')
+  const b = join(dir.path, 'B')
+  const agentDir = join(dir.path, 'user')
+  const ledger = join(dir.path, 'ledger.jsonl')
+  mkdirSync(agentDir, { recursive: true })
+
+  const probeSource = (label: string, version: number) => `
 import { appendFileSync } from 'node:fs'
 import { z } from ${JSON.stringify(import.meta.resolve('zod'))}
 const label = ${JSON.stringify(label)}
+const version = ${version}
 const record = (kind, extra = {}) => appendFileSync(${JSON.stringify(ledger)}, JSON.stringify({kind, label, ...extra}) + '\\n')
-record('import')
+record('import', {version})
 export default function projectProbe(api) {
-  const version = api.config.version
   record('factory', {version, cwd: api.cwd})
   api.onShutdown(() => record('dispose', {version}))
   api.on('session_start', (_event, ctx) => record('session_start', {version, session: ctx.session.id}))
@@ -65,11 +54,33 @@ export default function projectProbe(api) {
   api.registerTool({name:'who', description: label + ' project tool', inputSchema:z.object({}), execute:async () => { record('tool', {version}); return label + '_TOOL_' + version }})
   api.registerCommand('where', {description: label + ' command', handler:(_args, ctx) => record('command', {version, session:ctx.session.id, cwd:ctx.cwd})})
 }
-`,
+`
+
+  const settings = (
+    cwd: string,
+    version: number,
+    label = cwd === b ? 'B' : 'A',
+  ) => {
+    const subDir = join(cwd, '.vela', `v${version}`)
+    mkdirSync(subDir, { recursive: true })
+    writeFileSync(join(subDir, 'projectProbe.ts'), probeSource(label, version))
+    writeFileSync(
+      join(cwd, '.vela/config.json'),
+      JSON.stringify({
+        extensions: [`./v${version}/projectProbe.ts`],
+      }),
     )
-    settings(cwd, 1)
   }
-  const read = (): Record[] =>
+
+  for (const [cwd, label] of [
+    [a, 'A'],
+    [b, 'B'],
+  ] as const) {
+    mkdirSync(join(cwd, '.vela'), { recursive: true })
+    settings(cwd, 1, label)
+  }
+
+  const read = (): LedgerRecord[] =>
     existsSync(ledger)
       ? readFileSync(ledger, 'utf8')
           .trim()
@@ -77,12 +88,14 @@ export default function projectProbe(api) {
           .filter(Boolean)
           .map((line) => JSON.parse(line))
       : []
-  const config = loadConfig({ cwd: a, agentDir, trusted: true, env: {} })
+
   const model = createFauxModel({ responses: [] })
   const reports: string[] = []
   const hostSeen: { session: string; cwd: string }[] = []
-  const vela = createVela({
-    cwd: a,
+  const runtime = createRuntime({
+    agentDir,
+    hostEnv: {},
+    mcp: false,
     ...host,
     logger: {
       debug: () => {},
@@ -90,12 +103,8 @@ export default function projectProbe(api) {
       warn: (message) => reports.push(message),
       error: (message) => reports.push(message),
     },
-    dataDir: join(dir.path, 'data'),
-    model,
-    sessionResources: {
-      ...config.sessionResources!,
-      workspaceModeAt: (cwd) => (denied && cwd === b ? 'none' : 'all'),
-    },
+    defaultModel: model,
+    trustOverride: (loc) => !(denied && loc.cwd === b),
     extensions: [
       function hostObserver(api) {
         api.on('before_agent_start', (_event, ctx) => {
@@ -104,12 +113,31 @@ export default function projectProbe(api) {
       },
     ],
   })
-  return { dir, a, b, model, vela, read, settings, hostSeen, reports }
+
+  const runTurn = async (sessionId: string, text: string) => {
+    await runtime.prompt(sessionId, { text })
+    await runtime.waitForIdle(sessionId)
+  }
+
+  return {
+    dir,
+    a,
+    b,
+    agentDir,
+    model,
+    runtime,
+    runTurn,
+    read,
+    settings,
+    hostSeen,
+    reports,
+  }
 }
 
 test('same-named project tools and commands stay in A or B, with an unchanged A request prefix after B', async () => {
   const t = setup()
   try {
+    await t.runtime.ready()
     t.model.push(
       fauxToolCall('projectProbe_who', {}),
       fauxText('A done'),
@@ -117,19 +145,31 @@ test('same-named project tools and commands stay in A or B, with an unchanged A 
       fauxText('B done'),
       fauxText('A again'),
     )
-    const a = t.vela.session('a'),
-      b = t.vela.session('b', { cwd: t.b })
-    await a.prompt('run the project tool')
+    await t.runtime.sessions.create({
+      id: 'a',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'local', cwd: t.b },
+    })
+
+    await t.runTurn('a', 'run the project tool')
     expect(
       t
         .read()
         .filter((e) => e.kind === 'tool')
         .map((e) => e.label),
     ).toEqual(['A'])
-    await a.prompt('/where')
-    await b.prompt('run the project tool')
-    await b.prompt('/where')
-    await a.prompt('continue A')
+    expect((await t.runtime.sessions.runCommand('a', '/where')).handled).toBe(
+      true,
+    )
+    await t.runTurn('b', 'run the project tool')
+    expect((await t.runtime.sessions.runCommand('b', '/where')).handled).toBe(
+      true,
+    )
+    await t.runTurn('a', 'continue A')
+
     expect(
       t
         .read()
@@ -162,7 +202,7 @@ test('same-named project tools and commands stay in A or B, with an unchanged A 
         .every((e) => e.label === 'B'),
     ).toBe(true)
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -170,11 +210,16 @@ test('same-named project tools and commands stay in A or B, with an unchanged A 
 test('a host extension receives B as ctx.cwd when it handles a B session', async () => {
   const t = setup()
   try {
+    await t.runtime.ready()
     t.model.push(fauxText('done'))
-    await t.vela.session('b', { cwd: t.b }).prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await t.runTurn('b', 'hello')
     expect(t.hostSeen).toEqual([{ session: 'b', cwd: t.b }])
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -182,9 +227,18 @@ test('a host extension receives B as ctx.cwd when it handles a B session', async
 test('denied B imports no project code and inherits no A registration', async () => {
   const t = setup(true)
   try {
+    await t.runtime.ready()
     t.model.push(fauxText('A'), fauxText('B'))
-    await t.vela.session('a').prompt('hello')
-    await t.vela.session('b', { cwd: t.b }).prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'a',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await t.runTurn('a', 'hello')
+    await t.runTurn('b', 'hello')
     expect(
       t
         .read()
@@ -194,32 +248,35 @@ test('denied B imports no project code and inherits no A registration', async ()
     expect(t.read().filter((e) => e.session === 'b')).toEqual([])
     expect(t.model.calls[1]!.tools).not.toContain('projectProbe_who')
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
 
-test('same-location sessions share a project instance until its last session closes', async () => {
+test('a session reuses its cached project extension runner across turns until closed', async () => {
   const t = setup()
   try {
+    await t.runtime.ready()
     t.model.push(fauxText('one'), fauxText('two'))
-    const a1 = t.vela.session('a1'),
-      a2 = t.vela.session('a2')
-    await a1.prompt('hello')
-    await a2.prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'a1',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runTurn('a1', 'hello')
+    await t.runTurn('a1', 'hello again')
     expect(t.read().filter((e) => e.kind === 'factory')).toEqual([
       { kind: 'factory', label: 'A', version: 1, cwd: t.a },
     ])
-    await a1.close()
     expect(t.read().filter((e) => e.kind === 'dispose')).toHaveLength(0)
-    await a2.close()
+
+    await t.runtime.sessions.delete('a1')
     expect(t.read().filter((e) => e.kind === 'dispose')).toEqual([
       { kind: 'dispose', label: 'A', version: 1 },
     ])
-    await t.vela.dispose()
+    await t.runtime.dispose()
     expect(t.read().filter((e) => e.kind === 'dispose')).toHaveLength(1)
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -227,20 +284,27 @@ test('same-location sessions share a project instance until its last session clo
 test('edited project config gives a new session a new instance without mutating the old snapshot', async () => {
   const t = setup()
   try {
+    await t.runtime.ready()
     t.model.push(fauxText('old'), fauxText('new'))
-    const old = t.vela.session('old')
-    await old.prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'old',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runTurn('old', 'hello')
     t.settings(t.a, 2)
-    const fresh = t.vela.session('fresh')
-    await fresh.prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'fresh',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runTurn('fresh', 'hello')
     expect(
       t
         .read()
         .filter((e) => e.kind === 'factory')
         .map((e) => e.version),
     ).toEqual([1, 2])
-    await old.prompt('/where')
-    await fresh.prompt('/where')
+    await t.runtime.sessions.runCommand('old', '/where')
+    await t.runtime.sessions.runCommand('fresh', '/where')
     expect(
       t
         .read()
@@ -256,9 +320,9 @@ test('edited project config gives a new session a new instance without mutating 
       ['old', 1],
       ['fresh', 2],
     ])
-    await old.close()
-    await fresh.close()
-    await t.vela.dispose()
+    await t.runtime.sessions.delete('old')
+    await t.runtime.sessions.delete('fresh')
+    await t.runtime.dispose()
     expect(
       t
         .read()
@@ -267,7 +331,7 @@ test('edited project config gives a new session a new instance without mutating 
         .sort(),
     ).toEqual([1, 2])
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -275,108 +339,127 @@ test('edited project config gives a new session a new instance without mutating 
 test('a project provider registration is diagnosed rather than added to host identity', async () => {
   const t = setup()
   try {
+    await t.runtime.ready()
     writeFileSync(
-      join(t.a, '.vela/projectProbe.ts'),
+      join(t.a, '.vela/v1/projectProbe.ts'),
       `export default function projectProbe(api) { api.registerProvider('projectForbidden', { models: [{id:'test',contextWindow:32000}], createModel() { throw new Error('Project provider must not run') } }) }`,
     )
     t.model.push(fauxText('done'))
-    const session = t.vela.session('a')
-    await session.prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'a',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runTurn('a', 'hello')
     expect(t.reports.join('\n')).toMatch(/provider/i)
     expect(
-      t.vela
-        .models({ all: true })
-        .some((model) => model.ref === 'projectForbidden/test'),
+      (await t.runtime.models({ all: true })).some(
+        (model) => model.ref === 'projectForbidden/test',
+      ),
     ).toBe(false)
-    expect(() => session.setModel('projectForbidden/test')).toThrow()
+    await expect(
+      t.runtime.sessions.setModel('a', 'projectForbidden/test'),
+    ).rejects.toThrow()
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
 
-test('a failed async project factory disposes its resources once and does not break B', async () => {
+test('a failed async project factory reports extensionErrors, disposes once, and does not break B', async () => {
   const t = setup()
   const ledger = join(t.dir.path, 'ledger.jsonl')
   try {
+    await t.runtime.ready()
     writeFileSync(
-      join(t.a, '.vela/projectProbe.ts'),
+      join(t.a, '.vela/v1/projectProbe.ts'),
       `import {appendFileSync} from 'node:fs'; export default async function projectProbe(api) {
       api.onShutdown(() => appendFileSync(${JSON.stringify(ledger)}, JSON.stringify({kind:'dispose',label:'A'})+'\\n'))
       await new Promise(resolve=>setTimeout(resolve,10)); throw new Error('A initialization failed')
     }`,
     )
-    const failed = t.vela.session('failed')
-    await expect(failed.resources()).rejects.toThrow('failed to prepare')
-    expect(
-      t.read().filter((e) => e.kind === 'dispose' && e.label === 'A'),
-    ).toHaveLength(1)
+    await t.runtime.sessions.create({
+      id: 'failed',
+      location: { environment: 'local', cwd: t.a },
+    })
+    const snap = await t.runtime.sessions.inspect('failed')
+    expect(snap.extensionErrors.join('\n')).toContain('A initialization failed')
+
     t.model.push(fauxText('B works'))
-    await t.vela.session('b', { cwd: t.b }).prompt('hello')
+    await t.runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await t.runTurn('b', 'hello')
     expect(t.model.calls).toHaveLength(1)
     expect(t.read().some((e) => e.kind === 'hook' && e.label === 'B')).toBe(
       true,
     )
-    await failed.close()
-    await t.vela.dispose()
+    await t.runtime.sessions.delete('failed')
+    expect(
+      t.read().filter((e) => e.kind === 'dispose' && e.label === 'A'),
+    ).toHaveLength(1)
+    await t.runtime.dispose()
     expect(
       t.read().filter((e) => e.kind === 'dispose' && e.label === 'A'),
     ).toHaveLength(1)
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
 
-test('closing while resources and inspection await a project factory cannot reuse its dead scope', async () => {
-  const t = setup(),
-    ledger = join(t.dir.path, 'ledger.jsonl'),
-    gate = join(t.dir.path, 'factory-started'),
-    release = join(t.dir.path, 'release-factory')
+test('concurrent session inspections serialize factory startup, and resetting retires the scope before a fresh command', async () => {
+  const t = setup()
+  const ledger = join(t.dir.path, 'ledger.jsonl')
+  const gate = join(t.dir.path, 'factory-started')
+  const release = join(t.dir.path, 'release-factory')
   try {
+    await t.runtime.ready()
     writeFileSync(
-      join(t.a, '.vela/projectProbe.ts'),
+      join(t.a, '.vela/v1/projectProbe.ts'),
       `import {appendFileSync,writeFileSync,existsSync} from 'node:fs';let instance=0;export default async function projectProbe(api){
       const version=++instance; const record=kind=>appendFileSync(${JSON.stringify(ledger)},JSON.stringify({kind,label:'A',version})+'\\n');record('factory');api.onShutdown(()=>record('dispose'));
       writeFileSync(${JSON.stringify(gate)},'started');while(!existsSync(${JSON.stringify(release)})) await new Promise(resolve=>setTimeout(resolve,5));
       api.registerCommand('where',{handler:()=>record('command')})
     }`,
     )
-    const old = t.vela.session('overlap')
-    const resources = old.resources().then(
-      () => 'resolved',
-      () => 'rejected',
-    )
-    const inspected = inspectSession(t.vela, old).then(
-      () => 'resolved',
-      () => 'rejected',
-    )
+    await t.runtime.sessions.create({
+      id: 'overlap',
+      location: { environment: 'local', cwd: t.a },
+    })
+    const firstInspect = t.runtime.sessions.inspect('overlap')
+    const secondInspect = t.runtime.sessions.inspect('overlap')
     const deadline = Date.now() + 5000
     while (!existsSync(gate)) {
       if (Date.now() > deadline) throw new Error('Factory did not start')
       await Bun.sleep(5)
     }
-    const closing = old.close()
     writeFileSync(release, 'continue')
-    await closing
-    expect(await resources).toBe('rejected')
-    expect(await inspected).toBe('rejected')
+    await Promise.all([firstInspect, secondInspect])
+    expect(
+      t
+        .read()
+        .filter((e) => e.kind === 'factory')
+        .map((e) => e.version),
+    ).toEqual([1])
+
+    await t.runtime.sessions.reset('overlap')
     expect(
       t
         .read()
         .filter((e) => e.kind === 'dispose')
         .map((e) => e.version),
     ).toEqual([1])
-    const fresh = t.vela.session('overlap')
-    await fresh.prompt('/where')
+
+    await t.runtime.sessions.runCommand('overlap', '/where')
     expect(
       t
         .read()
         .filter((e) => e.kind === 'command')
         .map((e) => e.version),
     ).toEqual([2])
-    await fresh.close()
-    await t.vela.dispose()
+    await t.runtime.sessions.delete('overlap')
+    await t.runtime.dispose()
     expect(
       t
         .read()
@@ -385,24 +468,35 @@ test('closing while resources and inspection await a project factory cannot reus
     ).toEqual([1, 2])
   } finally {
     writeFileSync(release, 'continue')
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
 
-test('a started A session restored to saved B shuts down A and starts B exactly once', async () => {
+test('a started hub session reconciled from project A to project B shuts down A and starts B exactly once', async () => {
   const t = setup()
   try {
-    t.model.push(fauxText('saved B'))
-    const seed = t.vela.session('restore', { cwd: t.b })
-    await seed.prompt('save in B')
-    await seed.close()
+    await t.runtime.ready()
+    const proj = await t.runtime.projects.create({
+      name: 'movable',
+      cwd: t.a,
+    })
+    await t.runtime.sessions.create({
+      id: 'restore',
+      projectId: proj.id,
+      kind: 'hub',
+    })
     const offset = t.read().length
-    const reopened = t.vela.session('restore', { cwd: t.a })
-    await reopened.prompt('/where')
-    expect(await reopened.resume()).toBe(true)
-    await reopened.prompt('/where')
-    await reopened.close()
+    await t.runtime.sessions.runCommand('restore', '/where')
+
+    await t.runtime.projects.update(proj.id, {
+      cwd: t.b,
+      defaultLocation: { environment: 'local', cwd: t.b },
+    })
+    await t.runtime.reconcileProjectSessions?.(proj.id, { location: true })
+
+    await t.runtime.sessions.runCommand('restore', '/where')
+    await t.runtime.sessions.delete('restore')
     expect(
       t
         .read()
@@ -428,7 +522,7 @@ test('a started A session restored to saved B shuts down A and starts B exactly 
       ['B', t.b],
     ])
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -436,26 +530,35 @@ test('a started A session restored to saved B shuts down A and starts B exactly 
 test('the first plain input loads its project input handler before contacting the model', async () => {
   const t = setup()
   try {
+    await t.runtime.ready()
     for (const [cwd, label] of [
       [t.a, 'A'],
       [t.b, 'B'],
-    ] as const)
+    ] as const) {
       writeFileSync(
-        join(cwd, '.vela/projectProbe.ts'),
+        join(cwd, '.vela/v1/projectProbe.ts'),
         `export default function projectProbe(api) { api.on('input', event => ({action:'transform',text:${JSON.stringify(label)} + ':' + event.text})) }`,
       )
+    }
     t.model.push(fauxText('A'), fauxText('B'), fauxText('A again'))
-    const a = t.vela.session('a')
-    await a.prompt('first')
-    await t.vela.session('b', { cwd: t.b }).prompt('first')
-    await a.prompt('second')
+    await t.runtime.sessions.create({
+      id: 'a',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await t.runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await t.runTurn('a', 'first')
+    await t.runTurn('b', 'first')
+    await t.runTurn('a', 'second')
     expect(t.model.calls.map((call) => call.lastUserText)).toEqual([
       'A:first',
       'B:first',
       'A:second',
     ])
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -598,17 +701,36 @@ test('Runtime memory stays host-owned across two projects without loading projec
 
 test('preparing a same-cwd nonlocal target cannot inherit local project authority or prematurely replace its tools', async () => {
   const db = openDatabase({ path: ':memory:' })
-  const t = setup(false, {
-    db,
-    env: ({ location }) => {
-      const env = createLocalExecutionEnv({ cwd: location.cwd })
-      if (location.environment !== 'local')
-        Object.defineProperty(env, 'id', { value: 'fixture:guest' })
+  const envDir = tempDir('vela-guest-reg-')
+  let targetCwd = ''
+  const environments = createEnvironmentRegistryForTest({
+    dataDir: envDir.path,
+    environments: { guest: { image: 'alpine:3', network: 'off' } },
+    openDocker: async () => {
+      const env: ExecutionEnv = Object.assign(
+        createLocalExecutionEnv({ cwd: targetCwd }),
+        {
+          id: 'fixture:guest',
+          cleanup: async () => {},
+        },
+      )
       return env
     },
+    probeAlive: async () => true,
   })
+  const t = setup(false, { db, environments })
+  targetCwd = t.a
   try {
-    const session = t.vela.session('scoped-move')
+    await t.runtime.ready()
+    const proj = await t.runtime.projects.create({
+      name: 'scoped-proj',
+      cwd: t.a,
+    })
+    await t.runtime.sessions.create({
+      id: 'scoped-move',
+      projectId: proj.id,
+      kind: 'hub',
+    })
     const target = { environment: 'guest', cwd: t.a }
     t.model.push(
       fauxText('start'),
@@ -616,35 +738,41 @@ test('preparing a same-cwd nonlocal target cannot inherit local project authorit
       fauxText('old tool'),
       fauxText('moved'),
     )
-    await session.prompt('source')
+    await t.runTurn('scoped-move', 'source')
     db.exec(`
       CREATE TRIGGER refuse_location_update BEFORE UPDATE OF location_json ON sessions
       BEGIN
         SELECT RAISE(ABORT, 'write refused');
       END;
     `)
-    await expect(session.setLocation(target)).rejects.toThrow('write refused')
+    await t.runtime.projects.update(proj.id, { defaultLocation: target })
+    await expect(
+      t.runtime.reconcileProjectSessions!(proj.id, { location: true }),
+    ).rejects.toThrow('write refused')
     db.exec('DROP TRIGGER refuse_location_update;')
-    await session.prompt('which project')
+
+    await t.runTurn('scoped-move', 'which project')
     expect(t.model.calls[2]!.toolResults[0]!.output).toContain('A_TOOL_1')
     expect(t.model.calls[2]!.system).toBe(t.model.calls[0]!.system)
     expect(t.read().filter((e) => e.kind === 'session_shutdown')).toHaveLength(
       0,
     )
-    await session.setLocation(target)
-    expect(session.getActiveTools()).not.toContain('projectProbe_who')
-    expect(t.vela.commands(session.id).some((c) => c.name === 'where')).toBe(
-      false,
-    )
-    await session.prompt('inspect guest')
+
+    await t.runtime.reconcileProjectSessions!(proj.id, { location: true })
+    const movedSnap = await t.runtime.sessions.inspect('scoped-move')
+    expect(movedSnap.activeTools).not.toContain('projectProbe_who')
+    expect(movedSnap.commands.some((c) => c.name === 'where')).toBe(false)
+
+    await t.runTurn('scoped-move', 'inspect guest')
     expect(t.model.calls[3]!.system).not.toContain('A_VERSION_1')
     expect(t.read().filter((e) => e.kind === 'factory')).toHaveLength(1)
     expect(t.read().filter((e) => e.kind === 'session_shutdown')).toHaveLength(
       1,
     )
   } finally {
-    await t.vela.dispose()
+    await t.runtime.dispose()
     db.close()
+    envDir.cleanup()
     t.dir.cleanup()
   }
 })

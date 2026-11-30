@@ -295,6 +295,31 @@ export class TokenTracker {
     return record
   }
 
+  /**
+   * Restores a persisted `usage_records` row without re-persisting it. `pricing` is the price of the model
+   * that made the request, when known; it is never the price of a model selected later, so switching
+   * models does not change the reported cost or cache savings of requests already paid for.
+   */
+  hydrateRecord(record: StepRecord, pricing?: ModelPricing): void {
+    const price =
+      pricing ?? (record.model === 'mock-model' ? MOCK_PRICING : undefined)
+    const cost = record.cost ?? (price ? computeCost(record, price) : undefined)
+    if (cost !== undefined) {
+      this.priced = true
+      if (price && record.cacheReadTokens + record.cacheWriteTokens > 0) {
+        const inputLike =
+          record.inputTokens + record.cacheReadTokens + record.cacheWriteTokens
+        this.baselineCost +=
+          (inputLike * price.input + record.outputTokens * price.output) /
+          1_000_000
+      } else {
+        // No cache use, or the original price is unknown: count the cost paid and claim no savings
+        this.baselineCost += cost
+      }
+    }
+    this.steps.push({ ...record, ...(cost === undefined ? {} : { cost }) })
+  }
+
   /** Returns total usage, cache and cost over this tracker's lifetime. */
   totals(): UsageTotals {
     const t = this.steps.reduce(

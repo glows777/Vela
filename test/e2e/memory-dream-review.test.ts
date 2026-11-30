@@ -1,9 +1,12 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { MemoryDream } from '../../packages/vela/src/driver/memory/dream.ts'
-import { MemoryStore } from '../../packages/vela/src/runtime/memory/store.ts'
+import {
+  MemoryStore,
+  resolveMemoryDirs,
+} from '../../packages/vela/src/runtime/memory/index.ts'
 import {
   fauxText,
   fauxToolCall,
@@ -28,8 +31,8 @@ const target = {
   type: 'project' as const,
   content: 'Deployments happen on Monday.',
 }
-const sourceFile = 'memory/project_deploy-source.md'
-const targetFile = 'memory/project_deploy-target.md'
+const sourceFile = 'project_deploy-source.md'
+const targetFile = 'project_deploy-target.md'
 const liveDescription = 'Deployment schedule verified by the release manager'
 const result = (ops: unknown[] = []) =>
   fauxText(JSON.stringify({ ops, report: 'Merged deployment reminders' }))
@@ -52,21 +55,53 @@ const notices = (t: TestVela) =>
     .eventsOf('notify')
     .map((event) => event.message)
     .join('\n')
-const read = (t: TestVela, path: string) =>
-  readFileSync(t.dataPath(path), 'utf8')
 
-function dreamAudit(t: TestVela) {
+async function projectMemory(t: TestVela) {
+  await t.ready()
+  const project = (await t.runtime.projects.getByCwd(t.cwd))!
+  const memoryDir = resolveMemoryDirs(t.agentDir, project.id).localDir
+  return { projectId: project.id, memoryDir }
+}
+
+async function readNote(t: TestVela, filename: string) {
+  const { memoryDir } = await projectMemory(t)
+  return readFileSync(join(memoryDir, filename), 'utf8')
+}
+
+async function noteExists(t: TestVela, filename: string) {
+  const { memoryDir } = await projectMemory(t)
+  return existsSync(join(memoryDir, filename))
+}
+
+async function dreamAudit(t: TestVela) {
+  const { projectId, memoryDir } = await projectMemory(t)
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
-    const memoryDir = t.dataPath('memory')
-    const dream = new MemoryDream(new MemoryStore(memoryDir), db, {
-      kind: 'tagged',
-      key: `dir:${resolve(memoryDir)}`,
-    })
-    return dream.auditState()
+    return new MemoryDream(new MemoryStore(memoryDir), db, {
+      kind: 'project',
+      projectId,
+    }).auditState()
   } finally {
     db.close()
   }
+}
+
+async function runIn(t: TestVela, sid: string, input: string) {
+  const { projectId } = await projectMemory(t)
+  if (!(await t.runtime.sessions.get(sid))) {
+    await t.runtime.sessions.create({
+      id: sid,
+      projectId,
+      kind: 'work',
+      location: { environment: 'local', cwd: t.cwd },
+    })
+  }
+  if (input.trimStart().startsWith('/')) {
+    const cmd = await t.runtime.sessions.runCommand(sid, input)
+    if (cmd.handled) return
+  }
+  await t.runtime.prompt(sid, { text: input })
+  await t.runtime.waitForIdle(sid)
 }
 
 function gateGeneration(t: TestVela) {
@@ -108,34 +143,36 @@ for (const deletionOrder of ['before', 'after']) {
       ],
       generate: [result(ops)],
     })
-    await t.session.prompt('Save both separate deployment notes')
-    await t.session.prompt('Merge the source reminder into the target note')
-    const sourceBefore = read(t, sourceFile)
+    await t.run('Save both separate deployment notes')
+    await t.run('Merge the source reminder into the target note')
+    const sourceBefore = await readNote(t, sourceFile)
     const gate = gateGeneration(t)
-    const dreaming = t.session.prompt('/dream')
+    const dreaming = t.run('/dream')
     let liveTarget = ''
     let liveIndex = ''
     let queuedIds: string[] = []
     try {
       await gate.entered
-      await t.vela
-        .session('live')
-        .prompt('Change only the description of the deployment target')
-      liveTarget = read(t, targetFile)
-      liveIndex = read(t, 'memory/MEMORY.md')
-      queuedIds = dreamAudit(t).pendingTurns.map((turn) => turn.id)
+      await runIn(
+        t,
+        'live',
+        'Change only the description of the deployment target',
+      )
+      liveTarget = await readNote(t, targetFile)
+      liveIndex = await readNote(t, 'MEMORY.md')
+      queuedIds = (await dreamAudit(t)).pendingTurns.map((turn) => turn.id)
     } finally {
       gate.release()
       await dreaming
       gate.restore()
     }
-    const audit = dreamAudit(t)
+    const audit = await dreamAudit(t)
     expect({
-      sourceStillExists: existsSync(t.dataPath(sourceFile)),
-      target: read(t, targetFile),
-      index: read(t, 'memory/MEMORY.md'),
+      sourceStillExists: await noteExists(t, sourceFile),
+      target: await readNote(t, targetFile),
+      index: await readNote(t, 'MEMORY.md'),
       pendingIds: audit.pendingTurns.map((turn) => turn.id),
-      hasLegacyDreamDir: existsSync(t.dataPath('memory/.dream')),
+      hasLegacyDreamDir: await noteExists(t, '.dream'),
     }).toEqual({
       sourceStillExists: true,
       target: liveTarget,
@@ -143,7 +180,7 @@ for (const deletionOrder of ['before', 'after']) {
       pendingIds: queuedIds,
       hasLegacyDreamDir: false,
     })
-    expect(read(t, sourceFile)).toBe(sourceBefore)
+    expect(await readNote(t, sourceFile)).toBe(sourceBefore)
     expect(notices(t)).toMatch(/skip|conflict/i)
     expect(audit.logs.at(-1)?.report).toMatch(/skip|conflict/i)
     expect(audit.lastRun?.changes).toBe(0)
@@ -171,24 +208,22 @@ for (const deletionOrder of ['before', 'after']) {
     })
     t.model.push(fauxText('New conversation stays queued for the next dream'))
     const retryGate = gateGeneration(t)
-    const retrying = t.session.prompt('/dream')
+    const retrying = t.run('/dream')
     let latestId = ''
     try {
       await retryGate.entered
-      await t.vela
-        .session('latest')
-        .prompt('A new fact after the retry snapshot')
-      latestId = dreamAudit(t).pendingTurns.at(-1)!.id
+      await runIn(t, 'latest', 'A new fact after the retry snapshot')
+      latestId = (await dreamAudit(t)).pendingTurns.at(-1)!.id
     } finally {
       retryGate.release()
       await retrying
       retryGate.restore()
     }
-    expect(existsSync(t.dataPath(sourceFile))).toBe(false)
-    expect(read(t, targetFile)).toContain(source.content)
-    expect(read(t, targetFile)).toContain(target.content)
-    expect(read(t, targetFile)).toContain(liveDescription)
-    expect(dreamAudit(t).pendingTurns).toEqual([
+    expect(await noteExists(t, sourceFile)).toBe(false)
+    expect(await readNote(t, targetFile)).toContain(source.content)
+    expect(await readNote(t, targetFile)).toContain(target.content)
+    expect(await readNote(t, targetFile)).toContain(liveDescription)
+    expect((await dreamAudit(t)).pendingTurns).toEqual([
       expect.objectContaining({
         id: latestId,
         sessionId: 'latest',
@@ -211,35 +246,35 @@ test('a concurrent create collision prevents an earlier source deletion and reta
     ],
     generate: [result([removeSource, { ...mergeTarget, action: 'create' }])],
   })
-  await t.session.prompt('Save the unique release approval reminder')
-  const sourceBefore = read(t, sourceFile)
+  await t.run('Save the unique release approval reminder')
+  const sourceBefore = await readNote(t, sourceFile)
   const gate = gateGeneration(t)
-  const dreaming = t.session.prompt('/dream')
+  const dreaming = t.run('/dream')
   let liveTarget = ''
   let queuedIds: string[] = []
   try {
     await gate.entered
-    await t.vela.session('live').prompt('Save the deployment target note now')
-    liveTarget = read(t, targetFile)
-    queuedIds = dreamAudit(t).pendingTurns.map((turn) => turn.id)
+    await runIn(t, 'live', 'Save the deployment target note now')
+    liveTarget = await readNote(t, targetFile)
+    queuedIds = (await dreamAudit(t)).pendingTurns.map((turn) => turn.id)
   } finally {
     gate.release()
     await dreaming
     gate.restore()
   }
-  const audit = dreamAudit(t)
+  const audit = await dreamAudit(t)
   expect({
-    sourceStillExists: existsSync(t.dataPath(sourceFile)),
-    target: read(t, targetFile),
+    sourceStillExists: await noteExists(t, sourceFile),
+    target: await readNote(t, targetFile),
     pendingIds: audit.pendingTurns.map((turn) => turn.id),
-    hasLegacyDreamDir: existsSync(t.dataPath('memory/.dream')),
+    hasLegacyDreamDir: await noteExists(t, '.dream'),
   }).toEqual({
     sourceStillExists: true,
     target: liveTarget,
     pendingIds: queuedIds,
     hasLegacyDreamDir: false,
   })
-  expect(read(t, sourceFile)).toBe(sourceBefore)
+  expect(await readNote(t, sourceFile)).toBe(sourceBefore)
   expect(notices(t)).toMatch(/skip|conflict/i)
   expect(audit.logs.at(-1)?.report).toMatch(/skip|conflict/i)
 })
@@ -279,34 +314,36 @@ test('a changed read-only merge destination prevents duplicate deletion and reta
       },
     ],
   })
-  await t.session.prompt('Save these overlapping deployment notes')
-  const sourceBefore = read(t, sourceFile)
+  await t.run('Save these overlapping deployment notes')
+  const sourceBefore = await readNote(t, sourceFile)
   const gate = gateGeneration(t)
-  const dreaming = t.session.prompt('/dream')
+  const dreaming = t.run('/dream')
   let liveTarget = ''
   let liveIndex = ''
   let queuedIds: string[] = []
   try {
     await gate.entered
-    await t.vela
-      .session('live')
-      .prompt('Keep only the deployment schedule in the target note')
-    liveTarget = read(t, targetFile)
-    liveIndex = read(t, 'memory/MEMORY.md')
-    queuedIds = dreamAudit(t).pendingTurns.map((turn) => turn.id)
+    await runIn(
+      t,
+      'live',
+      'Keep only the deployment schedule in the target note',
+    )
+    liveTarget = await readNote(t, targetFile)
+    liveIndex = await readNote(t, 'MEMORY.md')
+    queuedIds = (await dreamAudit(t)).pendingTurns.map((turn) => turn.id)
   } finally {
     gate.release()
     await dreaming
     gate.restore()
   }
-  const audit = dreamAudit(t)
+  const audit = await dreamAudit(t)
   expect(liveTarget).not.toContain(source.content)
   expect({
-    sourceStillExists: existsSync(t.dataPath(sourceFile)),
-    target: read(t, targetFile),
-    index: read(t, 'memory/MEMORY.md'),
+    sourceStillExists: await noteExists(t, sourceFile),
+    target: await readNote(t, targetFile),
+    index: await readNote(t, 'MEMORY.md'),
     pendingIds: audit.pendingTurns.map((turn) => turn.id),
-    hasLegacyDreamDir: existsSync(t.dataPath('memory/.dream')),
+    hasLegacyDreamDir: await noteExists(t, '.dream'),
   }).toEqual({
     sourceStillExists: true,
     target: liveTarget,
@@ -314,7 +351,7 @@ test('a changed read-only merge destination prevents duplicate deletion and reta
     pendingIds: queuedIds,
     hasLegacyDreamDir: false,
   })
-  expect(read(t, sourceFile)).toBe(sourceBefore)
+  expect(await readNote(t, sourceFile)).toBe(sourceBefore)
   expect(notices(t)).toMatch(/skip|conflict/i)
   expect(notices(t)).toContain('project_deploy-target.md')
   expect(audit.logs.at(-1)?.report).toMatch(/skip|conflict/i)

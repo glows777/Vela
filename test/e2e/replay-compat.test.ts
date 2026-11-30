@@ -9,7 +9,7 @@ import {
 
 afterEach(cleanupTestVelas)
 
-test('umbrella replay retains its channel assembly and optional RAG fixture', async () => {
+test('umbrella replay retains its runtime assembly and replays scenario turns', async () => {
   const dir = tempDir('vela-replay-compat-')
   try {
     const path = join(dir.path, 'scenario.json')
@@ -29,8 +29,8 @@ test('umbrella replay retains its channel assembly and optional RAG fixture', as
       files: { 'guide.md': 'Use blue-green deployments for the service.' },
     })
     expect(errors).toEqual([undefined])
-    expect(typeof t.vela.session).toBe('function')
-    expect(t.eventsOf('tool_execution_end')[0]).toMatchObject({
+    expect(typeof t.runtime.sessions.inspect).toBe('function')
+    expect(t.eventsOf('tool_finished')[0]).toMatchObject({
       toolName: 'read',
       isError: false,
     })

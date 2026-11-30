@@ -374,5 +374,5 @@ test('/hooks lists registered hooks', async () => {
   expect(await t.command('/hooks')).toBe(true)
   expect(log.mock.calls.flat().join(' ')).toContain('acceptancePre')
   expect(log.mock.calls.flat().join(' ')).toContain('acceptancePost')
-  expect(t.dispatch('/unrelated')).toBe(false)
+  expect(await t.dispatch('/unrelated')).toBe(false)
 })

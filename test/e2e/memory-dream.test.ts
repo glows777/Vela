@@ -1,9 +1,13 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { MemoryDream } from '../../packages/vela/src/driver/memory/dream.ts'
-import { MemoryStore } from '../../packages/vela/src/runtime/memory/store.ts'
+import {
+  MemoryStore,
+  resolveMemoryDirs,
+} from '../../packages/vela/src/runtime/memory/index.ts'
 import {
   fauxText,
   fauxToolCall,
@@ -41,23 +45,57 @@ const notices = (t: TestVela) =>
     .map((e) => e.message)
     .join('\n')
 
-function dreamAudit(t: TestVela) {
+async function projectMemory(t: TestVela) {
+  await t.ready()
+  const project = (await t.runtime.projects.getByCwd(t.cwd))!
+  const memoryDir = resolveMemoryDirs(t.agentDir, project.id).localDir
+  return { projectId: project.id, memoryDir }
+}
+
+async function storeOf(t: TestVela): Promise<MemoryStore> {
+  const { memoryDir } = await projectMemory(t)
+  return new MemoryStore(memoryDir, undefined, t.cwd)
+}
+
+async function readNote(t: TestVela, filename: string): Promise<string> {
+  const { memoryDir } = await projectMemory(t)
+  return readFileSync(join(memoryDir, filename), 'utf8')
+}
+
+async function dreamAudit(t: TestVela) {
+  const { projectId, memoryDir } = await projectMemory(t)
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
-    const memoryDir = t.dataPath('memory')
-    const dream = new MemoryDream(new MemoryStore(memoryDir), db, {
-      kind: 'tagged',
-      key: `dir:${resolve(memoryDir)}`,
-    })
-    return dream.auditState()
+    return new MemoryDream(new MemoryStore(memoryDir), db, {
+      kind: 'project',
+      projectId,
+    }).auditState()
   } finally {
     db.close()
   }
 }
 
-async function until(check: () => boolean) {
+async function runIn(t: TestVela, sid: string, input: string): Promise<void> {
+  const { projectId } = await projectMemory(t)
+  if (!(await t.runtime.sessions.get(sid))) {
+    await t.runtime.sessions.create({
+      id: sid,
+      projectId,
+      kind: 'work',
+      location: { environment: 'local', cwd: t.cwd },
+    })
+  }
+  if (input.trimStart().startsWith('/')) {
+    const cmd = await t.runtime.sessions.runCommand(sid, input)
+    if (cmd.handled) return
+  }
+  await t.runtime.prompt(sid, { text: input })
+  await t.runtime.waitForIdle(sid)
+}
+
+async function until(check: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 2000
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline)
       throw new Error('Timed out waiting for background dream')
     await Bun.sleep(1)
@@ -86,16 +124,23 @@ test('a real memory save and later correction consolidate offline with provenanc
     ],
   })
   await t.run('Remember deploys happen on Friday')
-  const second = t.vela.session('second')
-  await second.prompt('Deploys moved to Monday')
-  const before = JSON.stringify(second.messages)
-  await second.prompt('/dream')
-  expect(JSON.stringify(second.messages)).toBe(before)
-  const note = await t.readData('memory/project_deploy-day.md')
+  await runIn(t, 'second', 'Deploys moved to Monday')
+  const before = JSON.stringify(
+    (await t.runtime.sessions.inspect('second', { includeEntries: true }))
+      .branch,
+  )
+  await runIn(t, 'second', '/dream')
+  const after = JSON.stringify(
+    (await t.runtime.sessions.inspect('second', { includeEntries: true }))
+      .branch,
+  )
+  expect(after).toBe(before)
+  const note = await readNote(t, 'project_deploy-day.md')
   expect(note).toContain('Deploys happen on Monday')
   expect(note).toMatch(/sources:.*second/)
-  expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
-  const audit = dreamAudit(t)
+  const { memoryDir } = await projectMemory(t)
+  expect(existsSync(join(memoryDir, '.dream'))).toBe(false)
+  const audit = await dreamAudit(t)
   expect(audit.logs.at(-1)?.report).toContain('Corrected deployment day')
   expect(audit.pendingTurns).toEqual([])
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
@@ -108,12 +153,18 @@ test('a real memory save and later correction consolidate offline with provenanc
   } finally {
     db.close()
   }
-  const { output } = await captureConsole(() => {
-    t.ctx.session = t.clientFor(second)
-    return t.command('/usage')
-  })
-  expect(output).toContain('2 steps total')
-  await second.prompt('/memory')
+  const secondClient = new CliSessionClient(t.runtime, 'second')
+  try {
+    await secondClient.refresh()
+    const { output } = await captureConsole(() => {
+      t.ctx.session = secondClient
+      return t.command('/usage')
+    })
+    expect(output).toContain('2 steps total')
+  } finally {
+    secondClient.dispose()
+  }
+  await runIn(t, 'second', '/memory')
   expect(notices(t)).toMatch(/dream/i)
   expect(notices(t)).toMatch(/inbox/i)
 })
@@ -139,12 +190,13 @@ test('dream excludes assistant-only requirements from collected evidence', async
       },
     ],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run(user)
-  expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
-  const before = JSON.stringify(t.session.messages)
+  const { memoryDir } = await projectMemory(t)
+  expect(existsSync(join(memoryDir, '.dream'))).toBe(false)
+  const before = JSON.stringify(t.messages)
   await t.run('/dream')
-  const note = await t.readData('memory/project_deploy-day.md')
+  const note = await readNote(t, 'project_deploy-day.md')
   expect(note).toContain('Deploys happen on Monday permanently.')
   expect(note).not.toContain(invented)
   const call = t.model.calls.find((item) => item.kind === 'generate')!
@@ -154,8 +206,8 @@ test('dream excludes assistant-only requirements from collected evidence', async
   expect(input.inbox[0].sessionId).toBe('default')
   expect(input.inbox[0]).not.toHaveProperty('assistant')
   expect(call.lastUserText).not.toContain(invented)
-  expect(JSON.stringify(t.session.messages)).toBe(before)
-  expect(dreamAudit(t).pendingTurns).toEqual([])
+  expect(JSON.stringify(t.messages)).toBe(before)
+  expect((await dreamAudit(t)).pendingTurns).toEqual([])
 })
 
 test('assistant-only keywords cannot select dream notes over the budget', async () => {
@@ -169,7 +221,7 @@ test('assistant-only keywords cannot select dream notes over the budget', async 
       },
     ],
   })
-  const store = new MemoryStore(t.dataPath('memory'))
+  const store = await storeOf(t)
   for (let i = 0; i < 40; i++)
     store.save({
       name: `legacy-${String(i).padStart(3, '0')}`,
@@ -198,7 +250,7 @@ test('a live save during an isolated dream is preserved and the skipped overwrit
     ],
     generate: [result([update('default')])],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run('Deploys moved to Monday')
   let release!: () => void
   const gate = new Promise<void>((resolve) => {
@@ -214,14 +266,14 @@ test('a live save during an isolated dream is preserved and the skipped overwrit
   const dreaming = t.run('/dream')
   try {
     await until(() => started)
-    await t.vela.session('live').prompt('Actually save Tuesday now')
+    await runIn(t, 'live', 'Actually save Tuesday now')
   } finally {
     release()
   }
   await dreaming
-  expect(await t.readData('memory/project_deploy-day.md')).toContain('Tuesday')
+  expect(await readNote(t, 'project_deploy-day.md')).toContain('Tuesday')
   expect(notices(t)).toMatch(/skip/i)
-  expect(dreamAudit(t).logs.at(-1)?.report).toMatch(/skip/i)
+  expect((await dreamAudit(t)).logs.at(-1)?.report).toMatch(/skip/i)
 })
 
 test('over 200 index entries remain discoverable and dream condenses the injected index', async () => {
@@ -238,7 +290,7 @@ test('over 200 index entries remain discoverable and dream condenses the injecte
       ),
     ],
   })
-  const store = new MemoryStore(t.dataPath('memory'))
+  const store = await storeOf(t)
   for (let i = 0; i < 205; i++)
     store.save({
       ...deploy,
@@ -246,12 +298,12 @@ test('over 200 index entries remain discoverable and dream condenses the injecte
       description: `Deployment advice duplicate ${i}`,
     })
   expect(
-    (await t.readData('memory/MEMORY.md'))
+    (await readNote(t, 'MEMORY.md'))
       .split('\n')
       .filter((line) => line.startsWith('- ')),
   ).toHaveLength(205)
   await t.run('Consolidate these duplicate deployment notes')
-  expect(t.model.calls[0]!.lastUserText).toMatch(
+  expect(JSON.stringify(t.model.calls[0]!.prompt)).toMatch(
     /\d+ more entries not shown; use memory search/,
   )
   await t.run('/memory')
@@ -296,13 +348,16 @@ for (const trigger of ['20 turns', 'older than 24 hours']) {
       }
       expect(t.lastAssistantText()).toBe('Immediate answer')
       await until(() => started)
-      expect(t.session.busy.locked).toBe(false)
+      expect((await t.runtime.sessions.inspect(t.sessionId)).isRunning).toBe(
+        false,
+      )
     } finally {
       release()
       clock?.mockRestore()
     }
-    await until(() => dreamAudit(t).logs.length > 0)
-    expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
+    await until(async () => (await dreamAudit(t)).logs.length > 0)
+    const { memoryDir } = await projectMemory(t)
+    expect(existsSync(join(memoryDir, '.dream'))).toBe(false)
     expect(
       t.model.calls.filter((call) => call.kind === 'generate'),
     ).toHaveLength(1)
@@ -319,7 +374,7 @@ test('automatic dream can be disabled while the manual command remains available
   expect(t.model.calls.filter((call) => call.kind === 'generate')).toHaveLength(
     0,
   )
-  expect(dreamAudit(t).pendingTurns).toHaveLength(21)
+  expect((await dreamAudit(t)).pendingTurns).toHaveLength(21)
   await t.run('/dream')
   expect(t.model.calls.filter((call) => call.kind === 'generate')).toHaveLength(
     1,
@@ -333,8 +388,9 @@ test('memory-denied sessions neither collect inbox records nor run a dream', asy
   })
   await t.run('Do not store this')
   await t.run('/dream')
-  expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
-  expect(dreamAudit(t).pendingTurns).toEqual([])
+  const { memoryDir } = await projectMemory(t)
+  expect(existsSync(join(memoryDir, '.dream'))).toBe(false)
+  expect((await dreamAudit(t)).pendingTurns).toEqual([])
   expect(t.model.calls).toHaveLength(1)
   expect(notices(t)).toContain('Memory is not enabled')
 })
@@ -355,19 +411,19 @@ for (const invalid of [
       responses: [fauxText('Noted')],
       generate: [fauxText(invalid), fauxText(invalid)],
     })
-    new MemoryStore(t.dataPath('memory')).save(deploy)
+    ;(await storeOf(t)).save(deploy)
     await t.run('Deploys moved to Monday')
-    const pendingBefore = dreamAudit(t).pendingTurns
-    const note = await t.readData('memory/project_deploy-day.md')
+    const pendingBefore = (await dreamAudit(t)).pendingTurns
+    const note = await readNote(t, 'project_deploy-day.md')
     await t.run('/dream')
-    expect(dreamAudit(t).pendingTurns).toEqual(pendingBefore)
-    expect(await t.readData('memory/project_deploy-day.md')).toBe(note)
+    expect((await dreamAudit(t)).pendingTurns).toEqual(pendingBefore)
+    expect(await readNote(t, 'project_deploy-day.md')).toBe(note)
     expect(notices(t)).toMatch(/fail|invalid|error/i)
     // One correction round, then the run fails: no third call and no loop.
     expect(
       t.model.calls.filter((call) => call.kind === 'generate'),
     ).toHaveLength(2)
-    expect(dreamAudit(t).lastRun?.failed).not.toContain('\n')
+    expect((await dreamAudit(t)).lastRun?.failed).not.toContain('\n')
   })
 }
 
@@ -380,13 +436,14 @@ test('the private inbox caps each side, excludes tool output and counts dropped 
       ...Array.from({ length: 55 }, () => fauxText('A'.repeat(5000))),
     ],
   })
-  new MemoryStore(t.dataPath('memory')).save({
+  ;(await storeOf(t)).save({
     ...deploy,
     description: 'TOOL_OUTPUT_SECRET',
   })
   for (let i = 0; i < 56; i++) await t.run(`Turn ${i}: ${'U'.repeat(5000)}`)
-  expect(existsSync(t.dataPath('memory/.dream'))).toBe(false)
-  const audit = dreamAudit(t)
+  const { memoryDir } = await projectMemory(t)
+  expect(existsSync(join(memoryDir, '.dream'))).toBe(false)
+  const audit = await dreamAudit(t)
   expect(audit.pendingTurns.length).toBeLessThan(56)
   expect(audit.pendingTurns.at(-1)!.user).toContain('Turn 55:')
   for (const row of audit.pendingTurns) {
@@ -402,14 +459,17 @@ test('the private inbox caps each side, excludes tool output and counts dropped 
 test('an unknown provenance session rejects the pass and retains its evidence', async () => {
   const t = createTestVela({
     responses: [fauxText('Noted')],
-    generate: [result([update('another-groups-session')])],
+    generate: [
+      result([update('another-groups-session')]),
+      result([update('another-groups-session')]),
+    ],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run('Deploys moved to Monday')
-  const pendingBefore = dreamAudit(t).pendingTurns
+  const pendingBefore = (await dreamAudit(t)).pendingTurns
   await t.run('/dream')
-  expect(dreamAudit(t).pendingTurns).toEqual(pendingBefore)
-  expect(await t.readData('memory/project_deploy-day.md')).toContain('Friday')
+  expect((await dreamAudit(t)).pendingTurns).toEqual(pendingBefore)
+  expect(await readNote(t, 'project_deploy-day.md')).toContain('Friday')
 })
 
 test('a failed isolated model call keeps inbox evidence for a later successful retry', async () => {
@@ -417,15 +477,15 @@ test('a failed isolated model call keeps inbox evidence for a later successful r
     responses: [fauxText('Noted')],
     generate: [{ error: 'Dream unavailable' }, result([update('default')])],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run('Deploys moved to Monday')
-  const pendingBefore = dreamAudit(t).pendingTurns
+  const pendingBefore = (await dreamAudit(t)).pendingTurns
   await t.run('/dream')
-  expect(dreamAudit(t).pendingTurns).toEqual(pendingBefore)
+  expect((await dreamAudit(t)).pendingTurns).toEqual(pendingBefore)
   expect(notices(t)).toMatch(/fail|unavailable|error/i)
   await t.run('/dream')
-  expect(await t.readData('memory/project_deploy-day.md')).toContain('Monday')
-  expect(dreamAudit(t).pendingTurns).toEqual([])
+  expect(await readNote(t, 'project_deploy-day.md')).toContain('Monday')
+  expect((await dreamAudit(t)).pendingTurns).toEqual([])
 })
 
 test('ops apply without a reason or description, and the report names the fallbacks', async () => {
@@ -452,11 +512,11 @@ test('ops apply without a reason or description, and the report names the fallba
       ]),
     ],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run('Deploys moved to Monday and releases moved to Thursday')
   await t.run('/dream')
-  expect(text(t.dataPath('memory/project_deploy-day.md'))).toContain('Monday')
-  expect(text(t.dataPath('memory/project_release-day.md'))).toContain(
+  expect(await readNote(t, 'project_deploy-day.md')).toContain('Monday')
+  expect(await readNote(t, 'project_release-day.md')).toContain(
     'description: release-day',
   )
   expect(notices(t)).toContain('no reason given')
@@ -474,7 +534,7 @@ test('a rejected reply is corrected once with its own text and a one-line error'
     responses: [fauxText('Noted')],
     generate: [fauxText(unsafe), result([update('default')])],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run('Deploys moved to Monday')
   await t.run('/dream')
   const calls = t.model.calls.filter((call) => call.kind === 'generate')
@@ -486,9 +546,10 @@ test('a rejected reply is corrected once with its own text and a one-line error'
   expect(correction).toContain(unsafe)
   expect(correction).toContain('"triggeringSessionId":"default"')
   expect(correction).toContain('Deploys moved to Monday')
-  expect(existsSync(t.dataPath('escape.md'))).toBe(false)
-  expect(text(t.dataPath('memory/project_deploy-day.md'))).toContain('Monday')
-  expect(dreamAudit(t).pendingTurns).toEqual([])
+  const { memoryDir } = await projectMemory(t)
+  expect(existsSync(join(memoryDir, '..', 'escape.md'))).toBe(false)
+  expect(await readNote(t, 'project_deploy-day.md')).toContain('Monday')
+  expect((await dreamAudit(t)).pendingTurns).toEqual([])
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
     expect(
@@ -506,25 +567,25 @@ test('an empty reply is corrected once instead of failing the run', async () => 
     responses: [fauxText('Noted')],
     generate: [fauxText(''), result([update('default')])],
   })
-  new MemoryStore(t.dataPath('memory')).save(deploy)
+  ;(await storeOf(t)).save(deploy)
   await t.run('Deploys moved to Monday')
   await t.run('/dream')
   const calls = t.model.calls.filter((call) => call.kind === 'generate')
   expect(calls).toHaveLength(2)
   expect(calls[1]!.lastUserText).toContain('(empty reply)')
-  expect(text(t.dataPath('memory/project_deploy-day.md'))).toContain('Monday')
+  expect(await readNote(t, 'project_deploy-day.md')).toContain('Monday')
 })
 
 test('inbox captures tool names but never tool output, even before any record is dropped', async () => {
   const t = createTestVela({
     responses: [fauxToolCall('memory', { action: 'list' }), fauxText('Noted')],
   })
-  new MemoryStore(t.dataPath('memory')).save({
+  ;(await storeOf(t)).save({
     ...deploy,
     description: 'ONLY_TOOL_OUTPUT',
   })
   await t.run('List memories')
-  const inbox = dreamAudit(t).pendingTurns
+  const inbox = (await dreamAudit(t)).pendingTurns
   expect(inbox).toHaveLength(1)
   expect(inbox[0]!.tools).toEqual(['memory'])
   expect(inbox[0]!.user).toBe('List memories')
@@ -557,7 +618,7 @@ for (const inbox of ['empty', 'no matching conversations'] as const) {
         },
       ],
     })
-    const store = new MemoryStore(t.dataPath('memory'))
+    const store = await storeOf(t)
     for (let i = 0; i < 40; i++) {
       store.save({
         name: `legacy-${String(i).padStart(3, '0')}`,
@@ -568,19 +629,20 @@ for (const inbox of ['empty', 'no matching conversations'] as const) {
     }
     expect(JSON.stringify(store.list()).length).toBeGreaterThan(60_000)
     if (inbox !== 'empty') await t.run('Qwertyuiopasdfghjkl')
-    else expect(dreamAudit(t).pendingTurns).toEqual([])
-    const before = JSON.stringify(t.session.messages)
+    else expect((await dreamAudit(t)).pendingTurns).toEqual([])
+    const before = JSON.stringify(t.messages)
     await t.run('/dream')
     expect(
       sentNotes.find((note) => note.filename === 'project_legacy-000.md')
         ?.content,
     ).toBe(content)
     expect(store.list()).toHaveLength(39)
-    expect(existsSync(t.dataPath('memory/project_legacy-000.md'))).toBe(false)
-    expect(dreamAudit(t).logs.at(-1)?.report).toContain(
+    const { memoryDir } = await projectMemory(t)
+    expect(existsSync(join(memoryDir, 'project_legacy-000.md'))).toBe(false)
+    expect((await dreamAudit(t)).logs.at(-1)?.report).toContain(
       'Removed a duplicate legacy checklist',
     )
-    expect(JSON.stringify(t.session.messages)).toBe(before)
+    expect(JSON.stringify(t.messages)).toBe(before)
   })
 }
 
@@ -599,7 +661,7 @@ for (const action of ['update', 'delete'] as const) {
       responses: [fauxText('Monday noted')],
       generate: [result([op])],
     })
-    new MemoryStore(t.dataPath('memory')).save(deploy)
+    ;(await storeOf(t)).save(deploy)
     await t.run('Deploys moved to Monday')
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
@@ -612,8 +674,9 @@ for (const action of ['update', 'delete'] as const) {
       await gate
       return generate(opts)
     })
+    const { memoryDir } = await projectMemory(t)
+    const path = join(memoryDir, 'project_deploy-day.md')
     const dreaming = t.run('/dream')
-    const path = t.dataPath('memory/project_deploy-day.md')
     let edited = ''
     try {
       await until(() => started)
@@ -634,7 +697,7 @@ for (const action of ['update', 'delete'] as const) {
     expect(existsSync(path)).toBe(true)
     expect(text(path)).toBe(edited)
     expect(notices(t)).toMatch(/skip/i)
-    expect(dreamAudit(t).logs.at(-1)?.report).toMatch(/skip/i)
+    expect((await dreamAudit(t)).logs.at(-1)?.report).toMatch(/skip/i)
   })
 }
 
@@ -647,16 +710,15 @@ test('dream provenance keeps the last five distinct source sessions in most-rece
       result([{ ...update('f'), content: 'Deploys happen on Tuesday' }]),
     ],
   })
-  const store = new MemoryStore(t.dataPath('memory'))
+  const store = await storeOf(t)
   store.save({ ...deploy, sources: ['a', 'b', 'c', 'd', 'e'] })
   await t.run('Deploys moved to Monday')
   await t.run('/dream')
-  const latest = t.vela.session('f')
-  await latest.prompt('Deploys moved again to Tuesday')
-  await latest.prompt('/dream')
+  await runIn(t, 'f', 'Deploys moved again to Tuesday')
+  await runIn(t, 'f', '/dream')
   expect(store.list()[0]?.content).toBe('Deploys happen on Tuesday')
   expect(store.list()[0]?.sources).toEqual(['c', 'd', 'e', 'a', 'f'])
-  const frontmatter = await t.readData('memory/project_deploy-day.md')
+  const frontmatter = await readNote(t, 'project_deploy-day.md')
   expect(JSON.parse(frontmatter.match(/^sources: (.+)$/m)![1]!)).toEqual([
     'c',
     'd',

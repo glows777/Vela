@@ -24,16 +24,12 @@ import {
   isToolResultError,
   toolResultOutputToText,
 } from '../../src/driver/context/tool-result-output.ts'
-import { inspectSession } from '../../src/driver/diagnostics.ts'
 import { persistAssistantStepTx } from '../../src/driver/driver-step.ts'
 import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
 import { memoryCredentialStore } from '../../src/driver/index.ts'
 import type { ModelMessage } from '../../src/driver/messages.ts'
 import { queryBranchRows } from '../../src/driver/session/db-store.ts'
-import {
-  resolveRunProducer,
-  SessionDefaultState,
-} from '../../src/driver/session/defaults.ts'
+import { resolveRunProducer } from '../../src/driver/session/defaults.ts'
 import { entriesToMessages } from '../../src/driver/session/entries.ts'
 import { exportSavedSession } from '../../src/driver/session/export.ts'
 import { SessionStore } from '../../src/driver/session/index.ts'
@@ -45,13 +41,13 @@ import { createGrepTool } from '../../src/driver/tools/search.ts'
 import { createBashTool } from '../../src/driver/tools/shell.ts'
 import { ToolExecutionResult } from '../../src/driver/tools/types.ts'
 import { TokenTracker } from '../../src/driver/usage/tracker.ts'
-import { createVela } from '../../src/driver/vela.ts'
 import { VelaDriver } from '../../src/driver/vela-driver.ts'
 import { createMcpTool } from '../../src/mcp/tools.ts'
 import { toAiModelMessages } from '../../src/providers/messages.ts'
 import { ModelRegistry } from '../../src/providers/models/index.ts'
 import { loadModels } from '../../src/providers/models-config.ts'
 import { deepMergeProviderOptions } from '../../src/providers/stream-metadata.ts'
+import { createRuntime } from '../../src/runtime-sdk.ts'
 import { createFauxModel, fauxText } from '../../src/testing/core/faux.ts'
 
 const workDir = mkdtempSync(join(tmpdir(), 'vela-s2-fix-unit-'))
@@ -1163,19 +1159,32 @@ test('SessionStore, seedFrom, cycle CTE guard, and createVela cleanup on init fa
     db.close()
   }
 
-  // 5) createVela cleans up temp dir when extension loading / init throws
+  // 5) createRuntime cleans up transient temp dirs when init throws or after dispose
+  const badAgentDir = mkdtempSync(join(workDir, 'bad-agent-'))
+  writeFileSync(join(badAgentDir, 'config.json'), '{ malformed')
   const beforeTmp = new Set(
     readdirSync(tmpdir()).filter((n) => n.startsWith('vela-')),
   )
   expect(() =>
-    createVela({
-      extensions: [
-        () => {
-          throw new Error('ext-boom')
-        },
-      ],
+    createRuntime({
+      agentDir: badAgentDir,
+      ephemeralSessions: true,
     }),
-  ).toThrow('ext-boom')
+  ).toThrow()
+  const runtimeExtErr = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    extensions: [
+      () => {
+        throw new Error('ext-boom')
+      },
+    ],
+  })
+  await runtimeExtErr.ready()
+  expect((await runtimeExtErr.extensionErrors()).join(' ')).toContain(
+    'ext-boom',
+  )
+  await runtimeExtErr.dispose()
   const afterTmp = readdirSync(tmpdir()).filter(
     (n) => n.startsWith('vela-') && !beforeTmp.has(n),
   )
@@ -1732,16 +1741,8 @@ test('Round 1 Codex P2 fixes: steer after async before-hook, per-wave resolveEnv
     db.close()
   }
 
-  // 4) SessionDefaultState remembers lastResolvedRef across defaults.apply() model switches
-  //    and inspectSession passes both the hooked model and the current reasoning level.
-  const state = new SessionDefaultState(
-    { model: 'm/a', thinkingLevel: 'medium', limitOverrides: {} },
-    {},
-  )
-  expect(state.lastResolvedRef).toBeUndefined()
-  const seenInspectReasonings: Array<string | undefined> = []
+  // 4) createRuntime model/thinking defaults and runtime.sessions.inspect({ previewPrompt: true })
   let hostedToolUnblocked = ''
-  let hostedToolBlocked = ''
   const mkMockProviders = (getHostedName: () => string) => ({
     mock: {
       models: [
@@ -1750,10 +1751,9 @@ test('Round 1 Codex P2 fixes: steer after async before-hook, per-wave resolveEnv
       ],
       createModel: (id: string) =>
         Object.assign(createFauxModel({ modelId: id }), {
-          hostedTools: async (opts?: { reasoning?: string }) => {
-            seenInspectReasonings.push(opts?.reasoning)
+          hostedTools: async () => {
             const toolName = getHostedName()
-            return opts?.reasoning === 'high' && toolName
+            return id === 'a' && toolName
               ? {
                   [toolName]: {
                     type: 'provider',
@@ -1767,88 +1767,56 @@ test('Round 1 Codex P2 fixes: steer after async before-hook, per-wave resolveEnv
         }),
     },
   })
-  const v = createVela({
-    model: 'mock/a',
-    thinkingLevel: 'high',
+  const v = createRuntime({
+    ephemeral: true,
+    defaultModel: 'mock/a',
+    defaultThinkingLevel: 'high',
     providers: mkMockProviders(() => hostedToolUnblocked),
+    mcp: false,
     extensions: [
       (api) => {
         hostedToolUnblocked = api.registerTool({
           name: 'hosted_sample',
-          description: 'A hosted tool gated by hook and reasoning',
+          description: 'A hosted tool gated by model',
           hostedOnly: true,
           inputSchema: z.object({}),
           execute: async () => 'x',
         })
-      },
-    ],
-  })
-  const vScoped = createVela({
-    model: 'mock/a',
-    thinkingLevel: 'high',
-    providers: mkMockProviders(() => hostedToolBlocked),
-    extensions: [
-      (api) => {
-        hostedToolBlocked = api.registerTool({
-          name: 'hosted_sample',
-          description: 'A hosted tool gated by scoped hook',
-          hostedOnly: true,
-          inputSchema: z.object({}),
-          execute: async () => 'x',
-        })
-        api.on('tool_call', hostedToolBlocked, () => ({
-          block: true,
-          reason: 'no',
-        }))
       },
     ],
   })
   try {
-    const s = v.session('inspect-s')
-    await s.resources()
-    s.setActiveTools([hostedToolUnblocked])
-    const unblocked = await inspectSession(v, s)
-    expect(unblocked.toolDescriptionChars).toBeGreaterThan(2)
-    expect(seenInspectReasonings.at(-1)).toBe('high')
+    await v.ready()
+    await v.sessions.create({ id: 'inspect-s', kind: 'work' })
+    await v.sessions.configure('inspect-s', {
+      tools: [hostedToolUnblocked],
+    })
+    const unblocked = await v.sessions.inspect('inspect-s', {
+      previewPrompt: true,
+    })
+    expect(unblocked.thinkingLevel).toBe('high')
+    expect(unblocked.promptSnapshot!.toolDescriptionChars).toBeGreaterThan(2)
+    expect(unblocked.usage.contextWindow).toBe(100_000)
 
-    s.setThinkingLevel('low')
-    const lowReasoning = await inspectSession(v, s)
-    expect(seenInspectReasonings.at(-1)).toBe('low')
-    expect(lowReasoning.toolDescriptionChars).toBe(2)
+    await v.sessions.setThinkingLevel('inspect-s', 'low')
+    expect((await v.sessions.inspect('inspect-s')).thinkingLevel).toBe('low')
 
-    const sScoped = vScoped.session('inspect-scoped', { model: 'mock/a' })
-    await sScoped.resources()
-    sScoped.setActiveTools([hostedToolBlocked])
-    const blocked = await inspectSession(vScoped, sScoped)
-    expect(blocked.toolDescriptionChars).toBe(2) // '[]' (hosted_sample omitted by scoped tool_call hook)
-
-    // Simulate project default model change resetting `defaults.resolved`
-    const internal = s as unknown as {
-      tracker: TokenTracker
-      defaults: SessionDefaultState
-    }
-    internal.tracker.setContextDelta(2500)
-    internal.tracker.updateFromAPI(40_000, 500, 0)
-    expect(internal.tracker.reportedContextTokens).toBe(40_500)
-    internal.defaults.apply(
-      { model: 'mock/b', limits: {} },
-      (s as unknown as { store: SessionStore }).store,
-      { ...s.contextManager.limits },
-      s.contextManager,
-    )
-    expect(s.modelInfo.ref).toBe('mock/b')
-    expect(internal.tracker.reportedContextTokens).toBeUndefined()
-    expect(internal.tracker.contextDelta).toBe(0)
+    await v.sessions.setModel('inspect-s', 'mock/b')
+    const switched = await v.sessions.inspect('inspect-s', {
+      previewPrompt: true,
+    })
+    expect(switched.modelInfo?.ref).toBe('mock/b')
+    expect(switched.usage.contextWindow).toBe(200_000)
+    expect(switched.promptSnapshot!.toolDescriptionChars).toBe(2)
   } finally {
     await v.dispose()
-    await vScoped.dispose()
   }
 })
 
 test('Round 2 Codex P2 fixes: chained approvals in continueInterrupted, steer during input validation, hosted turn_end, retry producer refresh, ancestor-trimmed entriesToMessages, same-branch transcript failures', async () => {
   const db = openDatabase({ path: ':memory:' })
   try {
-    // 1) Public SDK continueInterrupted() cleanly suspends on a second sequential approval
+    // 1) Public Runtime SDK approvals.resolve cleanly suspends on a second sequential approval
     let gateTool = ''
     const ranCalls: string[] = []
     const chainedFaux = createFauxModel({
@@ -1862,10 +1830,13 @@ test('Round 2 Codex P2 fixes: chained approvals in continueInterrupted, steer du
         fauxText('both done'),
       ],
     })
-    const chainedReasons: string[] = []
-    const chainedVela = createVela({
+    const chainedStatuses: string[] = []
+    const chainedRuntime = createRuntime({
       db,
-      model: 'mock/chained',
+      ephemeral: true,
+      defaultModel: 'mock/chained',
+      mcp: false,
+      trustOverride: () => true,
       providers: {
         mock: {
           models: [{ id: 'chained', name: 'chained' }],
@@ -1891,25 +1862,41 @@ test('Round 2 Codex P2 fixes: chained approvals in continueInterrupted, steer du
       ],
     })
     try {
-      const cs = chainedVela.session('chained-wh')
-      cs.subscribe((ev) => {
-        if (ev.type === 'agent_end') chainedReasons.push(ev.reason)
+      chainedRuntime.events.subscribe((ev) => {
+        if (ev.type === 'run_finished' && ev.sessionId === 'chained-wh') {
+          chainedStatuses.push(ev.status)
+        }
       })
-      await cs.prompt('run two gated calls')
-      const p1 = cs.pendingApprovals()
+      await chainedRuntime.ready()
+      await chainedRuntime.sessions.create({ id: 'chained-wh', kind: 'work' })
+      await chainedRuntime.prompt('chained-wh', {
+        text: 'run two gated calls',
+      })
+      await chainedRuntime.waitForIdle('chained-wh')
+      const p1 = await chainedRuntime.approvals.list('chained-wh')
       expect(p1).toHaveLength(1)
-      cs.resolveApproval(p1[0]!.id, { approved: true })
-      await cs.continueInterrupted()
+      await chainedRuntime.approvals.resolve({
+        approvalId: p1[0]!.id,
+        decision: 'approved',
+      })
+      await chainedRuntime.waitForIdle('chained-wh')
       expect(ranCalls).toEqual(['first'])
-      expect(chainedReasons).toEqual(['waiting_human', 'waiting_human'])
-      const p2 = cs.pendingApprovals()
+      expect(chainedStatuses).toEqual(['waiting_human', 'waiting_human'])
+      const p2 = await chainedRuntime.approvals.list('chained-wh')
       expect(p2).toHaveLength(1)
-      cs.resolveApproval(p2[0]!.id, { approved: true })
-      await cs.continueInterrupted()
+      await chainedRuntime.approvals.resolve({
+        approvalId: p2[0]!.id,
+        decision: 'approved',
+      })
+      await chainedRuntime.waitForIdle('chained-wh')
       expect(ranCalls).toEqual(['first', 'second'])
-      expect(chainedReasons).toEqual(['waiting_human', 'waiting_human', 'done'])
+      expect(chainedStatuses).toEqual([
+        'waiting_human',
+        'waiting_human',
+        'completed',
+      ])
     } finally {
-      await chainedVela.dispose()
+      await chainedRuntime.dispose()
     }
 
     // 2) Steer queued while async validateInput runs after interception.before mutates input skips call

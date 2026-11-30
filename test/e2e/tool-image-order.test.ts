@@ -100,7 +100,7 @@ test.each(['before', 'after'] as const)(
     expect(saved.value.slice(0, 4).map((part) => part.type)).toEqual(
       content.map((part) => part.type),
     )
-    expect(t.eventsOf('tool_execution_end')[0]?.details).toEqual(native)
+    expect(t.eventsOf('tool_finished')[0]?.details).toEqual(native)
 
     const { openDatabase } = await import('../../packages/vela/src/db/index.ts')
     const db = openDatabase({ path: `${t.dataDir}/vela.db`, readonly: true })

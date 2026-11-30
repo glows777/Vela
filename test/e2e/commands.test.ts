@@ -4,10 +4,11 @@ import { join } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
 import { z } from 'zod'
 import { createCliDispatcher } from '../../packages/vela/src/cli/dispatcher.ts'
+import { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
 import type {
   ProviderDefinition,
   VelaExtension,
-} from '../../packages/vela/src/driver/index.ts'
+} from '../../packages/vela/src/index.ts'
 import {
   createFauxModel,
   fauxText,
@@ -21,7 +22,10 @@ import {
   tempDir,
 } from '../support/vela.ts'
 
-afterEach(cleanupTestVelas)
+afterEach(async () => {
+  await stopTuis()
+  await cleanupTestVelas()
+})
 
 /** The version `--version` prints: the CLI package manifest. */
 const VERSION = (
@@ -37,24 +41,26 @@ test('/status reports the session, model and context usage', async () => {
   const t = createTestVela({
     responses: [fauxText('ok', { usage: { input: 1000, output: 20 } })],
   })
-  t.session.setName('refactor')
+  await t.ready()
+  await t.runtime.sessions.rename(t.sessionId, 'refactor')
   await t.run('hi')
 
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
   const { output } = await captureConsole(async () => {
     expect(await t.command('/status')).toBe(true)
-    expect(t.dispatch('/status extra')).toBe(false)
+    expect(await t.dispatch('/status extra')).toBe(false)
   })
   const plain = stripTerminalSequences(output)
   expect(plain).toContain('[status]')
   expect(plain).toContain(`Version: ${VERSION}`)
-  expect(plain).toContain(`Session: refactor (${t.session.id})`)
-  expect(plain).toContain(`Path: ${join(t.vela.dataDir, 'vela.db')}`)
-  expect(plain).toContain(`Cwd: ${t.vela.cwd}`)
-  expect(plain).toContain(`Model: ${t.session.modelInfo.ref}`)
-  expect(plain).toContain(`Thinking: ${t.session.thinkingLevel}`)
+  expect(plain).toContain(`Session: refactor (${t.sessionId})`)
+  expect(plain).toContain(`Path: ${join(t.dataDir, 'vela.db')}`)
+  expect(plain).toContain(`Cwd: ${t.cwd}`)
+  expect(plain).toContain(`Model: ${snap.modelInfo!.ref}`)
+  expect(plain).toContain(`Thinking: ${snap.thinkingLevel}`)
   expect(plain).toContain('Messages: 2')
   expect(plain).toMatch(
-    new RegExp(`Context: .+ tokens \\(${t.session.usage.percent}% of .+\\)`),
+    new RegExp(`Context: .+ tokens \\(${snap.usage.percent}% of .+\\)`),
   )
   expect(plain).toMatch(/Usage: ↑1\.0k ↓20 \(1 step\)/)
   expect(plain).not.toMatch(/Usage:.*\$/)
@@ -63,17 +69,23 @@ test('/status reports the session, model and context usage', async () => {
 
 test('/status on a fresh session shows identity and omits usage totals', async () => {
   const t = createTestVela({ thinkingLevel: 'low' })
-  t.session.channel = 'lark'
+  await t.ready()
+  await t.runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_fresh',
+    kind: 'direct',
+    sessionId: t.sessionId,
+  })
   const { output } = await captureConsole(async () => {
     expect(await t.command('/status')).toBe(true)
   })
-  expect(output).toContain(`Session: ${t.session.id}\n`)
-  const destination = join(t.vela.dataDir, 'vela.db')
+  expect(output).toContain(`Session: ${t.sessionId}\n`)
+  const destination = join(t.dataDir, 'vela.db')
   expect(output).toContain(
     `Path: not written yet (will save to ${destination})`,
   )
   expect(output).not.toContain(`Path: ${destination}`)
-  expect(await t.vela.listSessions()).toEqual([])
+  expect(await t.runtime.sessions.listSummaries()).toEqual([])
   expect(output).toContain('Thinking: low')
   expect(output).toContain('Channel: lark')
   expect(output).toContain('Messages: 0')
@@ -102,27 +114,35 @@ test('/status names a forked session and includes the cost of a priced model', a
     providers: { fake: provider },
   })
   await t.run('hi')
-  const user = t.session
-    .getEntries()
-    .find((entry) => entry.type === 'message' && entry.message.role === 'user')
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
+  const user = entries.find(
+    (entry) => entry.type === 'message' && entry.message.role === 'user',
+  )
   if (!user) throw new Error('missing user entry')
-  const forked = (await t.session.fork(user.id, { sessionId: 'copy' })).session
-  if (!forked) throw new Error('fork failed')
-
-  const { output } = await captureConsole(async () => {
-    expect(await t.command('/status')).toBe(true)
-    expect(
-      await createCliDispatcher(t.runtime)('/status', {
-        ...t.ctx,
-        session: t.clientFor(forked),
-      }),
-    ).not.toBe(false)
+  const forked = await t.runtime.sessions.fork(t.sessionId, user.id, {
+    sessionId: 'copy',
   })
-  expect(output).toContain('Model: fake/priced')
-  expect(output).toContain('Usage: ↑1.0M ↓1.0k $1.0050 (1 step)')
-  expect(output).toContain('Session: copy')
-  expect(output).toContain('Forked from: default')
-  expect(output).toContain(`(${t.session.usage.percent}% of 200.0k)`)
+  if (!forked.sessionId) throw new Error('fork failed')
+  const copyClient = new CliSessionClient(t.runtime, forked.sessionId)
+  try {
+    const snap = await t.runtime.sessions.inspect(t.sessionId)
+    const { output } = await captureConsole(async () => {
+      expect(await t.command('/status')).toBe(true)
+      expect(
+        await createCliDispatcher(t.runtime)('/status', {
+          ...t.ctx,
+          session: copyClient,
+        }),
+      ).not.toBe(false)
+    })
+    expect(output).toContain('Model: fake/priced')
+    expect(output).toContain('Usage: ↑1.0M ↓1.0k $1.0050 (1 step)')
+    expect(output).toContain('Session: copy')
+    expect(output).toContain('Forked from: default')
+    expect(output).toContain(`(${snap.usage.percent}% of 200.0k)`)
+  } finally {
+    copyClient.dispose()
+  }
 })
 
 test('/status says a memory session is not saved instead of inventing a file path', async () => {
@@ -147,15 +167,17 @@ test('/status strips control sequences from the working directory and session pa
   mkdirSync(cwd)
   const t = createTestVela({ cwd, dataDir: 'data-\u001b[32mDIR\u001b[0m' })
   try {
-    const where = t.session.persistence
+    await t.ready()
+    const snap = await t.runtime.sessions.inspect(t.sessionId)
+    const where = snap.persistence
     expect(where.type).toBe('file')
     if (where.type !== 'file') return
     expect(where.path).toContain('\u001b[32mDIR\u001b[0m')
-    expect(t.vela.cwd).toContain('\u001b[31mPATH_REPRO\u001b[0m')
+    expect(t.cwd).toContain('\u001b[31mPATH_REPRO\u001b[0m')
     const { output } = await captureConsole(async () => {
       expect(await t.command('/status')).toBe(true)
     })
-    const shownCwd = t.vela.cwd
+    const shownCwd = t.cwd
       .replaceAll('\u001b[31m', '')
       .replaceAll('\u001b[0m', '')
     expect(output).toContain(`Cwd: ${shownCwd}`)
@@ -170,12 +192,21 @@ test('/status strips control sequences from the working directory and session pa
 
 test('/status strips control and ANSI sequences from session metadata', async () => {
   const t = createTestVela({ model: 'bad\u001b[31mx' })
-  t.session.setName('na\u001b[32mme\u0007\u001b]52;c;AQID\u0007')
-  t.session.channel = 'ch\u001b[33mannel'
+  await t.ready()
+  await t.runtime.sessions.rename(
+    t.sessionId,
+    'na\u001b[32mme\u0007\u001b]52;c;AQID\u0007',
+  )
+  await t.runtime.bindings.upsert({
+    channel: 'ch\u001b[33mannel',
+    externalId: 'chat_1',
+    kind: 'direct',
+    sessionId: t.sessionId,
+  })
   const { output } = await captureConsole(async () => {
     expect(await t.command('/status')).toBe(true)
   })
-  expect(output).toContain(`Session: name (${t.session.id})`)
+  expect(output).toContain(`Session: name (${t.sessionId})`)
   expect(output).toContain('Channel: channel')
   expect(output).toContain(
     'Model: (unavailable: Model must be provider/id, got "badx")',
@@ -191,7 +222,7 @@ test('/status reports an unavailable model instead of failing', async () => {
     expect(await t.command('/status')).toBe(true)
   })
   expect(output).toContain(
-    'Model: (unavailable: No provider named missing (available: none))',
+    'Model: (unavailable: No provider named missing (available: ',
   )
   expect(output).toContain('Context:')
   expect(output).toContain('Thinking:')
@@ -217,7 +248,7 @@ test('in the TUI, /status cost matches the footer for the same session', async (
     providers: { fake: provider },
   })
   await t.run('hi')
-  const tui = await startTui(t.vela, { sessionId: t.session.id })
+  const tui = await startTui(t, { sessionId: t.sessionId })
   try {
     await tui.started
     tui.submit('/status')
@@ -234,10 +265,11 @@ test('in the TUI, /status cost matches the footer for the same session', async (
 
 test('the TUI header names the CLI version', async () => {
   const t = createTestVela()
-  const tui = await startTui(t.vela, { sessionId: t.session.id })
+  await t.ready()
+  const tui = await startTui(t, { sessionId: t.sessionId })
   try {
     await tui.started
-    expect(tui.screen()).toContain(`Vela v${VERSION} · session ${t.session.id}`)
+    expect(tui.screen()).toContain(`Vela v${VERSION} · session ${t.sessionId}`)
   } finally {
     await stopTuis()
   }
@@ -248,14 +280,14 @@ test('in the TUI, /status prints the session overview into the chat', async () =
     responses: [fauxText('ok', { usage: { input: 1000, output: 20 } })],
   })
   await t.run('hi')
-  const tui = await startTui(t.vela, { sessionId: t.session.id })
+  const tui = await startTui(t, { sessionId: t.sessionId })
   try {
     await tui.started
     tui.submit('/status')
     await tui.until('[status]')
     const screen = tui.screen()
     expect(screen).toContain(`Version: ${VERSION}`)
-    expect(screen).toContain(`Session: ${t.session.id}`)
+    expect(screen).toContain(`Session: ${t.sessionId}`)
     expect(screen).toContain('Model: faux/faux')
     expect(screen).toContain('Context:')
     expect(screen).toContain('Usage:')
@@ -281,7 +313,7 @@ test('/context and /usage report the conversation after a run', async () => {
   expect(output).toMatch(/Input\s+1\.2k tokens/)
 })
 
-test('text without a leading / is never a command: the CLI dispatcher leaves it for the model', () => {
+test('text without a leading / is never a command: the CLI dispatcher leaves it for the model', async () => {
   const t = createTestVela()
   for (const text of [
     'status',
@@ -294,14 +326,15 @@ test('text without a leading / is never a command: the CLI dispatcher leaves it 
     'skill list',
     'exit',
   ])
-    expect(t.dispatch(text)).toBe(false)
+    expect(await t.dispatch(text)).toBe(false)
 })
 
 test('in the TUI, bare words like exit and status are sent to the model', async () => {
   const t = createTestVela({
     responses: [fauxText('Not leaving'), fauxText('All good')],
   })
-  const tui = await startTui(t.vela)
+  await t.ready()
+  const tui = await startTui(t)
   try {
     await tui.started
     tui.submit('exit')
@@ -326,8 +359,9 @@ test('/context counts the skills index and shows the real summary threshold as t
     ],
     limits: { summaryThreshold: 100_000 },
   })
-  const window =
-    t.session.modelInfo.contextWindow ?? t.session.tracker.contextWindow
+  await t.ready()
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  const window = snap.modelInfo?.contextWindow ?? snap.usage.contextWindow
   const { output } = await captureConsole(() => t.command('/context'))
   const plain = stripTerminalSequences(output)
   // The skills index sits in the system prompt; it used to be reported as 0 (and the row hidden)

@@ -2,7 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { resolveShellPath } from '../../../src/cli/shell.ts'
+import { resolveShellPath } from '../../../src/shared/shell-path.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'vela-shell-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))

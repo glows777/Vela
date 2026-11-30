@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { createFauxModel, fauxText, tempDir } from '@glows777/vela/testing'
 import { savedTrust, saveTrust, trustLocationKey } from '../../src/db/index.ts'
 import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
-import { createVela } from '../../src/driver/index.ts'
+import { createRuntime } from '../../src/index.ts'
+import { createEnvironmentRegistryForTest } from '../../src/runtime/environments.ts'
 import { executionEnvOs } from '../../src/shared/execution.ts'
 
 const dirs: { cleanup(): void }[] = []
@@ -126,41 +127,43 @@ test('untrusted container workspace skips workspace config/AGENTS/skills/prompts
     })
   }
 
-  let trustState: 'none' | 'all' = 'none'
+  let trustedContainer = false
   const model = createFauxModel({
     responses: [fauxText('untrusted'), fauxText('trusted'), fauxText('local')],
   })
-  const vela = createVela({
-    cwd: dir.path,
+  const envReg = createEnvironmentRegistryForTest({
     dataDir: join(dir.path, 'data'),
-    model,
+    environments: { dev: { image: 'alpine', network: 'on' } },
+    openDocker: async (_cfg, cwd = '/workspace') => createContainerEnv(cwd),
+    probeAlive: async () => true,
+  })
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: model,
     docs: { docs: docsDir },
-    env: ({ location }) =>
-      location.environment === 'dev'
-        ? createContainerEnv(location.cwd)
-        : undefined,
-    sessionResources: {
-      agentDir,
-      cwd: dir.path,
-      useBuiltinLocal: true,
-      workspaceSkills: 'none',
-      workspaceModeAt: (_cwd, environment = 'local') =>
-        environment === 'dev' ? trustState : 'none',
-      userContextFiles: [
-        { path: join(agentDir, 'AGENTS.md'), content: 'HOST_USER_CONTEXT' },
-      ],
-      hostSkillDirs: [],
-      hostPromptDirs: [],
-    },
+    environments: envReg,
+    mcp: false,
+    contextFiles: [
+      { path: join(agentDir, 'AGENTS.md'), content: 'HOST_USER_CONTEXT' },
+    ],
+    skills: [],
+    promptTemplates: [],
+    trustOverride: (location) =>
+      location.environment === 'dev' ? trustedContainer : false,
   })
 
   try {
+    await runtime.ready()
+
     // 1. Untrusted container session
-    const untrusted = vela.session('c-untrusted', {
+    const untrusted = await runtime.sessions.create({
+      id: 'c-untrusted',
       location: { environment: 'dev', cwd: '/workspace' },
     })
-    await untrusted.prompt('hi')
-    const untrustedRes = await untrusted.resources()
+    await runtime.prompt(untrusted.id, { text: 'hi' })
+    await runtime.waitForIdle(untrusted.id)
+    const untrustedSnap = await runtime.sessions.inspect(untrusted.id)
+    const untrustedRes = untrustedSnap.resources
     expect(untrustedRes.skills).toEqual([])
     expect(untrustedRes.promptTemplates).toEqual([])
     expect(untrustedRes.contextFiles.map((f) => f.content)).toEqual([
@@ -174,31 +177,38 @@ test('untrusted container workspace skips workspace config/AGENTS/skills/prompts
     expect(untrustedSystem).toMatch(/\nCurrent date: \d{4}-\d{2}-\d{2}\n/)
 
     // 2. Trusted container session
-    trustState = 'all'
-    const trusted = vela.session('c-trusted', {
+    trustedContainer = true
+    const trusted = await runtime.sessions.create({
+      id: 'c-trusted',
       location: { environment: 'dev', cwd: '/workspace' },
     })
-    await trusted.prompt('hi')
-    const trustedRes = await trusted.resources()
+    await runtime.prompt(trusted.id, { text: 'hi' })
+    await runtime.waitForIdle(trusted.id)
+    const trustedSnap = await runtime.sessions.inspect(trusted.id)
+    const trustedRes = trustedSnap.resources
     expect(trustedRes.skills.map((s) => s.name)).toEqual(['ws-skill'])
     expect(trustedRes.promptTemplates.map((p) => p.name)).toEqual(['check'])
     expect(trustedRes.contextFiles.map((f) => f.content)).toContain(
       'CONTAINER_AGENTS_BODY',
     )
-    expect(trusted.thinkingLevel).toBe('high')
+    expect(trustedSnap.thinkingLevel).toBe('high')
     const trustedSystem = model.calls[1]!.system
     expect(trustedSystem).not.toContain('<docs>')
     expect(trustedSystem).toContain('CONTAINER_AGENTS_BODY')
     expect(trustedSystem).toContain('\nos: linux\n')
 
     // 3. Local session includes <docs> and host OS
-    const localSession = vela.session('local-s')
-    await localSession.prompt('hi')
+    const localSession = await runtime.sessions.create({
+      id: 'local-s',
+      location: { environment: 'local', cwd: dir.path },
+    })
+    await runtime.prompt(localSession.id, { text: 'hi' })
+    await runtime.waitForIdle(localSession.id)
     const localSystem = model.calls[2]!.system
     expect(localSystem).toContain('<docs>')
     expect(localSystem).toContain(`\nos: ${process.platform}\n`)
     expect(localSystem).toMatch(/\nCurrent date: \d{4}-\d{2}-\d{2}\n/)
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
   }
 })

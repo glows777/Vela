@@ -52,7 +52,7 @@ test.each([0, 8191, 8192])(
       ],
     })
     await t.run('Read document.pdf')
-    expect(t.eventsOf('tool_execution_end')[0]!.isError).toBe(true)
+    expect(t.eventsOf('tool_finished')[0]!.isError).toBe(true)
     const output = String(t.model.calls[1]!.toolResults[0]!.output)
     expect(output).toContain('binary file')
     expect(output).toContain('pdftotext')
@@ -84,7 +84,7 @@ test.each([
     })
     writeFileSync(join(t.cwd, 'document.bin'), bytes)
     await t.run('Read document.bin')
-    expect(t.eventsOf('tool_execution_end')[0]!.isError).toBe(true)
+    expect(t.eventsOf('tool_finished')[0]!.isError).toBe(true)
     const output = String(t.model.calls[1]!.toolResults[0]!.output)
     expect(output).toContain('binary file')
     expect(output).toContain('pdftotext')
@@ -155,14 +155,12 @@ test('several tool calls in one response all run and all results go back togethe
 
   await t.run('What is in src?')
 
-  expect(t.eventsOf('tool_execution_start').map((e) => e.toolName)).toEqual([
+  expect(t.eventsOf('tool_started').map((e) => e.toolName)).toEqual([
     'find',
     'grep',
     'read',
   ])
-  expect(
-    t.eventsOf('tool_execution_end').filter((e) => !e.isError),
-  ).toHaveLength(3)
+  expect(t.eventsOf('tool_finished').filter((e) => !e.isError)).toHaveLength(3)
   const second = t.model.calls[1]!
   expect(second.toolResults.map((r) => r.toolName).sort()).toEqual([
     'find',
@@ -202,7 +200,7 @@ test('write writes into cwd and is reported as an audit event; edit changes it',
     ['write', 'out/hello.txt'],
     ['edit', 'out/hello.txt'],
   ])
-  expect(t.eventsOf('tool_execution_end').filter((e) => e.isError)).toEqual([])
+  expect(t.eventsOf('tool_finished').filter((e) => e.isError)).toEqual([])
 })
 
 test('write creates new files and rewrites a file it wrote or edited', async () => {
@@ -224,7 +222,7 @@ test('write creates new files and rewrites a file it wrote or edited', async () 
 
   expect(await t.readFile('out/new.md')).toBe('second\n')
   expect(await t.readFile('notes.txt')).toBe('rewritten\n')
-  expect(t.eventsOf('tool_execution_end').filter((e) => e.isError)).toEqual([])
+  expect(t.eventsOf('tool_finished').filter((e) => e.isError)).toEqual([])
 })
 
 test('bash runs in cwd and returns plain output', async () => {
@@ -258,9 +256,9 @@ test('a force-delete bash command runs by default: there is no built-in classifi
 
   expect(await Bun.file(t.path('junk/keep.txt')).exists()).toBe(false)
   expect(t.model.calls[1]!.toolResults[0]!.output).not.toContain('[Rejected]')
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'done',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'completed',
   })
 })
 
@@ -274,10 +272,11 @@ test('a tool that throws becomes a tool error the model can react to', async () 
 
   await t.run('Read missing.txt')
 
-  expect(
-    t.eventTypes().filter((type) => type.startsWith('tool_execution')),
-  ).toEqual(['tool_execution_start', 'tool_execution_end'])
-  expect(t.eventsOf('tool_execution_end')[0]).toMatchObject({
+  expect(t.eventTypes().filter((type) => type.startsWith('tool_'))).toEqual([
+    'tool_started',
+    'tool_finished',
+  ])
+  expect(t.eventsOf('tool_finished')[0]).toMatchObject({
     toolName: 'read',
     isError: true,
   })
@@ -286,9 +285,9 @@ test('a tool that throws becomes a tool error the model can react to', async () 
   expect(result.raw).toMatchObject({ type: 'error-text' })
   expect(result.output).toContain('ENOENT')
   expect(t.lastAssistantText()).toBe('The file does not exist')
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'done',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'completed',
   })
 })
 
@@ -307,15 +306,15 @@ test('an unknown tool and invalid arguments are rejected without crashing the lo
 
   expect(
     t
-      .eventsOf('tool_execution_end')
+      .eventsOf('tool_finished')
       .filter((e) => e.isError)
       .map((e) => e.toolName)
       .sort(),
   ).toEqual(['no_such_tool', 'read'])
   expect(t.model.calls[1]!.toolResults).toHaveLength(2)
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'done',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'completed',
   })
   // Rejected calls are also written to vela_tool_calls
   const { openDatabase } = await import('../../packages/vela/src/db/index.ts')
@@ -333,6 +332,17 @@ test('an unknown tool and invalid arguments are rejected without crashing the lo
 
 test('a deferred tool only reaches the model after tool_search discovers it', async () => {
   const t = createTestVela({
+    extensions: [
+      function mcp(v) {
+        v.registerTool({
+          name: 'mcp__fake__lookup',
+          description: '[MCP:fake] look something up',
+          inputSchema: z.object({ id: z.string() }),
+          exposure: 'deferred',
+          execute: async ({ id }: { id: string }) => `record ${id}`,
+        })
+      },
+    ],
     responses: [
       (req) => {
         expect(req.tools).not.toContain('mcp__fake__lookup')
@@ -345,13 +355,6 @@ test('a deferred tool only reaches the model after tool_search discovers it', as
       },
       (req) => fauxText(`Found: ${req.toolResults[0]!.output}`),
     ],
-  })
-  t.internals.registry.register({
-    name: 'mcp__fake__lookup',
-    description: '[MCP:fake] look something up',
-    inputSchema: z.object({ id: z.string() }),
-    exposure: 'deferred',
-    execute: async ({ id }: { id: string }) => `record ${id}`,
   })
 
   await t.run('Look up 42')
@@ -384,13 +387,13 @@ test('bash has no default timeout; the model can pass one and sees that the comm
   expect(t.model.calls[1]!.toolResults[0]!.raw).toMatchObject({
     type: 'error-text',
   })
-  expect(t.eventsOf('tool_execution_end')[0]).toMatchObject({
+  expect(t.eventsOf('tool_finished')[0]).toMatchObject({
     toolName: 'bash',
     isError: true,
   })
 })
 
-test('bash streams its output as tool_execution_update events while it runs', async () => {
+test('bash streams its output as tool_output_delta events while it runs', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', {
@@ -402,18 +405,15 @@ test('bash streams its output as tool_execution_update events while it runs', as
 
   await t.run('Run something that prints twice')
 
-  const updates = t.eventsOf('tool_execution_update')
+  const updates = t.deltas.filter((d) => d.type === 'tool_output_delta')
   expect(updates.length).toBeGreaterThan(0)
-  expect(updates[0]).toMatchObject({
-    toolName: 'bash',
-    partialResult: { content: [{ type: 'text', text: 'first\n' }] },
+  expect(updates[0]!.toolName).toBe('bash')
+  expect(JSON.parse(updates[0]!.delta)).toMatchObject({
+    content: [{ type: 'text', text: 'first\n' }],
   })
-  // Updates come between the call's start and end
-  const types = t
-    .eventTypes()
-    .filter((type) => type.startsWith('tool_execution'))
-  expect(types[0]).toBe('tool_execution_start')
-  expect(types.at(-1)).toBe('tool_execution_end')
+  const types = t.eventTypes().filter((type) => type.startsWith('tool_'))
+  expect(types[0]).toBe('tool_started')
+  expect(types.at(-1)).toBe('tool_finished')
   expect(String(t.model.calls[1]!.toolResults[0]!.output)).toContain('second')
 })
 
@@ -427,13 +427,22 @@ test('a long bash in one session does not hold back file writes in another sessi
     ],
   })
 
+  await t.ready()
+  const project = await t.runtime.projects.getByCwd(t.cwd)
+  await t.runtime.sessions.create({
+    id: 'other',
+    projectId: project?.id ?? null,
+    location: { environment: 'local', cwd: t.cwd },
+  })
+
   let slowDone = false
   const slow = t.run('Run a slow command').then(() => {
     slowDone = true
   })
   await Bun.sleep(300)
   const started = performance.now()
-  await t.vela.session('other').prompt('Write a file')
+  await t.runtime.prompt('other', { text: 'Write a file' })
+  await t.runtime.waitForIdle('other')
 
   // Before, every non-read-only tool took one lock shared by all sessions
   expect(performance.now() - started).toBeLessThan(800)
@@ -443,9 +452,19 @@ test('a long bash in one session does not hold back file writes in another sessi
   expect(t.lastAssistantText()).toBe('slow done')
 })
 
-test('tool_execution_end carries edit diff details for display, the model gets only the summary (like pi)', async () => {
+test('tool_finished carries edit diff details for display, the model gets only the summary (like pi)', async () => {
   const t = createTestVela({
     files: { 'a.txt': 'one\ntwo\n' },
+    extensions: [
+      function plain(v) {
+        v.registerTool({
+          name: 'plain',
+          description: 'Returns a plain value',
+          inputSchema: z.object({}),
+          execute: async () => 'ok',
+        })
+      },
+    ],
     responses: [
       fauxToolCall('edit', {
         path: 'a.txt',
@@ -455,16 +474,10 @@ test('tool_execution_end carries edit diff details for display, the model gets o
       fauxText('done'),
     ],
   })
-  t.internals.registry.register({
-    name: 'plain',
-    description: 'Returns a plain value',
-    inputSchema: z.object({}),
-    execute: async () => 'ok',
-  })
 
   await t.run('edit')
 
-  const [direct, plain] = t.eventsOf('tool_execution_end')
+  const [direct, plain] = t.eventsOf('tool_finished')
   expect(direct!.details).toMatchObject({
     diff: expect.stringContaining('+2 TWO'),
     patch: expect.stringContaining('-two'),
@@ -474,25 +487,42 @@ test('tool_execution_end carries edit diff details for display, the model gets o
     'Successfully replaced 1 block(s) in a.txt.',
   )
   // Tools that return plain values have no details
-  expect('details' in plain!).toBe(false)
+  expect(plain!.details).toBeUndefined()
 })
 
 test('details of a call cut off by an abort are dropped with the call', async () => {
-  const t = createTestVela({
+  let t!: ReturnType<typeof createTestVela>
+  t = createTestVela({
+    extensions: [
+      function marker(v) {
+        v.registerTool({
+          name: 'marker',
+          description: 'Returns display data, then the run is aborted',
+          inputSchema: z.object({}),
+          execute: async () => {
+            void t.runtime.stop(t.sessionId)
+            return new ToolExecutionResult({ shown: true }, 'ok')
+          },
+        })
+      },
+    ],
     responses: [fauxToolCall('marker', {})],
-  })
-  t.internals.registry.register({
-    name: 'marker',
-    description: 'Returns display data, then the run is aborted',
-    inputSchema: z.object({}),
-    execute: async () => {
-      void t.session.abort()
-      return new ToolExecutionResult({ shown: true }, 'ok')
-    },
   })
 
   await t.run('go').catch(() => {})
 
-  const [call] = t.eventsOf('tool_execution_start')
-  expect(t.session.registry.takeDetails(call!.toolCallId)).toBeUndefined()
+  expect(t.eventsOf('tool_started')).toHaveLength(1)
+  const finished = t.eventsOf('tool_finished')[0]
+  expect(finished?.details).toBeUndefined()
+  const { openDatabase } = await import('../../packages/vela/src/db/index.ts')
+  const db = openDatabase({ path: `${t.dataDir}/vela.db`, readonly: true })
+  try {
+    const row = db.get<{ details_json: string | null }>(
+      'SELECT details_json FROM vela_tool_calls WHERE tool_name = ?',
+      'marker',
+    )
+    expect(row?.details_json).toBeNull()
+  } finally {
+    db.close()
+  }
 })

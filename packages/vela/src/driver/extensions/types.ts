@@ -118,7 +118,7 @@ export interface ExtensionAPI {
   /**
    * Registers a host model provider (like pi's registerProvider, only the "return an AI SDK model" form).
    * Project extensions cannot register providers; the attempt is reported and skipped.
-   * Afterwards `provider/id` works in createVela's model, `session.setModel()`, and the CLI's
+   * Afterwards `provider/id` works in createRuntime's `defaultModel`, `sessions.setModel()`, and the CLI's
    * `--model` / `/model`. Provider names are not prefixed; a name that already exists throws.
    * With `oauth` (or `apiKeyLogin`) the provider appears in `/login`; `createModel(id, ctx)` reads the stored
    * credential with `ctx.credential()` on each request.

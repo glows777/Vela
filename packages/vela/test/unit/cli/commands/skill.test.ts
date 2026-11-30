@@ -37,8 +37,8 @@ test('/skill without skills says where to add one', async () => {
   expect(output).toContain('No skills found')
 })
 
-test('/skill:<name> is not a CLI command: it goes to session.prompt(), which expands it', () => {
+test('/skill:<name> is not a CLI command: it goes to session.prompt(), which expands it', async () => {
   const t = createTestVela({ skills: SKILLS })
-  expect(t.dispatch('/skill:code-review now')).toBe(false)
-  expect(t.dispatch('/code-review')).toBe(false)
+  expect(await t.dispatch('/skill:code-review now')).toBe(false)
+  expect(await t.dispatch('/code-review')).toBe(false)
 })

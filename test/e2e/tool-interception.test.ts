@@ -2,11 +2,10 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  cleanupTestVelas,
-  createTestVela,
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
+import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
 
@@ -44,7 +43,8 @@ test.each(['allow', 'block', 'throw', 'cancel'] as const)(
     await entered.promise
     expect(existsSync(join(t.cwd, 'effect.txt'))).toBe(false)
     expect(t.model.calls).toHaveLength(1)
-    const abort = decision === 'cancel' ? t.session.abort() : undefined
+    const abort =
+      decision === 'cancel' ? t.runtime.stop(t.sessionId) : undefined
     pending.release()
     await run
     await abort

@@ -16,7 +16,6 @@ import {
   parseConfig,
 } from '../../src/config/index.ts'
 import { savedTrust, saveTrust } from '../../src/db/index.ts'
-import { SessionDefaultState } from '../../src/driver/session/defaults.ts'
 import { createRuntime } from '../../src/index.ts'
 import { loadMcpServers } from '../../src/mcp/config.ts'
 import {
@@ -227,25 +226,37 @@ test('auth localOnly channel blocks local & lark (#4), $$ secret literal, live p
   expect(reg.planLabel('sub', undefined)).toBe('Pro plan')
   expect(reg.planLabel('sub', 'local')).toBeUndefined()
   expect(reg.planLabel('sub', 'lark')).toBeUndefined()
-  const resolved = reg.resolve('sub/s1')
-  const state = new SessionDefaultState(
-    { model: undefined, thinkingLevel: 'off', limitOverrides: {} },
-    {},
-  )
-  expect(
-    state.info(
-      resolved,
-      { planLabel: (p, ch) => reg.planLabel(p, ch) },
-      undefined,
-    ).planLabel,
-  ).toBe('Pro plan')
-  expect(
-    state.info(
-      resolved,
-      { planLabel: (p, ch) => reg.planLabel(p, ch) },
-      'local',
-    ).planLabel,
-  ).toBeUndefined()
+  const planRuntime = createRuntime({
+    ephemeral: true,
+    defaultModel: 'sub/s1',
+    defaultThinkingLevel: 'off',
+    credentials: store,
+    providers: reg.providerDefinitions(),
+    mcp: false,
+  })
+  try {
+    await planRuntime.ready()
+    const cliSession = await planRuntime.sessions.create({ kind: 'chat' })
+    expect(
+      (await planRuntime.sessions.inspect(cliSession.id)).modelInfo?.planLabel,
+    ).toBe('Pro plan')
+
+    const proj = await planRuntime.projects.create({
+      name: 'lark-proj',
+      hubSessionId: true,
+    })
+    await planRuntime.bindings.upsert({
+      channel: 'lark',
+      externalId: 'oc_1',
+      kind: 'group',
+      projectId: proj.id,
+      sessionId: proj.hubSessionId,
+    })
+    const larkInspected = await planRuntime.sessions.inspect(proj.hubSessionId!)
+    expect(larkInspected.modelInfo?.planLabel).toBeUndefined()
+  } finally {
+    await planRuntime.dispose()
+  }
 
   // Atomic logout race: queued modify() before revoke completes must not be deleted (#6)
   const memStore = memoryCredentialStore({

@@ -22,11 +22,11 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
+import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
 
-test('SQLite /tree labels update in place, /fork preserves ancestry, and listSessions/searchSessions/setSessionArchived work end to end', async () => {
+test('SQLite /tree labels update in place, /fork preserves ancestry, and list/listSummaries/archive work end to end', async () => {
   const t = createTestVela({
     responses: [
       fauxText('a1', { usage: { input: 50, output: 10 } }),
@@ -42,15 +42,18 @@ test('SQLite /tree labels update in place, /fork preserves ancestry, and listSes
   await t.run('first question')
   await t.run('second question')
 
-  const entries = t.session.getEntries()
+  const treeBefore = await t.runtime.sessions.tree(t.sessionId)
+  const entries = treeBefore.entries
   const target = entries.find(
     (e) => e.type === 'message' && JSON.stringify(e).includes('first question'),
   )!
   const beforeCount = entries.length
-  t.session.setLabel(target.id, 'milestone-1')
-  expect(t.session.getEntries()).toHaveLength(beforeCount)
+  await t.runtime.sessions.setLabel(t.sessionId, target.id, 'milestone-1')
+  expect((await t.runtime.sessions.tree(t.sessionId)).entries).toHaveLength(
+    beforeCount,
+  )
 
-  const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
   try {
     expect(
       db.get<{ label: string | null }>(
@@ -64,11 +67,12 @@ test('SQLite /tree labels update in place, /fork preserves ancestry, and listSes
       (e) =>
         e.type === 'message' && JSON.stringify(e).includes('second question'),
     )!
-    const { session: forked } = await t.session.fork(secondUser.id, {
+    const forked = await t.runtime.sessions.fork(t.sessionId, secondUser.id, {
       sessionId: 'branched',
     })
-    expect(forked).toBeDefined()
-    await forked!.prompt('in fork')
+    expect(forked.sessionId).toBe('branched')
+    await t.runtime.prompt('branched', { text: 'in fork' })
+    await t.runtime.waitForIdle('branched')
 
     expect(
       db.get<{ parent_session_id: string | null }>(
@@ -77,39 +81,46 @@ test('SQLite /tree labels update in place, /fork preserves ancestry, and listSes
       )?.parent_session_id,
     ).toBe('default')
 
-    // list / search / archive
-    expect((await t.vela.listSessions()).map((s) => s.id).sort()).toEqual([
+    // list / summaries / archive
+    expect((await t.runtime.sessions.list()).map((s) => s.id).sort()).toEqual([
       'branched',
       'default',
     ])
     expect(
-      (await t.vela.searchSessions('second question')).map((s) => s.id),
-    ).toEqual(['default'])
-    await t.vela.setSessionArchived('branched', true)
-    expect((await t.vela.listSessions()).map((s) => s.id)).toEqual(['default'])
+      (await t.runtime.sessions.listSummaries()).map((s) => s.id).sort(),
+    ).toEqual(['branched', 'default'])
+    db.run("UPDATE sessions SET archived = 1 WHERE id = 'branched'")
+    expect((await t.runtime.sessions.list()).map((s) => s.id)).toEqual([
+      'default',
+    ])
     expect(
-      (await t.vela.listSessions({ includeArchived: true }))
+      (await t.runtime.sessions.list({ includeArchived: true }))
         .map((s) => s.id)
         .sort(),
     ).toEqual(['branched', 'default'])
 
     // usage_records kinds: main + summary
-    await t.session.compact()
+    await t.runtime.sessions.compact(t.sessionId)
     const kinds = db
       .all<{ kind: string }>('SELECT DISTINCT kind FROM usage_records')
       .map((r) => r.kind)
       .sort()
     expect(kinds).toEqual(['main', 'summary'])
 
-    // --export / exportHtml from SQLite
+    // --export / export html from SQLite
     const htmlPath = join(t.cwd, 'export.html')
-    await t.session.exportHtml(htmlPath)
+    await t.runtime.sessions.export(t.sessionId, 'html', htmlPath, t.cwd)
     expect(readFileSync(htmlPath, 'utf8')).toContain('first question')
 
-    expect(t.session.getTree()[0]!.entry.label).toBe('milestone-1')
+    expect(
+      (await t.runtime.sessions.tree(t.sessionId)).tree[0]!.entry.label,
+    ).toBe('milestone-1')
     const reopened = createTestVela({ cwd: t.cwd })
-    expect(await reopened.session.resume()).toBe(true)
-    expect(reopened.session.getTree()[0]!.entry.label).toBe('milestone-1')
+    await reopened.ready()
+    expect(
+      (await reopened.runtime.sessions.tree(reopened.sessionId)).tree[0]!.entry
+        .label,
+    ).toBe('milestone-1')
   } finally {
     db.close()
   }
@@ -123,7 +134,9 @@ test('!cmd sanitizes ANSI sequences and carriage returns, and mid-stream abort m
       fauxText('after abort'),
     ],
   })
-  const bash = await t.session.executeBash(
+  await t.ready()
+  const bash = await t.runtime.sessions.execBash(
+    t.sessionId,
     "printf 'line1\\x1b[31mred\\x1b[0m\\rline2\\n'",
   )
   expect(bash.output).not.toContain('\x1b')
@@ -133,8 +146,8 @@ test('!cmd sanitizes ANSI sequences and carriage returns, and mid-stream abort m
 
   const aborted = t.run('hang now')
   while (!t.streamedText().includes('partial answer')) await Bun.sleep(1)
-  t.session.abort()
-  await expect(aborted).rejects.toThrow()
+  await t.runtime.stop(t.sessionId)
+  await aborted
 
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
@@ -162,14 +175,20 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
     responses: [fauxText('first reply')],
   })
   await tLeaf.run('first prompt')
-  const firstUser = tLeaf.session.getEntries()[0]!
-  const nav = await tLeaf.session.navigateTree(firstUser.id)
+  const firstUser = (await tLeaf.runtime.sessions.tree(tLeaf.sessionId))
+    .entries[0]!
+  const nav = await tLeaf.runtime.sessions.navigateTree(
+    tLeaf.sessionId,
+    firstUser.id,
+  )
   expect(nav.editorText).toBe('first prompt')
-  expect(tLeaf.session.getLeafId()).toBeNull()
+  expect((await tLeaf.runtime.sessions.tree(tLeaf.sessionId)).leafId).toBeNull()
   const reopenedLeaf = createTestVela({ cwd: tLeaf.cwd })
-  expect(await reopenedLeaf.session.resume()).toBe(true)
-  expect(reopenedLeaf.session.getLeafId()).toBeNull()
-  expect(reopenedLeaf.session.messages).toHaveLength(0)
+  await reopenedLeaf.ready()
+  expect(
+    (await reopenedLeaf.runtime.sessions.tree(reopenedLeaf.sessionId)).leafId,
+  ).toBeNull()
+  expect(reopenedLeaf.messages).toHaveLength(0)
 
   // R1 #15: per-entry model & thinkingLevel persist across resume for fork, without leaking _choice, plus primitive details round-trip
   const m1 = createFauxModel({
@@ -186,51 +205,92 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
       createModel: (id: string) => (id === 'm1' ? m1 : m2),
     },
   }
-  const tChoice = createTestVela({
-    model: 'switch/m1',
-    providers: switchProviders,
-    thinkingLevel: 'low',
-  })
-  tChoice.session.setThinkingLevel('high')
-  await tChoice.run('turn 1 high')
-  tChoice.session.setModel('switch/m2')
-  tChoice.session.setThinkingLevel('off')
-  await tChoice.run('turn 2 off')
-  await tChoice.session.sendMessage({
-    customType: 'note',
-    content: 'custom note',
-    display: true,
-    details: ['tag-1', 'tag-2'],
-  })
+  const choiceDir = tempDir('vela-r1-choice-')
+  try {
+    const tChoice = createTestVela({
+      cwd: choiceDir.path,
+      model: 'switch/m1',
+      providers: switchProviders,
+      thinkingLevel: 'low',
+    })
+    await tChoice.ready()
+    await tChoice.runtime.sessions.setModel(tChoice.sessionId, 'switch/m1')
+    await tChoice.runtime.sessions.setThinkingLevel(tChoice.sessionId, 'high')
+    await tChoice.run('turn 1 high')
+    await tChoice.runtime.sessions.setModel(tChoice.sessionId, 'switch/m2')
+    await tChoice.runtime.sessions.setThinkingLevel(tChoice.sessionId, 'off')
+    await tChoice.run('turn 2 off')
 
-  const resumedChoice = createTestVela({
-    cwd: tChoice.cwd,
-    model: 'switch/m1',
-    providers: switchProviders,
-  })
-  expect(await resumedChoice.session.resume()).toBe(true)
-  const resumedEntries = resumedChoice.session.getEntries()
-  // _choice must never leak onto visible entry details
-  for (const e of resumedEntries) {
-    if (e.type === 'message') {
-      expect(
-        (e.details as Record<string, unknown> | undefined)?._choice,
-      ).toBeUndefined()
+    const choiceDb = openDatabase({ path: join(tChoice.dataDir, 'vela.db') })
+    try {
+      const store = new SessionStore(tChoice.sessionId, choiceDb)
+      await store.loadSaved()
+      store.appendCustomMessage(
+        { role: 'user', content: 'custom note' },
+        {
+          customType: 'note',
+          display: true,
+          details: ['tag-1', 'tag-2'],
+        },
+      )
+      await store.flush()
+    } finally {
+      choiceDb.close()
     }
+    await tChoice.cleanup()
+
+    const resumedChoice = createTestVela({
+      cwd: choiceDir.path,
+      model: 'switch/m1',
+      providers: switchProviders,
+    })
+    await resumedChoice.ready()
+    const resumedEntries = (
+      await resumedChoice.runtime.sessions.tree(resumedChoice.sessionId)
+    ).entries
+    // _choice must never leak onto visible entry details
+    for (const e of resumedEntries) {
+      if (e.type === 'message') {
+        expect(
+          (e.details as Record<string, unknown> | undefined)?._choice,
+        ).toBeUndefined()
+      }
+    }
+    const customLoaded = resumedEntries.find(
+      (e) => e.type === 'custom_message',
+    )!
+    expect(customLoaded.type).toBe('custom_message')
+    if (customLoaded.type === 'custom_message') {
+      expect(customLoaded.details).toEqual(['tag-1', 'tag-2'])
+    }
+    const turn2User = resumedEntries.find(
+      (e) => e.type === 'message' && JSON.stringify(e).includes('turn 2 off'),
+    )!
+    const forkedChoice = await resumedChoice.runtime.sessions.fork(
+      resumedChoice.sessionId,
+      turn2User.id,
+      { sessionId: 'fork-branch1-choice' },
+    )
+    expect(forkedChoice.sessionId).toBe('fork-branch1-choice')
+    const forkDb = openDatabase({
+      path: join(resumedChoice.dataDir, 'vela.db'),
+      readonly: true,
+    })
+    try {
+      const forkChoiceRow = forkDb.get<{ choice_json: string | null }>(
+        "SELECT choice_json FROM vela_messages WHERE session_id = 'fork-branch1-choice' AND choice_json IS NOT NULL ORDER BY seq DESC LIMIT 1",
+      )
+      expect(JSON.parse(forkChoiceRow?.choice_json ?? '{}')).toEqual({
+        model: 'switch/m1',
+        thinkingLevel: 'high',
+      })
+    } finally {
+      forkDb.close()
+    }
+    await resumedChoice.cleanup()
+  } finally {
+    choiceDir.cleanup()
   }
-  const customLoaded = resumedEntries.find((e) => e.type === 'custom_message')!
-  expect(customLoaded.type).toBe('custom_message')
-  if (customLoaded.type === 'custom_message') {
-    expect(customLoaded.details).toEqual(['tag-1', 'tag-2'])
-  }
-  const turn2User = resumedEntries.find(
-    (e) => e.type === 'message' && JSON.stringify(e).includes('turn 2 off'),
-  )!
-  const forkedChoice = await resumedChoice.session.fork(turn2User.id, {
-    sessionId: 'fork-branch1-choice',
-  })
-  expect(forkedChoice.session!.modelInfo.ref).toBe('switch/m1')
-  expect(forkedChoice.session!.thinkingLevel).toBe('high')
 
   // R1 #12: fork/clone rejects unresolved/awaiting_approval branch, allows before suspended turn
   const tApp = createTestVela({
@@ -252,24 +312,27 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
   })
   await tApp.run('safe turn')
   await tApp.run('unsafe turn')
-  const unsafeUser = tApp.session
-    .getEntries()
-    .find(
-      (e) => e.type === 'message' && JSON.stringify(e).includes('unsafe turn'),
-    )!
-  await expect(tApp.session.clone({ sessionId: 'bad-clone' })).rejects.toThrow(
-    /unresolved|awaiting-approval/i,
-  )
+  const appTree = await tApp.runtime.sessions.tree(tApp.sessionId)
+  const unsafeUser = appTree.entries.find(
+    (e) => e.type === 'message' && JSON.stringify(e).includes('unsafe turn'),
+  )!
   await expect(
-    tApp.session.fork(tApp.session.getLeafId()!, {
+    tApp.runtime.sessions.clone(tApp.sessionId, { sessionId: 'bad-clone' }),
+  ).rejects.toThrow(/unresolved|awaiting-approval/i)
+  await expect(
+    tApp.runtime.sessions.fork(tApp.sessionId, appTree.leafId!, {
       position: 'at',
       sessionId: 'bad-fork',
     }),
   ).rejects.toThrow(/unresolved|awaiting-approval/i)
-  const cleanFork = await tApp.session.fork(unsafeUser.id, {
-    position: 'before',
-    sessionId: 'clean-before-wait',
-  })
+  const cleanFork = await tApp.runtime.sessions.fork(
+    tApp.sessionId,
+    unsafeUser.id,
+    {
+      position: 'before',
+      sessionId: 'clean-before-wait',
+    },
+  )
   expect(cleanFork.cancelled).toBe(false)
 
   // R1 #10: local spill confinement ignores outside files/symlinks; remote copy uses ExecutionEnv
@@ -383,23 +446,21 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
   }
 })
 
-test('R2 #9/#10/#12/#13: cross-env spill clone after relocate, ephemeral+db guard, open override & tree model/thinking restore, and custom_message details', async () => {
-  // #10: ephemeralSessions: true with persistent db throws
+test('R2 #9/#10/#12/#13: cross-env spill clone after relocate, ephemeralSessions memory persistence, open override & tree model/thinking restore, and custom_message details', async () => {
+  // #10: ephemeralSessions: true uses in-memory SQLite without writing session DB to disk
   const tmpFile = mkdtempSync(join(tmpdir(), 'vela-r2-e2e-'))
   try {
-    const fileDb = openDatabase({ path: join(tmpFile, 'vela.db') })
-    try {
-      expect(() =>
-        createTestVela({
-          cwd: tmpFile,
-          dataDir: tmpFile,
-          db: fileDb,
-          ephemeralSessions: true,
-        }),
-      ).toThrow(/ephemeralSessions/i)
-    } finally {
-      fileDb.close()
-    }
+    const tEph = createTestVela({
+      cwd: tmpFile,
+      dataDir: tmpFile,
+      ephemeralSessions: true,
+      responses: [fauxText('ephemeral reply')],
+    })
+    await tEph.run('hello ephemeral')
+    const ephSnap = await tEph.runtime.sessions.inspect(tEph.sessionId)
+    expect(ephSnap.persistence).toEqual({ type: 'memory' })
+    expect(existsSync(join(tmpFile, 'vela.db'))).toBe(false)
+    await tEph.cleanup()
   } finally {
     rmSync(tmpFile, { recursive: true, force: true })
   }
@@ -420,79 +481,114 @@ test('R2 #9/#10/#12/#13: cross-env spill clone after relocate, ephemeral+db guar
       createModel: (id: string) => (id === 'm1' ? m1 : m2),
     },
   }
-  const t = createTestVela({
-    model: 'switch/m1',
-    providers,
-    thinkingLevel: 'medium',
-  })
-  await t.run('first turn')
-  const firstAssistantId = t.session.getLeafId()!
-  t.session.setModel('switch/m2')
-  t.session.setThinkingLevel('low')
-  await t.session.sendMessage({
-    customType: 'note',
-    content: 'hello',
-    display: true,
-    details: { _choice: 'keep-me', _primitiveDetails: 42 },
-  })
-  await t.run('second turn')
-  expect(t.session.modelInfo.ref).toBe('switch/m2')
-  expect(t.session.thinkingLevel).toBe('low')
-
-  await t.session.navigateTree(firstAssistantId, { summarize: true })
-  expect(t.session.modelInfo.ref).toBe('switch/m1')
-  expect(t.session.thinkingLevel).toBe('medium')
-
-  // Verify branch_summary entry, subsequent turn, and resume all reflect target branch's historical choice
-  const dbCheck = openDatabase({
-    path: join(t.dataDir, 'vela.db'),
-    readonly: true,
-  })
+  const treeDir = tempDir('vela-r2-tree-')
   try {
-    const sumRow = dbCheck.get<{ choice_json: string | null }>(
-      "SELECT choice_json FROM vela_messages WHERE session_id = 'default' AND kind = 'branch_summary' LIMIT 1",
-    )
-    expect(JSON.parse(sumRow?.choice_json ?? '{}')).toEqual({
+    const t = createTestVela({
+      cwd: treeDir.path,
       model: 'switch/m1',
+      providers,
       thinkingLevel: 'medium',
     })
-  } finally {
-    dbCheck.close()
-  }
-  await t.run('third turn after summarize')
+    await t.ready()
+    await t.runtime.sessions.setModel(t.sessionId, 'switch/m1')
+    await t.runtime.sessions.setThinkingLevel(t.sessionId, 'medium')
+    await t.run('first turn')
+    const firstAssistantId = (await t.runtime.sessions.tree(t.sessionId))
+      .leafId!
+    await t.runtime.sessions.setModel(t.sessionId, 'switch/m2')
+    await t.runtime.sessions.setThinkingLevel(t.sessionId, 'low')
 
-  const resumeTree = createTestVela({ cwd: t.cwd, providers })
-  expect(await resumeTree.session.resume()).toBe(true)
-  expect(resumeTree.session.modelInfo.ref).toBe('switch/m1')
-  expect(resumeTree.session.thinkingLevel).toBe('medium')
+    const customDb = openDatabase({ path: join(t.dataDir, 'vela.db') })
+    try {
+      const store = new SessionStore(t.sessionId, customDb)
+      await store.loadSaved()
+      store.appendCustomMessage(
+        { role: 'user', content: 'hello' },
+        {
+          customType: 'note',
+          display: true,
+          details: { _choice: 'keep-me', _primitiveDetails: 42 },
+        },
+      )
+      await store.flush()
+    } finally {
+      customDb.close()
+    }
 
-  const reopen = createTestVela({
-    cwd: t.cwd,
-    providers,
-    session: { model: 'switch/m1', thinkingLevel: 'high' },
-  })
-  expect(await reopen.session.resume()).toBe(true)
-  const dbRead = openDatabase({
-    path: join(t.dataDir, 'vela.db'),
-    readonly: true,
-  })
-  try {
-    const row = dbRead.get<{
-      model: string | null
-      thinking_level: string | null
-    }>("SELECT model, thinking_level FROM sessions WHERE id = 'default'")
-    expect(row?.model).toBe('switch/m1')
-    expect(row?.thinking_level).toBe('high')
+    await t.run('second turn')
+    const snapBeforeNav = await t.runtime.sessions.inspect(t.sessionId)
+    expect(snapBeforeNav.modelInfo?.ref).toBe('switch/m2')
+    expect(snapBeforeNav.thinkingLevel).toBe('low')
 
-    const customRow = dbRead.get<{ details_json: string | null }>(
-      "SELECT details_json FROM vela_messages WHERE session_id = 'default' AND kind = 'custom_message' LIMIT 1",
-    )
-    expect(JSON.parse(customRow?.details_json ?? '{}')).toEqual({
-      _choice: 'keep-me',
-      _primitiveDetails: 42,
+    await t.runtime.sessions.navigateTree(t.sessionId, firstAssistantId, {
+      summarize: true,
     })
+    const snapAfterNav = await t.runtime.sessions.inspect(t.sessionId)
+    expect(snapAfterNav.modelInfo?.ref).toBe('switch/m1')
+    expect(snapAfterNav.thinkingLevel).toBe('medium')
+
+    // Verify branch_summary entry, subsequent turn, and resume all reflect target branch's historical choice
+    const dbCheck = openDatabase({
+      path: join(t.dataDir, 'vela.db'),
+      readonly: true,
+    })
+    try {
+      const sumRow = dbCheck.get<{ choice_json: string | null }>(
+        "SELECT choice_json FROM vela_messages WHERE session_id = 'default' AND kind = 'branch_summary' LIMIT 1",
+      )
+      expect(JSON.parse(sumRow?.choice_json ?? '{}')).toEqual({
+        model: 'switch/m1',
+        thinkingLevel: 'medium',
+      })
+    } finally {
+      dbCheck.close()
+    }
+    await t.run('third turn after summarize')
+    await t.cleanup()
+
+    const resumeTree = createTestVela({ cwd: treeDir.path, providers })
+    await resumeTree.ready()
+    const resumedSnap = await resumeTree.runtime.sessions.inspect(
+      resumeTree.sessionId,
+    )
+    expect(resumedSnap.modelInfo?.ref).toBe('switch/m1')
+    expect(resumedSnap.thinkingLevel).toBe('medium')
+    await resumeTree.cleanup()
+
+    const reopen = createTestVela({
+      cwd: treeDir.path,
+      providers,
+    })
+    await reopen.ready()
+    await reopen.runtime.sessions.configure(reopen.sessionId, {
+      model: 'switch/m1',
+      thinkingLevel: 'high',
+    })
+    const dbRead = openDatabase({
+      path: join(reopen.dataDir, 'vela.db'),
+      readonly: true,
+    })
+    try {
+      const row = dbRead.get<{
+        model: string | null
+        thinking_level: string | null
+      }>("SELECT model, thinking_level FROM sessions WHERE id = 'default'")
+      expect(row?.model).toBe('switch/m1')
+      expect(row?.thinking_level).toBe('high')
+
+      const customRow = dbRead.get<{ details_json: string | null }>(
+        "SELECT details_json FROM vela_messages WHERE session_id = 'default' AND kind = 'custom_message' LIMIT 1",
+      )
+      expect(JSON.parse(customRow?.details_json ?? '{}')).toEqual({
+        _choice: 'keep-me',
+        _primitiveDetails: 42,
+      })
+    } finally {
+      dbRead.close()
+    }
+    await reopen.cleanup()
   } finally {
-    dbRead.close()
+    treeDir.cleanup()
   }
 
   // #9: local -> remote and remote -> local spill cloning using per-row/entry location_json

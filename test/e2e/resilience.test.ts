@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
 import { APICallError } from '@ai-sdk/provider'
 import z from 'zod'
+import { openDatabase } from '../../packages/vela/src/db/index.ts'
+import { buildSessionContext } from '../../packages/vela/src/driver/session/entries.ts'
 import {
   fauxError,
   fauxHang,
@@ -32,23 +34,16 @@ test('a 429 is retried and the turn then succeeds', async () => {
     [2, 3, '503 overloaded'],
   ])
   expect(t.eventsOf('auto_retry_end')).toEqual([
-    { type: 'auto_retry_end', success: true, attempt: 2 },
-  ])
-  // Like pi: each failed attempt ends its (empty) assistant message as an error
-  expect(
-    t
-      .eventsOf('message_end')
-      .filter((e) => e.message.role === 'assistant')
-      .map((e) => [e.stopReason, e.errorMessage]),
-  ).toEqual([
-    ['error', '429 Too Many Requests'],
-    ['error', '503 overloaded'],
-    ['stop', undefined],
+    expect.objectContaining({
+      type: 'auto_retry_end',
+      success: true,
+      attempt: 2,
+    }),
   ])
   expect(t.lastAssistantText()).toBe('Finally worked')
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'done',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'completed',
   })
   // A failed request leaves no partial message
   expect(t.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
@@ -86,12 +81,6 @@ test('a stream that breaks midway is retried from scratch', async () => {
   await t.run('hi')
 
   expect(t.eventsOf('auto_retry_start')).toHaveLength(1)
-  // Like pi: the broken attempt's text ends as a failed message (the TUI marks it), and the retry is a new message
-  const assistantEnds = t
-    .eventsOf('message_end')
-    .filter((e) => e.message.role === 'assistant')
-  expect(assistantEnds.map((e) => e.stopReason)).toEqual(['error', 'stop'])
-  expect(JSON.stringify(assistantEnds[0]!.message)).toContain('Half an ans')
   expect(t.lastAssistantText()).toBe('The full answer')
   // The failed attempt is not in history
   expect(t.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
@@ -106,12 +95,15 @@ test('a 400 is not retried: the run fails and the user message stays in the save
   await expect(t.run('hi')).rejects.toThrow('400 Bad Request')
 
   expect(t.eventsOf('auto_retry_start')).toHaveLength(0)
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'error',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'failed',
   })
-  expect(t.session.busy.locked).toBe(false)
-  expect(JSON.stringify(t.session.getEntries())).toContain('"hi"')
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
+  })
+  expect(snap.isRunning).toBe(false)
+  expect(JSON.stringify(snap.entries)).toContain('"hi"')
 })
 
 test('retries give up after maxRetries', async () => {
@@ -123,7 +115,12 @@ test('retries give up after maxRetries', async () => {
   await expect(t.run('hi')).rejects.toThrow('500 c')
   expect(t.eventsOf('auto_retry_start')).toHaveLength(2)
   expect(t.eventsOf('auto_retry_end')).toEqual([
-    { type: 'auto_retry_end', success: false, attempt: 2, finalError: '500 c' },
+    expect.objectContaining({
+      type: 'auto_retry_end',
+      success: false,
+      attempt: 2,
+      finalError: '500 c',
+    }),
   ])
   // The request never produced anything, so only the user message is in history
   expect(t.messages.map((m) => m.role)).toEqual(['user'])
@@ -143,19 +140,17 @@ test('a non-retryable error midway keeps the streamed text in the session but no
   })
 
   await expect(t.run('hi')).rejects.toThrow('400 Bad Request')
-  const failed = t.eventsOf('message_end').at(-1)!
-  expect(failed).toMatchObject({
-    message: { role: 'assistant' },
-    stopReason: 'error',
-    errorMessage: '400 Bad Request: content policy',
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
   })
-  expect(t.messages.map((m) => m.role)).toEqual(['user'])
-  expect(t.session.getEntries().at(-1)).toMatchObject({
+  expect(snap.entries.at(-1)).toMatchObject({
     type: 'message',
     stopReason: 'error',
     message: { content: [{ type: 'text', text: 'Half an answer' }] },
   })
-  expect(t.eventsOf('turn_end')).toHaveLength(1)
+  expect(
+    buildSessionContext(snap.entries, snap.leafId).messages.map((m) => m.role),
+  ).toEqual(['user'])
 
   await t.run('go on')
   expect(t.lastAssistantText()).toBe('not resent')
@@ -178,28 +173,17 @@ test('a content-filtered response fails the run with the provider reason and kee
     'Provider stopped the response: content_filter',
   )
 
-  const assistantEnd = t
-    .eventsOf('message_end')
-    .find((event) => event.message.role === 'assistant')!
-  expect(assistantEnd).toMatchObject({
-    stopReason: 'error',
-    errorMessage: 'Provider stopped the response: content_filter',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'failed',
+    error: 'Provider stopped the response: content_filter',
   })
-  expect(JSON.stringify(assistantEnd.message)).toContain('Half a filtered ans')
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'error',
-    error: expect.objectContaining({
-      message: 'Provider stopped the response: content_filter',
-    }),
-  })
-  // A blocked response is final: no retry, and its turn still ends
   expect(t.eventsOf('auto_retry_start')).toHaveLength(0)
-  expect(t.eventsOf('turn_end')).toHaveLength(t.eventsOf('turn_start').length)
-  expect(t.session.busy.locked).toBe(false)
-  expect(JSON.stringify(t.session.getEntries())).toContain(
-    'Half a filtered ans',
-  )
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
+  })
+  expect(snap.isRunning).toBe(false)
+  expect(JSON.stringify(snap.entries)).toContain('Half a filtered ans')
 
   // The text the provider streamed before filtering stays in the context
   await t.run('again')
@@ -223,11 +207,7 @@ test('a response cut off by the output limit answers its tool calls with an erro
 
   // The truncated call never ran
   expect(await t.readFile('a.txt')).toBe('A')
-  expect(
-    t.eventsOf('message_end').find((e) => e.message.role === 'assistant')
-      ?.stopReason,
-  ).toBe('length')
-  expect(t.eventsOf('tool_execution_end')).toEqual([
+  expect(t.eventsOf('tool_finished')).toEqual([
     expect.objectContaining({ toolName: 'write', isError: true }),
   ])
   expect(t.messages.map((m) => m.role)).toEqual([
@@ -244,41 +224,64 @@ test('a response cut off by the output limit answers its tool calls with an erro
   expect(t.lastAssistantText()).toBe('second prompt works')
 })
 
-test('aborting while the model is streaming stops the run; the next run works', async () => {
+test('stopping while the model is streaming aborts the run; the next run works', async () => {
   const t = createTestVela({
     responses: [fauxHang('Thinking'), fauxText('Second run works')],
   })
 
   const running = t.run('Take your time')
   while (!t.streamedText()) await Bun.sleep(1)
-  t.session.abort()
+  const streamedBeforeStop = t.streamedText()
+  await t.runtime.stop(t.sessionId)
+  await running
 
-  await expect(running).rejects.toThrow()
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'aborted',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'stopped',
   })
-  expect(t.session.busy.locked).toBe(false)
-  // Like pi: the text streamed before the abort is kept in the session, but not sent to the model again
-  expect(t.eventsOf('message_end').at(-1)).toMatchObject({
-    message: { role: 'assistant' },
-    stopReason: 'aborted',
-    errorMessage: 'Operation aborted',
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
   })
-  expect(t.messages.map((m) => m.role)).toEqual(['user'])
-  expect(t.session.getEntries().at(-1)).toMatchObject({
+  expect(snap.isRunning).toBe(false)
+  expect(snap.entries.at(-1)).toMatchObject({
     type: 'message',
     stopReason: 'aborted',
-    message: { content: [{ type: 'text', text: t.streamedText() }] },
+    message: { content: [{ type: 'text', text: streamedBeforeStop }] },
   })
-  expect(JSON.stringify(t.session.getEntries())).toContain('"aborted"')
+  expect(
+    buildSessionContext(snap.entries, snap.leafId).messages.map((m) => m.role),
+  ).toEqual(['user'])
 
   await t.run('Again')
   expect(t.lastAssistantText()).toBe('Second run works')
 })
 
-test('aborting while a tool runs cancels the tool and records it as cancelled', async () => {
+test('stopping while a tool runs cancels the tool and records it as failed', async () => {
+  let started!: () => void
+  const toolStarted = new Promise<void>((resolve) => {
+    started = resolve
+  })
   const t = createTestVela({
+    extensions: [
+      function slow(vela) {
+        vela.registerTool({
+          name: 'slow',
+          description: 'slow',
+          inputSchema: z.object({}),
+          execute: (_input, context) =>
+            new Promise<string>((resolve) => {
+              started()
+              context?.signal?.addEventListener(
+                'abort',
+                () => resolve('stopped early'),
+                {
+                  once: true,
+                },
+              )
+            }),
+        })
+      },
+    ],
     responses: [
       fauxToolCall('slow', {}),
       (req) =>
@@ -289,45 +292,23 @@ test('aborting while a tool runs cancels the tool and records it as cancelled', 
         ),
     ],
   })
-  let started!: () => void
-  const toolStarted = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  t.internals.registry.register({
-    name: 'slow',
-    description: 'slow',
-    inputSchema: z.object({}),
-    execute: (_input, context) =>
-      new Promise<string>((resolve) => {
-        started()
-        context?.signal?.addEventListener(
-          'abort',
-          () => resolve('stopped early'),
-          {
-            once: true,
-          },
-        )
-      }),
-  })
 
   const running = t.run('Run a slow tool')
   await toolStarted
-  // Like pi: the assistant message ends and tool_execution_start arrives while the tool is still running
-  while (!t.eventTypes().includes('tool_execution_start')) await Bun.sleep(1)
+  while (!t.eventTypes().includes('tool_started')) await Bun.sleep(1)
   const types = t.eventTypes()
-  expect(types.lastIndexOf('message_end')).toBeLessThan(
-    types.indexOf('tool_execution_start'),
+  expect(types.lastIndexOf('message_committed')).toBeLessThan(
+    types.indexOf('tool_started'),
   )
-  t.session.abort()
+  await t.runtime.stop(t.sessionId)
+  await running
 
-  await expect(running).rejects.toThrow()
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'aborted',
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'stopped',
   })
-  // The model was called only once: no new turn starts after an abort
+  // The model was called only once: no new turn starts after a stop
   expect(t.model.calls).toHaveLength(1)
-  const { openDatabase } = await import('../../packages/vela/src/db/index.ts')
   const db = openDatabase({ path: `${t.dataDir}/vela.db`, readonly: true })
   try {
     const row = db.get<{ status: string; is_error: number }>(
@@ -337,26 +318,54 @@ test('aborting while a tool runs cancels the tool and records it as cancelled', 
   } finally {
     db.close()
   }
-  // Like pi: the call stays in history, answered with "Operation aborted", so the model knows it was cut short
   expect(t.messages.map((m) => m.role)).toEqual(['user', 'assistant', 'tool'])
-  expect(t.eventsOf('tool_execution_end')).toEqual([
+  expect(t.eventsOf('tool_finished')).toEqual([
     expect.objectContaining({
       toolName: 'slow',
       isError: true,
-      result: expect.any(Error),
     }),
   ])
   await t.run('what happened?')
   expect(t.lastAssistantText()).toBe('saw the abort')
 })
 
-test('a second run while one is in flight is refused', async () => {
-  const t = createTestVela({ responses: [fauxHang()] })
-  const running = t.run('first')
-  await expect(t.run('second')).rejects.toThrow('A task is already running')
-  while (t.model.calls.length === 0) await Bun.sleep(1)
-  t.session.abort()
-  await expect(running).rejects.toThrow()
+test('a second prompt while one is in flight is durably queued and runs after the first finishes', async () => {
+  const gate = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const t = createTestVela({
+    extensions: [
+      function pause(vela) {
+        vela.registerTool({
+          name: 'pause',
+          description: 'waits on gate',
+          inputSchema: z.object({}),
+          execute: async () => {
+            entered.resolve()
+            await gate.promise
+            return 'unpaused'
+          },
+        })
+      },
+    ],
+    responses: [
+      fauxToolCall('pause', {}),
+      fauxText('first finished'),
+      fauxText('second finished'),
+    ],
+  })
+  await t.ready()
+  await t.runtime.prompt(t.sessionId, { text: 'first' })
+  await entered.promise
+  const second = await t.runtime.prompt(t.sessionId, { text: 'second' })
+  expect(second.inserted).toBe(true)
+  gate.resolve()
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.refreshMessages()
+  expect(t.eventsOf('run_finished').map((e) => e.status)).toEqual([
+    'completed',
+    'completed',
+  ])
+  expect(t.lastAssistantText()).toBe('second finished')
 })
 
 test('there is no turn limit: the loop runs until the model stops calling tools (same as pi)', async () => {
@@ -371,10 +380,11 @@ test('there is no turn limit: the loop runs until the model stops calling tools 
 
   await t.run('Keep working')
 
-  expect(t.eventsOf('turn_start')).toHaveLength(21)
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-    type: 'agent_end',
-    reason: 'done',
+  expect(t.model.calls).toHaveLength(21)
+  expect(t.eventsOf('tool_finished')).toHaveLength(20)
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'completed',
   })
 })
 

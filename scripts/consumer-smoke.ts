@@ -215,7 +215,9 @@ if (!JSON.stringify(helloModel.calls[1]?.prompt).includes('hi Vela'))
 
 const t = createTestVela({ responses: [fauxText('ok')] })
 await t.run('hello')
-if (t.lastAssistantText() !== 'ok') throw new Error('createTestVela failed')
+if (t.lastAssistantText() !== 'ok' || !t.runtime || !t.sessionId)
+  throw new Error('createTestVela failed')
+await t.cleanup()
 
 // Standalone .ts extension outside node_modules resolves host zod + @glows777/vela/extension-api via jiti / Bun.build
 const extRoot = await mkdtemp(join(tmpdir(), 'vela-ext-smoke-'))
@@ -356,7 +358,7 @@ const imageTool = createTestVela({ responses: [fauxToolCall('read', { path: 'ima
 await writeFile(join(imageTool.cwd, 'image.dat'), Buffer.from(image.data, 'base64'))
 await imageTool.run('Read image.dat')
 const toolFiles = imageTool.model.calls[1]?.prompt.flatMap((m) => m.role === 'tool' ? m.content.flatMap((p) => p.type === 'tool-result' && p.output.type === 'content' ? p.output.value.filter((c) => c.type === 'file' && c.mediaType.startsWith('image/')) : []) : []) ?? []
-if (toolFiles.length !== 1 || JSON.stringify(imageTool.session.messages).includes(image.data))
+if (toolFiles.length !== 1 || JSON.stringify(imageTool.messages).includes(image.data))
   throw new Error('packaged read image was not resized and sent')
 console.log('tool image sdk ok')
 
@@ -885,7 +887,7 @@ try {
         for (const rel of [
           'index.d.ts',
           'extension-api.d.ts',
-          'driver/vela-session.d.ts',
+          'testing/index.d.ts',
           'driver/tools/registry.d.ts',
           'driver/tools/types.d.ts',
         ]) {
