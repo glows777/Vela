@@ -14,7 +14,7 @@ import type { CompactionResult } from './agent/events.ts'
 import { ContextManager } from './context/manager.ts'
 import { resolveRequestSnapshot } from './context/request.ts'
 import type { ModelMessage } from './messages.ts'
-import { takePendingBash } from './pending-bash.ts'
+import { appendPendingBash } from './pending-bash.ts'
 import { createInspectAndBashControl } from './runtime-control-inspect.ts'
 import { createTreeControl } from './runtime-control-tree.ts'
 import { retireOrDisposeCachedRunner } from './runtime-dispose.ts'
@@ -34,12 +34,7 @@ import {
   hydrateTrackerUsageFromDb,
   updateSessionColumn,
 } from './session/db-store.ts'
-import {
-  type BashExecutionEntry,
-  bashExecutionToText,
-  type SessionEntry,
-  type SessionTreeNode,
-} from './session/entries.ts'
+import type { SessionEntry, SessionTreeNode } from './session/entries.ts'
 import { assertSafeExportTarget, exportBranch } from './session/export.ts'
 import { SessionStore } from './session/index.ts'
 import type { ForkOptions, NavigateTreeOptions } from './session/options.ts'
@@ -212,21 +207,7 @@ export function createRuntimeControl(
     tracker.setModel(info?.contextWindow ?? CONTEXT_WINDOW, info?.cost, {
       keepCalibration: true,
     })
-    const currentModel = prepared.resolved?.model
-    hydrateTrackerUsageFromDb(
-      state.db,
-      sessionId,
-      tracker,
-      info
-        ? {
-            modelId:
-              (typeof currentModel === 'string'
-                ? currentModel
-                : currentModel?.modelId) || 'mock-model',
-            pricing: info.cost,
-          }
-        : undefined,
-    )
+    hydrateTrackerUsageFromDb(state.db, sessionId, tracker, prepared.resolved)
     const messages: ModelMessage[] = [...(saved?.messages ?? [])]
     for (const m of messages) tracker.addMessage(m)
     if (saved?.latestAssistantUsage) {
@@ -765,21 +746,9 @@ export function createRuntimeControl(
       messages: ModelMessage[],
       tracker: TokenTracker,
     ): Promise<boolean> {
-      const appended = store.runInTransaction(() =>
-        takePendingBash(state.db, sessionId).map((entry) => {
-          const msg = entry.excludeFromContext
-            ? undefined
-            : ({
-                role: 'user',
-                content: bashExecutionToText(entry as BashExecutionEntry),
-              } satisfies ModelMessage)
-          store.appendBashExecution(entry, msg)
-          return msg
-        }),
-      )
+      const appended = appendPendingBash(state.db, sessionId, store)
       if (appended.length === 0) return false
       for (const msg of appended) {
-        if (!msg) continue
         messages.push(msg)
         tracker.addMessage(msg)
       }

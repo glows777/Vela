@@ -1,5 +1,8 @@
 import type { VelaDatabase } from '../../db/index.ts'
-import type { ThinkingLevel } from '../../providers/models/index.ts'
+import type {
+  ResolvedModel,
+  ThinkingLevel,
+} from '../../providers/models/index.ts'
 import type { ModelPricing } from '../../shared/pricing.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 import type { ModelMessage } from '../messages.ts'
@@ -637,10 +640,15 @@ export function hydrateTrackerUsageFromDb(
   db: VelaDatabase,
   sessionId: string,
   tracker: { hydrateRecord(record: StepRecord, pricing?: ModelPricing): void },
-  /** The current model and its price: used only for rows recorded by that same model */
-  current?: { modelId: string; pricing: ModelPricing | undefined },
+  /** The current model: its price is used only for rows recorded by that same model */
+  current?: ResolvedModel,
 ): void {
   if (!db.open) return
+  const currentId = current
+    ? (typeof current.model === 'string'
+        ? current.model
+        : current.model.modelId) || 'mock-model'
+    : undefined
   const rows = db.all<{
     kind: string
     model: string
@@ -681,7 +689,7 @@ export function hydrateTrackerUsageFromDb(
         ...(usage ? { usage } : {}),
         kind,
       },
-      current && row.model === current.modelId ? current.pricing : undefined,
+      row.model === currentId ? current?.info.cost : undefined,
     )
   }
 }

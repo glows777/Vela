@@ -39,10 +39,12 @@ try {
     console.log('CRASH_READY')
     await new Promise(() => {})
   } else {
-    await t.ready()
+    // Check before t.ready(), which would create the session it is meant to find
+    await t.runtime.ready()
     if (!(await t.runtime.sessions.get(t.sessionId))) {
       throw new Error('Session missing')
     }
+    await t.ready()
     if (mode === 'historical') {
       let failure: unknown
       try {

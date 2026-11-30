@@ -1,5 +1,10 @@
 import type { VelaDatabase } from '../db/index.ts'
-import type { BashExecutionEntry } from './session/entries.ts'
+import type { ModelMessage } from './messages.ts'
+import {
+  type BashExecutionEntry,
+  bashExecutionToText,
+} from './session/entries.ts'
+import type { SessionStore } from './session/index.ts'
 
 /** A `!` command result that finished while its session could not take a user message yet. */
 export type PendingBashEntry = Omit<
@@ -39,13 +44,28 @@ export function queuePendingBash(
   })
 }
 
-/** Removes and returns the session's queued `!` results; call inside the transaction that appends them. */
-export function takePendingBash(
+/**
+ * Moves the session's queued `!` results into its history in one transaction and returns the
+ * messages the model should see (none for `!!` commands). Returns `[]` when nothing was queued.
+ */
+export function appendPendingBash(
   db: VelaDatabase,
   sessionId: string,
-): PendingBashEntry[] {
-  const list = readPending(db, sessionId)
-  if (list.length > 0)
+  store: SessionStore,
+): ModelMessage[] {
+  return store.runInTransaction(() => {
+    const list = readPending(db, sessionId)
+    if (list.length === 0) return []
     db.run('DELETE FROM kv_meta WHERE key = ?', pendingKey(sessionId))
-  return list
+    return list.flatMap((entry) => {
+      const msg = entry.excludeFromContext
+        ? undefined
+        : ({
+            role: 'user',
+            content: bashExecutionToText(entry as BashExecutionEntry),
+          } satisfies ModelMessage)
+      store.appendBashExecution(entry, msg)
+      return msg ? [msg] : []
+    })
+  })
 }

@@ -34,9 +34,9 @@ async function runDriver(
   options: { registry?: ToolRegistry; onEvent?: VelaEventListener } = {},
 ) {
   const db = openDatabase({ path: ':memory:' })
+  const sessionId = 'drain'
+  const store = new SessionStore(sessionId, db, { ephemeral: true })
   try {
-    const sessionId = 'drain'
-    const store = new SessionStore(sessionId, db, { ephemeral: true })
     const driver = new VelaDriver({
       sessionId,
       db,
@@ -47,6 +47,7 @@ async function runDriver(
     })
     return await driver.run(runOptions)
   } finally {
+    store.releaseTransient()
     db.close()
   }
 }

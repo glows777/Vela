@@ -261,8 +261,8 @@ export async function prepareSessionSetup(params: {
     Boolean(override?.loadUntrustedContextFiles),
     effectiveEnv,
   ])
-  let cachedSnapshot = state.sessionResourceSnapshots.get(sessionId)
-  if (!cachedSnapshot || cachedSnapshot.key !== resourceSnapshotKey) {
+  // Concurrent setups of one session (e.g. overlapping inspections) share one in-flight load.
+  const loadSnapshot = async () => {
     const resources = await loadTrustedRuntimeResources({
       db: state.db,
       agentDir: state.options.agentDir,
@@ -297,14 +297,30 @@ export async function prepareSessionSetup(params: {
         signal,
       })
     }
-    cachedSnapshot = {
-      key: resourceSnapshotKey,
-      resources,
-      projectSettings,
-    }
-    state.sessionResourceSnapshots.set(sessionId, cachedSnapshot)
+    return { resources, projectSettings }
   }
-  const { resources, projectSettings } = cachedSnapshot
+  let cachedSnapshot = state.sessionResourceSnapshots.get(sessionId)
+  let snapshot: Awaited<NonNullable<typeof cachedSnapshot>['load']> | undefined
+  for (let attempt = 0; !snapshot; attempt++) {
+    const shared = cachedSnapshot?.key === resourceSnapshotKey
+    if (!shared) {
+      const entry = { key: resourceSnapshotKey, load: loadSnapshot() }
+      cachedSnapshot = entry
+      state.sessionResourceSnapshots.set(sessionId, entry)
+      entry.load.catch(() => {
+        if (state.sessionResourceSnapshots.get(sessionId) === entry)
+          state.sessionResourceSnapshots.delete(sessionId)
+      })
+    }
+    try {
+      snapshot = await cachedSnapshot!.load
+    } catch (error) {
+      // A shared load can fail because its first caller was cancelled: load again once with our own signal
+      if (!shared || attempt > 0 || signal?.aborted) throw error
+      cachedSnapshot = undefined
+    }
+  }
+  const { resources, projectSettings } = snapshot
   resolvedProjectShellPath = projectSettings?.settings.shellPath
   const effectiveAutoCompaction =
     state.options.explicitAutoCompaction ??

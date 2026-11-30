@@ -12,6 +12,7 @@ import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
 import {
   type FauxRequest,
+  fauxError,
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
@@ -408,4 +409,39 @@ test('an extension tool returning ToolExecutionResult gives the model its text a
   expect(failed!.details).toBeUndefined()
   expect(JSON.stringify(t.model.calls[1]!.prompt)).toContain('Counted 3')
   expect(JSON.stringify(t.model.calls[1]!.prompt)).not.toContain('"n":3')
+})
+
+test('t.messages is the context the model receives, including hook messages', async () => {
+  const t = createTestVela({
+    extensions: [
+      (vela: ExtensionAPI) => {
+        vela.on('before_agent_start', () => ({
+          message: { customType: 'note', content: 'Hook note', display: false },
+        }))
+      },
+      '-builtin:memory',
+    ],
+    responses: [fauxText('ok')],
+  })
+  await t.run('Question')
+  expect(
+    t.messages.map((m) =>
+      typeof m.content === 'string' ? `${m.role}: ${m.content}` : m.role,
+    ),
+  ).toEqual(transcript(t.model.calls[0]!).concat('assistant'))
+})
+
+test("t.run() reports its own prompt's failure, not a queued follow-up's success", async () => {
+  let t!: ReturnType<typeof createTestVela>
+  t = createTestVela({
+    limits: { maxRetries: 0 },
+    responses: [
+      () => {
+        void t.runtime.steer(t.sessionId, 'Follow-up')
+        return fauxError('400 Bad Request')
+      },
+      fauxText('OK'),
+    ],
+  })
+  await expect(t.run('First')).rejects.toThrow('400')
 })

@@ -347,9 +347,7 @@ test("tool messages record each tool's details, so a resumed session can show ed
 
 test('a command that finishes while a tool waits for approval is saved durably and attached after the tool result', async () => {
   const t = createTestVela({
-    responses: [
-      fauxToolCall('bash', { command: 'echo approved-tool' }),
-    ],
+    responses: [fauxToolCall('bash', { command: 'echo approved-tool' })],
     toolApprovalCheck: (toolName) =>
       toolName === 'bash' ? { requireApproval: true } : undefined,
   })

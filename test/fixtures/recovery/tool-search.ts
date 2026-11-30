@@ -71,10 +71,12 @@ try {
   if (mode === 'start') {
     await t.run('Find the lookup tool')
   } else {
-    await t.ready()
+    // Check before t.ready(), which would create the session it is meant to find
+    await t.runtime.ready()
     if (!(await t.runtime.sessions.get(t.sessionId))) {
       throw new Error('No session')
     }
+    await t.ready()
     await t.runtime.recover()
     await t.runtime.waitForIdle(t.sessionId)
     console.log('RECOVERED')

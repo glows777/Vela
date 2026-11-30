@@ -116,13 +116,13 @@ Built-in memory, background and todo tools are enabled by default. Built-in web 
 | Member | Meaning |
 |---|---|
 | `t.runtime`, `t.sessionId` | The `LocalVelaRuntime` and its default session id. |
-| `t.run(input, options?)` | Submits a prompt (or extension `/command`) and waits for the default session to finish. |
+| `t.run(input, options?)` | Submits a prompt (or extension `/command`) and waits for the default session to finish; throws when the run that took this prompt fails, even if a queued follow-up then succeeds. |
 | `t.model` | The faux model (`calls`, `pending()`, `push()`). |
 | `t.events`, `t.deltas`, `t.eventTypes()` | All structured `RuntimeEvent`s, live `StreamDeltaEvent`s, and event types in order. |
 | `t.eventsOf(type)` | Events of one `RuntimeEvent['type']`, typed. |
 | `t.eventsIn(sessionId)` | Events of one session. |
 | `t.clearEvents()` | Forget recorded events and deltas. |
-| `t.streamedText()`, `t.lastAssistantText()`, `t.messages` | Streamed text (`text_delta`), last assistant answer, and branch message history (`t.refreshMessages()` reloads from SQLite). |
+| `t.streamedText()`, `t.lastAssistantText()`, `t.messages` | Streamed text (`text_delta`), last assistant answer, and the branch's model context: the messages the next request sends, including extension custom messages, `!` output and compaction summaries (`t.refreshMessages()` reloads from SQLite). |
 | `t.cwd`, `t.path(rel)`, `t.readFile(rel)`, `t.writeFile(rel, text)` | Files in the temp cwd. |
 | `t.agentDir`, `t.dataDir`, `t.dataPath(rel)`, `t.readData(rel)`, `t.exists(rel)` | Files in the agent data directory (`vela.db`, `memory/`). |
 | `t.cleanup({ keepDir? })` | Dispose the runtime and delete the temp directory. |

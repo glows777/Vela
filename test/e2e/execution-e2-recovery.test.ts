@@ -1461,15 +1461,20 @@ test('session inspection and subsequent wakes share one cached workspace prompt'
   })
   try {
     await t.ready()
-    const first = (
-      await t.runtime.sessions.inspect('inspection', { previewPrompt: true })
-    ).promptSnapshot!
-    const second = (
-      await t.runtime.sessions.inspect('inspection', { previewPrompt: true })
-    ).promptSnapshot!
+    // ready() warmed the cache; drop it so both inspections start cold and concurrently
+    await t.runtime.sessions.configure('inspection', {
+      loadUntrustedContextFiles: true,
+    })
+    loads = 0
+    const [first, second] = (
+      await Promise.all([
+        t.runtime.sessions.inspect('inspection', { previewPrompt: true }),
+        t.runtime.sessions.inspect('inspection', { previewPrompt: true }),
+      ])
+    ).map((inspection) => inspection.promptSnapshot!)
     await t.run('one')
     await t.run('two')
-    expect(first.systemPrompt).toBe(second.systemPrompt)
+    expect(first!.systemPrompt).toBe(second!.systemPrompt)
     expect(t.model.calls[0]!.system).toBe(t.model.calls[1]!.system)
     expect(loads).toBe(1)
   } finally {

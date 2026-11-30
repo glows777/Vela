@@ -67,8 +67,10 @@ export interface DriverSharedState {
     string,
     {
       key: string
-      resources: TrustedRuntimeResources
-      projectSettings?: ProjectSettings
+      load: Promise<{
+        resources: TrustedRuntimeResources
+        projectSettings?: ProjectSettings
+      }>
     }
   >
   activeAbort: Map<string, AbortController>

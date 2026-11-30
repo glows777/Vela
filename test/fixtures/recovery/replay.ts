@@ -56,10 +56,12 @@ try {
   if (mode === 'start') {
     await t.run('Read the resource')
   } else {
-    await t.ready()
+    // Check before t.ready(), which would create the session it is meant to find
+    await t.runtime.ready()
     if (!(await t.runtime.sessions.get(t.sessionId))) {
       throw new Error('Saved session missing')
     }
+    await t.ready()
     await t.runtime.recover()
     await t.runtime.waitForIdle(t.sessionId)
   }
