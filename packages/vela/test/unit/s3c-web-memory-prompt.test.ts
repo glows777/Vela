@@ -13,6 +13,7 @@ import {
   ContextManager,
   createRequestSnapshot,
 } from '../../src/driver/context/manager.ts'
+import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
 import type { ExecutionEnv } from '../../src/driver/execution/types.ts'
 import { createMemoryTool } from '../../src/driver/extensions/memory/tool.ts'
 import {
@@ -27,7 +28,7 @@ import { runtimeToolModifiers } from '../../src/driver/runtime-prompt.ts'
 import { SessionStore } from '../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../src/driver/usage/tracker.ts'
-import { createVela } from '../../src/driver/vela.ts'
+import { createEnvironmentRegistryForTest } from '../../src/runtime/environments.ts'
 import { enqueueInboxEvent } from '../../src/runtime/inbox.ts'
 import {
   EnvironmentRegistry,
@@ -40,6 +41,7 @@ import {
   memorySlug,
   resolveMemoryDirs,
 } from '../../src/runtime/memory/index.ts'
+import { createRuntime } from '../../src/runtime-sdk.ts'
 import { createFauxModel, fauxText } from '../../src/testing/core/index.ts'
 
 const dirs: string[] = []
@@ -158,22 +160,50 @@ test('restricted network mode disables web_fetch/web_search in EnvironmentRegist
   expect(registry.isAvailable('web_fetch')).toBe(false)
   expect(registry.isAvailable('read')).toBe(true)
 
-  const v = createVela({
-    cwd: root,
-    dataDir: join(root, 'data'),
+  const mockEnvs = createEnvironmentRegistryForTest({
+    dataDir: root,
+    environments: {
+      'docker-isolated': {
+        image: 'alpine:latest',
+        network: 'restricted',
+      },
+    },
+    openDocker: async (_cfg, cwd = '/workspace') => {
+      const base = createLocalExecutionEnv({ cwd: root })
+      return Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
+        id: 'docker:isolated',
+        cwd,
+        cleanup: () => base.cleanup(),
+      })
+    },
+    probeAlive: async () => true,
+  })
+  const v = createRuntime({
+    agentDir: join(root, 'data'),
     ephemeralSessions: true,
-    model: createFauxModel({ responses: [fauxText('ok')] }),
-    envNetworkMode: (envName) => (envName === 'local' ? 'restricted' : 'on'),
+    defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
+    environments: mockEnvs,
+    extensions: ['builtin:web'],
+    extensionConfig: { web: { tavilyKey: 'key' } },
+    mcp: false,
+    trustOverride: () => true,
   })
   try {
-    const s = v.session('s1')
-    s.registry.register({
-      name: 'web_fetch',
-      description: 'fetch',
-      inputSchema: webFetchTool.inputSchema,
-      execute: async () => 'ok',
+    await v.ready()
+    const sRestricted = await v.sessions.create({
+      id: 's1',
+      location: { environment: 'docker-isolated', cwd: '/workspace' },
     })
-    expect(s.getActiveTools()).not.toContain('web_fetch')
+    const sLocal = await v.sessions.create({
+      id: 's-local',
+      location: { environment: 'local', cwd: root },
+    })
+    expect(
+      (await v.sessions.inspect(sRestricted.id)).activeTools,
+    ).not.toContain('web_fetch')
+    expect((await v.sessions.inspect(sLocal.id)).activeTools).toContain(
+      'web_fetch',
+    )
   } finally {
     await v.dispose()
   }

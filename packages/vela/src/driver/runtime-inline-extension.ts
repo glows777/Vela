@@ -1,6 +1,7 @@
 import type { ProviderDefinition } from '../providers/models/index.ts'
 import type { RuntimeEventBus } from '../runtime/event-bus.ts'
 import { errorMessage } from '../shared/logger.ts'
+import type { VelaEvent } from './agent/events.ts'
 import type { ExtensionEventName } from './extensions/events.ts'
 import type {
   ExtensionAPI,
@@ -261,6 +262,7 @@ export function createExtensionSessionView(params: {
     override?: string | null,
   ) => string
   onNotify?: (message: string, level: 'info' | 'warning' | 'error') => void
+  onEmit?: (event: VelaEvent) => void
   onSetActiveTools?: (names: string[] | undefined) => void
 }): ExtensionSession & {
   registry: ToolRegistry
@@ -341,6 +343,11 @@ export function createExtensionSessionView(params: {
               toolName: audit.toolName,
               path: audit.path,
             },
+          })
+          params.onEmit?.({
+            type: 'audit',
+            toolName: audit.toolName,
+            path: audit.path,
           })
         }
       }

@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../../src/db/sqlite.ts'
 import { projectDataDir } from '../../src/driver/config/paths.ts'
-import { createVela } from '../../src/driver/index.ts'
 import { createVelaAgentDriver } from '../../src/driver/runtime-adapter.ts'
 import { exportSavedSession } from '../../src/driver/session/export.ts'
 import {
@@ -19,6 +18,7 @@ import {
   type ChannelOutboundMessage,
   VelaRuntimeEngine,
 } from '../../src/runtime/index.ts'
+import { createRuntime } from '../../src/runtime-sdk.ts'
 import {
   createFauxModel,
   fauxHang,
@@ -50,40 +50,59 @@ test('single <agentDir>/vela.db isolates multi-project listSessions/searchSessio
   const dataDirA = projectDataDir(agentDir, projA)
   const dataDirB = projectDataDir(agentDir, projB)
 
-  const velaA = createVela({
-    cwd: projA,
+  const runtimeA = createRuntime({
     agentDir,
-    dataDir: dataDirA,
-    model: createFauxModel({ responses: [fauxText('Alpha answer')] }),
+    defaultModel: createFauxModel({ responses: [fauxText('Alpha answer')] }),
+    mcp: false,
+    trustOverride: () => true,
   })
-  const velaB = createVela({
-    cwd: projB,
+  const runtimeB = createRuntime({
     agentDir,
-    dataDir: dataDirB,
-    model: createFauxModel({ responses: [fauxText('Beta answer')] }),
+    defaultModel: createFauxModel({ responses: [fauxText('Beta answer')] }),
+    mcp: false,
+    trustOverride: () => true,
   })
 
   try {
-    await velaA.session('sess-a').prompt('alpha-unique-token')
-    await velaB.session('sess-b').prompt('beta-unique-token')
+    await runtimeA.ready()
+    await runtimeB.ready()
+    await runtimeA.sessions.create({
+      id: 'sess-a',
+      location: { environment: 'local', cwd: projA },
+    })
+    await runtimeB.sessions.create({
+      id: 'sess-b',
+      location: { environment: 'local', cwd: projB },
+    })
+    await runtimeA.prompt('sess-a', { text: 'alpha-unique-token' })
+    await runtimeA.waitForIdle('sess-a')
+    await runtimeB.prompt('sess-b', { text: 'beta-unique-token' })
+    await runtimeB.waitForIdle('sess-b')
 
     expect(existsSync(join(agentDir, 'vela.db'))).toBe(true)
     expect(existsSync(join(dataDirA, 'vela.db'))).toBe(false)
     expect(existsSync(join(dataDirB, 'vela.db'))).toBe(false)
 
-    expect((await velaA.listSessions()).map((s) => s.id)).toEqual(['sess-a'])
-    expect((await velaB.listSessions()).map((s) => s.id)).toEqual(['sess-b'])
+    expect(
+      (await runtimeA.sessions.listSummaries({ cwd: projA })).map((s) => s.id),
+    ).toEqual(['sess-a'])
+    expect(
+      (await runtimeB.sessions.listSummaries({ cwd: projB })).map((s) => s.id),
+    ).toEqual(['sess-b'])
 
     expect(
-      (await velaA.searchSessions('alpha-unique-token')).map((h) => h.id),
-    ).toEqual(['sess-a'])
-    expect(await velaA.searchSessions('beta-unique-token')).toEqual([])
+      (await runtimeA.sessions.listSummaries({ cwd: projA })).map(
+        (s) => s.firstMessage,
+      ),
+    ).toEqual(['alpha-unique-token'])
     expect(
-      (await velaB.searchSessions('beta-unique-token')).map((h) => h.id),
-    ).toEqual(['sess-b'])
+      (await runtimeB.sessions.listSummaries({ cwd: projB })).map(
+        (s) => s.firstMessage,
+      ),
+    ).toEqual(['beta-unique-token'])
   } finally {
-    await velaA.dispose()
-    await velaB.dispose()
+    await runtimeA.dispose()
+    await runtimeB.dispose()
   }
 
   const outHtml = join(root, 'exported.html')

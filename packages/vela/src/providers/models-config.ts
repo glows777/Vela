@@ -128,7 +128,7 @@ export const BUILTIN_PROVIDERS: Record<string, BuiltinProvider> = {
 
 /**
  * Reads `providers` from `<agentDir>/config.json`, merges it with the built-in providers and
- * returns `providers` for createVela. User-level directory only (projects cannot define providers).
+ * returns `providers` for createRuntime. User-level directory only (projects cannot define providers).
  */
 export function loadModels(options: {
   agentDir: string

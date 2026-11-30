@@ -22,6 +22,23 @@ export function runtimePaths(runtime: string) {
       : selected
   }
   const lark = existsSync(join(runtime, 'test/support/lark.ts'))
+  // The Runtime core runner needs these SDK members; an earlier Runtime SDK (e.g. S3c-2) keeps the historical harness.
+  const runtimeSdkSource = [
+    'packages/vela/src/runtime-sdk.ts',
+    'packages/vela/src/runtime-sdk-types.ts',
+    'packages/vela/dist/runtime-sdk.d.ts',
+    'packages/vela/dist/runtime-sdk-types.d.ts',
+  ]
+    .map((p) => join(runtime, p))
+    .filter((p) => existsSync(p))
+    .map((p) => readFileSync(p, 'utf8'))
+    .join('\n')
+  const hasRuntimeSdk = [
+    /\bready\(\)/,
+    /\bconfigure\(/,
+    /\binspect\(/,
+    /\brunCommand\(/,
+  ].every((member) => member.test(runtimeSdkSource))
   const hasRuntimeLarkAdapter = [
     'packages/vela/src/lark/runtime-adapter.ts',
     'packages/vela/dist/lark/runtime-adapter.js',
@@ -62,6 +79,7 @@ export function runtimePaths(runtime: string) {
     /name:\s*['"]read['"]/.test(readFileSync(fileToolPath, 'utf8'))
   return {
     channelName: lark ? ('lark' as const) : ('feishu' as const),
+    hasRuntimeSdk,
     hasRuntimeLarkAdapter,
     sqliteSessions,
     usesPiCoreToolNames,

@@ -46,20 +46,18 @@ test('a provider-executed search completes in one turn and retains its answer', 
   await t.run('Search for the answer')
   expect(faux.calls).toHaveLength(1)
   expect(JSON.stringify(t.messages)).toContain('The answer is 42.')
-  expect(t.eventsOf('turn_end')[0]?.toolResults).toContainEqual(
+  expect(t.eventsOf('tool_finished')).toContainEqual(
     expect.objectContaining({
-      type: 'tool_result',
       toolCallId: 'search-1',
       toolName: 'web_search',
+      isError: false,
     }),
   )
 })
 
 // Real SDK serialization with a fake transport: no provider request leaves the test.
 test('supported OpenAI Responses requests expose hosted search without independent keys', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const dir = tempDir('vela-native-search-')
@@ -78,7 +76,7 @@ test('supported OpenAI Responses requests expose hosted search without independe
     const t = createTestVela({
       model: 'openai/gpt-5.5',
       providers,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Search for current information')
     expect(requests).toHaveLength(1)
@@ -97,9 +95,7 @@ test('supported OpenAI Responses requests expose hosted search without independe
 })
 
 test('GPT-5 minimal reasoning keeps independent search; higher reasoning uses hosted search', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const dir = tempDir('vela-gpt5-minimal-')
@@ -118,11 +114,13 @@ test('GPT-5 minimal reasoning keeps independent search; higher reasoning uses ho
     const t = createTestVela({
       model: 'openai/gpt-5',
       providers,
-      extensions: [web({ tavilyKey: 'test' })],
+      extensions: ['builtin:web'],
+      extensionConfig: { web: { tavilyKey: 'test' } },
     })
-    t.session.setThinkingLevel('minimal')
+    await t.ready()
+    await t.runtime.sessions.setThinkingLevel(t.sessionId, 'minimal')
     await t.run('First request')
-    t.session.setThinkingLevel('low')
+    await t.runtime.sessions.setThinkingLevel(t.sessionId, 'low')
     await t.run('Second request')
     expect(requests[0]?.tools).toContainEqual(
       expect.objectContaining({ type: 'function', name: 'web_search' }),
@@ -140,9 +138,7 @@ test('GPT-5 minimal reasoning keeps independent search; higher reasoning uses ho
 })
 
 test('Responses model reasoning map to minimal keeps independent search', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const { writeFileSync } = await import('node:fs')
@@ -178,9 +174,11 @@ test('Responses model reasoning map to minimal keeps independent search', async 
         agentDir: dir.path,
         env: { OPENAI_API_KEY: 'test' },
       }),
-      extensions: [web({ tavilyKey: 'test' })],
+      extensions: ['builtin:web'],
+      extensionConfig: { web: { tavilyKey: 'test' } },
     })
-    t.session.setThinkingLevel('low')
+    await t.ready()
+    await t.runtime.sessions.setThinkingLevel(t.sessionId, 'low')
     await t.run('Search')
     expect(requests[0]?.tools).toContainEqual(
       expect.objectContaining({ type: 'function', name: 'web_search' }),
@@ -195,7 +193,6 @@ test('Responses model reasoning map to minimal keeps independent search', async 
 })
 
 test('a tool_search-scoped hook does not disable hosted web_search', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
   const { openai } = await import('@ai-sdk/openai')
   const model = Object.assign(
     createFauxModel({ responses: [fauxText('OK')] }),
@@ -212,7 +209,7 @@ test('a tool_search-scoped hook does not disable hosted web_search', async () =>
   const extension = (vela: ExtensionAPI) => {
     vela.on('tool_call', 'tool_search', () => {})
   }
-  const t = createTestVela({ model, extensions: [web(), extension] })
+  const t = createTestVela({ model, extensions: ['builtin:web', extension] })
   await t.run('Search')
   expect(request?.tools).toContainEqual(
     expect.objectContaining({ type: 'provider', name: 'web_search' }),
@@ -220,7 +217,6 @@ test('a tool_search-scoped hook does not disable hosted web_search', async () =>
 })
 
 test('a web_search-scoped blocking hook prevents hosted search', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
   const { openai } = await import('@ai-sdk/openai')
   const model = Object.assign(
     createFauxModel({ responses: [fauxText('OK')] }),
@@ -237,7 +233,7 @@ test('a web_search-scoped blocking hook prevents hosted search', async () => {
   const extension = (vela: ExtensionAPI) => {
     vela.on('tool_call', 'web_search', () => ({ block: true }))
   }
-  const t = createTestVela({ model, extensions: [web(), extension] })
+  const t = createTestVela({ model, extensions: ['builtin:web', extension] })
   await t.run('Search')
   expect(
     request?.tools?.some(
@@ -247,8 +243,6 @@ test('a web_search-scoped blocking hook prevents hosted search', async () => {
 })
 
 test('default MCP extension does not suppress hosted search', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
-  const { mcp } = await import('../../packages/vela/src/mcp/index.ts')
   const { openai } = await import('@ai-sdk/openai')
   const model = Object.assign(
     createFauxModel({ responses: [fauxText('OK')] }),
@@ -256,7 +250,7 @@ test('default MCP extension does not suppress hosted search', async () => {
       hostedTools: async () => ({ web_search: openai.tools.webSearch({}) }),
     },
   )
-  const t = createTestVela({ model, extensions: [web(), mcp()] })
+  const t = createTestVela({ model, extensions: ['builtin:web'], mcp: true })
   await t.run('Search')
   expect(model.calls[0]?.tools).toContain('web_search')
 })
@@ -267,7 +261,7 @@ test.each([
 ] as const)(
   'search selection $mode selects only an available path',
   async ({ native }) => {
-    const { loadModels, web } = await import(
+    const { loadModels } = await import(
       '../../packages/vela/src/driver/index.ts'
     )
     const { responsesReply } = await import('../support/responses.ts')
@@ -289,7 +283,8 @@ test.each([
       const t = createTestVela({
         model: 'openai/gpt-5.5',
         providers,
-        extensions: [web({ tavilyKey: 'test-tavily' })],
+        extensions: ['builtin:web'],
+        extensionConfig: { web: { tavilyKey: 'test-tavily' } },
         session: { tools: native ? undefined : ['-web_search'] },
       })
       await t.run('Answer OK')
@@ -358,9 +353,7 @@ test('a hosted search does not prevent a local tool from completing its required
 })
 
 test('supported Anthropic Messages requests expose hosted search without independent keys', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { tempDir } = await import('../support/vela.ts')
   const dir = tempDir('vela-anthropic-search-')
   const originalFetch = globalThis.fetch
@@ -416,7 +409,7 @@ test('supported Anthropic Messages requests expose hosted search without indepen
     const t = createTestVela({
       model: 'anthropic/claude-sonnet-4-5',
       providers,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Search for current information')
     expect(requests).toHaveLength(1)
@@ -433,9 +426,7 @@ test('supported Anthropic Messages requests expose hosted search without indepen
 })
 
 test('default Anthropic Opus supports hosted search', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { tempDir } = await import('../support/vela.ts')
   const dir = tempDir('vela-anthropic-search-')
   const originalFetch = globalThis.fetch
@@ -491,7 +482,7 @@ test('default Anthropic Opus supports hosted search', async () => {
     const t = createTestVela({
       model: 'anthropic/claude-opus-4-8',
       providers,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Search for current information')
     expect(requests).toHaveLength(1)
@@ -519,7 +510,7 @@ test.each([
 ])(
   'unsupported $label does not expose hosted search',
   async ({ overrides }) => {
-    const { loadModels, web } = await import(
+    const { loadModels } = await import(
       '../../packages/vela/src/driver/index.ts'
     )
     const { responsesReply } = await import('../support/responses.ts')
@@ -557,7 +548,7 @@ test.each([
       const t = createTestVela({
         model: 'openai/gpt-5.5',
         providers,
-        extensions: [web()],
+        extensions: ['builtin:web'],
       })
       await t.run('Answer OK')
       expect(requests).toHaveLength(1)
@@ -581,7 +572,7 @@ test.each([
 ])(
   '$label does not expose an unapproved hosted search',
   async ({ session }) => {
-    const { loadModels, web } = await import(
+    const { loadModels } = await import(
       '../../packages/vela/src/driver/index.ts'
     )
     const { responsesReply } = await import('../support/responses.ts')
@@ -603,7 +594,7 @@ test.each([
       const t = createTestVela({
         model: 'openai/gpt-5.5',
         providers,
-        extensions: [web()],
+        extensions: ['builtin:web'],
         session,
       })
       await t.run('Answer OK')
@@ -648,18 +639,17 @@ test('provider search sources remain readable in the saved conversation', async 
   }
   const t = createTestVela({ model: faux })
   await t.run('Find the source')
-  expect(JSON.stringify(t.eventsOf('message_update'))).toContain(
+  expect(JSON.stringify(t.eventsOf('message_committed'))).toContain(
     'https://example.com/source',
   )
-  expect(JSON.stringify(t.session.getEntries())).toContain(
-    'https://example.com/source',
-  )
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
+  })
+  expect(JSON.stringify(snap.entries)).toContain('https://example.com/source')
 })
 
 test('OpenAI hosted search stream is processed once and its source is retained', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { tempDir } = await import('../support/vela.ts')
   const dir = tempDir('vela-search-stream-')
   const originalFetch = globalThis.fetch
@@ -720,14 +710,15 @@ test('OpenAI hosted search stream is processed once and its source is retained',
     const t = createTestVela({
       model: 'openai/gpt-5.5',
       providers,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Find example')
     expect(requests).toBe(1)
     expect(t.lastAssistantText()).toContain('Found it.')
-    expect(JSON.stringify(t.session.getEntries())).toContain(
-      'https://example.com/source',
-    )
+    const snap = await t.runtime.sessions.inspect(t.sessionId, {
+      includeEntries: true,
+    })
+    expect(JSON.stringify(snap.entries)).toContain('https://example.com/source')
   } finally {
     globalThis.fetch = originalFetch
     dir.cleanup()
@@ -735,12 +726,11 @@ test('OpenAI hosted search stream is processed once and its source is retained',
 })
 
 test('hosted-only search cannot be executed as a local tool on unsupported models', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
   const { fauxToolCall } = await import(
     '../../packages/vela/src/testing/core/index.ts'
   )
   const t = createTestVela({
-    extensions: [web()],
+    extensions: ['builtin:web'],
     responses: [
       fauxToolCall('web_search', { query: 'example' }),
       fauxText('Done'),
@@ -793,9 +783,15 @@ test('switching providers replays hosted search as readable text without provide
     modelId: 'second',
     responses: [fauxText('Continued.')],
   })
-  const t = createTestVela({ model: first })
+  const t = createTestVela({
+    model: 'p1/first',
+    providers: {
+      p1: { createModel: () => first },
+      p2: { createModel: () => second },
+    },
+  })
   await t.run('Search example')
-  t.session.setModel(second)
+  await t.runtime.sessions.setModel(t.sessionId, 'p2/second')
   await t.run('Continue')
   const request = JSON.stringify(second.calls[0]?.prompt)
   expect(request).toContain('https://example.com/source')
@@ -848,16 +844,22 @@ test('an interrupted hosted search does not leave an orphan result after switchi
     modelId: 'second',
     responses: [fauxText('Continued.')],
   })
-  const t = createTestVela({ model: first })
+  const t = createTestVela({
+    model: 'p1/first',
+    providers: {
+      p1: { createModel: () => first },
+      p2: { createModel: () => second },
+    },
+  })
   await expect(t.run('Search example')).rejects.toThrow('ECONNRESET')
-  expect(t.eventsOf('turn_end')[0]?.toolResults).toContainEqual(
+  expect(t.eventsOf('tool_finished')).toContainEqual(
     expect.objectContaining({
-      type: 'tool_result',
       toolCallId: 'search-1',
       toolName: 'web_search',
+      isError: false,
     }),
   )
-  t.session.setModel(second)
+  await t.runtime.sessions.setModel(t.sessionId, 'p2/second')
   await t.run('Continue')
   const prompt = JSON.stringify(second.calls[0]?.prompt)
   expect(prompt).toContain('https://example.com/source')
@@ -999,7 +1001,6 @@ test('a disconnected hosted search is not retried after the server starts it', a
 })
 
 test('a failed request with hosted search enabled is not automatically resent', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
   const { openai } = await import('@ai-sdk/openai')
   const { fauxError } = await import(
     '../../packages/vela/src/testing/core/index.ts'
@@ -1015,7 +1016,7 @@ test('a failed request with hosted search enabled is not automatically resent', 
   })
   const t = createTestVela({
     model,
-    extensions: [web()],
+    extensions: ['builtin:web'],
     allowPendingResponses: true,
   })
   await expect(t.run('Search')).rejects.toThrow('429')
@@ -1065,7 +1066,6 @@ test('a provider pause resumes the hosted search rather than reporting an empty 
 })
 
 test('a provider hosted-tool declaration keeps its model receiver', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
   const { openai } = await import('@ai-sdk/openai')
   const model = Object.assign(
     createFauxModel({ responses: [fauxText('OK')] }),
@@ -1078,7 +1078,7 @@ test('a provider hosted-tool declaration keeps its model receiver', async () => 
       },
     },
   )
-  const t = createTestVela({ model, extensions: [web()] })
+  const t = createTestVela({ model, extensions: ['builtin:web'] })
   await t.run('Search')
   expect(model.calls[0]?.tools).toContain('web_search')
 })
@@ -1134,12 +1134,18 @@ test('a hosted search result arriving after provider pause remains portable acro
     modelId: 'second',
     responses: [fauxText('Continued.')],
   })
-  const t = createTestVela({ model: first })
+  const t = createTestVela({
+    model: 'p1/first',
+    providers: {
+      p1: { createModel: () => first },
+      p2: { createModel: () => second },
+    },
+  })
   await t.run('Search')
-  expect(JSON.stringify(t.eventsOf('message_end'))).toContain(
+  expect(JSON.stringify(t.eventsOf('message_committed'))).toContain(
     'Search completed.',
   )
-  t.session.setModel(second)
+  await t.runtime.sessions.setModel(t.sessionId, 'p2/second')
   await t.run('Continue')
   const prompt = JSON.stringify(second.calls[0]?.prompt)
   expect(prompt).toContain('https://example.com/source')
@@ -1147,9 +1153,7 @@ test('a hosted search result arriving after provider pause remains portable acro
 })
 
 test('custom Responses provider opts in to hosted search and stateless requests', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const { writeFileSync } = await import('node:fs')
@@ -1188,7 +1192,7 @@ test('custom Responses provider opts in to hosted search and stateless requests'
     const t = createTestVela({
       model: 'gateway/openai/gpt-4.1-mini',
       providers: loadModels({ agentDir: dir.path }),
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Find current information')
     expect(requests[0]?.tools).toContainEqual(
@@ -1205,9 +1209,7 @@ test('custom Responses provider opts in to hosted search and stateless requests'
 })
 
 test('a model-level empty hostedTools list disables provider opt-in', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const { writeFileSync } = await import('node:fs')
@@ -1238,7 +1240,7 @@ test('a model-level empty hostedTools list disables provider opt-in', async () =
     const t = createTestVela({
       model: 'gateway/custom-model',
       providers: loadModels({ agentDir: dir.path }),
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Answer OK')
     expect(
@@ -1253,9 +1255,7 @@ test('a model-level empty hostedTools list disables provider opt-in', async () =
 })
 
 test('custom Anthropic Messages provider sends opt-in hosted search and configured bearer header', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { tempDir } = await import('../support/vela.ts')
   const { writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
@@ -1338,7 +1338,7 @@ test('custom Anthropic Messages provider sends opt-in hosted search and configur
     const t = createTestVela({
       model: 'gateway/anthropic/claude-haiku-4.5',
       providers,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Find current information')
     expect(request?.url).toBe('https://openrouter.ai/api/v1/messages')
@@ -1358,9 +1358,7 @@ test('custom Anthropic Messages provider sends opt-in hosted search and configur
 })
 
 test('hosted-search opt-in rejects a Chat Completions provider', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { tempDir } = await import('../support/vela.ts')
   const { writeFileSync } = await import('node:fs')
   const { join } = await import('node:path')
@@ -1383,7 +1381,7 @@ test('hosted-search opt-in rejects a Chat Completions provider', async () => {
     const t = createTestVela({
       model: 'gateway/model',
       providers: loadModels({ agentDir: dir.path }),
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await expect(t.run('Search')).rejects.toThrow(
       /hosted.*search.*openai-completions/i,
@@ -1420,9 +1418,7 @@ test('malformed hosted-tools configuration is rejected instead of enabling searc
 })
 
 test('model-level hosted search opt-in works when its provider has none', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const { writeFileSync } = await import('node:fs')
@@ -1452,7 +1448,7 @@ test('model-level hosted search opt-in works when its provider has none', async 
     const t = createTestVela({
       model: 'gateway/model',
       providers: loadModels({ agentDir: dir.path }),
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Find current information')
     expect(requests[0]?.tools).toContainEqual(
@@ -1465,9 +1461,7 @@ test('model-level hosted search opt-in works when its provider has none', async 
 })
 
 test('SDK ambient base URL variables do not override Vela model configuration', async () => {
-  const { loadModels, web } = await import(
-    '../../packages/vela/src/driver/index.ts'
-  )
+  const { loadModels } = await import('../../packages/vela/src/driver/index.ts')
   const { responsesReply } = await import('../support/responses.ts')
   const { tempDir } = await import('../support/vela.ts')
   const dir = tempDir('vela-ambient-gateway-')
@@ -1496,7 +1490,7 @@ test('SDK ambient base URL variables do not override Vela model configuration', 
     const t = createTestVela({
       model: 'openai/gpt-5.5',
       providers,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Search')
     expect(url).toBe('https://api.openai.com/v1/responses')
@@ -1569,10 +1563,18 @@ test('compaction archives hosted search results for recovery', async () => {
     'Later question 3',
   ])
     await t.run(input)
-  await t.session.compact()
-  const compaction = t.eventsOf('compaction_end')[0]
-  expect(compaction?.result?.messages).toBeGreaterThanOrEqual(2)
-  expect(JSON.stringify(t.messages)).not.toContain('QUOTE-8675309')
-  expect(JSON.stringify(t.session.getEntries())).toContain('QUOTE-8675309')
-  expect(compaction?.result?.summary).not.toContain('Earlier tool output:')
+  const { contextEntries } = await import(
+    '../../packages/vela/src/driver/diagnostics.ts'
+  )
+  const compacted = await t.runtime.sessions.compact(t.sessionId)
+  const compactionEvent = t.eventsOf('compaction_finished')[0]
+  expect(compactionEvent?.messages).toBeGreaterThanOrEqual(2)
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
+  })
+  expect(JSON.stringify(contextEntries(snap.branch).entries)).not.toContain(
+    'QUOTE-8675309',
+  )
+  expect(JSON.stringify(snap.entries)).toContain('QUOTE-8675309')
+  expect(compacted?.summary).not.toContain('Earlier tool output:')
 })

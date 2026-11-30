@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import z from 'zod'
 import { openDatabase } from '../../../../src/db/index.ts'
-import { agentLoop } from '../../../../src/driver/agent/index.ts'
 import { summarize } from '../../../../src/driver/context/compressor.ts'
 import { createRequestSnapshot } from '../../../../src/driver/context/request.ts'
 import type { ModelMessage } from '../../../../src/driver/messages.ts'
@@ -18,6 +17,7 @@ import {
   ToolExecutionResult,
 } from '../../../../src/driver/tools/types.ts'
 import { TokenTracker } from '../../../../src/driver/usage/tracker.ts'
+import { VelaDriver } from '../../../../src/driver/vela-driver.ts'
 import {
   createFauxModel,
   fauxSummary,
@@ -184,13 +184,24 @@ test('VelaDriver passes the spilled output reference to the next step and accept
   const messages: ModelMessage[] = [
     { role: 'user', content: 'Find the middle evidence' },
   ]
-  await agentLoop({
-    model,
-    systemPrompt: '',
-    toolRegistry: registry,
-    messages,
-    tokenTracker: new TokenTracker(),
-  })
+  const db = openDatabase({ path: ':memory:' })
+  try {
+    const store = new SessionStore('spilled', db, { ephemeral: true })
+    const driver = new VelaDriver({
+      sessionId: 'spilled',
+      db,
+      store,
+      registry,
+      tracker: new TokenTracker(),
+    })
+    await driver.run({
+      model,
+      systemPrompt: '',
+      messages,
+    })
+  } finally {
+    db.close()
+  }
   expect(model.calls).toHaveLength(3)
   expect(JSON.stringify(messages.at(-1))).toContain(
     'Recovered middle evidence.',

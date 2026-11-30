@@ -136,21 +136,6 @@ export class SessionStore {
     }
   }
 
-  get persistencePath(): string {
-    return this.db.path
-  }
-
-  get isMemory(): boolean {
-    return this.db.path === ':memory:'
-  }
-
-  /** Transient tool-result spill directory for ephemeral sessions, deleted on close. */
-  get transientSpillDir(): string | undefined {
-    return this.transientDir
-      ? join(this.transientDir, 'tool-results')
-      : undefined
-  }
-
   /** Deletes transient upload metadata directory (and closes owned DB). */
   releaseTransient(): void {
     const dir = this.transientDir
@@ -359,6 +344,7 @@ export class SessionStore {
           this.leafId,
           context.messages,
           context.ids,
+          this.modelName ?? model,
         )
       : undefined
     return {

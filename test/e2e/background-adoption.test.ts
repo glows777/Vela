@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { background } from '../../packages/vela/src/driver/extensions/background/index.ts'
+import { join } from 'node:path'
 import {
+  fauxHang,
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
@@ -22,19 +23,18 @@ async function until(
   }
 }
 
-/** What a user's keypress does while a run is in progress: the session method, once the call has output. */
+/** What a user's keypress does while a run is in progress: promote foreground once the call has output. */
 async function detachWhenRunning(t: TestVela, toolCallId?: string) {
   await until(
     () =>
-      t
-        .eventsOf('tool_execution_update')
-        .some(
-          (event) =>
-            toolCallId === undefined || event.toolCallId === toolCallId,
-        ),
+      t.deltas.some(
+        (delta) =>
+          delta.type === 'tool_output_delta' &&
+          (toolCallId === undefined || delta.toolCallId === toolCallId),
+      ),
     'the running call to produce output',
   )
-  return t.session.backgroundTasks(toolCallId)
+  return t.runtime.jobs.promoteForeground(t.sessionId, toolCallId)
 }
 
 test('a running bash call moves to the background: the call returns at once, a later turn works, and the exit is its own turn', async () => {
@@ -49,7 +49,6 @@ test('a running bash call moves to the background: the call returns at once, a l
         return fauxText('The command finished.')
       },
     ],
-    extensions: [background()],
   })
   const running = t.run('count the lines')
   expect(await detachWhenRunning(t, 'faux-call-1-1')).toEqual(['bg-1'])
@@ -83,12 +82,14 @@ test('a running bash call moves to the background: the call returns at once, a l
   }
   // The exit is its own turn, carrying the output and the environment's spill file.
   await until(() => t.model.calls.length === 3, 'the exit turn')
-  await until(() => !t.session.isRunning, 'the exit turn to settle')
+  await t.runtime.waitForIdle(t.sessionId)
   const delivery = t.model.calls[2]!.lastUserText
   expect(delivery).toContain('\n19000\n')
   expect(delivery).not.toContain('\n2\n')
   const full = /Full output: (\S+)/.exec(delivery)![1]!
-  expect(full).toStartWith(t.session.registry.spillDir!)
+  expect(full).toStartWith(
+    join(t.dataDir, 'sessions', t.sessionId, 'tool-results'),
+  )
   const log = await Bun.file(full).text()
   expect(log).toStartWith('1\n')
   expect(log).toEndWith('END\n')
@@ -103,34 +104,43 @@ test('moving one call by its tool-call id leaves the other running; moving all t
       ],
       fauxText('Moved one.'),
       (request) => fauxText(request.lastUserText),
+      (request) => fauxText(request.lastUserText),
     ],
-    extensions: [background()],
+    allowPendingResponses: true,
   })
   const running = t.run('start two checks')
   await until(
-    () => t.eventsOf('tool_execution_update').length === 2,
+    () =>
+      new Set(
+        t.deltas.flatMap((d) =>
+          d.type === 'tool_output_delta' ? [d.toolCallId] : [],
+        ),
+      ).size === 2,
     'both calls to produce output',
   )
-  expect(await t.session.backgroundTasks('faux-call-1-1')).toEqual(['bg-1'])
+  expect(
+    await t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-1-1'),
+  ).toEqual(['bg-1'])
   // The other call is still in the foreground, so the turn has not settled yet.
   await Bun.sleep(50)
   expect(t.model.calls).toHaveLength(1)
-  expect(await t.session.backgroundTasks()).toEqual(['bg-2'])
+  expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual(['bg-2'])
   await running
   await until(
     () =>
-      t.session.messages.some(
+      t.messages.some(
         (message) =>
           typeof message.content === 'string' &&
-          message.content.startsWith('Background command bg-1'),
+          message.content.includes('Background command bg-1'),
       ) &&
-      t.session.messages.some(
+      t.messages.some(
         (message) =>
           typeof message.content === 'string' &&
-          message.content.startsWith('Background command bg-2'),
+          message.content.includes('Background command bg-2'),
       ),
     'both exits to arrive',
   )
+  await t.runtime.waitForIdle(t.sessionId)
   const results = t.model.calls[1]!.toolResults
   expect(
     results.find((result) => result.toolCallId === 'faux-call-1-1')!.output,
@@ -150,18 +160,22 @@ test('an unknown tool-call id names the calls that are running', async () => {
       fauxToolCall('bash', { command: 'echo STARTED; sleep 0.5' }),
       fauxText('Done.'),
     ],
-    extensions: [background()],
+    allowPendingResponses: true,
   })
   const running = t.run('start the check')
   await until(
-    () => t.eventsOf('tool_execution_update').length > 0,
+    () => t.deltas.some((d) => d.type === 'tool_output_delta'),
     'the call to produce output',
   )
   // An unknown id is an error that names what is running, and changes nothing.
-  expect(t.session.backgroundTasks('faux-call-9-9')).rejects.toThrow(
+  await expect(
+    t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-9-9'),
+  ).rejects.toThrow(
     'No running bash call with tool call ID faux-call-9-9. Running: faux-call-1-1',
   )
-  expect(await t.session.backgroundTasks('faux-call-1-1')).toEqual(['bg-1'])
+  expect(
+    await t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-1-1'),
+  ).toEqual(['bg-1'])
   await running
 })
 
@@ -172,24 +186,41 @@ test('an aborted run keeps a moved job; closing the session stops it without del
         command: 'echo STARTED; sleep 0.6; echo LATE > late.txt',
       }),
       fauxText('It keeps running.'),
+      fauxHang('Thinking...'),
+      fauxText('Delivered.'),
+      fauxToolCall('bash', {
+        command: 'sleep 10; echo NEVER > never.txt',
+        run_in_background: true,
+      }),
+      fauxText('Started second.'),
     ],
-    extensions: [background()],
     allowPendingResponses: true,
   })
   const running = t.run('start the check')
   expect(await detachWhenRunning(t)).toEqual(['bg-1'])
   await running
-  // Esc: the run ends aborted, which no longer reaches a job the session owns.
-  await t.session.abort()
+  // Stopping a subsequent run by expectedRunId preserves jobs owned by earlier runs.
+  const hung = t.run('follow-up that hangs')
+  await until(
+    () => t.streamedText().includes('Thinking...'),
+    'the follow-up run to stream',
+  )
+  const secondRunId = t.eventsOf('run_started').at(-1)!.runId
+  await t.runtime.stop(t.sessionId, 'interrupt', { expectedRunId: secondRunId })
+  await hung
   await until(() => existsSync(t.path('late.txt')), 'the job to reach its end')
   await until(
-    () => JSON.stringify(t.session.messages).includes('LATE'),
+    () => JSON.stringify(t.messages).includes('late.txt'),
     'the exit delivery',
   )
-  // Closing the session stops what is left, and that exit is not delivered.
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.run('start second job')
+  // Deleting/closing the session stops what is left, and that exit is not delivered.
   const calls = t.model.calls.length
-  await t.session.close()
+  await t.runtime.sessions.delete(t.sessionId)
+  await Bun.sleep(100)
   expect(calls).toBe(t.model.calls.length)
+  expect(existsSync(t.path('never.txt'))).toBe(false)
 })
 
 test('a moved job and a declared job answer background_output the same way and stop without delivering', async () => {
@@ -209,7 +240,6 @@ test('a moved job and a declared job answer background_output the same way and s
       fauxToolCall('background_stop', { id: 'bg-1' }),
       fauxText('Stopped the moved one.'),
     ],
-    extensions: [background()],
     allowPendingResponses: true,
   })
   const running = t.run('start the moved check')
@@ -217,11 +247,14 @@ test('a moved job and a declared job answer background_output the same way and s
   await running
   await t.run('start a declared check')
   // The declared job's first output needs the shell to start, which is real here.
-  const jobs = t.session.registry.background!
-  await until(
-    () => jobs.snapshot('bg-2').output.includes('DECLARED'),
-    'the declared job to print',
-  )
+  await until(async () => {
+    const tasks = await t.runtime.jobs.list(t.sessionId)
+    return Boolean(
+      tasks
+        .find((task) => task.snapshot.id === 'bg-2')
+        ?.snapshot.output.includes('DECLARED'),
+    )
+  }, 'the declared job to print')
   await t.run('read the moved job')
   const moved = t.model.calls.at(-1)!.toolResults[0]!.output
   expect(moved).toStartWith('bg-1 (')
@@ -244,18 +277,31 @@ test('a moved job and a declared job answer background_output the same way and s
 
 test('moving your own `!` command records it as a background command, not a finished one', async () => {
   const t = createTestVela({
-    responses: [(request) => fauxText(request.lastUserText)],
-    extensions: [background()],
+    responses: [
+      (request) => fauxText(request.lastUserText),
+      (request) => fauxText(request.lastUserText),
+    ],
+    allowPendingResponses: true,
   })
-  const entries = async () => t.session.getEntries()
-  const updates: string[] = []
-  const command = t.session.executeBash(
+  await t.ready()
+  const entries = async () =>
+    (await t.runtime.sessions.tree(t.sessionId)).entries
+  const command = t.runtime.sessions.execBash(
+    t.sessionId,
     'echo BASH_STARTED; sleep 0.5; echo BASH_DONE',
-    { onUpdate: (output) => updates.push(output) },
   )
-  await until(() => t.session.isBashRunning, 'the command to start')
-  await until(() => updates.some((output) => output.includes('BASH_STARTED')))
-  expect(await t.session.backgroundTasks()).toEqual(['bg-1'])
+  await until(
+    async () =>
+      (await t.runtime.sessions.inspect(t.sessionId, { includeEntries: false }))
+        .isBashRunning,
+    'the command to start',
+  )
+  await until(() =>
+    t.deltas.some(
+      (d) => d.type === 'bash_output_delta' && d.delta.includes('BASH_STARTED'),
+    ),
+  )
+  expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual(['bg-1'])
   const result = await command
   expect(result.backgroundTaskId).toBe('bg-1')
   expect(result.cancelled).toBe(false)
@@ -275,28 +321,23 @@ test('moving your own `!` command records it as a background command, not a fini
     }),
   ])
   expect(saved[0]!.exitCode).toBeUndefined()
-  expect(saved).not.toContain('BASH_DONE')
+  expect(JSON.stringify(saved)).not.toContain('BASH_DONE\n')
   // The model reads it as a background command whose result is still owed.
   await t.run('what happened?')
-  expect(
-    t.messages.some(
-      (message) =>
-        typeof message.content === 'string' &&
-        message.content.includes(
-          'Command moved to the background with ID bg-1; its result will be reported when it exits.',
-        ),
-    ),
-  ).toBe(true)
+  expect(JSON.stringify(t.model.calls[0]!.prompt)).toContain(
+    'Command moved to the background with ID bg-1; its result will be reported when it exits.',
+  )
   // Its exit is delivered like any other job.
   await until(
     () =>
-      t.session.messages.some(
+      t.messages.some(
         (message) =>
           typeof message.content === 'string' &&
           message.content.startsWith('Background command bg-1 finished'),
       ),
     'the exit delivery',
   )
+  await t.runtime.waitForIdle(t.sessionId)
 })
 
 test('an interrupted run keeps a declared job too, and its exit still arrives', async () => {
@@ -307,21 +348,35 @@ test('an interrupted run keeps a declared job too, and its exit still arrives', 
         run_in_background: true,
       }),
       fauxText('started'),
+      fauxHang('Waiting...'),
       fauxText('The command finished.'),
     ],
-    extensions: [background()],
     allowPendingResponses: true,
   })
   await t.run('start the check')
-  await until(() => t.session.hasWork, 'the job to be tracked')
-  await t.session.abort()
-  // Esc no longer reaches a job the session owns; only close and shutdown stop it.
+  await until(
+    async () =>
+      (await t.runtime.jobs.list(t.sessionId)).some(
+        (j) => j.snapshot.state === 'running',
+      ),
+    'the job to be tracked',
+  )
+  const hung = t.run('follow-up')
+  await until(
+    () => t.streamedText().includes('Waiting...'),
+    'the follow-up run to stream',
+  )
+  const secondRunId = t.eventsOf('run_started').at(-1)!.runId
+  await t.runtime.stop(t.sessionId, 'interrupt', { expectedRunId: secondRunId })
+  await hung
+  // Stopping that follow-up run does not cancel the earlier background job; only close and shutdown stop it.
   await until(() => existsSync(t.path('late.txt')), 'the job to reach its end')
   await until(
-    () => t.model.calls.length === 3,
+    () => t.model.calls.length === 4,
     'the exit turn the abort did not cancel',
   )
-  expect(t.model.calls[2]!.lastUserText).toStartWith(
+  await t.runtime.waitForIdle(t.sessionId)
+  expect(t.model.calls[3]!.lastUserText).toStartWith(
     'Background command bg-1 finished with exit code 0.',
   )
 })
@@ -334,19 +389,26 @@ test('two overlapping requests never move the same call twice', async () => {
         fauxToolCall('bash', { command: 'echo SECOND; sleep 0.5' }),
       ],
       (request) => fauxText(request.lastUserText),
+      (request) => fauxText(request.lastUserText),
+      (request) => fauxText(request.lastUserText),
     ],
-    extensions: [background()],
     allowPendingResponses: true,
   })
   const running = t.run('start two checks')
   await until(
-    () => t.eventsOf('tool_execution_update').length === 2,
+    () =>
+      new Set(
+        t.deltas.flatMap((d) =>
+          d.type === 'tool_output_delta' ? [d.toolCallId] : [],
+        ),
+      ).size === 2,
     'both calls to produce output',
   )
-  // RPC dispatch allows overlapping requests: the first takes everything, and while it is
-  // awaiting the first start record, a second one targets the call it has not reached yet.
-  const all = t.session.backgroundTasks()
-  const targeted = t.session.backgroundTasks('faux-call-1-2')
+  const all = t.runtime.jobs.promoteForeground(t.sessionId)
+  const targeted = t.runtime.jobs.promoteForeground(
+    t.sessionId,
+    'faux-call-1-2',
+  )
   const results = await Promise.allSettled([targeted, all])
   const ids = results.flatMap((result) =>
     result.status === 'fulfilled' ? result.value : [],
@@ -358,27 +420,31 @@ test('two overlapping requests never move the same call twice', async () => {
   await until(
     () =>
       ['bg-1', 'bg-2'].every((id) =>
-        t.session.messages.some(
+        t.messages.some(
           (message) =>
             typeof message.content === 'string' &&
-            message.content.startsWith(`Background command ${id}`),
+            message.content.includes(`Background command ${id}`),
         ),
       ),
     'one exit per job',
   )
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.refreshMessages()
   // Each job delivered once, so no process was handed over twice.
   expect(
-    t.session.messages.filter(
+    t.messages.filter(
       (message) =>
+        message.role === 'user' &&
         typeof message.content === 'string' &&
-        message.content.startsWith('Background command bg-1'),
+        message.content.includes('Background command bg-1'),
     ),
   ).toHaveLength(1)
   expect(
-    t.session.messages.filter(
+    t.messages.filter(
       (message) =>
+        message.role === 'user' &&
         typeof message.content === 'string' &&
-        message.content.startsWith('Background command bg-2'),
+        message.content.includes('Background command bg-2'),
     ),
   ).toHaveLength(1)
 })
@@ -386,17 +452,26 @@ test('two overlapping requests never move the same call twice', async () => {
 test('a `!!` command stays in the foreground, so its output never reaches the model', async () => {
   const t = createTestVela({
     responses: [(request) => fauxText(request.lastUserText)],
-    extensions: [background()],
   })
-  const updates: string[] = []
-  const command = t.session.executeBash('echo SECRET; sleep 0.3', {
-    excludeFromContext: true,
-    onUpdate: (output) => updates.push(output),
-  })
-  await until(() => t.session.isBashRunning, 'the command to start')
-  await until(() => updates.some((output) => output.includes('SECRET')))
+  await t.ready()
+  const command = t.runtime.sessions.execBash(
+    t.sessionId,
+    'echo SECRET; sleep 0.3',
+    { excludeFromContext: true },
+  )
+  await until(
+    async () =>
+      (await t.runtime.sessions.inspect(t.sessionId, { includeEntries: false }))
+        .isBashRunning,
+    'the command to start',
+  )
+  await until(() =>
+    t.deltas.some(
+      (d) => d.type === 'bash_output_delta' && d.delta.includes('SECRET'),
+    ),
+  )
   // Moving everything skips it: a job's exit is delivered to the model, which `!!` promised not to do.
-  expect(await t.session.backgroundTasks()).toEqual([])
+  expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual([])
   expect(await command).toMatchObject({ cancelled: false, exitCode: 0 })
   await t.run('hello')
   // No job was created, so no exit turn; the exclusion keeps the output out of the context.
@@ -411,28 +486,33 @@ test('moving everything leaves a `!!` behind and takes the model call beside it'
       fauxText('moved'),
       fauxText('finished'),
     ],
-    extensions: [background()],
     allowPendingResponses: true,
   })
-  const updates: string[] = []
-  const own = t.session.executeBash('echo SECRET; sleep 0.4', {
-    excludeFromContext: true,
-    onUpdate: (output) => updates.push(output),
-  })
-  await until(() => updates.some((output) => output.includes('SECRET')))
+  await t.ready()
+  const own = t.runtime.sessions.execBash(
+    t.sessionId,
+    'echo SECRET; sleep 0.4',
+    { excludeFromContext: true },
+  )
+  await until(() =>
+    t.deltas.some(
+      (d) => d.type === 'bash_output_delta' && d.delta.includes('SECRET'),
+    ),
+  )
   const running = t.run('start the check')
   await until(
-    () => t.eventsOf('tool_execution_update').length > 0,
+    () => t.deltas.some((d) => d.type === 'tool_output_delta'),
     'the tool call to produce output',
   )
   // Only the model-issued call moves; the user's excluded command keeps its own result.
-  expect(await t.session.backgroundTasks()).toEqual(['bg-1'])
+  expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual(['bg-1'])
   await running
   expect(await own).toMatchObject({ cancelled: false, exitCode: 0 })
   await until(
     () => JSON.stringify(t.messages).includes('Background command bg-1'),
     'the moved job exit',
   )
+  await t.runtime.waitForIdle(t.sessionId)
   expect(t.model.calls[1]!.toolResults[0]!.output).toContain(
     'Command was manually moved to the background with ID: bg-1.',
   )
@@ -447,7 +527,6 @@ test('cancelling a `!` command while `session_start` is suspended returns at onc
   const t = createTestVela({
     responses: [(request) => fauxText(request.lastUserText)],
     extensions: [
-      background(),
       function slowStart(api) {
         api.on('session_start', async () => {
           entered.resolve()
@@ -457,22 +536,31 @@ test('cancelling a `!` command while `session_start` is suspended returns at onc
     ],
     allowPendingResponses: true,
   })
-  const command = t.session.executeBash('echo LATE > late.txt')
+  await t.ready()
+  const command = t.runtime.sessions.execBash(
+    t.sessionId,
+    'echo LATE > late.txt',
+  )
   await entered.promise
   await Bun.sleep(20)
-  t.session.abortBash()
+  await t.runtime.sessions.abortBash(t.sessionId)
   // The hook is still suspended; cancelling must not wait for it.
   const result = await Promise.race([
     command,
     Bun.sleep(1000).then(() => 'hung' as const),
   ])
   expect(result).toMatchObject({ cancelled: true, exitCode: undefined })
-  expect(t.session.isBashRunning).toBe(false)
-  expect(t.exists('late.txt')).toBe(false)
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId, { includeEntries: false }))
+      .isBashRunning,
+  ).toBe(false)
+  expect(existsSync(t.path('late.txt'))).toBe(false)
   release.resolve()
   // The session's own startup still finishes, so the next command runs normally.
-  await t.session.backgroundTasks().catch(() => {})
-  expect(await t.session.executeBash('echo AFTER')).toMatchObject({
+  await t.runtime.jobs.promoteForeground(t.sessionId).catch(() => {})
+  expect(
+    await t.runtime.sessions.execBash(t.sessionId, 'echo AFTER'),
+  ).toMatchObject({
     output: 'AFTER',
     cancelled: false,
   })

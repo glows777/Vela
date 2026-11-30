@@ -23,7 +23,6 @@ import {
   type SessionSummary,
 } from './entries.ts'
 import type { LoadedSessionContext } from './options.ts'
-import { type SessionSearchHit, searchSessionText } from './search.ts'
 
 export interface SessionListFilter {
   projectId?: string
@@ -124,54 +123,6 @@ export function listSessionSummariesFromDb(
   return summaries
 }
 
-export function setSavedSessionArchivedInDb(
-  db: VelaDatabase,
-  sessionId: string,
-  archived: boolean,
-): boolean {
-  const existing = db.get<{ archived: number }>(
-    'SELECT archived FROM sessions WHERE id = ?',
-    sessionId,
-  )
-  const hasMessages = db.get<{ n: number }>(
-    'SELECT count(*) AS n FROM vela_messages WHERE session_id = ?',
-    sessionId,
-  )?.n
-  if (!existing || !hasMessages) {
-    throw new Error(`Session ${sessionId} has nothing saved to archive`)
-  }
-  const flag = archived ? 1 : 0
-  if (existing.archived === flag) return false
-  db.run(
-    'UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?',
-    flag,
-    new Date().toISOString(),
-    sessionId,
-  )
-  return true
-}
-
-export function searchSessionsInDb(
-  db: VelaDatabase,
-  query: string,
-  includeArchived: boolean,
-  filter?: SessionListFilter,
-): SessionSearchHit[] {
-  const text = query.trim()
-  if (!text) return []
-  const hits: SessionSearchHit[] = []
-  for (const summary of listSessionSummariesFromDb(
-    db,
-    includeArchived,
-    filter,
-  )) {
-    const entries = loadAllSessionRows(db, summary.id).map(rowToEntry)
-    const match = entries.length ? searchSessionText(entries, text) : undefined
-    if (match) hits.push({ id: summary.id, match })
-  }
-  return hits
-}
-
 export interface HydratedSavedSession {
   entries: SessionEntry[]
   seq: number
@@ -258,6 +209,7 @@ export function loadSavedSessionFromDb(
     activeIds,
     context.messages,
     context.ids,
+    meta.model,
   )
   const entryModel = new Map<string, string>()
   const entryThinking = new Map<string, ThinkingLevel>()

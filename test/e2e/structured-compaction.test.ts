@@ -34,6 +34,12 @@ Keep the failure reason.
 
 const replies = () => Array.from({ length: 4 }, () => fauxText('noted'))
 
+async function activeSummary(t: ReturnType<typeof createTestVela>) {
+  const { branch } = await t.runtime.sessions.tree(t.sessionId)
+  const comp = [...branch].reverse().find((e) => e.type === 'compaction')
+  return comp?.type === 'compaction' ? comp.summary : ''
+}
+
 test('free-text checkpoint appends tool-derived file lists and reaches a resumed where-were-we turn', async () => {
   const t = createTestVela({
     files: { 'alpha.txt': 'alpha', 'beta.txt': 'beta' },
@@ -58,8 +64,11 @@ test('free-text checkpoint appends tool-derived file lists and reaches a resumed
   })
   await t.run('Check alpha and beta, keep the reason beta failed.')
   for (let i = 0; i < 3; i++) await t.run(`Recent question ${i}`)
-  await t.session.compact('Keep the beta failure and what to do next')
-  const summary = t.session.contextManager.state.summary
+  await t.runtime.sessions.compact(
+    t.sessionId,
+    'Keep the beta failure and what to do next',
+  )
+  const summary = await activeSummary(t)
   expect(summary).toContain(checkpoint)
   expect(summary).toContain('<read-files>\nalpha.txt\n</read-files>')
   expect(summary).toContain(
@@ -78,8 +87,8 @@ test('free-text checkpoint appends tool-derived file lists and reaches a resumed
   // Recompact after another turn: prior files are still computed from recorded calls.
   await t.run('Keep going')
   t.model.pushGenerate(fauxText(checkpoint))
-  await t.session.compact()
-  const again = t.session.contextManager.state.summary
+  await t.runtime.sessions.compact(t.sessionId)
+  const again = await activeSummary(t)
   expect(again).toContain('<read-files>\nalpha.txt\n</read-files>')
   expect(again).toContain(
     '<modified-files>\nbeta.txt\nreport.txt\n</modified-files>',
@@ -89,7 +98,7 @@ test('free-text checkpoint appends tool-derived file lists and reaches a resumed
     cwd: t.cwd,
     responses: [fauxText('Repair beta next.')],
   })
-  expect(await resumed.session.resume()).toBe(true)
+  await resumed.ready()
   await resumed.run('where were we?')
   const request = resumed.model.calls[0]!
   expect(request.lastUserText).toBe('where were we?')
@@ -121,22 +130,25 @@ for (const nestedBranch of [false, true]) {
       ],
     })
     await t.run('Write x.txt')
-    const rootQuestion = t.session
-      .getEntries()
-      .find((entry) => entry.type === 'message')!
-    await t.session.navigateTree(rootQuestion.id, { summarize: true })
-    const branchSummary = t.session
-      .getEntries()
-      .find((entry) => entry.type === 'branch_summary')!
+    const rootQuestion = (
+      await t.runtime.sessions.tree(t.sessionId)
+    ).entries.find((entry) => entry.type === 'message')!
+    await t.runtime.sessions.navigateTree(t.sessionId, rootQuestion.id, {
+      summarize: true,
+    })
+    const branchSummary = (
+      await t.runtime.sessions.tree(t.sessionId)
+    ).entries.find((entry) => entry.type === 'branch_summary')!
     expect(
       branchSummary.type === 'branch_summary' && branchSummary.summary,
     ).toContain('<modified-files>\nx.txt\n</modified-files>')
     if (nestedBranch) {
       await t.run('Read reference.txt')
       // Leaving the new branch must carry the file calls behind its earlier summary too.
-      await t.session.navigateTree(rootQuestion.id, { summarize: true })
-      const latest = t.session
-        .getEntries()
+      await t.runtime.sessions.navigateTree(t.sessionId, rootQuestion.id, {
+        summarize: true,
+      })
+      const latest = (await t.runtime.sessions.tree(t.sessionId)).entries
         .filter((entry) => entry.type === 'branch_summary')
         .at(-1)!
       expect(latest.type === 'branch_summary' && latest.summary).toContain(
@@ -151,18 +163,18 @@ for (const nestedBranch of [false, true]) {
       ],
       generate: [fauxText(checkpoint), fauxText(checkpoint)],
     })
-    expect(await resumed.session.resume()).toBe(true)
+    await resumed.ready()
     for (let i = 0; i < 3; i++) await resumed.run(`Recent question ${i}`)
-    await resumed.session.compact()
-    const first = resumed.session.contextManager.state.summary
+    await resumed.runtime.sessions.compact(resumed.sessionId)
+    const first = await activeSummary(resumed)
     expect(first).toContain('<modified-files>\nx.txt\n</modified-files>')
     if (nestedBranch)
       expect(first).toContain('<read-files>\nreference.txt\n</read-files>')
     expect(first).not.toContain('Earlier tool output:')
     // A compaction entry must keep the branch-summary provenance on the next compaction.
     await resumed.run('Continue')
-    await resumed.session.compact()
-    expect(resumed.session.contextManager.state.summary).toContain(
+    await resumed.runtime.sessions.compact(resumed.sessionId)
+    expect(await activeSummary(resumed)).toContain(
       '<modified-files>\nx.txt\n</modified-files>',
     )
     await resumed.run('where were we?')
@@ -186,30 +198,38 @@ for (const copy of ['clone', 'fork'] as const) {
       generate: [fauxText(checkpoint)],
     })
     await t.run('Read reference and write x.txt')
-    const root = t.session.getEntries().find((e) => e.type === 'message')!
-    await t.session.navigateTree(root.id, { summarize: true })
+    const root = (await t.runtime.sessions.tree(t.sessionId)).entries.find(
+      (e) => e.type === 'message',
+    )!
+    await t.runtime.sessions.navigateTree(t.sessionId, root.id, {
+      summarize: true,
+    })
     await t.run('Continue on this branch')
     await t.run('Fork here')
-    const question = t.session
-      .getEntries()
-      .find((e) => e.type === 'message' && e.message.content === 'Fork here')!
-    if (copy === 'clone') await t.session.clone({ sessionId: 'copied' })
-    else await t.session.fork(question.id, { sessionId: 'copied' })
+    const question = (await t.runtime.sessions.tree(t.sessionId)).entries.find(
+      (e) => e.type === 'message' && e.message.content === 'Fork here',
+    )!
+    if (copy === 'clone')
+      await t.runtime.sessions.clone(t.sessionId, { sessionId: 'copied' })
+    else
+      await t.runtime.sessions.fork(t.sessionId, question.id, {
+        sessionId: 'copied',
+      })
     const resumed = createTestVela({
       cwd: t.cwd,
       sessionId: 'copied',
       responses: [...replies(), fauxText('continue with x.txt')],
       generate: [fauxText(checkpoint), fauxText(checkpoint)],
     })
-    expect(await resumed.session.resume()).toBe(true)
+    await resumed.ready()
     for (let i = 0; i < 3; i++) await resumed.run(`Recent ${i}`)
-    await resumed.session.compact()
+    await resumed.runtime.sessions.compact(resumed.sessionId)
     await resumed.run('Continue')
-    await resumed.session.compact()
-    expect(resumed.session.contextManager.state.summary).toContain(
+    await resumed.runtime.sessions.compact(resumed.sessionId)
+    expect(await activeSummary(resumed)).toContain(
       '<read-files>\nreference.txt\n</read-files>',
     )
-    expect(resumed.session.contextManager.state.summary).toContain(
+    expect(await activeSummary(resumed)).toContain(
       '<modified-files>\nx.txt\n</modified-files>',
     )
     await resumed.run('where were we?')
@@ -241,14 +261,16 @@ for (const [label, response, error] of [
     const t = createTestVela({ responses: replies(), generate: [response] })
     for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
     const messages = JSON.stringify(t.messages)
-    const entries = t.session.getEntries()
+    const { entries } = await t.runtime.sessions.tree(t.sessionId)
     const saved = entries.length
-    await expect(t.session.compact()).rejects.toThrow(error)
+    await expect(t.runtime.sessions.compact(t.sessionId)).rejects.toThrow(error)
+    await t.refreshMessages()
     expect(JSON.stringify(t.messages)).toBe(messages)
-    expect(t.session.getEntries()).toEqual(entries)
-    expect(t.session.getEntries()).toHaveLength(saved)
-    expect(t.session.contextManager.state.summary).toBe('')
-    expect(t.eventsOf('compaction_end').at(-1)).toMatchObject({
+    const after = (await t.runtime.sessions.tree(t.sessionId)).entries
+    expect(after).toEqual(entries)
+    expect(after).toHaveLength(saved)
+    expect(await activeSummary(t)).toBe('')
+    expect(t.eventsOf('compaction_failed').at(-1)).toMatchObject({
       reason: 'manual',
       aborted: false,
       willRetry: false,
@@ -260,7 +282,7 @@ for (const [label, response, error] of [
   })
 }
 
-test('interrupting a summary preserves history and a later prompt still works', async () => {
+test('interrupting an overflow summary preserves history and a later prompt still works', async () => {
   let started!: () => void
   let release!: () => void
   const generating = new Promise<void>((resolve) => {
@@ -270,7 +292,11 @@ test('interrupting a summary preserves history and a later prompt still works', 
     release = resolve
   })
   const model = createFauxModel({
-    responses: [...replies(), fauxText('continued')],
+    responses: [
+      ...replies(),
+      fauxError('400 prompt is too long: 250000 tokens > 200000 maximum'),
+      fauxText('continued'),
+    ],
     generate: [fauxText(checkpoint)],
   })
   const generate = model.doGenerate.bind(model)
@@ -281,18 +307,19 @@ test('interrupting a summary preserves history and a later prompt still works', 
   }
   const t = createTestVela({ model })
   for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
-  const messages = JSON.stringify(t.messages)
-  const saved = t.session.getEntries()
-  const compacting = t.session.compact()
-  const rejected = compacting.catch((error: unknown) => error)
+  const saved = (await t.runtime.sessions.tree(t.sessionId)).entries
+  const running = t.run('overflow turn')
   await generating
-  const aborting = t.session.abort()
+  const stopping = t.runtime.stop(t.sessionId)
   release()
-  await aborting
-  expect(await rejected).toBeInstanceOf(Error)
-  expect(JSON.stringify(t.messages)).toBe(messages)
-  expect(t.session.getEntries()).toEqual(saved)
-  expect(t.eventsOf('compaction_end').at(-1)).toMatchObject({
+  await stopping
+  await running
+  // Only the interrupted turn's user message was added; no partial compaction entry was written
+  expect(await activeSummary(t)).toBe('')
+  expect(
+    (await t.runtime.sessions.tree(t.sessionId)).entries.slice(0, saved.length),
+  ).toEqual(saved)
+  expect(t.eventsOf('compaction_failed').at(-1)).toMatchObject({
     aborted: true,
     willRetry: false,
   })
@@ -317,7 +344,9 @@ for (const mode of ['manual', 'threshold', 'overflow', 'branch'] as const) {
               ),
             ]
           : []),
-        fauxText('continued'),
+        ...(mode === 'threshold' || mode === 'overflow'
+          ? [fauxText('continued')]
+          : []),
       ],
       generate: [fauxText(checkpoint)],
     })
@@ -341,20 +370,24 @@ for (const mode of ['manual', 'threshold', 'overflow', 'branch'] as const) {
     })
     for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
     if (mode === 'threshold') {
-      // The provider size is what determines when the next turn compacts.
+      // Post-turn threshold auto-compaction ran at the end of turn 4; next turn continues cleanly.
       await t.run('continue')
-    } else if (mode === 'overflow') await t.run('continue')
-    else if (mode === 'branch') {
-      const target = t.session
-        .getEntries()
-        .find((entry) => entry.type === 'message')!
-      await t.session.navigateTree(target.id, { summarize: true })
-    } else await t.session.compact()
+    } else if (mode === 'overflow') {
+      await t.run('continue')
+    } else if (mode === 'branch') {
+      const target = (await t.runtime.sessions.tree(t.sessionId)).entries.find(
+        (entry) => entry.type === 'message',
+      )!
+      await t.runtime.sessions.navigateTree(t.sessionId, target.id, {
+        summarize: true,
+      })
+    } else {
+      await t.runtime.sessions.compact(t.sessionId)
+    }
     expect(outputLimit).toBe(8192)
     expect(model.calls.filter((call) => call.kind === 'generate')).toHaveLength(
       1,
     )
-    // Custom model's queue is checked directly because t.model is only the default faux.
-    expect(t.eventsOf('compaction_end').at(-1)?.errorMessage).toBeUndefined()
+    expect(t.eventsOf('compaction_failed')).toEqual([])
   })
 }

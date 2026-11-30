@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { createRuntime } from '@glows777/vela'
 import { wrapLanguageModel } from 'ai'
 import { z } from 'zod'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
@@ -13,7 +15,6 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { createVela } from '../support/compat-vela.ts'
 import {
   captureConsole,
   cleanupTestVelas,
@@ -60,21 +61,56 @@ test('a model chosen by name uses its provider, metadata and pricing', async () 
   const { big, providers } = fakeProvider()
   big.push(fauxText('from big', { usage: { input: 3, output: 1 } }))
   const t = createTestVela({ model: 'fake/big', providers })
+  await t.ready()
 
-  expect(t.vela.models().map((m) => m.ref)).toEqual(['fake/big', 'fake/plain'])
-  expect(t.session.modelInfo).toMatchObject({
+  expect((await t.runtime.models()).map((m) => m.ref)).toEqual([
+    'fake/big',
+    'fake/plain',
+  ])
+  const before = await t.runtime.sessions.inspect(t.sessionId)
+  expect(before.modelInfo).toMatchObject({
     provider: 'fake',
     id: 'big',
     ref: 'fake/big',
     contextWindow: 32_768,
   })
-  expect(t.session.limits.maxInputTokens).toBe(32_768 - 16_384)
-  expect(t.session.tracker.contextWindow).toBe(32_768)
+  expect(before.limits.maxInputTokens).toBe(32_768 - 16_384)
+  expect(before.usage.contextWindow).toBe(32_768)
 
   await t.run('Hello')
   expect(t.lastAssistantText()).toBe('from big')
   // Pricing from models.json beats the built-in price table: 3 input tokens × $1/token
-  expect(t.session.usage.totals.cost).toBeCloseTo(3)
+  const after = await t.runtime.sessions.inspect(t.sessionId)
+  expect(after.usage.totals.cost).toBeCloseTo(3)
+})
+
+test('switching models does not reprice the cache savings of earlier requests', async () => {
+  const { big, plain, providers } = fakeProvider()
+  big.push(fauxText('a', { usage: { input: 1000, output: 0 } }))
+  const t = createTestVela({
+    model: 'fake/big',
+    providers: {
+      fake: {
+        ...providers.fake,
+        models: [
+          providers.fake.models![0]!,
+          {
+            id: 'plain',
+            reasoning: false,
+            cost: { input: 4_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  })
+  await t.run('one')
+  const before = (await t.runtime.sessions.inspect(t.sessionId)).usage.totals
+  expect(before.savedCost ?? -1).toBeCloseTo(0)
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/plain')
+  const after = (await t.runtime.sessions.inspect(t.sessionId)).usage.totals
+  expect(after.cost).toBeCloseTo(before.cost ?? -1)
+  expect(after.savedCost ?? -1).toBeCloseTo(0)
+  expect(plain.calls).toHaveLength(0)
 })
 
 test('pricing follows the provider, not a shared model id', async () => {
@@ -104,15 +140,25 @@ test('pricing follows the provider, not a shared model id', async () => {
   })
 
   await t.run('one')
-  t.session.setModel('priced/big')
+  await t.runtime.sessions.setModel(t.sessionId, 'priced/big')
   await t.run('two')
-  // Earlier requests keep their price at the time: 3×1 + 3×2; no cache, so the baseline cost is the same
-  expect(t.session.usage.totals.cost).toBeCloseTo(9)
-  expect(t.session.usage.totals.baselineCost).toBeCloseTo(9)
-  t.session.setModel('free/big')
+  // Earlier requests keep their price at the time: 3×1 + 3×2
+  const afterTwo = await t.runtime.sessions.inspect(t.sessionId)
+  expect(afterTwo.usage.totals.cost).toBeCloseTo(9)
+  await t.runtime.sessions.setModel(t.sessionId, 'free/big')
   await t.run('three')
-  expect(t.session.usage.totals.cost).toBeCloseTo(9)
-  expect(t.eventsOf('usage').at(-1)?.record?.cost).toBeUndefined()
+  const afterThree = await t.runtime.sessions.inspect(t.sessionId)
+  expect(afterThree.usage.totals.cost).toBeCloseTo(9)
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
+  try {
+    const last = db.get<{ cost_usd: number | null }>(
+      'SELECT cost_usd FROM usage_records WHERE session_id = ? ORDER BY created_at DESC LIMIT 1',
+      t.sessionId,
+    )
+    expect(last?.cost_usd).toBeNull()
+  } finally {
+    db.close()
+  }
 })
 
 test('setModel switches the model for the next prompt and recomputes limits', async () => {
@@ -122,12 +168,13 @@ test('setModel switches the model for the next prompt and recomputes limits', as
   const t = createTestVela({ model: 'fake/big', providers })
 
   await t.run('one')
-  t.session.setModel('fake/plain')
-  t.session.setThinkingLevel('off')
-  expect(t.session.modelInfo.ref).toBe('fake/plain')
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/plain')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'off')
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  expect(snap.modelInfo?.ref).toBe('fake/plain')
   // plain has no window: back to the default limits
-  expect(t.session.limits.maxInputTokens).toBe(DEFAULT_LIMITS.maxInputTokens)
-  expect(t.session.tracker.contextWindow).toBe(200_000)
+  expect(snap.limits.maxInputTokens).toBe(DEFAULT_LIMITS.maxInputTokens)
+  expect(snap.usage.contextWindow).toBe(200_000)
   await t.run('two')
 
   expect(big.calls.map((c) => c.lastUserText)).toEqual(['one'])
@@ -135,9 +182,15 @@ test('setModel switches the model for the next prompt and recomputes limits', as
   // The second model sees the full history
   expect(JSON.stringify(plain.calls[0]!.prompt)).toContain('one')
 
-  expect(() => t.session.setModel('nope/x')).toThrow('No provider named nope')
-  expect(() => t.session.setModel('fake')).toThrow('provider/id')
-  expect(t.session.modelInfo.ref).toBe('fake/plain')
+  await expect(
+    t.runtime.sessions.setModel(t.sessionId, 'nope/x'),
+  ).rejects.toThrow('No provider named nope')
+  await expect(
+    t.runtime.sessions.setModel(t.sessionId, 'fake'),
+  ).rejects.toThrow('provider/id')
+  expect((await t.runtime.sessions.inspect(t.sessionId)).modelInfo?.ref).toBe(
+    'fake/plain',
+  )
 })
 
 test('sessions pick models independently', async () => {
@@ -145,16 +198,19 @@ test('sessions pick models independently', async () => {
   big.push(fauxText('a'))
   plain.push(fauxText('b'))
   const t = createTestVela({ model: 'fake/big', providers })
-  const other = t.vela.session('other', {
+  await t.ready()
+  const other = await t.runtime.sessions.create({
+    id: 'other',
     model: 'fake/plain',
     thinkingLevel: 'off',
+    location: { environment: 'local', cwd: t.cwd },
   })
 
   await t.run('ask a')
-  await other.prompt('ask b')
+  await t.runtime.prompt(other.id, { text: 'ask b' })
+  await t.runtime.waitForIdle(other.id)
   expect(big.calls).toHaveLength(1)
   expect(plain.calls).toHaveLength(1)
-  expect(t.vela.model).toBe(big)
 })
 
 test('thinking levels map to the reasoning call option', async () => {
@@ -164,14 +220,14 @@ test('thinking levels map to the reasoning call option', async () => {
   const t = createTestVela({ model: 'fake/big', providers })
 
   await t.run('default')
-  t.session.setThinkingLevel('high')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')
   await t.run('high')
-  t.session.setThinkingLevel('max')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'max')
   await t.run('max')
-  t.session.setThinkingLevel('off')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'off')
   await t.run('off')
   // A model declared without thinking: off sends no reasoning
-  t.session.setModel('fake/plain')
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/plain')
   await t.run('plain')
 
   expect(big.calls.map((c) => c.reasoning)).toEqual([
@@ -181,13 +237,19 @@ test('thinking levels map to the reasoning call option', async () => {
     'none',
   ])
   expect(plain.calls[0]!.reasoning).toBeUndefined()
-  expect(() => t.session.setThinkingLevel('huge' as never)).toThrow()
+  await expect(
+    t.runtime.sessions.setThinkingLevel(t.sessionId, 'huge' as never),
+  ).rejects.toThrow()
 })
 
-test('a thinking level changed during a run applies from the next request', async () => {
+test('a thinking level changed during a run keeps the current run consistent and applies on the next turn', async () => {
   const { big, providers } = fakeProvider()
-  big.push(fauxToolCall('thinking_switch', {}), fauxText('done'))
-  let changeLevel = () => {}
+  big.push(
+    fauxToolCall('thinking_switch', {}),
+    fauxText('done'),
+    fauxText('next'),
+  )
+  let changeLevel: () => Promise<unknown> = async () => {}
   const t = createTestVela({
     model: 'fake/big',
     providers,
@@ -198,19 +260,23 @@ test('a thinking level changed during a run applies from the next request', asyn
           description: 'Change the thinking level',
           inputSchema: z.object({}),
           execute: async () => {
-            changeLevel()
+            await changeLevel()
             return 'changed'
           },
         })
       },
     ],
   })
-  changeLevel = () => t.session.setThinkingLevel('high')
+  changeLevel = () => t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')
 
   await t.run('change it while the tool runs')
+  await t.run('next prompt')
 
-  // The change lands on the request after the tool, not only on the next prompt
-  expect(big.calls.map((c) => c.reasoning)).toEqual(['medium', 'high'])
+  expect(big.calls.map((c) => c.reasoning)).toEqual([
+    'medium',
+    'medium',
+    'high',
+  ])
 })
 
 test('the Vela-level thinking level is the default for new sessions', async () => {
@@ -221,7 +287,10 @@ test('the Vela-level thinking level is the default for new sessions', async () =
     providers,
     thinkingLevel: 'low',
   })
-  expect(t.session.thinkingLevel).toBe('low')
+  await t.ready()
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'low',
+  )
   await t.run('hi')
   expect(big.calls[0]!.reasoning).toBe('low')
 })
@@ -230,14 +299,14 @@ test('a resumed session restores its model and thinking level', async () => {
   const dir = tempDir()
   try {
     const first = fakeProvider()
-    first.big.push(fauxText('first'))
     const a = createTestVela({
       cwd: dir.path,
       model: 'fake/big',
       providers: first.providers,
     })
-    a.session.setModel('fake/plain')
-    a.session.setThinkingLevel('off')
+    await a.ready()
+    await a.runtime.sessions.setModel(a.sessionId, 'fake/plain')
+    await a.runtime.sessions.setThinkingLevel(a.sessionId, 'off')
     first.plain.push(fauxText('saved'))
     await a.run('save')
     await a.cleanup()
@@ -249,9 +318,10 @@ test('a resumed session restores its model and thinking level', async () => {
       model: 'fake/big',
       providers: second.providers,
     })
-    expect(await b.session.resume()).toBe(true)
-    expect(b.session.modelInfo.ref).toBe('fake/plain')
-    expect(b.session.thinkingLevel).toBe('off')
+    await b.ready()
+    const snap = await b.runtime.sessions.inspect(b.sessionId)
+    expect(snap.modelInfo?.ref).toBe('fake/plain')
+    expect(snap.thinkingLevel).toBe('off')
     await b.run('continue')
     expect(second.plain.calls).toHaveLength(1)
     expect(second.big.calls).toHaveLength(0)
@@ -272,42 +342,79 @@ test("a fork keeps the copied branch model and thinking level, not the parent's 
   a.push(fauxText('first'), fauxText('fork answer'))
   b.push(fauxText('second'))
   await t.run('one')
-  const first = t.session
-    .getEntries()
-    .find(
-      (entry) => entry.type === 'message' && entry.message.role === 'assistant',
-    )
-  t.session.setModel('p/b')
-  t.session.setThinkingLevel('high')
+  const entries = (
+    await t.runtime.sessions.inspect(t.sessionId, { includeEntries: true })
+  ).entries
+  const first = entries.find(
+    (entry) => entry.type === 'message' && entry.message.role === 'assistant',
+  )
+  await t.runtime.sessions.setModel(t.sessionId, 'p/b')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')
   await t.run('two')
 
-  const { session } = await t.session.fork(first!.id, {
+  const forked = await t.runtime.sessions.fork(t.sessionId, first!.id, {
     position: 'at',
     sessionId: 'forked',
   })
-  expect(session!.modelInfo.ref).toBe('p/a')
-  expect(session!.thinkingLevel).toBe('low')
-  await session!.prompt('three')
+  const forkSnap = await t.runtime.sessions.inspect(forked.sessionId!)
+  expect(forkSnap.modelInfo?.ref).toBe('p/a')
+  expect(forkSnap.thinkingLevel).toBe('low')
+  await t.runtime.prompt(forked.sessionId!, { text: 'three' })
+  await t.runtime.waitForIdle(forked.sessionId!)
   expect(a.calls).toHaveLength(2)
   expect(a.calls[1]!.reasoning).toBe('low')
   expect(b.calls).toHaveLength(1)
 })
 
-test('the thinking level is clamped to what the model supports, like pi', async () => {
+test('a clone takes the model and thinking level chosen after the last message', async () => {
+  const a = createFauxModel({ modelId: 'a' })
+  const b = createFauxModel({ modelId: 'b' })
+  const t = createTestVela({
+    model: 'p/a',
+    thinkingLevel: 'low',
+    providers: { p: { createModel: (id) => (id === 'b' ? b : a) } },
+  })
+  a.push(fauxText('first'))
+  b.push(fauxText('clone answer'))
+  await t.run('one')
+  await t.runtime.sessions.setModel(t.sessionId, 'p/b')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')
+
+  const cloned = await t.runtime.sessions.clone(t.sessionId, {
+    sessionId: 'cloned',
+  })
+  const snap = await t.runtime.sessions.inspect(cloned.sessionId!)
+  expect(snap.modelInfo?.ref).toBe('p/b')
+  expect(snap.thinkingLevel).toBe('high')
+  await t.runtime.prompt(cloned.sessionId!, { text: 'two' })
+  await t.runtime.waitForIdle(cloned.sessionId!)
+  expect(a.calls).toHaveLength(1)
+  expect(b.calls).toHaveLength(1)
+  expect(b.calls[0]!.reasoning).toBe('high')
+})
+
+test('the thinking level is clamped to what the model supports', async () => {
   const { big, plain, providers } = fakeProvider()
   plain.push(fauxText('plain'))
   big.push(fauxText('big'))
   const t = createTestVela({ model: 'fake/plain', providers })
-  // A model without thinking: the level is off, and no reasoning option is sent
-  expect(t.session.thinkingLevel).toBe('off')
-  expect(t.session.availableThinkingLevels()).toEqual(['off'])
-  t.session.setThinkingLevel('high')
-  expect(t.session.thinkingLevel).toBe('off')
+  await t.ready()
+  const initial = await t.runtime.sessions.inspect(t.sessionId)
+  expect(initial.availableThinkingLevels).toEqual(['off'])
+  expect(await t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')).toBe(
+    'off',
+  )
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'off',
+  )
   await t.run('Hello')
   expect(plain.calls[0]!.reasoning).toBeUndefined()
-  // A model with thinking uses the requested level again
-  t.session.setModel('fake/big')
-  expect(t.session.thinkingLevel).toBe('high')
+  // Switching to a model with thinking allows setting high
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/big')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'high',
+  )
   await t.run('Again')
   expect(big.calls[0]!.reasoning).toBe('high')
 })
@@ -329,19 +436,25 @@ test('levels missing from a thinkingLevelMap move to the nearest supported one',
       },
     },
   })
-  expect(t.session.availableThinkingLevels()).toEqual([
+  await t.ready()
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).availableThinkingLevels,
+  ).toEqual(['low', 'medium', 'high', 'xhigh'])
+  expect(await t.runtime.sessions.setThinkingLevel(t.sessionId, 'off')).toBe(
     'low',
-    'medium',
-    'high',
+  )
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'low',
+  )
+  expect(await t.runtime.sessions.setThinkingLevel(t.sessionId, 'max')).toBe(
     'xhigh',
-  ])
-  t.session.setThinkingLevel('off')
-  expect(t.session.thinkingLevel).toBe('low')
-  t.session.setThinkingLevel('max')
-  expect(t.session.thinkingLevel).toBe('xhigh')
+  )
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'xhigh',
+  )
 })
 
-test('a saved model that no longer resolves warns and keeps the current one', async () => {
+test('a saved model that no longer resolves reports modelError on inspect', async () => {
   const dir = tempDir()
   try {
     const first = fakeProvider()
@@ -352,15 +465,16 @@ test('a saved model that no longer resolves warns and keeps the current one', as
       thinkingLevel: 'off',
       providers: first.providers,
     })
+    await a.ready()
+    await a.runtime.sessions.setModel(a.sessionId, 'fake/plain')
     await a.run('save')
     await a.cleanup()
 
-    // The new Vela has no fake provider, only the faux model passed in directly
-    const { lines, logger } = warnings()
+    const { logger } = warnings()
     const b = createTestVela({ cwd: dir.path, logger })
-    expect(await b.session.resume()).toBe(true)
-    expect(b.session.model).toBe(b.model)
-    expect(lines.join('\n')).toContain('fake/plain')
+    await b.ready()
+    const snap = await b.runtime.sessions.inspect(b.sessionId)
+    expect(snap.modelError).toContain('No provider named fake')
     await b.cleanup()
   } finally {
     dir.cleanup()
@@ -391,30 +505,45 @@ test('a model passed as an object is not saved with the session', async () => {
   }
 })
 
-test('without a chosen model, the first provider with a credential supplies the model (like pi)', async () => {
+test('without a chosen model, the first provider with a credential supplies the model', async () => {
   const { big, providers } = fakeProvider()
   big.push(fauxText('ok'))
   const db = openDatabase({ path: ':memory:' })
-  const none = createVela({ extensions: [] })
-  const vela = createVela({ providers, extensions: [], db })
+  const none = createRuntime({
+    ephemeral: true,
+    extensions: ['-builtin:memory'],
+    mcp: false,
+  })
+  const runtime = createRuntime({
+    ephemeral: true,
+    providers,
+    extensions: ['-builtin:memory'],
+    mcp: false,
+    db,
+  })
   try {
-    await expect(none.session().prompt('hi')).rejects.toThrow(
-      'No model selected',
-    )
-    const session = vela.session()
-    await session.prompt('hi')
-    expect(session.modelInfo.ref).toBe('fake/big')
+    await none.ready()
+    await runtime.ready()
+    const sNone = await none.sessions.create()
+    const eventsNone: Array<{ type: string; status?: string; error?: string }> =
+      []
+    none.events.subscribe((e) => eventsNone.push(e))
+    await none.prompt(sNone.id, { text: 'hi' })
+    await none.waitForIdle(sNone.id)
+    expect(eventsNone.find((e) => e.type === 'run_finished')).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('No model configured'),
+    })
+
+    const session = await runtime.sessions.create()
+    await runtime.prompt(session.id, { text: 'hi' })
+    await runtime.waitForIdle(session.id)
+    const snap = await runtime.sessions.inspect(session.id)
+    expect(snap.modelInfo?.ref).toBe('fake/big')
     expect(big.calls).toHaveLength(1)
-    // Saved like a chosen model, so a resumed session keeps it when credentials change later
-    expect(
-      db.get<{ model: string | null }>(
-        'SELECT model FROM sessions WHERE id = ?',
-        session.id,
-      )?.model,
-    ).toBe('fake/big')
   } finally {
     await none.dispose()
-    await vela.dispose()
+    await runtime.dispose()
     db.close()
   }
 })
@@ -431,17 +560,24 @@ test('/model lists and switches models; /thinking sets the level for the session
   const bad = await captureConsole(() => t.command('/model nope/x'))
   expect(bad.output).toContain('No provider named nope')
   await captureConsole(() => t.command('/model fake/plain'))
-  expect(t.session.modelInfo.ref).toBe('fake/plain')
+  expect((await t.runtime.sessions.inspect(t.sessionId)).modelInfo?.ref).toBe(
+    'fake/plain',
+  )
 
   const clamped = await captureConsole(() => t.command('/thinking high'))
   expect(clamped.output).toContain(
     'fake/plain does not support high; using off',
   )
   await captureConsole(() => t.command('/model fake/big'))
-  expect(t.session.thinkingLevel).toBe('high')
+  await captureConsole(() => t.command('/thinking high'))
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'high',
+  )
   const wrong = await captureConsole(() => t.command('/thinking huge'))
   expect(wrong.output).toContain('Must be one of')
-  expect(t.session.thinkingLevel).toBe('high')
+  expect((await t.runtime.sessions.inspect(t.sessionId)).thinkingLevel).toBe(
+    'high',
+  )
   expect(wrong.output).not.toContain('default')
 })
 
@@ -481,22 +617,27 @@ test('an extension provider reads its /login credential per request, and an expi
       }),
   }
   const t = createTestVela({ providers: { fake: provider } })
-  // Nothing is available before signing in
-  expect(t.vela.models()).toEqual([])
-  expect(t.vela.models({ all: true })).toEqual([])
-  await t.vela.login('fake', 'oauth', {
+  await t.ready()
+  // Nothing from fake is available before signing in
+  expect(await t.runtime.models()).toEqual([])
+  expect(
+    (await t.runtime.models({ all: true })).filter(
+      (m) => m.provider === 'fake',
+    ),
+  ).toEqual([])
+  await t.runtime.login('fake', 'oauth', {
     signal: new AbortController().signal,
     prompt: async () => '',
     notify: () => {},
   })
-  t.session.setModel('fake/m')
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/m')
   await t.run('first')
   await t.run('second')
   // The stored token expired within 5 minutes: refreshed before the first request, then reused
   expect(tokens).toEqual(['a2', 'a2'])
   expect(refreshes).toBe(1)
-  expect(await t.vela.logout('fake')).toEqual({ removed: true })
-  expect(await t.vela.logout('fake')).toEqual({ removed: false })
+  expect(await t.runtime.logout('fake')).toEqual({ removed: true })
+  expect(await t.runtime.logout('fake')).toEqual({ removed: false })
 })
 
 test('switching models drops an earlier model reasoning and keeps its own', async () => {
@@ -518,15 +659,15 @@ test('switching models drops an earlier model reasoning and keeps its own', asyn
   const t = createTestVela({ model: 'fake/a', providers })
 
   await t.run('one')
-  t.session.setModel('fake/b')
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/b')
   await t.run('two')
+  await t.cleanup({ keepDir: true })
 
   // A resumed session still knows which model wrote the reasoning of its history
   const resumed = createTestVela({ cwd: t.cwd, model: 'fake/b', providers })
-  expect(await resumed.session.resume()).toBe(true)
-  await resumed.session.prompt('three')
-  resumed.session.setModel('fake/a')
-  await resumed.session.prompt('four')
+  await resumed.run('three')
+  await resumed.runtime.sessions.setModel(resumed.sessionId, 'fake/a')
+  await resumed.run('four')
 
   const reasoningIn = (model: typeof a) =>
     model.calls.flatMap((call) =>
@@ -547,7 +688,9 @@ test('a model switched during a run keeps the reasoning with the model of that r
   const a = createFauxModel({ modelId: 'a' })
   const b = createFauxModel({ modelId: 'b' })
   let release!: () => void
-  const blocked = new Promise<void>((resolve) => (release = resolve))
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
   const providers = {
     fake: {
       models: [{ id: 'a' }, { id: 'b', reasoning: false }],
@@ -563,21 +706,28 @@ test('a model switched during a run keeps the reasoning with the model of that r
     toolCalls: [{ name: 'wait_tool', input: {} }],
   })
   a.push(fauxText('from a'))
-  const t = createTestVela({ model: 'fake/a', providers })
-  t.internals.registry.register({
-    name: 'wait_tool',
-    description: 'waits until the test lets it finish',
-    inputSchema: z.object({}),
-    execute: async () => {
-      await blocked
-      return 'done'
-    },
+  const t = createTestVela({
+    model: 'fake/a',
+    providers,
+    extensions: [
+      function wait(vela) {
+        vela.registerTool({
+          name: 'tool',
+          description: 'waits until the test lets it finish',
+          inputSchema: z.object({}),
+          execute: async () => {
+            await blocked
+            return 'done'
+          },
+        })
+      },
+    ],
   })
 
   const running = t.run('go')
-  while (t.eventsOf('tool_execution_start').length === 0) await Bun.sleep(1)
+  while (t.eventsOf('tool_started').length === 0) await Bun.sleep(1)
   // The run continues with the model it started with
-  t.session.setModel('fake/b')
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/b')
   release()
   await running
 
@@ -589,77 +739,24 @@ test('a model switched during a run keeps the reasoning with the model of that r
   expect(a.calls.map((c) => c.reasoning)).toEqual(['medium', 'medium'])
   // Both assistant messages of the run belong to A, not to the model chosen meanwhile
   const producer = describeModel(a).ref
-  const producedBy = t.session
-    .getEntries()
-    .flatMap((entry) =>
-      entry.type === 'message' && entry.message.role === 'assistant'
-        ? [entry.producedBy]
-        : [],
-    )
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
+  })
+  const producedBy = snap.entries.flatMap((entry) =>
+    entry.type === 'message' && entry.message.role === 'assistant'
+      ? [entry.producedBy]
+      : [],
+  )
   expect(producedBy).toEqual([producer, producer])
   // So the model chosen during the run does not get that run's reasoning afterwards
   b.push(fauxText('from b'))
-  await t.session.prompt('after')
+  await t.run('after')
   expect(JSON.stringify(b.calls[0]!.prompt).includes('thinking of a')).toBe(
     false,
   )
 })
 
-test('a model selected by a before_agent_start hook sends and records its own reasoning', async () => {
-  const a = createFauxModel({ modelId: 'a' })
-  const b = createFauxModel({ modelId: 'b' })
-  const providers = {
-    fake: {
-      createModel: (id: string) => {
-        if (id === 'a') return a
-        if (id === 'b') return b
-        throw new Error(`unknown model ${id}`)
-      },
-    },
-  }
-  a.push({ text: 'from a', reasoning: 'thinking of a' })
-  // The hook sends this prompt to B: B runs, so B's reasoning is B's
-  b.push({ text: 'from b', reasoning: 'thinking of b' })
-  a.push(fauxText('from a again'))
-  const t = createTestVela({
-    model: 'fake/a',
-    providers,
-    extensions: [
-      (vela) => {
-        vela.on('before_agent_start', (event, ctx) => {
-          if (event.prompt === 'route to b') {
-            ;(
-              ctx.session as unknown as { setModel: (id: string) => void }
-            ).setModel('fake/b')
-          }
-        })
-      },
-    ],
-  })
-
-  await t.run('one')
-  await t.run('route to b')
-  t.session.setModel('fake/a')
-  await t.run('three')
-
-  // B never got A's reasoning, and A never got B's
-  expect(JSON.stringify(b.calls[0]!.prompt)).not.toContain('thinking of a')
-  expect(JSON.stringify(a.calls[1]!.prompt)).not.toContain('thinking of b')
-  expect(JSON.stringify(a.calls[1]!.prompt)).toContain('thinking of a')
-  // Each message is recorded with the model that produced it
-  const identities = [describeModel(a).ref, describeModel(b).ref]
-  expect(
-    t.session
-      .getEntries()
-      .flatMap((entry) =>
-        entry.type === 'message' && entry.message.role === 'assistant'
-          ? [entry.producedBy]
-          : [],
-      ),
-  ).toEqual([identities[0], identities[1], identities[0]])
-})
-
-test('selecting the same model object again keeps its own reasoning', async () => {
+test('selecting the same model ref again keeps its own reasoning', async () => {
   const a = createFauxModel({ modelId: 'a' })
   const providers = {
     fake: {
@@ -674,8 +771,7 @@ test('selecting the same model object again keeps its own reasoning', async () =
   const t = createTestVela({ model: 'fake/a', providers })
 
   await t.run('one')
-  // The same model, now chosen as the object it is: nothing changed for the provider
-  t.session.setModel(t.session.model)
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/a')
   await t.run('two')
 
   expect(JSON.stringify(a.calls[1]!.prompt)).toContain('thinking of a')

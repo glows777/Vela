@@ -25,7 +25,6 @@ export async function checkExecutionBoundaries(
     'packages/vela/src/driver/skills/**/*.ts',
     'packages/vela/src/driver/extensions/background/**/*.ts',
     'packages/vela/src/driver/runtime-*.ts',
-    'packages/vela/src/driver/session/user-bash.ts',
     'packages/vela/src/driver/context/compressor.ts',
   ]) {
     for await (const path of new Glob(pattern).scan(root))

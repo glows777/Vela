@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import z from 'zod'
 import { openDatabase } from '../../../../src/db/index.ts'
-import { agentLoop } from '../../../../src/driver/agent/index.ts'
 import { SessionStore } from '../../../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../../../src/driver/usage/tracker.ts'
@@ -80,25 +79,35 @@ test('agent cancellation reaches the tool, waits for its durable result, and nev
 })
 
 test('the main request refreshes the history guide after context preparation', async () => {
-  let instructions = 'OLD_LIVE_PATH'
-  const model = createFauxModel({
-    responses: [
-      (req) => {
-        expect(req.system).toContain('NEW_FROZEN_PATH')
-        expect(req.system).not.toContain('OLD_LIVE_PATH')
-        return fauxText('done')
+  const db = openDatabase({ path: ':memory:' })
+  try {
+    let instructions = 'OLD_LIVE_PATH'
+    const model = createFauxModel({
+      responses: [
+        (req) => {
+          expect(req.system).toContain('NEW_FROZEN_PATH')
+          expect(req.system).not.toContain('OLD_LIVE_PATH')
+          return fauxText('done')
+        },
+      ],
+    })
+    const driver = new VelaDriver({
+      sessionId: 'refresh-guide',
+      db,
+      store: new SessionStore('refresh-guide', db, { ephemeral: true }),
+      registry: new ToolRegistry(),
+      tracker: new TokenTracker(),
+    })
+    await driver.run({
+      model,
+      systemPrompt: () => instructions,
+      messages: [{ role: 'user', content: 'check' }],
+      prepareContext: async () => {
+        instructions = 'NEW_FROZEN_PATH'
       },
-    ],
-  })
-  await agentLoop({
-    model,
-    systemPrompt: () => instructions,
-    toolRegistry: new ToolRegistry(),
-    messages: [{ role: 'user', content: 'check' }],
-    tokenTracker: new TokenTracker(),
-    prepareContext: async () => {
-      instructions = 'NEW_FROZEN_PATH'
-    },
-  })
-  expect(model.calls).toHaveLength(1)
+    })
+    expect(model.calls).toHaveLength(1)
+  } finally {
+    db.close()
+  }
 })

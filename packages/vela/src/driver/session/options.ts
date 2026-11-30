@@ -41,17 +41,6 @@ export interface ForkOptions {
   sessionId?: string
 }
 
-/** Session ids become safe identifiers: only letters, digits, `.`, `_` and `-`, and no leading `.`. */
-const SESSION_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/
-
-/** @experimental Shared frontend contract. */
-export function assertSessionId(id: string): void {
-  if (!SESSION_ID.test(id))
-    throw new Error(
-      `Invalid session id "${id}": use only letters, digits, . _ -, do not start with ., at most 128 characters`,
-    )
-}
-
 /** How `session.sendMessage()` delivers a custom message. */
 export interface SendMessageOptions {
   /** When idle: run the agent loop with the message as its input. Default false (the message is only appended) */

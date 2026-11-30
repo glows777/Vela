@@ -60,18 +60,25 @@ const t = createTestVela({
     },
   ],
 })
-t.session.subscribe((event) => {
-  if (event.type === 'tool_execution_end' && event.toolName === 'tool_search') {
+t.runtime.events.subscribe((event) => {
+  if (event.type === 'tool_finished' && event.toolName === 'tool_search') {
     searchSaved = true
     announce()
   }
 })
 const keepAlive = setInterval(() => {}, 1000)
 try {
-  if (mode === 'start') await t.session.prompt('Find the lookup tool')
-  else {
-    if (!(await t.session.resume())) throw new Error('No session')
-    await t.session.continueInterrupted()
+  if (mode === 'start') {
+    await t.run('Find the lookup tool')
+  } else {
+    // Check before t.ready(), which would create the session it is meant to find
+    await t.runtime.ready()
+    if (!(await t.runtime.sessions.get(t.sessionId))) {
+      throw new Error('No session')
+    }
+    await t.ready()
+    await t.runtime.recover()
+    await t.runtime.waitForIdle(t.sessionId)
     console.log('RECOVERED')
   }
 } finally {

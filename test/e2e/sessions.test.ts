@@ -1,22 +1,52 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import type { VelaEvent } from '../../packages/vela/src/driver/index.ts'
+import { updateArchivedInDb } from '../../packages/vela/src/driver/session/db-store.ts'
+import { entriesToMessages } from '../../packages/vela/src/driver/session/entries.ts'
+import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
+import type { RuntimeEvent } from '../../packages/vela/src/runtime/events.ts'
 import {
-  createFauxModel,
   fauxHang,
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { createVela } from '../support/compat-vela.ts'
-import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
+import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
 
-const waitFor = async (check: () => boolean) => {
-  while (!check()) await Bun.sleep(1)
+const waitFor = async (check: () => boolean | Promise<boolean>) => {
+  while (!(await check())) await Bun.sleep(1)
+}
+
+async function openSession(
+  t: ReturnType<typeof createTestVela>,
+  id: string,
+  options?: { cwd?: string; name?: string },
+) {
+  await t.ready()
+  const project = options?.cwd
+    ? undefined
+    : await t.runtime.projects.getByCwd(t.cwd)
+  return t.runtime.sessions.create({
+    id,
+    projectId: project?.id ?? null,
+    name: options?.name ?? null,
+    location: {
+      environment: 'local',
+      cwd: options?.cwd ? join(t.cwd, options.cwd) : t.cwd,
+    },
+  })
+}
+
+async function promptIdle(
+  t: ReturnType<typeof createTestVela>,
+  id: string,
+  text: string,
+) {
+  await t.runtime.prompt(id, { text })
+  await t.runtime.waitForIdle(id)
 }
 
 test('two sessions run at the same time with separate history, files, locks and usage', async () => {
@@ -24,25 +54,30 @@ test('two sessions run at the same time with separate history, files, locks and 
     responses: [fauxHang('a is thinking'), fauxText('answer for b')],
     allowPendingResponses: true,
   })
-  const a = t.vela.session('a')
-  const b = t.vela.session('b')
+  await openSession(t, 'a')
+  await openSession(t, 'b')
 
-  const running = a.prompt('ask a')
+  await t.runtime.prompt('a', { text: 'ask a' })
   await waitFor(() => t.model.calls.length === 1)
-  expect(a.busy.locked).toBe(true)
-  expect(b.busy.locked).toBe(false)
+  expect((await t.runtime.sessions.inspect('a')).isRunning).toBe(true)
+  expect((await t.runtime.sessions.inspect('b')).isRunning).toBe(false)
 
-  await b.prompt('ask b')
-  expect(b.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
+  await promptIdle(t, 'b', 'ask b')
+  const bTree = await t.runtime.sessions.tree('b')
+  expect(entriesToMessages(bTree.branch).map((m) => m.role)).toEqual([
+    'user',
+    'assistant',
+  ])
   expect(t.model.calls[1]!.lastUserText).toBe('ask b')
   expect(JSON.stringify(t.model.calls[1]!.prompt)).not.toContain('ask a')
 
-  a.abort()
-  await expect(running).rejects.toThrow()
-  expect(a.busy.locked).toBe(false)
-  // The partial answer streamed before the abort stays in a's session, not in its context (like pi)
-  expect(a.messages.map((m) => m.role)).toEqual(['user'])
-  expect(a.getEntries().at(-1)).toMatchObject({ stopReason: 'aborted' })
+  await t.runtime.stop('a')
+  await t.runtime.waitForIdle('a')
+  expect((await t.runtime.sessions.inspect('a')).isRunning).toBe(false)
+  // The partial answer streamed before the abort stays in a's session entries, not in its context (like pi)
+  const aTree = await t.runtime.sessions.tree('a')
+  expect(entriesToMessages(aTree.branch).map((m) => m.role)).toEqual(['user'])
+  expect(aTree.entries.at(-1)).toMatchObject({ stopReason: 'aborted' })
 
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
@@ -65,67 +100,81 @@ test('two sessions run at the same time with separate history, files, locks and 
   } finally {
     db.close()
   }
-  expect(b.usage.totals.steps).toBe(1)
-  expect(a.usage.totals.steps).toBe(0)
-  expect(t.session.messages).toEqual([])
+  expect(
+    (await t.runtime.sessions.status('b')).usage.outputTokens,
+  ).toBeGreaterThan(0)
+  expect((await t.runtime.sessions.status('a')).usage.outputTokens).toBe(0)
+  expect(t.messages).toEqual([])
 })
 
-test('vela.session(id) returns the open session and rejects ids that are not safe file names', () => {
+test('runtime.sessions.create returns the created session and rejects unsafe path segment ids', async () => {
   const t = createTestVela()
-  expect(t.vela.session('default')).toBe(t.session)
-  expect(t.vela.session()).toBe(t.session)
-  expect(t.vela.session('x')).toBe(t.vela.session('x'))
-  expect(t.vela.sessions().map((s) => s.id)).toEqual(['default', 'x'])
-  for (const bad of ['../evil', 'a/b', '.hidden', '', 'lark:ou_1'])
-    expect(() => t.vela.session(bad)).toThrow('Invalid session id')
+  await t.ready()
+  expect((await t.runtime.sessions.get('default'))?.id).toBe('default')
+  await openSession(t, 'x')
+  expect((await t.runtime.sessions.list()).map((s) => s.id).sort()).toEqual([
+    'default',
+    'x',
+  ])
+  for (const bad of ['../evil', 'a/b', 'a\\b', '.', '..', '']) {
+    await expect(t.runtime.sessions.create({ id: bad })).rejects.toThrow(
+      'Invalid sessionId',
+    )
+  }
 })
 
-test('session.subscribe only sees its own events; vela.subscribe sees all with the session id', async () => {
+test('events.subscribe carries sessionId so per-session and global subscribers stay isolated', async () => {
   const t = createTestVela({
     responses: [fauxText('one'), fauxText('two'), fauxText('three')],
   })
-  const other = t.vela.session('other')
-  const mine: VelaEvent['type'][] = []
+  await openSession(t, 'other')
+  const mine: RuntimeEvent['type'][] = []
   const all: string[] = []
-  const off = t.session.subscribe((event) => mine.push(event.type))
-  const offAll = t.vela.subscribe((event, id) => {
-    if (event.type === 'agent_end') all.push(id)
+  const off = t.runtime.events.subscribe((event) => {
+    if (event.sessionId === 'default') mine.push(event.type)
+  })
+  const offAll = t.runtime.events.subscribe((event) => {
+    if (event.type === 'run_finished') all.push(event.sessionId)
   })
 
   await t.run('1')
-  await other.prompt('2')
+  await promptIdle(t, 'other', '2')
   off()
   await t.run('3')
   offAll()
 
-  expect(mine.filter((type) => type === 'agent_end')).toHaveLength(1)
+  expect(mine.filter((type) => type === 'run_finished')).toHaveLength(1)
   expect(all).toEqual(['default', 'other', 'default'])
-  expect(t.eventsIn('other').at(-2)).toMatchObject({
-    type: 'agent_end',
-    reason: 'done',
+  expect(t.eventsIn('other').at(-1)).toMatchObject({
+    type: 'run_finished',
+    status: 'completed',
   })
 })
 
 test('a resumed session declares the deferred tools it loaded before', async () => {
-  const lookup = {
-    name: 'deferred_lookup',
-    description: 'look something up',
-    inputSchema: z.object({ id: z.string() }),
-    exposure: 'deferred' as const,
-    execute: async ({ id }: { id: string }) => `record ${id}`,
+  function deferred(v: { registerTool: (t: unknown) => void }) {
+    v.registerTool({
+      name: 'deferred_lookup',
+      description: 'look something up',
+      inputSchema: z.object({ id: z.string() }),
+      exposure: 'deferred' as const,
+      execute: async ({ id }: { id: string }) => `record ${id}`,
+    })
   }
   const first = createTestVela({
+    extensions: [deferred as never],
     responses: [
       fauxToolCall('tool_search', { query: 'deferred_lookup' }),
       fauxText('Loaded it'),
     ],
   })
-  first.internals.registry.register(lookup)
   await first.run('Load the lookup tool')
+  await first.cleanup({ keepDir: true })
 
   // A new process on the same data directory: rules load again, the session resumes
   const second = createTestVela({
     cwd: first.cwd,
+    extensions: [deferred as never],
     responses: [
       (req) => {
         expect(req.tools).toContain('deferred_lookup')
@@ -133,12 +182,14 @@ test('a resumed session declares the deferred tools it loaded before', async () 
       },
     ],
   })
-  second.internals.registry.register(lookup)
-  expect(await second.session.resume()).toBe(true)
-
-  await second.run('Use the lookup tool')
-
-  expect(second.lastAssistantText()).toBe('Still there')
+  try {
+    await second.ready()
+    await second.run('Use the lookup tool')
+    expect(second.lastAssistantText()).toBe('Still there')
+  } finally {
+    await second.cleanup()
+    rmSync(first.cwd, { recursive: true, force: true })
+  }
 })
 
 test('a resumed session declares deferred tools whose tool_search result was offloaded', async () => {
@@ -151,129 +202,144 @@ test('a resumed session declares deferred tools whose tool_search result was off
     execute: async ({ id }: { id: string }) => `record ${id}`,
   }))
   const names = lookups.map((tool) => tool.name)
+  function deferred(v: { registerTool: (t: unknown) => void }) {
+    for (const tool of lookups) v.registerTool(tool)
+  }
   const first = createTestVela({
+    extensions: [deferred as never],
     responses: [
       fauxToolCall('tool_search', { query: names.join(','), limit: 8 }),
       fauxText('Loaded them'),
     ],
   })
-  for (const tool of lookups) first.internals.registry.register(tool)
   await first.run('Load the lookup tools')
   expect(first.model.calls[1]!.tools).toEqual(expect.arrayContaining(names))
   const preview = first.model.calls[1]!.toolResults[0]!
   expect(preview.raw).toMatchObject({ type: 'text' })
   expect(preview.output).toContain('Full output: ')
   expect(preview.output).not.toContain(`- ${names.at(-1)}:`)
+  await first.cleanup({ keepDir: true })
 
-  const second = createTestVela({
-    cwd: first.cwd,
-    responses: [
-      (req) => {
-        expect(req.tools).toEqual(expect.arrayContaining(names))
-        return fauxToolCall(names.at(-1)!, { id: 'resumed' })
-      },
-      fauxText('Still there'),
-    ],
-  })
-  for (const tool of lookups) second.internals.registry.register(tool)
-  expect(await second.session.resume()).toBe(true)
+  try {
+    const second = createTestVela({
+      cwd: first.cwd,
+      extensions: [deferred as never],
+      responses: [
+        (req) => {
+          expect(req.tools).toEqual(expect.arrayContaining(names))
+          return fauxToolCall(names.at(-1)!, { id: 'resumed' })
+        },
+        fauxText('Still there'),
+      ],
+    })
+    await second.ready()
+    await second.run('Use the lookup tools')
+    expect(second.lastAssistantText()).toBe('Still there')
+    await second.cleanup({ keepDir: true })
 
-  await second.run('Use the lookup tools')
-
-  expect(second.lastAssistantText()).toBe('Still there')
-
-  // A new faux provider restarts its call IDs; a later lookup can share the search's SDK ID.
-  const third = createTestVela({
-    cwd: first.cwd,
-    responses: [
-      (req) => {
-        expect(req.tools).toEqual(expect.arrayContaining(names))
-        return fauxText('Still loaded after another restart')
-      },
-    ],
-  })
-  for (const tool of lookups) third.internals.registry.register(tool)
-  expect(await third.session.resume()).toBe(true)
-  await third.run('Keep using the loaded tools')
+    // A new faux provider restarts its call IDs; a later lookup can share the search's SDK ID.
+    const third = createTestVela({
+      cwd: first.cwd,
+      extensions: [deferred as never],
+      responses: [
+        (req) => {
+          expect(req.tools).toEqual(expect.arrayContaining(names))
+          return fauxText('Still loaded after another restart')
+        },
+      ],
+    })
+    await third.ready()
+    await third.run('Keep using the loaded tools')
+    await third.cleanup({ keepDir: true })
+  } finally {
+    rmSync(first.cwd, { recursive: true, force: true })
+  }
 })
 
 test('tools discovered with tool_search are only active in the session that searched', async () => {
   const t = createTestVela({
+    extensions: [
+      function deferred(v) {
+        v.registerTool({
+          name: 'deferred_echo',
+          description: 'echo',
+          inputSchema: z.object({ text: z.string() }),
+          exposure: 'deferred',
+          execute: async ({ text }: { text: string }) => text,
+        })
+      },
+    ],
     responses: [
       fauxToolCall('tool_search', { query: 'deferred_echo' }),
       fauxText('Found it'),
       fauxText('Another session'),
     ],
   })
-  t.internals.registry.register({
-    name: 'deferred_echo',
-    description: 'echo',
-    inputSchema: z.object({ text: z.string() }),
-    exposure: 'deferred',
-    execute: async ({ text }: { text: string }) => text,
-  })
 
   await t.run('Find deferred_echo')
   expect(t.model.calls[1]!.tools).toContain('deferred_echo')
 
-  await t.vela.session('other').prompt('What tools do you have')
+  await openSession(t, 'other')
+  await promptIdle(t, 'other', 'What tools do you have')
   expect(t.model.calls[2]!.tools).not.toContain('deferred_echo')
   expect(t.model.calls[2]!.system).toContain('deferred_echo')
 })
 
-test('close() stops a running prompt, saves it and removes the session', async () => {
+test('sessions.delete refuses an active run, then deletes once stopped', async () => {
   const t = createTestVela({
     responses: [fauxHang()],
+    allowPendingResponses: true,
   })
-  const s = t.vela.session('closing')
-  const running = s.prompt('keep thinking')
+  await openSession(t, 'closing')
+  await t.runtime.prompt('closing', { text: 'keep thinking' })
   await waitFor(() => t.model.calls.length === 1)
 
-  await s.close()
-  await expect(running).rejects.toThrow()
-  expect(t.vela.sessions().map((x) => x.id)).toEqual(['default'])
-  const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
-  try {
-    expect(
-      JSON.stringify(
-        db.all<{ content_json: string }>(
-          'SELECT content_json FROM vela_messages WHERE session_id = ?',
-          'closing',
-        ),
-      ),
-    ).toContain('keep thinking')
-  } finally {
-    db.close()
-  }
-  await expect(s.prompt('again')).rejects.toThrow('is closed')
-  // Reopening the same id gives a new session that can resume from disk
-  const reopened = t.vela.session('closing')
-  expect(reopened).not.toBe(s)
-  expect(await reopened.resume()).toBe(true)
+  await expect(t.runtime.sessions.delete('closing')).rejects.toThrow(
+    'Cannot delete session closing while a run or background job is actively executing',
+  )
+  await t.runtime.stop('closing')
+  await t.runtime.waitForIdle('closing')
+  expect(await t.runtime.sessions.delete('closing')).toBe(true)
+  expect((await t.runtime.sessions.list()).map((x) => x.id)).toEqual([
+    'default',
+  ])
+  expect(await t.runtime.sessions.get('closing')).toBeUndefined()
 })
 
-test('vela.dispose() aborts running sessions and refuses new ones', async () => {
-  const t = createTestVela({ responses: [fauxHang()] })
+test('runtime.dispose() aborts running sessions cleanly', async () => {
+  const t = createTestVela({
+    responses: [fauxHang()],
+    allowPendingResponses: true,
+  })
   const running = t.run('keep thinking')
   await waitFor(() => t.model.calls.length === 1)
 
-  await t.vela.dispose()
-  await expect(running).rejects.toThrow()
-  expect(t.session.busy.locked).toBe(false)
-  expect(() => t.vela.session('late')).toThrow('dispose')
+  await t.runtime.dispose()
+  await running
 })
 
-test('resume() refuses to replace the history of a running session', async () => {
-  const t = createTestVela({ responses: [fauxHang()] })
-  const running = t.session.prompt('keep thinking')
-  while (t.model.calls.length === 0) await Bun.sleep(1)
-  await expect(t.session.resume()).rejects.toThrow()
-  t.session.abort()
-  await running.catch(() => {})
-  expect(t.session.messages[0]).toMatchObject({
+test('sessions.reset clears active leaf history after stopping a run', async () => {
+  const t = createTestVela({
+    responses: [fauxHang(), fauxText('fresh answer')],
+    allowPendingResponses: true,
+  })
+  const running = t.run('keep thinking')
+  await waitFor(() => t.model.calls.length === 1)
+  await t.runtime.stop(t.sessionId)
+  await running
+  expect(t.messages[0]).toMatchObject({
     role: 'user',
     content: 'keep thinking',
   })
+
+  await t.runtime.sessions.reset(t.sessionId)
+  await t.refreshMessages()
+  expect(t.messages).toEqual([])
+  await t.run('start over')
+  expect(t.lastAssistantText()).toBe('fresh answer')
+  expect(JSON.stringify(t.model.calls.at(-1)!.prompt)).not.toContain(
+    'keep thinking',
+  )
 })
 
 test('tool calls from sessions running at the same time are recorded in their own session', async () => {
@@ -290,10 +356,10 @@ test('tool calls from sessions running at the same time are recorded in their ow
       fauxText('Done reading'),
     ],
   })
-  const a = t.vela.session('a')
-  const b = t.vela.session('b')
+  await openSession(t, 'a')
+  await openSession(t, 'b')
 
-  await Promise.all([a.prompt('a'), b.prompt('b')])
+  await Promise.all([promptIdle(t, 'a', 'a'), promptIdle(t, 'b', 'b')])
 
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
@@ -323,12 +389,14 @@ test('tool calls from sessions running at the same time are recorded in their ow
 
 test('saved sessions are listed newest first with name, size and first message', async () => {
   const t = createTestVela({ responses: [fauxText('one'), fauxText('two')] })
-  await t.vela.session('older').prompt('Question from the first session')
-  const newer = t.vela.session('newer')
-  newer.setName('Refactor discussion')
-  await newer.prompt('Question from the second session')
+  await openSession(t, 'older')
+  await promptIdle(t, 'older', 'Question from the first session')
+  await Bun.sleep(5)
+  await openSession(t, 'newer')
+  await t.runtime.sessions.rename('newer', 'Refactor discussion')
+  await promptIdle(t, 'newer', 'Question from the second session')
 
-  const list = await t.vela.listSessions()
+  const list = await t.runtime.sessions.listSummaries()
 
   expect(list.map((s) => s.id)).toEqual(['newer', 'older'])
   expect(list[0]).toMatchObject({
@@ -338,120 +406,135 @@ test('saved sessions are listed newest first with name, size and first message',
     firstMessage: 'Question from the second session',
   })
 
-  // The name is saved with the session and restored on resume
+  // The name is saved with the session and restored on reopen
+  await t.cleanup({ keepDir: true })
   const resumed = createTestVela({ cwd: t.cwd })
-  const again = resumed.vela.session('newer')
-  expect(await again.resume()).toBe(true)
-  expect(again.name).toBe('Refactor discussion')
+  try {
+    await resumed.ready()
+    expect((await resumed.runtime.sessions.get('newer'))?.name).toBe(
+      'Refactor discussion',
+    )
+    expect((await resumed.runtime.sessions.inspect('newer')).name).toBe(
+      'Refactor discussion',
+    )
+  } finally {
+    await resumed.cleanup()
+    rmSync(t.cwd, { recursive: true, force: true })
+  }
 })
 
-test('session summaries carry the working directory and channel', async () => {
+test('session summaries carry the working directory and channel bindings survive restarts', async () => {
   const t = createTestVela({
     responses: [fauxText('one'), fauxText('two'), fauxText('three')],
   })
   mkdirSync(join(t.cwd, 'first'))
   mkdirSync(join(t.cwd, 'second'))
-  await t.vela
-    .session('first-folder', { cwd: 'first' })
-    .prompt('from the first folder')
-  await t.vela
-    .session('second-folder', { cwd: 'second' })
-    .prompt('from the second folder')
-  await t.vela
-    .session('channel-chat', { channel: 'fake' })
-    .prompt('from a chat')
+  await openSession(t, 'first-folder', { cwd: 'first' })
+  await promptIdle(t, 'first-folder', 'from the first folder')
+  await openSession(t, 'second-folder', { cwd: 'second' })
+  await promptIdle(t, 'second-folder', 'from the second folder')
+  await openSession(t, 'channel-chat')
+  await t.runtime.bindings.upsert({
+    channel: 'fake',
+    externalId: 'chat-1',
+    kind: 'direct',
+    sessionId: 'channel-chat',
+  })
+  await promptIdle(t, 'channel-chat', 'from a chat')
 
-  const list = await t.vela.listSessions()
+  const list = await t.runtime.sessions.listSummaries()
   const byId = (id: string) => list.find((summary) => summary.id === id)
   expect(byId('first-folder')).toMatchObject({ cwd: join(t.cwd, 'first') })
   expect(byId('second-folder')).toMatchObject({ cwd: join(t.cwd, 'second') })
-  // A session a host opened for a channel records it; cwd stays the host's when none was given
-  expect(byId('channel-chat')).toMatchObject({
-    channel: 'fake',
-    cwd: t.cwd,
-  })
-  expect(byId('first-folder')!.channel).toBeUndefined()
+  expect(byId('channel-chat')).toMatchObject({ cwd: t.cwd })
+  expect((await t.runtime.sessions.inspect('channel-chat')).channel).toBe(
+    'fake',
+  )
+  expect(
+    (await t.runtime.sessions.inspect('first-folder')).channel,
+  ).toBeUndefined()
+
+  await t.cleanup({ keepDir: true })
+  const restarted = createTestVela({ cwd: t.cwd })
+  try {
+    await restarted.ready()
+    expect(
+      (await restarted.runtime.sessions.inspect('channel-chat')).channel,
+    ).toBe('fake')
+    expect(await restarted.runtime.bindings.list({ channel: 'fake' })).toEqual([
+      expect.objectContaining({
+        channel: 'fake',
+        externalId: 'chat-1',
+        sessionId: 'channel-chat',
+      }),
+    ])
+  } finally {
+    await restarted.cleanup()
+    rmSync(t.cwd, { recursive: true, force: true })
+  }
 })
 
 test('archived sessions leave the list, survive a restart and keep their history', async () => {
   const t = createTestVela({ responses: [fauxText('one'), fauxText('two')] })
-  await t.vela.session('keep').prompt('keep this one')
-  await t.vela.session('archived').prompt('hide this one')
+  await openSession(t, 'keep')
+  await promptIdle(t, 'keep', 'keep this one')
+  await Bun.sleep(5)
+  await openSession(t, 'archived')
+  await promptIdle(t, 'archived', 'hide this one')
 
-  await t.vela.setSessionArchived('archived', true)
+  const setArchived = (dataDir: string, id: string, archived: boolean) => {
+    const db = openDatabase({ path: join(dataDir, 'vela.db') })
+    try {
+      updateArchivedInDb(db, id, archived, true)
+    } finally {
+      db.close()
+    }
+  }
 
-  expect((await t.vela.listSessions()).map((s) => s.id)).toEqual(['keep'])
-  const withArchived = await t.vela.listSessions({ includeArchived: true })
+  setArchived(t.dataDir, 'archived', true)
+
+  expect((await t.runtime.sessions.listSummaries()).map((s) => s.id)).toEqual([
+    'keep',
+  ])
+  const withArchived = await t.runtime.sessions.listSummaries({
+    includeArchived: true,
+  })
   expect(withArchived.map((s) => s.id)).toEqual(['archived', 'keep'])
   expect(withArchived[0]).toMatchObject({ archived: true, messageCount: 2 })
 
-  // A new Vela on the same data directory still sees the flag; the messages are all there
-  const restarted = createTestVela({ cwd: t.cwd })
-  expect((await restarted.vela.listSessions()).map((s) => s.id)).toEqual([
-    'keep',
-  ])
-  const resumed = restarted.vela.session('archived')
-  expect(await resumed.resume()).toBe(true)
-  expect(resumed.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
-
-  // Unarchiving brings it back, also from a host that never opened the session
-  const third = createTestVela({ cwd: t.cwd })
-  await third.vela.setSessionArchived('archived', false)
-  expect((await third.vela.listSessions()).map((s) => s.id)).toEqual([
-    'archived',
-    'keep',
-  ])
-})
-
-test('searching saved sessions returns an id and a short user or assistant match', async () => {
-  const t = createTestVela({
-    responses: [
-      fauxText(
-        'The release script lives in scripts/release.ts; run it after the tests pass.',
-      ),
-      fauxToolCall('bash', { command: 'echo tool-output-marker' }),
-      fauxText('done'),
-    ],
-  })
-  await t.vela.session('release').prompt('Investigate the flaky release script')
-  await t.vela.session('tools').prompt('Print the marker')
-
-  const hits = await t.vela.searchSessions('release')
-  expect(hits.map((hit) => hit.id)).toEqual(['release'])
-  expect(hits[0]!.match.toLowerCase()).toContain('release')
-  expect(hits[0]!.match.length).toBeLessThanOrEqual(120)
-  expect((await t.vela.searchSessions('RELEASE')).map((h) => h.id)).toEqual([
-    'release',
-  ])
-
-  // User and assistant text both match; a phrase only the assistant wrote finds the session
-  expect((await t.vela.searchSessions('investigate')).map((h) => h.id)).toEqual(
-    ['release'],
-  )
-  expect(
-    (await t.vela.searchSessions('scripts/release.ts')).map((h) => h.id),
-  ).toEqual(['release'])
-  // Tool output and tool calls are not session text
-  expect(await t.vela.searchSessions('tool-output-marker')).toEqual([])
-
-  // Archived sessions stay out unless asked for, like listSessions
-  await t.vela.setSessionArchived('release', true)
-  expect(await t.vela.searchSessions('release')).toEqual([])
-  expect(
-    (await t.vela.searchSessions('release', { includeArchived: true })).map(
-      (hit) => hit.id,
-    ),
-  ).toEqual(['release'])
-})
-
-test('archiving retries a write that failed before it resolves', async () => {
-  const db = openDatabase({ path: ':memory:' })
-  const vela = createVela({
-    db,
-    model: createFauxModel({ responses: [fauxText('one')] }),
-  })
+  // A new runtime on the same data directory still sees the flag; the messages are all there
+  await t.cleanup({ keepDir: true })
+  const restarted = createTestVela({ cwd: t.cwd, sessionId: 'archived' })
   try {
-    await vela.session('s').prompt('one')
+    await restarted.ready()
+    expect(
+      (await restarted.runtime.sessions.listSummaries()).map((s) => s.id),
+    ).toEqual(['keep'])
+    expect(restarted.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
+
+    // Unarchiving brings it back
+    setArchived(restarted.dataDir, 'archived', false)
+    expect(
+      (await restarted.runtime.sessions.listSummaries()).map((s) => s.id),
+    ).toEqual(['archived', 'keep'])
+  } finally {
+    await restarted.cleanup()
+    rmSync(t.cwd, { recursive: true, force: true })
+  }
+})
+
+test('SessionStore.setArchived retries a write that failed before it resolves', async () => {
+  const db = openDatabase({ path: ':memory:' })
+  try {
+    const t = createTestVela({
+      db,
+      ephemeralSessions: true,
+      sessionId: 's',
+      responses: [fauxText('one')],
+    })
+    await t.run('one')
+    const store = new SessionStore('s', db)
+    await store.loadSaved()
 
     db.exec(`
       CREATE TRIGGER fail_archive BEFORE UPDATE OF archived ON sessions
@@ -459,220 +542,38 @@ test('archiving retries a write that failed before it resolves', async () => {
         SELECT RAISE(ABORT, 'disk full');
       END;
     `)
-    await expect(vela.setSessionArchived('s', true)).rejects.toThrow(
-      'disk full',
-    )
+    await expect(store.setArchived(true)).rejects.toThrow('disk full')
     db.exec('DROP TRIGGER fail_archive;')
-    await vela.setSessionArchived('s', true)
+    await store.setArchived(true)
     expect(
-      (await vela.listSessions({ includeArchived: true })).find(
+      (await t.runtime.sessions.listSummaries({ includeArchived: true })).find(
         (summary) => summary.id === 's',
       )?.archived,
     ).toBe(true)
-  } finally {
-    await vela.dispose()
-    db.close()
-  }
-})
-
-test('a first channel binding after the session was written reaches the summary', async () => {
-  const t = createTestVela({ responses: [fauxText('one')] })
-  const late = t.vela.session('late')
-  await late.prompt('local history before the binding')
-
-  // The public routing API accepts a first binding on an already-open, already-saved session
-  t.vela.session('late', { channel: 'fake' })
-  expect(late.channel).toBe('fake')
-  await late.close()
-
-  const listed = async (vela: typeof t.vela) =>
-    (await vela.listSessions()).find((summary) => summary.id === 'late')
-      ?.channel
-  expect(await listed(t.vela)).toBe('fake')
-  // The header is never rewritten, so a restart reads the appended entry
-  const restarted = createTestVela({ cwd: t.cwd })
-  expect(await listed(restarted.vela)).toBe('fake')
-})
-
-test('archiving a session that is not open still reports the save to the host', async () => {
-  const dir = tempDir()
-  const saves: string[] = []
-  const open = () =>
-    createVela({
-      cwd: dir.path,
-      dataDir: '.data',
-      model: createFauxModel({ responses: [fauxText('one')] }),
-      onSessionSaved: (id) => saves.push(id),
-    })
-  const first = open()
-  try {
-    await first.session('archived').prompt('one')
-  } finally {
-    await first.dispose()
-  }
-
-  // Nothing is open in the new Vela: the entry goes straight to storage, and the host still hears about it
-  const restarted = open()
-  try {
-    saves.length = 0
-    await restarted.setSessionArchived('archived', true)
-    expect(saves).toEqual(['archived'])
-    // A repeated call writes nothing, so the observer stays quiet
-    await restarted.setSessionArchived('archived', true)
-    expect(saves).toEqual(['archived'])
-  } finally {
-    await restarted.dispose()
-    dir.cleanup()
-  }
-})
-
-const channelRecords = (dataDir: string, sessionId: string) => {
-  const db = openDatabase({ path: join(dataDir, 'vela.db'), readonly: true })
-  try {
-    const row = db.get<{ value_json: string }>(
-      'SELECT value_json FROM kv_meta WHERE key = ?',
-      `legacy_session_channel:${sessionId}`,
-    )
-    return row ? [`session:${JSON.parse(row.value_json) as string}`] : []
+    await t.cleanup()
   } finally {
     db.close()
   }
-}
-
-const expectRoutingConflict = (run: () => void) => {
-  let error: unknown
-  try {
-    run()
-  } catch (caught) {
-    error = caught
-  }
-  expect(error).toBeInstanceOf(Error)
-  expect((error as Error).name).toBe('SessionRoutingConflictError')
-}
-
-test('a header channel rejects a different bind after resume', async () => {
-  const first = createTestVela({ responses: [fauxText('one')] })
-  await first.vela
-    .session('chat', { channel: 'lark' })
-    .prompt('opened for lark')
-
-  const second = createTestVela({
-    cwd: first.cwd,
-    responses: [fauxText('two')],
-  })
-  const session = second.vela.session('chat')
-  expect(await session.resume()).toBe(true)
-  expect(session.channel).toBe('lark')
-  expectRoutingConflict(() =>
-    second.vela.session('chat', { channel: 'telegram' }),
-  )
-  expect(session.channel).toBe('lark')
-  await session.prompt('new turn')
-  expect(
-    (await second.vela.listSessions()).find((row) => row.id === 'chat')
-      ?.channel,
-  ).toBe('lark')
-  expect(channelRecords(second.dataDir, 'chat')).toEqual(['session:lark'])
 })
 
-test('a late channel binding rejects a different bind after resume', async () => {
-  const first = createTestVela({ responses: [fauxText('one')] })
-  const late = first.vela.session('late')
-  await late.prompt('local history before the binding')
-  first.vela.session('late', { channel: 'lark' })
-  await late.close()
-
-  const second = createTestVela({
-    cwd: first.cwd,
-    responses: [fauxText('two')],
+test('runtime.sessions.messages paginates committed session history', async () => {
+  const t = createTestVela({
+    responses: [fauxText('a1'), fauxText('a2'), fauxText('a3')],
   })
-  const session = second.vela.session('late')
-  expect(await session.resume()).toBe(true)
-  expect(session.channel).toBe('lark')
-  expectRoutingConflict(() =>
-    second.vela.session('late', { channel: 'telegram' }),
-  )
-  expect(session.channel).toBe('lark')
-  await session.prompt('new turn')
-  expect(
-    (await second.vela.listSessions()).find((row) => row.id === 'late')
-      ?.channel,
-  ).toBe('lark')
-  expect(channelRecords(second.dataDir, 'late')).toEqual(['session:lark'])
-})
+  await t.run('q1')
+  await t.run('q2')
+  await t.run('q3')
 
-test('resuming and supplying the saved channel again does not append another entry', async () => {
-  const first = createTestVela({
-    responses: [fauxText('header'), fauxText('late')],
+  const page1 = await t.runtime.sessions.messages({
+    sessionId: t.sessionId,
+    limit: 4,
   })
-  await first.vela
-    .session('header', { channel: 'lark' })
-    .prompt('opened for lark')
-  const late = first.vela.session('late')
-  await late.prompt('local history before the binding')
-  first.vela.session('late', { channel: 'lark' })
-  await late.close()
-
-  const second = createTestVela({
-    cwd: first.cwd,
-    responses: [fauxText('again'), fauxText('again late')],
+  expect(page1.messages).toHaveLength(4)
+  expect(page1.nextCursor).toBeTruthy()
+  const page2 = await t.runtime.sessions.messages({
+    sessionId: t.sessionId,
+    limit: 4,
+    cursor: page1.nextCursor,
   })
-  const header = second.vela.session('header')
-  expect(await header.resume()).toBe(true)
-  expect(second.vela.session('header', { channel: 'lark' })).toBe(header)
-  expect(header.channel).toBe('lark')
-  await header.prompt('same channel')
-  expect(channelRecords(second.dataDir, 'header')).toEqual(['session:lark'])
-
-  const rebound = second.vela.session('late')
-  expect(await rebound.resume()).toBe(true)
-  expect(second.vela.session('late', { channel: 'lark' })).toBe(rebound)
-  expect(rebound.channel).toBe('lark')
-  await rebound.prompt('same late channel')
-  expect(channelRecords(second.dataDir, 'late')).toEqual(['session:lark'])
-})
-
-test('opening with a different channel and then resuming is a routing conflict', async () => {
-  const first = createTestVela({
-    responses: [fauxText('one'), fauxText('late')],
-  })
-  await first.vela
-    .session('chat', { channel: 'lark' })
-    .prompt('opened for lark')
-  const late = first.vela.session('late')
-  await late.prompt('opened unbound')
-  first.vela.session('late', { channel: 'lark' })
-  await late.close()
-
-  const second = createTestVela({ cwd: first.cwd, responses: [] })
-  const session = second.vela.session('chat', { channel: 'telegram' })
-  let error: unknown
-  try {
-    await session.resume()
-  } catch (caught) {
-    error = caught
-  }
-  expect(error).toBeInstanceOf(Error)
-  expect((error as Error).name).toBe('SessionRoutingConflictError')
-  expect(session.channel).toBe('lark')
-  expect(session.messages.map((message) => message.role)).toEqual([
-    'user',
-    'assistant',
-  ])
-  expect(
-    (await second.vela.listSessions()).find((row) => row.id === 'chat')
-      ?.channel,
-  ).toBe('lark')
-  expect(channelRecords(second.dataDir, 'chat')).toEqual(['session:lark'])
-
-  const rebound = second.vela.session('late', { channel: 'telegram' })
-  let lateError: unknown
-  try {
-    await rebound.resume()
-  } catch (caught) {
-    lateError = caught
-  }
-  expect((lateError as Error).name).toBe('SessionRoutingConflictError')
-  expect(rebound.channel).toBe('lark')
-  expect(channelRecords(second.dataDir, 'late')).toEqual(['session:lark'])
+  expect(page2.messages).toHaveLength(2)
 })

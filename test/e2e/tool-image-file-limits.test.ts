@@ -40,7 +40,7 @@ test('read refuses oversized image input before loading its bytes', async () => 
   expect(JSON.stringify(t.model.calls[1]!.prompt)).toContain(
     'image exceeds the safe decoding size limit',
   )
-  expect(t.eventsOf('tool_execution_end')[0]!.isError).toBe(true)
+  expect(t.eventsOf('tool_finished')[0]!.isError).toBe(true)
 })
 
 test('read recognizes a truncated image signature and gives an invalid-image hint', async () => {

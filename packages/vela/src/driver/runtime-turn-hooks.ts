@@ -217,7 +217,8 @@ export function wrapModelWithExtensionHooks(
   const hasProviderHooks =
     extensionRunner.hasHandlers('before_provider_request') ||
     extensionRunner.hasHandlers('after_provider_response') ||
-    extensionRunner.hasHandlers('provider_stream_event')
+    extensionRunner.hasHandlers('provider_stream_event') ||
+    extensionRunner.hasHandlers('tool_call', undefined, { scopedOnly: true })
   if (!hasProviderHooks) return model
   return withProviderHooks(model, {
     has: (event, toolName, opts) =>

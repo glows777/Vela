@@ -3,11 +3,19 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import type { VelaEvent } from '../../../../src/driver/agent/events.ts'
-import { agentLoop } from '../../../../src/driver/agent/index.ts'
+import { openDatabase } from '../../../../src/db/index.ts'
+import type {
+  VelaEvent,
+  VelaEventListener,
+} from '../../../../src/driver/agent/events.ts'
 import type { ModelMessage } from '../../../../src/driver/messages.ts'
+import { SessionStore } from '../../../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../../../src/driver/usage/tracker.ts'
+import {
+  VelaDriver,
+  type VelaDriverRunOptions,
+} from '../../../../src/driver/vela-driver.ts'
 import {
   createFauxModel,
   fauxText,
@@ -19,6 +27,29 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 function makeRegistry() {
   return new ToolRegistry(join(dir, crypto.randomUUID(), 'tool-results'))
+}
+
+async function runDriver(
+  runOptions: VelaDriverRunOptions,
+  options: { registry?: ToolRegistry; onEvent?: VelaEventListener } = {},
+) {
+  const db = openDatabase({ path: ':memory:' })
+  const sessionId = 'drain'
+  const store = new SessionStore(sessionId, db, { ephemeral: true })
+  try {
+    const driver = new VelaDriver({
+      sessionId,
+      db,
+      store,
+      registry: options.registry ?? makeRegistry(),
+      tracker: new TokenTracker(),
+      onEvent: options.onEvent,
+    })
+    return await driver.run(runOptions)
+  } finally {
+    store.releaseTransient()
+    db.close()
+  }
 }
 
 test('drain lets an active tool finish, keeps its real output, and starts no next request or queued input', async () => {
@@ -42,19 +73,19 @@ test('drain lets an active tool finish, keeps its real output, and starts no nex
     responses: [fauxToolCall('work', {}), fauxText('must not run')],
   })
   await expect(
-    agentLoop({
-      model,
-      systemPrompt: '',
-      toolRegistry: registry,
-      messages,
-      tokenTracker: new TokenTracker(),
-      isDraining: () => draining,
-      onEvent: (event) => events.push(event),
-      takeSteering: () => {
-        queued++
-        return []
+    runDriver(
+      {
+        model,
+        systemPrompt: '',
+        messages,
+        isDraining: () => draining,
+        takeSteering: () => {
+          queued++
+          return []
+        },
       },
-    }),
+      { registry, onEvent: (event) => events.push(event) },
+    ),
   ).rejects.toMatchObject({ name: 'AbortError' })
   expect(model.calls).toHaveLength(1)
   expect(queued).toBe(0)
@@ -79,21 +110,22 @@ test('a drain begun during the model response prevents unstarted tools and repor
     },
   })
   await expect(
-    agentLoop({
-      model: createFauxModel({
-        responses: [
-          () => {
-            draining = true
-            return fauxToolCall('work', {})
-          },
-        ],
-      }),
-      systemPrompt: '',
-      toolRegistry: registry,
-      messages,
-      tokenTracker: new TokenTracker(),
-      isDraining: () => draining,
-    }),
+    runDriver(
+      {
+        model: createFauxModel({
+          responses: [
+            () => {
+              draining = true
+              return fauxToolCall('work', {})
+            },
+          ],
+        }),
+        systemPrompt: '',
+        messages,
+        isDraining: () => draining,
+      },
+      { registry },
+    ),
   ).rejects.toMatchObject({ name: 'AbortError' })
   expect(executed).toBe(false)
   expect(JSON.stringify(messages.at(-1))).toContain(
@@ -104,22 +136,22 @@ test('a drain begun during the model response prevents unstarted tools and repor
 test('a completed final answer can finish during drain', async () => {
   let draining = false
   const events: VelaEvent[] = []
-  await agentLoop({
-    model: createFauxModel({
-      responses: [
-        () => {
-          draining = true
-          return fauxText('final answer')
-        },
-      ],
-    }),
-    systemPrompt: '',
-    toolRegistry: makeRegistry(),
-    messages: [{ role: 'user', content: 'work' }],
-    tokenTracker: new TokenTracker(),
-    isDraining: () => draining,
-    onEvent: (event) => events.push(event),
-  })
+  await runDriver(
+    {
+      model: createFauxModel({
+        responses: [
+          () => {
+            draining = true
+            return fauxText('final answer')
+          },
+        ],
+      }),
+      systemPrompt: '',
+      messages: [{ role: 'user', content: 'work' }],
+      isDraining: () => draining,
+    },
+    { onEvent: (event) => events.push(event) },
+  )
   expect(events.findLast((event) => event.type === 'agent_end')).toMatchObject({
     reason: 'done',
   })
@@ -128,12 +160,10 @@ test('a completed final answer can finish during drain', async () => {
 test('an already draining run does not start a model request', async () => {
   const model = createFauxModel({ responses: [] })
   await expect(
-    agentLoop({
+    runDriver({
       model,
       systemPrompt: '',
-      toolRegistry: makeRegistry(),
       messages: [],
-      tokenTracker: new TokenTracker(),
       isDraining: () => true,
     }),
   ).rejects.toMatchObject({ name: 'AbortError' })

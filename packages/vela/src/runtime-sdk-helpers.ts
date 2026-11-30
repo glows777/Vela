@@ -95,12 +95,13 @@ export function checkPendingLarkOutboxDeliveries(
 
 export function createSpecialModelResolver(): ResolveSpecialModelFn {
   return async ({ modelRef, recordPath, fallbackModel }) => {
-    const testing = await import('./testing/core/index.ts')
     let baseModel: ModelInput | undefined
     if (modelRef === 'mock') {
-      baseModel = testing.createMockModel()
+      const { createMockModel } = await import('./testing/core/demo-model.ts')
+      baseModel = createMockModel()
     } else if (modelRef?.startsWith('faux:')) {
-      baseModel = await testing.loadFauxScenario(modelRef.slice('faux:'.length))
+      const { loadFauxScenario } = await import('./testing/core/faux.ts')
+      baseModel = await loadFauxScenario(modelRef.slice('faux:'.length))
     } else {
       baseModel = fallbackModel
     }
@@ -109,7 +110,8 @@ export function createSpecialModelResolver(): ResolveSpecialModelFn {
       setCacheEnabled?: (enabled: boolean) => void
     }
     if (recordPath) {
-      const recorder = testing.recordModel(baseModel, { path: recordPath })
+      const { recordModel } = await import('./testing/core/record.ts')
+      const recorder = recordModel(baseModel, { path: recordPath })
       return {
         model: recorder.model,
         addInput: (input) => recorder.addInput(input),

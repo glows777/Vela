@@ -1,12 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { loadModels, type ModelSpec, type ThinkingLevel } from '@glows777/vela'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import type {
-  ModelSpec,
-  ThinkingLevel,
-} from '../../packages/vela/src/driver/index.ts'
-import { loadModels } from '../../packages/vela/src/driver/index.ts'
 import { responsesReply } from '../support/responses.ts'
 import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
@@ -81,7 +77,10 @@ test.each(['high', 'max', 'off'] as ThinkingLevel[])(
 test('stock medium is clamped to high before serialization', async () => {
   const f = fixture()
   const t = createTestVela({ ...f, model: 'compat/deepseek-flash' })
-  expect(t.session.thinkingLevel).toBe('high')
+  await t.ready()
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).availableThinkingLevels,
+  ).not.toContain('medium')
   await t.run('Answer OK')
   expect(f.requests[0]?.reasoning?.effort).toBe('high')
 })
@@ -94,17 +93,27 @@ test('custom medium mapping and resumed model/level reach the wire', async () =>
     },
   ])
   const first = createTestVela({ ...f, model: 'compat/deepseek-flash' })
-  expect(first.session.thinkingLevel).toBe('medium')
+  await first.ready()
+  await first.runtime.sessions.setModel(
+    first.sessionId,
+    'compat/deepseek-flash',
+  )
+  await first.runtime.sessions.setThinkingLevel(first.sessionId, 'medium')
+  expect(
+    (await first.runtime.sessions.inspect(first.sessionId)).thinkingLevel,
+  ).toBe('medium')
   await first.run('Save medium')
   await first.cleanup()
+
   const again = createTestVela({
     ...f,
     model: 'compat/other',
     thinkingLevel: 'off',
   })
-  expect(await again.session.resume()).toBe(true)
-  expect(again.session.modelInfo.ref).toBe('compat/deepseek-flash')
-  expect(again.session.thinkingLevel).toBe('medium')
+  await again.ready()
+  const snap = await again.runtime.sessions.inspect(again.sessionId)
+  expect(snap.modelInfo?.ref).toBe('compat/deepseek-flash')
+  expect(snap.thinkingLevel).toBe('medium')
   await again.run('Continue')
   expect(f.requests.map((r) => r.reasoning?.effort)).toEqual([
     'medium',
@@ -122,13 +131,8 @@ test.each(['text', 'summary'] as const)(
       thinkingLevel: 'high',
     })
     await t.run('Answer OK')
-    const thinking = t
-      .eventsOf('message_update')
-      .flatMap((e) =>
-        e.assistantMessageEvent.type === 'thinking_delta'
-          ? [e.assistantMessageEvent.delta]
-          : [],
-      )
+    const thinking = t.deltas
+      .flatMap((e) => (e.type === 'thinking_delta' ? [e.delta] : []))
       .join('')
     expect(thinking).toBe('Check the result.')
     expect(t.lastAssistantText()).toBe('OK')
@@ -182,12 +186,12 @@ test('DeepSeek reasoning preserves tool execution and the following answer', asy
     files: { 'a.txt': 'fixture content' },
   })
   await t.run('Read a.txt then answer OK')
-  expect(t.eventsOf('tool_execution_start')).toHaveLength(1)
-  expect(t.eventsOf('tool_execution_start')[0]).toMatchObject({
+  expect(t.eventsOf('tool_started')).toHaveLength(1)
+  expect(t.eventsOf('tool_started')[0]).toMatchObject({
     toolName: 'read',
-    args: { path: 'a.txt' },
+    input: { path: 'a.txt' },
   })
-  expect(t.eventsOf('tool_execution_end')[0]?.isError).toBe(false)
+  expect(t.eventsOf('tool_finished')[0]?.isError).toBe(false)
   expect(requests).toHaveLength(2)
   expect(requests[1]?.input).toContainEqual(
     expect.objectContaining({

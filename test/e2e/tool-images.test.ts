@@ -70,7 +70,8 @@ test('a tool returns text and a canonical image, saved inline and restored on re
     cwd: t.cwd,
     responses: [fauxText('remembered')],
   })
-  expect(await again.session.resume()).toBe(true)
+  await again.ready()
+  expect(again.messages).toHaveLength(4)
   await again.run('Remember the picture?')
   expect(toolImages(again.model.calls[0]!.prompt)).toHaveLength(1)
 })
@@ -150,7 +151,7 @@ test('text-only read gives the model a note while saved images survive a model s
     '(tool image omitted: model does not support images)',
   )
   expect(JSON.stringify(t.messages)).toContain(image().data)
-  t.session.setModel('faux/vision')
+  await t.runtime.sessions.setModel(t.sessionId, 'faux/vision')
   await t.run('Now view the photo')
   expect(toolImages(model.calls[2]!.prompt)).toHaveLength(1)
 })
@@ -268,7 +269,7 @@ test('failed image-only tools keep error status and move the retained image into
     ],
   })
   await t.run('Get a failure screenshot')
-  expect(t.eventsOf('tool_execution_end')[0]?.isError).toBe(true)
+  expect(t.eventsOf('tool_finished')[0]?.isError).toBe(true)
   const errorResult = t.model.calls[1]!.prompt.flatMap((message) =>
     message.role === 'tool' ? message.content : [],
   ).find((part) => part.type === 'tool-result')

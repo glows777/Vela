@@ -138,7 +138,7 @@ export interface ResolvedModel {
 const PROVIDER_NAME = /^[A-Za-z0-9][\w.-]*$/
 
 /**
- * Provider registry fed by createVela's `providers`, models.json and extensions' registerProvider. It also holds
+ * Provider registry fed by createRuntime's `providers`, config.json and extensions' registerProvider. It also holds
  * the credentials `/login` stores (the CLI's `~/.vela/auth.json`), shared by every session of a Vela.
  */
 export class ModelRegistry {
@@ -660,7 +660,7 @@ const RESERVE_TOKENS = 16_384
  * Derives compaction thresholds and the input cap from the model's context window (a 200k
  * window yields the defaults): input cap = window − 16384 (like pi); summary threshold = 75% of
  * the window, but at least 10% of the window below the input cap (the summary request must fit).
- * Defaults apply without contextWindow. `overrides` (explicit limits from createVela / settings) win.
+ * Defaults apply without contextWindow. `overrides` (explicit limits from createRuntime / settings) win.
  */
 export function limitsForModel(
   info: Pick<ModelSpec, 'contextWindow'>,

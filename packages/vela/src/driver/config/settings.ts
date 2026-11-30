@@ -55,7 +55,7 @@ export interface LoadConfigOptions {
   defaultOffBuiltins?: readonly string[]
 }
 
-/** Result of loadConfig(), ready to wire into createVela(). */
+/** Result of loadConfig(), ready to wire into createRuntime(). */
 export interface VelaConfig {
   /** @internal Resource provenance for Vela-owned frontends. */
   sessionResources?: ConfigResourceSplit
@@ -80,9 +80,9 @@ export interface VelaConfig {
   appendSystemPrompt?: string
   /** Contents of `.vela/SYSTEM.md` (trusted) or `<agentDir>/SYSTEM.md`: replaces the default system prompt, like pi */
   systemPrompt?: string
-  /** Built-in providers (anthropic / openai / openrouter / deepseek) plus those in `<agentDir>/config.json`, for createVela's `providers` */
+  /** Built-in providers (anthropic / openai / openrouter / deepseek) plus those in `<agentDir>/config.json`, for createRuntime's `providers` */
   providers: Record<string, ProviderDefinition>
-  /** Credentials stored by `/login` in `<agentDir>/auth.json` (mode 0600), for createVela's `credentials` */
+  /** Credentials stored by `/login` in `<agentDir>/auth.json` (mode 0600), for createRuntime's `credentials` */
   credentials: CredentialStore
   /** Per-extension config sections (`$VAR` already interpolated once per layer) */
   extensionConfig: Record<string, Record<string, unknown>>

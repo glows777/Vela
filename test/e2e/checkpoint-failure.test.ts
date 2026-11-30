@@ -1,37 +1,37 @@
 import { expect, test } from 'bun:test'
+import { realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { createVela } from '../../packages/vela/src/driver/index.ts'
 import {
-  createFauxModel,
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
+import { createTestVela } from '../support/vela.ts'
 
 test('a TX1 SQLite checkpoint failure aborts before tool execution and rolls back cleanly before follow-up and disk resume', async () => {
-  const cwd = await mkdtemp(join(tmpdir(), 'vela-checkpoint-failure-'))
+  const cwd = realpathSync(
+    await mkdtemp(join(tmpdir(), 'vela-checkpoint-failure-')),
+  )
   const dataDir = join(cwd, 'data')
   const db = openDatabase({ path: join(dataDir, 'vela.db') })
   const failure = 'checkpoint disk unavailable'
   let executions = 0
-  const model = createFauxModel({
+  const t = createTestVela({
+    cwd,
+    dataDir,
+    db,
+    sessionId: 'failure',
+    allowPendingResponses: true,
     responses: [
       [
         fauxToolCall('probe_write', { value: 1 }),
         fauxToolCall('probe_write', { value: 2 }),
       ],
       fauxText('follow-up accepted'),
-      fauxText('resumed'),
     ],
-  })
-  const vela = createVela({
-    cwd,
-    dataDir,
-    db,
-    model,
     extensions: [
       function probe(api) {
         api.registerTool({
@@ -46,17 +46,17 @@ test('a TX1 SQLite checkpoint failure aborts before tool execution and rolls bac
       },
     ],
   })
-  const session = vela.session('failure')
   try {
+    await t.ready()
     db.exec(`
       CREATE TRIGGER fail_tx1_checkpoint BEFORE INSERT ON vela_tool_calls
       BEGIN
         SELECT RAISE(ABORT, '${failure}');
       END;
     `)
-    await expect(session.prompt('write twice')).rejects.toThrow(failure)
+    await expect(t.run('write twice')).rejects.toThrow(failure)
     expect(executions).toBe(0)
-    expect(model.calls).toHaveLength(1)
+    expect(t.model.calls).toHaveLength(1)
     expect(
       db.get<{ c: number }>(
         'SELECT COUNT(*) AS c FROM vela_tool_calls WHERE session_id = ?',
@@ -64,29 +64,31 @@ test('a TX1 SQLite checkpoint failure aborts before tool execution and rolls bac
       )!.c,
     ).toBe(0)
     db.exec('DROP TRIGGER fail_tx1_checkpoint;')
-    await session.prompt('continue normally')
-    expect(model.calls).toHaveLength(2)
+    await t.run('continue normally')
+    expect(t.model.calls).toHaveLength(2)
+    expect(t.lastAssistantText()).toBe('follow-up accepted')
     expect(executions).toBe(0)
-    await session.save()
-    await vela.dispose()
+    await t.cleanup({ keepDir: true })
     db.close()
 
-    const restored = createVela({
+    const restored = createTestVela({
       cwd,
       dataDir,
-      model: createFauxModel({ responses: [fauxText('resumed')] }),
+      sessionId: 'failure',
+      responses: [fauxText('resumed')],
     })
     try {
-      const again = restored.session('failure')
-      expect(await again.resume()).toBe(true)
-      await again.prompt('another ordinary prompt')
+      await restored.ready()
+      expect(restored.messages.length).toBeGreaterThanOrEqual(2)
+      await restored.run('another ordinary prompt')
+      expect(restored.lastAssistantText()).toBe('resumed')
       expect(executions).toBe(0)
     } finally {
-      await restored.dispose()
+      await restored.cleanup({ keepDir: true })
     }
   } finally {
-    await vela.dispose().catch(() => {})
-    db.close()
+    await t.cleanup({ keepDir: true }).catch(() => {})
+    if (db.open) db.close()
     await rm(cwd, { recursive: true, force: true })
   }
 })

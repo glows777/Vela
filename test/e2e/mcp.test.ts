@@ -98,11 +98,9 @@ test('MCP tools are deferred under mcp__<server>__<tool>; tool_search loads them
   })
   await t.run('How do I install it?')
   expect(t.lastAssistantText()).toBe('Result: 3 pages match install')
-  expect(t.internals.registry.get('mcp__docs__search_pages')).toMatchObject({
-    annotations: { readOnlyHint: true },
-    namespace: { name: 'mcp__docs' },
-  })
-  expect(t.vela.extensions().find((e) => e.name === 'mcp')?.tools).toEqual([
+  const inspected = await t.runtime.sessions.inspect(t.sessionId)
+  expect(inspected.allTools).toContain('mcp__docs__search_pages')
+  expect(inspected.extensions.find((e) => e.name === 'mcp')?.tools).toEqual([
     'mcp__docs__search_pages',
     'mcp__docs__delete_page',
   ])
@@ -128,7 +126,7 @@ test('an MCP isError result is an error result for the model', async () => {
   })
   await t.run('Delete page x')
   const end = t
-    .eventsOf('tool_execution_end')
+    .eventsOf('tool_finished')
     .find((e) => e.toolName === 'mcp__docs__delete_page')
   expect(end?.isError).toBe(true)
   expect(t.lastAssistantText()).toContain('page x does not exist')
@@ -194,7 +192,7 @@ test('progress notifications become tool_execution_update events', async () => {
   })
   await t.run('build')
   expect(
-    t.eventsOf('tool_execution_update').map((e) => e.partialResult),
+    t.deltas.flatMap((d) => (d.type === 'tool_output_delta' ? [d.delta] : [])),
   ).toEqual(['compiling'])
 })
 
@@ -226,11 +224,16 @@ test('tools/list_changed registers new tools; a dropped connection reconnects on
   newTool(fake.live.docs!)
   for (
     let i = 0;
-    i < 100 && !t.internals.registry.get('mcp__docs__new_tool');
+    i < 100 &&
+    !(await t.runtime.sessions.inspect(t.sessionId)).allTools.includes(
+      'mcp__docs__new_tool',
+    );
     i++
   )
     await Bun.sleep(5)
-  expect(t.internals.registry.get('mcp__docs__new_tool')).toBeDefined()
+  expect((await t.runtime.sessions.inspect(t.sessionId)).allTools).toContain(
+    'mcp__docs__new_tool',
+  )
 
   // The server goes away: the next call connects again
   await fake.live.docs!.close()
@@ -287,7 +290,7 @@ test('configuration errors and failed servers are reported once; /mcp shows stat
   docsServer.server.onclose = () => {
     closed = true
   }
-  await t.vela.dispose()
+  await t.cleanup()
   expect(closed).toBe(true)
 })
 
@@ -343,7 +346,7 @@ test('direct wait avoids transient <mcp_servers> injection and dispose stops con
   })
   await t.run('hi')
   expect(closed).toEqual([])
-  await t.vela.dispose()
+  await t.cleanup()
   expect(closed.sort()).toEqual(['gone', 'partly', 'slow'])
 })
 
@@ -380,12 +383,17 @@ test('deferred MCP server connecting after turn 1 keeps the complete system prom
   releaseConnect()
   for (
     let i = 0;
-    i < 100 && !t.internals.registry.get('mcp__docs__search_pages');
+    i < 100 &&
+    !(await t.runtime.sessions.inspect(t.sessionId)).allTools.includes(
+      'mcp__docs__search_pages',
+    );
     i++
   ) {
     await Bun.sleep(10)
   }
-  expect(t.internals.registry.get('mcp__docs__search_pages')).toBeDefined()
+  expect((await t.runtime.sessions.inspect(t.sessionId)).allTools).toContain(
+    'mcp__docs__search_pages',
+  )
   await t.run('second')
   const [first, second] = t.model.calls
   expect(second!.system).toBe(first!.system)
@@ -394,9 +402,10 @@ test('deferred MCP server connecting after turn 1 keeps the complete system prom
 test('a stdio server: Vela starts the process, calls its tool and stops it on dispose', async () => {
   const pidFile = join(tmpdir(), `vela-mcp-${crypto.randomUUID()}.pid`)
   const t = createTestVela({
-    extensions: [
-      mcp({
-        servers: {
+    mcp: true,
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: {
           local: {
             command: process.execPath,
             args: [join(import.meta.dir, '../fixtures/mcp-echo-server.ts')],
@@ -405,7 +414,7 @@ test('a stdio server: Vela starts the process, calls its tool and stops it on di
           },
         },
       }),
-    ],
+    },
     responses: [
       fauxToolCall('mcp__local__echo', { text: 'hi' }),
       (req) => fauxText(`Server said ${req.toolResults[0]!.output}`),
@@ -424,7 +433,7 @@ test('a stdio server: Vela starts the process, calls its tool and stops it on di
     }
   }
   expect(alive()).toBe(true)
-  await t.vela.dispose()
+  await t.cleanup()
   for (let i = 0; i < 200 && alive(); i++) await Bun.sleep(10)
   expect(alive()).toBe(false)
 })

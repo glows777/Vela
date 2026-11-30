@@ -7,30 +7,55 @@ import {
   fauxToolCall,
   tempDir,
 } from '@glows777/vela/testing'
-import { createVela, type SessionOptions } from '../support/compat-vela.ts'
+import {
+  createRuntime,
+  type RuntimeSessionOverride,
+} from '../../packages/vela/src/index.ts'
 
 afterEach(cleanupTestVelas)
 
-/** The tools the first request of a bare SDK Vela (no extensions) declares. */
-async function requestTools(session?: SessionOptions): Promise<string[]> {
+/** The tools the first request of a bare Runtime session (no extensions, no project) declares. */
+async function requestTools(
+  session?: Pick<RuntimeSessionOverride, 'tools'>,
+): Promise<string[]> {
   const dir = tempDir()
   const model = createFauxModel({ responses: [fauxText('ok')] })
-  const vela = createVela({ model, cwd: dir.path })
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: model,
+  })
   try {
-    await vela.session('default', session).prompt('hi')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'default',
+      location: { environment: 'local', cwd: dir.path },
+    })
+    await runtime.sessions.configure('default', {
+      cwd: dir.path,
+      noExtensions: true,
+      ...session,
+    })
+    await runtime.prompt('default', { text: 'hi' })
+    await runtime.waitForIdle('default')
     return model.calls[0]!.tools
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
     dir.cleanup()
   }
 }
 
-test('a session declares only read, bash, edit, write and tool_search by default', async () => {
+test('a session declares core file/shell tools, runtime control tools and tool_search by default', async () => {
   expect(await requestTools()).toEqual([
     'read',
     'write',
     'edit',
     'bash',
+    'timers',
+    'subscriptions',
+    'wait_for_input',
+    'send_file',
     'tool_search',
   ])
 })
@@ -42,12 +67,20 @@ test('`+name` turns a default-off tool back on and `-name` turns a default tool 
     'edit',
     'grep',
     'bash',
+    'timers',
+    'subscriptions',
+    'wait_for_input',
+    'send_file',
     'tool_search',
   ])
   expect(await requestTools({ tools: ['-bash'] })).toEqual([
     'read',
     'write',
     'edit',
+    'timers',
+    'subscriptions',
+    'wait_for_input',
+    'send_file',
     'tool_search',
   ])
 })
@@ -71,9 +104,9 @@ test('a model call to a default-off tool fails and names the tools it can call',
     ],
   })
   await t.run('search')
-  const [end] = t.eventsOf('tool_execution_end')
+  const [end] = t.eventsOf('tool_finished')
   expect(end).toMatchObject({ toolName: 'grep', isError: true })
-  expect(end?.result).toContain("unavailable tool 'grep'")
-  expect(end?.result).toContain('read')
-  expect(end?.result).not.toMatch(/\bls\b/)
+  expect(String(end?.result)).toContain("unavailable tool 'grep'")
+  expect(String(end?.result)).toContain('read')
+  expect(String(end?.result)).not.toMatch(/\bls\b/)
 })

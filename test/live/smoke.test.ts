@@ -2,9 +2,9 @@ import { afterEach, expect, test } from 'bun:test'
 import { createOpenAI } from '@ai-sdk/openai'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
-// Real-model smoke test: runs only with VELA_LIVE=1 and OPENAI_API_KEY / OPENAI_API_MODEL_NAME set (bun run test:live)
+// Real-model smoke test: runs only with VELA_LIVE=1 / VELA_LIVE_TESTS=1 and OPENAI_API_KEY / OPENAI_API_MODEL_NAME set (bun run test:live)
 const live =
-  process.env.VELA_LIVE === '1' &&
+  (process.env.VELA_LIVE === '1' || process.env.VELA_LIVE_TESTS === '1') &&
   !!process.env.OPENAI_API_KEY &&
   !!process.env.OPENAI_API_MODEL_NAME
 
@@ -24,9 +24,9 @@ test.skipIf(!live)(
       limits: { retryBaseMs: 500 },
     })
     await t.run('Reply with exactly one word: hello')
-    expect(t.eventsOf('agent_end').at(-1)).toMatchObject({
-      type: 'agent_end',
-      reason: 'done',
+    expect(t.eventsOf('run_finished').at(-1)).toMatchObject({
+      type: 'run_finished',
+      status: 'completed',
     })
     expect(t.lastAssistantText().length).toBeGreaterThan(0)
   },
@@ -44,9 +44,7 @@ test.skipIf(!live)(
     await t.run(
       'Use read to read secret.txt, then reply with only the code word in it',
     )
-    expect(t.eventsOf('tool_execution_start').map((e) => e.toolName)).toContain(
-      'read',
-    )
+    expect(t.eventsOf('tool_started').map((e) => e.toolName)).toContain('read')
     expect(t.lastAssistantText()).toContain('PINEAPPLE')
   },
   120_000,

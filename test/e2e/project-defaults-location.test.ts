@@ -1,19 +1,20 @@
 import { expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createFauxModel, fauxText, tempDir } from '@glows777/vela/testing'
 import {
-  loadConfig,
+  type CreateRuntimeOptions,
+  createRuntime,
+  type LocalVelaRuntime,
   type ProviderDefinition,
-} from '../../packages/vela/src/driver/index.ts'
-import { createVela, type VelaOptions } from '../support/compat-vela.ts'
+} from '@glows777/vela'
+import { createFauxModel, fauxText, tempDir } from '@glows777/vela/testing'
 
 function setup() {
   const dir = tempDir()
-  const a = join(dir.path, 'A'),
-    b = join(dir.path, 'B'),
-    agentDir = join(dir.path, 'user')
-  mkdirSync(agentDir)
+  const a = join(dir.path, 'A')
+  const b = join(dir.path, 'B')
+  const agentDir = join(dir.path, 'user')
+  mkdirSync(agentDir, { recursive: true })
   const writeSettings = (cwd: string, values: object) => {
     mkdirSync(join(cwd, '.vela'), { recursive: true })
     writeFileSync(join(cwd, '.vela/config.json'), JSON.stringify(values))
@@ -43,21 +44,26 @@ function setup() {
     models: Object.keys(models).map((id) => ({ id, contextWindow: 100_000 })),
     createModel: (id) => models[id]!,
   }
-  const hosts: ReturnType<typeof createVela>[] = []
-  const host = (options: Partial<VelaOptions> = {}) => {
-    const config = loadConfig({ cwd: a, agentDir, trusted: true })
-    const vela = createVela({
-      cwd: a,
-      dataDir: join(dir.path, 'data'),
+  const hosts: LocalVelaRuntime[] = []
+  const host = (options: Partial<CreateRuntimeOptions> = {}) => {
+    const runtime = createRuntime({
+      agentDir,
+      hostEnv: {},
+      mcp: false,
       providers: { fake: provider },
-      sessionResources: {
-        ...config.sessionResources!,
-        workspaceModeAt: () => 'all',
-      },
+      trustOverride: () => true,
       ...options,
     })
-    hosts.push(vela)
-    return vela
+    hosts.push(runtime)
+    return runtime
+  }
+  const runTurn = async (
+    runtime: LocalVelaRuntime,
+    sessionId: string,
+    text: string,
+  ) => {
+    await runtime.prompt(sessionId, { text })
+    await runtime.waitForIdle(sessionId)
   }
   return {
     a,
@@ -65,9 +71,10 @@ function setup() {
     dir,
     models,
     host,
+    runTurn,
     writeSettings,
     cleanup: async () => {
-      for (const vela of hosts) await vela.dispose()
+      for (const runtime of hosts) await runtime.dispose()
       dir.cleanup()
     },
   }
@@ -76,26 +83,34 @@ function setup() {
 test('project defaults route actual A/B requests and preserve project limits after a manual model switch', async () => {
   const t = setup()
   try {
-    const vela = t.host()
-    const a = vela.session('a'),
-      b = vela.session('b', { cwd: t.b })
-    await a.prompt('from A')
-    await b.prompt('from B')
+    const runtime = t.host()
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'a',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await runtime.sessions.create({
+      id: 'b',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await t.runTurn(runtime, 'a', 'from A')
+    await t.runTurn(runtime, 'b', 'from B')
     expect(t.models.a!.calls[0]!.lastUserText).toBe('from A')
     expect(t.models.b!.calls[0]!.lastUserText).toBe('from B')
-    expect(a.thinkingLevel).toBe('low')
-    expect(b.thinkingLevel).toBe('high')
-    expect(a.limits.maxRetries).toBe(1)
-    expect(b.limits.maxRetries).toBe(4)
-    expect(b.limits.maxInputTokens).toBe(8000)
-    expect(a.autoCompaction).toBe(true)
-    expect(b.autoCompaction).toBe(false)
-    b.setModel('fake/manual')
-    await b.prompt('manual B')
+    const snapA = await runtime.sessions.inspect('a')
+    const snapB = await runtime.sessions.inspect('b')
+    expect(snapA.thinkingLevel).toBe('low')
+    expect(snapB.thinkingLevel).toBe('high')
+    expect(snapA.limits.maxRetries).toBe(1)
+    expect(snapB.limits.maxRetries).toBe(4)
+    expect(snapB.limits.maxInputTokens).toBe(8000)
+
+    await runtime.sessions.setModel('b', 'fake/manual')
+    await t.runTurn(runtime, 'b', 'manual B')
     expect(t.models.manual!.calls[0]!.lastUserText).toBe('manual B')
-    expect(b.limits.maxRetries).toBe(4)
-    expect(b.limits.maxInputTokens).toBe(8000)
-    expect(b.autoCompaction).toBe(false)
+    const snapBAfter = await runtime.sessions.inspect('b')
+    expect(snapBAfter.limits.maxRetries).toBe(4)
+    expect(snapBAfter.limits.maxInputTokens).toBe(8000)
   } finally {
     await t.cleanup()
   }
@@ -104,70 +119,86 @@ test('project defaults route actual A/B requests and preserve project limits aft
 test('manual and explicit session selections beat project defaults before first preparation', async () => {
   const t = setup()
   try {
-    const vela = t.host()
-    const manual = vela.session('manual', { cwd: t.b })
-    manual.setModel('fake/manual')
-    manual.setThinkingLevel('off')
-    manual.autoCompaction = true
-    await manual.prompt('manual before prepare')
+    const runtime = t.host()
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'manual',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await runtime.sessions.setModel('manual', 'fake/manual')
+    await runtime.sessions.setThinkingLevel('manual', 'off')
+    await t.runTurn(runtime, 'manual', 'manual before prepare')
     expect(t.models.manual!.calls[0]!.lastUserText).toBe(
       'manual before prepare',
     )
-    expect(manual.thinkingLevel).toBe('off')
-    expect(manual.autoCompaction).toBe(true)
-    const explicit = vela.session('explicit', {
-      cwd: t.b,
+    expect((await runtime.sessions.inspect('manual')).thinkingLevel).toBe('off')
+
+    await runtime.sessions.create({
+      id: 'explicit',
+      location: { environment: 'local', cwd: t.b },
       model: 'fake/explicit',
       thinkingLevel: 'medium',
-      autoCompaction: true,
     })
-    await explicit.prompt('explicit session')
+    await t.runTurn(runtime, 'explicit', 'explicit session')
     expect(t.models.explicit!.calls[0]!.lastUserText).toBe('explicit session')
-    expect(explicit.thinkingLevel).toBe('medium')
-    expect(explicit.autoCompaction).toBe(true)
+    expect((await runtime.sessions.inspect('explicit')).thinkingLevel).toBe(
+      'medium',
+    )
     expect(t.models.b!.calls).toHaveLength(0)
   } finally {
     await t.cleanup()
   }
 })
 
-test('explicit host settings override project defaults, while saved model and thinking remain selections on resume', async () => {
+test('explicit session overrides and host limits beat project defaults, while saved model and thinking remain selections on resume', async () => {
   const t = setup()
   try {
     const first = t.host({
-      model: 'fake/explicit',
-      thinkingLevel: 'medium',
       limits: { maxRetries: 7 },
       autoCompaction: true,
     })
-    const session = first.session('saved', { cwd: t.b })
-    await session.prompt('host explicit')
+    await first.ready()
+    await first.sessions.create({
+      id: 'saved',
+      location: { environment: 'local', cwd: t.b },
+    })
+    await first.sessions.configure('saved', {
+      model: 'fake/explicit',
+      thinkingLevel: 'medium',
+    })
+    await t.runTurn(first, 'saved', 'host explicit')
     expect(t.models.explicit!.calls[0]!.lastUserText).toBe('host explicit')
-    expect(session.thinkingLevel).toBe('medium')
-    expect(session.limits.maxRetries).toBe(7)
-    expect(session.limits.maxInputTokens).toBe(8000)
-    expect(session.autoCompaction).toBe(true)
-    session.setModel('fake/manual')
-    session.setThinkingLevel('off')
-    await session.prompt('save choice')
+    const snapFirst = await first.sessions.inspect('saved')
+    expect(snapFirst.thinkingLevel).toBe('medium')
+    expect(snapFirst.limits.maxRetries).toBe(7)
+    expect(snapFirst.limits.maxInputTokens).toBe(8000)
+
+    await first.sessions.setModel('saved', 'fake/manual')
+    await first.sessions.setThinkingLevel('saved', 'off')
+    await t.runTurn(first, 'saved', 'save choice')
     await first.dispose()
+
     const second = t.host()
-    const resumed = second.session('saved')
-    expect(await resumed.resume()).toBe(true)
-    await resumed.prompt('after resume')
-    expect(resumed.cwd).toBe(t.b)
-    expect(resumed.modelInfo.ref).toBe('fake/manual')
-    expect(resumed.thinkingLevel).toBe('off')
+    await second.ready()
+    await t.runTurn(second, 'saved', 'after resume')
+    const snapResumed = await second.sessions.inspect('saved')
+    expect(snapResumed.cwd).toBe(t.b)
+    expect(snapResumed.modelInfo?.ref).toBe('fake/manual')
+    expect(snapResumed.thinkingLevel).toBe('off')
     expect(t.models.manual!.calls.at(-1)!.lastUserText).toBe('after resume')
     expect(t.models.b!.calls).toHaveLength(0)
     await second.dispose()
-    const overridden = t
-      .host()
-      .session('saved', { model: 'fake/explicit', thinkingLevel: 'low' })
-    expect(await overridden.resume()).toBe(true)
-    await overridden.prompt('explicit resume selection')
-    expect(overridden.modelInfo.ref).toBe('fake/explicit')
-    expect(overridden.thinkingLevel).toBe('low')
+
+    const third = t.host()
+    await third.ready()
+    await third.sessions.configure('saved', {
+      model: 'fake/explicit',
+      thinkingLevel: 'low',
+    })
+    await t.runTurn(third, 'saved', 'explicit resume selection')
+    const snapOverridden = await third.sessions.inspect('saved')
+    expect(snapOverridden.modelInfo?.ref).toBe('fake/explicit')
+    expect(snapOverridden.thinkingLevel).toBe('low')
     expect(t.models.explicit!.calls.at(-1)!.lastUserText).toBe(
       'explicit resume selection',
     )
@@ -176,18 +207,40 @@ test('explicit host settings override project defaults, while saved model and th
   }
 })
 
-test('setDefaults affects only sessions created afterwards, not prepared or pending sessions', async () => {
+test('updating project defaults affects work sessions created afterwards, not prepared or pending work sessions', async () => {
   const t = setup()
   try {
-    const vela = t.host()
-    const prepared = vela.session('prepared', { cwd: t.b })
-    const pending = vela.session('pending', { cwd: t.b })
-    await prepared.prompt('before defaults')
-    vela.setDefaults('fake/explicit', 'off')
-    const fresh = vela.session('fresh', { cwd: t.b })
-    await prepared.prompt('old prepared')
-    await pending.prompt('old pending')
-    await fresh.prompt('new defaults')
+    const runtime = t.host()
+    await runtime.ready()
+    const projB = await runtime.projects.create({
+      name: 'B',
+      cwd: t.b,
+    })
+    await runtime.sessions.create({
+      id: 'prepared',
+      projectId: projB.id,
+      kind: 'work',
+    })
+    await runtime.sessions.create({
+      id: 'pending',
+      projectId: projB.id,
+      kind: 'work',
+    })
+    await t.runTurn(runtime, 'prepared', 'before defaults')
+
+    await runtime.projects.update(projB.id, {
+      defaultModel: 'fake/explicit',
+      defaultThinkingLevel: 'off',
+    })
+    await runtime.sessions.create({
+      id: 'fresh',
+      projectId: projB.id,
+      kind: 'work',
+    })
+
+    await t.runTurn(runtime, 'prepared', 'old prepared')
+    await t.runTurn(runtime, 'pending', 'old pending')
+    await t.runTurn(runtime, 'fresh', 'new defaults')
     expect(t.models.b!.calls.map((call) => call.lastUserText)).toEqual([
       'before defaults',
       'old prepared',
@@ -196,9 +249,13 @@ test('setDefaults affects only sessions created afterwards, not prepared or pend
     expect(t.models.explicit!.calls.map((call) => call.lastUserText)).toEqual([
       'new defaults',
     ])
-    expect(prepared.thinkingLevel).toBe('high')
-    expect(pending.thinkingLevel).toBe('high')
-    expect(fresh.thinkingLevel).toBe('off')
+    expect((await runtime.sessions.inspect('prepared')).thinkingLevel).toBe(
+      'high',
+    )
+    expect((await runtime.sessions.inspect('pending')).thinkingLevel).toBe(
+      'high',
+    )
+    expect((await runtime.sessions.inspect('fresh')).thinkingLevel).toBe('off')
   } finally {
     await t.cleanup()
   }
@@ -223,11 +280,18 @@ test('local project shellPath selects the real A/B shell wrapper for SDK bash', 
         shellPath: wrapper,
       })
     }
-    const vela = t.host()
-    const a = vela.session('shell-a'),
-      b = vela.session('shell-b', { cwd: t.b })
-    const resultA = await a.executeBash('pwd')
-    const resultB = await b.executeBash('pwd')
+    const runtime = t.host()
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'shell-a',
+      location: { environment: 'local', cwd: t.a },
+    })
+    await runtime.sessions.create({
+      id: 'shell-b',
+      location: { environment: 'local', cwd: t.b },
+    })
+    const resultA = await runtime.sessions.execBash('shell-a', 'pwd')
+    const resultB = await runtime.sessions.execBash('shell-b', 'pwd')
     expect(resultA.output.trim()).toBe(t.a)
     expect(resultB.output.trim()).toBe(t.b)
     expect(readFileSync(marker, 'utf8').trim().split('\n')).toEqual(['A', 'B'])

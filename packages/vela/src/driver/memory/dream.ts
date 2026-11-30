@@ -7,13 +7,10 @@ import {
   type MemoryEntry,
   type MemoryStore,
 } from '../../runtime/memory/index.ts'
-import type { VelaLogger } from '../../shared/logger.ts'
 import type { ModelPricing } from '../../shared/pricing.ts'
 import type { ModelInput, ProviderUsage } from '../../shared/provider-types.ts'
-import type { ExtensionSession } from '../extensions/types.ts'
 import type { ModelMessage } from '../messages.ts'
 import { normalizeUsage, type StepUsage } from '../usage/tracker.ts'
-import type { VelaSession } from '../vela-session.ts'
 import {
   DEFAULT_DREAM_KV_STATE,
   DREAM_INSTRUCTIONS,
@@ -65,17 +62,6 @@ export interface DreamRunnerContext {
     meta: { kind: 'dream'; usage: ProviderUsage; durationMs: number },
     pricing: { value: ModelPricing | undefined },
   ) => void
-}
-
-function sessionRunnerContext(session: VelaSession): DreamRunnerContext {
-  return {
-    sessionId: session.id,
-    model: session.model,
-    pricing: session.modelInfo.cost,
-    recordUsage: (modelId, usage, meta, pricing) => {
-      session.tracker.record(modelId, usage, meta, pricing)
-    },
-  }
 }
 
 type StoredMessageRow = {
@@ -176,23 +162,6 @@ export class MemoryDream {
         recentMessageIds: recent,
       }
     })
-  }
-
-  /** Collects human-authored user turns from the completed SDK session turn. */
-  collect(
-    session: ExtensionSession | VelaSession,
-    turnMessages?: readonly ModelMessage[],
-  ): void {
-    if (this.scope.kind !== 'tagged' || !('store' in session)) return
-    const sourceMsgs = turnMessages ?? session.messages
-    const refs = sourceMsgs.flatMap((msg) => {
-      if (msg.role !== 'user' || session.customMessageOf(msg)) return []
-      const id = session.store.idOf(msg)
-      return id ? [{ messageId: id, time: Date.now() }] : []
-    })
-    if (refs.length > 0) {
-      this.recordMessages(session.id, refs)
-    }
   }
 
   private pendingMetadata(
@@ -433,29 +402,9 @@ export class MemoryDream {
     await this.running?.catch(() => {})
   }
 
-  /** Triggers an asynchronous auto-dream if due, tracked on the legacy session's backgroundWork. */
-  schedule(session: ExtensionSession | VelaSession, logger: VelaLogger): void {
-    if (!this.due() || !('trackWork' in session)) return
-    const work = this.run(session).catch((error) =>
-      logger.warn(
-        `[dream] ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    )
-    session.trackWork(work)
-  }
-
-  run(
-    target: VelaSession | DreamRunnerContext | ExtensionSession,
-    signal?: AbortSignal,
-  ): Promise<string> {
+  run(target: DreamRunnerContext, signal?: AbortSignal): Promise<string> {
     if (this.running) return this.running
-    if (!('tracker' in target) && !('recordUsage' in target)) {
-      return Promise.reject(
-        new Error('Dream requires a session with a model tracker'),
-      )
-    }
-    const runnerCtx =
-      'tracker' in target ? sessionRunnerContext(target) : target
+    const runnerCtx = target
     const controller = new AbortController()
     this.controller = controller
     const forward = () => controller.abort(signal?.reason)

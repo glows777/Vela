@@ -14,9 +14,8 @@ import {
 import type { ExecutionEnv } from '../../src/driver/execution/types.ts'
 import { createVelaAgentDriver } from '../../src/driver/runtime-adapter.ts'
 import { loadTrustedRuntimeResources } from '../../src/driver/runtime-resources.ts'
-import type { ProjectConfig } from '../../src/driver/session/project-config.ts'
-import { resolveSessionExecution } from '../../src/driver/session/workspace.ts'
 import { formatSkillsForPrompt } from '../../src/driver/skills/loader.ts'
+import { createRuntime } from '../../src/index.ts'
 import { McpConnection } from '../../src/mcp/connection.ts'
 import { dockerContainerId } from '../../src/runtime/docker/container.ts'
 import { withDockerCwd } from '../../src/runtime/docker/operations.ts'
@@ -724,32 +723,40 @@ test('#594: non-local trailing-slash Docker cwd normalizes consistently across r
     probeAlive: async () => true,
   })
 
-  // resolveSessionExecution handles even pre-existing unnormalized trailing-slash location objects
-  const resolvedExec = await resolveSessionExecution({
-    sessionId: 's-exec',
-    location: { environment: 'dev', cwd: '/workspace/' },
-    envResolver: (t) => envReg.resolve(t),
-    dataDir: dir,
-    projectConfig: {} as ProjectConfig,
-    identities: new Map(),
-    sessionOs: new Map(),
-    sessionShells: new Map(),
+  // createRuntime normalizes trailing-slash Docker location objects consistently
+  const normEnvReg = createEnvironmentRegistryForTest({
+    dataDir: join(dir, 'norm-data'),
+    environments: { dev: { image: 'node:22-bookworm', network: 'off' } },
+    openDocker: async (_cfg, cwd = '/workspace') =>
+      makeRemoteDockerEnv(dir, cwd),
+    probeAlive: async () => true,
   })
-  expect(resolvedExec.cwd).toBe('/workspace')
+  const normRuntime = createRuntime({
+    agentDir: join(dir, 'norm-agent'),
+    environments: normEnvReg,
+    defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
+    mcp: false,
+  })
+  try {
+    await normRuntime.ready()
+    const sExec = await normRuntime.sessions.create({
+      id: 's-exec',
+      location: { environment: 'dev', cwd: '/workspace/' },
+    })
+    expect((await normRuntime.sessions.inspect(sExec.id)).cwd).toBe(
+      '/workspace',
+    )
+  } finally {
+    await normRuntime.dispose()
+  }
 
-  // Reject a non-local adapter reporting a relative cwd even when posix.resolve('/', 'workspace') matches '/workspace'
+  // Reject a relative Docker working directory cleanly
   await expect(
-    resolveSessionExecution({
+    envReg.resolve({
       sessionId: 's-exec-rel',
-      location: { environment: 'dev', cwd: '/workspace' },
-      envResolver: async () => makeRemoteDockerEnv(dir, 'workspace'),
-      dataDir: dir,
-      projectConfig: {} as ProjectConfig,
-      identities: new Map(),
-      sessionOs: new Map(),
-      sessionShells: new Map(),
+      location: { environment: 'dev', cwd: 'workspace' },
     }),
-  ).rejects.toThrow('Execution environment unavailable for dev:/workspace')
+  ).rejects.toThrow('An absolute Docker working directory is required')
 
   // Runtime + VelaAgentDriver executes a session persisted with '/workspace/' cleanly and expands host-only SDK skills
   const hostSkillDir = join(dir, 'host-skills/deploy')
