@@ -83,19 +83,24 @@ test('C2 records normalized tool args, bash test output, and git diff against se
         fauxText('Updated DEFAULT_BATCH_SIZE to 25 and verified tests pass.'),
       ],
     })
-    const result = await runAttempt(
-      {
-        runtime: resolve(import.meta.dir, '../..'),
-        cwd,
-        artifactDir: join(root, 'artifacts'),
-        scenario: 'C2' as ScenarioId,
-        arm: 'new',
-        run: 1,
-        attempt: 1,
-        thinking: 'off',
-      },
-      undefined,
-      model,
+    // The fixture's `bun test` inherits this process's env: GitHub Actions turns per-file headers into
+    // `::group::` annotations and agent shells (CLAUDECODE) switch Bun to a quiet summary, neither of
+    // which the grader's per-file evidence matches. Grade the plain console output.
+    const result = await withoutHostTestReporters(() =>
+      runAttempt(
+        {
+          runtime: resolve(import.meta.dir, '../..'),
+          cwd,
+          artifactDir: join(root, 'artifacts'),
+          scenario: 'C2' as ScenarioId,
+          arm: 'new',
+          run: 1,
+          attempt: 1,
+          thinking: 'off',
+        },
+        undefined,
+        model,
+      ),
     )
     expect(result.status).toBe('pass')
     expect(result.evidence?.calls[0]?.args.path).toBe('task/limits.ts')
@@ -148,3 +153,15 @@ test('C3 enables built-in web_fetch against the local fixture server', async () 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+async function withoutHostTestReporters<T>(fn: () => Promise<T>): Promise<T> {
+  const keys = ['GITHUB_ACTIONS', 'CLAUDECODE', 'AGENT']
+  const saved = keys.map((key) => [key, process.env[key]] as const)
+  for (const key of keys) delete process.env[key]
+  try {
+    return await fn()
+  } finally {
+    for (const [key, value] of saved)
+      if (value !== undefined) process.env[key] = value
+  }
+}
