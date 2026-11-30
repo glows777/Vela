@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { Glob } from 'bun'
+import ts from 'typescript'
 import { renderPackageReadme } from './build.ts'
 
 const RETIRED_IDENTIFIERS = [
@@ -105,6 +106,7 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
     'README.md',
     'packages/vela/README.md',
     'CONTRIBUTING.md',
+    '.env.example',
     '.skills/verify-vela/SKILL.md',
     '.skills/verify-vela/core.md',
     '.skills/verify-vela/journeys.md',
@@ -347,6 +349,65 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
         'CONTRIBUTING.md: references retired multi-package ("all six") workspace',
       )
     }
+  }
+
+  const envExamplePath = join(root, '.env.example')
+  if (existsSync(envExamplePath)) {
+    const envExample = await readFile(envExamplePath, 'utf8')
+    for (const [label, pattern] of [
+      ['OPENAI_API_MODEL_NAME', /\bOPENAI_API_MODEL_NAME\b/],
+      ['rpc mode', /\brpc\s+mode\b/i],
+      ['built-in extension lark', /\bbuilt-in\s+extension\s+lark\b/i],
+      [
+        'RAG knowledge base / EMBEDDING_MODEL',
+        /\bEMBEDDING_MODEL(?:_KEY|_BASE_URL)?\b|\bRAG\s+knowledge\s+base\b/i,
+      ],
+    ] as const) {
+      if (pattern.test(envExample)) {
+        errors.push(
+          `.env.example: references retired ${label} configuration (#609)`,
+        )
+      }
+    }
+  }
+
+  for await (const rel of new Glob('packages/vela/src/**/*.ts').scan(root)) {
+    const abs = join(root, rel)
+    const text = await readFile(abs, 'utf8')
+    if (!/\bcreateVela\b|\bVelaSession\b/.test(text)) continue
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true)
+    const inspectString = (raw: string, pos: number) => {
+      if (RETIREMENT_NOTICE_RE.test(raw)) return
+      if (/\bcreateVela\s*\(|\bVelaSession\b/.test(raw)) {
+        const { line } = sf.getLineAndCharacterOfPosition(pos)
+        errors.push(
+          `${rel.replaceAll('\\', '/')}:${line + 1}: runtime string references retired createVela()/VelaSession (#606)`,
+        )
+      }
+    }
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isImportDeclaration(node) ||
+        ts.isExportDeclaration(node) ||
+        ts.isLiteralTypeNode(node)
+      ) {
+        return
+      }
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node)
+      ) {
+        inspectString(node.text, node.getStart(sf))
+      } else if (ts.isTemplateExpression(node)) {
+        const combined = [
+          node.head.text,
+          ...node.templateSpans.map((s) => s.literal.text),
+        ].join('<expr>')
+        inspectString(combined, node.getStart(sf))
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
   }
 
   return errors

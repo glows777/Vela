@@ -4,11 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildDockerGuest } from '../../../../scripts/build-docker-guest.ts'
 import { tempDir } from '../../../../test/support/vela.ts'
-import { saveTrust } from '../../src/db/index.ts'
+import { openDatabase, saveTrust } from '../../src/db/index.ts'
 import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
 import { loadConfig } from '../../src/driver/index.ts'
+import { loadTrustedRuntimeResources } from '../../src/driver/runtime-resources.ts'
 import { ProjectConfig } from '../../src/driver/session/project-config.ts'
-import { loadWorkspaceInventory } from '../../src/driver/session/workspace.ts'
 import { createRuntime } from '../../src/index.ts'
 import { dockerOperations } from '../../src/runtime/docker/operations.ts'
 import { createEnvironmentRegistryForTest } from '../../src/runtime/environments.ts'
@@ -202,6 +202,15 @@ test('trusted non-local workspace discovers explicitly declared settings.skills 
     '---\ndescription: Custom prompt\n---\nPrompt body\n',
   )
 
+  mkdirSync(join(wsRoot, '.vela'), { recursive: true })
+  writeFileSync(
+    join(wsRoot, '.vela/config.json'),
+    JSON.stringify({
+      skills: [join(wsRoot, 'custom-skills')],
+      prompts: [extraPrompts],
+    }),
+  )
+
   const batchedEnv = dockerOperations('remote-batch', wsRoot, (op, cwd) =>
     spawn('node', ['-e', guest, '--', op, cwd, resultRoot], {
       cwd: wsRoot,
@@ -216,39 +225,31 @@ test('trusted non-local workspace discovers explicitly declared settings.skills 
     { id: 'docker:fallback' },
   ) as typeof fallbackBase
 
-  const commonArgs = {
-    host: { skills: [], promptTemplates: [], contextFiles: [] },
-    pinned: false,
-    contextEnabled: false,
-    explicitSkills: false,
-    explicitTemplates: false,
-    logger: silentLogger,
-  }
-  const declared = {
-    skills: [join(wsRoot, 'custom-skills')],
-    prompts: [extraPrompts],
-  }
+  const db = openDatabase({ path: ':memory:' })
   try {
-    const viaBatch = await loadWorkspaceInventory(
-      batchedEnv,
-      new AbortController().signal,
-      declared,
-      'all',
-      commonArgs,
-    )
+    const viaBatch = await loadTrustedRuntimeResources({
+      db,
+      agentDir: join(dir.path, 'agent'),
+      location: { environment: 'dev', cwd: wsRoot },
+      resolveEnv: async () => batchedEnv,
+      signal: new AbortController().signal,
+      trustOverride: true,
+    })
     expect(viaBatch.skills.map((s) => s.name)).toContain('declared-skill')
     expect(viaBatch.promptTemplates.map((p) => p.name)).toContain('custom')
 
-    const viaFallback = await loadWorkspaceInventory(
-      fallbackEnv,
-      new AbortController().signal,
-      declared,
-      'all',
-      commonArgs,
-    )
+    const viaFallback = await loadTrustedRuntimeResources({
+      db,
+      agentDir: join(dir.path, 'agent'),
+      location: { environment: 'dev', cwd: wsRoot },
+      resolveEnv: async () => fallbackEnv,
+      signal: new AbortController().signal,
+      trustOverride: true,
+    })
     expect(viaFallback.skills.map((s) => s.name)).toContain('declared-skill')
     expect(viaFallback.promptTemplates.map((p) => p.name)).toContain('custom')
   } finally {
+    db.close()
     await batchedEnv.cleanup()
     await fallbackBase.cleanup()
   }

@@ -9,15 +9,15 @@ import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
 
-// Messages queued during a run (steer, as in pi). Faux response functions run when the request
-// arrives, so queueing inside them deterministically simulates "the user typed again while the model was running".
+// Messages steered during a run (as in pi). Faux response functions run when the request
+// arrives, so steering inside them deterministically simulates "the user typed again while the model was running".
 
 test('steer is injected after the current step, before the next model request', async () => {
   const t = createTestVela({
     files: { 'a.txt': 'A' },
     responses: [
       () => {
-        void t.session.steer('Read b instead')
+        void t.runtime.steer(t.sessionId, 'Read b instead')
         return fauxToolCall('read', { path: 'a.txt' })
       },
       fauxText('OK'),
@@ -35,19 +35,15 @@ test('steer is injected after the current step, before the next model request', 
     'user',
     'assistant',
   ])
-  expect(t.eventsOf('agent_start')).toHaveLength(1)
-  expect(t.eventsOf('queue_update')).toEqual([
-    { type: 'queue_update', steering: ['Read b instead'] },
-    { type: 'queue_update', steering: [] },
-  ])
-  expect(t.eventTypes().at(-1)).toBe('agent_settled')
+  expect(t.eventsOf('run_started')).toHaveLength(1)
+  expect(t.eventsOf('run_finished').map((e) => e.status)).toEqual(['completed'])
 })
 
 test('a steer that arrives on the final answer keeps the loop going', async () => {
   const t = createTestVela({
     responses: [
       () => {
-        void t.session.steer('Add one more line')
+        void t.runtime.steer(t.sessionId, 'Add one more line')
         return fauxText('First line')
       },
       fauxText('Second line'),
@@ -58,100 +54,108 @@ test('a steer that arrives on the final answer keeps the loop going', async () =
 
   expect(t.model.calls).toHaveLength(2)
   expect(t.lastAssistantText()).toBe('Second line')
-  expect(t.eventsOf('agent_end').map((e) => e.reason)).toEqual(['done'])
+  expect(t.eventsOf('run_finished').map((e) => e.status)).toEqual(['completed'])
 })
 
-test('one-at-a-time takes one queued steer per step; all takes them together', async () => {
+test('multiple steers queued during a step are injected together before the next model request', async () => {
   const t = createTestVela({
     responses: [
       () => {
-        void t.session.steer('one')
-        void t.session.steer('two')
-        return fauxText('a')
-      },
-      fauxText('b'),
-      fauxText('c'),
-      () => {
-        void t.session.steer('three')
-        void t.session.steer('four')
+        void t.runtime.steer(t.sessionId, 'three')
+        void t.runtime.steer(t.sessionId, 'four')
         return fauxText('d')
       },
       fauxText('e'),
     ],
   })
 
-  await t.run('Start')
-  expect(t.model.calls.map((c) => c.lastUserText)).toEqual([
-    'Start',
-    'one',
-    'two',
-  ])
-
-  t.session.steeringMode = 'all'
   await t.run('Again')
+  expect(t.model.calls).toHaveLength(2)
   expect(t.model.calls.at(-1)!.prompt.slice(-2)).toMatchObject([
     { role: 'user', content: [{ type: 'text', text: 'three' }] },
     { role: 'user', content: [{ type: 'text', text: 'four' }] },
   ])
 })
 
-test('prompt() while running needs a streamingBehavior; with one it queues', async () => {
-  const t = createTestVela({ responses: [fauxHang('Thinking')] })
-  const running = t.run('Think slowly')
-  while (!t.streamedText()) await Bun.sleep(1)
-
-  await expect(t.session.prompt('Interject')).rejects.toThrow('steer()')
-  await t.session.prompt('Interject', { streamingBehavior: 'steer' })
-  expect(t.session.queue).toEqual({ steering: ['Interject'] })
-
-  // Clear the queue before interrupting (as TUI / RPC do); abort waits until it really stops
-  expect(t.session.clearQueue()).toEqual({
-    steering: ['Interject'],
+test('prompt() and steer() while running queue inputs; clearQueue() clears both before stop()', async () => {
+  const t = createTestVela({
+    responses: [fauxHang('Thinking')],
+    allowPendingResponses: true,
   })
-  await t.session.abort()
-  expect(t.session.isRunning).toBe(false)
-  await expect(running).rejects.toThrow()
-  expect(t.eventTypes().at(-1)).toBe('agent_settled')
-})
-
-test('abort stops the task and leaves queued messages in the queue', async () => {
-  const t = createTestVela({ responses: [fauxHang('Thinking')] })
   const running = t.run('Think slowly')
   while (!t.streamedText()) await Bun.sleep(1)
-  await t.session.steer('Do this later')
 
-  await t.session.abort()
+  await t.runtime.prompt(t.sessionId, { text: 'Queued turn' })
+  await t.runtime.steer(t.sessionId, 'Interject')
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).queuedSteering,
+  ).toEqual(['Queued turn', 'Interject'])
 
-  await expect(running).rejects.toThrow()
-  expect(t.model.calls).toHaveLength(1)
-  expect(t.session.queue.steering).toEqual(['Do this later'])
+  // Clear the queue before stopping (as TUI / CLI do)
+  expect(await t.runtime.sessions.clearQueue(t.sessionId)).toEqual({
+    steering: ['Queued turn', 'Interject'],
+  })
+  await t.runtime.stop(t.sessionId)
+  await running
+  expect((await t.runtime.sessions.inspect(t.sessionId)).isRunning).toBe(false)
+  expect(t.eventsOf('run_finished').at(-1)?.status).toBe('stopped')
 })
 
-test('queued messages still run after the task fails; prompt() then rejects with the failure', async () => {
+test('stop() aborts the active run and preserves unconsumed steer messages in the queue', async () => {
+  const t = createTestVela({
+    responses: [fauxHang('Thinking')],
+    allowPendingResponses: true,
+  })
+  const running = t.run('Think slowly')
+  while (!t.streamedText()) await Bun.sleep(1)
+  await t.runtime.steer(t.sessionId, 'Do this later')
+
+  await t.runtime.stop(t.sessionId)
+  await running
+
+  expect(t.model.calls).toHaveLength(1)
+  expect(t.eventsOf('run_finished').at(-1)?.status).toBe('stopped')
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).queuedSteering,
+  ).toEqual(['Do this later'])
+})
+
+test('queued steer messages still run in a new turn after the active turn fails', async () => {
   const t = createTestVela({
     responses: [
       () => {
-        void t.session.steer('Different question')
+        void t.runtime.steer(t.sessionId, 'Different question')
         return fauxError('400 Bad Request')
       },
       fauxText('OK'),
     ],
   })
 
-  await expect(t.run('Bad request')).rejects.toThrow('400 Bad Request')
+  await t.ready()
+  await t.runtime.prompt(t.sessionId, { text: 'Bad request' })
+  const deadline = Date.now() + 3000
+  while (t.eventsOf('run_finished').length < 2 && Date.now() < deadline) {
+    await Bun.sleep(5)
+  }
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.refreshMessages()
 
-  expect(t.eventsOf('agent_end').map((e) => e.reason)).toEqual([
-    'error',
-    'done',
+  expect(t.eventsOf('run_finished').map((e) => e.status)).toEqual([
+    'failed',
+    'completed',
   ])
+  expect(t.eventsOf('run_finished')[0]?.error).toContain('400 Bad Request')
   expect(t.lastAssistantText()).toBe('OK')
 })
 
 test('steer on an idle session behaves like prompt()', async () => {
   const t = createTestVela({ responses: [fauxText('one'), fauxText('two')] })
+  await t.ready()
 
-  await t.session.steer('Hello')
-  await t.session.steer('Bye')
+  await t.runtime.steer(t.sessionId, 'Hello')
+  await t.runtime.waitForIdle(t.sessionId)
+  await t.runtime.steer(t.sessionId, 'Bye')
+  await t.runtime.waitForIdle(t.sessionId)
 
   expect(t.model.calls.map((c) => c.lastUserText)).toEqual(['Hello', 'Bye'])
 })
@@ -164,28 +168,22 @@ test('thinking text from the model is streamed as thinking_delta updates', async
   await t.run('Question')
 
   expect(
-    t
-      .eventsOf('message_update')
-      .flatMap((e) =>
-        e.assistantMessageEvent.type === 'thinking_delta'
-          ? [e.assistantMessageEvent.delta]
-          : [],
-      )
+    t.deltas
+      .flatMap((e) => (e.type === 'thinking_delta' ? [e.delta] : []))
       .join(''),
   ).toBe('Let me think first')
   expect(t.streamedText()).toBe('Answer')
 })
 
-test('an extension command can abort the running task without waiting on itself', async () => {
+test('an extension command can stop the running task without waiting on itself', async () => {
   const t = createTestVela({
     responses: [fauxHang('Thinking')],
+    allowPendingResponses: true,
     extensions: [
       (vela) =>
         vela.registerCommand('stop', {
           handler: async (_args, ctx) => {
-            await (
-              ctx.session as unknown as { abort: () => Promise<void> }
-            ).abort()
+            await t.runtime.stop(ctx.session.id)
             ctx.notify('stopped')
           },
         }),
@@ -195,30 +193,23 @@ test('an extension command can abort the running task without waiting on itself'
   while (!t.streamedText()) await Bun.sleep(1)
 
   await t.run('/stop')
+  await running
 
-  await expect(running).rejects.toThrow()
+  expect(t.eventsOf('run_finished').map((e) => e.status)).toEqual(['stopped'])
   expect(t.eventsOf('notify').map((e) => e.message)).toEqual(['stopped'])
 })
 
-test('messages cannot be queued while a non-prompt task (compact) holds the session', async () => {
+test('compact() rejects while a prompt turn holds the session', async () => {
   const t = createTestVela({
-    responses: [
-      fauxText('one'),
-      fauxText('two'),
-      fauxText('three'),
-      fauxText('four'),
-    ],
-    generate: [fauxHang()],
-    // Compaction may be interrupted before it sends the summary request
+    responses: [fauxHang('Thinking')],
     allowPendingResponses: true,
   })
-  for (const q of ['1', '2', '3', '4']) await t.run(q)
-  const compacting = t.session.compact()
-  expect(t.session.isRunning).toBe(true)
+  const running = t.run('Think slowly')
+  while (!t.streamedText()) await Bun.sleep(1)
 
-  await expect(t.session.steer('Cut in')).rejects.toThrow(
-    'A task is already running',
+  await expect(t.runtime.sessions.compact(t.sessionId)).rejects.toThrow(
+    /running/i,
   )
-  await t.session.abort()
-  await expect(compacting).rejects.toThrow()
+  await t.runtime.stop(t.sessionId)
+  await running
 })

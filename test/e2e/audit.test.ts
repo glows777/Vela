@@ -2,9 +2,9 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  createVela,
-  type VelaEvent,
-} from '../../packages/vela/src/driver/index.ts'
+  createRuntime,
+  type RuntimeEvent,
+} from '../../packages/vela/src/index.ts'
 import {
   createFauxModel,
   fauxText,
@@ -48,11 +48,12 @@ test.each(['write', 'edit'] as const)(
     await t.run('Change the file')
     expect(atAudit).toEqual([toolName === 'edit' ? 'before' : 'missing'])
     expect(t.eventsOf('audit')).toEqual([
-      { type: 'audit', toolName, path: 'final.txt' },
+      expect.objectContaining({ type: 'audit', toolName, path: 'final.txt' }),
     ])
     expect(await t.readFile('final.txt')).toBe('after')
     expect(existsSync(join(t.cwd, 'original.txt'))).toBe(false)
-    expect(t.vela.extensions().map((extension) => extension.name)).toContain(
+    const snap = await t.runtime.sessions.inspect(t.sessionId)
+    expect(snap.extensions.map((extension) => extension.name)).toContain(
       'auditLog',
     )
   },
@@ -80,36 +81,53 @@ test.each(['excluded', 'block', 'throw'] as const)(
     })
     await t.run('Try to write')
     expect(existsSync(join(t.cwd, 'rejected.txt'))).toBe(false)
-    expect(t.eventsOf('tool_execution_end')[0]!.isError).toBe(true)
+    expect(t.eventsOf('tool_finished')[0]!.isError).toBe(true)
     expect(t.eventsOf('audit')).toEqual([])
   },
 )
 
 test('the core SDK installs auditing with no user extensions', async () => {
   const dir = tempDir('vela-core-audit-')
-  const vela = createVela({
-    cwd: dir.path,
-    contextFiles: false,
-    model: createFauxModel({
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('write', { path: 'sdk.txt', content: 'sdk' }),
         fauxText('done'),
       ],
     }),
   })
-  const events: VelaEvent[] = []
-  vela.subscribe((event) => events.push(event))
+  const events: RuntimeEvent[] = []
+  const unsub = runtime.events.subscribe((event) => events.push(event))
   try {
-    await vela.session('sdk').prompt('Write')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'sdk',
+      location: { environment: 'local', cwd: dir.path },
+    })
+    await runtime.sessions.configure('sdk', {
+      cwd: dir.path,
+      noContextFiles: true,
+    })
+    await runtime.prompt('sdk', { text: 'Write' })
+    await runtime.waitForIdle('sdk')
     expect(events.filter((event) => event.type === 'audit')).toEqual([
-      { type: 'audit', toolName: 'write', path: 'sdk.txt' },
+      expect.objectContaining({
+        type: 'audit',
+        toolName: 'write',
+        path: 'sdk.txt',
+      }),
     ])
     expect(readFileSync(join(dir.path, 'sdk.txt'), 'utf8')).toBe('sdk')
-    expect(vela.extensions().map((extension) => extension.name)).toEqual([
+    const snap = await runtime.sessions.inspect('sdk')
+    expect(snap.extensions.map((extension) => extension.name)).toEqual([
       'auditLog',
     ])
   } finally {
-    await vela.dispose()
+    unsub()
+    await runtime.dispose()
     dir.cleanup()
   }
 })

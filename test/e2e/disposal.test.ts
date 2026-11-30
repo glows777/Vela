@@ -1,11 +1,14 @@
 import { expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { tempDir } from '@glows777/vela/testing'
+import { createLocalExecutionEnv } from '../../packages/vela/src/driver/execution/local.ts'
+import { createRuntime } from '../../packages/vela/src/index.ts'
+import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import {
   createFauxModel,
   fauxText,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { createVela } from '../support/compat-vela.ts'
 
 function deferred() {
   let resolve!: () => void
@@ -21,7 +24,7 @@ function causes(error: unknown): unknown[] {
     : [error]
 }
 
-test('shutdown hook errors reach disposal only after all sessions and extension handlers settle', async () => {
+test('shutdown hook errors are logged only after all sessions and extension handlers settle', async () => {
   const dir = tempDir()
   const gate = deferred()
   const entered = deferred()
@@ -29,10 +32,13 @@ test('shutdown hook errors reach disposal only after all sessions and extension 
   const extensionFault = new Error('shared shutdown failed')
   const order: string[] = []
   const logged: string[] = []
-  const vela = createVela({
-    cwd: dir.path,
-    contextFiles: false,
-    model: createFauxModel({ responses: [fauxText('a'), fauxText('b')] }),
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
+      responses: [fauxText('a'), fauxText('b')],
+    }),
     logger: {
       debug() {},
       info() {},
@@ -65,20 +71,27 @@ test('shutdown hook errors reach disposal only after all sessions and extension 
     ],
   })
   try {
-    const failed = vela.session('fail')
-    const slow = vela.session('slow')
-    await failed.prompt('one')
-    await slow.prompt('two')
-    const first = vela.dispose()
-    const result = Promise.allSettled([first])
-    expect(vela.dispose()).toBe(first)
+    await runtime.ready()
+    for (const id of ['fail', 'slow']) {
+      await runtime.sessions.create({
+        id,
+        location: { environment: 'local', cwd: dir.path },
+      })
+      await runtime.sessions.configure(id, {
+        cwd: dir.path,
+        noContextFiles: true,
+      })
+    }
+    await runtime.prompt('fail', { text: 'one' })
+    await runtime.waitForIdle('fail')
+    await runtime.prompt('slow', { text: 'two' })
+    await runtime.waitForIdle('slow')
+    const first = runtime.dispose()
+    expect(runtime.dispose()).toBe(first)
     await entered.promise
     expect(order).not.toContain('shared:first')
     gate.resolve()
-    const [settled] = await result
-    expect(settled!.status).toBe('rejected')
-    if (settled!.status === 'rejected')
-      expect(causes(settled!.reason)).toEqual([sessionFault, extensionFault])
+    await first
     expect(order).toEqual([
       'first:fail',
       'second:fail',
@@ -87,50 +100,78 @@ test('shutdown hook errors reach disposal only after all sessions and extension 
       'shared:first',
       'shared:second',
     ])
-    expect(logged).toHaveLength(2)
-    expect(vela.sessions()).toEqual([])
-    expect(existsSync(vela.dataDir)).toBe(false)
-    expect(vela.dispose()).toBe(first)
-    await expect(failed.close()).rejects.toThrow('Session shutdown failed')
+    expect(logged.join('\n')).toContain('session shutdown failed')
+    expect(logged.join('\n')).toContain('shared shutdown failed')
+    expect(existsSync(runtime.agentDir)).toBe(false)
+    expect(runtime.dispose()).toBe(first)
     expect(order).toHaveLength(6)
   } finally {
     gate.resolve()
-    await vela.dispose().catch(() => {})
+    await runtime.dispose().catch(() => {})
     dir.cleanup()
   }
 })
 
-test('a rejected session close does not skip other close attempts or shared teardown', async () => {
+test('a rejected session or environment teardown does not skip other close attempts or shared teardown', async () => {
   const dir = tempDir()
   const gate = deferred()
   const entered = deferred()
-  const fault = new Error('close failed')
+  const fault = new Error('env cleanup failed')
   let shutdown = false
-  const vela = createVela({
-    cwd: dir.path,
-    contextFiles: false,
+  const environments = createEnvironmentRegistryForTest({
+    dataDir: join(dir.path, 'env-data'),
+    environments: { guest: { image: 'fixture' } },
+    openDocker: async (_opts, cwd) => {
+      const base = createLocalExecutionEnv({ cwd: cwd ?? dir.path })
+      return {
+        ...base,
+        cleanup: async () => {
+          throw fault
+        },
+      }
+    },
+  })
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    environments,
+    defaultModel: createFauxModel({
+      responses: [fauxText('one'), fauxText('two')],
+    }),
     extensions: [
       function cleanup(api) {
+        api.on('session_shutdown', async (_event, ctx) => {
+          if (ctx.session.id === 'failed') {
+            throw new Error('session close failed')
+          }
+          if (ctx.session.id === 'slow') {
+            entered.resolve()
+            await gate.promise
+          }
+        })
         api.onShutdown(() => {
           shutdown = true
         })
       },
     ],
   })
-  const failed = vela.session('failed')
-  const realClose = failed.close.bind(failed)
-  failed.close = () => {
-    throw fault
-  }
-  const slow = vela.session('slow')
-  const slowClose = slow.close.bind(slow)
-  slow.close = async () => {
-    entered.resolve()
-    await gate.promise
-    await slowClose()
-  }
   try {
-    const result = Promise.allSettled([vela.dispose()])
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'failed',
+      location: { environment: 'guest', cwd: dir.path },
+    })
+    await runtime.sessions.create({
+      id: 'slow',
+      location: { environment: 'local', cwd: dir.path },
+    })
+    await runtime.prompt('failed', { text: 'one' })
+    await runtime.waitForIdle('failed')
+    await runtime.prompt('slow', { text: 'two' })
+    await runtime.waitForIdle('slow')
+
+    const result = Promise.allSettled([runtime.dispose()])
     await entered.promise
     expect(shutdown).toBe(false)
     gate.resolve()
@@ -139,12 +180,10 @@ test('a rejected session close does not skip other close attempts or shared tear
     if (settled!.status === 'rejected')
       expect(causes(settled!.reason)).toEqual([fault])
     expect(shutdown).toBe(true)
-    expect(vela.sessions()).toEqual([failed])
-    expect(existsSync(vela.dataDir)).toBe(false)
+    expect(existsSync(runtime.agentDir)).toBe(false)
   } finally {
     gate.resolve()
-    await realClose()
-    await vela.dispose().catch(() => {})
+    await runtime.dispose().catch(() => {})
     dir.cleanup()
   }
 })

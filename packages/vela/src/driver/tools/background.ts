@@ -37,7 +37,7 @@ export interface BackgroundTask {
 }
 
 /** What a background command runs with: its output sink, its own abort signal and its shell. */
-export interface BackgroundStart {
+interface BackgroundStart {
   /** Every chunk of output as it arrives, in order */
   onOutput: (chunk: string) => void
   /** Aborts this command alone; a job outlives the tool call that started it */

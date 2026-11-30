@@ -112,12 +112,22 @@ export function createTreeControl(deps: TreeControlDeps) {
         }
         const branch =
           point.leafId === null ? [] : store.getBranch(point.leafId)
+        const forkModel =
+          point.leafId === null
+            ? (store.modelAt(null) ?? saved?.model ?? null)
+            : (store.modelAt(point.leafId) ?? saved?.model ?? null)
+        const forkThinking =
+          point.leafId === null
+            ? (store.thinkingAt(null) ?? saved?.thinkingLevel ?? null)
+            : (store.thinkingAt(point.leafId) ?? saved?.thinkingLevel ?? null)
         const targetId = options.sessionId ?? newSessionId()
         const targetStore = new SessionStore(targetId, state.db, {
           blobsDir: state.options.blobs.rootDir,
           location: prepared.location,
           logger: state.logger,
         })
+        if (forkModel) targetStore.setModelChoice(forkModel)
+        if (forkThinking) targetStore.setThinkingLevelChoice(forkThinking)
         const spillBase =
           state.options.spillRoot ?? join(state.options.agentDir, 'sessions')
         const parentSpillDir = join(spillBase, sessionId, 'tool-results')
@@ -148,8 +158,8 @@ export function createTreeControl(deps: TreeControlDeps) {
             childKind,
             row.driver,
             sessionId,
-            saved?.model ?? null,
-            saved?.thinkingLevel ?? null,
+            forkModel,
+            forkThinking,
             JSON.stringify(prepared.location),
             now,
             now,
@@ -163,8 +173,8 @@ export function createTreeControl(deps: TreeControlDeps) {
             childKind,
             row.driver,
             sessionId,
-            saved?.model ?? null,
-            saved?.thinkingLevel ?? null,
+            forkModel,
+            forkThinking,
             targetId,
           )
         }

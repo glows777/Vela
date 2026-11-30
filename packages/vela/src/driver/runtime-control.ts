@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { canonicalLocalPath } from '../db/trust.ts'
-import { supportedThinkingLevels } from '../providers/models/catalog.ts'
+import { clampThinkingLevel } from '../providers/models/catalog.ts'
 import {
   limitsForModel,
   type ModelInfo,
@@ -14,6 +14,7 @@ import type { CompactionResult } from './agent/events.ts'
 import { ContextManager } from './context/manager.ts'
 import { resolveRequestSnapshot } from './context/request.ts'
 import type { ModelMessage } from './messages.ts'
+import { takePendingBash } from './pending-bash.ts'
 import { createInspectAndBashControl } from './runtime-control-inspect.ts'
 import { createTreeControl } from './runtime-control-tree.ts'
 import { retireOrDisposeCachedRunner } from './runtime-dispose.ts'
@@ -29,8 +30,12 @@ import type {
   RuntimeSessionInspection,
   RuntimeSessionOverride,
 } from './runtime-types.ts'
-import { updateSessionColumn } from './session/db-store.ts'
 import {
+  hydrateTrackerUsageFromDb,
+  updateSessionColumn,
+} from './session/db-store.ts'
+import {
+  type BashExecutionEntry,
   bashExecutionToText,
   type SessionEntry,
   type SessionTreeNode,
@@ -207,6 +212,7 @@ export function createRuntimeControl(
     tracker.setModel(info?.contextWindow ?? CONTEXT_WINDOW, info?.cost, {
       keepCalibration: true,
     })
+    hydrateTrackerUsageFromDb(state.db, sessionId, tracker)
     const messages: ModelMessage[] = [...(saved?.messages ?? [])]
     for (const m of messages) tracker.addMessage(m)
     if (saved?.latestAssistantUsage) {
@@ -504,9 +510,12 @@ export function createRuntimeControl(
         saved?.thinkingLevel ??
         state.reloadable.defaultThinkingLevel ??
         'medium') as ThinkingLevel
-      const supported = supportedThinkingLevels(resolved.info, THINKING_LEVELS)
-      if (!supported.includes(currentThinking) && supported.length > 0) {
-        const clamped = supported[0]!
+      const clamped = clampThinkingLevel(
+        currentThinking,
+        resolved.info,
+        THINKING_LEVELS,
+      )
+      if (clamped !== currentThinking) {
         updateSessionColumn(state.db, sessionId, 'thinking_level', clamped)
         store.setThinkingLevelChoice(clamped)
         const latestOverride = state.sessionOverrides.get(sessionId)
@@ -552,10 +561,7 @@ export function createRuntimeControl(
           const info = activeModels.resolve(modelRef, {
             channel: () => channel,
           }).info
-          const supported = supportedThinkingLevels(info, THINKING_LEVELS)
-          if (!supported.includes(level) && supported.length > 0) {
-            nextLevel = supported[0]!
-          }
+          nextLevel = clampThinkingLevel(level, info, THINKING_LEVELS)
         } catch {}
       }
       updateSessionColumn(state.db, sessionId, 'thinking_level', nextLevel)
@@ -745,21 +751,23 @@ export function createRuntimeControl(
       messages: ModelMessage[],
       tracker: TokenTracker,
     ): Promise<boolean> {
-      const pending = state.pendingBashBySession.get(sessionId)
-      if (!pending?.length) return false
-      state.pendingBashBySession.delete(sessionId)
-      for (const entry of pending) {
-        const msg = entry.excludeFromContext
-          ? undefined
-          : ({
-              role: 'user',
-              content: bashExecutionToText(entry),
-            } satisfies ModelMessage)
-        store.appendBashExecution(entry, msg)
-        if (msg) {
-          messages.push(msg)
-          tracker.addMessage(msg)
-        }
+      const appended = store.runInTransaction(() =>
+        takePendingBash(state.db, sessionId).map((entry) => {
+          const msg = entry.excludeFromContext
+            ? undefined
+            : ({
+                role: 'user',
+                content: bashExecutionToText(entry as BashExecutionEntry),
+              } satisfies ModelMessage)
+          store.appendBashExecution(entry, msg)
+          return msg
+        }),
+      )
+      if (appended.length === 0) return false
+      for (const msg of appended) {
+        if (!msg) continue
+        messages.push(msg)
+        tracker.addMessage(msg)
       }
       await store.flush()
       return true

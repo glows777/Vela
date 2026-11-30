@@ -1,51 +1,52 @@
 import { spyOn } from 'bun:test'
 import {
-  type TestVelaOptions as CoreTestVelaOptions,
+  cleanupTestVelas,
   createTestVela as createCoreTestVela,
+  type TestVelaOptions,
+  tempDir,
 } from '@glows777/vela/testing'
 import type { CommandContext } from '../../packages/vela/src/cli/commands/index.ts'
 import { createCliDispatcher } from '../../packages/vela/src/cli/dispatcher.ts'
-import type { SessionOptions } from '../../packages/vela/src/driver/session/options.ts'
-import { velaInternals } from './compat-vela.ts'
-import { legacyVelaAsRuntime } from './legacy-vela-runtime.ts'
+import { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
 
-export {
-  cleanupTestVelas,
-  tempDir,
-} from '@glows777/vela/testing'
-
-export type TestVelaOptions = Omit<CoreTestVelaOptions, 'session'> & {
-  session?: SessionOptions
-}
+export { cleanupTestVelas, type TestVelaOptions, tempDir }
 
 /**
- * createTestVela() from vela/testing plus the CLI's v0.9 Runtime adapter & slash command dispatcher.
+ * `createTestVela()` from `@glows777/vela/testing` plus the CLI's `CliSessionClient`
+ * and slash command dispatcher.
  */
-export function createTestVela(
-  options: TestVelaOptions = {},
-  assemble?: Parameters<typeof createCoreTestVela>[1],
-) {
-  const t = createCoreTestVela(options, assemble)
-  const internals = velaInternals(t.vela)
-  const { runtime, clientFor } = legacyVelaAsRuntime(t.vela)
-
+export function createTestVela(options: TestVelaOptions = {}) {
+  const t = createCoreTestVela(options)
+  const client = new CliSessionClient(t.runtime, t.sessionId)
   const ctx: CommandContext = {
-    runtime,
-    session: clientFor(t.session),
+    runtime: t.runtime,
+    session: client,
     print: (text) => console.log(text),
   }
-  const dispatch = createCliDispatcher(runtime)
+  const dispatch = createCliDispatcher(t.runtime)
+  const origCleanup = t.cleanup.bind(t)
 
   return Object.assign(t, {
-    internals,
-    runtime,
-    clientFor,
+    client,
     ctx,
-    dispatch: (command: string) => dispatch(command, ctx),
+    dispatch: async (command: string) => {
+      await t.ready()
+      await client.refresh({ includeEntries: true })
+      const res = dispatch(command, ctx)
+      return res instanceof Promise ? await res : res
+    },
     command: async (command: string) => {
+      await t.ready()
+      await client.refresh({ includeEntries: true })
       const result = dispatch(command, ctx)
       if (result instanceof Promise) await result
+      await client.refresh({ includeEntries: true }).catch(() => {})
+      await t.refreshMessages().catch(() => {})
       return result !== false
+    },
+    async cleanup(opts?: { keepDir?: boolean }) {
+      client.dispose()
+      await origCleanup(opts)
     },
   })
 }

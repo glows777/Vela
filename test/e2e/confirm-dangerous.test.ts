@@ -23,10 +23,12 @@ test('confirmation example blocks deletion, emits a warning notification, and se
   expect(t.lastAssistantText()).toContain(
     'Deletion blocked by confirm-dangerous extension',
   )
-  expect(t.eventsOf('tool_execution_end')[0]).toMatchObject({ isError: true })
-  expect(t.eventsOf('notify')).toContainEqual({
-    type: 'notify',
-    message: 'Blocked dangerous command: rm junk.txt',
-    level: 'warning',
-  })
+  expect(t.eventsOf('tool_finished')[0]).toMatchObject({ isError: true })
+  expect(t.eventsOf('notify')).toContainEqual(
+    expect.objectContaining({
+      type: 'notify',
+      message: 'Blocked dangerous command: rm junk.txt',
+      level: 'warning',
+    }),
+  )
 })

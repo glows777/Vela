@@ -84,7 +84,7 @@ test('interactive mode shows an AI SDK compatibility warning as a notice, not on
     extensions: [records],
   })
   const emitWarning = spyOn(process, 'emitWarning')
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   tui.submit('Read the records')
   await tui.until('AI SDK Warning')
@@ -103,12 +103,12 @@ test('the same warning is shown once per interactive session', async () => {
     model: 'compat/deepseek-flash',
     extensions: [records],
   })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   tui.submit('First')
-  await tui.until(() => t.eventsOf('agent_end').length === 1)
+  await tui.until(() => t.eventsOf('run_finished').length === 1)
   tui.submit('Second')
-  await tui.until(() => t.eventsOf('agent_end').length === 2)
+  await tui.until(() => t.eventsOf('run_finished').length === 2)
   expect(f.requests).toHaveLength(2)
   expect(tui.screen().match(/AI SDK Warning/g)?.length).toBe(1)
 })
@@ -117,7 +117,7 @@ test('the SDK warning logger is restored when interactive mode shuts down', asyn
   const f = fixture()
   const t = createTestVela({ ...f, model: 'compat/deepseek-flash' })
   const before = globalThis.AI_SDK_LOG_WARNINGS
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   expect(globalThis.AI_SDK_LOG_WARNINGS).toBeFunction()
   await tui.mode.shutdown()

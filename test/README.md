@@ -108,26 +108,26 @@ const t = createTestVela({
   session: { tools: [...] },             // options for the default session
 })
 
-t.vela                            // retained driver compatibility handle (test/support/compat-vela.ts)
-t.internals                       // internals: registry, runner, builder… (test/support version only)
-t.session                         // the default session (id = sessionId, 'default' by default)
-await t.run('read a.txt')         // = t.session.prompt()
-t.vela.session('other')           // another session on the same driver instance
-t.eventTypes()                    // events from all sessions: ['agent_start', 'message_start', 'message_end', 'turn_start', ...]
-t.eventsOf('tool_execution_start') // events of one type, typed
+t.runtime                         // LocalVelaRuntime built via createRuntime()
+t.sessionId                       // the default session id ('default' by default)
+t.client                          // CliSessionClient wrapper (test/support/vela.ts only)
+await t.run('read a.txt')         // submits a prompt and waits for t.sessionId to finish
+await t.runtime.sessions.create({ id: 'other' }) // another session on the same runtime
+t.eventTypes()                    // RuntimeEvent types: ['run_started', 'message_committed', 'tool_started', ...]
+t.eventsOf('tool_started')        // events of one RuntimeEvent['type'], typed
 t.eventsIn('other')               // events of one session
 t.streamedText(); t.lastAssistantText(); t.messages
 t.model.calls                     // requests the model received
-t.dispatch('/context')            // the CLI's own slash commands; returns false / true / a Promise (async commands); output goes to console.log, capture it with captureConsole()
+await t.dispatch('/context')      // the CLI's own slash commands; output goes to console.log, capture it with captureConsole()
 await t.command('/skill x')       // async command, waits for it to finish
-await t.run('/memory')            // extension commands go through session.prompt(); their output is notify events: t.eventsOf('notify')
-t.readFile('a.txt'); t.exists('memory') // workspace & data-dir inspection (sessions live in vela.db)
+await t.run('/memory')            // extension / native runtime commands go through runCommand; output is notify events: t.eventsOf('notify')
+t.readFile('a.txt'); t.exists('vela.db') // workspace & data-dir inspection (sessions live in vela.db)
 await t.cleanup({ keepDir: true }) // usually left to cleanupTestVelas()
 ```
 
-CLI slash commands (`t.dispatch` / `t.command`) act on `t.session`; they come from `test/support/vela.ts`, and the `@glows777/vela/testing` version has no command dispatcher. Commands registered by extensions (`/memory`, `/dream`, …) bypass the dispatcher; use `t.run('/name args')`.
+CLI slash commands (`t.dispatch` / `t.command`) act on `t.client` (`t.sessionId`); they come from `test/support/vela.ts`, and the `@glows777/vela/testing` version has no command dispatcher. Commands registered by extensions or Runtime (`/memory`, `/dream`, `/tasks`, …) run via `t.run('/name args')`.
 
-A test Vela opens its default session without resuming it, so a second `createTestVela({ cwd: t.cwd })` on the same data dir must call `await again.session.resume()` (or use another `sessionId`) before prompting: prompting a saved session that was not resumed fails.
+Opening a second `createTestVela({ cwd: t.cwd })` on the same `dataDir` automatically resumes `t.sessionId` from `<agentDir>/vela.db`.
 
 Cleanup fails if the faux script still has unused responses, so a test can't silently stop short of the step it meant to reach. Pass `allowPendingResponses: true` when leftovers are expected.
 
@@ -135,11 +135,11 @@ Slash commands print to the terminal; collect their output with `captureConsole(
 
 ### Events
 
-Failed `agent_end` events include `errorKind` (`auth`, `billing`, `rate_limit`, `network`, `context_overflow`, `provider`, `unknown`) without replacing the raw error. Other stop reasons omit it. `e2e/error-kinds` exercises SDK identity/retry counts and raw error plus one hint in print, TUI and channel replies using faux provider errors, including body-only billing and quota-related 429 responses.
+Failed `run_finished` events include `errorKind` (`auth`, `billing`, `rate_limit`, `network`, `context_overflow`, `provider`, `unknown`) and `errorHint` without replacing the raw `error`. Other terminal statuses omit them. `e2e/error-kinds` exercises SDK identity/retry counts and raw error plus one hint in print, TUI and channel replies using faux provider errors, including body-only billing and quota-related 429 responses.
 
-`session.subscribe(listener)` receives only that session's events; `vela.subscribe((event, sessionId) => …)` receives every session's. Message and tool events have pi's shape. One `prompt()` emits, in order: `agent_start{input}` → `message_start` / `message_end` (the user input) → per turn `turn_start` → `message_start` (assistant) → `message_update`s (`assistantMessageEvent`: `text_*`, `thinking_*`, `toolcall_*`) → `message_end{stopReason}` → `tool_execution_start` / `tool_execution_end` per tool call → `usage` → `message_start` / `message_end` (the tool results, then a loop-detection notice as a custom message) → `turn_end{message, toolResults}` → (messages steered in while running: `message_start` / `message_end`, then another turn; follow-ups are taken when the model would otherwise stop and continue in the same loop, like pi) → `agent_end{messages, reason}`. A retried attempt ends its assistant message with `stopReason: 'error'` and is followed by `auto_retry_start` (and finally `auto_retry_end`); an aborted or failed turn ends its message with `stopReason: 'aborted'` / `'error'`: if the message was complete (its tools were running) it stays in history with its open tool calls answered with errors, otherwise it is only appended to the session (`session.getEntries()`), not sent to the model again, like pi → (messages still queued after a loop error or abort start a new loop) → finally `agent_settled`. Queue changes emit `queue_update{steering}`. There are also `compaction_start` / `compaction_end` (summaries, like pi), `context` (microcompaction), `audit`, `session_save_failed`, `notify` (an extension's `ui.notify` when there is no UI), and `bash_execution_update` (output of a running `session.executeBash()`).
+`runtime.events.subscribe(listener)` receives durable structured `RuntimeEvent`s across sessions (with monotonic `seq` cursors in `vela.db`), while `runtime.events.subscribeDeltas(listener)` (`t.deltas`) receives live `StreamDeltaEvent`s (`text_delta`, `thinking_delta`, `tool_output_delta`). One `prompt()` emits `run_started` → `message_committed` (user input) → `message_committed` (assistant) → `tool_started` / `tool_finished` per tool call → `message_committed` (tool results) → `run_finished{status}`. Retries emit `auto_retry_start` / `auto_retry_end`; summaries emit `compaction_started` / `compaction_finished` / `compaction_failed`; approvals emit `approval_requested` / `approval_resolved`; file writes/edits emit `audit`; and extension `ctx.notify` emits `notify`.
 
-Core never writes to the terminal (`test/unit/boundary.test.ts` guards this): diagnostics that aren't events go to `createVela({ logger })`, which is silent by default.
+Core never writes to the terminal (`test/unit/boundary.test.ts` guards this): diagnostics that aren't events go to `createRuntime({ logger })`, which is silent by default.
 
 ### Record and replay
 
@@ -147,8 +147,7 @@ Core never writes to the terminal (`test/unit/boundary.test.ts` guards this): di
 import { recordModel, replayScenario } from '@glows777/vela/testing'
 
 const recorder = recordModel(realModel, { path: 'run.json' })   // CLI: VELA_RECORD=run.json
-vela.subscribe((e) => e.type === 'agent_start' && recorder.addInput(e.input))
-// …use recorder.model as usual…
+// call recorder.addInput(text) before each runtime.prompt(...)
 await recorder.flush()
 
 const { t, errors } = await replayScenario('run.json', { files })  // rerun the inputs offline
@@ -158,7 +157,7 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 
 ### Tunable limits (`packages/vela/src/shared/limits.ts`)
 
-`createVela({ limits })` can override `maxRetries`, `retryBaseMs`, `retryMaxMs`, `microcompact`, `microcompactThreshold`, `summaryThreshold`, `minMicroSavings` and `maxInputTokens`. The defaults are what the CLI has always used; unknown keys (such as the removed `maxTurns`, `tokenBudget` and `bashTimeoutMs`) throw. Tests lower thresholds instead of building huge inputs; for example `test/e2e/context.test.ts` measures an empty session's request size first and sets the summary threshold just above it.
+`createRuntime({ limits })` can override `maxRetries`, `retryBaseMs`, `retryMaxMs`, `microcompact`, `microcompactThreshold`, `summaryThreshold`, `minMicroSavings` and `maxInputTokens`. The defaults are what the CLI has always used; unknown keys (such as the removed `maxTurns`, `tokenBudget` and `bashTimeoutMs`) throw. Tests lower thresholds instead of building huge inputs; for example `test/e2e/context.test.ts` measures an empty session's request size first and sets the summary threshold just above it.
 
 ## Coverage
 
@@ -233,7 +232,7 @@ A recorded scenario is an ordinary faux scenario (plus `inputs`). A failed reque
 
 1. Write or update a test that states the expected behavior first (when fixing a bug, make it fail first).
 2. Run the relevant files: `bun test test/unit/<module> test/e2e/<scenario>`.
-3. When the change crosses modules (agent loop, `createVela`, events, context, CLI), run `bun run test`.
+3. When the change crosses modules (agent loop, `createRuntime`, events, context, CLI), run `bun run test`.
 4. `bun run typecheck` and `bun run lint` must pass (CI runs them too).
 5. When real model behavior is involved (providers, usage fields, tool-call format), run `bun run test:live` once if you can.
 6. When you change events, the faux interface or test conventions, update this file; when you change the public API, run `bun run api:update` and commit each affected `packages/<name>/api/public-api.txt`.
@@ -265,7 +264,7 @@ Tool interception tests register `tool_call` / `tool_result` handlers through ex
 
 `e2e/core-decoupling.test.ts` characterizes first routing binding (including identity and unchanged cwd/tools), matching/conflicting routes, no conflict retry, fork/clone authority, save observers, explicit failure reporting and shutdown ordering. `e2e/core-entries.test.ts` exercises the source-level core assembly/testing entry, public memory/schema contracts, descriptor-owned config/trust, and side-effect-free diagnostic inspection with faux models. Existing channel, group-memory, Lark, daemon, CLI and image suites remain the behavioral regression coverage.
 
-The public `@glows777/vela/testing` fixture (`packages/vela/src/testing/core/test-vela.ts`) assembles the retained driver-compatibility core plus memory by default. Keep getter-backed fixture properties lazy (in particular `model` when a custom model was supplied). Historical eval workers use `scripts/eval/layout.ts` to select revision-local paths.
+The public `@glows777/vela/testing` fixture (`packages/vela/src/testing/core/test-vela.ts`) assembles a real `LocalVelaRuntime` via `createRuntime()` with built-in memory, background, and todo tools enabled by default. Keep getter-backed fixture properties lazy (in particular `model` when a custom model was supplied). Historical eval workers use `scripts/eval/layout.ts` to select revision-local paths.
 
 ## Workspace and historical eval contracts
 

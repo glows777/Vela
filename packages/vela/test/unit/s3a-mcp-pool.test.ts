@@ -170,7 +170,7 @@ test('mcp() with shared McpPool keeps system prompt free of transient <mcp_serve
   })
   await t.run('hi')
   expect(t.lastAssistantText()).toBe('ok')
-  await t.vela.dispose()
+  await t.cleanup()
   await pool.dispose()
 })
 

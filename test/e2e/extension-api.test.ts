@@ -1,10 +1,15 @@
 import { afterEach, expect, test } from 'bun:test'
+import { join } from 'node:path'
 import {
+  customMessageIfChanged,
   type ExtensionAPI,
+  type ExtensionSession,
+  lastCustomMessage,
   ToolExecutionResult,
 } from '@glows777/vela/extension-api'
 import { z } from 'zod'
-import type { VelaSession } from '../../packages/vela/src/driver/index.ts'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
+import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
 import {
   type FauxRequest,
   fauxText,
@@ -30,164 +35,160 @@ function transcript(req: FauxRequest): string[] {
     })
 }
 
-// ---------- sendMessage / appendEntry ----------
+// ---------- Custom messages & entries ----------
 
-test('sendMessage while idle appends a custom message the model sees as a user message', async () => {
-  const t = createTestVela({ responses: [fauxText('noted')] })
-  await t.session.sendMessage({
-    customType: 'build',
-    content: 'The build finished',
-    display: true,
-    details: { ok: true },
-  })
-  // Appended only: no model call, no agent loop
-  expect(t.model.calls).toHaveLength(0)
-  expect(t.eventTypes()).toEqual(['message_start', 'message_end'])
-  expect(t.eventsOf('message_end')[0]!.custom).toEqual({
-    customType: 'build',
-    display: true,
-    details: { ok: true },
-  })
-
-  await t.run('What happened?')
-  expect(transcript(t.model.calls[0]!)).toEqual([
-    'user: The build finished',
-    'user: What happened?',
-  ])
-  await t.session.save()
-  const entries = t.session.getEntries()
-  expect(entries.find((e) => e.type === 'custom_message')).toMatchObject({
-    customType: 'build',
-    content: 'The build finished',
-    display: true,
-    details: { ok: true },
-  })
-})
-
-test('sendMessage with triggerTurn runs the agent loop with the message as its input', async () => {
-  const t = createTestVela({
-    responses: [(req) => fauxText(`Seen: ${req.lastUserText}`)],
-  })
-  await t.session.sendMessage(
-    { customType: 'job', content: 'Job 7 is done', display: false },
-    { triggerTurn: true },
-  )
-  expect(t.lastAssistantText()).toBe('Seen: Job 7 is done')
-  expect(t.eventsOf('agent_start')[0]!.input).toBe('Job 7 is done')
-  expect(t.session.customMessageOf(t.messages[0]!)).toEqual({
-    customType: 'job',
-    display: false,
-  })
-})
-
-test('nextTurn messages go after the next user message; before_agent_start can add one too', async () => {
+test('before_agent_start appends custom messages the model sees as user messages and customMessageIfChanged deduplicates', async () => {
+  let noteValue = 'Initial status'
+  let seenLast: string | undefined
+  let seenMeta: ReturnType<ExtensionSession['customMessageOf']>
   function ext(vela: ExtensionAPI) {
-    vela.on('before_agent_start', (event) => ({
-      message: {
-        customType: 'recall',
-        content: `Recalled for: ${event.prompt}`,
-        display: false,
-      },
-    }))
+    vela.on('before_agent_start', (_event, ctx) => {
+      const prev = lastCustomMessage(ctx.session, 'build')
+      seenLast = typeof prev?.content === 'string' ? prev.content : undefined
+      if (prev) seenMeta = ctx.session.customMessageOf(prev)
+      const message = customMessageIfChanged(ctx.session, 'build', noteValue)
+      return message
+        ? { message: { ...message, display: true, details: { ok: true } } }
+        : undefined
+    })
   }
   const t = createTestVela({
-    extensions: [ext],
-    responses: [fauxText('a'), fauxText('b')],
+    extensions: [ext, '-builtin:memory'],
+    responses: [fauxText('one'), fauxText('two'), fauxText('three')],
   })
-  await t.session.sendMessage(
-    { customType: 'hint', content: 'A hint', display: false },
-    { deliverAs: 'nextTurn' },
-  )
-  expect(t.messages).toEqual([])
-  await t.run('first')
+  await t.run('First question')
+  expect(seenLast).toBeUndefined()
+  // Like pi (docs/extensions.md): the hook message follows the user message
   expect(transcript(t.model.calls[0]!)).toEqual([
-    'user: first',
-    'user: A hint',
-    'user: Recalled for: first',
+    'user: First question',
+    'user: Initial status',
   ])
-  await t.run('second')
-  expect(transcript(t.model.calls[1]!).slice(-2)).toEqual([
-    'user: second',
-    'user: Recalled for: second',
+  expect(
+    t.eventsOf('message_committed').find((e) => e.customType === 'build'),
+  ).toMatchObject({
+    customType: 'build',
+    display: true,
+  })
+
+  // Unchanged noteValue: customMessageIfChanged returns undefined, so no duplicate message is appended
+  await t.run('Second question')
+  expect(seenLast).toBe('Initial status')
+  expect(seenMeta).toEqual({
+    customType: 'build',
+    display: true,
+    details: { ok: true },
+  })
+  expect(transcript(t.model.calls[1]!)).toEqual([
+    'user: First question',
+    'user: Initial status',
+    'assistant: one',
+    'user: Second question',
   ])
+
+  // Changed noteValue: appended again
+  noteValue = 'Updated status'
+  await t.run('Third question')
+  expect(transcript(t.model.calls[2]!).slice(-2)).toEqual([
+    'user: Third question',
+    'user: Updated status',
+  ])
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    includeEntries: true,
+  })
+  expect(snap.entries.filter((e) => e.type === 'custom_message')).toMatchObject(
+    [
+      {
+        customType: 'build',
+        content: 'Initial status',
+        display: true,
+        details: { ok: true },
+      },
+      {
+        customType: 'build',
+        content: 'Updated status',
+        display: true,
+        details: { ok: true },
+      },
+    ],
+  )
 })
 
-test('while running, a non-triggering message waits for the tool results; a triggering one is steered', async () => {
-  let session: VelaSession | undefined
+test('while running, runtime.steer queues after the current tool step', async () => {
+  let tRef!: ReturnType<typeof createTestVela>
   function ext(vela: ExtensionAPI) {
-    vela.on('session_start', (_event, ctx) => {
-      session = ctx.session as VelaSession
-    })
     vela.registerTool({
       name: 'work',
       description: 'Does work',
       inputSchema: z.object({}),
       execute: async () => {
-        await session!.sendMessage(
-          {
-            customType: 'log',
-            content: 'Logged while working',
-            display: false,
-          },
-          { triggerTurn: false },
-        )
-        await session!.sendMessage({
-          customType: 'note',
-          content: 'Steered note',
-          display: true,
-        })
+        await tRef.runtime.steer(tRef.sessionId, 'Steered note')
         return 'worked'
       },
     })
   }
   const t = createTestVela({
-    extensions: [ext],
+    extensions: [ext, '-builtin:memory'],
     responses: [fauxToolCall('ext_work', {}), fauxText('done')],
   })
+  tRef = t
   await t.run('Do the work')
-  // The pending message lands after the tool result (never between a tool call and its result),
-  // the steered one after it, both before the next request
+  // The steered message lands after the tool result (never between a tool call and its result)
   expect(transcript(t.model.calls[1]!)).toEqual([
     'user: Do the work',
     'assistant: [tool-call ext_work]',
     'tool: [tool-result ext_work]',
-    'user: Logged while working',
     'user: Steered note',
   ])
-  // Queued custom messages are not listed as queued user input
-  expect(t.eventsOf('queue_update').every((e) => e.steering.length === 0)).toBe(
-    true,
-  )
 })
 
-test('custom messages and entries survive a resume; entries never reach the model', async () => {
-  const t = createTestVela({ responses: [fauxText('ok')] })
-  t.session.appendEntry('counter', { count: 3 })
-  await t.session.sendMessage({
-    customType: 'note',
-    content: [{ type: 'text', text: 'Saved note' }],
-    display: true,
+test('custom messages and custom entries survive a resume; custom entries never reach the model', async () => {
+  const t = createTestVela({
+    extensions: ['-builtin:memory'],
+    responses: [fauxText('ok')],
   })
+  await t.ready()
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
+  try {
+    const store = new SessionStore(t.sessionId, db)
+    await store.loadSaved()
+    store.appendCustom('counter', { count: 3 })
+    store.appendCustomMessage(
+      { role: 'user', content: [{ type: 'text', text: 'Saved note' }] },
+      { customType: 'note', display: true },
+    )
+    await store.flush()
+  } finally {
+    db.close()
+  }
   await t.run('hi')
   await t.cleanup({ keepDir: true })
 
-  const resumed = createTestVela({ cwd: t.cwd, responses: [fauxText('again')] })
-  expect(await resumed.session.resume()).toBe(true)
-  const entries = resumed.session.getEntries()
-  expect(entries.find((e) => e.type === 'custom')).toMatchObject({
+  let resumedMeta: ReturnType<ExtensionSession['customMessageOf']>
+  const resumed = createTestVela({
+    cwd: t.cwd,
+    extensions: [
+      '-builtin:memory',
+      (vela) => {
+        vela.on('before_agent_start', (_e, ctx) => {
+          resumedMeta = ctx.session.customMessageOf(ctx.session.messages[0]!)
+        })
+      },
+    ],
+    responses: [fauxText('again')],
+  })
+  await resumed.ready()
+  const snap = await resumed.runtime.sessions.inspect(resumed.sessionId, {
+    includeEntries: true,
+  })
+  expect(snap.entries.find((e) => e.type === 'custom')).toMatchObject({
     customType: 'counter',
     data: { count: 3 },
   })
-  const note = resumed.messages[0]!
-  expect(note).toEqual({
-    role: 'user',
-    content: [{ type: 'text', text: 'Saved note' }],
-  })
-  expect(resumed.session.customMessageOf(note)).toEqual({
+  await resumed.run('more')
+  expect(resumedMeta).toEqual({
     customType: 'note',
     display: true,
   })
-  await resumed.run('more')
   expect(transcript(resumed.model.calls[0]!)).toEqual([
     'user: Saved note',
     'user: hi',
@@ -199,95 +200,62 @@ test('custom messages and entries survive a resume; entries never reach the mode
   )
 })
 
-test('a custom message alone starts the session file; earlier entries are written with it', async () => {
-  const first = createTestVela()
-  first.session.appendEntry('state', { n: 1 })
-  await first.session.save()
-  // Extension state alone is not a conversation (like pi)
-  expect(await first.vela.listSessions()).toEqual([])
-  await first.session.sendMessage({
-    customType: 'note',
-    content: 'Saved note',
-    display: false,
-  })
+test('custom entries alone are not listed in session summaries until a message is committed', async () => {
+  const first = createTestVela({ extensions: ['-builtin:memory'] })
+  await first.ready()
+  const db = openDatabase({ path: join(first.dataDir, 'vela.db') })
+  try {
+    const store = new SessionStore(first.sessionId, db)
+    await store.loadSaved()
+    store.appendCustom('state', { n: 1 })
+    await store.flush()
+    expect(await first.runtime.sessions.listSummaries()).toEqual([])
+    store.appendCustomMessage(
+      { role: 'user', content: 'Saved note' },
+      { customType: 'note', display: false },
+    )
+    await store.flush()
+  } finally {
+    db.close()
+  }
   await first.cleanup({ keepDir: true })
 
-  const second = createTestVela({ cwd: first.cwd })
-  expect(await second.session.resume()).toBe(true)
+  const second = createTestVela({
+    cwd: first.cwd,
+    extensions: ['-builtin:memory'],
+  })
+  await second.ready()
+  const snap = await second.runtime.sessions.inspect(second.sessionId, {
+    includeEntries: true,
+  })
   expect(
-    second.session
-      .getEntries()
+    snap.entries
       .filter((e) => e.type === 'custom' || e.type === 'custom_message')
       .map((e) => e.type),
   ).toEqual(['custom', 'custom_message'])
-  expect(second.messages).toEqual([{ role: 'user', content: 'Saved note' }])
 })
 
-test('sendMessage and appendEntry reject a missing customType', async () => {
-  const t = createTestVela()
-  expect(() => t.session.appendEntry('')).toThrow('customType')
-  await expect(
-    t.session.sendMessage({
-      customType: ' ',
-      content: 'x',
-      display: false,
-    }),
-  ).rejects.toThrow('customType')
-})
-
-test('while running, deliverAs steer queues until after the current step', async () => {
-  let session: VelaSession | undefined
+test('a throwing before_agent_start handler is logged and skipped without blocking the prompt', async () => {
+  const errors: string[] = []
   function ext(vela: ExtensionAPI) {
-    vela.on('session_start', (_event, ctx) => {
-      session = ctx.session as VelaSession
-    })
-    vela.registerTool({
-      name: 'work',
-      description: 'Does work',
-      inputSchema: z.object({}),
-      execute: async () => {
-        await session!.sendMessage(
-          { customType: 'later', content: 'Steer note', display: false },
-          { deliverAs: 'steer' },
-        )
-        return 'worked'
-      },
+    vela.on('before_agent_start', () => {
+      throw new Error('hook boom')
     })
   }
   const t = createTestVela({
-    extensions: [ext],
-    responses: [fauxToolCall('ext_work', {}), fauxText('done')],
+    extensions: [ext, '-builtin:memory'],
+    logger: {
+      debug() {},
+      info() {},
+      warn() {},
+      error: (msg) => errors.push(msg),
+    },
+    responses: [fauxText('ok')],
   })
-  await t.run('Do the work')
-  expect(transcript(t.model.calls[1]!).slice(-2)).toEqual([
-    'tool: [tool-result ext_work]',
-    'user: Steer note',
-  ])
-})
-
-test('an invalid before_agent_start message fails the prompt before agent_start and keeps nextTurn messages', async () => {
-  let bad = true
-  function ext(vela: ExtensionAPI) {
-    vela.on('before_agent_start', () =>
-      bad
-        ? { message: { customType: '', content: 'x', display: false } }
-        : undefined,
-    )
-  }
-  const t = createTestVela({ extensions: [ext], responses: [fauxText('ok')] })
-  await t.session.sendMessage(
-    { customType: 'hint', content: 'A hint', display: false },
-    { deliverAs: 'nextTurn' },
-  )
-  await expect(t.session.prompt('first')).rejects.toThrow('customType')
-  expect(t.eventsOf('agent_start')).toHaveLength(0)
-  expect(t.messages).toEqual([])
-  bad = false
-  await t.run('second')
-  expect(transcript(t.model.calls[0]!)).toEqual([
-    'user: second',
-    'user: A hint',
-  ])
+  await t.run('first')
+  expect(t.lastAssistantText()).toBe('ok')
+  expect(errors.join('\n')).toContain('hook boom')
+  expect(transcript(t.model.calls[0]!)).toEqual(['user: first'])
 })
 
 // ---------- context / input ----------
@@ -304,7 +272,7 @@ test('context handlers change what a request sends, not the history', async () =
     }))
   }
   const t = createTestVela({
-    extensions: [ext],
+    extensions: [ext, '-builtin:memory'],
     responses: [fauxText('one'), fauxText('two')],
   })
   await t.run('drop me')
@@ -332,6 +300,8 @@ test('input handlers transform or handle input, after extension commands and bef
       if (event.text === 'skip') return { action: 'handled' }
       if (event.text.startsWith('shout '))
         return { action: 'transform', text: event.text.slice(6).toUpperCase() }
+      if (event.text.startsWith('greet '))
+        return { action: 'transform', text: `/greet ${event.text.slice(6)}` }
     })
     vela.on('input', (event) => {
       seen.push(`second:${event.text}`)
@@ -339,33 +309,29 @@ test('input handlers transform or handle input, after extension commands and bef
   }
   const t = createTestVela({
     extensions: [ext],
-    responses: [(req) => fauxText(req.lastUserText), fauxText('ext')],
+    files: { '.vela/prompts/greet.md': 'Hello $1 from the template' },
+    responses: [
+      (req) => fauxText(req.lastUserText),
+      (req) => fauxText(req.lastUserText),
+    ],
   })
   await t.run('/ping')
   await t.run('skip')
-  await t.session.prompt('shout hello', { source: 'interactive' })
-  await t.session.sendUserMessage('from an extension')
-  // /ping ran as a command without input handlers; `skip` stopped at the first handler
+  await t.run('shout hello')
+  await t.run('greet Liam')
+  // /ping ran as a command without input handlers; `skip` stopped at the first handler;
+  // `greet Liam` transformed into `/greet Liam` before prompt template expansion.
   expect(seen).toEqual([
-    'sdk:skip',
+    'interactive:skip',
     'interactive:shout hello',
     'second:HELLO',
-    'extension:from an extension',
-    'second:from an extension',
+    'interactive:greet Liam',
+    'second:/greet Liam',
   ])
   expect(t.model.calls.map((c) => c.lastUserText)).toEqual([
     'HELLO',
-    'from an extension',
+    'Hello Liam from the template',
   ])
-})
-
-test('sendUserMessage is not expanded as a prompt template', async () => {
-  const t = createTestVela({
-    files: { '.vela/prompts/greet.md': 'Hello $1 from the template' },
-    responses: [(req) => fauxText(req.lastUserText)],
-  })
-  await t.session.sendUserMessage('/greet Liam')
-  expect(t.model.calls[0]!.lastUserText).toBe('/greet Liam')
 })
 
 // ---------- provider hooks ----------
@@ -431,7 +397,7 @@ test('an extension tool returning ToolExecutionResult gives the model its text a
     ],
   })
   await t.run('Count')
-  const [ok, failed] = t.eventsOf('tool_execution_end')
+  const [ok, failed] = t.eventsOf('tool_finished')
   expect(ok).toMatchObject({
     isError: false,
     result: 'Counted 3',

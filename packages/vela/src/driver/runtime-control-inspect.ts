@@ -5,6 +5,7 @@ import { THINKING_LEVELS } from '../providers/models/index.ts'
 import { listPendingUserInboxTexts } from '../runtime/control-inbox.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import type { ModelMessage } from './messages.ts'
+import { queuePendingBash } from './pending-bash.ts'
 import { createRuntimeBackgroundController } from './runtime-background.ts'
 import {
   createExtensionSessionView,
@@ -25,6 +26,7 @@ import {
   bashExecutionToText,
 } from './session/entries.ts'
 import type { SessionStore } from './session/index.ts'
+import { pendingToolCalls } from './session/recovery.ts'
 import { formatSkillsForPrompt } from './skills/loader.ts'
 import { OutputTail } from './tools/output-tail.ts'
 import { type BashResult, runBash } from './tools/shell.ts'
@@ -269,6 +271,11 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
       }
       const controller = new AbortController()
       state.activeBash.set(sessionId, controller)
+      let onAbort!: () => void
+      const cancelled = new Promise<undefined>((resolve) => {
+        onAbort = () => resolve(undefined)
+        controller.signal.addEventListener('abort', onAbort, { once: true })
+      })
       const execPromise = (async (): Promise<BashResult> => {
         let prepared: PreparedSessionEnv | undefined
         try {
@@ -278,103 +285,130 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           )
           if (!row) throw new Error(`Session ${sessionId} not found`)
           const { store, saved } = await loadStore(sessionId)
-          controller.signal.throwIfAborted()
-          prepared = await prepareSessionSetup({
-            state,
-            sessionId,
-            projectId: row.project_id,
-            saved,
-            store,
-            messages: [...(saved?.messages ?? [])],
-            signal: controller.signal,
-            attachMcp: false,
-            allowNoModel: true,
-          })
-          const env = await prepared.resolveEnv()
-          controller.signal.throwIfAborted()
-          let bg = state.sessionBackgrounds.get(sessionId)
-          if (!bg) {
-            bg = createRuntimeBackgroundController({
-              db: state.db,
-              sessionId,
-              runId: randomUUID(),
-              wakeSession: state.options.wakeSession,
-              location: prepared.location,
-            })
-            state.sessionBackgrounds.set(sessionId, bg)
-          }
-          const extView = createExtensionSessionView({
-            sessionId,
-            cwd: prepared.location.cwd,
-            name: prepared.sessionName,
-            channel: prepared.boundChannel,
-            messages: [...(saved?.messages ?? [])],
-            registry: prepared.registry,
-            store,
-            eventBus: state.options.eventBus,
-            projectId: row.project_id,
-            signal: controller.signal,
-            buildSystem: (sections, override) =>
-              override ??
-              prepared!.builder.build({
+          let result: BashResult
+          if (!controller.signal.aborted) {
+            const setupPromise = (async () => {
+              prepared = await prepareSessionSetup({
+                state,
                 sessionId,
-                activeTools: prepared!.registry.getActiveTools(),
-                deferredToolSummary:
-                  prepared!.registry.getDeferredToolSummary(),
-                extensionSections: {
-                  ...prepared!.runtimeSections,
-                  ...(sections ?? {}),
-                },
-              }),
-            onSetActiveTools: (names) =>
-              state.sessionActiveTools.set(
-                sessionId,
-                names ? [...names] : undefined,
-              ),
-          })
-          await prepared.ensureSessionStarted(extView)
-          const output = new OutputTail()
-          const start = (signal: AbortSignal) =>
-            runBash(command, {
-              env,
-              signal,
-              onDelta: (delta) =>
-                state.options.eventBus?.emitDelta({
-                  type: 'bash_output_delta',
+                projectId: row.project_id,
+                saved,
+                store,
+                messages: [...(saved?.messages ?? [])],
+                signal: controller.signal,
+                attachMcp: false,
+                allowNoModel: true,
+              })
+              const env = await prepared.resolveEnv()
+              let bg = state.sessionBackgrounds.get(sessionId)
+              if (!bg) {
+                bg = createRuntimeBackgroundController({
+                  db: state.db,
                   sessionId,
-                  ...(options.id ? { bashId: options.id } : {}),
-                  delta,
+                  runId: randomUUID(),
+                  wakeSession: state.options.wakeSession,
+                  location: prepared.location,
+                })
+                state.sessionBackgrounds.set(sessionId, bg)
+              }
+              const extView = createExtensionSessionView({
+                sessionId,
+                cwd: prepared.location.cwd,
+                name: prepared.sessionName,
+                channel: prepared.boundChannel,
+                messages: [...(saved?.messages ?? [])],
+                registry: prepared.registry,
+                store,
+                eventBus: state.options.eventBus,
+                projectId: row.project_id,
+                signal: controller.signal,
+                buildSystem: (sections, override) =>
+                  override ??
+                  prepared!.builder.build({
+                    sessionId,
+                    activeTools: prepared!.registry.getActiveTools(),
+                    deferredToolSummary:
+                      prepared!.registry.getDeferredToolSummary(),
+                    extensionSections: {
+                      ...prepared!.runtimeSections,
+                      ...(sections ?? {}),
+                    },
+                  }),
+                onSetActiveTools: (names) =>
+                  state.sessionActiveTools.set(
+                    sessionId,
+                    names ? [...names] : undefined,
+                  ),
+              })
+              await prepared.ensureSessionStarted(extView)
+              return { env, bg }
+            })()
+            const ready = await Promise.race([
+              setupPromise.catch((error) => {
+                if (!controller.signal.aborted) throw error
+                return undefined
+              }),
+              cancelled,
+            ])
+            if (controller.signal.aborted || !ready) {
+              result = {
+                output: '',
+                exitCode: undefined,
+                cancelled: true,
+                truncated: false,
+              }
+            } else {
+              const output = new OutputTail()
+              const start = (signal: AbortSignal) =>
+                runBash(command, {
+                  env: ready.env,
+                  signal,
+                  onDelta: (delta) =>
+                    state.options.eventBus?.emitDelta({
+                      type: 'bash_output_delta',
+                      sessionId,
+                      ...(options.id ? { bashId: options.id } : {}),
+                      delta,
+                    }),
+                  output,
+                })
+              const fg = ready.bg.watch({
+                command,
+                signal: controller.signal,
+                output,
+                start,
+                excludeFromContext: options.excludeFromContext,
+                exit: (settled) => ({
+                  exitCode: settled.exitCode,
+                  spillPath: settled.fullOutputPath,
                 }),
-              output,
-            })
-          const fg = bg.watch({
-            command,
-            signal: controller.signal,
-            output,
-            start,
-            excludeFromContext: options.excludeFromContext,
-            exit: (settled) => ({
-              exitCode: settled.exitCode,
-              spillPath: settled.fullOutputPath,
-            }),
-          })
-          const outcome = await Promise.race([
-            fg.result.then((value) => ({ type: 'result' as const, value })),
-            fg.detached.then((admission) => ({
-              type: 'detached' as const,
-              admission,
-            })),
-          ])
-          const result: BashResult =
-            outcome.type === 'result'
-              ? outcome.value
-              : {
-                  output: outcome.admission.output,
-                  exitCode: undefined,
-                  cancelled: false,
-                  truncated: outcome.admission.truncated,
-                  backgroundTaskId: outcome.admission.id,
-                }
+              })
+              const outcome = await Promise.race([
+                fg.result.then((value) => ({ type: 'result' as const, value })),
+                fg.detached.then((admission) => ({
+                  type: 'detached' as const,
+                  admission,
+                })),
+              ])
+              result =
+                outcome.type === 'result'
+                  ? outcome.value
+                  : {
+                      output: outcome.admission.output,
+                      exitCode: undefined,
+                      cancelled: false,
+                      truncated: outcome.admission.truncated,
+                      backgroundTaskId: outcome.admission.id,
+                    }
+            }
+          } else {
+            result = {
+              output: '',
+              exitCode: undefined,
+              cancelled: true,
+              truncated: false,
+            }
+          }
           const entry: Omit<
             BashExecutionEntry,
             'id' | 'parentId' | 'timestamp'
@@ -395,10 +429,18 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
               : {}),
             ...(options.excludeFromContext ? { excludeFromContext: true } : {}),
           }
-          if (isSessionRunning(sessionId)) {
-            const list = state.pendingBashBySession.get(sessionId) ?? []
-            list.push(entry as BashExecutionEntry)
-            state.pendingBashBySession.set(sessionId, list)
+          const { store: latestStore, saved: latestSaved } =
+            await loadStore(sessionId)
+          let hasPending = false
+          try {
+            hasPending =
+              pendingToolCalls(latestSaved?.messages ?? []).length > 0
+          } catch {
+            hasPending = true
+          }
+          if (isSessionRunning(sessionId) || hasPending) {
+            // A user message cannot go between a tool call and its results; the next turn attaches it.
+            queuePendingBash(state.db, sessionId, entry)
           } else {
             const msg = options.excludeFromContext
               ? undefined
@@ -406,14 +448,19 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
                   role: 'user',
                   content: bashExecutionToText(entry as BashExecutionEntry),
                 } satisfies ModelMessage)
-            store.appendBashExecution(entry, msg)
-            await store.flush()
+            latestStore.appendBashExecution(entry, msg)
+            await latestStore.flush()
           }
           return result
         } finally {
-          await prepared?.releaseSession()
+          controller.signal.removeEventListener('abort', onAbort)
           if (state.activeBash.get(sessionId) === controller) {
             state.activeBash.delete(sessionId)
+          }
+          if (controller.signal.aborted) {
+            void prepared?.releaseSession().catch(() => {})
+          } else {
+            await prepared?.releaseSession()
           }
         }
       })()

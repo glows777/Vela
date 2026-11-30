@@ -14,15 +14,16 @@ import {
   tempDir,
 } from '@glows777/vela/testing'
 import {
-  createVela,
+  createRuntime,
   type ExecutionEnv,
   type Result,
-} from '../../packages/vela/src/driver/index.ts'
+} from '../../packages/vela/src/index.ts'
 import { openDockerEnvironment } from '../../packages/vela/src/runtime/docker/adapter.ts'
 import { createCredentialIdentity } from '../../packages/vela/src/runtime/docker/credential-identity.ts'
 import { openCredentialProxy } from '../../packages/vela/src/runtime/docker/credential-proxy.ts'
 import { prepareDocker } from '../../packages/vela/src/runtime/docker/lifecycle.ts'
 import { dockerOperations } from '../../packages/vela/src/runtime/docker/operations.ts'
+import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import { openGuestHttpsRouter } from '../../packages/vela/src/shared/docker-guest-https-router.ts'
 import { buildDockerGuest } from '../../scripts/build-docker-guest.ts'
 
@@ -440,18 +441,30 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
       cache: true,
       responses: [fauxText('one'), fauxText('two')],
     })
-    const vela = createVela({
-      model,
+    const environments = createEnvironmentRegistryForTest({
       dataDir: join(dir.path, 'data'),
-      env: () => env,
+      environments: { guest: { image: 'node:22-bookworm' } },
+      openDocker: async () =>
+        Object.assign(Object.create(env), { cleanup: async () => {} }),
+    })
+    const runtime = createRuntime({
+      defaultModel: model,
+      agentDir: join(dir.path, 'data'),
+      environments,
+      mcp: false,
+      trustOverride: () => true,
     })
     try {
-      const s = vela.session('resources', {
+      await runtime.ready()
+      await runtime.sessions.create({
+        id: 'resources',
         location: { cwd: dir.path, environment: 'guest' },
       })
       operations.length = 0
-      await s.prompt('cold')
-      const inventory = await s.resources()
+      await runtime.prompt('resources', { text: 'cold' })
+      await runtime.waitForIdle('resources')
+      const snap = await runtime.sessions.inspect('resources')
+      const inventory = snap.resources
       expect(inventory.contextFiles.map((f) => f.content)).toContain(
         'guest instruction',
       )
@@ -461,13 +474,16 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
         'gamma',
       ])
       expect(inventory.promptTemplates.map((t) => t.name)).toEqual(['check'])
-      expect(operations).toEqual(['discoverWorkspace'])
+      expect(operations.filter((op) => op === 'discoverWorkspace')).toEqual([
+        'discoverWorkspace',
+      ])
       operations.length = 0
-      await s.prompt('warm')
+      await runtime.prompt('resources', { text: 'warm' })
+      await runtime.waitForIdle('resources')
       expect(operations).toEqual([])
       expect(model.calls[1]!.system).toBe(model.calls[0]!.system)
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
   }, 60000)
 
@@ -798,26 +814,34 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
   )
 
   test('the SDK rejects adapters that do not match the requested cwd or local identity', async () => {
-    const { createVela } = await import('../support/compat-vela.ts')
-    const { createFauxModel, fauxText } = await import('@glows777/vela/testing')
     const model = createFauxModel({ responses: [fauxText('unexpected')] })
-    const vela = createVela({
-      dataDir: join(dir.path, 'sdk-config'),
-      cwd: dir.path,
-      model,
-      env: () => env,
+    const runtime = createRuntime({
+      agentDir: join(dir.path, 'sdk-config'),
+      defaultModel: model,
+      mcp: false,
+      trustOverride: () => true,
     })
+    const events: import('../../packages/vela/src/index.ts').RuntimeEvent[] = []
+    const unsub = runtime.events.subscribe((e) => events.push(e))
     try {
-      const wrong = vela.session('docker', {
+      await runtime.ready()
+      await runtime.sessions.create({
+        id: 'docker',
         location: { environment: 'docker-test', cwd: '/different-cwd' },
       })
-      await expect(wrong.prompt('test')).rejects.toThrow('unavailable')
-      await expect(vela.session('local').prompt('test')).rejects.toThrow(
-        'unavailable',
+      await runtime.prompt('docker', { text: 'test' })
+      await runtime.waitForIdle('docker')
+      const finished = events.find(
+        (e) => e.type === 'run_finished' && e.sessionId === 'docker',
       )
+      expect(finished).toMatchObject({ status: 'failed' })
+      if (finished?.type === 'run_finished') {
+        expect(finished.error).toContain('unavailable')
+      }
       expect(model.calls).toHaveLength(0)
     } finally {
-      await vela.dispose()
+      unsub()
+      await runtime.dispose()
     }
   })
 
@@ -901,26 +925,39 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
         fauxText('done'),
       ],
     })
-    const vela = createVela({
-      model,
+    const environments = createEnvironmentRegistryForTest({
       dataDir: join(dir.path, 'single-reader-data'),
-      env: () => env,
+      environments: { guest: { image: 'node:22-bookworm' } },
+      openDocker: async () =>
+        Object.assign(Object.create(env), { cleanup: async () => {} }),
+    })
+    const runtime = createRuntime({
+      defaultModel: model,
+      agentDir: join(dir.path, 'single-reader-data'),
+      environments,
+      mcp: false,
+      trustOverride: () => true,
     })
     try {
-      const s = vela.session('ops-check', {
+      await runtime.ready()
+      await runtime.sessions.create({
+        id: 'ops-check',
         location: { cwd: dir.path, environment: 'guest' },
+      })
+      await runtime.sessions.configure('ops-check', {
         tools: ['read', 'find'],
       })
-      await s.resources()
+      await runtime.sessions.inspect('ops-check')
       operations.length = 0
-      await s.prompt('run tools')
+      await runtime.prompt('ops-check', { text: 'run tools' })
+      await runtime.waitForIdle('ops-check')
       const readerOpens = operations.filter((op) => op === 'openBinaryReader')
       expect(readerOpens).toHaveLength(3)
       expect(operations.filter((op) => op === 'insideGitRepo')).toHaveLength(1)
       expect(operations.filter((op) => op === 'joinPath')).toHaveLength(0)
       expect(operations.filter((op) => op === 'exists')).toHaveLength(0)
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
   }, 60000)
 

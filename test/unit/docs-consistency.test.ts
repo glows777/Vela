@@ -171,6 +171,32 @@ test('#591 / #599 / #602: checkDocsConsistency catches retired APIs, operational
     )
     const noHostEnvErrors = (await checkDocsConsistency(root)).join('\n')
     expect(noHostEnvErrors).not.toContain('#593')
+
+    // #606 & #609: verify runtime string literals in packages/vela/src/ and .env.example leftovers are caught
+    writeFileSync(
+      join(root, '.env.example'),
+      '# OPENAI_API_MODEL_NAME=gpt-5.5\n# printed in rpc mode\n# Lark (built-in extension lark)\nEMBEDDING_MODEL=text-embedding-3-small\n',
+    )
+    writeFileSync(
+      join(root, 'packages/vela/src/stale-error.ts'),
+      'export const fail = () => { throw new Error("Install fd or pass createVela({ shellPath })") }\n',
+    )
+    const issue606And609 = (await checkDocsConsistency(root)).join('\n')
+    expect(issue606And609).toContain(
+      '.env.example: references retired OPENAI_API_MODEL_NAME configuration (#609)',
+    )
+    expect(issue606And609).toContain(
+      '.env.example: references retired rpc mode configuration (#609)',
+    )
+    expect(issue606And609).toContain(
+      '.env.example: references retired built-in extension lark configuration (#609)',
+    )
+    expect(issue606And609).toContain(
+      '.env.example: references retired RAG knowledge base / EMBEDDING_MODEL configuration (#609)',
+    )
+    expect(issue606And609).toContain(
+      'packages/vela/src/stale-error.ts:1: runtime string references retired createVela()/VelaSession (#606)',
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

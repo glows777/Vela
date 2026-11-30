@@ -5,7 +5,7 @@ import path from 'node:path'
 import {
   MEMORY_RULES,
   MemoryStore,
-} from '../../../../../src/driver/extensions/memory/store.ts'
+} from '../../../../../src/runtime/memory/index.ts'
 
 const tempDirs: string[] = []
 function makeTempStore(): MemoryStore {

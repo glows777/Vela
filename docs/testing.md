@@ -9,7 +9,7 @@ import { createTestVela, fauxText, fauxToolCall } from '@glows777/vela/testing'
 | Export | What it does |
 |---|---|
 | [`createFauxModel()`](#faux-model) and the `faux*` helpers | A scripted model that plays back responses you write. |
-| [`createTestVela()`](#createtestvela) | A real Vela assembled in a temp directory with the faux model. |
+| [`createTestVela()`](#createtestvela) | A real `LocalVelaRuntime` assembled in a temp directory with the faux model. |
 | [`recordModel()`, `replayScenario()`](#record-and-replay) | Record a real model run as a scenario file, then replay it offline. |
 | `loadFauxScenario()`, `readFauxScenario()` | Read a scenario JSON file (as a model, or as data). |
 | `tempDir()`, `cleanupTestVelas()` | Temp directories and cleanup. |
@@ -79,7 +79,7 @@ A request after the script runs out fails at once with `faux: no scripted respon
 
 ## createTestVela
 
-`createTestVela()` builds a driver test harness with a faux model, a fresh temp directory as `cwd`, and a data directory inside it. It records every event from every session.
+`createTestVela()` builds a `LocalVelaRuntime` test harness via `createRuntime()` with a faux model, a fresh temp directory as `cwd`, and an agent data directory inside it. It records every structured `RuntimeEvent` and live `StreamDeltaEvent` across sessions.
 
 ```ts
 const t = createTestVela({
@@ -87,10 +87,10 @@ const t = createTestVela({
   responses: [fauxToolCall(...), fauxText(...)],
   files: { 'src/a.ts': 'export const a = 1\n' }, // created in the temp cwd
 })
-await t.run('read src/a.ts')               // = t.session.prompt()
+await t.run('read src/a.ts')
 ```
 
-The built-in memory extension is always loaded, like in the CLI. Web and Lark are not loaded.
+Built-in memory, background and todo tools are enabled by default. Built-in web tools (`web_fetch`, `web_search`) and MCP server pooling default off in offline tests unless enabled via `extensions: ['builtin:web']` or `mcp: true`.
 
 ### Options
 
@@ -99,43 +99,43 @@ The built-in memory extension is always loaded, like in the CLI. Web and Lark ar
 | `responses`, `generate` | Faux script (main queue, compaction-summary queue). |
 | `faux` | Other faux options: `chunkSize`, `chunkDelayMs`, `cache`, `modelId`. |
 | `model`, `providers` | Use a real model or `provider/id` instead of faux (`t.model` then throws). |
-| `extensions` | Extensions to load after the built-ins. |
+| `extensions` | Extensions to load (inline `VelaExtension` factories, file paths, or `builtin:<name>` / `-builtin:<name>`). |
 | `extensionConfig` | Per-extension config sections (`vela.config`), keyed by extension name. |
-| `session` | Options for the default session: `tools`, `ui`. |
+| `session` | Seed overrides for the default session: `tools`, `excludeTools`, `noTools`, `systemPrompt`, `appendSystemPrompt`, `location`. |
 | `sessionId` | Id of the default session (default `default`). |
 | `files` | Files to create in `cwd`, as relative path to content. |
 | `skills` | Skills to write to `cwd/.skills/<name>/SKILL.md` (`name`, `description`, `body`, `disableModelInvocation?`). |
-| `cwd`, `dataDir` | Reuse a directory (for resume tests); `dataDir` is relative to `cwd`, default `.vela-data`. |
-| `ephemeralSessions` | Keep session history in an in-memory SQLite DB instead of writing `vela.db` under `dataDir` (default `false`). |
+| `cwd`, `dataDir`, `agentDir` | Reuse a directory (for resume tests); `dataDir` / `agentDir` defaults to `.vela-data` inside `cwd`. |
+| `ephemeral`, `ephemeralSessions` | Run against an in-memory SQLite DB instead of writing `vela.db` under `agentDir`. |
 | `thinkingLevel`, `limits`, `logger` | `limits.retryBaseMs` defaults to 0 so retries don't wait. |
+| `toolApprovalCheck`, `trustOverride` | Approval suspension callback (`{ requireApproval, summary }`) and workspace trust predicate (defaults to trusted in test harnesses). |
 | `allowPendingResponses` | Don't fail cleanup when script responses are left over. |
 
 ### The test handle
 
 | Member | Meaning |
 |---|---|
-| `t.vela`, `t.session` | The Vela and its default session. |
-| `t.run(input, options?)` | `t.session.prompt()`. Extension commands work too: `t.run('/todo add x')`. |
+| `t.runtime`, `t.sessionId` | The `LocalVelaRuntime` and its default session id. |
+| `t.run(input, options?)` | Submits a prompt (or extension `/command`) and waits for the default session to finish. |
 | `t.model` | The faux model (`calls`, `pending()`, `push()`). |
-| `t.events`, `t.eventTypes()` | All events, and their types in order. |
-| `t.eventsOf(type)` | Events of one type, typed. |
+| `t.events`, `t.deltas`, `t.eventTypes()` | All structured `RuntimeEvent`s, live `StreamDeltaEvent`s, and event types in order. |
+| `t.eventsOf(type)` | Events of one `RuntimeEvent['type']`, typed. |
 | `t.eventsIn(sessionId)` | Events of one session. |
-| `t.clearEvents()` | Forget recorded events. |
-| `t.streamedText()`, `t.lastAssistantText()`, `t.messages` | Streamed text, last answer, session history. |
+| `t.clearEvents()` | Forget recorded events and deltas. |
+| `t.streamedText()`, `t.lastAssistantText()`, `t.messages` | Streamed text (`text_delta`), last assistant answer, and branch message history (`t.refreshMessages()` reloads from SQLite). |
 | `t.cwd`, `t.path(rel)`, `t.readFile(rel)`, `t.writeFile(rel, text)` | Files in the temp cwd. |
-| `t.dataDir`, `t.dataPath(rel)`, `t.readData(rel)`, `t.exists(rel)` | Files in the data directory (`sessions/`, `usage/`, `memory/`). |
-| `t.tracker()` | The default session's usage tracker. |
-| `t.cleanup({ keepDir? })` | Dispose and delete the temp directory. |
+| `t.agentDir`, `t.dataDir`, `t.dataPath(rel)`, `t.readData(rel)`, `t.exists(rel)` | Files in the agent data directory (`vela.db`, `memory/`). |
+| `t.cleanup({ keepDir? })` | Dispose the runtime and delete the temp directory. |
 
-Call `cleanupTestVelas()` in `afterEach`. It cleans up every handle not cleaned up yet, and fails the test if a faux script still has unused responses, so a test can't silently stop before the step it meant to reach. Use `tempDir()` for a directory shared by several Velas.
+Call `cleanupTestVelas()` in `afterEach`. It cleans up every handle not cleaned up yet, and fails the test if a faux script still has unused responses, so a test can't silently stop before the step it meant to reach. Use `tempDir()` for a directory shared by several runtimes.
 
-An extension's `ui.notify()` without an interactive UI becomes a `notify` event: `t.eventsOf('notify')`.
+An extension's `ctx.notify()` emits a `notify` runtime event: `t.eventsOf('notify')`.
 
-The slash-command dispatcher of the interactive CLI (`/context`, `/model`, ...) is not part of the package. Vela's own repository wraps `createTestVela()` with it in `test/support/vela.ts`.
+The slash-command dispatcher of the interactive CLI (`/context`, `/model`, ...) is not part of the package. Vela's own repository wraps `createTestVela()` with `createCliSessionClient()` in `test/support/vela.ts`.
 
 ## Example: testing an extension
 
-An extension with a tool and a `tool_call` hook that asks before running bash:
+An extension with a tool and a `tool_call` hook that blocks destructive commands:
 
 ```ts
 // greet.ts
@@ -183,32 +183,37 @@ test('the model can call the say_hello tool', async () => {
 
   await t.run('Say hi to Ada')
 
-  expect(t.eventsOf('tool_execution_end')[0]?.result).toBe('Hello, Ada!')
+  expect(t.eventsOf('tool_finished')[0]?.result).toBe('Hello, Ada!')
   expect(t.lastAssistantText()).toBe('The tool said: Hello, Ada!')
   expect(t.model.calls[0]?.tools).toContain('greet_say_hello')
 })
 
-test('bash is blocked when the user says no', async () => {
-  const asked: string[] = []
+test('bash suspends for human approval and resumes on denial', async () => {
   const t = createTestVela({
     extensions: [greet],
-    session: {
-      ui: {
-        notify: () => {},
-        confirm: async (_title, message) => {
-          asked.push(message)
-          return false
-        },
-        select: async () => undefined,
-        input: async () => undefined,
-      },
-    },
+    toolApprovalCheck: (toolName, input) =>
+      toolName === 'bash'
+        ? { requireApproval: true, summary: String((input as { command?: string }).command) }
+        : undefined,
     responses: [fauxToolCall('bash', { command: 'rm build.log' }), fauxText('OK')],
   })
 
-  await t.run('clean up')
-
-  expect(asked).toEqual(['rm build.log'])
+  await t.ready()
+  await t.runtime.prompt(t.sessionId, { text: 'clean up' })
+  const pending = await (async () => {
+    for (;;) {
+      const list = await t.runtime.approvals.list(t.sessionId)
+      if (list[0]) return list[0]
+      await new Promise((r) => setTimeout(r, 5))
+    }
+  })()
+  expect(pending.summary).toBe('rm build.log')
+  await t.runtime.approvals.resolve({
+    approvalId: pending.id,
+    decision: 'denied',
+    reason: 'Not allowed',
+  })
+  await t.runtime.waitForIdle(t.sessionId)
   expect(t.model.calls[1]?.toolResults[0]?.output).toContain('Not allowed')
 })
 ```
@@ -256,7 +261,7 @@ await recorder.flush()
 
 // later, offline:
 const { t, errors } = await replayScenario('run.json', { extensions: [myExtension] })
-expect(errors).toEqual([undefined])     // one entry per input; the error prompt() threw, or undefined
+expect(errors).toEqual([undefined])     // one entry per input; the error run() threw, or undefined
 expect(t.lastAssistantText()).toContain('...')
 ```
 

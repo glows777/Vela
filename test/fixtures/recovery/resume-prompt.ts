@@ -24,6 +24,7 @@ const t = createTestVela({
           }),
         ]
       : [
+          fauxText('Interrupted run settled'),
           (request) => {
             writeFileSync(join(cwd, 'request.json'), JSON.stringify(request))
             return fauxText('RECOVERED')
@@ -33,16 +34,19 @@ const t = createTestVela({
 const keepAlive = setInterval(() => {}, 1000)
 try {
   if (mode === 'start') {
-    void t.session.prompt('Run the commands once')
+    void t.run('Run the commands once')
     while (!existsSync(join(cwd, 'bash.pid'))) await Bun.sleep(5)
     console.log('CRASH_READY')
     await new Promise(() => {})
   } else {
-    if (!(await t.session.resume())) throw new Error('Session missing')
+    await t.ready()
+    if (!(await t.runtime.sessions.get(t.sessionId))) {
+      throw new Error('Session missing')
+    }
     if (mode === 'historical') {
       let failure: unknown
       try {
-        await t.session.prompt('A new follow-up that must not be appended')
+        await t.run('A new follow-up that must not be appended')
       } catch (error) {
         failure = error
       }
@@ -55,8 +59,9 @@ try {
       )
       if (!failure)
         throw new Error('Corrupted history was unexpectedly accepted')
-    } else await t.session.prompt('What happened? Do not repeat the commands.')
-    await t.session.save()
+    } else {
+      await t.run('What happened? Do not repeat the commands.')
+    }
     console.log('RECOVERED')
   }
 } finally {

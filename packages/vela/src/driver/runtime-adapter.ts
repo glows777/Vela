@@ -139,7 +139,6 @@ export function createVelaAgentDriver(
     activeSteeringInboxIds: new WeakMap(),
     activeRunMeta: new Map(),
     sessionBackgrounds: new Map(),
-    pendingBashBySession: new Map(),
     activeBash: new Map(),
     activeBashPromises: new Set(),
     activeDreams: new Map(),
@@ -323,6 +322,16 @@ export function createVelaAgentDriver(
         )
       }
       const resolved = prepared.resolved
+      if (typeof prepared.modelInput === 'string' && resolved.info.ref) {
+        activeStore.setModelChoice(resolved.info.ref)
+      }
+      activeStore.setThinkingLevelChoice(
+        clampThinkingLevel(
+          prepared.thinkingLevel,
+          resolved.info,
+          THINKING_LEVELS,
+        ),
+      )
       const registry = prepared.registry
       const extensionRunner = prepared.extensionRunner
 
@@ -357,6 +366,7 @@ export function createVelaAgentDriver(
         runId: request.runId,
         projectId: request.projectId,
         signal: controller.signal,
+        onEmit: (ev) => extensionRunner.notify(ev, extView),
         onSetActiveTools: (names) =>
           state.sessionActiveTools.set(
             request.sessionId,
@@ -477,19 +487,6 @@ export function createVelaAgentDriver(
         }
       }
 
-      const beforeAgentStartResult = await applyBeforeAgentStartHooks({
-        extensionRunner,
-        extView,
-        prepared,
-        request: effectiveRequest,
-        activeStore,
-        messages,
-        tracker,
-        alreadyHasRunMessages,
-      })
-      systemPromptOverride = beforeAgentStartResult.systemPrompt
-      turnSections = beforeAgentStartResult.sections
-
       const deferWaitForInput =
         alreadyHasRunMessages && pendingToolCalls(messages).length > 0
       const prepareTurnMessages = (defer: boolean) =>
@@ -511,6 +508,20 @@ export function createVelaAgentDriver(
           deferWaitForInput: defer,
         })
       let turnUserMsg = await prepareTurnMessages(deferWaitForInput)
+
+      // Like pi: hook messages go after the user message they respond to.
+      const beforeAgentStartResult = await applyBeforeAgentStartHooks({
+        extensionRunner,
+        extView,
+        prepared,
+        request: effectiveRequest,
+        activeStore,
+        messages,
+        tracker,
+        alreadyHasRunMessages,
+      })
+      systemPromptOverride = beforeAgentStartResult.systemPrompt
+      turnSections = beforeAgentStartResult.sections
 
       if (prepared.specialModel?.addInput) {
         const humanInput = effectiveRequest.inputs

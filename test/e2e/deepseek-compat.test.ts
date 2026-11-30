@@ -2,11 +2,9 @@ import { afterEach, expect, test } from 'bun:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  createVela,
   loadModels,
   memoryCredentialStore,
-  web,
-} from '../../packages/vela/src/driver/index.ts'
+} from '../../packages/vela/src/index.ts'
 import { responsesReply } from '../support/responses.ts'
 import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
@@ -41,11 +39,13 @@ function fixture(providers?: Record<string, unknown>) {
     keys.push(new Headers(init?.headers).get('authorization'))
     return responsesReply(body, 'text')
   }) as typeof fetch
+  const hostEnv = { DEEPSEEK_API_KEY: 'fake-env' }
   return {
     cwd: dir.path,
+    hostEnv,
     providers: loadModels({
       agentDir: dir.path,
-      env: { DEEPSEEK_API_KEY: 'fake-env' },
+      env: hostEnv,
     }),
     requests,
     urls,
@@ -116,13 +116,8 @@ test('explicit gateway flags preserve reasoning, system role and inline tool his
     expect(request.store).toBe(false)
     expect(request.input[0]?.role).toBe('system')
   }
-  const thinking = t
-    .eventsOf('message_update')
-    .flatMap((e) =>
-      e.assistantMessageEvent.type === 'thinking_delta'
-        ? [e.assistantMessageEvent.delta]
-        : [],
-    )
+  const thinking = t.deltas
+    .flatMap((d) => (d.type === 'thinking_delta' ? [d.delta] : []))
     .join('')
   expect(thinking).toBe('Check the result.Check the result.')
   expect(f.requests[1]?.input).toContainEqual(
@@ -137,9 +132,10 @@ test('explicit gateway flags preserve reasoning, system role and inline tool his
       (item: { type?: string }) => item.type === 'item_reference',
     ),
   ).toBe(false)
-  expect(t.eventsOf('tool_execution_end')[0]?.isError).toBe(false)
+  expect(t.eventsOf('tool_finished')[0]?.isError).toBe(false)
   expect(t.lastAssistantText()).toBe('OK')
-  expect(JSON.stringify(t.session.getEntries())).toContain('Check the result.')
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
+  expect(JSON.stringify(entries)).toContain('Check the result.')
 })
 
 test.each(['deepseek-flash', 'deepseek-v4-pro'])(
@@ -149,7 +145,7 @@ test.each(['deepseek-flash', 'deepseek-v4-pro'])(
     const t = createTestVela({
       ...f,
       model: `deepseek/${id}`,
-      extensions: [web()],
+      extensions: ['builtin:web'],
     })
     await t.run('Answer OK')
     const hosted = (f.requests[0]?.tools ?? []).filter(
@@ -215,14 +211,13 @@ test('v4-pro search response keeps its source link in the saved conversation', a
   const t = createTestVela({
     ...f,
     model: 'deepseek/deepseek-v4-pro',
-    extensions: [web()],
+    extensions: ['builtin:web'],
   })
   await t.run('Find a source')
   expect(f.requests).toHaveLength(1)
   expect(t.lastAssistantText()).toContain('Found it.')
-  expect(JSON.stringify(t.session.getEntries())).toContain(
-    'https://example.com/source',
-  )
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
+  expect(JSON.stringify(entries)).toContain('https://example.com/source')
 })
 
 test('partial DeepSeek overrides retain defaults and model-level false/empty values win', async () => {
@@ -248,10 +243,10 @@ test('partial DeepSeek overrides retain defaults and model-level false/empty val
   const t = createTestVela({
     ...f,
     model: 'deepseek/deepseek-flash',
-    extensions: [web()],
+    extensions: ['builtin:web'],
   })
   await t.run('First question')
-  t.session.setModel('deepseek/deepseek-v4-pro')
+  await t.runtime.sessions.setModel(t.sessionId, 'deepseek/deepseek-v4-pro')
   await t.run('Second question')
   expect(f.requests[0]).toMatchObject({
     store: false,
@@ -284,32 +279,27 @@ test('DeepSeek API-key login overrides config and environment keys on the next r
   const credentials = memoryCredentialStore({
     deepseek: { type: 'api_key', key: 'fake-stored' },
   })
-  const vela = createVela({
-    cwd: f.cwd,
-    providers: f.providers,
+  const t = createTestVela({
+    ...f,
     credentials,
     model: 'deepseek/deepseek-flash',
+    sessionId: 'auth',
   })
-  try {
-    const session = vela.session('auth')
-    await session.prompt('First question')
-    await vela.login('deepseek', 'api_key', {
-      signal: new AbortController().signal,
-      prompt: async (question) => {
-        expect(question.type).toBe('secret')
-        return 'fake-login'
-      },
-      notify() {},
-    })
-    await session.prompt('Second question')
-    expect(f.keys).toEqual(['Bearer fake-stored', 'Bearer fake-login'])
-    expect(credentials.get('deepseek')).toEqual({
-      type: 'api_key',
-      key: 'fake-login',
-    })
-  } finally {
-    await vela.dispose()
-  }
+  await t.run('First question')
+  await t.runtime.login('deepseek', 'api_key', {
+    signal: new AbortController().signal,
+    prompt: async (question) => {
+      expect(question.type).toBe('secret')
+      return 'fake-login'
+    },
+    notify() {},
+  })
+  await t.run('Second question')
+  expect(f.keys).toEqual(['Bearer fake-stored', 'Bearer fake-login'])
+  expect(credentials.get('deepseek')).toEqual({
+    type: 'api_key',
+    key: 'fake-login',
+  })
 })
 
 test('a legacy DeepSeek completions override keeps its protocol and has no inherited hosted tool', async () => {
@@ -334,7 +324,7 @@ test('a legacy DeepSeek completions override keeps its protocol and has no inher
   const t = createTestVela({
     ...f,
     model: 'deepseek/deepseek-v4-pro',
-    extensions: [web()],
+    extensions: ['builtin:web'],
   })
   await t.run('Answer OK')
   expect(t.lastAssistantText()).toBe('OK')

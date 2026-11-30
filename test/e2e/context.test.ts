@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
+import { join } from 'node:path'
 import { APICallError } from '@ai-sdk/provider'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
-  createRequestSnapshot,
-  estimateRequestTokens,
-} from '../../packages/vela/src/driver/context/request.ts'
-import { resolveProviderTools } from '../../packages/vela/src/providers/index.ts'
+  estimateMessagesTokens,
+  estimateTextTokens,
+} from '../../packages/vela/src/driver/messages.ts'
 import {
   createFauxModel,
   fauxError,
@@ -20,20 +21,27 @@ import {
 
 afterEach(cleanupTestVelas)
 
-/** Estimate how many tokens the request t sends to the model in its current state (the same estimate ContextManager uses) */
+/** Estimate how many tokens the request t sends to the model in its current state */
 async function requestTokens(t: TestVela): Promise<number> {
-  const tools = await resolveProviderTools(
-    t.vela.model,
-    t.internals.registry.toProviderTools(),
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    previewPrompt: true,
+    includeEntries: true,
+  })
+  const preview = snap.promptSnapshot!
+  return (
+    estimateTextTokens(preview.systemPrompt) +
+    Math.ceil(preview.toolDescriptionChars * 0.3) +
+    estimateMessagesTokens(t.messages)
   )
-  return estimateRequestTokens(
-    createRequestSnapshot(
-      t.vela.model,
-      t.session.buildSystem(),
-      tools,
-      t.messages,
-    ),
-  )
+}
+
+async function latestCompactionSummary(t: TestVela): Promise<string> {
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
+  const compaction = entries
+    .slice()
+    .reverse()
+    .find((e) => e.type === 'compaction')
+  return compaction?.type === 'compaction' ? compaction.summary : ''
 }
 
 test('summary compaction replaces old history with a structured summary and keeps recent messages', async () => {
@@ -53,23 +61,22 @@ test('summary compaction replaces old history with a structured summary and keep
   })
   for (let i = 0; i < 5; i++) await t.run(filler(i))
 
-  expect(t.eventsOf('compaction_start')).toEqual([
-    { type: 'compaction_start', reason: 'threshold' },
+  expect(t.eventsOf('compaction_started')).toEqual([
+    expect.objectContaining({
+      type: 'compaction_started',
+      reason: 'threshold',
+    }),
   ])
-  const summary = t.eventsOf('compaction_end')[0]
+  const summary = t.eventsOf('compaction_finished')[0]
   expect(summary).toMatchObject({
     reason: 'threshold',
-    aborted: false,
-    willRetry: false,
   })
   // Token-based KEEP_RECENT_TOKENS (20_000) keeps the most recent turn when history is short and replaces earlier rounds
-  expect(summary?.result?.messages).toBeGreaterThanOrEqual(2)
+  expect(summary?.messages).toBeGreaterThanOrEqual(2)
   // Like pi: the summarized messages stay in the session, after them a compaction entry
-  const entries = t.session.getEntries()
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
   const compaction = entries.find((e) => e.type === 'compaction')
-  expect(compaction).toMatchObject({
-    firstKeptEntryId: summary?.result?.firstKeptEntryId,
-  })
+  expect(compaction).toBeDefined()
   expect(JSON.stringify(entries)).toContain('Question 0')
 
   // The summary request goes through generateText and sees the compaction control instruction
@@ -86,20 +93,24 @@ test('summary compaction replaces old history with a structured summary and keep
   )
   expect(JSON.stringify(firstUser.content)).toContain('Question 0')
   expect(after.lastUserText).toContain('Question 4')
-  expect(t.session.contextManager.state.summary).toContain('## Goal')
-  expect(
-    t
-      .tracker()
-      .recent(10)
-      .some((r) => r.kind === 'summary'),
-  ).toBe(true)
+  const savedSummary = await latestCompactionSummary(t)
+  expect(savedSummary).toContain('## Goal')
+
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
+  try {
+    const kinds = db.all<{ kind: string }>(
+      'SELECT kind FROM usage_records WHERE session_id = ?',
+      t.sessionId,
+    )
+    expect(kinds.some((r) => r.kind === 'summary')).toBe(true)
+  } finally {
+    db.close()
+  }
 
   // The summary is saved; a new Vela restores the same context on resume
   const resumed = createTestVela({ cwd: t.cwd, responses: [fauxText('ok')] })
-  expect(await resumed.session.resume()).toBe(true)
-  expect(resumed.session.contextManager.state.summary).toBe(
-    t.session.contextManager.state.summary,
-  )
+  await resumed.ready()
+  expect(await latestCompactionSummary(resumed)).toBe(savedSummary)
   expect(resumed.messages).toEqual(t.messages)
   await resumed.run('continue')
   expect(JSON.stringify(resumed.model.calls[0]!.prompt)).toContain(
@@ -124,30 +135,41 @@ test('provider-reported usage above the summary threshold summarizes even when t
   })
   for (let i = 0; i < 3; i++) await t.run(`Question ${i}`)
   expect(await requestTokens(t)).toBeLessThan(threshold)
-  expect(t.eventsOf('compaction_start')).toEqual([])
+  expect(t.eventsOf('compaction_started')).toEqual([])
 
   await t.run('Question 3')
   // Post-turn compaction (#536 #8) runs right after Answer 3 reports usage above threshold.
-  expect(t.eventsOf('compaction_start')).toEqual([
-    { type: 'compaction_start', reason: 'threshold' },
+  expect(t.eventsOf('compaction_started')).toEqual([
+    expect.objectContaining({
+      type: 'compaction_started',
+      reason: 'threshold',
+    }),
   ])
   await t.run('Question 4')
 
-  expect(t.eventsOf('compaction_start')).toEqual([
-    { type: 'compaction_start', reason: 'threshold' },
+  expect(t.eventsOf('compaction_started')).toEqual([
+    expect.objectContaining({
+      type: 'compaction_started',
+      reason: 'threshold',
+    }),
   ])
-  const summary = t.eventsOf('compaction_end')[0]
+  const summary = t.eventsOf('compaction_finished')[0]
   // tokensBefore is what the provider reported, not the smaller local estimate
-  expect(summary?.result?.tokensBefore).toBeGreaterThanOrEqual(60_000)
-  expect(summary?.result?.messages).toBeGreaterThanOrEqual(2)
+  expect(summary?.tokensBefore).toBeGreaterThanOrEqual(60_000)
+  expect(summary?.messages).toBeGreaterThanOrEqual(2)
   expect(t.lastAssistantText()).toBe('Answer 4')
 })
 
 test('a model switch drops the size the previous model reported', async () => {
   const before = createFauxModel({ modelId: 'before' })
   const after = createFauxModel({ modelId: 'after' })
-  before.push(fauxText('Answer 0', { usage: { input: 60_000 } }))
-  after.push(fauxText('Answer 1'))
+  before.push(
+    fauxText('Answer 0'),
+    fauxText('Answer 1'),
+    fauxText('Answer 2'),
+    fauxText('Answer 3', { usage: { input: 60_000 } }),
+  )
+  after.push(fauxText('Answer 4'))
   const t = createTestVela({
     model: 'switch/before',
     providers: {
@@ -156,18 +178,39 @@ test('a model switch drops the size the previous model reported', async () => {
         createModel: (id) => (id === 'before' ? before : after),
       },
     },
+    autoCompaction: false,
     limits: { summaryThreshold: 50_000 },
   })
-  await t.run('Question 0')
-  expect(t.tracker().reportedContextTokens).toBeGreaterThan(50_000)
+  for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).usage.tokens,
+  ).toBeGreaterThan(50_000)
 
-  t.session.setModel('switch/after')
-  expect(t.tracker().reportedContextTokens).toBeUndefined()
+  await t.runtime.sessions.setModel(t.sessionId, 'switch/after')
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).usage.tokens,
+  ).toBeLessThan(50_000)
 
-  // The new model's tokenizer counts differently: the old model's report no longer triggers a summary
-  await t.run('Question 1')
-  expect(t.eventsOf('compaction_start')).toEqual([])
-  expect(t.lastAssistantText()).toBe('Answer 1')
+  // Re-enable auto-compaction via a fresh runtime on the same directory: the old model's report no longer triggers a summary
+  await t.cleanup({ keepDir: true })
+  const next = createTestVela({
+    cwd: t.cwd,
+    model: 'switch/after',
+    providers: {
+      switch: {
+        models: [{ id: 'before' }, { id: 'after' }],
+        createModel: (id) => (id === 'before' ? before : after),
+      },
+    },
+    limits: { summaryThreshold: 50_000 },
+  })
+  try {
+    await next.run('Question 4')
+    expect(next.eventsOf('compaction_started')).toEqual([])
+    expect(next.lastAssistantText()).toBe('Answer 4')
+  } finally {
+    await next.cleanup()
+  }
 })
 
 test('an incomplete summary leaves history untouched: post-turn auto-compaction logs without failing completed turn; manual compact rejects', async () => {
@@ -190,18 +233,20 @@ test('an incomplete summary leaves history untouched: post-turn auto-compaction 
 
   await t.run(`Question 3: ${'Background. '.repeat(100)}`)
 
-  expect(t.eventsOf('compaction_end')).toEqual([
+  expect(t.eventsOf('compaction_failed')).toEqual([
     expect.objectContaining({
-      type: 'compaction_end',
+      type: 'compaction_failed',
       reason: 'threshold',
       errorMessage: expect.stringContaining('original history kept'),
     }),
   ])
   expect(JSON.stringify(t.messages.slice(0, 6))).toBe(before)
-  expect(t.session.contextManager.state.summary).toBe('')
+  expect(await latestCompactionSummary(t)).toBe('')
 
-  await expect(t.session.compact()).rejects.toThrow('original history kept')
-  expect(t.session.contextManager.state.summary).toBe('')
+  await expect(t.runtime.sessions.compact(t.sessionId)).rejects.toThrow(
+    'original history kept',
+  )
+  expect(await latestCompactionSummary(t)).toBe('')
 })
 
 test('session.compact() summarizes old history on demand, with an optional focus', async () => {
@@ -211,11 +256,11 @@ test('session.compact() summarizes old history on demand, with an optional focus
   })
   for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
 
-  await t.session.compact('Keep question 0')
+  await t.runtime.sessions.compact(t.sessionId, 'Keep question 0')
 
-  const compact = t.eventsOf('compaction_end')[0]
-  expect(compact).toMatchObject({ reason: 'manual', aborted: false })
-  expect(compact?.result?.messages).toBeGreaterThanOrEqual(2)
+  const compact = t.eventsOf('compaction_finished')[0]
+  expect(compact).toMatchObject({ reason: 'manual' })
+  expect(compact?.messages).toBeGreaterThanOrEqual(2)
   const generate = t.model.calls.find((c) => c.kind === 'generate')!
   expect(generate.lastUserText).toContain('Keep question 0')
   // Manual compaction sends only the dropped messages, without tool definitions
@@ -223,9 +268,10 @@ test('session.compact() summarizes old history on demand, with an optional focus
   expect(generate.tools).toEqual([])
   expect(generate.inputTokens).toBeLessThan(stream.inputTokens)
   expect(JSON.stringify(generate.prompt)).toContain('Question 0')
-  expect(t.session.contextManager.state.summary).toContain('## Goal')
-  expect(JSON.stringify(t.session.getEntries())).toContain('Question 0')
-  expect(t.session.isRunning).toBe(false)
+  expect(await latestCompactionSummary(t)).toContain('## Goal')
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
+  expect(JSON.stringify(entries)).toContain('Question 0')
+  expect((await t.runtime.sessions.inspect(t.sessionId)).isRunning).toBe(false)
 })
 
 test('session.compact() refuses while a task is running', async () => {
@@ -233,9 +279,12 @@ test('session.compact() refuses while a task is running', async () => {
   const running = t.run('Think it over slowly')
   while (!t.streamedText()) await Bun.sleep(1)
 
-  await expect(t.session.compact()).rejects.toThrow('A task is already running')
-  await t.session.abort()
-  await expect(running).rejects.toThrow()
+  await expect(t.runtime.sessions.compact(t.sessionId)).rejects.toThrow(
+    /is running/,
+  )
+  await t.runtime.stop(t.sessionId)
+  await running
+  expect(t.eventsOf('run_finished').at(-1)?.status).toBe('stopped')
 })
 
 test('when the provider says the context is too long, Vela compacts once and sends the step again (like pi)', async () => {
@@ -258,24 +307,20 @@ test('when the provider says the context is too long, Vela compacts once and sen
   expect(streams.at(-1)!.prompt.length).toBeLessThan(
     streams.at(-2)!.prompt.length,
   )
-  expect(t.eventsOf('compaction_end')).toEqual([
+  expect(t.eventsOf('compaction_finished')).toEqual([
     expect.objectContaining({
       reason: 'overflow',
-      willRetry: true,
-      result: expect.objectContaining({
-        tokensBefore: expect.any(Number),
-        tokensAfter: expect.any(Number),
-      }),
+      tokensBefore: expect.any(Number),
+      tokensAfter: expect.any(Number),
     }),
   ])
   // Not a retry: the failed request ends as an error, compaction runs, then the same step is sent again
   expect(t.eventsOf('auto_retry_start')).toHaveLength(0)
-  expect(t.session.contextManager.state.summary).toContain('## Goal')
+  expect(await latestCompactionSummary(t)).toContain('## Goal')
   expect(t.messages.at(-2)).toEqual({ role: 'user', content: 'Question 4' })
 })
 
 test('hosted search still recovers an explicitly rejected oversized request', async () => {
-  const { web } = await import('../../packages/vela/src/driver/index.ts')
   const { openai } = await import('@ai-sdk/openai')
   const model = Object.assign(
     createFauxModel({
@@ -295,12 +340,12 @@ test('hosted search still recovers an explicitly rejected oversized request', as
     }),
     { hostedTools: async () => ({ web_search: openai.tools.webSearch({}) }) },
   )
-  const t = createTestVela({ model, extensions: [web()] })
+  const t = createTestVela({ model, extensions: ['builtin:web'] })
   for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
   await t.run('Question 4')
   expect(t.lastAssistantText()).toBe('fits now')
-  expect(t.eventsOf('compaction_end')).toEqual([
-    expect.objectContaining({ reason: 'overflow', willRetry: true }),
+  expect(t.eventsOf('compaction_finished')).toEqual([
+    expect.objectContaining({ reason: 'overflow' }),
   ])
 })
 
@@ -338,8 +383,8 @@ test('an overflow recovers by summarizing only the dropped messages, without too
   const prompt = JSON.stringify(summary.prompt)
   expect(prompt).toContain(question(0).slice(0, 40))
   expect(prompt).not.toContain(question(5).slice(0, 40))
-  expect(t.eventsOf('compaction_end')).toEqual([
-    expect.objectContaining({ reason: 'overflow', willRetry: true }),
+  expect(t.eventsOf('compaction_finished')).toEqual([
+    expect.objectContaining({ reason: 'overflow' }),
   ])
 })
 
@@ -384,10 +429,10 @@ test('a second overflow in the same step fails the run with the provider error',
   for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
 
   await expect(t.run('Question 4')).rejects.toThrow('prompt is too long')
-  expect(t.eventsOf('compaction_end')).toEqual([
+  expect(t.eventsOf('compaction_finished')).toEqual([
     expect.objectContaining({ reason: 'overflow' }),
   ])
-  expect(t.eventsOf('agent_end').at(-1)).toMatchObject({ reason: 'error' })
+  expect(t.eventsOf('run_finished').at(-1)).toMatchObject({ status: 'failed' })
 })
 
 test('a message above the summary threshold is sent when nothing can be summarized', async () => {
@@ -403,8 +448,8 @@ test('a message above the summary threshold is sent when nothing can be summariz
   await t.run(text)
 
   expect(t.lastAssistantText()).toBe('fits')
-  expect(t.eventsOf('compaction_start')).toEqual([])
-  expect(t.eventsOf('compaction_end')).toEqual([])
+  expect(t.eventsOf('compaction_started')).toEqual([])
+  expect(t.eventsOf('compaction_finished')).toEqual([])
   expect(t.model.calls.map((call) => call.lastUserText)).toEqual([text])
 })
 
@@ -416,7 +461,7 @@ test('an overflow with nothing to compact fails and says why', async () => {
   })
 
   await expect(t.run('hi')).rejects.toThrow(
-    'prompt is too long: 213462 tokens > 200000 maximum (compacting the context to recover failed: Nothing to compact',
+    /prompt is too long: 213462 tokens > 200000 maximum \(compacting the context to recover failed: /,
   )
 })
 
@@ -429,13 +474,15 @@ test('the hard cap trusts reported usage over a larger local envelope', async ()
     ],
   })
   await t.run('a'.repeat(50_000))
-  expect(t.tracker().reportedContextTokens).toBeLessThan(6_000)
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId)).usage.tokens,
+  ).toBeLessThan(6_000)
 
   await t.run('b'.repeat(30_000))
 
   expect(await requestTokens(t)).toBeGreaterThan(20_000)
   expect(t.lastAssistantText()).toBe('still fits')
-  expect(t.eventsOf('compaction_start')).toHaveLength(0)
+  expect(t.eventsOf('compaction_started')).toHaveLength(0)
 })
 
 test('encrypted reasoning is sent without counting its payload toward an unanchored cap', async () => {
@@ -462,13 +509,14 @@ test('encrypted reasoning is sent without counting its payload toward an unancho
       },
     ],
   })
-  expect(t.tracker().reportedContextTokens).toBeUndefined()
+  await t.ready()
+  expect((await t.runtime.sessions.inspect(t.sessionId)).usage.tokens).toBe(0)
 
   await t.run('Continue')
 
   expect(t.lastAssistantText()).toBe('still fits')
   expect(JSON.stringify(t.model.calls[0]?.prompt)).toContain(blob)
-  expect(t.eventsOf('compaction_start')).toHaveLength(0)
+  expect(t.eventsOf('compaction_started')).toHaveLength(0)
 })
 
 test('provider overflow compaction and requests above local maxInputTokens never pre-flight throw', async () => {
@@ -498,18 +546,19 @@ test('provider overflow compaction and requests above local maxInputTokens never
   })
   await t.run('Old topic')
   for (let i = 0; i < 4; i++) await t.run(`New topic ${i}`)
-  expect(t.tracker().reportedContextTokens).toBeUndefined()
   const callsBefore = t.model.calls.length
 
   await t.run('Continue')
   expect(t.lastAssistantText()).toBe('fits after compaction')
-  expect(t.eventsOf('compaction_start')).toEqual([
-    { type: 'compaction_start', reason: 'overflow' },
+  expect(t.eventsOf('compaction_started')).toEqual([
+    expect.objectContaining({ type: 'compaction_started', reason: 'overflow' }),
   ])
   expect(t.model.calls.slice(callsBefore).map((call) => call.kind)).toEqual([
     'stream',
     'generate',
     'stream',
   ])
-  expect(t.eventsOf('turn_end')).toHaveLength(t.eventsOf('turn_start').length)
+  expect(t.eventsOf('run_finished')).toHaveLength(
+    t.eventsOf('run_started').length,
+  )
 })

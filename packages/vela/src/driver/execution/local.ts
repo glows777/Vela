@@ -412,14 +412,6 @@ export function createLocalExecutionEnv(options: {
   return new LocalExecutionEnv(options)
 }
 
-/** @internal Scope the stock local adapter's files to their owning session. */
-export function scopeLocalResults(
-  env: ExecutionEnv,
-  root: string,
-): ExecutionEnv {
-  return env instanceof LocalExecutionEnv ? env.withResultRoot(root) : env
-}
-
 /** @internal Use the session-owned result root for local spill files. */
 export function createSessionLocalExecutionEnv(options: {
   cwd: string

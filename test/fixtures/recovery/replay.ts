@@ -53,16 +53,18 @@ const t = createTestVela({
 })
 const keepAlive = setInterval(() => {}, 1000)
 try {
-  if (mode === 'start') await t.session.prompt('Read the resource')
-  else {
-    if (!(await t.session.resume())) throw new Error('Saved session missing')
-    await t.session.continueInterrupted()
+  if (mode === 'start') {
+    await t.run('Read the resource')
+  } else {
+    await t.ready()
+    if (!(await t.runtime.sessions.get(t.sessionId))) {
+      throw new Error('Saved session missing')
+    }
+    await t.runtime.recover()
+    await t.runtime.waitForIdle(t.sessionId)
   }
-  await t.session.save()
-  writeFileSync(
-    join(cwd, 'recovered-messages.json'),
-    JSON.stringify(t.session.messages),
-  )
+  const messages = await t.refreshMessages()
+  writeFileSync(join(cwd, 'recovered-messages.json'), JSON.stringify(messages))
   console.log('RECOVERY_DONE')
 } finally {
   clearInterval(keepAlive)

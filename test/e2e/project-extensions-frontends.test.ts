@@ -4,15 +4,13 @@ import { join } from 'node:path'
 import { createRuntime, type RuntimeEvent } from '@glows777/vela'
 import { createFauxModel, fauxText, tempDir } from '@glows777/vela/testing'
 import { extensionCommands } from '../../packages/vela/src/cli/commands/extensions.ts'
-import { loadConfig } from '../../packages/vela/src/driver/index.ts'
-import { createVela } from '../support/compat-vela.ts'
-import { legacyVelaAsRuntime } from '../support/legacy-vela-runtime.ts'
+import { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
 import { startTui, stopTuis } from '../support/terminal.ts'
 
 function setup() {
   const dir = tempDir('vela-project-frontends-')
   const agentDir = join(dir.path, 'user')
-  mkdirSync(agentDir)
+  mkdirSync(agentDir, { recursive: true })
   const projects = { alpha: join(dir.path, 'A'), beta: join(dir.path, 'B') }
   for (const [name, cwd] of Object.entries(projects)) {
     mkdirSync(join(cwd, '.vela'), { recursive: true })
@@ -27,61 +25,61 @@ function setup() {
       }`,
     )
   }
-  const config = loadConfig({
-    cwd: projects.alpha,
-    agentDir,
-    trusted: true,
-    env: {},
-  })
   const model = createFauxModel({ responses: [] })
-  const vela = createVela({
-    cwd: projects.alpha,
-    dataDir: join(dir.path, 'data'),
-    sessionResources: {
-      ...config.sessionResources!,
-      workspaceModeAt: () => 'all',
-    },
-    model,
+  const runtime = createRuntime({
+    agentDir,
+    hostEnv: {},
+    mcp: false,
+    defaultModel: model,
+    trustOverride: () => true,
   })
-  return { dir, vela, model, projects }
+  return { dir, runtime, model, projects }
 }
 
 test('/extensions prepares and lists only the active project', async () => {
   const t = setup()
+  const clients: CliSessionClient[] = []
   try {
-    await t.vela.ready()
-    const { runtime, clientFor } = legacyVelaAsRuntime(t.vela)
-    const a = t.vela.session('A', { cwd: t.projects.alpha })
-    const b = t.vela.session('B', { cwd: t.projects.beta })
-    for (const [session, own, other] of [
-      [a, 'alpha', 'beta'],
-      [b, 'beta', 'alpha'],
-      [a, 'alpha', 'beta'],
+    await t.runtime.ready()
+    await t.runtime.sessions.create({
+      id: 'A',
+      location: { environment: 'local', cwd: t.projects.alpha },
+    })
+    await t.runtime.sessions.create({
+      id: 'B',
+      location: { environment: 'local', cwd: t.projects.beta },
+    })
+    const clientA = new CliSessionClient(t.runtime, 'A')
+    const clientB = new CliSessionClient(t.runtime, 'B')
+    clients.push(clientA, clientB)
+
+    for (const [client, own, other] of [
+      [clientA, 'alpha', 'beta'],
+      [clientB, 'beta', 'alpha'],
+      [clientA, 'alpha', 'beta'],
     ] as const) {
       const lines: string[] = []
       const ctx = {
-        runtime,
-        session: clientFor(session),
+        runtime: t.runtime,
+        session: client,
         print: (line: string) => lines.push(line),
       }
       expect(extensionCommands[0]!('/unrelated', ctx)).toBe(false)
       await extensionCommands[0]!('/extensions', ctx)
       expect(lines.join('\n')).toContain(`Commands: /${own}-only`)
       expect(lines.join('\n')).not.toContain(`/${other}-only`)
-      const loaded = await runtime.sessions.inspect(session.id)
+      const loaded = await t.runtime.sessions.inspect(client.id)
       expect(
         loaded.extensions.find((entry) => entry.name === own)?.commands,
       ).toEqual([`${own}-only`])
     }
     expect(
-      t.vela
-        .sessions()
-        .map((session) => session.id)
-        .sort(),
+      (await t.runtime.sessions.list()).map((session) => session.id).sort(),
     ).toEqual(['A', 'B'])
     expect(t.model.calls).toHaveLength(0)
   } finally {
-    await t.vela.dispose()
+    for (const client of clients) client.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })
@@ -89,14 +87,24 @@ test('/extensions prepares and lists only the active project', async () => {
 test('TUI resumed project lists, completes and runs the active session extensions', async () => {
   const t = setup()
   try {
-    await t.vela.ready()
-    await t.vela.session('A', { cwd: t.projects.alpha }).resources()
-    const b = t.vela.session('B', { cwd: t.projects.beta })
+    await t.runtime.ready()
+    await t.runtime.sessions.create({
+      id: 'A',
+      location: { environment: 'local', cwd: t.projects.alpha },
+    })
+    await t.runtime.sessions.inspect('A')
+    await t.runtime.sessions.create({
+      id: 'B',
+      location: { environment: 'local', cwd: t.projects.beta },
+    })
     t.model.push(fauxText('Saved project B'))
-    await b.prompt('Save the B session')
-    await b.save()
-    await b.close()
-    const tui = await startTui(t.vela, { sessionId: 'B', resume: true })
+    await t.runtime.prompt('B', { text: 'Save the B session' })
+    await t.runtime.waitForIdle('B')
+
+    const tui = await startTui(
+      { runtime: t.runtime, cwd: t.projects.alpha },
+      { sessionId: 'B', resume: true },
+    )
     await tui.started
     tui.terminal.type('/beta-')
     await tui.until('beta project command')
@@ -113,7 +121,7 @@ test('TUI resumed project lists, completes and runs the active session extension
     expect(t.model.calls).toHaveLength(1)
   } finally {
     await stopTuis()
-    await t.vela.dispose()
+    await t.runtime.dispose()
     t.dir.cleanup()
   }
 })

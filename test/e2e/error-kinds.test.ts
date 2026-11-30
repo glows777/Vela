@@ -180,24 +180,29 @@ for (const scenario of cases) {
         fauxError(scenario.error),
       ),
       limits: { maxRetries: 1 },
-      session: { autoCompaction: false },
+      autoCompaction: false,
     })
 
   test(`${scenario.name}: SDK keeps the raw error and retry count and adds a kind`, async () => {
     const t = fixture()
-    await expect(t.run('hello')).rejects.toBe(scenario.error)
-    const end = t.eventsOf('agent_end').at(-1)
-    expect(end).toMatchObject({ reason: 'error', errorKind: scenario.kind })
-    expect(end?.error).toBe(scenario.error)
+    await expect(t.run('hello')).rejects.toThrow(scenario.error.message)
+    const end = t.eventsOf('run_finished').at(-1)
+    expect(end).toMatchObject({
+      status: 'failed',
+      errorKind: scenario.kind,
+      errorHint: scenario.hint,
+    })
+    expect(end?.error).toContain(scenario.error.message)
     expect(t.eventsOf('auto_retry_start')).toHaveLength(scenario.retries)
   })
 
   test(`${scenario.name}: print mode keeps the raw error and adds one hint`, async () => {
     const t = fixture()
+    await t.ready()
     const { result, output } = await captureConsole(() =>
       runPrintMode({
         runtime: t.runtime,
-        session: t.clientFor(t.session),
+        session: t.client,
         messages: ['hello'],
         mode: 'text',
       }),
@@ -209,11 +214,13 @@ for (const scenario of cases) {
 
   test(`${scenario.name}: TUI keeps the raw error and displays the hint`, async () => {
     const t = fixture()
-    const tui = await startTui(t.vela, { sessionId: 'default' })
+    await t.ready()
+    const tui = await startTui(t, { sessionId: 'default' })
     await tui.started
     tui.terminal.type('hello')
     tui.terminal.press(KEYS.enter)
-    await tui.until(() => t.eventsOf('agent_settled').length > 0)
+    await tui.until(() => t.eventsOf('run_finished').length > 0)
+    await t.runtime.waitForIdle('default')
     // The TUI wraps long lines at the terminal width, so compare with whitespace collapsed
     const screen = tui.screen().replace(/\s+/g, ' ')
     expect(screen).toContain(scenario.error.message.replace(/\s+/g, ' '))
@@ -230,14 +237,14 @@ test('successful and aborted runs do not acquire an error kind', async () => {
     if (Date.now() > deadline) throw new Error('Faux stream did not start')
     await Bun.sleep(1)
   }
-  t.session.abort()
-  await expect(running).rejects.toThrow()
-  expect(t.eventsOf('agent_end').map((event) => event.reason)).toEqual([
-    'done',
-    'aborted',
+  await t.runtime.stop(t.sessionId)
+  await running
+  expect(t.eventsOf('run_finished').map((event) => event.status)).toEqual([
+    'completed',
+    'stopped',
   ])
-  for (const end of t.eventsOf('agent_end'))
-    expect(end).not.toHaveProperty('errorKind')
+  for (const end of t.eventsOf('run_finished'))
+    expect(end.errorKind).toBeUndefined()
 })
 
 for (const followUpFails of [false, true]) {
@@ -251,27 +258,35 @@ for (const followUpFails of [false, true]) {
           : fauxText('Follow-up done'),
       ],
     })
-    const session = t.session
+    await t.ready()
     let queued = false
-    session.subscribe((event) => {
-      if (event.type === 'agent_start' && !queued) {
+    const unsub = t.runtime.events.subscribe((event) => {
+      if (
+        event.sessionId === t.sessionId &&
+        event.type === 'run_started' &&
+        !queued
+      ) {
         queued = true
-        session.steer('Queued steer')
+        void t.runtime.steer(t.sessionId, 'Queued steer')
       }
     })
-    const captured = await captureConsole(() =>
-      runPrintMode({
-        runtime: t.runtime,
-        session: t.clientFor(session),
-        messages: ['hello'],
-        mode: 'text',
-      }),
-    )
-    expect(captured.result).toBe(1)
-    const output = captured.output
-    expect(t.model.calls).toHaveLength(2)
-    expect(output).toContain('Original invalid key')
-    expect(output).toContain('Check your API key: /login or vela setup.')
-    expect(output).not.toContain('Check your provider balance')
+    try {
+      const captured = await captureConsole(() =>
+        runPrintMode({
+          runtime: t.runtime,
+          session: t.client,
+          messages: ['hello'],
+          mode: 'text',
+        }),
+      )
+      expect(captured.result).toBe(1)
+      const output = captured.output
+      expect(t.model.calls).toHaveLength(2)
+      expect(output).toContain('Original invalid key')
+      expect(output).toContain('Check your API key: /login or vela setup.')
+      expect(output).not.toContain('Check your provider balance')
+    } finally {
+      unsub()
+    }
   })
 }

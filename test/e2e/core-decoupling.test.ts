@@ -1,113 +1,143 @@
 import { afterEach, expect, test } from 'bun:test'
 import { tempDir } from '@glows777/vela/testing'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
+import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
+import {
+  type ChannelAdapter,
+  createRuntime,
+  type LocalVelaRuntime,
+} from '../../packages/vela/src/index.ts'
 import {
   createFauxModel,
   fauxText,
 } from '../../packages/vela/src/testing/core/index.ts'
-import {
-  createVela,
-  type Vela,
-  type VelaOptions,
-} from '../support/compat-vela.ts'
 
-const opened: { vela: Vela; cleanup(): void }[] = []
+const opened: { runtime: LocalVelaRuntime; cleanup(): void }[] = []
 afterEach(async () => {
-  for (const { vela, cleanup } of opened.splice(0)) {
-    await vela.dispose().catch(() => {})
+  for (const { runtime, cleanup } of opened.splice(0)) {
+    await runtime.dispose().catch(() => {})
     cleanup()
   }
 })
 
-function setup(options: VelaOptions = {}) {
-  const dir = tempDir('vela-decoupling-')
-  const vela = createVela({ cwd: dir.path, contextFiles: false, ...options })
-  opened.push({ vela, cleanup: dir.cleanup })
-  return { vela, cwd: dir.path }
-}
-
 test('storage success observers cannot turn committed batches into duplicate history', async () => {
+  const dir = tempDir('vela-decoupling-')
   const db = openDatabase({ path: ':memory:' })
   const errors: string[] = []
   let saved = 0
-  const { vela } = setup({
-    model: createFauxModel({ responses: [fauxText('saved')] }),
-    db,
-    onSessionSaved() {
+  const logger = {
+    debug() {},
+    info() {},
+    warn() {},
+    error(message: string) {
+      errors.push(message)
+    },
+  }
+  const store = new SessionStore('observer', db, {
+    cwd: dir.path,
+    logger,
+    onSaved() {
       saved++
       throw new Error('observer failed')
     },
-    logger: {
-      debug() {},
-      info() {},
-      warn() {},
-      error(message) {
-        errors.push(message)
-      },
-    },
   })
+  const runtime = createRuntime({
+    db,
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({ responses: [fauxText('saved')] }),
+    logger,
+  })
+  opened.push({ runtime, cleanup: dir.cleanup })
   try {
-    const session = vela.session('observer')
-    await session.prompt('write once')
+    store.appendMessage({ role: 'user', content: 'seed' })
     expect(saved).toBeGreaterThan(0)
+    await runtime.ready()
+    await runtime.prompt('observer', { text: 'write once' })
+    await runtime.waitForIdle('observer')
     const msgCount = () =>
       db.get<{ c: number }>(
         'SELECT COUNT(*) AS c FROM vela_messages WHERE session_id = ?',
-        session.id,
+        'observer',
       )!.c
     const before = msgCount()
     const count = saved
-    await session.save()
-    await session.save()
+    await store.flush()
+    await store.flush()
     expect(msgCount()).toBe(before)
     expect(saved).toBe(count)
     expect(
       db.all<{ id: string }>(
         'SELECT id FROM sessions WHERE id = ?',
-        session.id,
+        'observer',
       ),
     ).toHaveLength(1)
     expect(errors.join('\n')).toContain('observer failed')
   } finally {
-    db.close()
+    store.releaseTransient()
+    if (db.open) db.close()
   }
 })
 
 test('explicit save failure rejects while retaining the live session', async () => {
+  const dir = tempDir('vela-decoupling-')
   const db = openDatabase({ path: ':memory:' })
-  const { vela } = setup({
-    model: createFauxModel({ responses: [fauxText('saved')] }),
+  const runtime = createRuntime({
     db,
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({ responses: [fauxText('saved')] }),
   })
+  opened.push({ runtime, cleanup: dir.cleanup })
   try {
-    const session = vela.session('save')
-    await session.prompt('start')
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'save',
+      location: { environment: 'local', cwd: dir.path },
+    })
+    await runtime.prompt('save', { text: 'start' })
+    await runtime.waitForIdle('save')
+    const { entries } = await runtime.sessions.tree('save')
+    const entryId = entries[0]!.id
     db.exec(`
-      CREATE TRIGGER block_pending_write BEFORE INSERT ON vela_messages
-      WHEN NEW.kind = 'custom' AND NEW.content_json LIKE '%"pending"%'
+      CREATE TRIGGER block_pending_write BEFORE UPDATE OF label ON vela_messages
+      WHEN NEW.label = 'pending'
       BEGIN
         SELECT RAISE(ABORT, 'storage unavailable');
       END;
     `)
-    expect(() => session.appendEntry('pending', { retain: true })).toThrow(
-      'storage unavailable',
-    )
-    expect(vela.sessions()).toContain(session)
+    await expect(
+      runtime.sessions.setLabel('save', entryId, 'pending'),
+    ).rejects.toThrow('storage unavailable')
+    expect((await runtime.sessions.list()).map((s) => s.id)).toContain('save')
     db.exec('DROP TRIGGER block_pending_write;')
-    session.appendEntry('pending', { retain: true })
-    await session.save()
+    await runtime.sessions.setLabel('save', entryId, 'pending')
+    const updated = await runtime.sessions.tree('save')
+    expect(updated.entries[0]?.label).toBe('pending')
   } finally {
-    db.close()
+    await runtime.dispose().catch(() => {})
+    if (db.open) db.close()
   }
 })
 
-test('beforeDispose precedes session/shared shutdown and failure does not skip either', async () => {
+test('channel stop precedes session/shared shutdown and failure does not skip either', async () => {
+  const dir = tempDir('vela-decoupling-')
   const order: string[] = []
-  const { vela } = setup({
-    model: createFauxModel({ responses: [fauxText('ok')] }),
-    beforeDispose() {
-      order.push('before')
-      throw new Error('before failed')
+  const errors: string[] = []
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
+    logger: {
+      debug() {},
+      info() {},
+      warn() {},
+      error(msg) {
+        errors.push(msg)
+      },
     },
     extensions: [
       function lifecycle(api) {
@@ -120,10 +150,29 @@ test('beforeDispose precedes session/shared shutdown and failure does not skip e
       },
     ],
   })
-  await vela.session('lifecycle').prompt('open')
-  const disposing = vela.dispose()
-  expect(vela.dispose()).toBe(disposing)
-  await expect(disposing).rejects.toThrow('Vela disposal failed')
+  opened.push({ runtime, cleanup: dir.cleanup })
+  const adapter: ChannelAdapter = {
+    name: 'probe',
+    async start() {},
+    async stop() {
+      order.push('before')
+      throw new Error('before failed')
+    },
+    async deliver() {
+      return { externalMessageId: '1' }
+    },
+  }
+  await runtime.ready()
+  await runtime.registerChannel(adapter)
+  await runtime.sessions.create({
+    id: 'lifecycle',
+    location: { environment: 'local', cwd: dir.path },
+  })
+  await runtime.prompt('lifecycle', { text: 'open' })
+  await runtime.waitForIdle('lifecycle')
+  const disposing = runtime.dispose()
+  expect(runtime.dispose()).toBe(disposing)
+  await disposing
   expect(order).toEqual(['before', 'session', 'shared'])
-  expect(vela.sessions()).toEqual([])
+  expect(errors.join('\n')).toContain('before failed')
 })

@@ -1,14 +1,13 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { memoryCredentialStore } from '@glows777/vela'
+import { createRuntime, memoryCredentialStore } from '@glows777/vela'
 import { ToolExecutionResult } from '@glows777/vela/extension-api'
 import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
 import { z } from 'zod'
 import { stopDaemon } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
-import { createVela } from '../support/compat-vela.ts'
 import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 const ROOT = resolve(import.meta.dir, '../..')
@@ -125,7 +124,7 @@ test('oauth producer suffix flows to context hooks and CLI --export reads vela.d
 
   await t.run('call img_tool')
   expect(contextCalls).toBe(2)
-  const toolEnds = t.eventsOf('tool_execution_end')
+  const toolEnds = t.eventsOf('tool_finished')
   expect(toolEnds).toHaveLength(1)
   expect(toolEnds[0]?.toolName).toBe(imgToolName)
   expect(toolEnds[0]?.isError).toBe(false)
@@ -155,11 +154,13 @@ test('oauth producer suffix flows to context hooks and CLI --export reads vela.d
   const seenSnapshots: string[] = []
   const dataDirOAuth = tempDir('vela-s2fix-oauth-')
   cleanups.push(dataDirOAuth.cleanup)
-  const velaOAuth = createVela({
-    cwd: project.path,
-    dataDir: dataDirOAuth.path,
+  const runtimeOAuth = createRuntime({
+    agentDir: dataDirOAuth.path,
+    hostEnv: {},
+    mcp: false,
     credentials: creds,
-    model: 'openai/gpt-4o',
+    defaultModel: 'openai/gpt-4o',
+    trustOverride: () => true,
     providers: {
       openai: {
         models: [{ id: 'gpt-4o', name: 'gpt-4o', reasoning: true }],
@@ -185,8 +186,13 @@ test('oauth producer suffix flows to context hooks and CLI --export reads vela.d
     ],
   })
   try {
-    const s = velaOAuth.session('oauth-dyn')
-    await s.prompt('run switch_creds')
+    await runtimeOAuth.ready()
+    await runtimeOAuth.sessions.create({
+      id: 'oauth-dyn',
+      location: { environment: 'local', cwd: project.path },
+    })
+    await runtimeOAuth.prompt('oauth-dyn', { text: 'run switch_creds' })
+    await runtimeOAuth.waitForIdle('oauth-dyn')
     expect(seenSnapshots).toHaveLength(2)
     // After OAuth was deleted mid-run, step 2 recomputes producer without `:oauth`
     // and strips step 1's reasoning part that came from `openai/gpt-4o:oauth`.
@@ -206,6 +212,6 @@ test('oauth producer suffix flows to context hooks and CLI --export reads vela.d
       verifyDb.close()
     }
   } finally {
-    await velaOAuth.dispose()
+    await runtimeOAuth.dispose()
   }
 })

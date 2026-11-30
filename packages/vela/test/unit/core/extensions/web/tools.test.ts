@@ -9,7 +9,6 @@ import {
   tavilySearchTool,
   webFetchTool,
 } from '../../../../../src/driver/extensions/web/tools.ts'
-import { web } from '../../../../../src/driver/index.ts'
 import { fauxText, fauxToolCall } from '../../../../../src/testing/core/faux.ts'
 
 afterEach(cleanupTestVelas)
@@ -109,7 +108,8 @@ test('a denied tool is unavailable while the other web tools still run', async (
       ],
       fauxText('done'),
     ],
-    extensions: [web({ tavilyKey: 'key' })],
+    extensions: ['builtin:web'],
+    extensionConfig: { web: { tavilyKey: 'key' } },
     session: { tools: ['-web_fetch'] },
   })
   const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -156,13 +156,13 @@ test.each(['tavily', 'serper'] as const)(
     )
     try {
       const t = createTestVela({
-        extensions: [
-          web(
+        extensions: ['builtin:web'],
+        extensionConfig: {
+          web:
             provider === 'tavily'
               ? { tavilyKey: 'faux-key' }
               : { serperKey: 'faux-key' },
-          ),
-        ],
+        },
         responses: [
           fauxToolCall('web_search', { query: 'example' }),
           fauxText('done'),

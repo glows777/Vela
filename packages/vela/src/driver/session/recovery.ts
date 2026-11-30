@@ -1,17 +1,5 @@
 import type { ModelMessage } from '../messages.ts'
 
-export function assertInterruptedTurn(messages: readonly ModelMessage[]): void {
-  if (!messages.some((message) => message.role === 'user'))
-    throw new Error('No saved turn to continue')
-  const last = messages.at(-1)
-  if (
-    last?.role === 'assistant' &&
-    (typeof last.content === 'string' ||
-      !last.content.some((part) => part.type === 'tool_call'))
-  )
-    throw new Error('No interrupted turn to continue')
-}
-
 /** Client calls still missing a model-facing result on the active branch. */
 export function pendingToolCalls(messages: readonly ModelMessage[]) {
   const unresolved = new Set<string>()

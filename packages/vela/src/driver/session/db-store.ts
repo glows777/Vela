@@ -449,6 +449,7 @@ export function computeLatestAssistantUsage(
   activeIds: ReadonlySet<string>,
   messages: readonly ModelMessage[],
   ids: ReadonlyMap<ModelMessage, string>,
+  currentModel?: string,
 ):
   | {
       inputTokens: number
@@ -472,6 +473,19 @@ export function computeLatestAssistantUsage(
     }
   }
   if (!latestRow) return undefined
+  if (currentModel) {
+    let rowModel: string | undefined
+    if (latestRow.choice_json) {
+      try {
+        const parsed = JSON.parse(latestRow.choice_json) as { model?: unknown }
+        if (typeof parsed.model === 'string') rowModel = parsed.model
+      } catch {}
+    }
+    const priorModel = rowModel ?? latestRow.produced_by?.replace(/:oauth$/, '')
+    if (priorModel && priorModel !== currentModel) {
+      return undefined
+    }
+  }
   const idx = messages.findIndex((m) => ids.get(m) === latestRow!.id)
   if (idx < 0) return undefined
   const totalInput =
@@ -491,11 +505,18 @@ export function computeBranchUsage(
   leafId: string | null,
   messages: readonly ModelMessage[],
   ids: ReadonlyMap<ModelMessage, string>,
+  currentModel?: string,
 ): LoadedSessionContext['latestAssistantUsage'] {
   if (!db.open || leafId === null) return undefined
   const rows = queryBranchRows(db, sessionId, leafId)
   const activeIds = new Set(rows.map((r) => r.id))
-  return computeLatestAssistantUsage(rows, activeIds, messages, ids)
+  return computeLatestAssistantUsage(
+    rows,
+    activeIds,
+    messages,
+    ids,
+    currentModel,
+  )
 }
 
 export function upsertSessionRecord(
@@ -611,18 +632,52 @@ export function insertUsageRecord(
   )
 }
 
-export function extractToolMessageDetails(
-  message: ModelMessage,
-  toolDetails: Map<string, unknown>,
-): Record<string, unknown> {
-  const details: Record<string, unknown> = {}
-  if (message.role !== 'tool') return details
-  for (const part of message.content) {
-    if (part.type === 'tool_result' && toolDetails.has(part.toolCallId)) {
-      details[part.toolCallId] = toolDetails.get(part.toolCallId)
+export function hydrateTrackerUsageFromDb(
+  db: VelaDatabase,
+  sessionId: string,
+  tracker: { hydrateRecord(record: StepRecord): void },
+): void {
+  if (!db.open) return
+  const rows = db.all<{
+    kind: string
+    model: string
+    input_tokens: number
+    output_tokens: number
+    cache_read_tokens: number
+    cache_write_tokens: number
+    cost_usd: number | null
+    duration_ms: number | null
+    raw_json: string | null
+    created_at: string
+  }>(
+    `SELECT kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, raw_json, created_at
+     FROM usage_records
+     WHERE session_id = ?
+     ORDER BY created_at ASC, rowid ASC`,
+    sessionId,
+  )
+  for (const row of rows) {
+    let usage: StepRecord['usage']
+    if (row.raw_json) {
+      try {
+        usage = JSON.parse(row.raw_json) as StepRecord['usage']
+      } catch {}
     }
+    const kind: StepRecord['kind'] =
+      row.kind === 'summary' || row.kind === 'dream' ? row.kind : 'main'
+    tracker.hydrateRecord({
+      ts: Date.parse(row.created_at) || Date.now(),
+      model: row.model,
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      cacheReadTokens: row.cache_read_tokens,
+      cacheWriteTokens: row.cache_write_tokens,
+      ...(row.cost_usd !== null ? { cost: row.cost_usd } : {}),
+      ...(row.duration_ms !== null ? { durationMs: row.duration_ms } : {}),
+      ...(usage ? { usage } : {}),
+      kind,
+    })
   }
-  return details
 }
 
 export function startsConversationEntry(entry: SessionEntry): boolean {

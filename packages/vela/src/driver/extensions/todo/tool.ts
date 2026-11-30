@@ -4,7 +4,7 @@ import {
   ToolExecutionResult,
 } from '../../extension-api.ts'
 
-export const todoInputSchema = z
+const todoInputSchema = z
   .object({
     items: z
       .array(

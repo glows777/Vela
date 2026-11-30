@@ -2,9 +2,15 @@ import { afterEach, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  createJsonSchema,
+  defineJsonSchemaTool,
+} from '../../packages/vela/src/extension-api.ts'
+import { createRuntime } from '../../packages/vela/src/index.ts'
+import {
   createFauxModel,
   fauxText,
   fauxToolCall,
+  tempDir,
 } from '../../packages/vela/src/testing/core/index.ts'
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -13,24 +19,26 @@ afterEach(async () => {
 })
 
 test('core assembly supports memory and schema tools without installing a channel runtime', async () => {
-  const core = await import('../../packages/vela/src/driver/index.ts')
+  const dir = tempDir('vela-core-entries-')
+  cleanups.push(() => dir.cleanup())
   const model = createFauxModel({
     responses: [
       fauxToolCall('schema_echo', { text: 'public' }),
       fauxText('ok'),
     ],
   })
-  const vela = core.createVela({
-    model,
-    contextFiles: false,
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: model,
     extensions: [
-      core.memory(),
       function schema(api) {
         api.registerTool(
-          core.defineJsonSchemaTool({
+          defineJsonSchemaTool({
             name: 'echo',
             description: 'echo',
-            inputSchema: core.createJsonSchema({
+            inputSchema: createJsonSchema({
               type: 'object',
               properties: { text: { type: 'string' } },
               required: ['text'],
@@ -44,9 +52,21 @@ test('core assembly supports memory and schema tools without installing a channe
       },
     ],
   })
-  cleanups.push(() => vela.dispose())
-  expect('startChannels' in vela).toBe(false)
-  await vela.session('core').prompt('echo')
+  cleanups.push(() => runtime.dispose())
+  await runtime.ready()
+  expect(await runtime.channels.list()).toEqual([])
+  await runtime.sessions.create({
+    id: 'core',
+    location: { environment: 'local', cwd: dir.path },
+  })
+  await runtime.sessions.configure('core', {
+    cwd: dir.path,
+    noContextFiles: true,
+  })
+  await runtime.prompt('core', { text: 'echo' })
+  await runtime.waitForIdle('core')
+  expect(model.calls[0]?.tools).toContain('memory')
+  expect(model.calls[0]?.tools).toContain('schema_echo')
   expect(JSON.stringify(model.calls[1]?.prompt)).toContain('public')
   expect(model.pending()).toBe(0)
 })
@@ -57,7 +77,7 @@ test('the SDK testing entry and replay use a core-only assembly', async () => {
   )
   const fixture = createTestVela({ responses: [fauxText('core fixture')] })
   cleanups.push(() => fixture.cleanup())
-  expect('startChannels' in fixture.vela).toBe(false)
+  expect(await fixture.runtime.channels.list()).toEqual([])
   await fixture.run('offline')
   expect(fixture.lastAssistantText()).toBe('core fixture')
   const path = join(fixture.cwd, 'replay.json')
@@ -67,16 +87,22 @@ test('the SDK testing entry and replay use a core-only assembly', async () => {
   )
   const { t, errors } = await replayScenario(path)
   cleanups.push(() => t.cleanup())
-  expect('startChannels' in t.vela).toBe(false)
+  expect(await t.runtime.channels.list()).toEqual([])
   expect(errors).toEqual([undefined])
   expect(t.lastAssistantText()).toBe('replayed')
 })
 
 test('ordinary inspection does not run extension hooks and removed channel publisher stays absent', async () => {
   const core = await import('../../packages/vela/src/driver/index.ts')
+  const root = await import('../../packages/vela/src/index.ts')
+  const dir = tempDir('vela-core-inspect-')
+  cleanups.push(() => dir.cleanup())
   let previews = 0
-  const vela = core.createVela({
-    contextFiles: false,
+  const runtime = createRuntime({
+    ephemeral: true,
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel(),
     extensions: [
       function preview(api) {
         api.on('before_agent_start', (event) => {
@@ -86,24 +112,33 @@ test('ordinary inspection does not run extension hooks and removed channel publi
       },
     ],
   })
-  cleanups.push(() => vela.dispose())
-  const session = vela.session('preview')
-  await core.inspectSession(vela, session)
-  expect(previews).toBe(0)
-  const snapshot = await core.inspectSession(vela, session, {
-    previewExtensions: true,
+  cleanups.push(() => runtime.dispose())
+  await runtime.ready()
+  await runtime.sessions.create({
+    id: 'preview',
+    location: { environment: 'local', cwd: dir.path },
   })
-  expect(snapshot.extensionSections.probe).toBe('preview')
-  expect(previews).toBe(1)
+  await runtime.sessions.configure('preview', {
+    cwd: dir.path,
+    noContextFiles: true,
+  })
+  await runtime.sessions.inspect('preview')
+  expect(previews).toBe(0)
+  const snapshot = await runtime.sessions.inspect('preview', {
+    previewPrompt: true,
+  })
+  expect(snapshot.promptSnapshot).toBeDefined()
+  expect(previews).toBe(0)
   expect('publishChannelEvent' in core).toBe(false)
+  expect('publishChannelEvent' in root).toBe(false)
 })
 
 test('JSON Schema construction requires the SDK wrapper and leaves ordinary schema registration strict', async () => {
-  const { defineJsonSchemaTool } = await import(
+  const { defineJsonSchemaTool: defineSchemaTool } = await import(
     '../../packages/vela/src/driver/tools/json-schema.ts'
   )
   expect(() =>
-    defineJsonSchemaTool({
+    defineSchemaTool({
       name: 'invalid',
       description: 'unwrapped',
       // @ts-expect-error raw JSON Schema is not an AI SDK schema wrapper

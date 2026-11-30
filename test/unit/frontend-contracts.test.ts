@@ -5,9 +5,9 @@ import * as diagnostics from '../../packages/vela/src/driver/diagnostics.ts'
 import * as messages from '../../packages/vela/src/driver/messages.ts'
 import * as entries from '../../packages/vela/src/driver/session/entries.ts'
 import * as ids from '../../packages/vela/src/driver/session/session-id.ts'
-import * as selection from '../../packages/vela/src/driver/tools/tool-selection.ts'
 import * as catalog from '../../packages/vela/src/providers/models/catalog.ts'
 import { BUILTIN_PROVIDERS } from '../../packages/vela/src/providers/models-config.ts'
+import * as selection from '../../packages/vela/src/shared/tool-selection.ts'
 import {
   createFauxModel,
   fauxText,

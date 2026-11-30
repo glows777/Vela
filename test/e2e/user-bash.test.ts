@@ -1,45 +1,65 @@
 import { afterEach, expect, test } from 'bun:test'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  createVela,
-  type ModelMessage,
-  type SessionMessageEntry,
+import type {
+  ModelMessage,
+  SessionMessageEntry,
 } from '../../packages/vela/src/driver/index.ts'
+import { entriesToMessages } from '../../packages/vela/src/driver/session/entries.ts'
 import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
+import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
 
-const entries = async (t: ReturnType<typeof createTestVela>) =>
-  t.session.getEntries()
+const entries = async (t: ReturnType<typeof createTestVela>) => {
+  await t.ready()
+  return (await t.runtime.sessions.tree(t.sessionId)).entries
+}
 
-const userTexts = (messages: readonly ModelMessage[]) =>
-  messages
-    .filter((message) => message.role === 'user')
-    .map((message) => message.content)
+const contextUserTexts = async (t: ReturnType<typeof createTestVela>) => {
+  await t.ready()
+  const { branch } = await t.runtime.sessions.tree(t.sessionId)
+  return entriesToMessages(branch)
+    .filter((message: ModelMessage) => message.role === 'user')
+    .map((message: ModelMessage) => message.content)
+}
+
+const execBash = async (
+  t: ReturnType<typeof createTestVela>,
+  command: string,
+  options?: { excludeFromContext?: boolean; id?: string },
+) => {
+  await t.ready()
+  const res = await t.runtime.sessions.execBash(t.sessionId, command, options)
+  await t.refreshMessages()
+  return res
+}
 
 test('`!` runs a command, records it and sends it to the model with the next prompt (like pi)', async () => {
   const t = createTestVela({
     responses: [(req) => fauxText(JSON.stringify(req.prompt))],
   })
-  const updates: string[] = []
-  const result = await t.session.executeBash('echo hi; exit 3', {
-    onUpdate: (output) => updates.push(output),
-  })
+  const result = await execBash(t, 'echo hi; exit 3', { id: 'b1' })
   expect(result).toEqual({
     output: 'hi',
     exitCode: 3,
     cancelled: false,
     truncated: false,
   })
-  expect(userTexts(t.messages)).toEqual([
+  expect(
+    t.deltas
+      .flatMap((d) =>
+        d.type === 'bash_output_delta' && d.bashId === 'b1' ? [d.delta] : [],
+      )
+      .join(''),
+  ).toContain('hi')
+  expect(await contextUserTexts(t)).toEqual([
     'Ran `echo hi; exit 3`\n```\nhi\n```\n\nCommand exited with code 3',
   ])
-  // Written right away, and it starts the session file like a user message
+  // Written right away, and it starts the session history like a user message
   const saved = (await entries(t)).filter((e) => e.type === 'bash_execution')
   expect(saved).toEqual([
     expect.objectContaining({
@@ -52,14 +72,14 @@ test('`!` runs a command, records it and sends it to the model with the next pro
   ])
   await t.run('what happened?')
   expect(t.lastAssistantText()).toContain('Ran `echo hi; exit 3`')
-  expect(t.eventsOf('message_start')).toHaveLength(2)
+  expect(t.eventsOf('message_committed')).toHaveLength(2)
 })
 
 test('`!!` is recorded but never sent to the model', async () => {
   const t = createTestVela({
     responses: [(req) => fauxText(JSON.stringify(req.prompt))],
   })
-  await t.session.executeBash('echo secret', { excludeFromContext: true })
+  await execBash(t, 'echo secret', { excludeFromContext: true })
   expect(t.messages).toEqual([])
   await t.run('hello')
   expect(t.lastAssistantText()).not.toContain('secret')
@@ -68,10 +88,15 @@ test('`!!` is recorded but never sent to the model', async () => {
   ).toMatchObject({ command: 'echo secret', excludeFromContext: true })
 
   // Resumed: still kept out of the context
-  await t.session.close()
-  const resumed = t.vela.session('default')
-  expect(await resumed.resume()).toBe(true)
-  expect(JSON.stringify(resumed.messages)).not.toContain('secret')
+  await t.cleanup({ keepDir: true })
+  const resumed = createTestVela({ cwd: t.cwd })
+  try {
+    await resumed.ready()
+    expect(JSON.stringify(resumed.messages)).not.toContain('secret')
+  } finally {
+    await resumed.cleanup()
+    rmSync(t.cwd, { recursive: true, force: true })
+  }
 })
 
 test('a command that finishes while the agent runs is recorded after the run, not between a tool call and its result', async () => {
@@ -86,67 +111,107 @@ test('a command that finishes while the agent runs is recorded after the run, no
   const toolStarted = new Promise<void>((resolve) => {
     started = resolve
   })
-  t.session.subscribe((event) => {
-    if (event.type === 'tool_execution_start') started()
+  const unsub = t.runtime.events.subscribe((event) => {
+    if (event.type === 'tool_started') started()
   })
-  const running = t.run('go')
-  await toolStarted
-  const result = await t.session.executeBash('echo side')
-  expect(result.output).toBe('side')
-  // Still running: not in the history yet
-  expect(JSON.stringify(t.messages)).not.toContain('echo side')
-  await running
-  expect(t.messages.map((m) => m.role)).toEqual([
-    'user',
-    'assistant',
-    'tool',
-    'assistant',
-    'user',
-  ])
-  expect(
-    (await entries(t))
-      .filter((e) => e.type === 'message' || e.type === 'bash_execution')
-      .map((e) => (e.type === 'message' ? e.message.role : e.type)),
-  ).toEqual(['user', 'assistant', 'tool', 'assistant', 'bash_execution'])
-  await t.run('next')
-  expect(t.lastAssistantText()).toContain('Ran `echo side`')
+  try {
+    const running = t.run('go')
+    await toolStarted
+    const result = await t.runtime.sessions.execBash(t.sessionId, 'echo side')
+    expect(result.output).toBe('side')
+    // Still running: not interleaved into the step's history
+    expect(JSON.stringify(await entries(t))).not.toContain('echo side')
+    await running
+    expect(t.messages.map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+    ])
+    await t.run('next')
+    expect(t.lastAssistantText()).toContain('Ran `echo side`')
+    expect(
+      (await entries(t))
+        .filter((e) => e.type === 'message' || e.type === 'bash_execution')
+        .map((e) => (e.type === 'message' ? e.message.role : e.type)),
+    ).toEqual([
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'bash_execution',
+      'user',
+      'assistant',
+    ])
+  } finally {
+    unsub()
+  }
 })
 
 test('abortBash() cancels the command, which is still recorded as cancelled', async () => {
   const t = createTestVela()
-  const running = t.session.executeBash('echo started; sleep 10')
-  while (!t.session.isBashRunning) await Bun.sleep(1)
-  await expect(t.session.executeBash('echo two')).rejects.toThrow(
-    'already running',
+  await t.ready()
+  const running = t.runtime.sessions.execBash(
+    t.sessionId,
+    'echo started; sleep 10',
   )
+  while (
+    !(await t.runtime.sessions.inspect(t.sessionId, { includeEntries: false }))
+      .isBashRunning
+  ) {
+    await Bun.sleep(1)
+  }
+  await expect(
+    t.runtime.sessions.execBash(t.sessionId, 'echo two'),
+  ).rejects.toThrow('already running')
   await Bun.sleep(100)
-  t.session.abortBash()
+  await t.runtime.sessions.abortBash(t.sessionId)
   const result = await running
+  await t.refreshMessages()
   expect(result).toMatchObject({ cancelled: true, exitCode: undefined })
-  expect(t.session.isBashRunning as boolean).toBe(false)
-  expect(userTexts(t.messages).at(-1)).toContain('(command cancelled)')
+  expect(
+    (await t.runtime.sessions.inspect(t.sessionId, { includeEntries: false }))
+      .isBashRunning,
+  ).toBe(false)
+  expect((await contextUserTexts(t)).at(-1)).toContain('(command cancelled)')
 })
 
-test('closing the session during a command cancels it and still saves it', async () => {
+test('disposing the runtime during a command cancels it and still saves it', async () => {
   const t = createTestVela()
-  const running = t.session.executeBash('echo started; sleep 10')
+  await t.ready()
+  const running = t.runtime.sessions.execBash(
+    t.sessionId,
+    'echo started; sleep 10',
+  )
   let settled = false
   void running.then(() => {
     settled = true
   })
   await Bun.sleep(200)
-  await t.session.close()
-  // close() waited for the command, so its entry was saved before close() returned
+  await t.cleanup({ keepDir: true })
+  // dispose() waited for the command, so its entry was saved before dispose() returned
   expect(settled).toBe(true)
   expect(await running).toMatchObject({ cancelled: true })
-  expect(
-    (await entries(t)).filter((entry) => entry.type === 'bash_execution'),
-  ).toMatchObject([{ command: 'echo started; sleep 10', cancelled: true }])
+
+  const reopened = createTestVela({ cwd: t.cwd })
+  try {
+    expect(
+      (await entries(reopened)).filter(
+        (entry) => entry.type === 'bash_execution',
+      ),
+    ).toMatchObject([{ command: 'echo started; sleep 10', cancelled: true }])
+  } finally {
+    await reopened.cleanup()
+    rmSync(t.cwd, { recursive: true, force: true })
+  }
 })
 
 test('a missing shell reports an error without mutating the active tool set', async () => {
-  const t = createTestVela(
-    {
+  const dir = tempDir()
+  try {
+    const t = createTestVela({
+      cwd: dir.path,
+      shellPath: join(dir.path, 'missing-bash.exe'),
       responses: [
         fauxToolCall('bash', { command: 'echo this must not run' }),
         (req) => {
@@ -157,30 +222,31 @@ test('a missing shell reports an error without mutating the active tool set', as
           return fauxText('Reported missing bash without mutating tools.')
         },
       ],
-    },
-    (options) =>
-      createVela({
-        ...options,
-        shellPath: join(options.cwd!, 'missing-bash.exe'),
-      }),
-  )
+    })
 
-  await t.run('inspect the project')
+    await t.run('inspect the project')
 
-  expect(t.lastAssistantText()).toBe(
-    'Reported missing bash without mutating tools.',
-  )
-  expect(t.model.calls[1]!.tools).toContain('bash')
-  expect(t.model.calls[1]!.tools).not.toContain('ls')
-  const bashResult = t
-    .eventsOf('tool_execution_end')
-    .find((event) => event.toolName === 'bash')
-  expect(bashResult?.isError).toBe(true)
+    expect(t.lastAssistantText()).toBe(
+      'Reported missing bash without mutating tools.',
+    )
+    expect(t.model.calls[1]!.tools).toContain('bash')
+    expect(t.model.calls[1]!.tools).not.toContain('ls')
+    const bashResult = t
+      .eventsOf('tool_finished')
+      .find((event) => event.toolName === 'bash')
+    expect(bashResult?.isError).toBe(true)
+  } finally {
+    await cleanupTestVelas()
+    dir.cleanup()
+  }
 })
 
 test('a missing shell preserves an explicit tool allowlist', async () => {
-  const t = createTestVela(
-    {
+  const dir = tempDir()
+  try {
+    const t = createTestVela({
+      cwd: dir.path,
+      shellPath: join(dir.path, 'missing-bash.exe'),
       session: { tools: ['bash'] },
       responses: [
         fauxToolCall('bash', { command: 'echo this must not run' }),
@@ -189,39 +255,37 @@ test('a missing shell preserves an explicit tool allowlist', async () => {
           return fauxText('The configured tool allowlist remains in force.')
         },
       ],
-    },
-    (options) =>
-      createVela({
-        ...options,
-        shellPath: join(options.cwd!, 'missing-bash.exe'),
-      }),
-  )
+    })
 
-  await t.run('inspect the project')
+    await t.run('inspect the project')
 
-  expect(t.lastAssistantText()).toBe(
-    'The configured tool allowlist remains in force.',
-  )
-  expect(t.model.calls[1]!.tools).toEqual(['bash'])
+    expect(t.lastAssistantText()).toBe(
+      'The configured tool allowlist remains in force.',
+    )
+    expect(t.model.calls[1]!.tools).toEqual(['bash'])
+  } finally {
+    await cleanupTestVelas()
+    dir.cleanup()
+  }
 })
 
 test('a session with only `!` commands is listed for resuming', async () => {
   const t = createTestVela()
-  await t.session.executeBash('echo hi', { excludeFromContext: true })
-  expect(await t.vela.listSessions()).toMatchObject([
+  await execBash(t, 'echo hi', { excludeFromContext: true })
+  expect(await t.runtime.sessions.listSummaries()).toMatchObject([
     { id: 'default', messageCount: 1, firstMessage: '!!echo hi' },
   ])
 })
 
 test('long output keeps its end and points to the full output file; events stream all of it', async () => {
   const t = createTestVela()
-  const result = await t.session.executeBash('seq 1 3000', { id: 'seq' })
+  const result = await execBash(t, 'seq 1 3000', { id: 'seq' })
   expect(result.truncated).toBe(true)
-  // Events carry all of the output, not only the kept end (like pi)
-  const streamed = t.events
-    .map((event) =>
-      event.type === 'bash_execution_update' && event.id === 'seq'
-        ? event.delta
+  // Deltas carry all of the output, not only the kept end (like pi)
+  const streamed = t.deltas
+    .map((delta) =>
+      delta.type === 'bash_output_delta' && delta.bashId === 'seq'
+        ? delta.delta
         : '',
     )
     .join('')
@@ -230,23 +294,24 @@ test('long output keeps its end and points to the full output file; events strea
   expect(result.output.split('\n')).toHaveLength(2000)
   expect(result.output.endsWith('3000')).toBe(true)
   expect(result.fullOutputPath).toBeString()
-  expect(userTexts(t.messages).at(-1)).toContain(
+  expect((await contextUserTexts(t)).at(-1)).toContain(
     `[Output truncated. Full output: ${result.fullOutputPath}]`,
   )
 })
 
-test('executeBash refuses a saved session that was not resumed', async () => {
+test('execBash on a reopened runtime appends to saved `!` history without losing earlier entries', async () => {
   const t = createTestVela()
-  await t.session.executeBash('echo saved')
+  await execBash(t, 'echo saved')
   await t.cleanup({ keepDir: true })
   const second = createTestVela({ cwd: t.cwd })
   try {
-    await expect(second.session.executeBash('echo hi')).rejects.toThrow(
-      'already has saved history',
-    )
-    expect(await second.session.resume()).toBe(true)
-    expect(userTexts(second.messages)).toEqual([
+    expect(await contextUserTexts(second)).toEqual([
       'Ran `echo saved`\n```\nsaved\n```',
+    ])
+    await execBash(second, 'echo hi')
+    expect(await contextUserTexts(second)).toEqual([
+      'Ran `echo saved`\n```\nsaved\n```',
+      'Ran `echo hi`\n```\nhi\n```',
     ])
   } finally {
     await second.cleanup()
@@ -266,7 +331,8 @@ test("tool messages record each tool's details, so a resumed session can show ed
     ],
   })
   await t.run('edit a.txt')
-  const tool = (await entries(t)).find(
+  const allEntries = await entries(t)
+  const tool = allEntries.find(
     (e): e is SessionMessageEntry =>
       e.type === 'message' && e.message.role === 'tool',
   )!
@@ -274,7 +340,54 @@ test("tool messages record each tool's details, so a resumed session can show ed
   const callId = part.toolCallId
   const details = tool.details as Record<string, { diff: string }>
   expect(details[callId]!.diff).toContain('+1 two')
-  expect(t.session.getEntries()).toContainEqual(
+  expect(allEntries).toContainEqual(
     expect.objectContaining({ details: tool.details }),
   )
+})
+
+test('a command that finishes while a tool waits for approval is saved durably and attached after the tool result', async () => {
+  const t = createTestVela({
+    responses: [
+      fauxToolCall('bash', { command: 'echo approved-tool' }),
+    ],
+    toolApprovalCheck: (toolName) =>
+      toolName === 'bash' ? { requireApproval: true } : undefined,
+  })
+  await t.run('go')
+  const [approval] = await t.runtime.approvals.list(t.sessionId)
+  expect(approval).toBeDefined()
+  const result = await execBash(t, 'printf review-result')
+  expect(result.output).toBe('review-result')
+  expect(result.exitCode).toBe(0)
+  // Not between the tool call and its result
+  expect(JSON.stringify(await entries(t))).not.toContain('review-result')
+  await t.cleanup({ keepDir: true })
+
+  // Survives a restart while the approval is still pending
+  const second = createTestVela({
+    cwd: t.cwd,
+    responses: [
+      fauxText('tool done'),
+      (req) => fauxText(JSON.stringify(req.prompt)),
+    ],
+  })
+  try {
+    await second.ready()
+    await second.runtime.approvals.resolve({
+      approvalId: approval!.id,
+      decision: 'approved',
+    })
+    await second.runtime.waitForIdle(second.sessionId)
+    await second.run('next')
+    expect(second.lastAssistantText()).toContain('review-result')
+    const kinds = (await entries(second))
+      .filter((e) => e.type === 'message' || e.type === 'bash_execution')
+      .map((e) => (e.type === 'message' ? e.message.role : e.type))
+    expect(kinds.indexOf('bash_execution')).toBeGreaterThan(
+      kinds.indexOf('tool'),
+    )
+  } finally {
+    await second.cleanup()
+    rmSync(t.cwd, { recursive: true, force: true })
+  }
 })

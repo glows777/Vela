@@ -295,6 +295,35 @@ export class TokenTracker {
     return record
   }
 
+  /** Restores persisted `usage_records` rows without re-persisting them. */
+  hydrateRecord(record: StepRecord): void {
+    const price =
+      this.pricing ?? (record.model === 'mock-model' ? MOCK_PRICING : undefined)
+    if (record.cost !== undefined) {
+      this.priced = true
+      if (price) {
+        const inputLike =
+          record.inputTokens + record.cacheReadTokens + record.cacheWriteTokens
+        this.baselineCost +=
+          (inputLike * price.input + record.outputTokens * price.output) /
+          1_000_000
+      } else {
+        this.baselineCost += record.cost
+      }
+    } else if (price) {
+      const computed = computeCost(record, price)
+      const inputLike =
+        record.inputTokens + record.cacheReadTokens + record.cacheWriteTokens
+      this.baselineCost +=
+        (inputLike * price.input + record.outputTokens * price.output) /
+        1_000_000
+      this.priced = true
+      this.steps.push({ ...record, cost: computed })
+      return
+    }
+    this.steps.push({ ...record })
+  }
+
   /** Returns total usage, cache and cost over this tracker's lifetime. */
   totals(): UsageTotals {
     const t = this.steps.reduce(
