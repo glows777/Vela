@@ -84,6 +84,35 @@ test('a model chosen by name uses its provider, metadata and pricing', async () 
   expect(after.usage.totals.cost).toBeCloseTo(3)
 })
 
+test('switching models does not reprice the cache savings of earlier requests', async () => {
+  const { big, plain, providers } = fakeProvider()
+  big.push(fauxText('a', { usage: { input: 1000, output: 0 } }))
+  const t = createTestVela({
+    model: 'fake/big',
+    providers: {
+      fake: {
+        ...providers.fake,
+        models: [
+          providers.fake.models![0]!,
+          {
+            id: 'plain',
+            reasoning: false,
+            cost: { input: 4_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  })
+  await t.run('one')
+  const before = (await t.runtime.sessions.inspect(t.sessionId)).usage.totals
+  expect(before.savedCost ?? -1).toBeCloseTo(0)
+  await t.runtime.sessions.setModel(t.sessionId, 'fake/plain')
+  const after = (await t.runtime.sessions.inspect(t.sessionId)).usage.totals
+  expect(after.cost).toBeCloseTo(before.cost ?? -1)
+  expect(after.savedCost ?? -1).toBeCloseTo(0)
+  expect(plain.calls).toHaveLength(0)
+})
+
 test('pricing follows the provider, not a shared model id', async () => {
   const { big, providers } = fakeProvider()
   const priced = createFauxModel({ modelId: 'big' })
@@ -335,6 +364,33 @@ test("a fork keeps the copied branch model and thinking level, not the parent's 
   expect(a.calls).toHaveLength(2)
   expect(a.calls[1]!.reasoning).toBe('low')
   expect(b.calls).toHaveLength(1)
+})
+
+test('a clone takes the model and thinking level chosen after the last message', async () => {
+  const a = createFauxModel({ modelId: 'a' })
+  const b = createFauxModel({ modelId: 'b' })
+  const t = createTestVela({
+    model: 'p/a',
+    thinkingLevel: 'low',
+    providers: { p: { createModel: (id) => (id === 'b' ? b : a) } },
+  })
+  a.push(fauxText('first'))
+  b.push(fauxText('clone answer'))
+  await t.run('one')
+  await t.runtime.sessions.setModel(t.sessionId, 'p/b')
+  await t.runtime.sessions.setThinkingLevel(t.sessionId, 'high')
+
+  const cloned = await t.runtime.sessions.clone(t.sessionId, {
+    sessionId: 'cloned',
+  })
+  const snap = await t.runtime.sessions.inspect(cloned.sessionId!)
+  expect(snap.modelInfo?.ref).toBe('p/b')
+  expect(snap.thinkingLevel).toBe('high')
+  await t.runtime.prompt(cloned.sessionId!, { text: 'two' })
+  await t.runtime.waitForIdle(cloned.sessionId!)
+  expect(a.calls).toHaveLength(1)
+  expect(b.calls).toHaveLength(1)
+  expect(b.calls[0]!.reasoning).toBe('high')
 })
 
 test('the thinking level is clamped to what the model supports', async () => {

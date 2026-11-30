@@ -295,33 +295,29 @@ export class TokenTracker {
     return record
   }
 
-  /** Restores persisted `usage_records` rows without re-persisting them. */
-  hydrateRecord(record: StepRecord): void {
+  /**
+   * Restores a persisted `usage_records` row without re-persisting it. `pricing` is the price of the model
+   * that made the request, when known; it is never the price of a model selected later, so switching
+   * models does not change the reported cost or cache savings of requests already paid for.
+   */
+  hydrateRecord(record: StepRecord, pricing?: ModelPricing): void {
     const price =
-      this.pricing ?? (record.model === 'mock-model' ? MOCK_PRICING : undefined)
-    if (record.cost !== undefined) {
+      pricing ?? (record.model === 'mock-model' ? MOCK_PRICING : undefined)
+    const cost = record.cost ?? (price ? computeCost(record, price) : undefined)
+    if (cost !== undefined) {
       this.priced = true
-      if (price) {
+      if (price && record.cacheReadTokens + record.cacheWriteTokens > 0) {
         const inputLike =
           record.inputTokens + record.cacheReadTokens + record.cacheWriteTokens
         this.baselineCost +=
           (inputLike * price.input + record.outputTokens * price.output) /
           1_000_000
       } else {
-        this.baselineCost += record.cost
+        // No cache use, or the original price is unknown: count the cost paid and claim no savings
+        this.baselineCost += cost
       }
-    } else if (price) {
-      const computed = computeCost(record, price)
-      const inputLike =
-        record.inputTokens + record.cacheReadTokens + record.cacheWriteTokens
-      this.baselineCost +=
-        (inputLike * price.input + record.outputTokens * price.output) /
-        1_000_000
-      this.priced = true
-      this.steps.push({ ...record, cost: computed })
-      return
     }
-    this.steps.push({ ...record })
+    this.steps.push({ ...record, ...(cost === undefined ? {} : { cost }) })
   }
 
   /** Returns total usage, cache and cost over this tracker's lifetime. */

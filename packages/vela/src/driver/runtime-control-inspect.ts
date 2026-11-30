@@ -278,6 +278,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
       })
       const execPromise = (async (): Promise<BashResult> => {
         let prepared: PreparedSessionEnv | undefined
+        let setupPromise: Promise<unknown> | undefined
         try {
           const row = state.db.get<{ project_id: string | null }>(
             'SELECT project_id FROM sessions WHERE id = ?',
@@ -287,7 +288,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           const { store, saved } = await loadStore(sessionId)
           let result: BashResult
           if (!controller.signal.aborted) {
-            const setupPromise = (async () => {
+            const setup = (async () => {
               prepared = await prepareSessionSetup({
                 state,
                 sessionId,
@@ -340,11 +341,14 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
                     names ? [...names] : undefined,
                   ),
               })
+              // Cancelled while setting up: never start a session nobody will use
+              if (controller.signal.aborted) return undefined
               await prepared.ensureSessionStarted(extView)
               return { env, bg }
             })()
+            setupPromise = setup
             const ready = await Promise.race([
-              setupPromise.catch((error) => {
+              setup.catch((error) => {
                 if (!controller.signal.aborted) throw error
                 return undefined
               }),
@@ -458,7 +462,11 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
             state.activeBash.delete(sessionId)
           }
           if (controller.signal.aborted) {
-            void prepared?.releaseSession().catch(() => {})
+            // Setup may still be running; release whatever lease it ends up holding
+            void (setupPromise ?? Promise.resolve())
+              .catch(() => {})
+              .then(() => prepared?.releaseSession())
+              .catch(() => {})
           } else {
             await prepared?.releaseSession()
           }

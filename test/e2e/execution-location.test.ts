@@ -902,6 +902,41 @@ test('aborting a user command while its environment resolves never runs it', asy
   }
 })
 
+test('aborting a user command during session setup starts no session and leaks no lease', async () => {
+  const lifecycle: string[] = []
+  let gated = false
+  const entered = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<boolean>()
+  const t = createTestVela({
+    sessionId: 'abort-setup',
+    trustOverride: () => {
+      if (!gated) return true
+      entered.resolve()
+      return gate.promise
+    },
+    extensions: [
+      (vela) => {
+        vela.on('session_start', () => {
+          lifecycle.push('start')
+        })
+        vela.on('session_shutdown', () => {
+          lifecycle.push('shutdown')
+        })
+      },
+    ],
+  })
+  await t.ready()
+  gated = true
+  const command = t.runtime.sessions.execBash('abort-setup', 'echo hi')
+  await entered.promise
+  await t.runtime.sessions.abortBash('abort-setup')
+  expect((await command).cancelled).toBe(true)
+  gate.resolve(true)
+  await Bun.sleep(20)
+  await t.cleanup()
+  expect(lifecycle).toEqual([])
+})
+
 test('immediately aborting a default user command prevents its side effect', async () => {
   const dir = tempDir()
   const t = createTestVela({

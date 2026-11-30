@@ -212,7 +212,21 @@ export function createRuntimeControl(
     tracker.setModel(info?.contextWindow ?? CONTEXT_WINDOW, info?.cost, {
       keepCalibration: true,
     })
-    hydrateTrackerUsageFromDb(state.db, sessionId, tracker)
+    const currentModel = prepared.resolved?.model
+    hydrateTrackerUsageFromDb(
+      state.db,
+      sessionId,
+      tracker,
+      info
+        ? {
+            modelId:
+              (typeof currentModel === 'string'
+                ? currentModel
+                : currentModel?.modelId) || 'mock-model',
+            pricing: info.cost,
+          }
+        : undefined,
+    )
     const messages: ModelMessage[] = [...(saved?.messages ?? [])]
     for (const m of messages) tracker.addMessage(m)
     if (saved?.latestAssistantUsage) {

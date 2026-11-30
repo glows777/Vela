@@ -1,5 +1,6 @@
 import type { VelaDatabase } from '../../db/index.ts'
 import type { ThinkingLevel } from '../../providers/models/index.ts'
+import type { ModelPricing } from '../../shared/pricing.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 import type { ModelMessage } from '../messages.ts'
 import type { StepRecord } from '../usage/tracker.ts'
@@ -635,7 +636,9 @@ export function insertUsageRecord(
 export function hydrateTrackerUsageFromDb(
   db: VelaDatabase,
   sessionId: string,
-  tracker: { hydrateRecord(record: StepRecord): void },
+  tracker: { hydrateRecord(record: StepRecord, pricing?: ModelPricing): void },
+  /** The current model and its price: used only for rows recorded by that same model */
+  current?: { modelId: string; pricing: ModelPricing | undefined },
 ): void {
   if (!db.open) return
   const rows = db.all<{
@@ -665,18 +668,21 @@ export function hydrateTrackerUsageFromDb(
     }
     const kind: StepRecord['kind'] =
       row.kind === 'summary' || row.kind === 'dream' ? row.kind : 'main'
-    tracker.hydrateRecord({
-      ts: Date.parse(row.created_at) || Date.now(),
-      model: row.model,
-      inputTokens: row.input_tokens,
-      outputTokens: row.output_tokens,
-      cacheReadTokens: row.cache_read_tokens,
-      cacheWriteTokens: row.cache_write_tokens,
-      ...(row.cost_usd !== null ? { cost: row.cost_usd } : {}),
-      ...(row.duration_ms !== null ? { durationMs: row.duration_ms } : {}),
-      ...(usage ? { usage } : {}),
-      kind,
-    })
+    tracker.hydrateRecord(
+      {
+        ts: Date.parse(row.created_at) || Date.now(),
+        model: row.model,
+        inputTokens: row.input_tokens,
+        outputTokens: row.output_tokens,
+        cacheReadTokens: row.cache_read_tokens,
+        cacheWriteTokens: row.cache_write_tokens,
+        ...(row.cost_usd !== null ? { cost: row.cost_usd } : {}),
+        ...(row.duration_ms !== null ? { durationMs: row.duration_ms } : {}),
+        ...(usage ? { usage } : {}),
+        kind,
+      },
+      current && row.model === current.modelId ? current.pricing : undefined,
+    )
   }
 }
 
