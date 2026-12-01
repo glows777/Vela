@@ -353,7 +353,10 @@ export function recoverRuntimeState(params: {
             `UPDATE inbox_events SET wake = 1 WHERE id = ? AND status = 'pending'`,
             row.id,
           )
-          if (row.session_id && !isTopicAwaitingBindingInDb(db, row.session_id)) {
+          if (
+            row.session_id &&
+            !isTopicAwaitingBindingInDb(db, row.session_id)
+          ) {
             sessionsToWake.add(row.session_id)
           }
         }

@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
-import { createRuntime } from '../../../src/runtime-sdk.ts'
 import type { ChannelAdapter } from '../../../src/runtime/channels.ts'
+import { createRuntime } from '../../../src/runtime-sdk.ts'
 import {
   createFauxModel,
   fauxHang,
@@ -69,11 +69,15 @@ test('Condition C: channel steerInboxEvent reuses its existing inbox row without
     })
     const receipt = await ctxRef!.ingestWithReceipt!({
       channel: 'lark',
+      dedupeKey: 'lark:om_1',
       externalChatId: 'oc_group',
-      externalMessageId: 'om_1',
+      kind: 'group',
+      messageId: 'om_1',
       senderId: 'ou_1',
+      senderName: 'Alice',
       text: 'Initial task',
-      mentionBot: true,
+      mentioned: true,
+      timestamp: new Date().toISOString(),
     })
     const sessionId = receipt.sessionId!
     while (!firstCallStarted) await Bun.sleep(5)
@@ -81,12 +85,16 @@ test('Condition C: channel steerInboxEvent reuses its existing inbox row without
     // Ingest a second message with wake=false (like Lark thread/card steer) and steer it via steerInboxEvent
     const steerReceipt = await ctxRef!.ingestWithReceipt!({
       channel: 'lark',
+      dedupeKey: 'lark:om_2',
       externalChatId: 'oc_group',
-      externalMessageId: 'om_2',
+      kind: 'group',
+      messageId: 'om_2',
       senderId: 'ou_1',
+      senderName: 'Alice',
       text: 'LARK_STEER_ONCE',
-      mentionBot: true,
+      mentioned: true,
       wake: false,
+      timestamp: new Date().toISOString(),
     })
     expect(steerReceipt.inboxEventId).toBeDefined()
     const steered = await ctxRef!.steerInboxEvent!(

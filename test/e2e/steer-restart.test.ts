@@ -11,8 +11,10 @@ import { join } from 'node:path'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 const roots: string[] = []
-const fixture = new URL('../fixtures/recovery/steer-restart.ts', import.meta.url)
-  .pathname
+const fixture = new URL(
+  '../fixtures/recovery/steer-restart.ts',
+  import.meta.url,
+).pathname
 
 afterEach(() => {
   for (const cwd of roots.splice(0)) {
@@ -91,9 +93,13 @@ test('SIGKILL between steer() ack and step consumption: restart delivers the ste
   expect(result.callCount).toBe(2)
   expect(result.queuedSteering).toEqual([])
   expect(JSON.stringify(requests[0]!.prompt)).not.toContain('STEER_BEFORE_KILL')
-  expect(countOccurrences(JSON.stringify(requests[1]!.prompt), 'STEER_BEFORE_KILL')).toBe(1)
+  expect(
+    countOccurrences(JSON.stringify(requests[1]!.prompt), 'STEER_BEFORE_KILL'),
+  ).toBe(1)
   const steerMsgs = result.messages.filter(
-    (m) => m.role === 'user' && JSON.stringify(m.content).includes('STEER_BEFORE_KILL'),
+    (m) =>
+      m.role === 'user' &&
+      JSON.stringify(m.content).includes('STEER_BEFORE_KILL'),
   )
   expect(steerMsgs).toHaveLength(1)
 }, 40000)
@@ -115,9 +121,12 @@ test('SIGKILL after steer() consumption: restart does not inject the steer twice
 
   expect(result.callCount).toBe(1)
   expect(result.queuedSteering).toEqual([])
-  expect(countOccurrences(JSON.stringify(requests[0]!.prompt), 'STEER_CONSUMED')).toBe(1)
+  expect(
+    countOccurrences(JSON.stringify(requests[0]!.prompt), 'STEER_CONSUMED'),
+  ).toBe(1)
   const steerMsgs = result.messages.filter(
-    (m) => m.role === 'user' && JSON.stringify(m.content).includes('STEER_CONSUMED'),
+    (m) =>
+      m.role === 'user' && JSON.stringify(m.content).includes('STEER_CONSUMED'),
   )
   expect(steerMsgs).toHaveLength(1)
 }, 40000)

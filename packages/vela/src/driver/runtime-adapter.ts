@@ -170,7 +170,10 @@ export function createVelaAgentDriver(
     }
     state.activeAbort.set(request.sessionId, controller)
     state.activeSteering.set(request.sessionId, [])
-    state.activeSteeringRun.set(request.sessionId, { runId: request.runId, projectId: request.projectId })
+    state.activeSteeringRun.set(request.sessionId, {
+      runId: request.runId,
+      projectId: request.projectId,
+    })
     const deferredSteering: ModelMessage[] = []
     const pendingCommitSteering: ModelMessage[] = []
     let waitingHuman = false

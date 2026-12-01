@@ -25,7 +25,7 @@ const requestsLog = join(cwd, 'resume-requests.jsonl')
 const origStoreInbound = BlobStore.prototype.storeInbound
 
 if (mode === 'start-image-unacked-kill') {
-  BlobStore.prototype.storeInbound = async function () {
+  BlobStore.prototype.storeInbound = async () => {
     writeFileSync(ready, '')
     return await new Promise<never>(() => {})
   }
@@ -120,7 +120,7 @@ try {
       new URL('../images/blue.png', import.meta.url),
     ).toString('base64')
     void t.runtime.steer(t.sessionId, 'IMAGE_UNACKED', [
-      { type: 'image', data: imgData, mimeType: 'image/png' },
+      { data: imgData, mimeType: 'image/png' },
     ])
     while (!existsSync(ready)) await Bun.sleep(5)
     console.log('CRASH_READY')
