@@ -390,6 +390,21 @@ export function applyStreamEvent(params: {
 }
 
 /**
+ * The live turn to draw after taking away what the committed messages already show. A commit can
+ * reach `messages` before the stream is cleared (a history read, a hydration replay, or any path
+ * that adds a message without going through the read), so stripping only on reads leaves a window
+ * where the same answer renders twice: once committed, once live. Deriving it at render time closes
+ * that window whichever event committed the text.
+ */
+export function visibleStream(
+  streams: Record<string, LiveStreamState>,
+  sessionId: string,
+  messages: readonly Message[],
+): LiveStreamState | undefined {
+  return stripCommittedStreamTurn(streams, sessionId, messages)[sessionId]
+}
+
+/**
  * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed`
  * has already committed that step into `messages[sessionId]`, preventing duplicate turns.
  */

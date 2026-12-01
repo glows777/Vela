@@ -16,6 +16,7 @@ import {
 import type { Panel } from '../panel.ts'
 import { SessionPanel } from '../session/session-panel.tsx'
 import { SessionView } from '../session/session-view.tsx'
+import { visibleStream } from '../session/stream-state.ts'
 import type { Snapshot } from '../store.ts'
 import {
   createSession,
@@ -308,7 +309,11 @@ export function ProjectPage({
   const timeline = projectTimeline(snapshot, project)
   const earlier = snapshot.earlier[project.sessionId] === true
   const groupSession = snapshot.sessions[project.sessionId]
-  const groupStream = snapshot.streams[project.sessionId]
+  const groupStream = visibleStream(
+    snapshot.streams,
+    project.sessionId,
+    snapshot.messages[project.sessionId] ?? [],
+  )
   const groupRunning = groupSession?.state === 'running'
   return (
     <div className={styles.page}>

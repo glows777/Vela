@@ -1763,6 +1763,17 @@ async function withTimeout<T>(
     clearTimeout(timer)
   }
 }
+/** The first window Electron opens, waiting out a slow first start instead of a fixed 30 s. */
+async function firstWindow(context: import('playwright').BrowserContext) {
+  const deadline = Date.now() + 90_000
+  for (;;) {
+    const [page] = context.pages()
+    if (page) return page
+    if (Date.now() > deadline)
+      throw new Error('Electron opened no window within 90 s')
+    await Bun.sleep(100)
+  }
+}
 async function waitForForge(closed: Promise<void>, destroy: () => void) {
   try {
     await withTimeout(closed, 5_000, 'Forge close')
@@ -1860,9 +1871,9 @@ async function launchDev(overrides: Record<string, string | undefined> = {}) {
     throw error
   }
   const context = browser.contexts()[0]!
-  const page =
-    context.pages()[0] ??
-    (await context.waitForEvent('page', { timeout: 30_000 }))
+  // A cold Forge start can spend a while building before Electron opens its window.
+  // Poll instead of a single waitForEvent() so a window that already exists is never missed.
+  const page = await firstWindow(context)
   watch(page)
   await page.bringToFront()
   await page.waitForLoadState('networkidle')

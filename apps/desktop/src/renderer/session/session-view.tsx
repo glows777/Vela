@@ -28,6 +28,7 @@ import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { currentStage } from './progress.ts'
 import styles from './session-view.module.css'
+import { visibleStream } from './stream-state.ts'
 
 /** Full-width centered 720px conversation view for Local sessions, Quick chat, and Lark topics. */
 export function SessionView({
@@ -105,7 +106,11 @@ export function SessionView({
       !(message.role === 'system' && message.text === session.task) &&
       !(activeFailure?.replyId && message.id === activeFailure.replyId),
   )
-  const stream = snapshot.streams[session.sessionId]
+  const stream = visibleStream(
+    snapshot.streams,
+    session.sessionId,
+    snapshot.messages[session.sessionId] ?? [],
+  )
   const waitingReason =
     session.state === 'waiting' &&
     session.waitingReason &&
