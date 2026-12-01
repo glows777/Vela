@@ -637,7 +637,12 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     ),
     'assistant',
   )
-  const answer = page.locator('[data-role="assistant"]').last()
+  // The committed answer, not the live turn that shares `data-role`: the live one carries
+  // `data-streaming` and unmounts when the run ends, so anchoring here keeps every assertion and
+  // the copy click on one stable element (#626).
+  const answer = page
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .last()
   await answer.getByRole('heading', { name: 'Summary' }).waitFor()
   await answer.getByRole('list').getByText('Found', { exact: true }).waitFor()
   await answer.locator('li code').filter({ hasText: 'index.ts' }).waitFor()
@@ -653,7 +658,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     page.evaluate(() => window.vela.openMessageLink('mailto:demo@example.com')),
     /Only HTTP and HTTPS/,
   )
-  await copyCode(answer, app, 'const answer = 42')
+  await copyCode(page, app, 'const answer = 42')
   checks.push(
     'Vela renders Markdown, copies code, excludes non-web links, raw HTML and images, and keeps the answer as the last turn.',
   )
@@ -1020,42 +1025,57 @@ const sendIn = async (page: Page, label: string, text: string) => {
 }
 
 /**
- * Copies a rendered code block and checks what landed on the clipboard, which is the behaviour the
- * check is about. The button's own label is transient: it lives inside the answer turn, the end of a
- * run replaces that turn, and the label goes with the element — waiting on it is what turned a
- * successful copy into a 30 s timeout on CI (#626). The click is retried while the button is back at
- * `Copy`, and a refused write still fails here instead of going unnoticed.
+ * Copies a rendered code block and proves the click wrote it.
+ *
+ * The committed answer is the assistant row without `data-streaming`: the live turn carries that
+ * marker while a run is in progress, so waiting for the committed row keeps the click on a stable
+ * element instead of following `.last()` as the live turn comes and goes (#626).
+ *
+ * The clipboard is not empty to begin with — the dev pass in the same CI job copies the same fixed
+ * text through the same host writer, and a new app does not reset the system clipboard — so the
+ * check first writes a distinct sentinel and only then accepts the expected value. A refusal
+ * (`Could not copy`) fails here rather than being masked by what was already on the clipboard.
  */
 const copyCode = async (
-  answer: Locator,
+  page: Page,
   app: ElectronApplication | undefined,
   expected: string,
 ) => {
-  const copy = answer.getByRole('button', { name: 'Copy', exact: true })
-  const copied = answer.getByRole('button', { name: 'Copied', exact: true })
-  const refused = answer.getByRole('button', {
+  const committed = page
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .last()
+  await committed.waitFor({ timeout: 30_000 })
+  const copy = committed.getByRole('button', { name: 'Copy', exact: true })
+  const refused = committed.getByRole('button', {
     name: 'Could not copy',
     exact: true,
   })
-  for (let attempt = 0; attempt < 8; attempt++) {
-    if ((await copy.count()) > 0)
-      await copy
-        .first()
-        .click()
-        .catch(() => {})
-    for (let poll = 0; poll < 10; poll++) {
-      if (app) {
-        const text = await app.evaluate(({ clipboard }) => clipboard.readText())
-        if (text === expected) return
-      } else {
-        if ((await refused.count()) > 0)
-          throw new Error('Copying the code block was refused')
-        if ((await copied.count()) > 0) return
-      }
-      await Bun.sleep(100)
+  const sentinel = `vela-verify-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  if (app)
+    await app.evaluate(
+      ({ clipboard }, text) => clipboard.writeText(text),
+      sentinel,
+    )
+
+  await copy.click({ timeout: 10_000 })
+  const done = committed.getByRole('button', { name: 'Copied', exact: true })
+  const deadline = Date.now() + 20_000
+  for (;;) {
+    if (app) {
+      const text = await app.evaluate(({ clipboard }) => clipboard.readText())
+      if (text === expected) return
+      if (text !== sentinel)
+        assert.fail(`Copying the code block wrote ${JSON.stringify(text)}`)
+    } else if (await done.count()) {
+      return
     }
+    // The label replaces the button, so this is a count rather than reading a locator that may be
+    // gone; the same is true of the success label above.
+    if (await refused.count()) assert.fail('Copying the code block was refused')
+    if (Date.now() > deadline) break
+    await Bun.sleep(100)
   }
-  assert.fail('Copying the code block reported neither success nor refusal')
+  assert.fail('Copying the code block did not report success')
 }
 
 /**
