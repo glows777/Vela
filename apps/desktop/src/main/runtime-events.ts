@@ -2,10 +2,12 @@ import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import type { Event, Message, Session } from '../shared/bridge.ts'
 import {
   type DesktopClientIdTracker,
-  extractMessageText,
-  formatFailedTaskReply,
   toDesktopMessage,
 } from './runtime-history.ts'
+import {
+  extractMessageText,
+  formatFailedTaskReply,
+} from './runtime-history-failures.ts'
 import { mapStreamRuntimeEvent } from './runtime-stream.ts'
 
 /**

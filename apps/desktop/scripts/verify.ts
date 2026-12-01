@@ -77,6 +77,63 @@ async function pick(
 
 const larkProject = 'oc_alpha'
 const reasoningModel = 'gpt-5.4'
+/** Journey 7: the reasoning a reader opens while it streams, and the answer that follows it. */
+const openReasoningLine = 'Keeping the reasoning open while the answer commits.'
+const openReasoningAnswer =
+  'The answer committed after the reasoning was opened.'
+const openReasoningStep = {
+  reasoning: [
+    openReasoningLine,
+    ...Array.from(
+      { length: 60 },
+      (_, index) =>
+        `Reasoning line ${index + 1} keeps the live turn streaming while the reader opens the block.`,
+    ),
+  ].join('\n'),
+  text: openReasoningAnswer,
+}
+const secondReasoningLine = 'A second turn reasons before it answers.'
+const secondReasoningAnswer = 'The second answer follows its own reasoning.'
+const secondReasoningStep = {
+  reasoning: [
+    secondReasoningLine,
+    ...Array.from(
+      { length: 40 },
+      (_, index) => `Second reasoning line ${index + 1} of the second turn.`,
+    ),
+  ].join('\n'),
+  text: secondReasoningAnswer,
+}
+const movedAwayReasoningLine = 'Reasoning the reader opens and then leaves.'
+const movedAwayReasoningAnswer =
+  'The third answer commits after the reader moved on.'
+const movedAwayReasoningStep = {
+  reasoning: [
+    movedAwayReasoningLine,
+    ...Array.from(
+      { length: 40 },
+      (_, index) =>
+        `Left-behind reasoning line ${index + 1} of the third turn.`,
+    ),
+  ].join('\n'),
+  text: movedAwayReasoningAnswer,
+}
+const leftForTextReasoningLine =
+  'Reasoning the reader leaves for the message text.'
+const leftForTextReasoningAnswer =
+  'The fourth answer commits after a click on plain text.'
+const leftForTextReasoningStep = {
+  reasoning: [
+    leftForTextReasoningLine,
+    ...Array.from(
+      { length: 40 },
+      (_, index) =>
+        `Plain-text reasoning line ${index + 1} of the fourth turn.`,
+    ),
+  ].join('\n'),
+  text: leftForTextReasoningAnswer,
+}
+
 /** A second enabled group, for the history gap a long disconnect leaves. */
 const gapProject = 'oc_gap'
 /** A third, busy group: routine live messages must not reset paging. */
@@ -222,6 +279,11 @@ await Bun.write(
           (_, index) => `Paragraph ${index + 1} of a long answer from Vela.`,
         ).join('\n\n'),
       },
+      // Journey 7: reasoning long enough to open while it streams, then an answer that commits.
+      openReasoningStep,
+      secondReasoningStep,
+      movedAwayReasoningStep,
+      leftForTextReasoningStep,
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -692,7 +754,11 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     .getByRole('region', { name: 'Session messages' })
     .getByText('A second question', { exact: true })
     .waitFor({ timeout: 30_000 })
+  // The committed turn, not any element with that text: while a Local answer commits, the live
+  // turn still holds the same words for a moment and draws them a second time (#645), and a
+  // page-wide locator fails on that transient pair instead of checking the message that stays.
   await page
+    .locator('[data-role="assistant"]:not([data-streaming])')
     .getByText('Second answer', { exact: true })
     .waitFor({ timeout: 30_000 })
   checks.push(
@@ -1860,6 +1926,263 @@ const journeyFive = async (page: Page) => {
   await themes(page, 'journey-5')
 }
 
+/**
+ * Journey 7: reasoning opened during a stream stays open, and keeps the keyboard focus, once that
+ * answer commits into the conversation (#637).
+ */
+const journeySeven = async (page: Page) => {
+  const sidebar = page.getByLabel('Sidebar')
+  await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
+  await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
+  const main = page.locator('main')
+  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const alphaProject = await projectNamed(page, 'Alpha')
+  const newSession = panel.getByRole('button', { name: 'New session in list' })
+  if ((await newSession.count()) === 0) {
+    await page.getByRole('button', { name: 'Show sessions' }).click()
+  }
+  await newSession.click()
+  await renameSession(main, 'Keep the reasoning open')
+  const sessionId = await latestSessionId(page, alphaProject.id)
+  await waitForIdle(page, sessionId)
+
+  await sendIn(page, 'Message Vela', 'Reason about this before you answer')
+  const liveTurn = main.locator('[data-streaming="true"]')
+  await liveTurn.waitFor({ timeout: 30_000 })
+  const liveToggle = liveTurn.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await liveToggle.waitFor({ timeout: 30_000 })
+  await liveToggle.click()
+  assert.equal(
+    await liveToggle.getAttribute('aria-expanded'),
+    'true',
+    'Clicking the live reasoning toggle opens it',
+  )
+  // The body is the whole reasoning, so this line is a substring of one long text node.
+  await liveTurn.getByText(openReasoningLine).first().waitFor()
+  checks.push(
+    'Opening the reasoning of a streamed answer shows what the model is thinking.',
+  )
+
+  // The answer is committed as a message, which replaces the live turn's reasoning block.
+  const committed = main
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .last()
+  await committed
+    .getByText(openReasoningAnswer, { exact: true })
+    .waitFor({ timeout: 30_000 })
+  const committedToggle = committed.getByRole('button', {
+    name: 'Thought',
+    exact: true,
+  })
+  await committedToggle.waitFor({ timeout: 30_000 })
+  assert.equal(
+    await committedToggle.getAttribute('aria-expanded'),
+    'true',
+    'The committed reasoning block stays open once the stream ends',
+  )
+  await committed
+    .getByText(openReasoningLine)
+    .first()
+    .waitFor({ timeout: 30_000 })
+  const focusedNow = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null
+    if (!active) return 'nothing'
+    const owner = active.closest('[data-role], [data-streaming]')
+    const place =
+      owner?.getAttribute('data-role') ??
+      owner?.getAttribute('data-streaming') ??
+      'the window'
+    return `${active.tagName.toLowerCase()} "${(active.getAttribute('aria-label') ?? active.textContent ?? '').slice(0, 30)}" in ${place}`
+  })
+  assert.equal(
+    await committedToggle.evaluate((node) => node === document.activeElement),
+    true,
+    `The committed reasoning toggle keeps the keyboard focus (focus is on ${focusedNow})`,
+  )
+  await waitForIdle(page, sessionId)
+  await sendIn(page, 'Message Vela', 'Reason once more, then answer')
+  await main
+    .getByText(secondReasoningAnswer, { exact: true })
+    .waitFor({ timeout: 30_000 })
+  await waitForSessionState(
+    page,
+    alphaProject.id,
+    'Keep the reasoning open',
+    'done',
+  )
+
+  // Two turns of reasoning now sit in one conversation: opening one leaves the other alone (#637).
+  const turns = main.locator(
+    '[data-role="assistant"]:not([data-streaming]) [data-thinking-session]',
+  )
+  await turns.nth(1).waitFor({ timeout: 30_000 })
+  assert.equal(await turns.count(), 2, 'Both reasoning turns are on screen')
+  const firstToggle = turns
+    .nth(0)
+    .getByRole('button', { name: 'Thought', exact: true })
+  const secondToggle = turns
+    .nth(1)
+    .getByRole('button', { name: 'Thought', exact: true })
+  assert.equal(
+    await firstToggle.getAttribute('aria-expanded'),
+    'true',
+    'The turn whose reasoning was opened while it streamed is still the open one',
+  )
+  assert.equal(
+    await secondToggle.getAttribute('aria-expanded'),
+    'false',
+    'The turn that just answered starts collapsed',
+  )
+  await secondToggle.click()
+  assert.equal(await secondToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(
+    await firstToggle.getAttribute('aria-expanded'),
+    'true',
+    'Opening one turn of reasoning leaves the other exactly as it was',
+  )
+  await firstToggle.click()
+  assert.equal(await firstToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(
+    await secondToggle.getAttribute('aria-expanded'),
+    'true',
+    'Collapsing one turn of reasoning leaves the other exactly as it was',
+  )
+  await waitForIdle(page, sessionId)
+
+  // The other half of the focus rule: a reader who leaves the toggle for the composer keeps that
+  // focus. Opening the reasoning and where the keyboard is are separate claims (#637).
+  await sendIn(page, 'Message Vela', 'Reason once more, then answer elsewhere')
+  const thirdLive = main.locator('[data-streaming="true"]')
+  await thirdLive.waitFor({ timeout: 30_000 })
+  const thirdLiveToggle = thirdLive.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await thirdLiveToggle.waitFor({ timeout: 30_000 })
+  await thirdLiveToggle.click()
+  assert.equal(
+    await thirdLiveToggle.getAttribute('aria-expanded'),
+    'true',
+    'The third turn reasoning opens where the reader clicked it',
+  )
+  // Read mid-stream: the body only exists while the block is open, and the reader opens it first.
+  await thirdLive.getByText(movedAwayReasoningLine).first().waitFor()
+  assert.equal(
+    await thirdLiveToggle.evaluate((node) => node === document.activeElement),
+    true,
+    'Clicking it put the keyboard on the live reasoning toggle',
+  )
+  // The reader moves on to write the next message while this one is still streaming.
+  const composer = main.getByLabel('Message Vela')
+  await composer.click()
+  // The committed turn, not any node with that text: the live turn holds the same words for a
+  // moment as it commits (#645), so this waits on the message that stays.
+  const committedThird = main
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .filter({ hasText: movedAwayReasoningAnswer })
+    .last()
+  const committedThirdToggle = committedThird.getByRole('button', {
+    name: 'Thought',
+    exact: true,
+  })
+  await committedThirdToggle.waitFor({ timeout: 30_000 })
+  assert.equal(
+    await committedThirdToggle.getAttribute('aria-expanded'),
+    'true',
+    'The reasoning the reader opened stays open after they moved to the composer',
+  )
+  const stillOnComposer = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null
+    return {
+      isComposer: active?.getAttribute('aria-label') === 'Message Vela',
+      tag: active?.tagName ?? 'nothing',
+      label: active?.getAttribute('aria-label') ?? '',
+    }
+  })
+  assert.equal(
+    await committedThirdToggle.evaluate(
+      (node) => node === document.activeElement,
+    ),
+    false,
+    'Committing the answer does not pull the keyboard back to its reasoning toggle',
+  )
+  assert.equal(
+    stillOnComposer.isComposer,
+    true,
+    `The reader keeps the focus they moved to (it is on ${stillOnComposer.tag} "${stillOnComposer.label}")`,
+  )
+  // And a reader who clicks plain text: nothing focusable takes over, so the window keeps the
+  // focus on the page body, and the commit must not pull it back to the toggle either.
+  await waitForIdle(page, sessionId)
+  await sendIn(
+    page,
+    'Message Vela',
+    'Answer once more while I read the old answer',
+  )
+  const fourthLive = main.locator('[data-streaming="true"]')
+  await fourthLive.waitFor({ timeout: 30_000 })
+  const fourthLiveToggle = fourthLive.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await fourthLiveToggle.waitFor({ timeout: 30_000 })
+  await fourthLiveToggle.click()
+  // Read mid-stream: the body only exists while the block is open, and the reader opens it first.
+  await fourthLive.getByText(leftForTextReasoningLine).first().waitFor()
+  assert.equal(
+    await fourthLiveToggle.evaluate((node) => node === document.activeElement),
+    true,
+    'Clicking the fourth turn reasoning puts the keyboard on its live toggle',
+  )
+  // A message paragraph cannot hold focus, so the click leaves the keyboard on the page body.
+  await committedThird
+    .getByText(movedAwayReasoningAnswer, { exact: true })
+    .click()
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    'BODY',
+    'Clicking message text leaves the keyboard on the page body',
+  )
+  // The committed turn, not any node with that text: the live turn holds the same words for a
+  // moment as it commits (#645), so this waits on the message that stays.
+  const committedFourth = main
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .filter({ hasText: leftForTextReasoningAnswer })
+    .last()
+  const committedFourthToggle = committedFourth.getByRole('button', {
+    name: 'Thought',
+    exact: true,
+  })
+  await committedFourthToggle.waitFor({ timeout: 30_000 })
+  assert.equal(
+    await committedFourthToggle.getAttribute('aria-expanded'),
+    'true',
+    'The reasoning opened before a click on plain text stays open',
+  )
+  assert.equal(
+    await committedFourthToggle.evaluate(
+      (node) => node === document.activeElement,
+    ),
+    false,
+    'Committing after a click on plain text does not pull the keyboard onto the toggle',
+  )
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    'BODY',
+    'The reader who clicked plain text still has no control focused',
+  )
+  await noOverflow(page)
+  await themes(page, 'journey-7')
+  checks.push(
+    'Reasoning opened while an answer streams stays open, with the keyboard focus, when that answer commits, and opening one turn of reasoning leaves the conversation other turns collapsed.',
+    'A reader who focuses the reasoning toggle and then moves to the composer keeps that focus when the answer commits, and the reasoning they opened stays open.',
+    'A reader who focuses the reasoning toggle and then clicks plain message text keeps the page body focused when the answer commits, and the reasoning they opened stays open.',
+  )
+}
+
+/** Teardown problems, reported only once everything else passed so they never hide a failure. */
+const teardownIssues: string[] = []
+
 async function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
@@ -2003,12 +2326,25 @@ async function launchDev(overrides: Record<string, string | undefined> = {}) {
         if (child.pid && child.exitCode === null)
           process.kill(-child.pid, 'SIGTERM')
         console.log('Desktop verification: waiting for Forge to close')
-        await waitForForge(closed, () => {
-          child.stdout?.destroy()
-          child.stderr?.destroy()
-          child.unref()
-        })
-        console.log('Desktop verification: Forge closed')
+        try {
+          await waitForForge(closed, () => {
+            child.stdout?.destroy()
+            child.stderr?.destroy()
+            child.unref()
+          })
+          console.log('Desktop verification: Forge closed')
+        } catch (error) {
+          // Throwing here would replace whatever the journey itself threw and hide it, so end a
+          // Forge that outlives Electron ourselves and report it only if nothing else failed.
+          teardownIssues.push(
+            error instanceof Error ? error.message : String(error),
+          )
+          if (child.pid && child.exitCode === null)
+            process.kill(-child.pid, 'SIGKILL')
+          console.error(
+            `Desktop verification: ${error instanceof Error ? error.message : error}`,
+          )
+        }
         await Bun.write(resolve(evidence, 'forge.log'), output)
       }
     },
@@ -2104,6 +2440,9 @@ async function development() {
     console.log('Desktop verification: starting journey 5')
     await journeyFive(page)
     console.log('Desktop verification: journey 5 passed')
+    console.log('Desktop verification: starting journey 7')
+    await journeySeven(page)
+    console.log('Desktop verification: journey 7 passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})
@@ -4135,7 +4474,15 @@ try {
   await Bun.write(
     resolve(evidence, 'result.json'),
     JSON.stringify(
-      { passed: true, checks, errors, home, data, profile },
+      {
+        passed: true,
+        checks,
+        errors,
+        teardownIssues,
+        home,
+        data,
+        profile,
+      },
       null,
       2,
     ),
@@ -4153,7 +4500,7 @@ try {
   await Bun.write(
     resolve(evidence, 'result.json'),
     JSON.stringify(
-      { passed: false, checks, errors, failure: String(error) },
+      { passed: false, checks, errors, teardownIssues, failure: String(error) },
       null,
       2,
     ),

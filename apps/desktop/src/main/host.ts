@@ -50,9 +50,9 @@ import {
 } from './runtime-events.ts'
 import {
   DesktopRunSummaryTracker,
-  evictSessionFailureCache,
   fetchLastRunSummary,
 } from './runtime-history.ts'
+import { evictSessionFailureCache } from './runtime-history-failures.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   createSessionStreamDispatcher,

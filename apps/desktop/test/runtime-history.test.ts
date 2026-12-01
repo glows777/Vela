@@ -622,6 +622,146 @@ test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_
   ).rejects.toThrow(/Unknown or disabled Lark chat/)
 })
 
+/** A history runtime whose `sessions.messages` cuts pages at `pageSize` rows, ignoring larger limits. */
+function makePagedHistoryRuntime(
+  rows: Array<Record<string, unknown> & { seq: number }>,
+  options: { source: 'local' | 'lark'; pageSize: number },
+): VelaRuntime {
+  const { source, pageSize } = options
+  return {
+    sessions: {
+      get: async () => sampleSession,
+      messages: async ({
+        cursor,
+        limit = 100,
+      }: {
+        cursor?: string
+        limit?: number
+      } = {}) => {
+        const after = cursor === undefined ? -1 : Number(cursor)
+        const pageRows = rows
+          .filter((row) => row.seq > after)
+          .slice(0, Math.min(limit, pageSize))
+        const last = pageRows.at(-1)
+        const more = last !== undefined && rows.some((r) => r.seq > last.seq)
+        return {
+          messages: pageRows as never,
+          ...(more ? { nextCursor: String(last.seq) } : {}),
+        }
+      },
+    },
+    bindings: {
+      list: async () =>
+        source === 'lark'
+          ? [
+              {
+                id: 'b1',
+                channel: 'lark',
+                kind: 'group',
+                externalId: 'oc_1',
+                threadId: null,
+                projectId: 'proj-1',
+                sessionId: 'sess-1',
+                enabled: true,
+                config: null,
+                createdAt: sampleSession.createdAt,
+                updatedAt: sampleSession.updatedAt,
+              },
+            ]
+          : [],
+    },
+    settings: { get: async () => ({ lark: { enabled: true } }) },
+    channels: { list: async () => [] },
+    projects: {
+      get: async () => ({
+        id: 'proj-1',
+        name: 'Proj',
+        cwd: '/tmp/proj',
+        hubSessionId: null,
+        archived: false,
+        createdAt: sampleSession.createdAt,
+        updatedAt: sampleSession.updatedAt,
+      }),
+    },
+    events: { list: async () => [] },
+  } as unknown as VelaRuntime
+}
+
+const splitToolRows = [
+  {
+    id: 'm-asst',
+    sessionId: 'sess-1',
+    runId: 'run-1',
+    seq: 1,
+    kind: 'message',
+    role: 'assistant',
+    text: '',
+    content: [
+      { type: 'thinking', text: 'Running the check.' },
+      {
+        type: 'tool_call',
+        toolCallId: 'tc-1',
+        toolName: 'bash',
+        input: { command: 'echo ok' },
+      },
+    ],
+    createdAt: '2026-11-29T08:00:01.000Z',
+  },
+  {
+    id: 'm-tool',
+    sessionId: 'sess-1',
+    runId: 'run-1',
+    seq: 2,
+    kind: 'message',
+    role: 'tool',
+    text: '',
+    content: [
+      {
+        type: 'tool_result',
+        toolCallId: 'tc-1',
+        output: { type: 'text', value: 'ok\n' },
+        isError: false,
+      },
+    ],
+    createdAt: '2026-11-29T08:00:02.000Z',
+  },
+]
+
+for (const source of ['local', 'lark'] as const) {
+  test(`fetchDesktopMessages folds a ${source} tool_result that lands on the next history page`, async () => {
+    const runtime = makePagedHistoryRuntime(splitToolRows, {
+      source,
+      pageSize: 1,
+    })
+    const page = await fetchDesktopMessages(
+      runtime,
+      { sessionId: 'sess-1', limit: 1 },
+      new Map(),
+    )
+    expect(page.messages).toHaveLength(1)
+    expect(page.messages[0]?.tools?.[0]).toEqual({
+      id: 'tc-1',
+      name: 'bash',
+      input: { command: 'echo ok' },
+      output: 'ok\n',
+      status: 'done',
+    })
+  })
+
+  test(`fetchDesktopMessages leaves a ${source} tool_call pending when no result row follows`, async () => {
+    const runtime = makePagedHistoryRuntime(splitToolRows.slice(0, 1), {
+      source,
+      pageSize: 1,
+    })
+    const page = await fetchDesktopMessages(
+      runtime,
+      { sessionId: 'sess-1', limit: 1 },
+      new Map(),
+    )
+    expect(page.messages[0]?.tools?.[0]?.status).toBe('pending')
+  })
+}
+
 test('probeLocalProjectChecks detects directory, nested/worktree git repo, and AGENTS.md', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-checks-'))
   try {
