@@ -2066,6 +2066,8 @@ const journeySeven = async (page: Page) => {
     'true',
     'The third turn reasoning opens where the reader clicked it',
   )
+  // Read mid-stream: the body only exists while the block is open, and the reader opens it first.
+  await thirdLive.getByText(movedAwayReasoningLine).first().waitFor()
   assert.equal(
     await thirdLiveToggle.evaluate((node) => node === document.activeElement),
     true,
@@ -2112,6 +2114,7 @@ const journeySeven = async (page: Page) => {
   )
   // And a reader who clicks plain text: nothing focusable takes over, so the window keeps the
   // focus on the page body, and the commit must not pull it back to the toggle either.
+  await waitForIdle(page, sessionId)
   await sendIn(
     page,
     'Message Vela',
@@ -2124,6 +2127,8 @@ const journeySeven = async (page: Page) => {
   })
   await fourthLiveToggle.waitFor({ timeout: 30_000 })
   await fourthLiveToggle.click()
+  // Read mid-stream: the body only exists while the block is open, and the reader opens it first.
+  await fourthLive.getByText(leftForTextReasoningLine).first().waitFor()
   assert.equal(
     await fourthLiveToggle.evaluate((node) => node === document.activeElement),
     true,
