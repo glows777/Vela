@@ -5,11 +5,15 @@ import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import {
   claimThinkingFocus,
+  handOffThinkingOpen,
+  LIVE_THINKING_BLOCK,
   releaseThinkingFocus,
   resetThinkingState,
   setThinkingOpen,
   takeThinkingFocus,
+  takeThinkingHandoff,
   thinkingFocusClaim,
+  thinkingHandoff,
   thinkingOpen,
 } from '../src/renderer/components/thinking-state.ts'
 
@@ -55,25 +59,60 @@ function live(sessionId: string) {
   )
 }
 
-test('a reasoning block opened while streaming stays open when the turn commits as a message', () => {
-  expect(expandedAttribute(live('sess-1'))).toBe('false')
-  // What the toggle does: the live turn and the message it becomes share the conversation's state.
-  setThinkingOpen('sess-1', true)
-  expect(expandedAttribute(live('sess-1'))).toBe('true')
-  expect(expandedAttribute(committed('sess-1', 'm-answer'))).toBe('true')
-  // Remounting the committed block (a history read, or paging) keeps it open instead of resetting.
-  expect(expandedAttribute(committed('sess-1', 'm-answer'))).toBe('true')
+test('opening one turn reasoning leaves the conversation other turns collapsed', () => {
+  expect(expandedAttribute(committed('sess-1', 'm-turn-1'))).toBe('false')
+  expect(expandedAttribute(committed('sess-1', 'm-turn-2'))).toBe('false')
 
-  setThinkingOpen('sess-1', false)
-  expect(expandedAttribute(committed('sess-1', 'm-answer'))).toBe('false')
+  setThinkingOpen('sess-1', 'm-turn-1', true)
+  expect(expandedAttribute(committed('sess-1', 'm-turn-1'))).toBe('true')
+  expect(expandedAttribute(committed('sess-1', 'm-turn-2'))).toBe('false')
+  expect(expandedAttribute(live('sess-1'))).toBe('false')
+
+  // Collapsing the one the reader opened leaves the other one exactly as it was.
+  setThinkingOpen('sess-1', 'm-turn-1', false)
+  expect(expandedAttribute(committed('sess-1', 'm-turn-1'))).toBe('false')
+  expect(expandedAttribute(committed('sess-1', 'm-turn-2'))).toBe('false')
 })
 
 test('an open reasoning block never leaks to another session', () => {
-  setThinkingOpen('sess-1', true)
-  expect(thinkingOpen('sess-1')).toBe(true)
-  expect(thinkingOpen('sess-2')).toBe(false)
+  setThinkingOpen('sess-1', LIVE_THINKING_BLOCK, true)
+  expect(thinkingOpen('sess-1', LIVE_THINKING_BLOCK)).toBe(true)
+  expect(thinkingOpen('sess-2', LIVE_THINKING_BLOCK)).toBe(false)
   expect(expandedAttribute(live('sess-2'))).toBe('false')
   expect(expandedAttribute(committed('sess-2', 'm-other'))).toBe('false')
+})
+
+test('the turn that commits takes the reasoning the reader had open while it streamed', () => {
+  const answer = 'm-answer'
+  // What the live toggle does while the answer streams.
+  setThinkingOpen('sess-1', LIVE_THINKING_BLOCK, true)
+  expect(expandedAttribute(live('sess-1'))).toBe('true')
+  // The live turn goes away as its answer commits: it hands its state to the block that replaces it.
+  handOffThinkingOpen(
+    'sess-1',
+    LIVE_THINKING_BLOCK,
+    thinkingOpen('sess-1', LIVE_THINKING_BLOCK),
+  )
+  expect(thinkingHandoff('sess-1')).toBeGreaterThan(0)
+  expect(takeThinkingHandoff('sess-1', answer)).toBe(true)
+  expect(expandedAttribute(committed('sess-1', answer))).toBe('true')
+
+  // Taken once, and the next run's reasoning starts collapsed instead of reopening itself.
+  expect(thinkingHandoff('sess-1')).toBe(0)
+  expect(thinkingOpen('sess-1', LIVE_THINKING_BLOCK)).toBe(false)
+  expect(takeThinkingHandoff('sess-1', 'm-next-step')).toBe(false)
+})
+
+test('a collapsed live turn hands nothing over, and the reader can still close what it left', () => {
+  handOffThinkingOpen('sess-1', LIVE_THINKING_BLOCK, false)
+  expect(thinkingHandoff('sess-1')).toBe(0)
+  expect(takeThinkingHandoff('sess-1', 'm-answer')).toBe(false)
+
+  // A handoff the reader overrides is dropped, so nothing reopens behind their back.
+  handOffThinkingOpen('sess-1', LIVE_THINKING_BLOCK, true)
+  expect(thinkingHandoff('sess-1')).toBeGreaterThan(0)
+  setThinkingOpen('sess-1', 'm-later', true)
+  expect(thinkingHandoff('sess-1')).toBe(0)
 })
 
 test('keyboard focus is handed from the live toggle to the committed one, once and only in its session', () => {

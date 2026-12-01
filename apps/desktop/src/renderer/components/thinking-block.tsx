@@ -1,15 +1,23 @@
 import { ChevronRight } from 'lucide-react'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import styles from './thinking-block.module.css'
 import {
   claimThinkingFocus,
+  handOffThinkingOpen,
+  LIVE_THINKING_BLOCK,
   releaseThinkingFocus,
   setThinkingOpen,
   subscribeThinkingOpen,
   takeThinkingFocus,
+  takeThinkingHandoff,
   thinkingFocusClaim,
+  thinkingHandoff,
   thinkingOpen,
 } from './thinking-state.ts'
+
+/** Before the first paint, so a block that takes over another's state never flashes collapsed. */
+const useBeforePaint =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 /** The element the keyboard is on, or none; a removed node leaves Chromium on `body`. */
 const nothingFocused = () =>
@@ -19,55 +27,74 @@ const nothingFocused = () =>
  * Collapsible reasoning block (`Thinking…` with live dot while active, `Thought` once complete).
  * Collapsed to a single header line by default so reasoning stays accessible without noise.
  *
- * Its open state lives per conversation (`thinking-state.ts`), so an answer that commits keeps the
- * block the reader opened open, and puts the keyboard focus back on its toggle.
+ * `blockId` is the message id, or `LIVE_THINKING_BLOCK` for the in-flight turn, so opening one
+ * turn's reasoning opens that turn alone. The live block hands its state to the committed message
+ * that replaces it (`thinking-state.ts`), which is also where the keyboard focus goes.
  */
 export function ThinkingBlock({
   text,
   active = false,
   sessionId,
+  blockId,
 }: {
   text: string
   active?: boolean
   sessionId: string
+  blockId: string
 }) {
-  const open = useSyncExternalStore(
+  const readOpen = () => thinkingOpen(sessionId, blockId)
+  const open = useSyncExternalStore(subscribeThinkingOpen, readOpen, readOpen)
+  const focusClaim = useSyncExternalStore(
     subscribeThinkingOpen,
-    () => thinkingOpen(sessionId),
-    () => thinkingOpen(sessionId),
+    () => thinkingFocusClaim(sessionId),
+    () => 0,
   )
-  const claim = useSyncExternalStore(
+  const handoff = useSyncExternalStore(
     subscribeThinkingOpen,
-    () => thinkingFocusClaim(sessionId),
-    () => thinkingFocusClaim(sessionId),
+    () => thinkingHandoff(sessionId),
+    () => 0,
   )
   const wrap = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const focused = useRef(false)
   const selfFocus = useRef(false)
+  const live = blockId === LIVE_THINKING_BLOCK
+  const openNow = useRef(open)
+  openNow.current = open
   const trimmed = text.trim()
 
-  useEffect(() => {
-    if (claim === 0 || !nothingFocused()) return
-    // Only the newest reasoning block of a conversation takes over: a committed answer comes
-    // before a live turn that is still drawing its own, and one toggle alone wins the claim.
-    let newest: Element | null = null
+  /** Whether this is the last reasoning block of its conversation on screen right now. */
+  const newest = () => {
+    let last: Element | null = null
     for (const node of document.querySelectorAll('[data-thinking-session]')) {
-      if (node.getAttribute('data-thinking-session') === sessionId)
-        newest = node
+      if (node.getAttribute('data-thinking-session') === sessionId) last = node
     }
-    if (newest !== wrap.current || !takeThinkingFocus(sessionId)) return
+    return last !== null && last === wrap.current
+  }
+
+  useBeforePaint(() => {
+    if (live || handoff === 0) return
+    // A committed answer comes before a live turn still drawing its own reasoning, so the newest
+    // block is the one that replaced the reasoning the reader had open.
+    if (!newest()) return
+    takeThinkingHandoff(sessionId, blockId)
+  }, [handoff, live, sessionId, blockId])
+
+  useBeforePaint(() => {
+    if (focusClaim === 0 || !nothingFocused() || !newest()) return
+    if (!takeThinkingFocus(sessionId)) return
     selfFocus.current = true
     button.current?.focus()
-  }, [claim, sessionId])
+  }, [focusClaim, sessionId])
 
-  useEffect(() => {
+  useBeforePaint(() => {
     return () => {
-      // The reader was on this toggle when the turn moved it to another block: claim the focus
-      // back so the block that replaces it picks it up instead of leaving the window focused.
+      // The turn moved this block's state or focus to another: hand both over instead of letting
+      // the reader's choice go with the removed toggle.
+      if (live) handOffThinkingOpen(sessionId, blockId, openNow.current)
       if (focused.current) claimThinkingFocus(sessionId)
     }
-  }, [sessionId])
+  }, [live, sessionId, blockId])
 
   if (!trimmed && !active) return null
 
@@ -99,7 +126,7 @@ export function ThinkingBlock({
           if (event.relatedTarget instanceof Node)
             releaseThinkingFocus(sessionId)
         }}
-        onClick={() => setThinkingOpen(sessionId, !open)}
+        onClick={() => setThinkingOpen(sessionId, blockId, !open)}
       >
         {active ? <span className={styles.liveDot} aria-hidden="true" /> : null}
         <span className={styles.label}>{active ? 'Thinking…' : 'Thought'}</span>

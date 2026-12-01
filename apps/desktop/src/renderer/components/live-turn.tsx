@@ -5,6 +5,7 @@ import type { LiveStreamState } from '../session/stream-state.ts'
 import styles from './live-turn.module.css'
 import { CodeBlock, httpLink, MessageLink } from './message.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
+import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
 
 /**
@@ -43,6 +44,7 @@ export function LiveStreamTurn({
           text={stream.thinking}
           active={stream.thinkingActive}
           sessionId={sessionId}
+          blockId={LIVE_THINKING_BLOCK}
         />
       ) : null}
       {stream.text ? (

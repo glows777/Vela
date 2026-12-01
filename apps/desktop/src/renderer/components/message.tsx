@@ -121,6 +121,7 @@ export function MessageView({
           text={message.thinking}
           active={false}
           sessionId={message.sessionId}
+          blockId={message.id}
         />
       ) : null}
       {message.text.trim() ? (

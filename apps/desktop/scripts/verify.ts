@@ -92,6 +92,18 @@ const openReasoningStep = {
   ].join('\n'),
   text: openReasoningAnswer,
 }
+const secondReasoningLine = 'A second turn reasons before it answers.'
+const secondReasoningAnswer = 'The second answer follows its own reasoning.'
+const secondReasoningStep = {
+  reasoning: [
+    secondReasoningLine,
+    ...Array.from(
+      { length: 40 },
+      (_, index) => `Second reasoning line ${index + 1} of the second turn.`,
+    ),
+  ].join('\n'),
+  text: secondReasoningAnswer,
+}
 
 /** A second enabled group, for the history gap a long disconnect leaves. */
 const gapProject = 'oc_gap'
@@ -240,6 +252,7 @@ await Bun.write(
       },
       // Journey 7: reasoning long enough to open while it streams, then an answer that commits.
       openReasoningStep,
+      secondReasoningStep,
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -1957,10 +1970,58 @@ const journeySeven = async (page: Page) => {
     true,
     `The committed reasoning toggle keeps the keyboard focus (focus is on ${focusedNow})`,
   )
+  await waitForIdle(page, sessionId)
+  await sendIn(page, 'Message Vela', 'Reason once more, then answer')
+  await main
+    .getByText(secondReasoningAnswer, { exact: true })
+    .waitFor({ timeout: 30_000 })
+  await waitForSessionState(
+    page,
+    alphaProject.id,
+    'Keep the reasoning open',
+    'done',
+  )
+
+  // Two turns of reasoning now sit in one conversation: opening one leaves the other alone (#637).
+  const turns = main.locator(
+    '[data-role="assistant"]:not([data-streaming]) [data-thinking-session]',
+  )
+  await turns.nth(1).waitFor({ timeout: 30_000 })
+  assert.equal(await turns.count(), 2, 'Both reasoning turns are on screen')
+  const firstToggle = turns
+    .nth(0)
+    .getByRole('button', { name: 'Thought', exact: true })
+  const secondToggle = turns
+    .nth(1)
+    .getByRole('button', { name: 'Thought', exact: true })
+  assert.equal(
+    await firstToggle.getAttribute('aria-expanded'),
+    'true',
+    'The turn whose reasoning was opened while it streamed is still the open one',
+  )
+  assert.equal(
+    await secondToggle.getAttribute('aria-expanded'),
+    'false',
+    'The turn that just answered starts collapsed',
+  )
+  await secondToggle.click()
+  assert.equal(await secondToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(
+    await firstToggle.getAttribute('aria-expanded'),
+    'true',
+    'Opening one turn of reasoning leaves the other exactly as it was',
+  )
+  await firstToggle.click()
+  assert.equal(await firstToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(
+    await secondToggle.getAttribute('aria-expanded'),
+    'true',
+    'Collapsing one turn of reasoning leaves the other exactly as it was',
+  )
   await noOverflow(page)
   await themes(page, 'journey-7')
   checks.push(
-    'Reasoning opened while an answer streams stays open, with the keyboard focus, when that answer commits into the conversation.',
+    'Reasoning opened while an answer streams stays open, with the keyboard focus, when that answer commits, and opening one turn of reasoning leaves the conversation other turns collapsed.',
   )
 }
 
