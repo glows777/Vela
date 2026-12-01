@@ -1294,6 +1294,107 @@ test('a resumed session shows custom messages the same way', async () => {
   expect(screen).not.toContain('Hidden context')
 })
 
+test('a folded turn shows paused reasoning and totals across sequential shell calls, then resumes reasoning', async () => {
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  let calls = 0
+  const t = createTestVela({
+    extensions: [
+      function gate(vela) {
+        vela.on('tool_call', async () => {
+          calls += 1
+          await (calls === 1 ? first.promise : second.promise)
+        })
+      },
+    ],
+    responses: [
+      fauxToolCall(
+        'bash',
+        { command: 'echo first' },
+        { reasoning: 'First plan' },
+      ),
+      fauxToolCall(
+        'bash',
+        { command: 'echo second' },
+        { reasoning: 'Second plan' },
+      ),
+      { reasoning: 'Consider the results', hang: true },
+    ],
+    allowPendingResponses: true,
+  })
+  const tui = await startTui(t)
+  await tui.started
+  try {
+    tui.submit('run two commands, then think')
+    await tui.until(() => calls === 1)
+    expect(tui.screen()).toMatch(/▸ Thought for \d+s, 1 shell command/)
+    first.resolve()
+    await tui.until(() => calls === 2)
+    expect(tui.screen()).toMatch(/▸ Thought for \d+s, 2 shell commands/)
+    expect(
+      t.eventsIn('tui').filter((event) => event.type === 'tool_finished'),
+    ).toHaveLength(1)
+    second.resolve()
+    await tui.until('▸ Thinking for')
+    expect(tui.screen()).toMatch(/▸ Thinking for \d+s, 2 shell commands/)
+    expect(tui.screen()).toMatch(/Thinking… \(Esc to interrupt\)/)
+    expect(tui.screen()).not.toContain('Running bash…')
+    expect(tui.screen()).not.toContain('Consider the results')
+    await t.runtime.stop('tui')
+    await waitTurnIdle(t, tui)
+    expect(tui.screen()).toMatch(/▾ Thought for \d+s, ran 2 shell commands/)
+  } finally {
+    first.resolve()
+    second.resolve()
+    await t.runtime.stop('tui')
+  }
+})
+
+test('the tool spinner waits for parallel siblings before returning to thinking', async () => {
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const t = createTestVela({
+    extensions: [
+      function gate(vela) {
+        for (const [name, release] of [
+          ['first', first.promise],
+          ['second', second.promise],
+        ] as const) {
+          vela.registerTool({
+            name,
+            description: 'Wait for a controlled release',
+            inputSchema: z.object({}),
+            executionMode: 'parallel',
+            execute: async () => {
+              await release
+              return 'released'
+            },
+          })
+        }
+      },
+    ],
+    responses: [
+      [fauxToolCall('gate_first', {}), fauxToolCall('gate_second', {})],
+      fauxHang(),
+    ],
+    allowPendingResponses: true,
+  })
+  const tui = await startTui(t)
+  await tui.started
+  try {
+    tui.submit('run two parallel calls')
+    await tui.viewportUntil('Running gate_second…')
+    second.resolve()
+    await tui.viewportUntil('Running gate_first…')
+    first.resolve()
+    await tui.viewportUntil('Thinking… (Esc to interrupt)')
+  } finally {
+    first.resolve()
+    second.resolve()
+    await t.runtime.stop('tui')
+  }
+})
+
 test('a running turn keeps its bash output folded; opening the turn shows it streaming with a live clock', async () => {
   const t = createTestVela({
     responses: [
@@ -1309,7 +1410,7 @@ test('a running turn keeps its bash output folded; opening the turn shows it str
   tui.submit('count')
   // While it runs the turn is one line and no output shows (the command line itself reads
   // `out$((1+1))`, so `out2` and `4` can only come from the output)
-  await tui.until('running 1 shell command')
+  await tui.until('▸ 1 shell command')
   expect(tui.screen()).not.toContain('out2')
   expect(tui.screen()).not.toContain('end4')
   // Opening the turn streams the partial output and a live clock

@@ -35,35 +35,54 @@ function toolKind(name: string): keyof TurnCounts {
 
 interface Part {
   kind: keyof TurnCounts
-  /** Past tense and present participle, as in `searched for` / `searching for` */
-  verb: [done: string, running: string]
+  verb: string
   noun: [one: string, many: string]
+  totalNoun: [one: string, many: string]
 }
 
 /** Claude Code's order: what was searched, read, listed, edited, then shell, MCP and other tools. */
 const PARTS: Part[] = [
   {
     kind: 'searched',
-    verb: ['searched for', 'searching for'],
+    verb: 'searched for',
     noun: ['pattern', 'patterns'],
+    totalNoun: ['search', 'searches'],
   },
-  { kind: 'read', verb: ['read', 'reading'], noun: ['file', 'files'] },
+  {
+    kind: 'read',
+    verb: 'read',
+    noun: ['file', 'files'],
+    totalNoun: ['file read', 'file reads'],
+  },
   {
     kind: 'listed',
-    verb: ['listed', 'listing'],
+    verb: 'listed',
     noun: ['directory', 'directories'],
+    totalNoun: ['directory listing', 'directory listings'],
   },
-  { kind: 'edited', verb: ['edited', 'editing'], noun: ['file', 'files'] },
+  {
+    kind: 'edited',
+    verb: 'edited',
+    noun: ['file', 'files'],
+    totalNoun: ['file edit', 'file edits'],
+  },
   {
     kind: 'shell',
-    verb: ['ran', 'running'],
+    verb: 'ran',
     noun: ['shell command', 'shell commands'],
+    totalNoun: ['shell command', 'shell commands'],
   },
-  { kind: 'mcp', verb: ['called', 'calling'], noun: ['MCP tool', 'MCP tools'] },
+  {
+    kind: 'mcp',
+    verb: 'called',
+    noun: ['MCP tool', 'MCP tools'],
+    totalNoun: ['MCP call', 'MCP calls'],
+  },
   {
     kind: 'other',
-    verb: ['called', 'calling'],
+    verb: 'called',
     noun: ['other tool', 'other tools'],
+    totalNoun: ['other tool call', 'other tool calls'],
   },
 ]
 
@@ -77,30 +96,31 @@ function thoughtDuration(ms: number): string {
 }
 
 /**
- * The fold line: `Thought for 12s, searched for 3 patterns, ran 2 shell commands`. While the turn runs the
- * verbs are present tense (`Thinking for 12s, running 2 shell commands`); zero counts are left out.
+ * The fold line: `Thought for 12s, searched for 3 patterns, ran 2 shell commands`. A running turn shows
+ * tool totals (`2 shell commands`); only active reasoning reads `Thinking`. Zero counts are left out.
  * `thoughtMs` is undefined when the turn did not think and 0 when it did but the duration is unknown,
  * which a replay of saved history cannot know.
  */
 export function foldSummary(
   counts: TurnCounts,
-  options: { running: boolean; thoughtMs?: number },
+  options: { running: boolean; thinking: boolean; thoughtMs?: number },
 ): string {
   const parts: string[] = []
   const { thoughtMs } = options
-  if (thoughtMs !== undefined)
+  if (thoughtMs !== undefined) {
+    const thought = options.thinking ? 'Thinking' : 'Thought'
     parts.push(
       thoughtMs === 0
-        ? options.running
-          ? 'Thinking'
-          : 'Thought'
-        : `${options.running ? 'Thinking' : 'Thought'} for ${thoughtDuration(thoughtMs)}`,
+        ? thought
+        : `${thought} for ${thoughtDuration(thoughtMs)}`,
     )
+  }
   for (const part of PARTS) {
     const count = counts[part.kind]
     if (!count) continue
-    const verb = part.verb[options.running ? 1 : 0]
-    parts.push(`${verb} ${count} ${count === 1 ? part.noun[0] : part.noun[1]}`)
+    const verb = options.running ? '' : `${part.verb} `
+    const noun = options.running ? part.totalNoun : part.noun
+    parts.push(`${verb}${count} ${count === 1 ? noun[0] : noun[1]}`)
   }
   return parts.join(', ')
 }
@@ -231,6 +251,7 @@ export class TurnFold implements Component {
       (this.thinkingSince === undefined ? 0 : Date.now() - this.thinkingSince)
     const summary = foldSummary(this.counts, {
       running: this.running,
+      thinking: this.thinkingSince !== undefined,
       // A live thought reads `for 1s` even when it took under a second; a replayed one has no duration
       thoughtMs: this.sawThinking
         ? this.timedThinking

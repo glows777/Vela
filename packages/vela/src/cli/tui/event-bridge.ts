@@ -122,7 +122,7 @@ export function handleRuntimeEventForTui(
         host.log.addTool(event.toolCallId, event.toolName, event.input)
       }
       host.log.startTool(event.toolCallId)
-      host.statusLine.set(`Running ${event.toolName}…`)
+      host.statusLine.startTool(event.toolCallId, event.toolName)
       break
     case 'tool_finished':
       host.log.settleTool(
@@ -132,6 +132,7 @@ export function handleRuntimeEventForTui(
         event.details,
         event.durationMs,
       )
+      host.statusLine.finishTool(event.toolCallId)
       break
     case 'auto_retry_start':
       host.log.markFailed()
@@ -212,6 +213,7 @@ export function handleRuntimeDeltaForTui(
   if (delta.sessionId !== activeSessionId) return
   if (delta.type === 'thinking_delta') {
     host.log.appendThinking(delta.delta)
+    host.statusLine.set('Thinking…')
   } else if (delta.type === 'text_delta') {
     host.log.appendText(delta.delta)
     host.statusLine.set('Answering…')

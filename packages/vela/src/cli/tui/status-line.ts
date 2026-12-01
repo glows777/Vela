@@ -14,6 +14,7 @@ export class StatusLine {
   private loader?: Loader
   /** Ends a retry's status line when its backoff does: the attempt is in flight again */
   private retryTimer?: ReturnType<typeof setTimeout>
+  private readonly activeTools = new Map<string, string>()
 
   constructor(
     private readonly tui: TuiAltScreen,
@@ -22,6 +23,7 @@ export class StatusLine {
 
   /** Show the line, starting its spinner if this is the first message of a run */
   start(message: string): void {
+    this.activeTools.clear()
     if (!this.loader) {
       this.loader = new Loader(
         this.tui,
@@ -43,7 +45,19 @@ export class StatusLine {
     )
   }
 
+  startTool(id: string, name: string): void {
+    this.activeTools.set(id, name)
+    this.set(`Running ${name}…`)
+  }
+
+  finishTool(id: string): void {
+    if (!this.activeTools.delete(id)) return
+    const name = [...this.activeTools.values()].at(-1)
+    this.set(name ? `Running ${name}…` : 'Thinking…')
+  }
+
   stop(): void {
+    this.activeTools.clear()
     this.clearRetry()
     this.loader?.stop()
     this.loader = undefined
