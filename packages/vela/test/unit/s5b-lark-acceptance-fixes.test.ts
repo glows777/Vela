@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { z } from 'zod'
 import { openDatabase } from '../../src/db/index.ts'
@@ -14,9 +14,10 @@ import {
   type LarkMessageEvent,
   type LarkTransport,
 } from '../../src/lark/index.ts'
-import { loadProgressCard } from '../../src/lark/runtime-progress-recovery.ts'
-import { getChannelAdapterStateStore } from '../../src/runtime/channel-state.ts'
-import type { ChannelAdapter } from '../../src/runtime/channels.ts'
+import type {
+  ChannelAdapter,
+  ChannelAdapterContext,
+} from '../../src/runtime/channels.ts'
 import { OutboxDispatcher } from '../../src/runtime/outbox.ts'
 import { VelaRuntimeEngine } from '../../src/runtime/runtime.ts'
 import { createRuntime } from '../../src/runtime-sdk.ts'
@@ -718,64 +719,118 @@ test('#642: !timers omits completed timers and displays schedule, deployment tim
 test('#643: topic progress card finalizes on restart after mid-delivery crash without duplicate replies', async () => {
   const dir = makeTempDir()
   const dbPath = join(dir, 'vela.db')
-  const sharedLedger = {
-    visible: [] as Array<{ messageId: string; text: string; uuid?: string }>,
-    byUuid: new Map<string, { messageId: string; createTime: string }>(),
-  }
-  const fake1 = createFakeTransport({}, sharedLedger)
+  const ledgerPath = join(dir, 'ledger.jsonl')
+  const dedupePath = join(dir, 'reply-dedupe.json')
+  const repoRoot = resolve(import.meta.dir, '../../../..')
+  const workerScript = join(dir, 'crash-worker.ts')
 
-  let releaseDelivery!: () => void
-  const deliveryBlocked = new Promise<void>((resolve) => {
-    releaseDelivery = resolve
-  })
-  let replyAttempted!: () => void
-  const replyReachedTransport = new Promise<void>((resolve) => {
-    replyAttempted = resolve
-  })
+  writeFileSync(
+    workerScript,
+    `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { Readable } from 'node:stream'
+import { openDatabase } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/db/index.ts'))}
+import { createVelaAgentDriver } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/driver/runtime-adapter.ts'))}
+import { createLarkChannelAdapter } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/lark/index.ts'))}
+import { VelaRuntimeEngine } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/runtime/runtime.ts'))}
+import { silentLogger } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/shared/logger.ts'))}
+import { createFauxModel, fauxText } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/testing/core/index.ts'))}
 
-  const transport1: LarkTransport = {
-    ...fake1.transport,
-    reply: async (messageId, text, uuid) => {
-      await fake1.transport.reply(messageId, text, uuid)
-      replyAttempted()
-      // Simulate SIGKILL between Feishu accepting the reply and SQLite committing receipt.
-      await deliveryBlocked
-      throw new Error('simulated crash mid-commit')
-    },
-  }
+const mode = process.argv[2]
+const dir = process.argv[3]
+const dbPath = process.argv[4]
+const ledgerPath = process.argv[5]
+const dedupePath = process.argv[6]
 
-  const db1 = openDatabase({ path: dbPath })
-  const engine1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
-  engine1.registerDriver(
-    createVelaAgentDriver({
-      db: db1,
-      agentDir: dir,
-      blobs: engine1.blobs,
-      environments: engine1.environments,
-      defaultModel: createFauxModel({
-        responses: [fauxText('Recovered final reply')],
-      }),
+function record(entry) {
+  appendFileSync(ledgerPath, JSON.stringify({ ...entry, phase: mode, ts: Date.now() }) + '\\n')
+}
+
+let onMessage
+let cardSeq = 0
+let rxSeq = 0
+let replySeq = 0
+const transport = {
+  async start(msgHandler) {
+    onMessage = msgHandler
+  },
+  stop() {},
+  async getBotId() { return 'ou_bot' },
+  async getSenderName() { return 'Liam' },
+  async listMessages() { return [] },
+  async listTopicMessages() { return { items: [] } },
+  async searchMessages() { return { items: [] } },
+  async getResource() { return Readable.from([]) },
+  async forward(messageId) { return { messageId: 'fwd_' + messageId, createTime: String(Date.now()) } },
+  async send() { return { messageId: 'om_send_' + Date.now(), createTime: String(Date.now()) } },
+  async reply(messageId, text, uuid) {
+    const dedupe = existsSync(dedupePath) ? JSON.parse(readFileSync(dedupePath, 'utf8')) : {}
+    if (!uuid || !dedupe[uuid]) {
+      replySeq += 1
+      const outId = 'reply_ledger_' + replySeq
+      if (uuid) {
+        dedupe[uuid] = { messageId: outId, createTime: String(Date.now()) }
+        writeFileSync(dedupePath, JSON.stringify(dedupe))
+      }
+      record({ op: 'reply', messageId, text, uuid, externalMessageId: outId })
+    }
+    const entry = uuid ? dedupe[uuid] : { messageId: 'reply_unkeyed', createTime: String(Date.now()) }
+    if (mode === 'crash') {
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline) {
+        const hasCard = db.get("SELECT key FROM kv_meta WHERE key LIKE 'channel_state:lark:progress_card:%'")
+        if (hasCard) break
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      console.log('READY_TO_CRASH')
+      await new Promise(() => {})
+    }
+    return { messageId: entry.messageId, createTime: entry.createTime }
+  },
+  async startTopic() { return { messageId: 'om_topic', rootId: 'om_root_crash', threadId: 'omt_crash', createTime: String(Date.now()) } },
+  async sendFile() { return { messageId: 'om_file', createTime: String(Date.now()) } },
+  async sendCard(chatId, card, replyToId) {
+    const id = 'card_' + mode + '_' + (++cardSeq)
+    record({ op: 'sendCard', id, chatId, replyToId, header: card.header?.title?.content, hasStop: JSON.stringify(card).includes('"action":"stop"') })
+    return id
+  },
+  async patchCard(messageId, card) {
+    record({
+      op: 'patchCard',
+      messageId,
+      header: card.header?.title?.content,
+      hasButtons: card.body?.elements?.some((el) => el.tag === 'column_set') ?? false,
+    })
+  },
+  async addReaction(messageId, emoji) {
+    const id = 'rx_' + mode + '_' + (++rxSeq)
+    record({ op: 'addReaction', messageId, emoji, id })
+    return id
+  },
+  async removeReaction(messageId, reactionId) {
+    record({ op: 'removeReaction', messageId, reactionId })
+  },
+}
+
+const db = openDatabase({ path: dbPath })
+const engine = new VelaRuntimeEngine({ db, agentDir: dir })
+engine.registerDriver(
+  createVelaAgentDriver({
+    db,
+    agentDir: dir,
+    blobs: engine.blobs,
+    environments: engine.environments,
+    defaultModel: createFauxModel({
+      responses: mode === 'crash' ? [fauxText('Recovered final reply')] : [],
     }),
-  )
-  const project = engine1.projects.create({
-    name: 'oc_group',
-    cwd: dir,
-    hubSessionId: true,
-  })
-  const topic = engine1.sessions.create({
-    projectId: project.id,
-    kind: 'topic',
-    name: 'Crash Topic',
-  })
-  engine1.bindings.upsert({
-    channel: 'lark',
-    externalId: 'oc_group',
-    threadId: null,
-    kind: 'group',
-    projectId: project.id,
-    enabled: true,
-  })
-  engine1.bindings.upsert({
+  }),
+)
+
+if (mode === 'crash') {
+  const project = engine.projects.create({ name: 'oc_group', cwd: dir, hubSessionId: true })
+  const topic = engine.sessions.create({ projectId: project.id, kind: 'topic', name: 'Crash Topic' })
+  engine.bindings.upsert({ channel: 'lark', externalId: 'oc_group', threadId: null, kind: 'group', projectId: project.id, enabled: true })
+  engine.bindings.upsert({
     channel: 'lark',
     externalId: 'oc_group',
     threadId: 'omt_crash',
@@ -785,127 +840,159 @@ test('#643: topic progress card finalizes on restart after mid-delivery crash wi
     enabled: true,
     config: { rootId: 'om_root_crash' },
   })
-  const adapter1 = createLarkChannelAdapter({
-    appId: 'ou_bot',
-    owners: ['ou_alice'],
-    chats: ['oc_group'],
-    transport: transport1,
-    logger: silentLogger,
-  })
-  await engine1.registerChannel(adapter1)
+}
 
-  fake1.deliver(
-    larkMsg({
+const adapter = createLarkChannelAdapter({
+  appId: 'ou_bot',
+  owners: ['ou_alice'],
+  chats: ['oc_group'],
+  transport,
+  logger: silentLogger,
+})
+await engine.registerChannel(adapter)
+
+if (mode === 'crash') {
+  onMessage({
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_alice' } },
+    message: {
       message_id: 'om_topic_prompt',
-      thread_id: 'omt_crash',
       root_id: 'om_root_crash',
+      thread_id: 'omt_crash',
+      chat_id: 'oc_group',
+      chat_type: 'group',
+      message_type: 'text',
+      create_time: String(Date.now()),
       content: JSON.stringify({ text: 'Give short reply' }),
       mentions: [],
-    }),
-  )
-
-  await replyReachedTransport
-  await waitFor(
-    () =>
-      fake1.cards.length === 1 &&
-      fake1.reactions.some((r) => r.messageId === 'om_topic_prompt'),
-    'topic progress card and OnIt reaction posted before crash',
-  )
-
-  const outboxRow = db1.get<{ id: string; run_id: string | null }>(
-    `SELECT id, run_id FROM outbox WHERE session_id = ? AND kind = 'reply' LIMIT 1`,
-    topic.id,
-  )!
-  expect(outboxRow.run_id).toBeTruthy()
-  const cardIdBeforeCrash = fake1.cards[0]!.id
-
-  // Simulate sudden SIGKILL while outbox is still 'sending' and card is persisted
-  db1.close()
-  releaseDelivery()
-  await Bun.sleep(20)
-
-  // Restart into a fresh engine + adapter using the same DB and shared provider ledger
-  const fake2 = createFakeTransport(
-    { om_root_crash: 'omt_crash' },
-    sharedLedger,
-  )
-  const db2 = openDatabase({ path: dbPath })
-  cleanups.push(() => db2.close())
-  // Simulate a dead previous PID lease in kv_meta (since both engines run in one test PID)
-  db2.run(
-    `UPDATE kv_meta SET value_json = ? WHERE key = ?`,
-    JSON.stringify('proc:999999:dead'),
-    `outbox_lease:${outboxRow.id}`,
-  )
-  const engine2 = new VelaRuntimeEngine({ db: db2, agentDir: dir })
-  cleanups.push(() => engine2.dispose())
-  engine2.registerDriver(
-    createVelaAgentDriver({
-      db: db2,
-      agentDir: dir,
-      blobs: engine2.blobs,
-      environments: engine2.environments,
-      defaultModel: createFauxModel({ responses: [] }),
-    }),
-  )
-
-  let adapter2Ctx!: Parameters<ChannelAdapter['start']>[0]
-  const baseAdapter2 = createLarkChannelAdapter({
-    appId: 'ou_bot',
-    owners: ['ou_alice'],
-    chats: ['oc_group'],
-    transport: fake2.transport,
-    logger: silentLogger,
-  })
-  const adapter2: ChannelAdapter = {
-    name: baseAdapter2.name,
-    description: baseAdapter2.description,
-    start: async (ctx) => {
-      adapter2Ctx = ctx
-      await baseAdapter2.start(ctx)
     },
-    stop: () => baseAdapter2.stop(),
-    deliver: (msg) => baseAdapter2.deliver(msg),
-    onDeliverySettled: (info) => baseAdapter2.onDeliverySettled?.(info),
-    status: () => baseAdapter2.status(),
+  })
+  await new Promise(() => {})
+} else {
+  await engine.recover()
+  const deadline = Date.now() + 8000
+  while (Date.now() < deadline) {
+    const remaining = db.get("SELECT key FROM kv_meta WHERE key LIKE 'channel_state:lark:progress_card:%'")
+    const lines = existsSync(ledgerPath)
+      ? readFileSync(ledgerPath, 'utf8').trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l))
+      : []
+    const patchedFinished = lines.some((l) => l.phase === 'recover' && l.op === 'patchCard' && l.header === 'Finished')
+    const hasDone = lines.some((l) => l.phase === 'recover' && l.op === 'addReaction' && l.emoji === 'DONE')
+    const outboxSent = db.get("SELECT external_message_id FROM outbox WHERE kind = 'reply' AND status = 'sent' LIMIT 1")
+    if (!remaining && patchedFinished && hasDone && outboxSent) break
+    await new Promise((r) => setTimeout(r, 25))
   }
-
-  await engine2.registerChannel(adapter2)
-  await engine2.recover()
-
-  await waitFor(
-    () =>
-      fake2.patches.some((p) => p.messageId === cardIdBeforeCrash) &&
-      sharedLedger.visible.some((s) =>
-        s.text.includes('Recovered final reply'),
-      ),
-    'restarted daemon settles outbox and finalizes stale progress card',
+  await engine.dispose()
+  db.close()
+  process.exit(0)
+}
+`,
   )
 
-  const terminalPatch = fake2.patches.find(
-    (p) => p.messageId === cardIdBeforeCrash,
-  )!
-  expect(terminalPatch.card.header.title.content).toBe('Finished')
-  expect(
-    terminalPatch.card.body.elements.every((el) => el.tag !== 'column_set'),
-  ).toBe(true)
-  expect(fake2.reactions.some((r) => r.emoji === 'DONE')).toBe(true)
+  const procA = Bun.spawn(
+    [
+      process.execPath,
+      'run',
+      workerScript,
+      'crash',
+      dir,
+      dbPath,
+      ledgerPath,
+      dedupePath,
+    ],
+    { stdout: 'pipe', stderr: 'pipe' },
+  )
+  cleanups.push(() => {
+    try {
+      procA.kill('SIGKILL')
+    } catch {}
+  })
 
-  // Shared provider ledger proves exactly one visible reply and preserved receipt across crash+restart
-  expect(sharedLedger.visible).toHaveLength(1)
-  expect(sharedLedger.visible[0]?.text).toContain('Recovered final reply')
-  const settledOutbox = db2.get<{ external_message_id: string | null }>(
-    'SELECT external_message_id FROM outbox WHERE id = ?',
-    outboxRow.id,
+  const reader = procA.stdout.getReader()
+  const decoder = new TextDecoder()
+  let outA = ''
+  const readyDeadline = Date.now() + 10_000
+  while (!outA.includes('READY_TO_CRASH') && Date.now() < readyDeadline) {
+    const chunk = await reader.read()
+    if (chunk.done) break
+    outA += decoder.decode(chunk.value)
+  }
+  expect(outA).toContain('READY_TO_CRASH')
+
+  procA.kill('SIGKILL')
+  await procA.exited
+
+  const procB = Bun.spawn(
+    [
+      process.execPath,
+      'run',
+      workerScript,
+      'recover',
+      dir,
+      dbPath,
+      ledgerPath,
+      dedupePath,
+    ],
+    { stdout: 'pipe', stderr: 'pipe' },
+  )
+  cleanups.push(() => {
+    try {
+      procB.kill('SIGKILL')
+    } catch {}
+  })
+  const exitB = await procB.exited
+  expect(exitB).toBe(0)
+
+  const ledger = readFileSync(ledgerPath, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+
+  const replies = ledger.filter((e) => e.op === 'reply')
+  expect(replies).toHaveLength(1)
+  expect(String(replies[0]?.text)).toContain('Recovered final reply')
+
+  const cards = ledger.filter((e) => e.op === 'sendCard')
+  expect(cards).toHaveLength(1)
+  expect(cards[0]?.hasStop).toBe(true)
+  const cardId = String(cards[0]?.id)
+
+  const cardPatches = ledger.filter(
+    (e) => e.op === 'patchCard' && e.messageId === cardId,
+  )
+  expect(cardPatches.length).toBeGreaterThanOrEqual(1)
+  expect(cardPatches[cardPatches.length - 1]?.header).toBe('Finished')
+  expect(cardPatches[cardPatches.length - 1]?.hasButtons).toBe(false)
+  expect(
+    cardPatches.some((e) => e.phase === 'recover' && e.header !== 'Finished'),
+  ).toBe(false)
+
+  expect(
+    ledger.some(
+      (e) => e.op === 'removeReaction' && e.messageId === 'om_topic_prompt',
+    ),
+  ).toBe(true)
+  expect(
+    ledger.some(
+      (e) =>
+        e.op === 'addReaction' &&
+        e.messageId === 'om_topic_prompt' &&
+        e.emoji === 'DONE',
+    ),
+  ).toBe(true)
+
+  const dbCheck = openDatabase({ path: dbPath })
+  cleanups.push(() => dbCheck.close())
+  const settledOutbox = dbCheck.get<{ external_message_id: string | null }>(
+    `SELECT external_message_id FROM outbox WHERE kind = 'reply' LIMIT 1`,
   )
   expect(settledOutbox?.external_message_id).toBe('reply_ledger_1')
-
-  const stateStore = getChannelAdapterStateStore(adapter2Ctx)
-  await waitFor(
-    () => loadProgressCard(stateStore, outboxRow.run_id!) === undefined,
-    'persisted progress card cleaned up from kv_meta',
-  )
-})
+  expect(
+    dbCheck.get(
+      `SELECT key FROM kv_meta WHERE key LIKE 'channel_state:lark:progress_card:%'`,
+    ),
+  ).toBeUndefined()
+}, 20_000)
 
 test('#643: startup reconciliation retires stale cards when run is already stopped or outbox already sent, and resumes mid-run card without duplicating', async () => {
   const dir = makeTempDir()
@@ -1380,13 +1467,17 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
 
   const fake2 = createFakeTransport()
   let patchFailsRemaining = 3
+  let retryPatchCalls = 0
   const origPatch = fake2.transport.patchCard
   const transportRetry: LarkTransport = {
     ...fake2.transport,
     patchCard: async (messageId, card) => {
-      if (messageId === 'card_retry' && patchFailsRemaining > 0) {
-        patchFailsRemaining--
-        throw new Error('transient rate limit')
+      if (messageId === 'card_retry') {
+        retryPatchCalls++
+        if (patchFailsRemaining > 0) {
+          patchFailsRemaining--
+          throw new Error('transient rate limit')
+        }
       }
       return origPatch(messageId, card)
     },
@@ -1415,19 +1506,58 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
   await engine2.registerChannel(adapter2)
   await engine2.recover()
 
-  // Wait longer than [1000, 2000] retry delays or check right after recovery:
-  // Actually use short direct verification on DB receipt retention after failure
-  await Bun.sleep(50)
+  // Wait until ALL 3 attempts (initial + [1000, 2000] retries) have completed and failed
+  await waitFor(
+    () => {
+      const row = db2.get<{ value_json: string }>(
+        'SELECT value_json FROM kv_meta WHERE key = ?',
+        'channel_state:lark:progress_card:run_retry',
+      )
+      if (!row) return false
+      const parsed = JSON.parse(row.value_json) as {
+        reconcileAttempts?: number
+      }
+      return retryPatchCalls === 3 && parsed.reconcileAttempts === 1
+    },
+    'all 3 retry attempts exhausted and backoff state persisted',
+    10_000,
+  )
+
   // Disabled topic card was NOT patched or reacted to
   expect(fake2.patches.some((p) => p.messageId === 'card_disabled')).toBe(false)
   expect(fake2.reactions.some((r) => r.messageId === 'om_dis')).toBe(false)
-  // While card_retry is retrying/failing, its kv_meta receipt is still retained
-  expect(
-    db2.get(
-      'SELECT key FROM kv_meta WHERE key = ?',
-      'channel_state:lark:progress_card:run_retry',
-    ),
-  ).toBeTruthy()
+
+  // Receipt is retained with cross-pass backoff; immediate recover() does NOT hammer patchCard
+  const retainedRow = db2.get<{ value_json: string }>(
+    'SELECT value_json FROM kv_meta WHERE key = ?',
+    'channel_state:lark:progress_card:run_retry',
+  )!
+  const retainedState = JSON.parse(retainedRow.value_json) as {
+    reconcileAttempts?: number
+    nextRetryAt?: number
+  }
+  expect(retainedState.reconcileAttempts).toBe(1)
+  expect(retainedState.nextRetryAt).toBeGreaterThan(Date.now())
+  await engine2.recover()
+  await Bun.sleep(50)
+  expect(retryPatchCalls).toBe(3)
+
+  // Once backoff expires and transport succeeds, next recovery pass patches and deletes receipt
+  db2.run(
+    'UPDATE kv_meta SET value_json = ? WHERE key = ?',
+    JSON.stringify({ ...retainedState, nextRetryAt: Date.now() - 1 }),
+    'channel_state:lark:progress_card:run_retry',
+  )
+  await engine2.recover()
+  await waitFor(
+    () =>
+      retryPatchCalls === 4 &&
+      !db2.get(
+        'SELECT key FROM kv_meta WHERE key = ?',
+        'channel_state:lark:progress_card:run_retry',
+      ),
+    'card_retry succeeds after backoff and deletes receipt',
+  )
 
   // Legacy UTC timer formats next run in deployment timezone (Asia/Shanghai)
   const legacyFollowup = engine2.timers.createFollowup({
@@ -1447,7 +1577,7 @@ test('Codex R1 regressions: disabled bindings skipped, transient patch failure r
   expect(shortcutOut.text).toContain(legacyFollowup.id)
   expect(shortcutOut.text).toContain('(UTC)')
   expect(shortcutOut.text).toContain('next: 2099-03-04 09:02 (Asia/Shanghai)')
-})
+}, 15_000)
 
 test('Codex R1 regressions: DM chooser card stays standalone, non-inline steer retires as Queued, single live finalizer writer, and reattached card publishes fresh Stop token', async () => {
   const dir = makeTempDir()
@@ -1711,3 +1841,839 @@ test('Codex R1 regressions: reattached running card publishes fresh Stop token a
     'reattached card stops via republished Stop button',
   )
 })
+
+test('Codex R2 regressions: disabled group skips resumed card writes, shutdown saves late card receipt, DB lock preserves Stop button, and !timers uses invoking channel timezone', async () => {
+  // 1. Disabled root group skips resumed child topic card/reaction writes
+  const dir1 = makeTempDir()
+  const dbPath1 = join(dir1, 'vela.db')
+  const dbInit1 = openDatabase({ path: dbPath1 })
+  const engInit1 = new VelaRuntimeEngine({ db: dbInit1, agentDir: dir1 })
+  const proj1 = engInit1.projects.create({
+    name: 'oc_group_dis',
+    cwd: dir1,
+    hubSessionId: true,
+  })
+  const topicDis = engInit1.sessions.create({
+    projectId: proj1.id,
+    kind: 'topic',
+    name: 'Disabled Root Topic',
+  })
+  engInit1.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group_dis',
+    threadId: null,
+    kind: 'group',
+    projectId: proj1.id,
+    enabled: false,
+  })
+  engInit1.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group_dis',
+    threadId: 'omt_dis_child',
+    kind: 'group',
+    projectId: proj1.id,
+    sessionId: topicDis.id,
+    enabled: true,
+    config: { rootId: 'om_root_dis_child' },
+  })
+  const now1 = new Date().toISOString()
+  dbInit1.run(
+    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, updated_at)
+     VALUES ('run_dis_child', ?, ?, 'user', 'running', ?, ?)`,
+    topicDis.id,
+    proj1.id,
+    now1,
+    now1,
+  )
+  dbInit1.run(
+    `INSERT INTO vela_messages (id, session_id, run_id, seq, kind, role, content_json, include_in_context, created_at)
+     VALUES ('msg_dis_u', ?, 'run_dis_child', 1, 'message', 'user', ?, 1, ?)`,
+    topicDis.id,
+    JSON.stringify({ role: 'user', content: 'resume disabled group' }),
+    now1,
+  )
+  dbInit1.run(
+    `UPDATE sessions SET leaf_message_id = 'msg_dis_u', state = 'running', updated_at = ? WHERE id = ?`,
+    now1,
+    topicDis.id,
+  )
+  dbInit1.run(
+    `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)`,
+    'channel_state:lark:progress_card:run_dis_child',
+    JSON.stringify({
+      runId: 'run_dis_child',
+      sessionId: topicDis.id,
+      externalChatId: 'oc_group_dis',
+      cardMessageId: 'card_dis_child',
+      triggerMessageId: 'om_dis_child_1',
+      reactionId: 'rx_dis_child_1',
+      startedAt: Date.now() - 1000,
+    }),
+    now1,
+  )
+  await engInit1.dispose()
+  dbInit1.close()
+
+  const fakeDis = createFakeTransport()
+  const dbRes1 = openDatabase({ path: dbPath1 })
+  cleanups.push(() => dbRes1.close())
+  const engRes1 = new VelaRuntimeEngine({ db: dbRes1, agentDir: dir1 })
+  cleanups.push(() => engRes1.dispose())
+  let disReplyRan = false
+  engRes1.registerDriver(
+    createVelaAgentDriver({
+      db: dbRes1,
+      agentDir: dir1,
+      blobs: engRes1.blobs,
+      environments: engRes1.environments,
+      defaultModel: createFauxModel({
+        responses: [
+          () => {
+            disReplyRan = true
+            return fauxText('Completed quietly')
+          },
+        ],
+      }),
+    }),
+  )
+  const adapterDis = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: [],
+    transport: fakeDis.transport,
+    logger: silentLogger,
+  })
+  await engRes1.registerChannel(adapterDis)
+  await engRes1.recover()
+  await waitFor(() => disReplyRan, 'disabled group resumed run completed')
+  await Bun.sleep(50)
+  expect(fakeDis.cards).toHaveLength(0)
+  expect(fakeDis.patches).toHaveLength(0)
+  expect(fakeDis.reactions).toHaveLength(0)
+
+  // 2. Receipt persistence failure (SQLite ABORT trigger) must NOT invalidate live Stop token or reaction
+  const dir2 = makeTempDir()
+  const fakeLock = createFakeTransport({ om_root_lock: 'omt_lock' })
+  const dbLock = openDatabase({ path: join(dir2, 'vela.db') })
+  cleanups.push(() => dbLock.close())
+  dbLock.run(
+    `CREATE TRIGGER block_progress_card_insert BEFORE INSERT ON kv_meta
+     WHEN NEW.key LIKE 'channel_state:lark:progress_card:%'
+     BEGIN
+       SELECT RAISE(ABORT, 'SQLITE_BUSY');
+     END`,
+  )
+  dbLock.run(
+    `CREATE TRIGGER block_progress_card_update BEFORE UPDATE ON kv_meta
+     WHEN NEW.key LIKE 'channel_state:lark:progress_card:%'
+     BEGIN
+       SELECT RAISE(ABORT, 'SQLITE_BUSY');
+     END`,
+  )
+  const engLock = new VelaRuntimeEngine({ db: dbLock, agentDir: dir2 })
+  cleanups.push(() => engLock.dispose())
+  let lockToolStarted = false
+  let releaseLockTool!: () => void
+  const lockToolWait = new Promise<void>((r) => {
+    releaseLockTool = r
+  })
+  engLock.registerDriver(
+    createVelaAgentDriver({
+      db: dbLock,
+      agentDir: dir2,
+      blobs: engLock.blobs,
+      environments: engLock.environments,
+      tools: [
+        {
+          name: 'hold_lock_tool',
+          description: 'Hold run open during DB lock test',
+          inputSchema: z.object({}),
+          execute: async (_in, ctx) => {
+            lockToolStarted = true
+            ctx?.signal?.addEventListener('abort', () => releaseLockTool(), {
+              once: true,
+            })
+            await lockToolWait
+            return { text: 'done' }
+          },
+        },
+      ],
+      defaultModel: createFauxModel({
+        responses: [() => fauxToolCall('hold_lock_tool', {})],
+      }),
+    }),
+  )
+  const projLock = engLock.projects.create({
+    name: 'oc_lock',
+    cwd: dir2,
+    hubSessionId: true,
+  })
+  const topicLock = engLock.sessions.create({
+    projectId: projLock.id,
+    kind: 'topic',
+    name: 'Lock Topic',
+  })
+  engLock.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_lock',
+    threadId: null,
+    kind: 'group',
+    projectId: projLock.id,
+    enabled: true,
+  })
+  engLock.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_lock',
+    threadId: 'omt_lock',
+    kind: 'group',
+    projectId: projLock.id,
+    sessionId: topicLock.id,
+    enabled: true,
+    config: { rootId: 'om_root_lock' },
+  })
+  const adapterLock = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_lock'],
+    transport: fakeLock.transport,
+    logger: silentLogger,
+  })
+  await engLock.registerChannel(adapterLock)
+  fakeLock.deliver(
+    larkMsg({
+      chat_id: 'oc_lock',
+      message_id: 'om_lock_1',
+      thread_id: 'omt_lock',
+      root_id: 'om_root_lock',
+      content: JSON.stringify({ text: 'start under lock' }),
+      mentions: [],
+    }),
+  )
+  await waitFor(
+    () =>
+      lockToolStarted &&
+      fakeLock.cards.length === 1 &&
+      fakeLock.reactions.some((r) => r.messageId === 'om_lock_1'),
+    'card and reaction succeeded even when receipt write threw SQLITE_BUSY',
+  )
+  const lockStopBtn = fakeLock.cards[0]!.card.body.elements.flatMap(
+    (el) => el.columns ?? [],
+  )
+    .flatMap((col) => col.elements ?? [])
+    .flatMap((btn) => btn.behaviors ?? [])
+    .find(
+      (b) =>
+        b.type === 'callback' &&
+        (b.value as { action?: string })?.action === 'stop',
+    )!
+  const lockStopResp = fakeLock.action({
+    operator: { open_id: 'ou_alice' },
+    context: { open_chat_id: 'oc_lock' },
+    action: { value: lockStopBtn.value },
+  })
+  expect(lockStopResp?.toast?.content).toBe('Stopping the current run.')
+  await waitFor(
+    () =>
+      fakeLock.patches.some(
+        (p) =>
+          p.messageId === fakeLock.cards[0]!.id &&
+          p.card.header.title.content === 'Stopped',
+      ) &&
+      fakeLock.reactions.some(
+        (r) => r.messageId === 'om_lock_1' && r.removed === true,
+      ),
+    'Stop card and OnIt cleanup completed cleanly despite kv_meta failure',
+  )
+
+  // 3. In-flight sendCard completing during adapter.stop() persists progress_card receipt
+  const dir3 = makeTempDir()
+  const fakeStop = createFakeTransport({ om_root_late: 'omt_late' })
+  let sendStarted!: () => void
+  const sendStartedPromise = new Promise<void>((r) => {
+    sendStarted = r
+  })
+  let resolveLateSend!: (id: string) => void
+  const lateSendTransport: LarkTransport = {
+    ...fakeStop.transport,
+    sendCard: () => {
+      sendStarted()
+      return new Promise<string>((resolve) => {
+        resolveLateSend = resolve
+      })
+    },
+  }
+  const dbStop = openDatabase({ path: join(dir3, 'vela.db') })
+  cleanups.push(() => dbStop.close())
+  const engStop = new VelaRuntimeEngine({ db: dbStop, agentDir: dir3 })
+  cleanups.push(() => engStop.dispose())
+  let lateToolStarted = false
+  let releaseLateTool!: () => void
+  const lateToolWait = new Promise<void>((r) => {
+    releaseLateTool = r
+  })
+  engStop.registerDriver(
+    createVelaAgentDriver({
+      db: dbStop,
+      agentDir: dir3,
+      blobs: engStop.blobs,
+      environments: engStop.environments,
+      tools: [
+        {
+          name: 'hold_late_send',
+          description: 'Hold run open during late card stop test',
+          inputSchema: z.object({}),
+          execute: async (_in, ctx) => {
+            lateToolStarted = true
+            ctx?.signal?.addEventListener('abort', () => releaseLateTool(), {
+              once: true,
+            })
+            await lateToolWait
+            return { text: 'done' }
+          },
+        },
+      ],
+      defaultModel: createFauxModel({
+        responses: [() => fauxToolCall('hold_late_send', {})],
+      }),
+    }),
+  )
+  const projStop = engStop.projects.create({
+    name: 'oc_late',
+    cwd: dir3,
+    hubSessionId: true,
+  })
+  const topicStop = engStop.sessions.create({
+    projectId: projStop.id,
+    kind: 'topic',
+    name: 'Late Send Topic',
+  })
+  engStop.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_late',
+    threadId: null,
+    kind: 'group',
+    projectId: projStop.id,
+    enabled: true,
+  })
+  engStop.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_late',
+    threadId: 'omt_late',
+    kind: 'group',
+    projectId: projStop.id,
+    sessionId: topicStop.id,
+    enabled: true,
+    config: { rootId: 'om_root_late' },
+  })
+  const adapterLateStop = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_late'],
+    transport: lateSendTransport,
+    logger: silentLogger,
+  })
+  await engStop.registerChannel(adapterLateStop)
+  fakeStop.deliver(
+    larkMsg({
+      chat_id: 'oc_late',
+      message_id: 'om_late_1',
+      thread_id: 'omt_late',
+      root_id: 'om_root_late',
+      content: JSON.stringify({ text: 'start late card' }),
+      mentions: [],
+    }),
+  )
+  await Promise.all([
+    sendStartedPromise,
+    waitFor(() => lateToolStarted, 'late tool started'),
+  ])
+  const stopPromise = adapterLateStop.stop()
+  await Bun.sleep(20)
+  resolveLateSend('card_late_shutdown')
+  await stopPromise
+  const lateRow = dbStop.get<{ value_json: string }>(
+    `SELECT value_json FROM kv_meta WHERE key LIKE 'channel_state:lark:progress_card:%' LIMIT 1`,
+  )
+  expect(lateRow).toBeTruthy()
+  expect(
+    (JSON.parse(lateRow!.value_json) as { cardMessageId: string })
+      .cardMessageId,
+  ).toBe('card_late_shutdown')
+  releaseLateTool()
+
+  // 4. !timers uses invoking channel's timezone even when an earlier binding in another timezone exists
+  const dir4 = makeTempDir()
+  const dbTz = openDatabase({ path: join(dir4, 'vela.db') })
+  cleanups.push(() => dbTz.close())
+  const engTz = new VelaRuntimeEngine({ db: dbTz, agentDir: dir4 })
+  cleanups.push(() => engTz.dispose())
+  const deliveredReplies: Array<{ channel: string; text: string }> = []
+  let ingestShanghai!: ChannelAdapterContext['ingest']
+  const makeStubChannel = (
+    name: string,
+    timezone: string,
+    onCtx?: (ctx: ChannelAdapterContext) => void,
+  ): ChannelAdapter => ({
+    name,
+    description: `${name} stub`,
+    timezone,
+    async start(ctx) {
+      onCtx?.(ctx)
+    },
+    async stop() {},
+    async deliver(msg) {
+      deliveredReplies.push({ channel: msg.channel, text: msg.text })
+      return { externalMessageId: `out_${name}` }
+    },
+    status() {
+      return { name, enabled: true, connected: true }
+    },
+  })
+  await engTz.registerChannel(makeStubChannel('chan_utc', 'UTC'))
+  await engTz.registerChannel(
+    makeStubChannel('chan_shanghai', 'Asia/Shanghai', (ctx) => {
+      ingestShanghai = ctx.ingest
+    }),
+  )
+  const projTz = engTz.projects.create({
+    name: 'multi-tz',
+    cwd: dir4,
+    hubSessionId: true,
+  })
+  engTz.bindings.upsert({
+    channel: 'chan_utc',
+    externalId: 'ext_utc',
+    threadId: null,
+    kind: 'group',
+    projectId: projTz.id,
+    enabled: true,
+  })
+  engTz.bindings.upsert({
+    channel: 'chan_shanghai',
+    externalId: 'ext_sh',
+    threadId: null,
+    kind: 'group',
+    projectId: projTz.id,
+    enabled: true,
+  })
+  engTz.timers.createFollowup({
+    sessionId: projTz.hubSessionId!,
+    projectId: projTz.id,
+    channel: 'chan_shanghai',
+    creatorName: 'Liam',
+    message: 'TZ check wake',
+    fireAt: '2099-03-04T01:02:00.000Z',
+    timezone: 'UTC',
+  })
+  await ingestShanghai({
+    channel: 'chan_shanghai',
+    dedupeKey: 'dedupe_tz_1',
+    externalChatId: 'ext_sh',
+    kind: 'group',
+    senderId: 'u_liam',
+    senderName: 'Liam',
+    text: '!timers',
+    mentioned: true,
+    timestamp: new Date().toISOString(),
+  })
+  expect(deliveredReplies).toHaveLength(1)
+  expect(deliveredReplies[0]?.channel).toBe('chan_shanghai')
+  expect(deliveredReplies[0]?.text).toContain(
+    'next: 2099-03-04 09:02 (Asia/Shanghai)',
+  )
+}, 15_000)
+
+test('Codex R2 regressions: late Lark registration reattaches running card, reaction and card track independently, permanent 404 retires receipt, and silent runs reconcile without DONE', async () => {
+  const dir = makeTempDir()
+  const dbPath = join(dir, 'vela.db')
+  const db1 = openDatabase({ path: dbPath })
+  const eng1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
+
+  const project = eng1.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+  })
+  const runningTopic = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Late Start Running Topic',
+  })
+  const awaitingTopic = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Awaiting Outbox Topic',
+  })
+  const partialTopic = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Partial Reaction Topic',
+  })
+  const permTopic = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Permanent 404 Topic',
+  })
+  const silentTopic = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Silent Topic',
+  })
+
+  eng1.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  for (const [threadId, sessionId, rootId] of [
+    ['omt_late_attach', runningTopic.id, 'om_root_la'],
+    ['omt_await_outbox', awaitingTopic.id, 'om_root_ao'],
+    ['omt_partial', partialTopic.id, 'om_root_pa'],
+    ['omt_perm404', permTopic.id, 'om_root_404'],
+    ['omt_silent', silentTopic.id, 'om_root_sil'],
+  ] as const) {
+    eng1.bindings.upsert({
+      channel: 'lark',
+      externalId: 'oc_group',
+      threadId,
+      kind: 'group',
+      projectId: project.id,
+      sessionId,
+      enabled: true,
+      config: { rootId },
+    })
+  }
+
+  const now = new Date().toISOString()
+  db1.run(
+    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_late_attach', ?, ?, 'user', 'running', ?, NULL, ?),
+            ('run_await_outbox', ?, ?, 'user', 'completed', ?, ?, ?),
+            ('run_partial', ?, ?, 'user', 'completed', ?, ?, ?),
+            ('run_perm404', ?, ?, 'user', 'stopped', ?, ?, ?),
+            ('run_silent_rec', ?, ?, 'user', 'completed', ?, ?, ?)`,
+    runningTopic.id,
+    project.id,
+    now,
+    now,
+    awaitingTopic.id,
+    project.id,
+    now,
+    now,
+    now,
+    partialTopic.id,
+    project.id,
+    now,
+    now,
+    now,
+    permTopic.id,
+    project.id,
+    now,
+    now,
+    now,
+    silentTopic.id,
+    project.id,
+    now,
+    now,
+    now,
+  )
+  db1.run(
+    `INSERT INTO vela_messages (id, session_id, run_id, seq, kind, role, content_json, include_in_context, created_at)
+     VALUES ('msg_late_u', ?, 'run_late_attach', 1, 'message', 'user', ?, 1, ?)`,
+    runningTopic.id,
+    JSON.stringify({ role: 'user', content: 'run slow tool' }),
+    now,
+  )
+  db1.run(
+    `UPDATE sessions SET leaf_message_id = 'msg_late_u', state = 'running', updated_at = ? WHERE id = ?`,
+    now,
+    runningTopic.id,
+  )
+  db1.run(
+    `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
+     VALUES (?, ?, 'run_silent_rec', 'run_finished', ?, ?)`,
+    silentTopic.id,
+    project.id,
+    JSON.stringify({
+      type: 'run_finished',
+      runId: 'run_silent_rec',
+      status: 'completed',
+      silent: true,
+    }),
+    now,
+  )
+  db1.run(
+    `INSERT INTO outbox (id, session_id, run_id, channel, external_chat_id, thread_id, kind, payload_json, status, attempt, next_retry_at, created_at, updated_at)
+     VALUES ('outbox_await', ?, 'run_await_outbox', 'lark', 'oc_group', 'omt_await_outbox', 'reply', ?, 'pending', 0, ?, ?, ?)`,
+    awaitingTopic.id,
+    JSON.stringify({ text: 'Awaiting reply' }),
+    new Date(Date.now() + 60_000).toISOString(),
+    now,
+    now,
+  )
+  for (const card of [
+    {
+      runId: 'run_late_attach',
+      sessionId: runningTopic.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_late_attach',
+      triggerMessageId: 'om_late_att_1',
+      reactionId: 'rx_late_att_1',
+      startedAt: Date.now() - 2000,
+    },
+    {
+      runId: 'run_await_outbox',
+      sessionId: awaitingTopic.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_await_outbox',
+      triggerMessageId: 'om_await_1',
+      reactionId: 'rx_await_1',
+      startedAt: Date.now() - 2000,
+    },
+    {
+      runId: 'run_partial',
+      sessionId: partialTopic.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_partial',
+      triggerMessageId: 'om_partial_1',
+      reactionId: 'rx_partial_1',
+      startedAt: Date.now() - 2000,
+    },
+    {
+      runId: 'run_perm404',
+      sessionId: permTopic.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_perm404',
+      startedAt: Date.now() - 2000,
+    },
+    {
+      runId: 'run_silent_rec',
+      sessionId: silentTopic.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_silent_rec',
+      triggerMessageId: 'om_silent_rec_1',
+      reactionId: 'rx_silent_rec_1',
+      startedAt: Date.now() - 2000,
+    },
+  ]) {
+    db1.run(
+      `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)`,
+      `channel_state:lark:progress_card:${card.runId}`,
+      JSON.stringify(card),
+      now,
+    )
+  }
+  await eng1.dispose()
+  db1.close()
+
+  const fake = createFakeTransport({
+    om_root_la: 'omt_late_attach',
+    om_root_ao: 'omt_await_outbox',
+  })
+  let failPartialDoneOnce = true
+  let partialAddAttempts = 0
+  let partialRemoveCount = 0
+  let silentRemoved = false
+  let partialPatchCount = 0
+  let perm404PatchCount = 0
+  const origAdd = fake.transport.addReaction
+  const origRemove = fake.transport.removeReaction
+  const origPatch = fake.transport.patchCard
+  const transport: LarkTransport = {
+    ...fake.transport,
+    addReaction: async (messageId, emoji) => {
+      if (messageId === 'om_partial_1' && emoji === 'DONE') {
+        partialAddAttempts++
+        if (failPartialDoneOnce) {
+          failPartialDoneOnce = false
+          throw new Error('transient reaction limit')
+        }
+      }
+      return origAdd(messageId, emoji)
+    },
+    removeReaction: async (messageId, reactionId) => {
+      if (messageId === 'om_partial_1') partialRemoveCount++
+      if (messageId === 'om_silent_rec_1' && reactionId === 'rx_silent_rec_1') {
+        silentRemoved = true
+      }
+      return origRemove(messageId, reactionId)
+    },
+    patchCard: async (messageId, card) => {
+      if (messageId === 'card_partial') partialPatchCount++
+      if (messageId === 'card_perm404') {
+        perm404PatchCount++
+        throw new Error('404 message not found')
+      }
+      return origPatch(messageId, card)
+    },
+  }
+
+  const db2 = openDatabase({ path: dbPath })
+  cleanups.push(() => db2.close())
+  const eng2 = new VelaRuntimeEngine({ db: db2, agentDir: dir })
+  cleanups.push(() => eng2.dispose())
+  let lateToolStarted = false
+  let releaseLateAttach!: () => void
+  const lateAttachWait = new Promise<void>((r) => {
+    releaseLateAttach = r
+  })
+  eng2.registerDriver(
+    createVelaAgentDriver({
+      db: db2,
+      agentDir: dir,
+      blobs: eng2.blobs,
+      environments: eng2.environments,
+      tools: [
+        {
+          name: 'hold_late_attach',
+          description: 'Hold recovered run until adapter subscribes',
+          inputSchema: z.object({}),
+          execute: async (_in, ctx) => {
+            lateToolStarted = true
+            ctx?.signal?.addEventListener('abort', () => releaseLateAttach(), {
+              once: true,
+            })
+            await lateAttachWait
+            return { text: 'done' }
+          },
+        },
+      ],
+      defaultModel: createFauxModel({
+        responses: [() => fauxToolCall('hold_late_attach', {})],
+      }),
+    }),
+  )
+
+  // Recover BEFORE registerChannel so run_started fires before Lark adapter subscribes
+  await eng2.recover()
+  await waitFor(() => lateToolStarted, 'recovered run started tool before Lark')
+
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport,
+    logger: silentLogger,
+  })
+  await eng2.registerChannel(adapter)
+
+  await waitFor(
+    () =>
+      fake.patches.some(
+        (p) =>
+          p.messageId === 'card_late_attach' &&
+          JSON.stringify(p.card).includes('"action":"stop"'),
+      ) &&
+      fake.patches.some((p) => p.messageId === 'card_silent_rec') &&
+      Boolean(
+        (() => {
+          const row = db2.get<{ value_json: string }>(
+            'SELECT value_json FROM kv_meta WHERE key = ?',
+            'channel_state:lark:progress_card:run_partial',
+          )
+          if (!row) return false
+          const p = JSON.parse(row.value_json) as {
+            cardPatched?: boolean
+            reactionRemoved?: boolean
+            outcomeReactionAdded?: boolean
+          }
+          return p.cardPatched && p.reactionRemoved && !p.outcomeReactionAdded
+        })(),
+      ) &&
+      !db2.get(
+        'SELECT key FROM kv_meta WHERE key = ?',
+        'channel_state:lark:progress_card:run_perm404',
+      ) &&
+      !db2.get(
+        'SELECT key FROM kv_meta WHERE key = ?',
+        'channel_state:lark:progress_card:run_silent_rec',
+      ),
+    'reattached running card, retired silent/404 cards, and saved partial state',
+  )
+
+  // Completed turn awaiting outbox must NOT have been reattached with Stop button or finalized early
+  expect(fake.patches.some((p) => p.messageId === 'card_await_outbox')).toBe(
+    false,
+  )
+
+  // Permanent 404 failed only once and retired immediately
+  expect(perm404PatchCount).toBe(1)
+
+  // Silent reconciliation removed OnIt, added NO outcome reaction, and patched card to 'No reply'
+  expect(silentRemoved).toBe(true)
+  expect(
+    fake.reactions.some(
+      (r) =>
+        r.messageId === 'om_silent_rec_1' &&
+        (r.emoji === 'DONE' || r.emoji === 'CrossMark'),
+    ),
+  ).toBe(false)
+  const silentPatch = fake.patches.find(
+    (p) => p.messageId === 'card_silent_rec',
+  )!
+  expect(silentPatch.card.header.title.content).toBe('No reply')
+  expect(
+    silentPatch.card.body.elements.every((el) => el.tag !== 'column_set'),
+  ).toBe(true)
+
+  // Partial reaction failure: advance backoff and recover() -> only addReaction retries (no duplicate patch/remove)
+  const partialRow = db2.get<{ value_json: string }>(
+    'SELECT value_json FROM kv_meta WHERE key = ?',
+    'channel_state:lark:progress_card:run_partial',
+  )!
+  const partialParsed = JSON.parse(partialRow.value_json) as Record<
+    string,
+    unknown
+  >
+  db2.run(
+    'UPDATE kv_meta SET value_json = ? WHERE key = ?',
+    JSON.stringify({ ...partialParsed, nextRetryAt: Date.now() - 1 }),
+    'channel_state:lark:progress_card:run_partial',
+  )
+  await eng2.recover()
+  await waitFor(
+    () =>
+      !db2.get(
+        'SELECT key FROM kv_meta WHERE key = ?',
+        'channel_state:lark:progress_card:run_partial',
+      ),
+    'partial reaction retry succeeded and cleaned up receipt',
+  )
+  expect(partialAddAttempts).toBe(2)
+  expect(partialRemoveCount).toBe(1)
+  expect(partialPatchCount).toBe(1)
+
+  // Live Stop button on late-attached running card stops the run
+  const lateStopCard = fake.patches.find(
+    (p) =>
+      p.messageId === 'card_late_attach' &&
+      JSON.stringify(p.card).includes('"action":"stop"'),
+  )!.card
+  const lateStopBtn = lateStopCard.body.elements
+    .flatMap((el) => el.columns ?? [])
+    .flatMap((col) => col.elements ?? [])
+    .flatMap((btn) => btn.behaviors ?? [])
+    .find(
+      (b) =>
+        b.type === 'callback' &&
+        (b.value as { action?: string })?.action === 'stop',
+    )!
+  const stopLateResp = fake.action({
+    operator: { open_id: 'ou_alice' },
+    context: { open_chat_id: 'oc_group' },
+    action: { value: lateStopBtn.value },
+  })
+  expect(stopLateResp?.toast?.content).toBe('Stopping the current run.')
+  await waitFor(
+    () =>
+      fake.patches.some(
+        (p) =>
+          p.messageId === 'card_late_attach' &&
+          p.card.header.title.content === 'Stopped',
+      ),
+    'late-attached card stopped cleanly via Stop button',
+  )
+}, 15_000)

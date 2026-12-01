@@ -10,6 +10,7 @@ export interface ChannelAdapterStateStore {
   getRunOutcome(runId: string): {
     runStatus: string | null
     outboxStatus: string | null
+    silent: boolean
   }
   isTargetActive(externalChatId: string, sessionId: string): boolean
   onRecoveryComplete(listener: () => void): () => void
@@ -87,8 +88,11 @@ export function attachChannelAdapterStateStore(
     getRunOutcome(runId: string): {
       runStatus: string | null
       outboxStatus: string | null
+      silent: boolean
     } {
-      if (!db.open) return { runStatus: null, outboxStatus: null }
+      if (!db.open) {
+        return { runStatus: null, outboxStatus: null, silent: false }
+      }
       const runRow = db.get<{ status: string }>(
         'SELECT status FROM runs WHERE id = ?',
         runId,
@@ -99,9 +103,27 @@ export function attachChannelAdapterStateStore(
          ORDER BY created_at DESC, rowid DESC LIMIT 1`,
         runId,
       )
+      const finishedRow = db.get<{ payload_json: string }>(
+        `SELECT payload_json FROM events
+         WHERE run_id = ? AND type = 'run_finished'
+         ORDER BY seq DESC LIMIT 1`,
+        runId,
+      )
+      let silent = false
+      if (finishedRow) {
+        try {
+          const parsed = JSON.parse(finishedRow.payload_json) as {
+            silent?: unknown
+          }
+          silent = parsed?.silent === true
+        } catch {
+          silent = false
+        }
+      }
       return {
         runStatus: runRow?.status ?? null,
         outboxStatus: outboxRow?.status ?? null,
+        silent,
       }
     },
     isTargetActive(externalChatId: string, sessionId: string): boolean {

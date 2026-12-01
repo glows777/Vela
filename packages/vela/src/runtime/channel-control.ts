@@ -209,6 +209,7 @@ export function createChannelAdapterContext(params: {
     command: import('./shortcuts.ts').ControlShortcut
     sessionId: string
     projectId?: string | null
+    channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
   stopSession: (sessionId: string, reason?: string) => Promise<boolean>

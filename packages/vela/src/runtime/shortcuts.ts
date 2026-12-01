@@ -156,6 +156,7 @@ export function executeRuntimeShortcut(
     command: ControlShortcut
     sessionId: string
     projectId?: string | null
+    channel?: string
   },
 ): Promise<{ text: string; stopped?: boolean }> {
   const project = input.projectId
@@ -166,15 +167,21 @@ export function executeRuntimeShortcut(
     project.config.timezone.trim()
       ? project.config.timezone.trim()
       : undefined
-  const binding = deps.bindings
-    .list({ enabledOnly: true })
-    .find((b) =>
-      input.projectId
-        ? b.projectId === input.projectId
-        : b.sessionId === input.sessionId,
-    )
+  const invokingChannelZone = input.channel
+    ? deps.channels.get(input.channel)?.timezone
+    : undefined
+  const binding = invokingChannelZone
+    ? undefined
+    : deps.bindings
+        .list({ enabledOnly: true })
+        .find((b) =>
+          input.projectId
+            ? b.projectId === input.projectId
+            : b.sessionId === input.sessionId,
+        )
   const defaultTimezone =
     projectZone ??
+    invokingChannelZone ??
     (binding ? deps.channels.get(binding.channel)?.timezone : undefined)
   return executeControlShortcut(
     {

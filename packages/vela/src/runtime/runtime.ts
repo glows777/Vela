@@ -457,6 +457,7 @@ export class VelaRuntimeEngine {
     command: ControlShortcut
     sessionId: string
     projectId?: string | null
+    channel?: string
   }): Promise<{ text: string; stopped?: boolean }> {
     return executeRuntimeShortcut(
       {
