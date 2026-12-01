@@ -18,7 +18,10 @@ afterEach(() => {
     rmSync(cwd, { recursive: true, force: true })
 })
 
-async function runFixture(cwd: string, mode: 'start' | 'resume') {
+async function runFixture(
+  cwd: string,
+  mode: 'start' | 'start-empty' | 'resume',
+) {
   const child = Bun.spawn([process.execPath, fixture, cwd, mode], {
     stdout: 'pipe',
     stderr: 'pipe',
@@ -74,6 +77,28 @@ test('SIGKILL after the user message but before the before_agent_start note comm
     expect(text(4)).toContain('HOOK_NOTE')
     expect(text(5)).toContain('Follow-up answered')
     expect(rows).toHaveLength(6)
+  } finally {
+    db.close()
+  }
+}, 40000)
+
+test('SIGKILL during the first model request of an empty prompt: restart does not commit the before_agent_start note again', async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vela-hook-note-')))
+  roots.push(cwd)
+  await runFixture(cwd, 'start-empty')
+  await runFixture(cwd, 'resume')
+
+  const db = openDatabase({
+    path: join(cwd, 'agent', 'vela.db'),
+    readonly: true,
+  })
+  try {
+    const notes = db.all<{ run_id: string }>(
+      "SELECT run_id FROM vela_messages WHERE session_id = 'hook-note' AND kind = 'custom_message' ORDER BY seq",
+    )
+    // One note for the interrupted empty-prompt run, one for the follow-up run.
+    expect(notes).toHaveLength(2)
+    expect(notes[0]!.run_id).not.toBe(notes[1]!.run_id)
   } finally {
     db.close()
   }

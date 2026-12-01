@@ -510,16 +510,14 @@ export function createVelaAgentDriver(
       let turnUserMsg = await prepareTurnMessages(deferWaitForInput)
 
       // Like pi: hook messages go after the user message they respond to. A resumed run commits
-      // them only if a crash landed between the user message and the hook's notes.
-      const hookOutputCommitted =
-        alreadyHasRunMessages &&
-        Boolean(
-          options.db.get<{ ok: number }>(
-            `SELECT 1 AS ok FROM vela_messages WHERE session_id = ? AND run_id = ? AND (kind = 'custom_message' OR role = 'assistant') LIMIT 1`,
-            request.sessionId,
-            request.runId,
-          ),
-        )
+      // them only if it has neither a hook note nor a reply yet (a fresh run has no rows).
+      const hookOutputCommitted = Boolean(
+        options.db.get<{ ok: number }>(
+          `SELECT 1 AS ok FROM vela_messages WHERE session_id = ? AND run_id = ? AND (kind = 'custom_message' OR role = 'assistant') LIMIT 1`,
+          request.sessionId,
+          request.runId,
+        ),
+      )
       const beforeAgentStartResult = await applyBeforeAgentStartHooks({
         extensionRunner,
         extView,
