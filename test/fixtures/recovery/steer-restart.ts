@@ -53,7 +53,7 @@ const t = createTestVela({
             return fauxHang('hanging after consume')
           },
         ]
-      : mode === 'resume'
+      : mode === 'resume' || mode === 'resume-prompt'
         ? [
             (request) => {
               appendFileSync(requestsLog, `${JSON.stringify(request)}\n`)
@@ -74,10 +74,14 @@ const t = createTestVela({
 
 const keepAlive = setInterval(() => {}, 1000)
 try {
-  if (mode === 'resume') {
+  if (mode === 'resume' || mode === 'resume-prompt') {
     await t.ready()
-    await t.runtime.recover()
-    await t.runtime.waitForIdle(t.sessionId)
+    if (mode === 'resume') {
+      await t.runtime.recover()
+      await t.runtime.waitForIdle(t.sessionId)
+    } else {
+      await t.run('New prompt after unacked crash')
+    }
     const snap = await t.runtime.sessions.inspect(t.sessionId, {
       includeEntries: true,
     })

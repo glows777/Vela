@@ -178,6 +178,15 @@ function inboxRouteInfo(row: InboxRow): {
 
 const PASSIVE_BATCH_MAX_BYTES = 400 * 1024
 
+function isIncompleteSteerRow(row: InboxRow): boolean {
+  try {
+    const parsed = JSON.parse(row.payload_json) as { imagesPending?: unknown }
+    return parsed.imagesPending === true
+  } catch {
+    return false
+  }
+}
+
 function passivePreparedTextBytes(row: InboxRow): number {
   try {
     const parsed = JSON.parse(row.payload_json) as { text?: unknown }
@@ -222,11 +231,13 @@ export function claimInboxBatchInTx(
     sessionId,
   ) as unknown as InboxRow[]
   if (!rows.length) return []
+  const claimable = rows.filter((row) => !isIncompleteSteerRow(row))
+  if (!claimable.length) return []
 
-  const firstWakeIdx = rows.findIndex((row) => row.wake === 1)
+  const firstWakeIdx = claimable.findIndex((row) => row.wake === 1)
   if (firstWakeIdx === -1) return []
 
-  const anchor = rows[firstWakeIdx]!
+  const anchor = claimable[firstWakeIdx]!
   const anchorInfo = inboxRouteInfo(anchor)
   const anchorPassive = anchor.passive === 1
 
@@ -238,7 +249,7 @@ export function claimInboxBatchInTx(
     const prefix: InboxRow[] = []
     let batchBytes = anchorBytes
     for (let i = firstWakeIdx - 1; i >= 0; i--) {
-      const row = rows[i]!
+      const row = claimable[i]!
       if (row.passive !== 1) continue
       const info = inboxRouteInfo(row)
       if (
@@ -256,8 +267,8 @@ export function claimInboxBatchInTx(
       batchBytes += bytes
     }
     selected = [...prefix, anchor]
-    for (let i = firstWakeIdx + 1; i < rows.length; i++) {
-      const row = rows[i]!
+    for (let i = firstWakeIdx + 1; i < claimable.length; i++) {
+      const row = claimable[i]!
       if (row.passive !== 1) {
         // Explicit waking inputs cannot join a passive batch, and passive tail rows behind
         // an explicit request must wait behind it in chronological order.
@@ -283,7 +294,7 @@ export function claimInboxBatchInTx(
     selected = []
     let activeRouteKey = anchorInfo.routeKey
     let activeMentionSig = anchorInfo.mentionSig
-    for (const row of rows) {
+    for (const row of claimable) {
       if (row.passive === 1 && row.wake === 1) continue
       const info = inboxRouteInfo(row)
       if (info.needsAnnouncement) continue

@@ -52,6 +52,8 @@ import {
 import {
   applyBeforeAgentStartHooks,
   applyInputExtensionHooks,
+  loadEffectiveHookInput,
+  saveEffectiveHookInput,
   wireRuntimeToolInterception,
   wrapModelWithExtensionHooks,
 } from './runtime-turn-hooks.ts'
@@ -438,6 +440,9 @@ export function createVelaAgentDriver(
           request,
         })
         effectiveRequest = hookRes.request
+        if (hookRes.changed) {
+          saveEffectiveHookInput(options.db, request.runId, effectiveRequest)
+        }
         if (hookRes.handledAll) {
           return {
             status: 'completed',
@@ -488,6 +493,9 @@ export function createVelaAgentDriver(
         messages,
         tracker,
         hookOutputCommitted,
+        ...(alreadyHasRunMessages
+          ? { hookInputText: loadEffectiveHookInput(options.db, request.runId) }
+          : {}),
       })
       systemPromptOverride = beforeAgentStartResult.systemPrompt
       turnSections = beforeAgentStartResult.sections

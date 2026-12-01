@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { resolveProviderTools } from '../providers/index.ts'
 import { supportedThinkingLevels } from '../providers/models/catalog.ts'
 import { THINKING_LEVELS } from '../providers/models/index.ts'
-import { listPendingUserInboxTexts } from '../runtime/control-inbox.ts'
+import { listPendingUserInboxEntries } from '../runtime/control-inbox.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import type { ModelMessage } from './messages.ts'
 import { appendPendingBash, queuePendingBash } from './pending-bash.ts'
@@ -116,16 +116,21 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
             .get(sessionId)
             ?.tasks()
             .filter((t) => t.snapshot.state === 'running') ?? []
+        const dbEntries = listPendingUserInboxEntries(state.db, sessionId)
+        const dbIds = new Set(dbEntries.map((e) => e.id))
+        const dbSteering = dbEntries.map((e) => e.text)
         const liveSteering =
           state.activeSteering
             .get(sessionId)
-            ?.filter((m) => !state.activeSteeringInboxIds.has(m))
+            ?.filter((m) => {
+              const id = state.activeSteeringInboxIds.get(m)
+              return !id || !dbIds.has(id)
+            })
             .map((m) =>
               typeof m.content === 'string'
                 ? m.content
                 : JSON.stringify(m.content),
             ) ?? []
-        const dbSteering = listPendingUserInboxTexts(state.db, sessionId)
 
         let promptSnapshot: RuntimePromptPreview | undefined
         if (options?.previewPrompt) {

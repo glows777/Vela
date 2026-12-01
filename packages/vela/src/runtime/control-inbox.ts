@@ -21,26 +21,25 @@ function extractInboxText(payloadJson: string): string | undefined {
 }
 
 /**
- * Lists non-empty pending user inbox message texts (queued steering / follow-up)
- * for a session in FIFO order.
+ * Lists non-empty pending user inbox entries (`id` + `text`) for a session in FIFO order.
  */
-export function listPendingUserInboxTexts(
+export function listPendingUserInboxEntries(
   db: VelaDatabase,
   sessionId: string,
-): string[] {
-  const rows = db.all<{ payload_json: string }>(
-    `SELECT payload_json
+): Array<{ id: string; text: string }> {
+  const rows = db.all<{ id: string; payload_json: string }>(
+    `SELECT id, payload_json
      FROM inbox_events
      WHERE session_id = ? AND source = 'user' AND status = 'pending'
      ORDER BY created_at ASC, rowid ASC`,
     sessionId,
   )
-  const texts: string[] = []
+  const entries: Array<{ id: string; text: string }> = []
   for (const row of rows) {
     const text = extractInboxText(row.payload_json)
-    if (text !== undefined) texts.push(text)
+    if (text !== undefined) entries.push({ id: row.id, text })
   }
-  return texts
+  return entries
 }
 
 /**
@@ -51,7 +50,7 @@ export function clearPendingUserInbox(
   sessionId: string,
 ): string[] {
   return db.transaction(() => {
-    const texts = listPendingUserInboxTexts(db, sessionId)
+    const texts = listPendingUserInboxEntries(db, sessionId).map((e) => e.text)
     db.run(
       `DELETE FROM inbox_events
        WHERE session_id = ? AND source = 'user' AND status = 'pending'`,

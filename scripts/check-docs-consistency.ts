@@ -387,7 +387,7 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
       const comments: string[] = []
       for (let i = keyIndex - 1; i >= 0; i--) {
         const prev = envLines[i]!.trim()
-        if (!prev.startsWith('#')) break
+        if (!prev.startsWith('#') || /^#?\s*[A-Z0-9_]+=/.test(prev)) break
         comments.unshift(prev)
       }
       const match = /\bdefaults\s+to\s+([A-Za-z0-9._/-]+)/i.exec(
@@ -402,7 +402,15 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   }
   if (modelsDocText !== undefined) {
     for (const [providerName, provider] of Object.entries(BUILTIN_PROVIDERS)) {
-      if (!modelsDocText.includes(provider.defaultModel)) {
+      const entryRe = new RegExp(
+        `\`${providerName}\`\\s*\\(\`([^\`]+)\`\\)`,
+        'g',
+      )
+      const matches = [...modelsDocText.matchAll(entryRe)].map((m) => m[1]!)
+      if (
+        matches.length === 0 ||
+        matches.some((modelId) => modelId !== provider.defaultModel)
+      ) {
         errors.push(
           `docs/models.md: must list built-in ${providerName} default model "${provider.defaultModel}" (#618)`,
         )

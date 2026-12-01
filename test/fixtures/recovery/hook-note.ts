@@ -14,13 +14,23 @@ import {
 const [cwd, mode] = process.argv.slice(2) as [string, string]
 const ready = join(cwd, 'crash-ready')
 const note: VelaExtension = (api) => {
-  api.on('before_agent_start', async () => {
-    if (mode === 'start') {
+  api.on('input', (event) => {
+    if (mode === 'start-transformed' && event.text === 'ORIGINAL_TEXT') {
+      return { action: 'transform', text: 'TRANSFORMED_TEXT' }
+    }
+    return undefined
+  })
+  api.on('before_agent_start', async (event) => {
+    if (mode === 'start' || mode === 'start-transformed') {
       writeFileSync(ready, '')
       await new Promise(() => {})
     }
+    const content =
+      event.prompt === 'TRANSFORMED_TEXT' || event.prompt === 'ORIGINAL_TEXT'
+        ? `NOTE:${event.prompt}`
+        : 'HOOK_NOTE'
     return {
-      message: { customType: 'probe', content: 'HOOK_NOTE', display: false },
+      message: { customType: 'probe', content, display: false },
     }
   })
 }
@@ -31,7 +41,7 @@ const t = createTestVela({
   sessionId: 'hook-note',
   extensions: [note],
   responses:
-    mode === 'start'
+    mode === 'start' || mode === 'start-transformed'
       ? []
       : mode === 'start-empty'
         ? [
@@ -56,7 +66,13 @@ try {
     await t.run('Anything else?')
     console.log('RECOVERED')
   } else {
-    void t.run(mode === 'start' ? 'Answer once' : '')
+    void t.run(
+      mode === 'start'
+        ? 'Answer once'
+        : mode === 'start-transformed'
+          ? 'ORIGINAL_TEXT'
+          : '',
+    )
     while (!existsSync(ready)) await Bun.sleep(5)
     console.log('CRASH_READY')
     await new Promise(() => {})

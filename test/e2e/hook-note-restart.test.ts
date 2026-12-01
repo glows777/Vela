@@ -20,7 +20,7 @@ afterEach(() => {
 
 async function runFixture(
   cwd: string,
-  mode: 'start' | 'start-empty' | 'resume',
+  mode: 'start' | 'start-empty' | 'start-transformed' | 'resume',
 ) {
   const child = Bun.spawn([process.execPath, fixture, cwd, mode], {
     stdout: 'pipe',
@@ -80,6 +80,19 @@ test('SIGKILL after the user message but before the before_agent_start note comm
   } finally {
     db.close()
   }
+}, 40000)
+
+test('SIGKILL after an input-transformed user message commits: resume reconstructs before_agent_start from the transformed input', async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vela-hook-xfm-')))
+  roots.push(cwd)
+  await runFixture(cwd, 'start-transformed')
+  await runFixture(cwd, 'resume')
+
+  expect(existsSync(join(cwd, 'request.json'))).toBe(true)
+  const req = readFileSync(join(cwd, 'request.json'), 'utf8')
+  expect(req).toContain('TRANSFORMED_TEXT')
+  expect(req).toContain('NOTE:TRANSFORMED_TEXT')
+  expect(req).not.toContain('NOTE:ORIGINAL_TEXT')
 }, 40000)
 
 test('SIGKILL during the first model request of an empty prompt: restart does not commit the before_agent_start note again', async () => {

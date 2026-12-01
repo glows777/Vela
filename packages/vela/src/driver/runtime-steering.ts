@@ -104,6 +104,13 @@ export function enqueueDurableSteer(params: {
       )
       return true
     } catch (error) {
+      const current = db.get<{ status: string; run_id: string | null }>(
+        'SELECT status, run_id FROM inbox_events WHERE id = ?',
+        enqueued.event.id,
+      )
+      if (current?.status === 'done' && current.run_id !== null) {
+        return true
+      }
       if (!state.disposed) {
         const now = new Date().toISOString()
         db.run(
@@ -266,12 +273,15 @@ export async function flushSessionSteering(params: {
     shouldWakeSession,
     wakeSession,
   } = params
-  const pendingAttaches = pendingSteerAttaches?.get(sessionId)
-  if (pendingAttaches && pendingAttaches.size > 0) {
-    await Promise.allSettled([...pendingAttaches])
-  }
+  // Close live steer admission before waiting on in-flight image blob writes so
+  // concurrent steer() calls cannot enter a queue that is already being drained.
   const live = activeSteering.get(sessionId)
   activeSteering.delete(sessionId)
+  while (true) {
+    const pendingAttaches = pendingSteerAttaches?.get(sessionId)
+    if (!pendingAttaches || pendingAttaches.size === 0) break
+    await Promise.allSettled([...pendingAttaches])
+  }
   const allUnconsumed = [
     ...deferredSteering.splice(0),
     ...(pendingCommitSteering?.splice(0) ?? []),

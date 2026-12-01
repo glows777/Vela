@@ -28,14 +28,17 @@ type StartMode =
   | 'start-stop-kill'
   | 'start-image-unacked-kill'
 
-async function runFixture(cwd: string, mode: StartMode | 'resume') {
+async function runFixture(
+  cwd: string,
+  mode: StartMode | 'resume' | 'resume-prompt',
+) {
   const child = Bun.spawn([process.execPath, fixture, cwd, mode], {
     stdout: 'pipe',
     stderr: 'pipe',
   })
   const timer = setTimeout(() => child.kill('SIGKILL'), 15000)
   try {
-    if (mode === 'resume') {
+    if (mode === 'resume' || mode === 'resume-prompt') {
       const [stdout, stderr, code] = await Promise.all([
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
@@ -181,4 +184,25 @@ test('SIGKILL during image steer blob attach before steer() acks: recovery drops
   } finally {
     db.close()
   }
+}, 40000)
+
+test('SIGKILL during image steer blob attach before steer() acks: ordinary prompt() without recover() never batches the incomplete steer', async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vela-steer-img-ord-')))
+  roots.push(cwd)
+  await runFixture(cwd, 'start-image-unacked-kill')
+  await runFixture(cwd, 'resume-prompt')
+
+  const requests = readJsonl<{ prompt: unknown }>(
+    join(cwd, 'resume-requests.jsonl'),
+  )
+  const result = readJson<{
+    queuedSteering: string[]
+    callCount: number
+  }>(join(cwd, 'resume-result.json'))
+
+  expect(result.queuedSteering).toEqual([])
+  expect(requests.length).toBeGreaterThanOrEqual(1)
+  const allPrompts = JSON.stringify(requests.map((r) => r.prompt))
+  expect(allPrompts).toContain('New prompt after unacked crash')
+  expect(allPrompts).not.toContain('IMAGE_UNACKED')
 }, 40000)

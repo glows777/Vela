@@ -1,3 +1,4 @@
+import type { VelaDatabase } from '../db/index.ts'
 import { withProviderHooks } from '../providers/index.ts'
 import type { DriverInboxItem, DriverTurnRequest } from '../runtime/driver.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
@@ -104,15 +105,75 @@ export function wireRuntimeToolInterception(params: {
   })
 }
 
+function formatHookInputText(inputs: readonly DriverInboxItem[]): string {
+  return inputs
+    .map((i) => (typeof i.payload.text === 'string' ? i.payload.text : ''))
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+export function saveEffectiveHookInput(
+  db: VelaDatabase,
+  runId: string,
+  request: DriverTurnRequest,
+): void {
+  const key = `run_input_meta:${runId}`
+  const existingRow = db.get<{ value_json: string }>(
+    'SELECT value_json FROM kv_meta WHERE key = ?',
+    key,
+  )
+  let base: Record<string, unknown> = {}
+  if (existingRow) {
+    try {
+      const parsed = JSON.parse(existingRow.value_json)
+      if (parsed && typeof parsed === 'object') {
+        base = parsed as Record<string, unknown>
+      }
+    } catch {
+      base = {}
+    }
+  }
+  const hookInputText = formatHookInputText(request.inputs)
+  db.run(
+    'INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at',
+    key,
+    JSON.stringify({ ...base, hookInputText }),
+    new Date().toISOString(),
+  )
+}
+
+export function loadEffectiveHookInput(
+  db: VelaDatabase,
+  runId: string,
+): string | undefined {
+  const row = db.get<{ value_json: string }>(
+    'SELECT value_json FROM kv_meta WHERE key = ?',
+    `run_input_meta:${runId}`,
+  )
+  if (!row) return undefined
+  try {
+    const parsed = JSON.parse(row.value_json) as { hookInputText?: unknown }
+    return typeof parsed.hookInputText === 'string'
+      ? parsed.hookInputText
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Runs `input` extension hooks against user inbox inputs, returning `handled: true` if every input was consumed. */
 export async function applyInputExtensionHooks(params: {
   extensionRunner: ExtensionRunner
   extView: ExtensionSession
   request: DriverTurnRequest
-}): Promise<{ request: DriverTurnRequest; handledAll: boolean }> {
+}): Promise<{
+  request: DriverTurnRequest
+  changed: boolean
+  handledAll: boolean
+}> {
   const { extensionRunner, extView, request } = params
   if (!extensionRunner.hasHandlers('input')) {
-    return { request, handledAll: false }
+    return { request, changed: false, handledAll: false }
   }
   const filteredInputs: DriverInboxItem[] = []
   let changed = false
@@ -134,10 +195,11 @@ export async function applyInputExtensionHooks(params: {
     }
   }
   if (!changed) {
-    return { request, handledAll: false }
+    return { request, changed: false, handledAll: false }
   }
   return {
     request: { ...request, inputs: filteredInputs },
+    changed: true,
     handledAll: filteredInputs.length === 0,
   }
 }
@@ -152,6 +214,7 @@ export async function applyBeforeAgentStartHooks(params: {
   messages: ModelMessage[]
   tracker: TokenTracker
   hookOutputCommitted: boolean
+  hookInputText?: string
 }): Promise<{
   systemPrompt?: string
   sections?: Record<string, string>
@@ -168,10 +231,8 @@ export async function applyBeforeAgentStartHooks(params: {
   if (!extensionRunner.hasHandlers('before_agent_start')) {
     return {}
   }
-  const hookInputText = request.inputs
-    .map((i) => (typeof i.payload.text === 'string' ? i.payload.text : ''))
-    .filter(Boolean)
-    .join('\n\n')
+  const hookInputText =
+    params.hookInputText ?? formatHookInputText(request.inputs)
   const started = await extensionRunner.beforeAgentStart(extView, hookInputText)
   if (!hookOutputCommitted && started.messages.length > 0) {
     const notes = await Promise.all(

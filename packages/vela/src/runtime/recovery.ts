@@ -318,6 +318,32 @@ export function recoverRuntimeState(params: {
       } catch {
         continue
       }
+      const steerRunId =
+        typeof payload?.steerRunId === 'string' ? payload.steerRunId : undefined
+      const runRow = steerRunId
+        ? db.get<{ status: string; owner_token: string | null }>(
+            'SELECT status, owner_token FROM runs WHERE id = ?',
+            steerRunId,
+          )
+        : undefined
+      if (
+        runRow &&
+        (runRow.status === 'queued' || runRow.status === 'running') &&
+        isOwnerLive(runRow.owner_token, activeOwners)
+      ) {
+        continue
+      }
+      if (!steerRunId && row.session_id) {
+        const liveSessionRuns = db.all<{ owner_token: string | null }>(
+          `SELECT owner_token FROM runs WHERE session_id = ? AND status IN ('queued', 'running')`,
+          row.session_id,
+        )
+        if (
+          liveSessionRuns.some((r) => isOwnerLive(r.owner_token, activeOwners))
+        ) {
+          continue
+        }
+      }
       if (payload?.imagesPending === true) {
         db.run(
           `UPDATE inbox_events
@@ -329,16 +355,6 @@ export function recoverRuntimeState(params: {
         continue
       }
       if (payload?.steer === true && payload.stopped !== true) {
-        const steerRunId =
-          typeof payload.steerRunId === 'string'
-            ? payload.steerRunId
-            : undefined
-        const runRow = steerRunId
-          ? db.get<{ status: string }>(
-              'SELECT status FROM runs WHERE id = ?',
-              steerRunId,
-            )
-          : undefined
         const wasStopped =
           runRow?.status === 'stopped' ||
           (steerRunId !== undefined && stopRequestedRunIds.has(steerRunId))

@@ -1,22 +1,32 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
+import { BlobStore } from '../../../src/runtime/blobs.ts'
 import type { ChannelAdapter } from '../../../src/runtime/channels.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
 import {
   createFauxModel,
+  fauxError,
   fauxHang,
   fauxText,
+  fauxToolCall,
 } from '../../../src/testing/core/index.ts'
 
 const dirs: string[] = []
+const origStoreInbound = BlobStore.prototype.storeInbound
 afterEach(() => {
+  BlobStore.prototype.storeInbound = origStoreInbound
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+const bluePng = () =>
+  readFileSync(
+    new URL('../../../../../test/fixtures/images/blue.png', import.meta.url),
+  ).toString('base64')
 
 test('Condition C: channel steerInboxEvent reuses its existing inbox row without creating a second row or duplicating inspect().queuedSteering', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-lark-steer-'))
@@ -119,10 +129,200 @@ test('Condition C: channel steerInboxEvent reuses its existing inbox row without
     }
 
     const snap = await runtime.sessions.inspect(sessionId)
-    // Channel steers do not show up in queuedSteering (source='channel'), and must not be duplicated via liveSteering
-    expect(snap.queuedSteering).toEqual([])
+    expect(snap.queuedSteering).toEqual(['LARK_STEER_ONCE'])
     await runtime.stop(sessionId)
     await runtime.waitForIdle(sessionId)
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('P1: live-owned steers are ignored by runtime.recover() and stay paused after stop()', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-live-recover-'))
+  dirs.push(agentDir)
+  let firstCallStarted = false
+  const model = createFauxModel({
+    responses: [
+      () => {
+        firstCallStarted = true
+        return fauxHang('thinking')
+      },
+      fauxText('unexpected second run'),
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: 'faux/test',
+    providers: {
+      faux: {
+        models: [{ id: 'test', input: ['text'] }],
+        createModel: () => model,
+      },
+    },
+  })
+  await runtime.ready()
+  try {
+    const session = await runtime.sessions.create({
+      id: 'live-rec',
+      location: { environment: 'local', cwd: agentDir },
+    })
+    await runtime.prompt(session.id, { text: 'Hold' })
+    while (!firstCallStarted) await Bun.sleep(5)
+
+    await runtime.steer(session.id, 'LIVE_STEER_KEEP_PAUSED')
+    await runtime.recover()
+    await runtime.stop(session.id)
+    await runtime.waitForIdle(session.id)
+
+    expect(model.calls).toHaveLength(1)
+    expect((await runtime.sessions.inspect(session.id)).queuedSteering).toEqual(
+      ['LIVE_STEER_KEEP_PAUSED'],
+    )
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('P1: image steer arriving while flush awaits an earlier blob write falls back cleanly and runs', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-flush-race-'))
+  dirs.push(agentDir)
+  let releaseFirstBlob!: () => void
+  let firstBlobStarted = false
+  let storeCalls = 0
+  BlobStore.prototype.storeInbound = async function (opts) {
+    storeCalls++
+    if (storeCalls === 1) {
+      firstBlobStarted = true
+      await new Promise<void>((resolve) => {
+        releaseFirstBlob = resolve
+      })
+    }
+    return await origStoreInbound.call(this, opts)
+  }
+
+  let allowFirstError!: () => void
+  let firstRequestArrived = false
+  const innerModel = createFauxModel({
+    responses: [
+      fauxError('400 Fail turn'),
+      fauxText('Handled 1'),
+      fauxText('Handled 2'),
+    ],
+  })
+  const model: typeof innerModel = {
+    ...innerModel,
+    async doStream(opts) {
+      if (!firstRequestArrived) {
+        firstRequestArrived = true
+        await new Promise<void>((resolve) => {
+          allowFirstError = resolve
+        })
+      }
+      return innerModel.doStream(opts)
+    },
+  }
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: 'faux/test',
+    providers: {
+      faux: {
+        models: [{ id: 'test', input: ['text', 'image'] }],
+        createModel: () => model,
+      },
+    },
+  })
+  await runtime.ready()
+  try {
+    const session = await runtime.sessions.create({
+      id: 'flush-race',
+      location: { environment: 'local', cwd: agentDir },
+    })
+    await runtime.prompt(session.id, { text: 'Initial' })
+    while (!firstRequestArrived) await Bun.sleep(5)
+
+    const img = { data: bluePng(), mimeType: 'image/png' }
+    const s1 = runtime.steer(session.id, 'FIRST_IMG', [img])
+    while (!firstBlobStarted) await Bun.sleep(5)
+
+    // Let the first turn fail so flushSessionSteering starts awaiting s1's blob write
+    allowFirstError()
+    await Bun.sleep(20)
+
+    // Second steer arrives during the flush await: must still reach the model
+    const s2 = runtime.steer(session.id, 'SECOND_IMG', [img])
+    releaseFirstBlob()
+    await Promise.all([s1, s2])
+    await runtime.waitForIdle(session.id)
+
+    const laterPrompts = JSON.stringify(
+      model.calls.slice(1).map((c) => c.prompt),
+    )
+    expect(laterPrompts).toContain('FIRST_IMG')
+    expect(laterPrompts).toContain('SECOND_IMG')
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('P1: blob write failure after step already consumed the image steer does not reject steer()', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-late-blob-fail-'))
+  dirs.push(agentDir)
+  let releaseBlobFail!: () => void
+  let blobStarted = false
+  BlobStore.prototype.storeInbound = async () => {
+    blobStarted = true
+    await new Promise<void>((resolve) => {
+      releaseBlobFail = resolve
+    })
+    throw new Error('disk full')
+  }
+
+  const probe = { sawImage: false }
+  const runtimeRef: { rt?: ReturnType<typeof createRuntime> } = {}
+  const model = createFauxModel({
+    responses: [
+      () => {
+        void steerDuringStep()
+        return fauxToolCall('ls', {})
+      },
+      (req) => {
+        probe.sawImage = JSON.stringify(req.prompt).includes(
+          'CONSUMED_IMG_STEER',
+        )
+        return fauxText('Done')
+      },
+    ],
+  })
+  let steerPromise!: Promise<void>
+  function steerDuringStep() {
+    steerPromise = runtimeRef.rt!.steer('late-fail', 'CONSUMED_IMG_STEER', [
+      { data: bluePng(), mimeType: 'image/png' },
+    ])
+  }
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: 'faux/test',
+    providers: {
+      faux: {
+        models: [{ id: 'test', input: ['text', 'image'] }],
+        createModel: () => model,
+      },
+    },
+  })
+  runtimeRef.rt = runtime
+  await runtime.ready()
+  try {
+    await runtime.sessions.create({
+      id: 'late-fail',
+      location: { environment: 'local', cwd: agentDir },
+    })
+    await runtime.prompt('late-fail', { text: 'Go' })
+    while (!blobStarted || !probe.sawImage) await Bun.sleep(5)
+    expect(probe.sawImage).toBe(true)
+
+    releaseBlobFail()
+    await expect(steerPromise).resolves.toBeUndefined()
+    await runtime.waitForIdle('late-fail')
   } finally {
     await runtime.dispose()
   }
