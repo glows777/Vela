@@ -27,10 +27,10 @@ export function QuickChatPage({
   onUpdateKey?: () => void
 }) {
   const sessions = quickSessions(snapshot)
-  const active =
-    (panel.sessionId
-      ? sessions.find((s) => s.sessionId === panel.sessionId)
-      : undefined) ?? sessions[0]
+  // A pinned session is the one the page shows; see the project page for why (#631).
+  const active = panel.sessionId
+    ? sessions.find((s) => s.sessionId === panel.sessionId)
+    : sessions[0]
 
   useEffect(() => {
     if (!panel.sessionId && active) {
