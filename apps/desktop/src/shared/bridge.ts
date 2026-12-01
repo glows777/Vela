@@ -239,6 +239,12 @@ type ChannelEventPayload =
 
 export type StreamEvent =
   | { type: 'run_started'; sessionId: string; runId: string; reset?: boolean }
+  /**
+   * The host finished replaying a running run's buffered deltas when a window attached mid-run.
+   * Everything after it is live. The reducer uses it to drop replayed text the session has already
+   * committed, which text alone cannot distinguish from a fresh step that repeats those words.
+   */
+  | { type: 'replay_end'; sessionId: string; runId: string }
   | { type: 'text_delta'; sessionId: string; runId: string; delta: string }
   | { type: 'thinking_delta'; sessionId: string; runId: string; delta: string }
   | {

@@ -458,7 +458,9 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     }
   }
   expect(orderedEvents.map((e) => e.type === 'stream' && e.value.type)).toEqual(
-    ['run_started', 'message_committed', 'text_delta'],
+    // The replay boundary comes after everything the hydration replayed, which includes the delta
+    // captured while the buffer was being fetched; only the durable barrier may interleave.
+    ['run_started', 'replay_end', 'message_committed', 'text_delta'],
   )
   expect(stepStreams['s-step']?.text).toBe('next step')
 

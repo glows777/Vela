@@ -661,6 +661,16 @@ export function createSessionStreamDispatcher(deps: {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }
+        // Only here is the replay over: the deltas captured while fetching are the tail of the same
+        // text the buffer held, so marking the boundary before them made the renderer treat the
+        // tail as fresh and stop recognising the replayed answer (#626).
+        if (runId) {
+          targetPublish({
+            type: 'stream',
+            channel,
+            value: { type: 'replay_end', sessionId, runId },
+          })
+        }
         if (publishTo?.others && captured.length > 0) {
           for (const item of captured) {
             const mapped = mapStreamDeltaEvent(item, channel)
