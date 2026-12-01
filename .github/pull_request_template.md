@@ -2,7 +2,7 @@
 
 <!-- What changes for users, and which issue this closes. -->
 
-<!-- How verified, Docs, Evidence, and How to revert are required. An empty section is a bounce. That bounce does not count as a bug-fix review round. -->
+<!-- How verified, Docs, Changelog, Evidence, and How to revert are required. An empty section is a bounce. That bounce does not count as a bug-fix review round. -->
 
 ## Work loop
 
@@ -21,6 +21,10 @@
 ## Docs
 
 <!-- Which docs pages this PR updates, or why none describe the changed behavior. -->
+
+## Changelog
+
+<!-- Which `[Unreleased]` heading in `CHANGELOG.md` (`Added`, `Changed`, `Fixed`, `Breaking Changes`) this PR updates, or why this change is not user-facing (e.g., pure tests, internal refactor, CI). -->
 
 ## Evidence
 

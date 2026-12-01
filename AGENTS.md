@@ -85,7 +85,7 @@ How tests are organized, how to verify a change and how to add tests: see [test/
 
 ## Review
 
-When reviewing a pull request, follow [REVIEW.md](REVIEW.md). When opening one, fill in [the PR template](.github/pull_request_template.md).
+When reviewing a pull request, follow [REVIEW.md](REVIEW.md). When opening one, fill in [the PR template](.github/pull_request_template.md). For any user-facing change (CLI, TUI, Desktop, SDK, channels, or user-visible bug fixes), add an entry under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) and update affected `docs/` pages in the same PR—or explain in the PR's `## Changelog` section why the change is not user-facing.
 
 ## Product verification (verify-vela)
 
@@ -93,4 +93,4 @@ After implementing or changing user-facing CLI/TUI/SDK behavior, **follow** [`.s
 
 "tests passed" and "looks good" are not evidence. Claiming done requires command results someone else can rerun. User-visible CLI/TUI/SDK changes still go through the verify-vela skill above.
 
-Before opening a pull request, the implementer reviews their own diff, runs the verification matching the risk, and fills in the PR template (including Evidence and the test-to-acceptance table); a PR missing Evidence is bounced without counting as a review round. Vela is the default implementer. Friday follows the same rules.
+Before opening a pull request, the implementer reviews their own diff (checking that user-facing changes have a `CHANGELOG.md` entry under `## [Unreleased]` and matching `docs/` updates), runs the verification matching the risk, and fills in the PR template (including Changelog, Evidence, and the test-to-acceptance table); a PR missing required sections or Evidence is bounced without counting as a review round. Vela is the default implementer. Friday follows the same rules.
