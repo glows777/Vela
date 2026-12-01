@@ -973,6 +973,32 @@ const themes = async (page: Page, name: string) => {
   await page.emulateMedia({ colorScheme: null })
 }
 
+/**
+ * Renames the open session and waits for the heading that proves it.
+ *
+ * The rename form lives in a view keyed by session id, so a sidebar refresh that changes which
+ * session is active unmounts it mid-edit and takes the draft with it (see the issue linked from
+ * #626). The whole rename is retried from the button rather than waiting on a field that may be
+ * gone, and the heading — not the button's own label — is the signal it worked.
+ */
+const renameSession = async (main: Locator, name: string) => {
+  const heading = main.getByRole('heading', { name, exact: true })
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const open = main.getByRole('button', { name: 'Rename session' })
+    if ((await open.count()) > 0) await open.click().catch(() => {})
+    const field = main.getByLabel('Session name', { exact: true })
+    await field.waitFor({ timeout: 10_000 }).catch(() => {})
+    if ((await field.count()) === 0) continue
+    await field.fill(name).catch(() => {})
+    await field.press('Enter').catch(() => {})
+    try {
+      await heading.waitFor({ timeout: 10_000 })
+      return
+    } catch {}
+  }
+  assert.fail(`the session was not renamed to ${name}`)
+}
+
 /** A session's card in the project chat; the panel may show the same title. */
 const cardIn = (page: Page, title: string) =>
   page
@@ -1134,14 +1160,7 @@ const journeyTwo = async (page: Page) => {
   await panel.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
 
   await panel.getByRole('button', { name: 'New session in list' }).click()
-  await main.getByRole('button', { name: 'Rename session' }).click()
-  const retryName = main.getByLabel('Session name', { exact: true })
-  await retryName.fill('Fix the retry backoff')
-  // Enter submits the rename form; the Save button unmounts with it when the click lands.
-  await retryName.press('Enter')
-  await main
-    .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
-    .waitFor()
+  await renameSession(main, 'Fix the retry backoff')
   await sendIn(
     page,
     'Message Vela',
@@ -1473,14 +1492,7 @@ const journeyFour = async (page: Page) => {
   const betaProject = await projectNamed(page, 'Beta')
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
   await panel.getByRole('button', { name: 'New session in list' }).click()
-  await main.getByRole('button', { name: 'Rename session' }).click()
-  const nameField = main.getByLabel('Session name', { exact: true })
-  await nameField.fill('Write the Beta notes')
-  // Enter submits the rename form; the Save button unmounts with the form when it does.
-  await nameField.press('Enter')
-  await main
-    .getByRole('heading', { name: 'Write the Beta notes', exact: true })
-    .waitFor()
+  await renameSession(main, 'Write the Beta notes')
   await sendIn(page, 'Message Vela', 'Write the Beta notes')
   const betaRow = panel.getByRole('button', { name: /Write the Beta notes/ })
   await betaRow.waitFor({ timeout: 30_000 })
