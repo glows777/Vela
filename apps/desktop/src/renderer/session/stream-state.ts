@@ -17,12 +17,6 @@ export type LiveStreamState = {
   tools: LiveToolState[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
-  /**
-   * Set when the host replayed a running run's buffered deltas (`run_started` with `reset`), so the
-   * text can restate a step that is already committed. A normal commit clears the Local buffer, so
-   * anything streamed after one is new text.
-   */
-  replayed?: boolean
 }
 
 export type LiveMessagesPatch = Record<string, Message[]>
@@ -158,10 +152,7 @@ export function applyStreamEvent(params: {
     return {
       streams: {
         ...streams,
-        [sessionId]: {
-          ...emptyStream(event.runId, streamChannel),
-          ...(event.reset ? { replayed: true } : {}),
-        },
+        [sessionId]: emptyStream(event.runId, streamChannel),
       },
       messages,
       finishedRuns,
@@ -399,26 +390,56 @@ export function applyStreamEvent(params: {
 }
 
 /**
- * The live turn to draw after taking away what the committed messages already show. A commit can
- * reach `messages` before the stream is cleared (a history read, a hydration replay of a running
+ * The live turn to draw after taking away an answer the committed messages already show. A commit
+ * can reach `messages` before the stream is cleared (a history read, a hydration replay of a running
  * run, or any path that adds a message without going through the read), so stripping only on reads
  * leaves a window where the same answer renders twice: once committed, once live. Deriving it at
  * render time closes that window whichever event committed the text, on every channel.
+ *
+ * Only an exact duplicate is dropped here. Text that merely opens with the committed words is left
+ * alone: a Local run empties its buffer when a step commits, so what it streams next is a new step
+ * even when it repeats the previous one's opening, and cutting that would hide real output. The
+ * prefix rule stays in `stripCommittedStreamTurn`, where a Lark read commits text the buffer still
+ * holds.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
   messages: readonly Message[],
 ): LiveStreamState | undefined {
-  return stripCommittedStreamTurn(streams, sessionId, messages)[sessionId]
+  const cur = streams[sessionId]
+  if (!cur?.text.trim()) return cur
+  const committed = committedAnswersFor(messages)
+  if (committed.length === 0) return cur
+  const text = cur.text.trim()
+  const duplicate = text === committed.join('\n\n') || text === committed.at(-1)
+  if (!duplicate) return cur
+  return {
+    ...cur,
+    text: '',
+    thinking: '',
+    thinkingStepCommitted: false,
+  }
+}
+
+/** The assistant text committed since the last person's message, oldest first. */
+function committedAnswersFor(messages: readonly Message[]): string[] {
+  const texts: string[] = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.role === 'user' || message.postedByApp) break
+    if (message.role === 'assistant' && message.text.trim())
+      texts.unshift(message.text.trim())
+  }
+  return texts
 }
 
 /**
- * Clears text/thinking from an active `LiveStreamState` once the step it is streaming is already in
- * `messages[sessionId]`, preventing a duplicated turn. Lark reads call it when a history refresh
- * commits; both channels reach it through `visibleStream()` when the page draws the live turn.
- *
- * `postedByApp` ends a turn as well as a person's message: the app's own posts are not answers.
+ * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed` has
+ * already committed that step into `messages[sessionId]`, preventing duplicate turns. A Lark group
+ * keeps a step's text in the buffer until a read commits it, so a read can also find the buffer
+ * holding committed text plus the step that follows — hence the prefix rule here, which the render
+ * path does not use.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,
@@ -426,15 +447,8 @@ export function stripCommittedStreamTurn(
   committedMessages: readonly Message[],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
-  if (!cur) return streams
-  const currentTurnCommitted: string[] = []
-  for (let i = committedMessages.length - 1; i >= 0; i--) {
-    const m = committedMessages[i]!
-    if (m.role === 'user' || m.postedByApp) break
-    if (m.role === 'assistant' && m.text.trim()) {
-      currentTurnCommitted.unshift(m.text.trim())
-    }
-  }
+  if (cur?.channel !== 'lark') return streams
+  const currentTurnCommitted = committedAnswersFor(committedMessages)
   if (currentTurnCommitted.length === 0) return streams
   const combinedCommitted = currentTurnCommitted.join('\n\n')
   const trimmedStream = cur.text.trim()
@@ -446,13 +460,7 @@ export function stripCommittedStreamTurn(
     trimmedStream === currentTurnCommitted.at(-1)
   ) {
     remainingText = ''
-  } else if (
-    // Lark keeps a step's text in the buffer until a read commits it, and a replay restates what
-    // was committed; a Local run clears the buffer on commit, so text streamed after that is a new
-    // step even when it happens to open with the words of the previous one.
-    (cur.channel === 'lark' || cur.replayed) &&
-    trimmedStream.startsWith(`${combinedCommitted}\n`)
-  ) {
+  } else if (trimmedStream.startsWith(`${combinedCommitted}\n`)) {
     remainingText = trimmedStream.slice(combinedCommitted.length).trimStart()
   } else {
     return streams

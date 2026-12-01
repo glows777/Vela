@@ -24,6 +24,101 @@ import {
 } from '../src/renderer/store-state.ts'
 import type { Message } from '../src/shared/bridge.ts'
 
+test('a replayed Local run deduplicates its own answer, then streams the next step whole', () => {
+  // The production sequence: the host attaches mid-run (run_started with reset, buffered deltas
+  // replayed), the step it replayed commits, a tool runs, and the model streams the next step, which
+  // opens with the words of the committed one. The replay must not be drawn twice, and the new step
+  // must not lose its opening (PR #623 review, rounds 1 and 2).
+  let streams: Record<string, LiveStreamState> = {}
+  let messages: Record<string, Message[]> = {
+    'local-2': [
+      {
+        id: 'u-1',
+        sessionId: 'local-2',
+        role: 'user',
+        text: 'Check the build',
+        createdAt: '2026-11-29T10:00:00.000Z',
+      },
+      {
+        id: 'a-1',
+        sessionId: 'local-2',
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-11-29T10:00:01.000Z',
+      },
+    ],
+  }
+  let finishedRuns: FinishedRunsPatch = {}
+
+  const apply = (event: Parameters<typeof applyStreamEvent>[0]['event']) => {
+    ;({ streams, messages, finishedRuns } = applyStreamEvent({
+      streams,
+      messages,
+      finishedRuns,
+      channel: 'local',
+      event,
+    }))
+  }
+
+  apply({
+    type: 'run_started',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    reset: true,
+  })
+  apply({
+    type: 'text_delta',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    delta: 'Status:',
+  })
+  // The replayed text is the committed answer: the page must not draw it a second time.
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
+
+  // The step commits, a tool runs, and the model writes the next step.
+  apply({
+    type: 'message_committed',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    messageId: 'a-2',
+    role: 'assistant',
+  })
+  apply({
+    type: 'tool_started',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    toolCallId: 't-1',
+    toolName: 'read',
+  })
+  apply({
+    type: 'tool_finished',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    toolCallId: 't-1',
+    toolName: 'read',
+    isError: false,
+  })
+  apply({
+    type: 'text_delta',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    delta: 'Status:\nAll checks passed.',
+  })
+  // The buffer holds text streamed after the commit: new output, never a replay to trim.
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe(
+    'Status:\nAll checks passed.',
+  )
+  // Once it is committed too, it stops being drawn live.
+  apply({
+    type: 'message_committed',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    messageId: 'a-3',
+    role: 'assistant',
+  })
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
+})
+
 test('applyStreamEvent handles live thinking, text deltas, committed local step handoff, and stale runId isolation', () => {
   let streams = {}
   let messages: Record<string, Message[]> = {
@@ -705,22 +800,35 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
       },
     ])?.text,
   ).toBe('Status:\nAll checks passed.')
-  // A replayed run restates what was committed, so there the repeated prefix comes off.
+  // A Lark read, by contrast, commits text the buffer still holds, so the prefix rule stays there.
+  const larkCommitted = [
+    {
+      id: 'lk-a1',
+      sessionId: 'lark-1',
+      role: 'assistant' as const,
+      text: 'Status:',
+      createdAt: '2026-11-29T10:00:06.000Z',
+    },
+  ]
+  const larkStream = {
+    'lark-1': {
+      channel: 'lark' as const,
+      runId: 'r-lark',
+      text: 'Status:\nAll checks passed.',
+      thinking: '',
+      thinkingActive: false,
+      tools: [],
+    },
+  }
   expect(
-    visibleStream(
-      { 'local-1': { ...nextStep['local-1'], replayed: true } },
-      'local-1',
-      [
-        {
-          id: 'l-a1',
-          sessionId: 'local-1',
-          role: 'assistant' as const,
-          text: 'Status:',
-          createdAt: '2026-11-29T10:00:06.000Z',
-        },
-      ],
-    )?.text,
+    stripCommittedStreamTurn(larkStream, 'lark-1', larkCommitted)['lark-1']
+      ?.text,
   ).toBe('All checks passed.')
+  // The render path never slices: a Lark live turn that opens with committed words is left whole
+  // until the read that commits it.
+  expect(visibleStream(larkStream, 'lark-1', larkCommitted)?.text).toBe(
+    'Status:\nAll checks passed.',
+  )
 
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
