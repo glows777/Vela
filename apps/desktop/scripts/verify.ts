@@ -653,12 +653,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     page.evaluate(() => window.vela.openMessageLink('mailto:demo@example.com')),
     /Only HTTP and HTTPS/,
   )
-  await copyCode(answer)
-  if (app)
-    assert.equal(
-      await app.evaluate(({ clipboard }) => clipboard.readText()),
-      'const answer = 42',
-    )
+  await copyCode(answer, app, 'const answer = 42')
   checks.push(
     'Vela renders Markdown, copies code, excludes non-web links, raw HTML and images, and keeps the answer as the last turn.',
   )
@@ -999,29 +994,42 @@ const sendIn = async (page: Page, label: string, text: string) => {
 }
 
 /**
- * Copies a rendered code block. The Copy button lives inside the answer turn, and a run that
- * finishes while the click is in flight replaces that turn: the label change is lost with it and a
- * fresh 'Copy' button appears, which is how the packaged pass waited 30 s for 'Copied' (#626). So
- * the click is repeated while the button is back at 'Copy', and the settled label is asserted.
+ * Copies a rendered code block and checks what landed on the clipboard, which is the behaviour the
+ * check is about. The button's own label is transient: it lives inside the answer turn, the end of a
+ * run replaces that turn, and the label goes with the element — waiting on it is what turned a
+ * successful copy into a 30 s timeout on CI (#626). The click is retried while the button is back at
+ * `Copy`, and a refused write still fails here instead of going unnoticed.
  */
-const copyCode = async (answer: Locator) => {
-  const settled = answer.getByRole('button', {
-    name: /^(Copied|Could not copy)$/,
+const copyCode = async (
+  answer: Locator,
+  app: ElectronApplication | undefined,
+  expected: string,
+) => {
+  const copy = answer.getByRole('button', { name: 'Copy', exact: true })
+  const copied = answer.getByRole('button', { name: 'Copied', exact: true })
+  const refused = answer.getByRole('button', {
+    name: 'Could not copy',
+    exact: true,
   })
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const copy = answer.getByRole('button', { name: 'Copy', exact: true })
-    if ((await copy.count()) > 0) await copy.click().catch(() => {})
-    try {
-      await settled.waitFor({ timeout: 5_000 })
-      break
-    } catch {}
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if ((await copy.count()) > 0)
+      await copy
+        .first()
+        .click()
+        .catch(() => {})
+    for (let poll = 0; poll < 10; poll++) {
+      if (app) {
+        const text = await app.evaluate(({ clipboard }) => clipboard.readText())
+        if (text === expected) return
+      } else {
+        if ((await refused.count()) > 0)
+          throw new Error('Copying the code block was refused')
+        if ((await copied.count()) > 0) return
+      }
+      await Bun.sleep(100)
+    }
   }
-  await settled.waitFor({ timeout: 30_000 })
-  assert.equal(
-    (await settled.textContent())?.trim(),
-    'Copied',
-    'Copying code reports success',
-  )
+  assert.fail('Copying the code block reported neither success nor refusal')
 }
 
 /**
