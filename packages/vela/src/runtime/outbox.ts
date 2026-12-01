@@ -47,13 +47,25 @@ function syncTopicBindingOnDeliveryInTx(
     row.sessionId,
   )
   const projectId = session?.project_id ?? null
-  const existingByThread = db.get<{ id: string; config_json: string | null }>(
-    `SELECT id, config_json FROM channel_bindings WHERE channel = ? AND external_id = ? AND thread_id = ?`,
+  const existingByThread = db.get<{
+    id: string
+    session_id: string | null
+    config_json: string | null
+  }>(
+    `SELECT id, session_id, config_json FROM channel_bindings WHERE channel = ? AND external_id = ? AND thread_id = ?`,
     row.channel,
     row.externalChatId,
     threadId,
   )
   if (existingByThread) {
+    if (
+      existingByThread.session_id &&
+      existingByThread.session_id !== row.sessionId
+    ) {
+      throw new Error(
+        `Channel thread ${threadId} is already bound to session ${existingByThread.session_id}`,
+      )
+    }
     db.run(
       `UPDATE channel_bindings
        SET project_id = COALESCE(?, project_id), session_id = ?, enabled = 1, config_json = ?, updated_at = ?

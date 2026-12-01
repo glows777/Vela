@@ -38,6 +38,7 @@ export interface LarkCard {
 export function runControlsCard(token: string): LarkCard {
   return {
     schema: '2.0',
+    config: { update_multi: true },
     header: { title: { tag: 'plain_text', content: 'A run is in progress' } },
     body: {
       elements: [
@@ -75,6 +76,41 @@ export function runControlsCard(token: string): LarkCard {
           })),
         },
       ],
+    },
+  }
+}
+
+export function resolvedRunControlsCard(
+  state: 'queue' | 'steer' | 'stop' | 'expired',
+): LarkCard {
+  const copy: Record<
+    'queue' | 'steer' | 'stop' | 'expired',
+    { title: string; body: string }
+  > = {
+    stop: {
+      title: 'Stopped',
+      body: 'Stopped the current run and discarded this queued message.',
+    },
+    steer: {
+      title: 'Steered',
+      body: 'Added this message to the current run.',
+    },
+    queue: {
+      title: 'Queued',
+      body: 'Your message stays queued for the next turn.',
+    },
+    expired: {
+      title: 'Run finished',
+      body: 'The previous run finished; your message will run next.',
+    },
+  }
+  const { title, body } = copy[state]
+  return {
+    schema: '2.0',
+    config: { update_multi: true },
+    header: { title: { tag: 'plain_text', content: title } },
+    body: {
+      elements: [{ tag: 'markdown', content: body }],
     },
   }
 }

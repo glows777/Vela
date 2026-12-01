@@ -226,6 +226,7 @@ export class TimerScheduler {
     target?: TimerTarget
     message: string
     fireAt: string
+    timezone?: string
     creatorId?: string | null
     creatorName?: string | null
   }): TimerRecord {
@@ -235,7 +236,7 @@ export class TimerScheduler {
     }
     const id = input.id ?? randomUUID()
     const nowIso = new Date().toISOString()
-    const zone = routineTimezone()
+    const zone = routineTimezone(input.timezone)
 
     const created = this.db.transaction(() => {
       const session = this.db.get<{

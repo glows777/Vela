@@ -228,6 +228,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
         (event) => this.receive(event),
         (event) => manager.handleCardAction(event),
       )
+      manager.reconcilePersistedCards()
       if (this.customTransport && active()) {
         report({ connected: true })
       }
@@ -324,7 +325,18 @@ export class LarkChannelAdapter implements ChannelAdapter {
     }
     if (kind === 'topic_start') {
       const title = (message.title ?? message.text).trim()
-      if (message.replyToMessageId) {
+      const anchorTaken = Boolean(
+        message.replyToMessageId &&
+          this.ctx
+            ?.listBindings?.({ channel: 'lark' })
+            ?.some(
+              (b) =>
+                b.externalId === message.externalChatId &&
+                Boolean(b.threadId) &&
+                b.config?.rootId === message.replyToMessageId,
+            ),
+      )
+      if (message.replyToMessageId && !anchorTaken) {
         const opened = await this.transport.startTopic(
           message.replyToMessageId,
           title,

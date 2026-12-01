@@ -8,6 +8,7 @@ import {
   persistHostPostAuthorInTx,
   setChannelEnabledInDb,
 } from './channel-ingress.ts'
+import { attachChannelAdapterStateStore } from './channel-state.ts'
 import type {
   ChannelAdapter,
   ChannelAdapterContext,
@@ -208,6 +209,7 @@ export function createChannelAdapterContext(params: {
     command: import('./shortcuts.ts').ControlShortcut
     sessionId: string
     projectId?: string | null
+    channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
   stopSession: (sessionId: string, reason?: string) => Promise<boolean>
@@ -253,7 +255,7 @@ export function createChannelAdapterContext(params: {
     }
     return receipt
   }
-  return {
+  const ctx: ChannelAdapterContext = {
     ingest: async (message) => {
       await ingestWithReceipt(message)
     },
@@ -289,6 +291,8 @@ export function createChannelAdapterContext(params: {
       getHostPostAuthorInDb(params.db, params.adapter.name, externalMessageId),
     ...(params.reportStatus ? { reportStatus: params.reportStatus } : {}),
   }
+  attachChannelAdapterStateStore(ctx, params.db, params.adapter.name)
+  return ctx
 }
 
 export async function steerSessionInRuntime(params: {

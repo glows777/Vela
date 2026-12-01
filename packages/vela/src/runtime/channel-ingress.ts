@@ -297,6 +297,7 @@ export async function ingestChannelMessageInRuntime(params: {
     command: ControlShortcut
     sessionId: string
     projectId?: string | null
+    channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
 }): Promise<ChannelIngestReceipt> {
@@ -364,6 +365,7 @@ export async function ingestChannelMessageInRuntime(params: {
         command: shortcut,
         sessionId: session.id,
         projectId: binding.projectId,
+        channel: msg.channel,
       })
       if (outcome.text) {
         try {

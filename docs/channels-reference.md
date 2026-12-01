@@ -60,7 +60,7 @@ In Runtime sessions, platform-agnostic control tools (`session_start`, `session_
 
 ### Topic commands
 
-In an owned Lark topic, send `!stop`, `!restart`, `!status`, or `!timers` as the whole message to bypass model turns and inspect or control the topic run. `!stop` interrupts the active run cleanly while keeping history; `!restart` closes the active physical session generation cleanly; `!status` prints model/token/cost status; `!timers` lists configured timers in the local timezone without invoking the model.
+In an owned Lark topic, send `!stop`, `!restart`, `!status`, or `!timers` as the whole message to bypass model turns and inspect or control the topic run. `!stop` interrupts the active run cleanly while keeping history; `!restart` closes the active physical session generation cleanly; `!status` prints model/token/cost status; `!timers` lists active timers in the local timezone without invoking the model.
 
 ### Restart recovery
 
