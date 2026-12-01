@@ -159,6 +159,28 @@ export function applyStreamEvent(params: {
     }
   }
 
+  if (event.type === 'replay_end') {
+    // The host replayed a running run's buffered deltas while a window was attaching, and those can
+    // restate the answer the session already committed. Drop exactly the replayed prefix that
+    // repeats it, so the replayed turn is not drawn twice and everything streamed afterwards — a
+    // step that opens with the same words included — stays live.
+    const replayed = streams[sessionId]
+    if (!replayed) return { streams, messages, finishedRuns }
+    const trimmed = trimCommittedPrefix(
+      replayed.text,
+      committedAnswersFor(messages[sessionId] ?? []),
+    )
+    if (trimmed === replayed.text) return { streams, messages, finishedRuns }
+    return {
+      streams: {
+        ...streams,
+        [sessionId]: { ...replayed, text: trimmed, textStepCommitted: false },
+      },
+      messages,
+      finishedRuns,
+    }
+  }
+
   if (event.type === 'run_finished') {
     const nextFinished = recordFinishedRun(finishedRuns, sessionId, event.runId)
     const cur = streams[sessionId]
@@ -390,17 +412,14 @@ export function applyStreamEvent(params: {
 }
 
 /**
- * The live turn to draw after taking away an answer the committed messages already show. A commit
- * can reach `messages` before the stream is cleared (a history read, a hydration replay of a running
- * run, or any path that adds a message without going through the read), so stripping only on reads
- * leaves a window where the same answer renders twice: once committed, once live. Deriving it at
- * render time closes that window whichever event committed the text, on every channel.
+ * The live turn to draw. A Local run empties its buffer when a step commits, and a replayed run has
+ * its already-committed text removed at `replay_end`, so Local text on screen is always new.
  *
- * Only an exact duplicate is dropped here. Text that merely opens with the committed words is left
- * alone: a Local run empties its buffer when a step commits, so what it streams next is a new step
- * even when it repeats the previous one's opening, and cutting that would hide real output. The
- * prefix rule stays in `stripCommittedStreamTurn`, where a Lark read commits text the buffer still
- * holds.
+ * A Lark group is different: `message_committed` keeps the step's text (a later history read strips
+ * it), so between that commit and the read the page would draw the answer twice — once as a
+ * message, once as live text. That is why only Lark still consults the committed messages here, and
+ * only for an exact duplicate; a step that merely repeats the previous one's words stays visible
+ * until its own read commits it.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
@@ -408,7 +427,8 @@ export function visibleStream(
   messages: readonly Message[],
 ): LiveStreamState | undefined {
   const cur = streams[sessionId]
-  if (!cur?.text.trim()) return cur
+  if (cur?.channel !== 'lark') return cur
+  if (!cur.text.trim()) return cur
   const committed = committedAnswersFor(messages)
   if (committed.length === 0) return cur
   const text = cur.text.trim()
@@ -420,6 +440,24 @@ export function visibleStream(
     thinking: '',
     thinkingStepCommitted: false,
   }
+}
+
+/**
+ * What is left of `text` once the committed answers it opens with are taken off: a replay restates
+ * what the session already has, so only the part beyond it is new.
+ */
+function trimCommittedPrefix(
+  text: string,
+  committed: readonly string[],
+): string {
+  if (!text.trim() || committed.length === 0) return text
+  const body = text.trimStart()
+  const lead = text.length - body.length
+  for (const candidate of [committed.join('\n\n'), committed.at(-1) ?? '']) {
+    if (!candidate || !body.startsWith(candidate)) continue
+    return text.slice(lead + candidate.length).trimStart()
+  }
+  return text
 }
 
 /** The assistant text committed since the last person's message, oldest first. */

@@ -657,6 +657,15 @@ export function createSessionStreamDispatcher(deps: {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }
+        // The replay is over: whatever streams next is live, and the renderer may now drop what
+        // was replayed without risking fresh text.
+        if (deltas.length > 0 && runId) {
+          targetPublish({
+            type: 'stream',
+            channel,
+            value: { type: 'replay_end', sessionId, runId },
+          })
+        }
         for (const item of captured.slice(overlap)) {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)

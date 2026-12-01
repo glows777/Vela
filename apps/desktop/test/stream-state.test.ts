@@ -72,7 +72,9 @@ test('a replayed Local run deduplicates its own answer, then streams the next st
     runId: 'run-2',
     delta: 'Status:',
   })
-  // The replayed text is the committed answer: the page must not draw it a second time.
+  // The host marks where the replay ends, and the reducer then drops what the session already
+  // committed: the replayed answer is not drawn a second time.
+  apply({ type: 'replay_end', sessionId: 'local-2', runId: 'run-2' })
   expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
 
   // The step commits, a tool runs, and the model writes the next step.
@@ -102,9 +104,19 @@ test('a replayed Local run deduplicates its own answer, then streams the next st
     type: 'text_delta',
     sessionId: 'local-2',
     runId: 'run-2',
-    delta: 'Status:\nAll checks passed.',
+    delta: 'Status:',
   })
-  // The buffer holds text streamed after the commit: new output, never a replay to trim.
+  // The new step opens with the words of the committed one. Everything after the replay boundary
+  // is live, so the chunk is on screen immediately (#623 review round 3).
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe(
+    'Status:',
+  )
+  apply({
+    type: 'text_delta',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    delta: '\nAll checks passed.',
+  })
   expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe(
     'Status:\nAll checks passed.',
   )
@@ -675,132 +687,10 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   )
   expect(suffixPreserved['lark-g']?.text).toBe('passed')
 
-  // The view derives the live turn from the committed messages too, so a commit that lands before
-  // the stream is cleared (a hydration replay, a message event) cannot render the answer twice.
-  const committed = [
-    {
-      id: 'm-u2',
-      sessionId: 'lark-g',
-      role: 'user' as const,
-      text: 'Can the group still answer?',
-      createdAt: '2026-11-29T10:00:02.000Z',
-    },
-    {
-      id: 'm-a2',
-      sessionId: 'lark-g',
-      role: 'assistant' as const,
-      text: 'Group answer after cancel.',
-      createdAt: '2026-11-29T10:00:03.000Z',
-    },
-  ]
-  const streaming = {
-    'lark-g': {
-      channel: 'lark' as const,
-      runId: 'r-g2',
-      text: 'Group answer after cancel.',
-      thinking: '',
-      thinkingActive: false,
-      tools: [],
-    },
-  }
-  expect(visibleStream(streaming, 'lark-g', committed)?.text).toBe('')
-  // A new question starts a new turn: the live text stays until it is committed.
-  expect(
-    visibleStream(streaming, 'lark-g', [
-      ...committed,
-      {
-        id: 'm-u3',
-        sessionId: 'lark-g',
-        role: 'user',
-        text: 'Next question?',
-        createdAt: '2026-11-29T10:00:04.000Z',
-      },
-    ])?.text,
-  ).toBe('Group answer after cancel.')
-
-  // The same holds for a Local session: the packed app hydrates a running run by replaying its
-  // buffered deltas, which can restate an answer the messages already carry, and the page drew both
-  // (a committed article plus a live one) until the derivation stopped being Lark-only.
-  const localCommitted = [
-    {
-      id: 'l-u1',
-      sessionId: 'local-1',
-      role: 'user' as const,
-      text: 'A second question',
-      createdAt: '2026-11-29T10:00:05.000Z',
-    },
-    {
-      id: 'l-a1',
-      sessionId: 'local-1',
-      role: 'assistant' as const,
-      text: 'Second answer',
-      createdAt: '2026-11-29T10:00:06.000Z',
-    },
-  ]
-  const localStreaming = {
-    'local-1': {
-      channel: 'local' as const,
-      runId: 'r-local',
-      text: 'Second answer',
-      thinking: '',
-      thinkingActive: false,
-      tools: [],
-    },
-  }
-  expect(visibleStream(localStreaming, 'local-1', localCommitted)?.text).toBe(
-    '',
-  )
-  // Text the model has not committed yet still streams.
-  expect(
-    visibleStream(
-      {
-        'local-1': {
-          ...localStreaming['local-1'],
-          text: 'Second answer and more',
-        },
-      },
-      'local-1',
-      localCommitted,
-    )?.text,
-  ).toBe('Second answer and more')
-  expect(
-    visibleStream(localStreaming, 'local-1', [
-      ...localCommitted,
-      {
-        id: 'l-u2',
-        sessionId: 'local-1',
-        role: 'user',
-        text: 'A third question',
-        createdAt: '2026-11-29T10:00:07.000Z',
-      },
-    ])?.text,
-  ).toBe('Second answer')
-
-  // A Local run commits a step, runs a tool, then streams the next step, which may happen to open
-  // with the words of the committed one. `message_committed` already emptied the buffer, so this is
-  // new text and must reach the screen whole (PR #623 review).
-  const nextStep = {
-    'local-1': {
-      channel: 'local' as const,
-      runId: 'r-local',
-      text: 'Status:\nAll checks passed.',
-      thinking: '',
-      thinkingActive: false,
-      tools: [],
-    },
-  }
-  expect(
-    visibleStream(nextStep, 'local-1', [
-      {
-        id: 'l-a1',
-        sessionId: 'local-1',
-        role: 'assistant' as const,
-        text: 'Status:',
-        createdAt: '2026-11-29T10:00:06.000Z',
-      },
-    ])?.text,
-  ).toBe('Status:\nAll checks passed.')
-  // A Lark read, by contrast, commits text the buffer still holds, so the prefix rule stays there.
+  // A Lark group is the one place the view still compares against the committed messages: the
+  // commit keeps the step's text until a read strips it, so between the two the answer would draw
+  // twice (PR #619). An exact duplicate is hidden; a fresh step that only opens with those words is
+  // not touched.
   const larkCommitted = [
     {
       id: 'lk-a1',
@@ -814,21 +704,33 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
     'lark-1': {
       channel: 'lark' as const,
       runId: 'r-lark',
-      text: 'Status:\nAll checks passed.',
+      text: 'Status:',
       thinking: '',
       thinkingActive: false,
       tools: [],
     },
   }
+  expect(visibleStream(larkStream, 'lark-1', larkCommitted)?.text).toBe('')
   expect(
-    stripCommittedStreamTurn(larkStream, 'lark-1', larkCommitted)['lark-1']
-      ?.text,
-  ).toBe('All checks passed.')
-  // The render path never slices: a Lark live turn that opens with committed words is left whole
-  // until the read that commits it.
-  expect(visibleStream(larkStream, 'lark-1', larkCommitted)?.text).toBe(
-    'Status:\nAll checks passed.',
-  )
+    visibleStream(
+      {
+        'lark-1': {
+          ...larkStream['lark-1'],
+          text: 'Status:\nAll checks passed.',
+        },
+      },
+      'lark-1',
+      larkCommitted,
+    )?.text,
+  ).toBe('Status:\nAll checks passed.')
+  // A Local run never consults them: its buffer only ever holds text that has not committed.
+  expect(
+    visibleStream(
+      { 'local-1': { ...larkStream['lark-1'], channel: 'local' as const } },
+      'local-1',
+      larkCommitted.map((m) => ({ ...m, sessionId: 'local-1' })),
+    )?.text,
+  ).toBe('Status:')
 
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
