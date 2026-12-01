@@ -118,6 +118,21 @@ const movedAwayReasoningStep = {
   ].join('\n'),
   text: movedAwayReasoningAnswer,
 }
+const leftForTextReasoningLine =
+  'Reasoning the reader leaves for the message text.'
+const leftForTextReasoningAnswer =
+  'The fourth answer commits after a click on plain text.'
+const leftForTextReasoningStep = {
+  reasoning: [
+    leftForTextReasoningLine,
+    ...Array.from(
+      { length: 40 },
+      (_, index) =>
+        `Plain-text reasoning line ${index + 1} of the fourth turn.`,
+    ),
+  ].join('\n'),
+  text: leftForTextReasoningAnswer,
+}
 
 /** A second enabled group, for the history gap a long disconnect leaves. */
 const gapProject = 'oc_gap'
@@ -268,6 +283,7 @@ await Bun.write(
       openReasoningStep,
       secondReasoningStep,
       movedAwayReasoningStep,
+      leftForTextReasoningStep,
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -2094,11 +2110,68 @@ const journeySeven = async (page: Page) => {
     true,
     `The reader keeps the focus they moved to (it is on ${stillOnComposer.tag} "${stillOnComposer.label}")`,
   )
+  // And a reader who clicks plain text: nothing focusable takes over, so the window keeps the
+  // focus on the page body, and the commit must not pull it back to the toggle either.
+  await sendIn(
+    page,
+    'Message Vela',
+    'Answer once more while I read the old answer',
+  )
+  const fourthLive = main.locator('[data-streaming="true"]')
+  await fourthLive.waitFor({ timeout: 30_000 })
+  const fourthLiveToggle = fourthLive.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await fourthLiveToggle.waitFor({ timeout: 30_000 })
+  await fourthLiveToggle.click()
+  assert.equal(
+    await fourthLiveToggle.evaluate((node) => node === document.activeElement),
+    true,
+    'Clicking the fourth turn reasoning puts the keyboard on its live toggle',
+  )
+  // A message paragraph cannot hold focus, so the click leaves the keyboard on the page body.
+  await committedThird
+    .getByText(movedAwayReasoningAnswer, { exact: true })
+    .click()
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    'BODY',
+    'Clicking message text leaves the keyboard on the page body',
+  )
+  // The committed turn, not any node with that text: the live turn holds the same words for a
+  // moment as it commits (#645), so this waits on the message that stays.
+  const committedFourth = main
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .filter({ hasText: leftForTextReasoningAnswer })
+    .last()
+  const committedFourthToggle = committedFourth.getByRole('button', {
+    name: 'Thought',
+    exact: true,
+  })
+  await committedFourthToggle.waitFor({ timeout: 30_000 })
+  assert.equal(
+    await committedFourthToggle.getAttribute('aria-expanded'),
+    'true',
+    'The reasoning opened before a click on plain text stays open',
+  )
+  assert.equal(
+    await committedFourthToggle.evaluate(
+      (node) => node === document.activeElement,
+    ),
+    false,
+    'Committing after a click on plain text does not pull the keyboard onto the toggle',
+  )
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    'BODY',
+    'The reader who clicked plain text still has no control focused',
+  )
   await noOverflow(page)
   await themes(page, 'journey-7')
   checks.push(
     'Reasoning opened while an answer streams stays open, with the keyboard focus, when that answer commits, and opening one turn of reasoning leaves the conversation other turns collapsed.',
     'A reader who focuses the reasoning toggle and then moves to the composer keeps that focus when the answer commits, and the reasoning they opened stays open.',
+    'A reader who focuses the reasoning toggle and then clicks plain message text keeps the page body focused when the answer commits, and the reasoning they opened stays open.',
   )
 }
 

@@ -85,6 +85,16 @@ export function handOffThinkingOpen(
   notify()
 }
 
+/**
+ * Drops a handoff a conversation never spent: a run that failed or was interrupted can leave one
+ * behind, and a later, unrelated turn must not adopt it. A new live reasoning block is the moment
+ * that handoff can no longer belong to anything on screen.
+ */
+export function clearThinkingHandoff(sessionId: string): void {
+  if (!handoffs.delete(sessionId)) return
+  notify()
+}
+
 /** The pending handoff of a conversation as a number to watch, or `0` when there is none. */
 export function thinkingHandoff(sessionId: string): number {
   return handoffs.get(sessionId)?.seq ?? 0

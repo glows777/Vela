@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import styles from './thinking-block.module.css'
 import {
   claimThinkingFocus,
+  clearThinkingHandoff,
   handOffThinkingOpen,
   LIVE_THINKING_BLOCK,
   releaseThinkingFocus,
@@ -73,6 +74,11 @@ export function ThinkingBlock({
   }
 
   useBeforePaint(() => {
+    // A handoff a previous run left unspent must not be adopted by this turn's answer.
+    if (live) clearThinkingHandoff(sessionId)
+  }, [live, sessionId])
+
+  useBeforePaint(() => {
     if (live || handoff === 0) return
     // A committed answer comes before a live turn still drawing its own reasoning, so the newest
     // block is the one that replaced the reasoning the reader had open.
@@ -120,11 +126,17 @@ export function ThinkingBlock({
           // before this one is removed, and then has nothing left to look up.
           claimThinkingFocus(sessionId)
         }}
-        onBlur={(event) => {
+        onBlur={() => {
           focused.current = false
-          // A reader who moved on to another control keeps that focus.
-          if (event.relatedTarget instanceof Node)
-            releaseThinkingFocus(sessionId)
+          // Leaving this toggle for anything else — another control, or text that cannot hold
+          // focus, where `relatedTarget` is null — means the claim is not the reader's choice any
+          // more. The commit that replaces this block removes it from the page instead, and that
+          // path re-claims for the block that takes over, so tell the two apart by whether the
+          // toggle is still on the page once the blur has settled.
+          const node = button.current
+          queueMicrotask(() => {
+            if (node?.isConnected) releaseThinkingFocus(sessionId)
+          })
         }}
         onClick={() => setThinkingOpen(sessionId, blockId, !open)}
       >

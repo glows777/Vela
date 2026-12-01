@@ -5,6 +5,7 @@ import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import {
   claimThinkingFocus,
+  clearThinkingHandoff,
   handOffThinkingOpen,
   LIVE_THINKING_BLOCK,
   releaseThinkingFocus,
@@ -113,6 +114,20 @@ test('a collapsed live turn hands nothing over, and the reader can still close w
   expect(thinkingHandoff('sess-1')).toBeGreaterThan(0)
   setThinkingOpen('sess-1', 'm-later', true)
   expect(thinkingHandoff('sess-1')).toBe(0)
+})
+
+test('a handoff one run leaves unspent is dropped when the next live turn starts', () => {
+  // A run that failed or was interrupted leaves the handoff behind, with nothing left to take it.
+  setThinkingOpen('sess-1', LIVE_THINKING_BLOCK, true)
+  handOffThinkingOpen('sess-1', LIVE_THINKING_BLOCK, true)
+  expect(thinkingHandoff('sess-1')).toBeGreaterThan(0)
+
+  // The next turn starts: its live block clears the leftover, so its own answer is not reopened by
+  // a choice the reader made in the run that died.
+  clearThinkingHandoff('sess-1')
+  expect(thinkingHandoff('sess-1')).toBe(0)
+  expect(takeThinkingHandoff('sess-1', 'm-next-answer')).toBe(false)
+  expect(thinkingOpen('sess-1', 'm-next-answer')).toBe(false)
 })
 
 test('keyboard focus is handed from the live toggle to the committed one, once and only in its session', () => {
