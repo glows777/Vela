@@ -710,7 +710,11 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     .getByRole('region', { name: 'Session messages' })
     .getByText('A second question', { exact: true })
     .waitFor({ timeout: 30_000 })
+  // The committed turn, not any element with that text: while a Local answer commits, the live
+  // turn still holds the same words for a moment and draws them a second time (#645), and a
+  // page-wide locator fails on that transient pair instead of checking the message that stays.
   await page
+    .locator('[data-role="assistant"]:not([data-streaming])')
     .getByText('Second answer', { exact: true })
     .waitFor({ timeout: 30_000 })
   checks.push(
@@ -1960,6 +1964,9 @@ const journeySeven = async (page: Page) => {
   )
 }
 
+/** Teardown problems, reported only once everything else passed so they never hide a failure. */
+const teardownIssues: string[] = []
+
 async function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
@@ -2103,12 +2110,25 @@ async function launchDev(overrides: Record<string, string | undefined> = {}) {
         if (child.pid && child.exitCode === null)
           process.kill(-child.pid, 'SIGTERM')
         console.log('Desktop verification: waiting for Forge to close')
-        await waitForForge(closed, () => {
-          child.stdout?.destroy()
-          child.stderr?.destroy()
-          child.unref()
-        })
-        console.log('Desktop verification: Forge closed')
+        try {
+          await waitForForge(closed, () => {
+            child.stdout?.destroy()
+            child.stderr?.destroy()
+            child.unref()
+          })
+          console.log('Desktop verification: Forge closed')
+        } catch (error) {
+          // Throwing here would replace whatever the journey itself threw and hide it, so end a
+          // Forge that outlives Electron ourselves and report it only if nothing else failed.
+          teardownIssues.push(
+            error instanceof Error ? error.message : String(error),
+          )
+          if (child.pid && child.exitCode === null)
+            process.kill(-child.pid, 'SIGKILL')
+          console.error(
+            `Desktop verification: ${error instanceof Error ? error.message : error}`,
+          )
+        }
         await Bun.write(resolve(evidence, 'forge.log'), output)
       }
     },
@@ -4238,7 +4258,15 @@ try {
   await Bun.write(
     resolve(evidence, 'result.json'),
     JSON.stringify(
-      { passed: true, checks, errors, home, data, profile },
+      {
+        passed: true,
+        checks,
+        errors,
+        teardownIssues,
+        home,
+        data,
+        profile,
+      },
       null,
       2,
     ),
@@ -4256,7 +4284,7 @@ try {
   await Bun.write(
     resolve(evidence, 'result.json'),
     JSON.stringify(
-      { passed: false, checks, errors, failure: String(error) },
+      { passed: false, checks, errors, teardownIssues, failure: String(error) },
       null,
       2,
     ),
