@@ -104,6 +104,20 @@ const secondReasoningStep = {
   ].join('\n'),
   text: secondReasoningAnswer,
 }
+const movedAwayReasoningLine = 'Reasoning the reader opens and then leaves.'
+const movedAwayReasoningAnswer =
+  'The third answer commits after the reader moved on.'
+const movedAwayReasoningStep = {
+  reasoning: [
+    movedAwayReasoningLine,
+    ...Array.from(
+      { length: 40 },
+      (_, index) =>
+        `Left-behind reasoning line ${index + 1} of the third turn.`,
+    ),
+  ].join('\n'),
+  text: movedAwayReasoningAnswer,
+}
 
 /** A second enabled group, for the history gap a long disconnect leaves. */
 const gapProject = 'oc_gap'
@@ -253,6 +267,7 @@ await Bun.write(
       // Journey 7: reasoning long enough to open while it streams, then an answer that commits.
       openReasoningStep,
       secondReasoningStep,
+      movedAwayReasoningStep,
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -2018,10 +2033,72 @@ const journeySeven = async (page: Page) => {
     'true',
     'Collapsing one turn of reasoning leaves the other exactly as it was',
   )
+  await waitForIdle(page, sessionId)
+
+  // The other half of the focus rule: a reader who leaves the toggle for the composer keeps that
+  // focus. Opening the reasoning and where the keyboard is are separate claims (#637).
+  await sendIn(page, 'Message Vela', 'Reason once more, then answer elsewhere')
+  const thirdLive = main.locator('[data-streaming="true"]')
+  await thirdLive.waitFor({ timeout: 30_000 })
+  const thirdLiveToggle = thirdLive.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await thirdLiveToggle.waitFor({ timeout: 30_000 })
+  await thirdLiveToggle.click()
+  assert.equal(
+    await thirdLiveToggle.getAttribute('aria-expanded'),
+    'true',
+    'The third turn reasoning opens where the reader clicked it',
+  )
+  assert.equal(
+    await thirdLiveToggle.evaluate((node) => node === document.activeElement),
+    true,
+    'Clicking it put the keyboard on the live reasoning toggle',
+  )
+  // The reader moves on to write the next message while this one is still streaming.
+  const composer = main.getByLabel('Message Vela')
+  await composer.click()
+  // The committed turn, not any node with that text: the live turn holds the same words for a
+  // moment as it commits (#645), so this waits on the message that stays.
+  const committedThird = main
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .filter({ hasText: movedAwayReasoningAnswer })
+    .last()
+  const committedThirdToggle = committedThird.getByRole('button', {
+    name: 'Thought',
+    exact: true,
+  })
+  await committedThirdToggle.waitFor({ timeout: 30_000 })
+  assert.equal(
+    await committedThirdToggle.getAttribute('aria-expanded'),
+    'true',
+    'The reasoning the reader opened stays open after they moved to the composer',
+  )
+  const stillOnComposer = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null
+    return {
+      isComposer: active?.getAttribute('aria-label') === 'Message Vela',
+      tag: active?.tagName ?? 'nothing',
+      label: active?.getAttribute('aria-label') ?? '',
+    }
+  })
+  assert.equal(
+    await committedThirdToggle.evaluate(
+      (node) => node === document.activeElement,
+    ),
+    false,
+    'Committing the answer does not pull the keyboard back to its reasoning toggle',
+  )
+  assert.equal(
+    stillOnComposer.isComposer,
+    true,
+    `The reader keeps the focus they moved to (it is on ${stillOnComposer.tag} "${stillOnComposer.label}")`,
+  )
   await noOverflow(page)
   await themes(page, 'journey-7')
   checks.push(
     'Reasoning opened while an answer streams stays open, with the keyboard focus, when that answer commits, and opening one turn of reasoning leaves the conversation other turns collapsed.',
+    'A reader who focuses the reasoning toggle and then moves to the composer keeps that focus when the answer commits, and the reasoning they opened stays open.',
   )
 }
 
