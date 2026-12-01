@@ -68,11 +68,14 @@ export function ProjectPage({
   const localSessions =
     project.channel === 'local' ? projectSessions(snapshot, project) : []
   const workSessions = localSessions.filter((s) => !s.isHub)
+  // A pinned session is the one the page shows. Falling back to whichever session sorts first
+  // would silently put an open rename (or a message) on another conversation when a refresh has
+  // not listed the pinned one yet (#631).
   const active =
     project.channel === 'local'
-      ? ((panel.sessionId
-          ? localSessions.find((s) => s.sessionId === panel.sessionId)
-          : undefined) ?? workSessions[0])
+      ? panel.sessionId
+        ? localSessions.find((s) => s.sessionId === panel.sessionId)
+        : workSessions[0]
       : undefined
 
   useEffect(() => {

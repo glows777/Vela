@@ -1048,9 +1048,9 @@ const themes = async (page: Page, name: string) => {
  * Renames the open session and waits for the heading that proves it.
  *
  * The rename form lives in a view keyed by session id, so a sidebar refresh that changes which
- * session is active unmounts it mid-edit and takes the draft with it (see the issue linked from
- * #626). The whole rename is retried from the button rather than waiting on a field that may be
- * gone, and the heading — not the button's own label — is the signal it worked.
+ * session is active used to unmount it mid-edit and take the draft with it (#631; the draft now
+ * belongs to the session, not the view). The retry stays because this helper should not depend on
+ * that fix, and the heading — not the button's own label — is the signal it worked.
  */
 const renameSession = async (main: Locator, name: string) => {
   const heading = main.getByRole('heading', { name, exact: true })
@@ -1068,6 +1068,37 @@ const renameSession = async (main: Locator, name: string) => {
     } catch {}
   }
   assert.fail(`the session was not renamed to ${name}`)
+}
+
+/**
+ * Reloads the sidebar's session list the way a delete does, and returns once it has landed.
+ *
+ * A session made through the bridge does not reach the window on its own: main publishes the Local
+ * `channel_status` reset when a session is deleted, and the window answers it by re-reading every
+ * session. So one session is made outside the window and a second one is deleted; the first shows
+ * up in the list only after that reload, which is the product signal it happened.
+ */
+const reloadSessionList = async (page: Page, projectId: string) => {
+  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const probe = panel.getByRole('button', { name: 'Reload probe', exact: true })
+  const create = (name: string) =>
+    page.evaluate(
+      ({ projectId, name }) => window.vela.createSession({ projectId, name }),
+      { projectId, name },
+    )
+  assert.equal(
+    await probe.count(),
+    0,
+    'The reload probe is not listed before the window re-reads the sessions',
+  )
+  const listed = await create('Reload probe')
+  const removed = await create('Reset probe')
+  await page.evaluate(
+    (sessionId) => window.vela.deleteSession({ sessionId }),
+    removed.sessionId,
+  )
+  await probe.waitFor({ timeout: 30_000 })
+  return listed.sessionId
 }
 
 /** A session's card in the project chat; the panel may show the same title. */
@@ -1246,6 +1277,11 @@ const journeyTwo = async (page: Page) => {
   await panel.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
 
   await panel.getByRole('button', { name: 'New session in list' }).click()
+  // The list selects the new session; renaming the header still showing the previous one would
+  // rename that session instead.
+  await main
+    .getByRole('heading', { name: 'New session', exact: true })
+    .waitFor()
   await renameSession(main, 'Fix the retry backoff')
   await sendIn(
     page,
@@ -1578,10 +1614,66 @@ const journeyFour = async (page: Page) => {
   const betaProject = await projectNamed(page, 'Beta')
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
   await panel.getByRole('button', { name: 'New session in list' }).click()
-  await renameSession(main, 'Write the Beta notes')
-  await sendIn(page, 'Message Vela', 'Write the Beta notes')
+  // The list selects the new session; the rename form belongs to the header the click shows.
+  await main
+    .getByRole('heading', { name: 'New session', exact: true })
+    .waitFor()
+  const betaName = main.getByLabel('Session name', { exact: true })
+  await main.getByRole('button', { name: 'Rename session' }).click()
+  await betaName.fill('Write the Beta notes')
+
+  // The issue's own scenario: a sidebar refresh that reloads the whole session list must leave an
+  // open rename alone. The panel is pinned to this session, so the reload resolves the same one
+  // and nothing is unmounted; what a reload does when it resolves another session (or none) is the
+  // remount below, and that is the part that dropped the draft before the fix (#631).
+  const probeId = await reloadSessionList(page, betaProject.id)
+  assert.equal(
+    await betaName.inputValue(),
+    'Write the Beta notes',
+    'The draft survives a session-list reload',
+  )
+  assert(
+    await betaName.evaluate((field) => field === document.activeElement),
+    'The name field keeps focus across a session-list reload',
+  )
+  await snapshot(page, 'journey-4-rename-after-reload')
+
+  // The draft belongs to the session, not to the view showing it: leaving and coming back keeps
+  // it, and submitting renames the session the form was opened on. This is the remount a refresh
+  // causes when it resolves another session, made deliberate so the check does not wait on a race.
+  await panel
+    .getByRole('button', { name: 'What is in Beta?', exact: true })
+    .click()
+  await main
+    .getByRole('heading', { name: 'What is in Beta?', exact: true })
+    .waitFor()
+  await panel.getByRole('button', { name: 'New session', exact: true }).click()
+  await betaName.waitFor({ timeout: 10_000 })
+  assert.equal(
+    await betaName.inputValue(),
+    'Write the Beta notes',
+    'The draft comes back with the session it belongs to',
+  )
+  assert(
+    await betaName.evaluate((field) => field === document.activeElement),
+    'The restored name field takes focus',
+  )
+  await betaName.press('Enter')
+  await main
+    .getByRole('heading', { name: 'Write the Beta notes', exact: true })
+    .waitFor({ timeout: 30_000 })
   const betaRow = panel.getByRole('button', { name: /Write the Beta notes/ })
   await betaRow.waitFor({ timeout: 30_000 })
+  await snapshot(page, 'journey-4-rename-submitted')
+  checks.push(
+    'A session-list reload leaves an open rename in place, and a remount of the session view keeps its draft, its focus and the session its submit renames, in the header and the list.',
+  )
+  await page.evaluate(
+    (sessionId) => window.vela.deleteSession({ sessionId }),
+    probeId,
+  )
+
+  await sendIn(page, 'Message Vela', 'Write the Beta notes')
   await betaRow.click()
   const betaTopic = await waitForSessionState(
     page,
