@@ -522,7 +522,7 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       channel: true,
       executionMode: 'sequential',
       description:
-        'Remain silent for untagged group discussion or a note from another session. Call this when no reply should be posted, then end the run.',
+        'Remain silent for untagged group discussion or a note from another session. Call this when no reply should be posted, then end the run. Not for a person\'s message addressed to you, including thanks: reply briefly instead.',
       inputSchema: z.object({}).strict(),
       execute: async (_input: Record<string, never>, ctx) => {
         const run = requireRun(deps, ctx)
