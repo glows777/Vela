@@ -20,6 +20,7 @@ import { LarkProgress, type LarkRunOutcome } from './progress.ts'
 import {
   cancelRunFeedback,
   deleteProgressCard,
+  executeCardControlAction,
   finalizeRunFeedback,
   loadProgressCard,
   type PersistedProgressCard,
@@ -27,7 +28,6 @@ import {
   reconcilePersistedProgressCards,
   registerAwaitingOutboxFeedback,
   retireControlCard,
-  sendControlStopAck,
 } from './runtime-progress-recovery.ts'
 import type { LarkTransport } from './transport.ts'
 
@@ -235,6 +235,18 @@ export class LarkRuntimeProgressManager {
       isRunLive: (card) =>
         this.awaitingOutbox.has(card.runId) ||
         this.activeRuns.get(card.sessionId)?.runId === card.runId,
+      isTargetActive: (card) =>
+        this.options.isChatEnabled(card.externalChatId) ||
+        Boolean(
+          this.ctx
+            .listBindings?.({ channel: 'lark', enabledOnly: true })
+            ?.some(
+              (b) =>
+                b.externalId === card.externalChatId &&
+                b.sessionId === card.sessionId &&
+                b.kind === 'direct',
+            ),
+        ),
       isStopped: () => this.stopped,
       trackInflight: (task) => this.trackInflight(task),
       logger: this.options.logger,
@@ -243,9 +255,18 @@ export class LarkRuntimeProgressManager {
   }
 
   private trackInflight<T>(task: Promise<T>): Promise<T> {
-    this.inflightFinish.add(task as Promise<void>)
-    void task.finally(() => this.inflightFinish.delete(task as Promise<void>))
-    return task
+    const tracked = Promise.resolve(task)
+      .catch((error) => {
+        this.options.logger.warn(
+          `[lark] Detached feedback task failed: ${errorMessage(error)}`,
+        )
+        return undefined as T
+      })
+      .finally(() => {
+        this.inflightFinish.delete(tracked as Promise<void>)
+      })
+    this.inflightFinish.add(tracked as Promise<void>)
+    return tracked
   }
 
   private releaseControls(active: ActiveRunFeedback, expire = false): void {
@@ -316,48 +337,15 @@ export class LarkRuntimeProgressManager {
     }
     entry.handled = true
     entry.clear()
-    if (!entry.isTopic) {
-      entry.retireCard?.(action)
-    }
-    if (action === 'stop') {
-      if (entry.inboxEventId) {
-        this.ctx.discardInboxEvent?.(entry.inboxEventId)
-      }
-      const stopTask = Promise.resolve(
-        this.ctx.stopSession?.(entry.sessionId, 'lark_card_stop'),
-      )
-        .then(async () => {
-          if (this.stopped || entry.isTopic) return
-          await sendControlStopAck({
-            transport: this.transport,
-            externalChatId: entry.externalChatId,
-            replyToId: entry.replyToId,
-            key: entry.inboxEventId ?? token,
-          })
-        })
-        .catch((error) => {
-          this.options.logger.warn(
-            `[lark] Failed to stop session ${entry.sessionId}: ${errorMessage(error)}`,
-          )
-        })
-      this.trackInflight(stopTask)
-    } else if (action === 'steer' && entry.text) {
-      const steerPromise =
-        entry.inboxEventId && this.ctx.steerInboxEvent
-          ? this.ctx.steerInboxEvent(
-              entry.sessionId,
-              entry.inboxEventId,
-              entry.text,
-            )
-          : Promise.resolve(
-              this.ctx.steerSession?.(entry.sessionId, entry.text),
-            ).then(() => true)
-      void steerPromise.catch((error) => {
-        this.options.logger.warn(
-          `[lark] Failed to steer session ${entry.sessionId}: ${errorMessage(error)}`,
-        )
-      })
-    }
+    executeCardControlAction({
+      action,
+      token,
+      entry,
+      ctx: this.ctx,
+      transport: this.transport,
+      isStopped: () => this.stopped,
+      trackInflight: (task) => this.trackInflight(task),
+    })
     return {
       toast: {
         type: 'success',
@@ -482,22 +470,26 @@ export class LarkRuntimeProgressManager {
         { startedAt: persisted?.startedAt ?? active.startedAt },
       )
     if (persisted) {
-      active.progress = createProgress(persisted.cardMessageId)
+      const prog = createProgress(persisted.cardMessageId)
+      active.progress = prog
       active.progressCardMessageId = persisted.cardMessageId
       active.progressPromise = Promise.resolve()
+      prog.republish(card)
       return
     }
     active.progressPromise = this.transport
       .sendCard(active.externalChatId, card, messageId)
       .then((cardMessageId) => {
         const prog = createProgress(cardMessageId)
-        if (this.stopped || active.cancelled || active.finalized) {
+        if (this.stopped || active.cancelled) {
           void prog.cancel().catch(() => {})
           return
         }
         active.progress = prog
         active.progressCardMessageId = cardMessageId
-        this.persistActiveCard(active)
+        if (!active.finalized) {
+          this.persistActiveCard(active)
+        }
       })
       .catch((error) => {
         entry.clear()
@@ -519,12 +511,17 @@ export class LarkRuntimeProgressManager {
     },
   ): void {
     const token = randomUUID()
-    const replyTarget = input.replyToId ?? input.messageId
+    const replyTarget = input.isDirect
+      ? undefined
+      : (input.replyToId ?? input.messageId)
+    const ackTarget = input.isDirect
+      ? input.replyToId
+      : (input.replyToId ?? input.messageId)
     const entry: ControlEntry = {
       sessionId: active.sessionId,
       runId: active.runId,
       inboxEventId: input.inboxEventId,
-      replyToId: replyTarget,
+      replyToId: ackTarget,
       externalChatId: input.externalChatId,
       isTopic: false,
       isDirect: input.isDirect,
@@ -738,15 +735,19 @@ export class LarkRuntimeProgressManager {
         event.status,
         event.silent ?? active.sawSkipReply,
       )
-      const finalize = (finalOutcome: LarkRunOutcome) =>
-        finalizeRunFeedback({
+      const finalize = (finalOutcome: LarkRunOutcome) => {
+        this.reconcilingRuns.add(active.runId)
+        return finalizeRunFeedback({
           transport: this.transport,
           stateStore: this.stateStore,
           active,
           outcome: finalOutcome,
           isStopped: () => this.stopped,
           logger: this.options.logger,
+        }).finally(() => {
+          this.reconcilingRuns.delete(active.runId)
         })
+      }
 
       if (event.replyPending && outcome === 'done') {
         registerAwaitingOutboxFeedback({

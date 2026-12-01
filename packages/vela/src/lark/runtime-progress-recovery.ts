@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ChannelAdapterStateStore } from '../runtime/channel-state.ts'
+import type { ChannelAdapterContext } from '../runtime/channels.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import { type LarkCard, resolvedRunControlsCard } from './cards.ts'
 import { errorMessage } from './log.ts'
@@ -144,7 +145,13 @@ async function finalizePersistedProgressCard(params: {
     if (isStopped()) return
     try {
       await transport.patchCard(card.cardMessageId, terminalCard)
-      deleteProgressCard(store, card.runId)
+      try {
+        deleteProgressCard(store, card.runId)
+      } catch (error) {
+        logger.warn(
+          `[lark] Failed to delete recovered progress card record: ${errorMessage(error)}`,
+        )
+      }
       return
     } catch (error) {
       const delay = retryDelays[attempt]
@@ -152,7 +159,6 @@ async function finalizePersistedProgressCard(params: {
         logger.warn(
           `[lark] Recovered progress card update failed: ${errorMessage(error)}`,
         )
-        deleteProgressCard(store, card.runId)
         return
       }
       await new Promise((resolve) => setTimeout(resolve, delay))
@@ -166,7 +172,7 @@ function larkControlUuid(key: string, step: string): string {
   return `${step}:${createHash('sha256').update(combined).digest('hex').slice(0, 42)}`
 }
 
-export async function sendControlStopAck(params: {
+async function sendControlStopAck(params: {
   transport: LarkTransport
   externalChatId: string
   replyToId?: string
@@ -247,7 +253,7 @@ export async function finalizeRunFeedback(params: {
   logger: VelaLogger
 }): Promise<void> {
   const { transport, stateStore, active, outcome, isStopped, logger } = params
-  active.finalized = true
+  let cardSettled = false
   try {
     if (outcome === 'silent') {
       active.cancelled = true
@@ -269,11 +275,21 @@ export async function finalizeRunFeedback(params: {
     if (outcome === 'silent') {
       await active.progress?.cancel().catch(() => {})
     }
+    cardSettled = true
   } catch (error) {
     logger.warn(`[lark] Run feedback completion failed: ${errorMessage(error)}`)
+    // Retain persisted receipt if the terminal card patch itself failed so recovery can retry.
+    cardSettled = !active.progress
   } finally {
-    if (!isStopped()) {
-      deleteProgressCard(stateStore, active.runId)
+    active.finalized = true
+    if (cardSettled && !isStopped()) {
+      try {
+        deleteProgressCard(stateStore, active.runId)
+      } catch (error) {
+        logger.warn(
+          `[lark] Failed to clean up progress card record: ${errorMessage(error)}`,
+        )
+      }
     }
   }
 }
@@ -332,6 +348,7 @@ export function reconcilePersistedProgressCards(params: {
   stateStore: ChannelAdapterStateStore | undefined
   reconcilingRuns: Set<string>
   isRunLive: (card: PersistedProgressCard) => boolean
+  isTargetActive?: (card: PersistedProgressCard) => boolean
   isStopped: () => boolean
   trackInflight: <T>(task: Promise<T>) => Promise<T>
   logger: VelaLogger
@@ -342,28 +359,55 @@ export function reconcilePersistedProgressCards(params: {
     stateStore,
     reconcilingRuns,
     isRunLive,
+    isTargetActive,
     isStopped,
     trackInflight,
     logger,
     overrideOutcome,
   } = params
   if (isStopped() || !stateStore) return
-  const cards = overrideOutcome
-    ? (() => {
-        const one = loadProgressCard(stateStore, overrideOutcome.runId)
-        return one ? [one] : []
-      })()
-    : listProgressCards(stateStore)
+  let cards: PersistedProgressCard[]
+  try {
+    cards = overrideOutcome
+      ? (() => {
+          const one = loadProgressCard(stateStore, overrideOutcome.runId)
+          return one ? [one] : []
+        })()
+      : listProgressCards(stateStore)
+  } catch (error) {
+    logger.warn(
+      `[lark] Failed to read persisted progress cards: ${errorMessage(error)}`,
+    )
+    return
+  }
   for (const card of cards) {
     if (reconcilingRuns.has(card.runId) || isRunLive(card)) continue
-    const outcome = overrideOutcome
-      ? overrideOutcome.outcome
-      : (() => {
-          const { runStatus, outboxStatus } = stateStore.getRunOutcome(
-            card.runId,
-          )
-          return resolvePersistedCardOutcome(runStatus, outboxStatus)
-        })()
+    let activeTarget = true
+    try {
+      activeTarget =
+        stateStore.isTargetActive(card.externalChatId, card.sessionId) &&
+        (isTargetActive ? isTargetActive(card) : true)
+    } catch (error) {
+      logger.warn(
+        `[lark] Failed to check target binding for recovered card: ${errorMessage(error)}`,
+      )
+      continue
+    }
+    if (!activeTarget) continue
+    let outcome: 'done' | 'failed' | 'stopped' | 'pending'
+    if (overrideOutcome) {
+      outcome = overrideOutcome.outcome
+    } else {
+      try {
+        const { runStatus, outboxStatus } = stateStore.getRunOutcome(card.runId)
+        outcome = resolvePersistedCardOutcome(runStatus, outboxStatus)
+      } catch (error) {
+        logger.warn(
+          `[lark] Failed to read run outcome for recovered card: ${errorMessage(error)}`,
+        )
+        continue
+      }
+    }
     if (outcome === 'pending') continue
     reconcilingRuns.add(card.runId)
     void trackInflight(
@@ -379,4 +423,69 @@ export function reconcilePersistedProgressCards(params: {
       }),
     )
   }
+}
+
+export function executeCardControlAction(params: {
+  action: 'queue' | 'steer' | 'stop'
+  token: string
+  entry: {
+    sessionId: string
+    inboxEventId?: string
+    replyToId?: string
+    externalChatId: string
+    isTopic: boolean
+    text: string
+    retireCard?: (state: 'queue' | 'steer' | 'stop' | 'expired') => void
+  }
+  ctx: ChannelAdapterContext
+  transport: LarkTransport
+  isStopped: () => boolean
+  trackInflight: <T>(task: Promise<T>) => Promise<T>
+}): void {
+  const { action, token, entry, ctx, transport, isStopped, trackInflight } =
+    params
+  if (action === 'queue') {
+    if (!entry.isTopic) entry.retireCard?.('queue')
+    return
+  }
+  if (action === 'stop') {
+    if (entry.inboxEventId) {
+      ctx.discardInboxEvent?.(entry.inboxEventId)
+    }
+    trackInflight(
+      Promise.resolve(
+        ctx.stopSession?.(entry.sessionId, 'lark_card_stop'),
+      ).then(async (stopped) => {
+        if (isStopped() || entry.isTopic) return
+        if (stopped === false) {
+          entry.retireCard?.('expired')
+          return
+        }
+        entry.retireCard?.('stop')
+        await sendControlStopAck({
+          transport,
+          externalChatId: entry.externalChatId,
+          replyToId: entry.replyToId,
+          key: entry.inboxEventId ?? token,
+        })
+      }),
+    )
+    return
+  }
+  if (entry.text) {
+    const steerPromise =
+      entry.inboxEventId && ctx.steerInboxEvent
+        ? ctx.steerInboxEvent(entry.sessionId, entry.inboxEventId, entry.text)
+        : Promise.resolve(ctx.steerSession?.(entry.sessionId, entry.text)).then(
+            () => true,
+          )
+    trackInflight(
+      steerPromise.then((steered) => {
+        if (isStopped() || entry.isTopic) return
+        entry.retireCard?.(steered ? 'steer' : 'queue')
+      }),
+    )
+    return
+  }
+  if (!entry.isTopic) entry.retireCard?.('queue')
 }

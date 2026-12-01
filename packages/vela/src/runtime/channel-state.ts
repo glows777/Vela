@@ -1,4 +1,5 @@
 import type { VelaDatabase } from '../db/index.ts'
+import { isChannelEnabledInDb } from './channel-ingress.ts'
 import type { ChannelAdapterContext } from './channels.ts'
 
 export interface ChannelAdapterStateStore {
@@ -10,6 +11,7 @@ export interface ChannelAdapterStateStore {
     runStatus: string | null
     outboxStatus: string | null
   }
+  isTargetActive(externalChatId: string, sessionId: string): boolean
   onRecoveryComplete(listener: () => void): () => void
 }
 
@@ -101,6 +103,27 @@ export function attachChannelAdapterStateStore(
         runStatus: runRow?.status ?? null,
         outboxStatus: outboxRow?.status ?? null,
       }
+    },
+    isTargetActive(externalChatId: string, sessionId: string): boolean {
+      if (!db.open || !isChannelEnabledInDb(db, channel)) return false
+      const root = db.get<{ enabled: number }>(
+        `SELECT enabled FROM channel_bindings
+         WHERE channel = ? AND external_id = ? AND thread_id IS NULL
+         LIMIT 1`,
+        channel,
+        externalChatId,
+      )
+      if (root && root.enabled === 0) return false
+      const sessionBinding = db.get<{ enabled: number }>(
+        `SELECT enabled FROM channel_bindings
+         WHERE channel = ? AND external_id = ? AND session_id = ?
+         LIMIT 1`,
+        channel,
+        externalChatId,
+        sessionId,
+      )
+      if (sessionBinding) return sessionBinding.enabled === 1
+      return Boolean(root && root.enabled === 1)
     },
     onRecoveryComplete(listener: () => void): () => void {
       let listeners = RECOVERY_LISTENERS.get(db)

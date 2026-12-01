@@ -1,6 +1,12 @@
-import { routineLocalTime } from '../shared/routine-time.ts'
-import type { SessionStatusInfo } from './domain.ts'
-import type { TimerRecord } from './timers.ts'
+import { routineLocalTime, routineTimezone } from '../shared/routine-time.ts'
+import type { ChannelAdapter } from './channels.ts'
+import type {
+  ChannelBindingStore,
+  ProjectStore,
+  SessionStatusInfo,
+  SessionStoreControl,
+} from './domain.ts'
+import type { TimerRecord, TimerScheduler } from './timers.ts'
 
 export type ControlShortcut = 'stop' | 'restart' | 'status' | 'timers'
 
@@ -26,7 +32,7 @@ export function parseControlShortcut(
   }
 }
 
-export interface ShortcutTarget {
+interface ShortcutTarget {
   stopSession(sessionId: string): Promise<boolean>
   restartSession(sessionId: string): Promise<void>
   sessionStatus(sessionId: string): SessionStatusInfo
@@ -41,6 +47,7 @@ export interface ShortcutTarget {
   getProject?: (
     id: string,
   ) => { id: string; hubSessionId: string | null } | undefined
+  defaultTimezone?: string
 }
 
 function formatTimerSchedule(timer: TimerRecord): string {
@@ -79,7 +86,7 @@ function formatTimerTarget(
   return timer.sessionId ? `session ${timer.sessionId}` : 'direct'
 }
 
-export async function executeControlShortcut(
+async function executeControlShortcut(
   runtime: ShortcutTarget,
   input: {
     command: ControlShortcut
@@ -119,17 +126,66 @@ export async function executeControlShortcut(
         })
         .filter((timer) => timer.enabled && timer.nextFireAt !== null)
       if (!timers.length) return { text: 'No active timers.' }
+      const deploymentZone = routineTimezone(runtime.defaultTimezone)
       const lines = timers.map((timer) => {
         const scheduleText = formatTimerSchedule(timer)
         const targetText = formatTimerTarget(runtime, timer)
         const creatorText = timer.creatorName ?? timer.creatorId ?? 'assistant'
         const nextText = routineLocalTime(
           Date.parse(timer.nextFireAt!),
-          timer.timezone,
+          deploymentZone,
         )
-        return `- [${timer.kind}] ${timer.id}: "${timer.message}" | schedule: ${scheduleText} (${timer.timezone}) | target: ${targetText} | creator: ${creatorText} | next: ${nextText} (${timer.timezone})`
+        return `- [${timer.kind}] ${timer.id}: "${timer.message}" | schedule: ${scheduleText} (${timer.timezone}) | target: ${targetText} | creator: ${creatorText} | next: ${nextText} (${deploymentZone})`
       })
       return { text: lines.join('\n') }
     }
   }
+}
+
+export function executeRuntimeShortcut(
+  deps: {
+    projects: ProjectStore
+    sessions: SessionStoreControl
+    bindings: ChannelBindingStore
+    channels: ReadonlyMap<string, ChannelAdapter>
+    timers: TimerScheduler
+    stopSession: (sessionId: string) => Promise<boolean>
+    restartSession: (sessionId: string) => Promise<void>
+  },
+  input: {
+    command: ControlShortcut
+    sessionId: string
+    projectId?: string | null
+  },
+): Promise<{ text: string; stopped?: boolean }> {
+  const project = input.projectId
+    ? deps.projects.get(input.projectId)
+    : undefined
+  const projectZone =
+    typeof project?.config?.timezone === 'string' &&
+    project.config.timezone.trim()
+      ? project.config.timezone.trim()
+      : undefined
+  const binding = deps.bindings
+    .list({ enabledOnly: true })
+    .find((b) =>
+      input.projectId
+        ? b.projectId === input.projectId
+        : b.sessionId === input.sessionId,
+    )
+  const defaultTimezone =
+    projectZone ??
+    (binding ? deps.channels.get(binding.channel)?.timezone : undefined)
+  return executeControlShortcut(
+    {
+      stopSession: deps.stopSession,
+      restartSession: deps.restartSession,
+      sessionStatus: (sid) => deps.sessions.status(sid),
+      listTimers: (filter) => deps.timers.list(filter),
+      getSession: (sid) => deps.sessions.get(sid),
+      getProject: (pid) => deps.projects.get(pid),
+      defaultTimezone,
+    },
+    input,
+  )
 }

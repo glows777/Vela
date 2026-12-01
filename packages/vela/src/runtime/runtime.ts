@@ -65,7 +65,7 @@ import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
 import { OutboxDispatcher } from './outbox.ts'
 import { isSessionInChannels, scheduleRuntimeWakeTimer } from './recovery.ts'
 import type { ActiveWorker, VelaRuntimeEngineOptions } from './runtime-types.ts'
-import { type ControlShortcut, executeControlShortcut } from './shortcuts.ts'
+import { type ControlShortcut, executeRuntimeShortcut } from './shortcuts.ts'
 import { SubscriptionManager } from './subscriptions.ts'
 import { TimerScheduler } from './timers.ts'
 import { executeRuntimeClaimedTurn } from './turn-runner.ts'
@@ -458,16 +458,17 @@ export class VelaRuntimeEngine {
     sessionId: string
     projectId?: string | null
   }): Promise<{ text: string; stopped?: boolean }> {
-    return executeControlShortcut(
+    return executeRuntimeShortcut(
       {
+        projects: this.projects,
+        sessions: this.sessions,
+        bindings: this.bindings,
+        channels: this.channels,
+        timers: this.timers,
         stopSession: (sid) => this.stopSession(sid),
         restartSession: async (sid) => {
           await this.restartSession(sid)
         },
-        sessionStatus: (sid) => this.sessions.status(sid),
-        listTimers: (filter) => this.timers.list(filter),
-        getSession: (sid) => this.sessions.get(sid),
-        getProject: (pid) => this.projects.get(pid),
       },
       input,
     )

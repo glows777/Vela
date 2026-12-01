@@ -179,6 +179,12 @@ export class LarkProgress {
     this.schedule()
   }
 
+  republish(card?: LarkCard): void {
+    if (this.closed || this.failure) return
+    if (card) this.card = card
+    this.schedule()
+  }
+
   settle(): Promise<void> {
     return this.drain()
   }
