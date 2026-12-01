@@ -197,6 +197,44 @@ test('#591 / #599 / #602: checkDocsConsistency catches retired APIs, operational
     expect(issue606And609).toContain(
       'packages/vela/src/stale-error.ts:1: runtime string references retired createVela()/VelaSession (#606)',
     )
+
+    // #618: verify .env.example and docs/models.md provider default checks catch mismatches without bleeding across commented keys
+    writeFileSync(
+      join(root, '.env.example'),
+      '# OpenAI API key (Responses API; defaults to gpt-5.4)\nOPENAI_API_KEY=sk-xxx\n',
+    )
+    expect((await checkDocsConsistency(root)).join('\n')).toContain(
+      '.env.example: OPENAI_API_KEY comment states default "gpt-5.4" but built-in openai defaults to "gpt-5.5" (#618)',
+    )
+    writeFileSync(
+      join(root, '.env.example'),
+      [
+        '# OpenAI API key (Responses API; defaults to gpt-5.5)',
+        '# OPENAI_API_KEY=sk-xxx',
+        '# DeepSeek API key',
+        '# DEEPSEEK_API_KEY=',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/models.md'),
+      [
+        'Example: `openai/gpt-5.5` or `openai` (`gpt-4o-mini` in a custom test).',
+        '5. The default model of the first built-in provider that has a credential, in the order `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.4`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`).',
+      ].join('\n'),
+    )
+    const modelsMismatch = (await checkDocsConsistency(root)).join('\n')
+    expect(modelsMismatch).toContain(
+      'docs/models.md: must list built-in openai default model "gpt-5.5" (#618)',
+    )
+    expect(modelsMismatch).not.toContain('.env.example: DEEPSEEK_API_KEY')
+    writeFileSync(
+      join(root, 'docs/models.md'),
+      [
+        'Example: `openai` (`gpt-4o-mini` in a custom test).',
+        '5. The default model of the first built-in provider that has a credential, in the order `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.5`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`).',
+      ].join('\n'),
+    )
+    expect((await checkDocsConsistency(root)).join('\n')).not.toContain('#618')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

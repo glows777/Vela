@@ -643,18 +643,21 @@ export function createRuntimeControl(
         state.activeSteering.set(sessionId, [])
       }
       const now = new Date().toISOString()
-      const liveTexts = live
-        .map((m) => {
-          const inboxEventId = state.activeSteeringInboxIds.get(m)
-          if (inboxEventId) {
-            state.activeSteeringInboxIds.delete(m)
-            cancelPendingInboxEventInDb(state.db, inboxEventId, now)
-          }
-          return typeof m.content === 'string'
-            ? m.content
-            : JSON.stringify(m.content)
-        })
-        .filter((t) => t.trim().length > 0)
+      const liveTexts = live.flatMap((m) => {
+        const inboxEventId = state.activeSteeringInboxIds.get(m)
+        if (inboxEventId) {
+          state.activeSteeringInboxIds.delete(m)
+          const cancelled = cancelPendingInboxEventInDb(
+            state.db,
+            inboxEventId,
+            now,
+          )
+          if (!cancelled) return []
+        }
+        const text =
+          typeof m.content === 'string' ? m.content : JSON.stringify(m.content)
+        return text.trim().length > 0 ? [text] : []
+      })
       return { steering: [...dbQueued, ...liveTexts] }
     },
 

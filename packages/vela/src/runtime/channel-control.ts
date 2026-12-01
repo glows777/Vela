@@ -298,6 +298,7 @@ export async function steerSessionInRuntime(params: {
   blobs?: BlobStore
   drivers: ReadonlyMap<string, AgentDriver>
   activeWorkers: ReadonlyMap<string, unknown>
+  isStoppingSession?: (sessionId: string) => boolean
   submitPrompt: (input: {
     sessionId: string
     text: string
@@ -323,6 +324,7 @@ export async function steerSessionInRuntime(params: {
     blobs,
     drivers,
     activeWorkers,
+    isStoppingSession,
     submitPrompt,
     sessionId,
     text,
@@ -375,7 +377,8 @@ export async function steerSessionInRuntime(params: {
           }),
         )
       : undefined
-  submitPrompt({ sessionId, text, attachments, source: 'user', wake: true })
+  const wake = !(isStoppingSession?.(sessionId) ?? false)
+  submitPrompt({ sessionId, text, attachments, source: 'user', wake })
   return true
 }
 

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
+import { BUILTIN_PROVIDERS } from '../packages/vela/src/providers/models-config.ts'
 import { renderPackageReadme } from './build.ts'
 
 const RETIRED_IDENTIFIERS = [
@@ -205,6 +206,7 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   const sessionsDoc = await readFile(join(root, 'docs/sessions.md'), 'utf8')
   const changelogDoc = await readFile(join(root, 'CHANGELOG.md'), 'utf8')
   const unreleased = extractUnreleasedSection(changelogDoc)
+  const unreleasedBody = unreleased.replace(/^## \[Unreleased\]\s*/, '').trim()
 
   const trustLines = upgradingDoc
     .split('\n')
@@ -239,7 +241,9 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
     ['docs/settings.md', settingsDoc],
     ['docs/upgrading.md', upgradingDoc],
     ['docs/sessions.md', sessionsDoc],
-    ['CHANGELOG.md [Unreleased]', unreleased],
+    ...(unreleasedBody.length > 0
+      ? ([['CHANGELOG.md [Unreleased]', unreleased]] as const)
+      : []),
   ] as const) {
     if (
       !content.includes('$VELA_DIR/vela.db') &&
@@ -253,7 +257,9 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   for (const [label, content] of [
     ['docs/upgrading.md', upgradingDoc],
     ['docs/sessions.md', sessionsDoc],
-    ['CHANGELOG.md [Unreleased]', unreleased],
+    ...(unreleasedBody.length > 0
+      ? ([['CHANGELOG.md [Unreleased]', unreleased]] as const)
+      : []),
   ] as const) {
     if (
       !content.includes('createRuntime({ agentDir })') ||
@@ -352,6 +358,10 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   }
 
   const envExamplePath = join(root, '.env.example')
+  const modelsDocPath = join(root, 'docs/models.md')
+  const modelsDocText = existsSync(modelsDocPath)
+    ? await readFile(modelsDocPath, 'utf8')
+    : undefined
   if (existsSync(envExamplePath)) {
     const envExample = await readFile(envExamplePath, 'utf8')
     for (const [label, pattern] of [
@@ -366,6 +376,47 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
       if (pattern.test(envExample)) {
         errors.push(
           `.env.example: references retired ${label} configuration (#609)`,
+        )
+      }
+    }
+    const envLines = envExample.split('\n')
+    for (const [providerName, provider] of Object.entries(BUILTIN_PROVIDERS)) {
+      const envKeyRe = new RegExp(`^#?\\s*${provider.envKey}=`)
+      const keyIndex = envLines.findIndex((line) => envKeyRe.test(line))
+      if (keyIndex === -1) continue
+      const comments: string[] = []
+      for (let i = keyIndex - 1; i >= 0; i--) {
+        const prev = envLines[i]!.trim()
+        if (!prev.startsWith('#') || /^#?\s*[A-Z0-9_]+=/.test(prev)) break
+        comments.unshift(prev)
+      }
+      const match = /\bdefaults\s+to\s+([A-Za-z0-9._/-]+)/i.exec(
+        comments.join(' '),
+      )
+      if (match?.[1] && match[1] !== provider.defaultModel) {
+        errors.push(
+          `.env.example: ${provider.envKey} comment states default "${match[1]}" but built-in ${providerName} defaults to "${provider.defaultModel}" (#618)`,
+        )
+      }
+    }
+  }
+  if (modelsDocText !== undefined) {
+    const defaultLine =
+      /^\s*5\.\s+The default model of the first built-in provider[^\n]*$/m.exec(
+        modelsDocText,
+      )?.[0] ?? ''
+    for (const [providerName, provider] of Object.entries(BUILTIN_PROVIDERS)) {
+      const entryRe = new RegExp(
+        `\`${providerName}\`\\s*\\(\`([^\`]+)\`\\)`,
+        'g',
+      )
+      const matches = [...defaultLine.matchAll(entryRe)].map((m) => m[1]!)
+      if (
+        matches.length === 0 ||
+        matches.some((modelId) => modelId !== provider.defaultModel)
+      ) {
+        errors.push(
+          `docs/models.md: must list built-in ${providerName} default model "${provider.defaultModel}" (#618)`,
         )
       }
     }

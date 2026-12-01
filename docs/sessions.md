@@ -90,7 +90,7 @@ A session runs one agent loop at a time. Input that arrives while it runs can be
 |---|---|---|---|
 | steer | After the current tool call finishes, skipping remaining queued calls in the step before the next model request | Enter | `runtime.steer(sessionId, text)` |
 
-By default one queued message is taken at a time (`steeringMode` can be set to `all`). If the loop ends early (an error or loop detection), the remaining messages run in a new loop. After an abort the loop stops and the queue is kept.
+By default one queued message is taken at a time (`steeringMode` can be set to `all`). If the loop ends early (an error or loop detection), the remaining messages run in a new loop. After an abort the loop stops and the queue is kept (and stays paused across restarts until you submit a new run). An acknowledged `steer()` is persisted before it returns: if the daemon crashes before the active step consumes it, the steered input survives — startup recovery finishes the interrupted run first when it already had committed progress, or claims the requeued original input and steered input together when the crash happened before any progress committed — while unconfirmed image steers whose blobs did not finish writing are dropped.
 
 In interactive mode the queue is shown above the editor. Alt+Up (macOS: Option+Up) moves queued messages back into the editor; Esc aborts the run and moves them back too.
 
