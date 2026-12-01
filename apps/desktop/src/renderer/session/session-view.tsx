@@ -27,6 +27,12 @@ import {
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { currentStage } from './progress.ts'
+import {
+  editRenameDraft,
+  openRenameDraft,
+  renameDraftFor,
+  takeRenameDraft,
+} from './rename-draft.ts'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
 
@@ -54,9 +60,13 @@ export function SessionView({
   onDeleted?: () => void
   onUpdateKey?: () => void
 }) {
+  // A rename left open on this session comes back with its text when the view is mounted again.
+  const renamingDraft = renameDraftFor(session.sessionId)
   const [notice, setNotice] = useState('')
-  const [renaming, setRenaming] = useState(false)
-  const [draftName, setDraftName] = useState(session.task)
+  const [renaming, setRenaming] = useState(renamingDraft !== undefined)
+  const [draftName, setDraftName] = useState(
+    renamingDraft?.name ?? session.task,
+  )
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
   const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
   const renameInputRef = useRef<HTMLInputElement>(null)
@@ -65,9 +75,12 @@ export function SessionView({
     if (renaming) renameInputRef.current?.focus()
   }, [renaming])
 
+  // A name recorded elsewhere follows the header, unless this session's form is open: what the
+  // person is typing wins over a name the session learned from somewhere else.
   useEffect(() => {
+    if (renameDraftFor(session.sessionId)) return
     setDraftName(session.task)
-  }, [session.task])
+  }, [session.task, session.sessionId])
 
   useEffect(() => {
     return loadSession(place, session.sessionId, setNotice)
@@ -131,11 +144,14 @@ export function SessionView({
   const retryText = rawRetryText || undefined
 
   const commitRename = async () => {
-    const trimmed = draftName.trim()
+    // The form renames the session it was opened on, not the one this view may show by now.
+    const draft = takeRenameDraft()
+    const target = draft?.sessionId ?? session.sessionId
+    const trimmed = (draft?.name ?? draftName).trim()
     setRenaming(false)
-    if (!trimmed || trimmed === session.task) return
+    if (!trimmed || trimmed === snapshot.sessions[target]?.task) return
     try {
-      await renameSession(session.sessionId, trimmed)
+      await renameSession(target, trimmed)
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause))
     }
@@ -165,9 +181,13 @@ export function SessionView({
                 aria-label="Session name"
                 className={styles.renameInput}
                 value={draftName}
-                onChange={(event) => setDraftName(event.target.value)}
+                onChange={(event) => {
+                  setDraftName(event.target.value)
+                  editRenameDraft(session.sessionId, event.target.value)
+                }}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') {
+                    takeRenameDraft()
                     setRenaming(false)
                     setDraftName(session.task)
                   }
@@ -215,6 +235,7 @@ export function SessionView({
                 size="sm"
                 aria-label="Rename session"
                 onClick={() => {
+                  openRenameDraft(session.sessionId, session.task)
                   setDraftName(session.task)
                   setRenaming(true)
                 }}
