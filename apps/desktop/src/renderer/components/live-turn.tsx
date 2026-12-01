@@ -13,9 +13,11 @@ import { ToolCard } from './tool-card.tsx'
  */
 export function LiveStreamTurn({
   stream,
+  sessionId,
   group = false,
 }: {
   stream?: LiveStreamState
+  sessionId: string
   group?: boolean
 }) {
   if (!stream) return null
@@ -37,7 +39,11 @@ export function LiveStreamTurn({
         {group ? <span className={styles.liveTag}>Live</span> : null}
       </div>
       {stream.thinking || stream.thinkingActive ? (
-        <ThinkingBlock text={stream.thinking} active={stream.thinkingActive} />
+        <ThinkingBlock
+          text={stream.thinking}
+          active={stream.thinkingActive}
+          sessionId={sessionId}
+        />
       ) : null}
       {stream.text ? (
         <div className={styles.text}>

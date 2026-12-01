@@ -77,6 +77,22 @@ async function pick(
 
 const larkProject = 'oc_alpha'
 const reasoningModel = 'gpt-5.4'
+/** Journey 7: the reasoning a reader opens while it streams, and the answer that follows it. */
+const openReasoningLine = 'Keeping the reasoning open while the answer commits.'
+const openReasoningAnswer =
+  'The answer committed after the reasoning was opened.'
+const openReasoningStep = {
+  reasoning: [
+    openReasoningLine,
+    ...Array.from(
+      { length: 60 },
+      (_, index) =>
+        `Reasoning line ${index + 1} keeps the live turn streaming while the reader opens the block.`,
+    ),
+  ].join('\n'),
+  text: openReasoningAnswer,
+}
+
 /** A second enabled group, for the history gap a long disconnect leaves. */
 const gapProject = 'oc_gap'
 /** A third, busy group: routine live messages must not reset paging. */
@@ -222,6 +238,8 @@ await Bun.write(
           (_, index) => `Paragraph ${index + 1} of a long answer from Vela.`,
         ).join('\n\n'),
       },
+      // Journey 7: reasoning long enough to open while it streams, then an answer that commits.
+      openReasoningStep,
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -1860,6 +1878,88 @@ const journeyFive = async (page: Page) => {
   await themes(page, 'journey-5')
 }
 
+/**
+ * Journey 7: reasoning opened during a stream stays open, and keeps the keyboard focus, once that
+ * answer commits into the conversation (#637).
+ */
+const journeySeven = async (page: Page) => {
+  const sidebar = page.getByLabel('Sidebar')
+  await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
+  await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
+  const main = page.locator('main')
+  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const alphaProject = await projectNamed(page, 'Alpha')
+  const newSession = panel.getByRole('button', { name: 'New session in list' })
+  if ((await newSession.count()) === 0) {
+    await page.getByRole('button', { name: 'Show sessions' }).click()
+  }
+  await newSession.click()
+  await renameSession(main, 'Keep the reasoning open')
+  const sessionId = await latestSessionId(page, alphaProject.id)
+  await waitForIdle(page, sessionId)
+
+  await sendIn(page, 'Message Vela', 'Reason about this before you answer')
+  const liveTurn = main.locator('[data-streaming="true"]')
+  await liveTurn.waitFor({ timeout: 30_000 })
+  const liveToggle = liveTurn.getByRole('button', {
+    name: /^(Thinking…|Thought)$/,
+  })
+  await liveToggle.waitFor({ timeout: 30_000 })
+  await liveToggle.click()
+  assert.equal(
+    await liveToggle.getAttribute('aria-expanded'),
+    'true',
+    'Clicking the live reasoning toggle opens it',
+  )
+  // The body is the whole reasoning, so this line is a substring of one long text node.
+  await liveTurn.getByText(openReasoningLine).first().waitFor()
+  checks.push(
+    'Opening the reasoning of a streamed answer shows what the model is thinking.',
+  )
+
+  // The answer is committed as a message, which replaces the live turn's reasoning block.
+  const committed = main
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .last()
+  await committed
+    .getByText(openReasoningAnswer, { exact: true })
+    .waitFor({ timeout: 30_000 })
+  const committedToggle = committed.getByRole('button', {
+    name: 'Thought',
+    exact: true,
+  })
+  await committedToggle.waitFor({ timeout: 30_000 })
+  assert.equal(
+    await committedToggle.getAttribute('aria-expanded'),
+    'true',
+    'The committed reasoning block stays open once the stream ends',
+  )
+  await committed
+    .getByText(openReasoningLine)
+    .first()
+    .waitFor({ timeout: 30_000 })
+  const focusedNow = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null
+    if (!active) return 'nothing'
+    const owner = active.closest('[data-role], [data-streaming]')
+    const place =
+      owner?.getAttribute('data-role') ??
+      owner?.getAttribute('data-streaming') ??
+      'the window'
+    return `${active.tagName.toLowerCase()} "${(active.getAttribute('aria-label') ?? active.textContent ?? '').slice(0, 30)}" in ${place}`
+  })
+  assert.equal(
+    await committedToggle.evaluate((node) => node === document.activeElement),
+    true,
+    `The committed reasoning toggle keeps the keyboard focus (focus is on ${focusedNow})`,
+  )
+  await noOverflow(page)
+  await themes(page, 'journey-7')
+  checks.push(
+    'Reasoning opened while an answer streams stays open, with the keyboard focus, when that answer commits into the conversation.',
+  )
+}
+
 async function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
@@ -2104,6 +2204,9 @@ async function development() {
     console.log('Desktop verification: starting journey 5')
     await journeyFive(page)
     console.log('Desktop verification: journey 5 passed')
+    console.log('Desktop verification: starting journey 7')
+    await journeySeven(page)
+    console.log('Desktop verification: journey 7 passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})

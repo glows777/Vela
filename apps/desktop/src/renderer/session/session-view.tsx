@@ -260,7 +260,11 @@ export function SessionView({
             <MessageView key={message.id} message={message} group={lark} />
           ))
         )}
-        <LiveStreamTurn stream={stream} group={lark} />
+        <LiveStreamTurn
+          stream={stream}
+          sessionId={session.sessionId}
+          group={lark}
+        />
         {activeFailure ? (
           <ErrorCard
             message={activeFailure.message}

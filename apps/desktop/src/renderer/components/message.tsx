@@ -117,7 +117,11 @@ export function MessageView({
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
       {message.thinking ? (
-        <ThinkingBlock text={message.thinking} active={false} />
+        <ThinkingBlock
+          text={message.thinking}
+          active={false}
+          sessionId={message.sessionId}
+        />
       ) : null}
       {message.text.trim() ? (
         <div className={styles.text}>
