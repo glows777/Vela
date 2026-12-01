@@ -657,18 +657,19 @@ export function createSessionStreamDispatcher(deps: {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }
-        // The replay is over: whatever streams next is live, and the renderer may now drop what
-        // was replayed without risking fresh text.
-        if (deltas.length > 0 && runId) {
+        for (const item of captured.slice(overlap)) {
+          const mapped = mapStreamDeltaEvent(item, channel)
+          if (mapped) targetPublish(mapped)
+        }
+        // Only here is the replay over: the deltas captured while fetching are the tail of the same
+        // text the buffer held, so marking the boundary before them made the renderer treat the
+        // tail as fresh and stop recognising the replayed answer (#626).
+        if (runId) {
           targetPublish({
             type: 'stream',
             channel,
             value: { type: 'replay_end', sessionId, runId },
           })
-        }
-        for (const item of captured.slice(overlap)) {
-          const mapped = mapStreamDeltaEvent(item, channel)
-          if (mapped) targetPublish(mapped)
         }
         if (publishTo?.others && captured.length > 0) {
           for (const item of captured) {
