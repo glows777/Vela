@@ -163,6 +163,8 @@ Vela detects PNG, JPEG, GIF, WebP, and BMP by bytes, applies EXIF orientation, a
 | `createRuntime({ ephemeral: true })` | In-memory SQLite (`:memory:`), isolated from disk config/auth, cleaned up on `dispose()` |
 | `createRuntime({ ephemeralSessions: true })` | In-memory SQLite (`:memory:`) while retaining owner `config.json`/`auth.json`/memory at `agentDir` |
 
+Ephemeral blob storage is lazy: an in-memory runtime or session creates its `$TMPDIR` blob root on the first blob write, so one that never stores a blob leaves no temp directory behind, and `dispose()` / `releaseTransient()` removes the directory once it exists.
+
 Long tool outputs are spilled to files under `<agentDir>/sessions/<id>/tool-results/` (or a temp directory when `ephemeral` / `ephemeralSessions` is set), with previews and paths recorded in SQLite `vela_tool_calls`. See [04-custom-storage.ts](../examples/sdk/04-custom-storage.ts).
 
 ## Sharing config and models

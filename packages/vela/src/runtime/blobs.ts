@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, constants, existsSync, lstatSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync } from 'node:fs'
 import { link, lstat, mkdir, open, rm } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import type { VelaDatabase } from '../db/index.ts'
 import type { ExecutionEnv, FileError, Result } from '../shared/execution.ts'
 import {
@@ -9,11 +9,18 @@ import {
   saveChannelUploadMeta,
   writeRemoteChannelUploadFile,
 } from './blob-channel-uploads.ts'
+import {
+  ensurePrivateDirSync,
+  MAX_BLOB_BYTES,
+  readCanonicalHostBytes,
+  sanitizeBlobFilename,
+} from './blob-files.ts'
 import { assertSafePathSegment } from './driver.ts'
 
-const MAX_BLOB_BYTES = 20 * 1024 * 1024
-
 export type BlobDirection = 'inbound' | 'outbound'
+
+/** A fixed blob root path, or a resolver that creates a transient root on first blob write. */
+export type BlobRootDir = string | (() => string)
 
 export interface BlobRecord {
   id: string
@@ -48,86 +55,6 @@ function unwrap<T>(result: Result<T, FileError>): T {
   return result.value
 }
 
-function truncateUtf8Bytes(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  let out = ''
-  let used = 0
-  for (const ch of text) {
-    const chBytes = Buffer.byteLength(ch, 'utf8')
-    if (used + chBytes > maxBytes) break
-    out += ch
-    used += chBytes
-  }
-  return out.trimEnd() || 'file'
-}
-
-function sanitizeBlobFilename(name: string, maxBytes = 200): string {
-  const leaf = basename(name.replaceAll('\\', '/')).trim()
-  if (!leaf || leaf === '.' || leaf === '..') return 'file'
-  let cleaned = ''
-  let prevUnderscore = false
-  for (const ch of leaf) {
-    const code = ch.codePointAt(0) ?? 0
-    const bad = code <= 0x1f || code === 0x7f || ch === '/' || ch === '\\'
-    if (bad) {
-      if (!prevUnderscore) {
-        cleaned += '_'
-        prevUnderscore = true
-      }
-    } else {
-      cleaned += ch
-      prevUnderscore = false
-    }
-  }
-  return truncateUtf8Bytes(cleaned || 'file', maxBytes)
-}
-
-function ensurePrivateDirSync(dir: string): void {
-  const resolved = resolve(dir)
-  if (existsSync(resolved)) {
-    if (lstatSync(resolved).isSymbolicLink()) {
-      throw new Error(`Blob root directory must not be a symlink: ${resolved}`)
-    }
-    return
-  }
-  const missing: string[] = []
-  let cur = resolved
-  while (!existsSync(cur)) {
-    missing.push(cur)
-    const parent = dirname(cur)
-    if (parent === cur) break
-    cur = parent
-  }
-  mkdirSync(resolved, { recursive: true, mode: 0o700 })
-  for (const created of missing) {
-    if (lstatSync(created).isSymbolicLink()) {
-      throw new Error(
-        `Blob directory path must not traverse a symlink: ${created}`,
-      )
-    }
-    chmodSync(created, 0o700)
-  }
-}
-
-async function readCanonicalHostBytes(
-  path: string,
-  signal?: AbortSignal,
-): Promise<Uint8Array> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    const stat = await handle.stat()
-    if (!stat.isFile()) {
-      throw new Error('Blob source is not a regular file')
-    }
-    if (stat.size > MAX_BLOB_BYTES) {
-      throw new Error('Attachment exceeds the 20 MiB limit')
-    }
-    return await handle.readFile({ signal })
-  } finally {
-    await handle.close()
-  }
-}
-
 function rowToRecord(row: BlobRow): BlobRecord {
   return {
     id: row.id,
@@ -150,10 +77,25 @@ function rowToRecord(row: BlobRow): BlobRecord {
  * duplicate uploads with identical filenames never overwrite earlier files.
  */
 export class BlobStore {
+  private readonly rootDirSource: BlobRootDir
+
+  /**
+   * `rootDir` is a fixed path, or a resolver that materializes a transient root only when a blob
+   * is first written, so a session that never stores a blob leaves no directory behind.
+   */
   constructor(
     private readonly db: VelaDatabase,
-    readonly rootDir: string,
-  ) {}
+    rootDir: BlobRootDir,
+  ) {
+    this.rootDirSource = rootDir
+  }
+
+  /** Blob root path; resolving a transient root creates its directory. */
+  get rootDir(): string {
+    return typeof this.rootDirSource === 'function'
+      ? this.rootDirSource()
+      : this.rootDirSource
+  }
 
   async storeInbound(options: {
     id?: string
@@ -700,9 +642,10 @@ export class BlobStore {
     }
     const sha256 = createHash('sha256').update(options.bytes).digest('hex')
     const safeName = sanitizeBlobFilename(options.filename)
-    const shardDir = join(resolve(this.rootDir), sha256.slice(0, 2))
+    const rootDir = this.rootDir
+    const shardDir = join(resolve(rootDir), sha256.slice(0, 2))
     const storagePath = join(shardDir, `${id}-${safeName}`)
-    ensurePrivateDirSync(this.rootDir)
+    ensurePrivateDirSync(rootDir)
     await mkdir(shardDir, { recursive: true, mode: 0o700 })
     const shardStat = await lstat(shardDir)
     if (shardStat.isSymbolicLink() || !shardStat.isDirectory()) {

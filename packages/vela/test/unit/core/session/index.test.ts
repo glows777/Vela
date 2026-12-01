@@ -11,6 +11,14 @@ import {
 } from '../../../../src/driver/session/entries.ts'
 import { SessionStore } from '../../../../src/driver/session/index.ts'
 
+/** Transient blob roots currently in the OS temp dir; such a root is a leak when nothing wrote a blob. */
+function transientBlobRoots(): string[] {
+  return fs
+    .readdirSync(os.tmpdir())
+    .filter((name) => name.startsWith('vela-nosession-'))
+    .sort()
+}
+
 const tempDirs: string[] = []
 function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vela-session-'))
@@ -122,6 +130,40 @@ test('compaction is appended in SQLite while originals stay on disk and context 
       'message',
     ])
     expect(allEntries.filter((e) => e.type === 'message')).toHaveLength(5)
+  } finally {
+    db.close()
+  }
+})
+
+test('an ephemeral SessionStore creates no transient blob directory until a blob is written', () => {
+  const db = openDatabase({ path: ':memory:' })
+  try {
+    const before = transientBlobRoots()
+    const store = new SessionStore('lazy-blobs', db, { ephemeral: true })
+    // The whole span is synchronous, so no other test can add a temp directory here.
+    expect(transientBlobRoots()).toEqual(before)
+    store.releaseTransient()
+  } finally {
+    db.close()
+  }
+})
+
+test('writing a blob in an ephemeral session creates its transient directory, reads back and releaseTransient removes it', async () => {
+  const db = openDatabase({ path: ':memory:' })
+  const store = new SessionStore('lazy-blobs-write', db, { ephemeral: true })
+  try {
+    const blob = await store.blobs.storeInbound({
+      filename: 'hello.txt',
+      bytes: new TextEncoder().encode('hello'),
+    })
+    const root = store.blobs.rootDir
+    expect(root.startsWith(os.tmpdir())).toBe(true)
+    expect(fs.existsSync(root)).toBe(true)
+    expect(new TextDecoder().decode(await store.blobs.readBytes(blob.id))).toBe(
+      'hello',
+    )
+    store.releaseTransient()
+    expect(fs.existsSync(root)).toBe(false)
   } finally {
     db.close()
   }
