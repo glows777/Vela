@@ -3,6 +3,9 @@ import type { SessionRecord } from '../runtime/domain.ts'
 const HUB_BASE =
   'You are the hub session for this project. Answer a short question directly when the visible conversation answers it in one reply, or run a quick one-step command yourself.'
 
+const HANDOFF_RULES =
+  'The title (at most 40 characters) names the task the way a person would, without requirements or method; the brief holds the goal and every requirement. After handing off, do not do the work yourself, and reply in one short line without repeating the task or its requirements.'
+
 const CHILD_BASE =
   'This session works on one task inside a project. Focus on completing the task and delivering its result once. Respond to the latest message: a delivered result is not a standing request to repeat it, and thanks or an acknowledgment gets a brief acknowledgment, without repeating the report.'
 
@@ -32,11 +35,13 @@ export function buildRuntimePromptSections(options: {
       }
       if (has('session_start') && has('session_forward')) {
         parts.push(
-          'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start (short <=40 char title + clear brief with the goal and every requirement) instead of doing it here; forward follow-ups to an existing child with session_forward.',
+          'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start instead of doing it here; forward follow-ups to an existing child with session_forward. ' +
+            HANDOFF_RULES,
         )
       } else if (has('session_start')) {
         parts.push(
-          'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start (short <=40 char title + clear brief with the goal and every requirement) instead of doing it here.',
+          'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start instead of doing it here. ' +
+            HANDOFF_RULES,
         )
       } else if (has('session_forward')) {
         parts.push('Forward follow-ups to child sessions with session_forward.')
