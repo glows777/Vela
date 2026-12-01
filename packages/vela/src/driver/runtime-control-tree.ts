@@ -129,7 +129,7 @@ export function createTreeControl(deps: TreeControlDeps) {
           null
         const targetId = options.sessionId ?? newSessionId()
         const targetStore = new SessionStore(targetId, state.db, {
-          blobsDir: state.options.blobs.rootDir,
+          blobsDir: () => state.options.blobs.rootDir,
           location: prepared.location,
           logger: state.logger,
         })

@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from '../../providers/models/index.ts'
+import type { BlobRootDir } from '../../runtime/blobs.ts'
 import type { VelaLogger } from '../../shared/logger.ts'
 import type { ModelInput } from '../../shared/provider-types.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
@@ -106,7 +107,8 @@ export interface LoadedSessionContext extends SessionContext {
 }
 
 export interface SessionStoreOptions {
-  blobsDir?: string
+  /** Fixed blobs root, or a resolver that creates a transient root on the first blob write. */
+  blobsDir?: BlobRootDir
   logger?: VelaLogger
   ephemeral?: boolean
   cwd?: string

@@ -62,6 +62,7 @@ export class SessionStore {
   readonly db: VelaDatabase
   readonly blobs: BlobStore
   private readonly ownsDb: boolean
+  /** Transient blobs root, created lazily on the first blob write and removed by `releaseTransient()`. */
   private transientDir?: string
   private readonly logger: VelaLogger
   private readonly cwd?: string
@@ -131,12 +132,17 @@ export class SessionStore {
     if (opts.blobsDir && !opts.ephemeral) {
       this.blobs = new BlobStore(this.db, opts.blobsDir)
     } else {
-      this.transientDir = mkdtempSync(join(tmpdir(), `vela-nosession-`))
-      this.blobs = new BlobStore(this.db, join(this.transientDir, 'blobs'))
+      this.blobs = new BlobStore(this.db, () => this.transientBlobsRoot())
     }
   }
 
-  /** Deletes transient upload metadata directory (and closes owned DB). */
+  /** Creates the transient blobs root on the first blob write; stays `undefined` until then. */
+  private transientBlobsRoot(): string {
+    this.transientDir ??= mkdtempSync(join(tmpdir(), `vela-nosession-`))
+    return join(this.transientDir, 'blobs')
+  }
+
+  /** Deletes the transient blobs directory if a blob write created one (and closes owned DB). */
   releaseTransient(): void {
     const dir = this.transientDir
     if (dir) {

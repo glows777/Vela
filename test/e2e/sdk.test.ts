@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import {
   createRuntime,
   type RuntimeEvent,
@@ -267,6 +268,40 @@ test('with ephemeral: true nothing is persisted: sessions live in memory and tem
     await runtime.dispose()
   }
   expect(existsSync(agentDir)).toBe(false)
+})
+
+/** Transient blob roots in the OS temp dir; one created without a blob write is a leak. */
+function transientBlobRoots(): string[] {
+  return readdirSync(tmpdir())
+    .filter(
+      (name) =>
+        name.startsWith('vela-blobs-') || name.startsWith('vela-nosession-'),
+    )
+    .sort()
+}
+
+test('an ephemeral runtime creates no transient blob root until a blob is written and dispose removes it', async () => {
+  const before = transientBlobRoots()
+  const runtime = createRuntime({ ephemeral: true, mcp: false })
+  try {
+    // The constructor is synchronous and the reads share that span, so no other test file can
+    // add a temp directory in between.
+    expect(transientBlobRoots()).toEqual(before)
+    const blob = await runtime.blobs.storeInbound({
+      filename: 'note.txt',
+      bytes: new TextEncoder().encode('note'),
+    })
+    const root = dirname(dirname(dirname(blob.storagePath)))
+    expect(root.startsWith(tmpdir())).toBe(true)
+    expect(existsSync(root)).toBe(true)
+    expect(new TextDecoder().decode(await runtime.blobs.read(blob.id))).toBe(
+      'note',
+    )
+    await runtime.dispose()
+    expect(existsSync(root)).toBe(false)
+  } finally {
+    await runtime.dispose()
+  }
 })
 
 test('a shared caller-owned SQLite db serves multiple createRuntime() lifecycles and resume', async () => {
