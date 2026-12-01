@@ -391,10 +391,10 @@ export function applyStreamEvent(params: {
 
 /**
  * The live turn to draw after taking away what the committed messages already show. A commit can
- * reach `messages` before the stream is cleared (a history read, a hydration replay, or any path
- * that adds a message without going through the read), so stripping only on reads leaves a window
- * where the same answer renders twice: once committed, once live. Deriving it at render time closes
- * that window whichever event committed the text.
+ * reach `messages` before the stream is cleared (a history read, a hydration replay of a running
+ * run, or any path that adds a message without going through the read), so stripping only on reads
+ * leaves a window where the same answer renders twice: once committed, once live. Deriving it at
+ * render time closes that window whichever event committed the text, on every channel.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
@@ -405,8 +405,11 @@ export function visibleStream(
 }
 
 /**
- * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed`
- * has already committed that step into `messages[sessionId]`, preventing duplicate turns.
+ * Clears text/thinking from an active `LiveStreamState` once the step it is streaming is already in
+ * `messages[sessionId]`, preventing a duplicated turn. Lark reads call it when a history refresh
+ * commits; both channels reach it through `visibleStream()` when the page draws the live turn.
+ *
+ * `postedByApp` ends a turn as well as a person's message: the app's own posts are not answers.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,
@@ -414,7 +417,7 @@ export function stripCommittedStreamTurn(
   committedMessages: readonly Message[],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
-  if (cur?.channel !== 'lark') return streams
+  if (!cur) return streams
   const currentTurnCommitted: string[] = []
   for (let i = committedMessages.length - 1; i >= 0; i--) {
     const m = committedMessages[i]!

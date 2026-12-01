@@ -623,6 +623,64 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
     ])?.text,
   ).toBe('Group answer after cancel.')
 
+  // The same holds for a Local session: the packed app hydrates a running run by replaying its
+  // buffered deltas, which can restate an answer the messages already carry, and the page drew both
+  // (a committed article plus a live one) until the derivation stopped being Lark-only.
+  const localCommitted = [
+    {
+      id: 'l-u1',
+      sessionId: 'local-1',
+      role: 'user' as const,
+      text: 'A second question',
+      createdAt: '2026-11-29T10:00:05.000Z',
+    },
+    {
+      id: 'l-a1',
+      sessionId: 'local-1',
+      role: 'assistant' as const,
+      text: 'Second answer',
+      createdAt: '2026-11-29T10:00:06.000Z',
+    },
+  ]
+  const localStreaming = {
+    'local-1': {
+      channel: 'local' as const,
+      runId: 'r-local',
+      text: 'Second answer',
+      thinking: '',
+      thinkingActive: false,
+      tools: [],
+    },
+  }
+  expect(visibleStream(localStreaming, 'local-1', localCommitted)?.text).toBe(
+    '',
+  )
+  // Text the model has not committed yet still streams.
+  expect(
+    visibleStream(
+      {
+        'local-1': {
+          ...localStreaming['local-1'],
+          text: 'Second answer and more',
+        },
+      },
+      'local-1',
+      localCommitted,
+    )?.text,
+  ).toBe('Second answer and more')
+  expect(
+    visibleStream(localStreaming, 'local-1', [
+      ...localCommitted,
+      {
+        id: 'l-u2',
+        sessionId: 'local-1',
+        role: 'user',
+        text: 'A third question',
+        createdAt: '2026-11-29T10:00:07.000Z',
+      },
+    ])?.text,
+  ).toBe('Second answer')
+
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
     [

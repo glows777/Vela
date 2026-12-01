@@ -4019,6 +4019,9 @@ try {
     () => '',
   )
   if (forgeLog.trim()) console.error(`--- forge.log ---\n${forgeLog.trim()}`)
+  // The renderer problems collected by watch() are what a timeout usually hides
+  if (errors.length)
+    console.error(`--- renderer errors ---\n${errors.join('\n')}`)
   await Bun.write(
     resolve(evidence, 'result.json'),
     JSON.stringify(
