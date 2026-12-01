@@ -20,7 +20,12 @@ afterEach(() => {
 
 async function runFixture(
   cwd: string,
-  mode: 'start' | 'start-empty' | 'start-transformed' | 'resume',
+  mode:
+    | 'start'
+    | 'start-empty'
+    | 'start-transformed'
+    | 'start-transformed-empty'
+    | 'resume',
 ) {
   const child = Bun.spawn([process.execPath, fixture, cwd, mode], {
     stdout: 'pipe',
@@ -92,6 +97,18 @@ test('SIGKILL after an input-transformed user message commits: resume reconstruc
   const req = readFileSync(join(cwd, 'request.json'), 'utf8')
   expect(req).toContain('TRANSFORMED_TEXT')
   expect(req).toContain('NOTE:TRANSFORMED_TEXT')
+  expect(req).not.toContain('NOTE:ORIGINAL_TEXT')
+}, 40000)
+
+test('SIGKILL after an input hook transforms text to empty string: resume restores empty effective input without re-running input hook', async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vela-hook-xfm-empty-')))
+  roots.push(cwd)
+  await runFixture(cwd, 'start-transformed-empty')
+  await runFixture(cwd, 'resume')
+
+  expect(existsSync(join(cwd, 'request.json'))).toBe(true)
+  const req = readFileSync(join(cwd, 'request.json'), 'utf8')
+  expect(req).toContain('"NOTE:"')
   expect(req).not.toContain('NOTE:ORIGINAL_TEXT')
 }, 40000)
 

@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { resolveProviderTools } from '../providers/index.ts'
 import { supportedThinkingLevels } from '../providers/models/catalog.ts'
 import { THINKING_LEVELS } from '../providers/models/index.ts'
-import { listPendingUserInboxEntries } from '../runtime/control-inbox.ts'
+import {
+  extractInboxText,
+  listPendingUserInboxEntries,
+} from '../runtime/control-inbox.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import type { ModelMessage } from './messages.ts'
 import { appendPendingBash, queuePendingBash } from './pending-bash.ts'
@@ -119,18 +122,26 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         const dbEntries = listPendingUserInboxEntries(state.db, sessionId)
         const dbIds = new Set(dbEntries.map((e) => e.id))
         const dbSteering = dbEntries.map((e) => e.text)
-        const liveSteering =
-          state.activeSteering
-            .get(sessionId)
-            ?.filter((m) => {
-              const id = state.activeSteeringInboxIds.get(m)
-              return !id || !dbIds.has(id)
-            })
-            .map((m) =>
-              typeof m.content === 'string'
-                ? m.content
-                : JSON.stringify(m.content),
-            ) ?? []
+        const liveSteering: string[] = []
+        for (const m of state.activeSteering.get(sessionId) ?? []) {
+          const inboxId = state.activeSteeringInboxIds.get(m)
+          if (inboxId) {
+            if (dbIds.has(inboxId)) continue
+            const row = state.db.get<{ status: string; payload_json: string }>(
+              'SELECT status, payload_json FROM inbox_events WHERE id = ?',
+              inboxId,
+            )
+            if (row?.status !== 'pending') continue
+            const text = extractInboxText(row.payload_json)
+            if (text !== undefined) liveSteering.push(text)
+            continue
+          }
+          liveSteering.push(
+            typeof m.content === 'string'
+              ? m.content
+              : JSON.stringify(m.content),
+          )
+        }
 
         let promptSnapshot: RuntimePromptPreview | undefined
         if (options?.previewPrompt) {

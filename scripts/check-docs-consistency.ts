@@ -401,12 +401,16 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
     }
   }
   if (modelsDocText !== undefined) {
+    const defaultLine =
+      /^\s*5\.\s+The default model of the first built-in provider[^\n]*$/m.exec(
+        modelsDocText,
+      )?.[0] ?? ''
     for (const [providerName, provider] of Object.entries(BUILTIN_PROVIDERS)) {
       const entryRe = new RegExp(
         `\`${providerName}\`\\s*\\(\`([^\`]+)\`\\)`,
         'g',
       )
-      const matches = [...modelsDocText.matchAll(entryRe)].map((m) => m[1]!)
+      const matches = [...defaultLine.matchAll(entryRe)].map((m) => m[1]!)
       if (
         matches.length === 0 ||
         matches.some((modelId) => modelId !== provider.defaultModel)

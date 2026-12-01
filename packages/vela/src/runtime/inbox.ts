@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
+import { isOwnerLive } from './driver.ts'
 
 type InboxStatus = 'pending' | 'processing' | 'done' | 'dropped'
 
@@ -178,12 +179,23 @@ function inboxRouteInfo(row: InboxRow): {
 
 const PASSIVE_BATCH_MAX_BYTES = 400 * 1024
 
-function isIncompleteSteerRow(row: InboxRow): boolean {
+function parseIncompleteSteerRow(row: InboxRow): {
+  incomplete: boolean
+  steerRunId?: string
+} {
   try {
-    const parsed = JSON.parse(row.payload_json) as { imagesPending?: unknown }
-    return parsed.imagesPending === true
+    const parsed = JSON.parse(row.payload_json) as {
+      imagesPending?: unknown
+      steerRunId?: unknown
+    }
+    return {
+      incomplete: parsed.imagesPending === true,
+      ...(typeof parsed.steerRunId === 'string'
+        ? { steerRunId: parsed.steerRunId }
+        : {}),
+    }
   } catch {
-    return false
+    return { incomplete: false }
   }
 }
 
@@ -231,7 +243,34 @@ export function claimInboxBatchInTx(
     sessionId,
   ) as unknown as InboxRow[]
   if (!rows.length) return []
-  const claimable = rows.filter((row) => !isIncompleteSteerRow(row))
+  const nowIso = new Date().toISOString()
+  const claimable: InboxRow[] = []
+  for (const row of rows) {
+    const { incomplete, steerRunId } = parseIncompleteSteerRow(row)
+    if (!incomplete) {
+      claimable.push(row)
+      continue
+    }
+    const runRow = steerRunId
+      ? db.get<{ status: string; owner_token: string | null }>(
+          'SELECT status, owner_token FROM runs WHERE id = ?',
+          steerRunId,
+        )
+      : undefined
+    const ownerLive =
+      runRow &&
+      (runRow.status === 'queued' || runRow.status === 'running') &&
+      isOwnerLive(runRow.owner_token)
+    if (!ownerLive) {
+      db.run(
+        `UPDATE inbox_events
+         SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
+         WHERE id = ? AND status = 'pending'`,
+        nowIso,
+        row.id,
+      )
+    }
+  }
   if (!claimable.length) return []
 
   const firstWakeIdx = claimable.findIndex((row) => row.wake === 1)

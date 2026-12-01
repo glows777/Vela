@@ -130,6 +130,10 @@ test('Condition C: channel steerInboxEvent reuses its existing inbox row without
 
     const snap = await runtime.sessions.inspect(sessionId)
     expect(snap.queuedSteering).toEqual(['LARK_STEER_ONCE'])
+    ctxRef!.discardInboxEvent!(steerReceipt.inboxEventId!)
+    expect((await runtime.sessions.inspect(sessionId)).queuedSteering).toEqual(
+      [],
+    )
     await runtime.stop(sessionId)
     await runtime.waitForIdle(sessionId)
   } finally {
@@ -183,11 +187,13 @@ test('P1: live-owned steers are ignored by runtime.recover() and stay paused aft
   }
 })
 
-test('P1: image steer arriving while flush awaits an earlier blob write falls back cleanly and runs', async () => {
+test('P1/P2: image steer arriving while flush awaits an earlier blob write falls back cleanly and runs', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-flush-race-'))
   dirs.push(agentDir)
   let releaseFirstBlob!: () => void
+  let releaseSecondBlob!: () => void
   let firstBlobStarted = false
+  let secondBlobStarted = false
   let storeCalls = 0
   BlobStore.prototype.storeInbound = async function (opts) {
     storeCalls++
@@ -196,12 +202,18 @@ test('P1: image steer arriving while flush awaits an earlier blob write falls ba
       await new Promise<void>((resolve) => {
         releaseFirstBlob = resolve
       })
+    } else if (storeCalls === 2) {
+      secondBlobStarted = true
+      await new Promise<void>((resolve) => {
+        releaseSecondBlob = resolve
+      })
     }
     return await origStoreInbound.call(this, opts)
   }
 
   let allowFirstError!: () => void
   let firstRequestArrived = false
+  let agentEnded = false
   const innerModel = createFauxModel({
     responses: [
       fauxError('400 Fail turn'),
@@ -224,12 +236,23 @@ test('P1: image steer arriving while flush awaits an earlier blob write falls ba
   const runtime = createRuntime({
     agentDir,
     defaultModel: 'faux/test',
+    extensions: [
+      (api) => {
+        api.on('agent_end', () => {
+          agentEnded = true
+        })
+      },
+    ],
     providers: {
       faux: {
         models: [{ id: 'test', input: ['text', 'image'] }],
         createModel: () => model,
       },
     },
+  })
+  let runFinishedCount = 0
+  runtime.events.subscribe((ev) => {
+    if (ev.type === 'run_finished') runFinishedCount++
   })
   await runtime.ready()
   try {
@@ -244,13 +267,23 @@ test('P1: image steer arriving while flush awaits an earlier blob write falls ba
     const s1 = runtime.steer(session.id, 'FIRST_IMG', [img])
     while (!firstBlobStarted) await Bun.sleep(5)
 
-    // Let the first turn fail so flushSessionSteering starts awaiting s1's blob write
-    allowFirstError()
-    await Bun.sleep(20)
+    // Unconfirmed image steer must not leak base64 into inspect().queuedSteering
+    expect((await runtime.sessions.inspect(session.id)).queuedSteering).toEqual(
+      [],
+    )
 
-    // Second steer arrives during the flush await: must still reach the model
+    // Let the first turn fail so flushSessionSteering closes admission and awaits s1
+    allowFirstError()
+    while (!agentEnded) await Bun.sleep(1)
+    await Bun.sleep(5)
+
+    // Hold s2's blob write open until AFTER the first run finishes completely
     const s2 = runtime.steer(session.id, 'SECOND_IMG', [img])
+    while (!secondBlobStarted) await Bun.sleep(1)
     releaseFirstBlob()
+    while (runFinishedCount < 1) await Bun.sleep(1)
+    releaseSecondBlob()
+
     await Promise.all([s1, s2])
     await runtime.waitForIdle(session.id)
 
@@ -259,6 +292,79 @@ test('P1: image steer arriving while flush awaits an earlier blob write falls ba
     )
     expect(laterPrompts).toContain('FIRST_IMG')
     expect(laterPrompts).toContain('SECOND_IMG')
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test('P1: concurrent steer arriving while Stop drains an image write stays paused and does not start a turn', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-stop-drain-'))
+  dirs.push(agentDir)
+  let releaseFirstBlob!: () => void
+  let firstBlobStarted = false
+  BlobStore.prototype.storeInbound = async function (opts) {
+    firstBlobStarted = true
+    await new Promise<void>((resolve) => {
+      releaseFirstBlob = resolve
+    })
+    return await origStoreInbound.call(this, opts)
+  }
+
+  let firstRequestArrived = false
+  let agentEnded = false
+  const innerModel = createFauxModel({
+    responses: [fauxHang('thinking'), fauxText('should not run after stop')],
+  })
+  const model: typeof innerModel = {
+    ...innerModel,
+    async doStream(opts) {
+      firstRequestArrived = true
+      return innerModel.doStream(opts)
+    },
+  }
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: 'faux/test',
+    extensions: [
+      (api) => {
+        api.on('agent_end', () => {
+          agentEnded = true
+        })
+      },
+    ],
+    providers: {
+      faux: {
+        models: [{ id: 'test', input: ['text', 'image'] }],
+        createModel: () => model,
+      },
+    },
+  })
+  await runtime.ready()
+  try {
+    const session = await runtime.sessions.create({
+      id: 'stop-drain',
+      location: { environment: 'local', cwd: agentDir },
+    })
+    await runtime.prompt(session.id, { text: 'Initial' })
+    while (!firstRequestArrived) await Bun.sleep(5)
+
+    const img = { data: bluePng(), mimeType: 'image/png' }
+    const s1 = runtime.steer(session.id, 'IMG_BEFORE_STOP', [img])
+    while (!firstBlobStarted) await Bun.sleep(5)
+
+    const stopPromise = runtime.stop(session.id)
+    while (!agentEnded) await Bun.sleep(1)
+    await Bun.sleep(5)
+
+    const s2 = runtime.steer(session.id, 'TEXT_DURING_STOP')
+    releaseFirstBlob()
+    await Promise.all([stopPromise, s1, s2])
+    await runtime.waitForIdle(session.id)
+
+    expect(model.calls).toHaveLength(1)
+    expect((await runtime.sessions.inspect(session.id)).queuedSteering).toEqual(
+      ['IMG_BEFORE_STOP', 'TEXT_DURING_STOP'],
+    )
   } finally {
     await runtime.dispose()
   }

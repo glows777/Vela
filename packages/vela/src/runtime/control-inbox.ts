@@ -4,7 +4,7 @@ import type { SessionStoreControl } from './domain.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { enqueueInboxEvent, type InboxEventRecord } from './inbox.ts'
 
-function extractInboxText(payloadJson: string): string | undefined {
+export function extractInboxText(payloadJson: string): string | undefined {
   try {
     const parsed = JSON.parse(payloadJson) as {
       text?: unknown

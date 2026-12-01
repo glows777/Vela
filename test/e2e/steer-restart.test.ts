@@ -205,4 +205,17 @@ test('SIGKILL during image steer blob attach before steer() acks: ordinary promp
   const allPrompts = JSON.stringify(requests.map((r) => r.prompt))
   expect(allPrompts).toContain('New prompt after unacked crash')
   expect(allPrompts).not.toContain('IMAGE_UNACKED')
+  const db = openDatabase({
+    path: join(cwd, 'agent', 'vela.db'),
+    readonly: true,
+  })
+  try {
+    const rows = db.all<{ status: string }>(
+      "SELECT status FROM inbox_events WHERE session_id = 'steer-restart' AND payload_json LIKE '%IMAGE_UNACKED%'",
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.status).toBe('dropped')
+  } finally {
+    db.close()
+  }
 }, 40000)

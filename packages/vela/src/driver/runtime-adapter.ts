@@ -433,7 +433,8 @@ export function createVelaAgentDriver(
       }
 
       let effectiveRequest = request
-      if (!alreadyHasRunMessages) {
+      const savedHookInput = loadEffectiveHookInput(options.db, request.runId)
+      if (!alreadyHasRunMessages && savedHookInput === undefined) {
         const hookRes = await applyInputExtensionHooks({
           extensionRunner,
           extView,
@@ -470,7 +471,8 @@ export function createVelaAgentDriver(
           skills: prepared!.resources.skills,
           hostSkills: prepared!.resources.hostSkills,
           promptTemplates: prepared!.resources.promptTemplates,
-          onlyWaitForInput: alreadyHasRunMessages,
+          onlyWaitForInput:
+            alreadyHasRunMessages || savedHookInput !== undefined,
           deferWaitForInput: defer,
         })
       let turnUserMsg = await prepareTurnMessages(deferWaitForInput)
@@ -493,8 +495,8 @@ export function createVelaAgentDriver(
         messages,
         tracker,
         hookOutputCommitted,
-        ...(alreadyHasRunMessages
-          ? { hookInputText: loadEffectiveHookInput(options.db, request.runId) }
+        ...(savedHookInput !== undefined
+          ? { hookInputText: savedHookInput }
           : {}),
       })
       systemPromptOverride = beforeAgentStartResult.systemPrompt

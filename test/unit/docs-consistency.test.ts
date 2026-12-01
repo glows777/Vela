@@ -218,8 +218,8 @@ test('#591 / #599 / #602: checkDocsConsistency catches retired APIs, operational
     writeFileSync(
       join(root, 'docs/models.md'),
       [
-        'Example: `openai/gpt-5.5`.',
-        '5. The default model: `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.4`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`).',
+        'Example: `openai/gpt-5.5` or `openai` (`gpt-4o-mini` in a custom test).',
+        '5. The default model of the first built-in provider that has a credential, in the order `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.4`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`).',
       ].join('\n'),
     )
     const modelsMismatch = (await checkDocsConsistency(root)).join('\n')
@@ -229,7 +229,10 @@ test('#591 / #599 / #602: checkDocsConsistency catches retired APIs, operational
     expect(modelsMismatch).not.toContain('.env.example: DEEPSEEK_API_KEY')
     writeFileSync(
       join(root, 'docs/models.md'),
-      '5. The default model: `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.5`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`).\n',
+      [
+        'Example: `openai` (`gpt-4o-mini` in a custom test).',
+        '5. The default model of the first built-in provider that has a credential, in the order `anthropic` (`claude-opus-4-8`), `openai` (`gpt-5.5`), `openrouter` (`moonshotai/kimi-k2.6`), `deepseek` (`deepseek-flash`).',
+      ].join('\n'),
     )
     expect((await checkDocsConsistency(root)).join('\n')).not.toContain('#618')
   } finally {

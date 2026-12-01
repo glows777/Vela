@@ -13,20 +13,35 @@ import {
 // `resume` reopens the same database and sends a normal follow-up, which first finishes the interrupted run.
 const [cwd, mode] = process.argv.slice(2) as [string, string]
 const ready = join(cwd, 'crash-ready')
+let transformedEmptyOnce = false
 const note: VelaExtension = (api) => {
   api.on('input', (event) => {
     if (mode === 'start-transformed' && event.text === 'ORIGINAL_TEXT') {
       return { action: 'transform', text: 'TRANSFORMED_TEXT' }
     }
+    if (
+      mode === 'start-transformed-empty' &&
+      !transformedEmptyOnce &&
+      event.text === 'ORIGINAL_TEXT'
+    ) {
+      transformedEmptyOnce = true
+      return { action: 'transform', text: '' }
+    }
     return undefined
   })
   api.on('before_agent_start', async (event) => {
-    if (mode === 'start' || mode === 'start-transformed') {
+    if (
+      mode === 'start' ||
+      mode === 'start-transformed' ||
+      mode === 'start-transformed-empty'
+    ) {
       writeFileSync(ready, '')
       await new Promise(() => {})
     }
     const content =
-      event.prompt === 'TRANSFORMED_TEXT' || event.prompt === 'ORIGINAL_TEXT'
+      event.prompt === 'TRANSFORMED_TEXT' ||
+      event.prompt === 'ORIGINAL_TEXT' ||
+      event.prompt === ''
         ? `NOTE:${event.prompt}`
         : 'HOOK_NOTE'
     return {
@@ -41,7 +56,9 @@ const t = createTestVela({
   sessionId: 'hook-note',
   extensions: [note],
   responses:
-    mode === 'start' || mode === 'start-transformed'
+    mode === 'start' ||
+    mode === 'start-transformed' ||
+    mode === 'start-transformed-empty'
       ? []
       : mode === 'start-empty'
         ? [
@@ -69,7 +86,7 @@ try {
     void t.run(
       mode === 'start'
         ? 'Answer once'
-        : mode === 'start-transformed'
+        : mode === 'start-transformed' || mode === 'start-transformed-empty'
           ? 'ORIGINAL_TEXT'
           : '',
     )
