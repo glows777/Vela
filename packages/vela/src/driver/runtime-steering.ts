@@ -2,7 +2,143 @@ import type { VelaDatabase } from '../db/index.ts'
 import { enqueueInboxEvent } from '../runtime/inbox.ts'
 import type { BlobStore } from '../runtime/index.ts'
 import type { ModelMessage } from './messages.ts'
+import type { DriverSharedState } from './runtime-dispose.ts'
 import { messageText } from './session/message-queue.ts'
+
+type SteeringImageAttachment = {
+  kind: 'image'
+  blobId: string
+  name: string
+  mimeType: string
+  inlineOnly: true
+}
+
+async function storeSteeringImageAttachments(
+  blobs: BlobStore,
+  sessionId: string,
+  projectId: string | null,
+  images: readonly { data: string; mimeType: string }[],
+): Promise<SteeringImageAttachment[]> {
+  const attachments: SteeringImageAttachment[] = []
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i]!
+    const mimeType = img.mimeType || 'image/png'
+    const ext = mimeType.split('/')[1] || 'png'
+    const blob = await blobs.storeInbound({
+      sessionId,
+      ...(projectId ? { projectId } : {}),
+      filename: `steer-image-${i + 1}.${ext}`,
+      mimeType,
+      bytes: Buffer.from(img.data, 'base64'),
+    })
+    attachments.push({
+      kind: 'image',
+      blobId: blob.id,
+      name: blob.filename,
+      mimeType,
+      inlineOnly: true,
+    })
+  }
+  return attachments
+}
+
+/**
+ * Persists a `VelaDriver.steer()` input synchronously to `inbox_events` (`wake = 0`)
+ * before pushing into `state.activeSteering`, keeping current-step timing while
+ * ensuring acknowledged steers survive daemon crashes.
+ */
+export function enqueueDurableSteer(params: {
+  state: DriverSharedState
+  db: VelaDatabase
+  blobs?: BlobStore
+  sessionId: string
+  text: string
+  images?: Array<{ data: string; mimeType: string }>
+}): boolean | Promise<boolean> {
+  const { state, db, blobs, sessionId, text, images } = params
+  const list = state.activeSteering.get(sessionId)
+  if (!list) return false
+  const activeRun = state.activeSteeringRun.get(sessionId)
+  const msg = buildSteeringMessage(text, images)
+  const hasImages = Boolean(images && images.length > 0 && blobs)
+  const storedText =
+    text.trim().length > 0
+      ? text
+      : images && images.length > 0
+        ? '[Image attachment]'
+        : text
+  const basePayload: Record<string, unknown> = {
+    type: 'user',
+    text: storedText,
+    steer: true,
+    ...(activeRun ? { steerRunId: activeRun.runId } : {}),
+  }
+  const enqueued = enqueueInboxEvent(db, {
+    sessionId,
+    projectId: activeRun?.projectId ?? null,
+    source: 'user',
+    wake: false,
+    passive: false,
+    payload: hasImages ? { ...basePayload, imagesPending: true } : basePayload,
+  })
+  state.activeSteeringInboxIds.set(msg, enqueued.event.id)
+  list.push(msg)
+  if (!hasImages) return true
+
+  const attachPromise = (async (): Promise<boolean> => {
+    if (state.disposed) return false
+    try {
+      const attachments = await storeSteeringImageAttachments(
+        blobs!,
+        sessionId,
+        activeRun?.projectId ?? null,
+        images!,
+      )
+      if (state.disposed) return false
+      db.run(
+        `UPDATE inbox_events
+         SET payload_json = ?
+         WHERE id = ? AND status = 'pending'`,
+        JSON.stringify({ ...basePayload, attachments }),
+        enqueued.event.id,
+      )
+      return true
+    } catch (error) {
+      if (!state.disposed) {
+        const now = new Date().toISOString()
+        db.run(
+          `UPDATE inbox_events
+           SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
+           WHERE id = ? AND status = 'pending'`,
+          now,
+          enqueued.event.id,
+        )
+        const idx = list.indexOf(msg)
+        if (idx !== -1) list.splice(idx, 1)
+        state.activeSteeringInboxIds.delete(msg)
+      }
+      throw error
+    }
+  })()
+
+  let set = state.pendingSteerAttaches.get(sessionId)
+  if (!set) {
+    set = new Set()
+    state.pendingSteerAttaches.set(sessionId, set)
+  }
+  const tracked = attachPromise.then(
+    () => undefined,
+    () => undefined,
+  )
+  set.add(tracked)
+  void tracked.finally(() => {
+    set.delete(tracked)
+    if (set.size === 0 && state.pendingSteerAttaches.get(sessionId) === set) {
+      state.pendingSteerAttaches.delete(sessionId)
+    }
+  })
+  return attachPromise
+}
 
 export function buildSteeringMessage(
   text: string,
@@ -109,6 +245,7 @@ export async function flushSessionSteering(params: {
   projectId: string | null
   activeSteering: Map<string, ModelMessage[]>
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
+  pendingSteerAttaches?: Map<string, Set<Promise<void>>>
   deferredSteering: ModelMessage[]
   pendingCommitSteering?: ModelMessage[]
   wake: boolean
@@ -122,12 +259,17 @@ export async function flushSessionSteering(params: {
     projectId,
     activeSteering,
     activeSteeringInboxIds,
+    pendingSteerAttaches,
     deferredSteering,
     pendingCommitSteering,
     wake,
     shouldWakeSession,
     wakeSession,
   } = params
+  const pendingAttaches = pendingSteerAttaches?.get(sessionId)
+  if (pendingAttaches && pendingAttaches.size > 0) {
+    await Promise.allSettled([...pendingAttaches])
+  }
   const live = activeSteering.get(sessionId)
   activeSteering.delete(sessionId)
   const allUnconsumed = [
@@ -141,11 +283,46 @@ export async function flushSessionSteering(params: {
     const inboxEventId = activeSteeringInboxIds.get(msg)
     if (inboxEventId) {
       activeSteeringInboxIds.delete(msg)
-      const pending = db.get<{ wake: number }>(
-        `SELECT wake FROM inbox_events WHERE id = ? AND status = 'pending'`,
+      const pending = db.get<{ wake: number; payload_json: string }>(
+        `SELECT wake, payload_json FROM inbox_events WHERE id = ? AND status = 'pending'`,
         inboxEventId,
       )
-      if (pending?.wake === 1) {
+      if (!pending) continue
+      let payload: Record<string, unknown> | undefined
+      try {
+        payload = JSON.parse(pending.payload_json) as Record<string, unknown>
+      } catch {
+        payload = undefined
+      }
+      if (payload?.steer === true) {
+        if (payload.imagesPending === true) {
+          db.run(
+            `UPDATE inbox_events
+             SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
+             WHERE id = ? AND status = 'pending'`,
+            new Date().toISOString(),
+            inboxEventId,
+          )
+          continue
+        }
+        if (wake) {
+          if (pending.wake === 0) {
+            db.run(
+              `UPDATE inbox_events SET wake = 1 WHERE id = ? AND status = 'pending'`,
+              inboxEventId,
+            )
+          }
+          hasPreservedInbox = true
+        } else {
+          db.run(
+            `UPDATE inbox_events SET payload_json = ? WHERE id = ? AND status = 'pending'`,
+            JSON.stringify({ ...payload, stopped: true }),
+            inboxEventId,
+          )
+        }
+        continue
+      }
+      if (pending.wake === 1) {
         hasPreservedInbox = true
       }
       continue
@@ -199,34 +376,15 @@ async function flushUnconsumedSteering(options: {
               part.type === 'image' && typeof part.data === 'string',
           )
         : []
-      const attachments: Array<{
-        kind: 'image'
-        blobId: string
-        name: string
-        mimeType: string
-        inlineOnly: boolean
-      }> = []
-      if (options.blobs && imageParts.length > 0) {
-        for (let i = 0; i < imageParts.length; i++) {
-          const img = imageParts[i]!
-          const mimeType = img.mimeType || 'image/png'
-          const ext = mimeType.split('/')[1] || 'png'
-          const blob = await options.blobs.storeInbound({
-            sessionId: options.sessionId,
-            ...(options.projectId ? { projectId: options.projectId } : {}),
-            filename: `steer-image-${i + 1}.${ext}`,
-            mimeType,
-            bytes: Buffer.from(img.data, 'base64'),
-          })
-          attachments.push({
-            kind: 'image',
-            blobId: blob.id,
-            name: blob.filename,
-            mimeType,
-            inlineOnly: true,
-          })
-        }
-      }
+      const attachments =
+        options.blobs && imageParts.length > 0
+          ? await storeSteeringImageAttachments(
+              options.blobs,
+              options.sessionId,
+              options.projectId,
+              imageParts,
+            )
+          : []
       const text =
         rawText || (imageParts.length > 0 ? '[Image attachment]' : '')
       if (!text) continue

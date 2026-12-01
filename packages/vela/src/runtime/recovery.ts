@@ -63,6 +63,13 @@ export function recoverRuntimeState(params: {
   const sessionsToWake = new Set<string>()
 
   db.transaction(() => {
+    const stopRequestedRunIds = new Set(
+      db
+        .all<{ key: string }>(
+          `SELECT key FROM kv_meta WHERE key LIKE 'stop_requested:%'`,
+        )
+        .map((row) => row.key.slice('stop_requested:'.length)),
+    )
     const staleRuns = db.all<{
       id: string
       session_id: string
@@ -294,6 +301,63 @@ export function recoverRuntimeState(params: {
         nowIso,
         row.id,
       )
+    }
+    const pendingSteerRows = db.all<{
+      id: string
+      session_id: string | null
+      payload_json: string
+    }>(
+      `SELECT id, session_id, payload_json FROM inbox_events
+       WHERE source = 'user' AND status = 'pending' AND wake = 0`,
+    )
+    for (const row of pendingSteerRows) {
+      if (row.session_id && skipSession(row.session_id)) continue
+      let payload: Record<string, unknown> | undefined
+      try {
+        payload = JSON.parse(row.payload_json) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      if (payload?.imagesPending === true) {
+        db.run(
+          `UPDATE inbox_events
+           SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
+           WHERE id = ? AND status = 'pending'`,
+          nowIso,
+          row.id,
+        )
+        continue
+      }
+      if (payload?.steer === true && payload.stopped !== true) {
+        const steerRunId =
+          typeof payload.steerRunId === 'string'
+            ? payload.steerRunId
+            : undefined
+        const runRow = steerRunId
+          ? db.get<{ status: string }>(
+              'SELECT status FROM runs WHERE id = ?',
+              steerRunId,
+            )
+          : undefined
+        const wasStopped =
+          runRow?.status === 'stopped' ||
+          (steerRunId !== undefined && stopRequestedRunIds.has(steerRunId))
+        if (wasStopped) {
+          db.run(
+            `UPDATE inbox_events SET payload_json = ? WHERE id = ? AND status = 'pending'`,
+            JSON.stringify({ ...payload, stopped: true }),
+            row.id,
+          )
+        } else {
+          db.run(
+            `UPDATE inbox_events SET wake = 1 WHERE id = ? AND status = 'pending'`,
+            row.id,
+          )
+          if (row.session_id && !isTopicAwaitingBindingInDb(db, row.session_id)) {
+            sessionsToWake.add(row.session_id)
+          }
+        }
+      }
     }
   })
 

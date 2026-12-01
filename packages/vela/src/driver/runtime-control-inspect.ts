@@ -119,7 +119,8 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         const liveSteering =
           state.activeSteering
             .get(sessionId)
-            ?.map((m) =>
+            ?.filter((m) => !state.activeSteeringInboxIds.has(m))
+            .map((m) =>
               typeof m.content === 'string'
                 ? m.content
                 : JSON.stringify(m.content),

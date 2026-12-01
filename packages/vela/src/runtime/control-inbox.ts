@@ -6,7 +6,11 @@ import { enqueueInboxEvent, type InboxEventRecord } from './inbox.ts'
 
 function extractInboxText(payloadJson: string): string | undefined {
   try {
-    const parsed = JSON.parse(payloadJson) as { text?: unknown }
+    const parsed = JSON.parse(payloadJson) as {
+      text?: unknown
+      imagesPending?: unknown
+    }
+    if (parsed.imagesPending === true) return undefined
     if (typeof parsed.text === 'string' && parsed.text.trim().length > 0) {
       return parsed.text
     }
@@ -28,7 +32,7 @@ export function listPendingUserInboxTexts(
     `SELECT payload_json
      FROM inbox_events
      WHERE session_id = ? AND source = 'user' AND status = 'pending'
-     ORDER BY created_at ASC`,
+     ORDER BY created_at ASC, rowid ASC`,
     sessionId,
   )
   const texts: string[] = []

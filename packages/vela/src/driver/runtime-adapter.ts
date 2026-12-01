@@ -24,7 +24,7 @@ import {
   type RuntimeControlHandle,
 } from './runtime-control.ts'
 import {
-  type DriverSharedState,
+  createDriverSharedState,
   disposeDriverSharedState,
 } from './runtime-dispose.ts'
 import {
@@ -32,17 +32,14 @@ import {
   scheduleRuntimeAutoDream,
 } from './runtime-dream.ts'
 import { createRuntimeEventForwarder } from './runtime-events.ts'
-import {
-  createExtensionSessionView,
-  RuntimeExtensionHost,
-} from './runtime-extensions.ts'
+import { createExtensionSessionView } from './runtime-extensions.ts'
 import {
   type PreparedSessionEnv,
   prepareSessionSetup,
 } from './runtime-session-setup.ts'
 import {
-  buildSteeringMessage,
   commitSteeredInboxInTx,
+  enqueueDurableSteer,
   flushSessionSteering,
   takeSessionSteering,
 } from './runtime-steering.ts'
@@ -97,57 +94,12 @@ export function createVelaAgentDriver(
     )
   const memoryRegistry = options.memoryRegistry ?? new MemoryRegistry(logger)
 
-  const state: DriverSharedState = {
+  const state = createDriverSharedState({
     options,
-    db: options.db,
     logger,
     models,
-    registrations: options.registrations,
-    rawConfigProviders: options.rawConfigProviders,
     memoryRegistry,
-    extHost: new RuntimeExtensionHost({
-      agentDir: options.agentDir,
-      models,
-      logger,
-      onBeforeImport: options.onBeforeExtensionImport,
-    }),
-    reloadable: {
-      defaultModel: options.defaultModel,
-      defaultThinkingLevel: options.defaultThinkingLevel,
-      providers: options.providers,
-      rawConfigProviders: options.rawConfigProviders,
-      shellPath: options.shellPath,
-      limits: options.limits,
-      defaultTools: options.defaultTools,
-      extensionConfig: options.extensionConfig,
-      extensions: options.extensions,
-      enabledModels: options.enabledModels,
-      githubRepositories: options.githubRepositories,
-      dreamEnabled: options.dreamEnabled,
-      autoCompaction: options.autoCompaction,
-      offline: options.offline ?? false,
-    },
-    sessionOverrides: new Map(),
-    specialModels: new Map(),
-    specialModelSources: new Map(),
-    sessionRunners: new Map(),
-    sessionRunnerLocks: new Map(),
-    sessionActiveTools: new Map(),
-    sessionResourceSnapshots: new Map(),
-    activeAbort: new Map(),
-    activeSteering: new Map(),
-    activeSteeringInboxIds: new WeakMap(),
-    activeRunMeta: new Map(),
-    sessionBackgrounds: new Map(),
-    activeBash: new Map(),
-    activeBashPromises: new Set(),
-    activeDreams: new Map(),
-    pendingDreamTasks: new Set(),
-    activeMcpLeases: new Set(),
-    activeTurns: new Set(),
-    disposeController: new AbortController(),
-    disposed: false,
-  }
+  })
 
   void state.extHost.reload({
     configured: options.extensions,
@@ -167,10 +119,14 @@ export function createVelaAgentDriver(
       approval: true,
     },
     steer(sessionId, text, images) {
-      const list = state.activeSteering.get(sessionId)
-      if (!list) return false
-      list.push(buildSteeringMessage(text, images))
-      return true
+      return enqueueDurableSteer({
+        state,
+        db: options.db,
+        blobs: options.blobs,
+        sessionId,
+        text,
+        images,
+      })
     },
     abort(sessionId) {
       state.activeAbort
@@ -214,6 +170,7 @@ export function createVelaAgentDriver(
     }
     state.activeAbort.set(request.sessionId, controller)
     state.activeSteering.set(request.sessionId, [])
+    state.activeSteeringRun.set(request.sessionId, { runId: request.runId, projectId: request.projectId })
     const deferredSteering: ModelMessage[] = []
     const pendingCommitSteering: ModelMessage[] = []
     let waitingHuman = false
@@ -229,6 +186,7 @@ export function createVelaAgentDriver(
             projectId: request.projectId,
             activeSteering: state.activeSteering,
             activeSteeringInboxIds: state.activeSteeringInboxIds,
+            pendingSteerAttaches: state.pendingSteerAttaches,
             deferredSteering,
             pendingCommitSteering,
             wake,
@@ -782,6 +740,7 @@ export function createVelaAgentDriver(
       request.abortSignal.removeEventListener('abort', forwardAbort)
       state.activeAbort.delete(request.sessionId)
       state.activeSteering.delete(request.sessionId)
+      state.activeSteeringRun.delete(request.sessionId)
       state.activeRunMeta.delete(request.sessionId)
       if (prepared?.mcpLease) {
         state.activeMcpLeases.delete(prepared.mcpLease)
