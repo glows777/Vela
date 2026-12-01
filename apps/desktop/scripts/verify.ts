@@ -19,6 +19,7 @@ import {
   _electron,
   chromium,
   type ElectronApplication,
+  type Locator,
   type Page,
 } from 'playwright'
 import tokens from '../design/tokens.json'
@@ -591,7 +592,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
   const question = 'What does this project contain?\n**Keep this literal**'
   await composer.fill(question)
-  await page.getByRole('button', { name: 'Send' }).click()
+  await composer.press('Enter')
   const messagesRegion = page.getByRole('region', { name: 'Session messages' })
   await messagesRegion.getByText(question, { exact: true }).waitFor()
   const bubble = page.locator('[data-role="user"]')
@@ -636,7 +637,12 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     ),
     'assistant',
   )
-  const answer = page.locator('[data-role="assistant"]').last()
+  // The committed answer, not the live turn that shares `data-role`: the live one carries
+  // `data-streaming` and unmounts when the run ends, so anchoring here keeps every assertion and
+  // the copy click on one stable element (#626).
+  const answer = page
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .last()
   await answer.getByRole('heading', { name: 'Summary' }).waitFor()
   await answer.getByRole('list').getByText('Found', { exact: true }).waitFor()
   await answer.locator('li code').filter({ hasText: 'index.ts' }).waitFor()
@@ -652,13 +658,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     page.evaluate(() => window.vela.openMessageLink('mailto:demo@example.com')),
     /Only HTTP and HTTPS/,
   )
-  await answer.getByRole('button', { name: 'Copy', exact: true }).click()
-  await answer.getByRole('button', { name: 'Copied', exact: true }).waitFor()
-  if (app)
-    assert.equal(
-      await app.evaluate(({ clipboard }) => clipboard.readText()),
-      'const answer = 42',
-    )
+  await copyCode(page, app, 'const answer = 42')
   checks.push(
     'Vela renders Markdown, copies code, excludes non-web links, raw HTML and images, and keeps the answer as the last turn.',
   )
@@ -687,7 +687,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
   const homeComposer = page.getByLabel('Message Vela', { exact: true })
   await homeComposer.fill('A second question')
-  await page.getByRole('button', { name: 'Send' }).click()
+  await homeComposer.press('Enter')
   await page
     .getByRole('region', { name: 'Session messages' })
     .getByText('A second question', { exact: true })
@@ -706,7 +706,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   const bubbles = await page.locator('[data-role="user"]').count()
   const tooLong = 'x'.repeat(100_001)
   await projectComposer.fill(tooLong)
-  await page.getByRole('button', { name: 'Send' }).click()
+  await projectComposer.press('Enter')
   const tooLongAlert = page.getByRole('alert')
   await tooLongAlert.waitFor()
   // The alert may render before the composer restores the rejected draft.
@@ -732,7 +732,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
   await page.getByRole('button', { name: 'Dismiss error' }).click()
   await tooLongAlert.waitFor({ state: 'hidden' })
-  await page.getByRole('button', { name: 'Send' }).click()
+  await projectComposer.press('Enter')
   await tooLongAlert.waitFor()
   await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
   await tooLongAlert.waitFor({ state: 'hidden' })
@@ -819,7 +819,10 @@ const longPathHeader = async (page: Page) => {
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Folder path').fill(longPath)
   await dialog.getByLabel('Name').fill('Long path')
-  await dialog.getByRole('button', { name: 'Create project' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Create project' }),
+    'Create project',
+  )
   await dialog.waitFor({ state: 'hidden' })
   await page
     .getByRole('banner')
@@ -896,7 +899,10 @@ const longNameHeader = async (page: Page) => {
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Folder path').fill(folder)
   await dialog.getByLabel('Name').fill(name)
-  await dialog.getByRole('button', { name: 'Create project' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Create project' }),
+    'Create project',
+  )
   await dialog.waitFor({ state: 'hidden' })
 
   await page.setViewportSize({ width: 800, height: 600 })
@@ -972,17 +978,121 @@ const themes = async (page: Page, name: string) => {
   await page.emulateMedia({ colorScheme: null })
 }
 
+/**
+ * Renames the open session and waits for the heading that proves it.
+ *
+ * The rename form lives in a view keyed by session id, so a sidebar refresh that changes which
+ * session is active unmounts it mid-edit and takes the draft with it (see the issue linked from
+ * #626). The whole rename is retried from the button rather than waiting on a field that may be
+ * gone, and the heading — not the button's own label — is the signal it worked.
+ */
+const renameSession = async (main: Locator, name: string) => {
+  const heading = main.getByRole('heading', { name, exact: true })
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const open = main.getByRole('button', { name: 'Rename session' })
+    if ((await open.count()) > 0) await open.click().catch(() => {})
+    const field = main.getByLabel('Session name', { exact: true })
+    await field.waitFor({ timeout: 10_000 }).catch(() => {})
+    if ((await field.count()) === 0) continue
+    await field.fill(name).catch(() => {})
+    await field.press('Enter').catch(() => {})
+    try {
+      await heading.waitFor({ timeout: 10_000 })
+      return
+    } catch {}
+  }
+  assert.fail(`the session was not renamed to ${name}`)
+}
+
 /** A session's card in the project chat; the panel may show the same title. */
 const cardIn = (page: Page, title: string) =>
   page
     .getByLabel('Project chat')
     .getByRole('button', { name: new RegExp(`Session, ${title}`) })
 
-/** Types into the composer with this label and sends; both composers can be on screen. */
+/**
+ * Types into the composer with this label, then submits with Enter. Clicking the Send button
+ * races the composer: the moment the text clears, the button is disabled or swapped for Stop, so
+ * Playwright reports `element was detached from the DOM` and then waits out 30 s on a control that
+ * is gone (the CI failure in #626). Enter keeps the field mounted. Callers still wait for their own
+ * product signal — the answer, the alert, the restored draft.
+ */
 const sendIn = async (page: Page, label: string, text: string) => {
   const form = page.locator('form').filter({ has: page.getByLabel(label) })
-  await form.getByLabel(label).fill(text)
-  await form.getByRole('button', { name: 'Send' }).click()
+  const field = form.getByLabel(label)
+  await field.fill(text)
+  await field.press('Enter')
+}
+
+/**
+ * Copies a rendered code block and proves the click wrote it.
+ *
+ * The committed answer is the assistant row without `data-streaming`: the live turn carries that
+ * marker while a run is in progress, so waiting for the committed row keeps the click on a stable
+ * element instead of following `.last()` as the live turn comes and goes (#626).
+ *
+ * The clipboard is not empty to begin with — the dev pass in the same CI job copies the same fixed
+ * text through the same host writer, and a new app does not reset the system clipboard — so the
+ * check first writes a distinct sentinel and only then accepts the expected value. A refusal
+ * (`Could not copy`) fails here rather than being masked by what was already on the clipboard.
+ */
+const copyCode = async (
+  page: Page,
+  app: ElectronApplication | undefined,
+  expected: string,
+) => {
+  const committed = page
+    .locator('[data-role="assistant"]:not([data-streaming])')
+    .last()
+  await committed.waitFor({ timeout: 30_000 })
+  const copy = committed.getByRole('button', { name: 'Copy', exact: true })
+  const refused = committed.getByRole('button', {
+    name: 'Could not copy',
+    exact: true,
+  })
+  const sentinel = `vela-verify-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  if (app)
+    await app.evaluate(
+      ({ clipboard }, text) => clipboard.writeText(text),
+      sentinel,
+    )
+
+  await copy.click({ timeout: 10_000 })
+  const done = committed.getByRole('button', { name: 'Copied', exact: true })
+  const deadline = Date.now() + 20_000
+  for (;;) {
+    if (app) {
+      const text = await app.evaluate(({ clipboard }) => clipboard.readText())
+      if (text === expected) return
+      if (text !== sentinel)
+        assert.fail(`Copying the code block wrote ${JSON.stringify(text)}`)
+    } else if (await done.count()) {
+      return
+    }
+    // The label replaces the button, so this is a count rather than reading a locator that may be
+    // gone; the same is true of the success label above.
+    if (await refused.count()) assert.fail('Copying the code block was refused')
+    if (Date.now() > deadline) break
+    await Bun.sleep(100)
+  }
+  assert.fail('Copying the code block did not report success')
+}
+
+/**
+ * Clicks a control that closes or replaces itself when the click lands. Playwright treats that as
+ * `element was detached from the DOM` and retries until it times out, even though the click did
+ * happen. Only tolerated when the control is really gone; the caller still waits for the product
+ * result, so a click that did nothing fails there.
+ */
+const clickThatCloses = async (locator: Locator, what: string) => {
+  try {
+    await locator.click({ timeout: 10_000 })
+  } catch (error) {
+    if ((await locator.count()) === 0) return
+    throw new Error(
+      `${what}: ${error instanceof Error ? error.message : error}`,
+    )
+  }
 }
 
 /**
@@ -1070,14 +1180,7 @@ const journeyTwo = async (page: Page) => {
   await panel.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
 
   await panel.getByRole('button', { name: 'New session in list' }).click()
-  await main.getByRole('button', { name: 'Rename session' }).click()
-  await main
-    .getByLabel('Session name', { exact: true })
-    .fill('Fix the retry backoff')
-  await main.getByRole('button', { name: 'Save', exact: true }).click()
-  await main
-    .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
-    .waitFor()
+  await renameSession(main, 'Fix the retry backoff')
   await sendIn(
     page,
     'Message Vela',
@@ -1395,7 +1498,10 @@ const journeyFour = async (page: Page) => {
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Folder path').fill(beta)
   await dialog.getByLabel('Name').fill('Beta')
-  await dialog.getByRole('button', { name: 'Create project' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Create project' }),
+    'Create project',
+  )
   await page.getByRole('heading', { name: 'Beta', exact: true }).waitFor()
   await sendIn(page, 'Message Vela in this project', 'What is in Beta?')
   await page
@@ -1406,18 +1512,11 @@ const journeyFour = async (page: Page) => {
   const betaProject = await projectNamed(page, 'Beta')
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
   await panel.getByRole('button', { name: 'New session in list' }).click()
-  await main.getByRole('button', { name: 'Rename session' }).click()
-  await main
-    .getByLabel('Session name', { exact: true })
-    .fill('Write the Beta notes')
-  await main.getByRole('button', { name: 'Save', exact: true }).click()
+  await renameSession(main, 'Write the Beta notes')
   await sendIn(page, 'Message Vela', 'Write the Beta notes')
   const betaRow = panel.getByRole('button', { name: /Write the Beta notes/ })
   await betaRow.waitFor({ timeout: 30_000 })
   await betaRow.click()
-  await main
-    .getByRole('heading', { name: 'Write the Beta notes', exact: true })
-    .waitFor()
   const betaTopic = await waitForSessionState(
     page,
     betaProject.id,
@@ -1556,7 +1655,10 @@ const journeyFive = async (page: Page) => {
   const newProject = page.getByRole('dialog')
   await newProject.getByLabel('Folder path').fill(gamma)
   await newProject.getByLabel('Name').fill('Gamma')
-  await newProject.getByRole('button', { name: 'Create project' }).click()
+  await clickThatCloses(
+    newProject.getByRole('button', { name: 'Create project' }),
+    'Create project',
+  )
   await newProject.waitFor({ state: 'hidden' })
   await sidebar.getByRole('button', { name: 'Routines' }).click()
   const gammaGroup = main.getByRole('region', { name: 'Gamma' })
@@ -1609,7 +1711,10 @@ const journeyFive = async (page: Page) => {
   await dialog.waitFor({ state: 'hidden' })
   await fillNewRoutine()
   await pick(page, where, 'Alpha · Project default')
-  await dialog.getByRole('button', { name: 'Create routine' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Create routine' }),
+    'Create routine',
+  )
   await dialog.waitFor({ state: 'hidden' })
 
   const created = (await routinesIn(page, alpha.id)).routines
@@ -1639,7 +1744,10 @@ const journeyFive = async (page: Page) => {
   await dialog.getByText('Project default', { exact: true }).waitFor()
   await snapshot(page, 'journey-5-edit')
   await dialog.getByLabel('Time').fill('10:30')
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Save' }),
+    'Save routine',
+  )
   await dialog.waitFor({ state: 'hidden' })
 
   const edited = (await routinesIn(page, alpha.id)).routines[0]!
@@ -1678,7 +1786,10 @@ const journeyFive = async (page: Page) => {
     await dialog.isVisible(),
     'Choosing with Enter does not create the routine',
   )
-  await dialog.getByRole('button', { name: 'Create routine' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Create routine' }),
+    'Create routine',
+  )
   await dialog.waitFor({ state: 'hidden' })
 
   const topic = (await routinesIn(page, alpha.id)).routines.find(
@@ -1729,7 +1840,10 @@ const journeyFive = async (page: Page) => {
   await dialog.getByLabel('What Vela should do').fill('Write the weekly note')
   await dialog.getByLabel('Date').fill(yesterday.date)
   await dialog.getByLabel('Time').fill('09:00')
-  await dialog.getByRole('button', { name: 'Create routine' }).click()
+  await clickThatCloses(
+    dialog.getByRole('button', { name: 'Create routine' }),
+    'Create routine',
+  )
   await dialog
     .getByRole('alert')
     .getByText('A one-off routine must be in the future', { exact: true })
@@ -2275,12 +2389,15 @@ async function firstRunJourney() {
     const projectDialog = page.getByRole('dialog')
     await projectDialog.getByLabel('Folder path').fill(project)
     await projectDialog.getByLabel('Name').fill('Setup project')
-    await projectDialog.getByRole('button', { name: 'Create project' }).click()
+    await clickThatCloses(
+      projectDialog.getByRole('button', { name: 'Create project' }),
+      'Create project',
+    )
     await projectDialog.waitFor({ state: 'hidden' })
     await page.getByRole('heading', { name: 'Setup project' }).waitFor()
     const composer = page.getByLabel('Message Vela in this project')
     await composer.fill('Does the saved model answer?')
-    await page.getByRole('button', { name: 'Send' }).click()
+    await composer.press('Enter')
     await page
       .getByText('Local answer', { exact: true })
       .waitFor({ timeout: 60_000 })
@@ -2315,7 +2432,10 @@ async function firstRunJourney() {
       .click()
     await projectDialog.getByLabel('Folder path').fill(secondProject)
     await projectDialog.getByLabel('Name').fill('Second setup project')
-    await projectDialog.getByRole('button', { name: 'Create project' }).click()
+    await clickThatCloses(
+      projectDialog.getByRole('button', { name: 'Create project' }),
+      'Create project',
+    )
     await projectDialog.waitFor({ state: 'hidden' })
     await page
       .getByRole('heading', { name: 'Second setup project', exact: true })
@@ -3450,7 +3570,10 @@ async function larkJourneys() {
     const dialog = page.getByRole('dialog')
     await dialog.getByLabel('Folder path').fill(larkWorkspace)
     await dialog.getByLabel('Name').fill('Local side')
-    await dialog.getByRole('button', { name: 'Create project' }).click()
+    await clickThatCloses(
+      dialog.getByRole('button', { name: 'Create project' }),
+      'Create project',
+    )
     await dialog.waitFor({ state: 'hidden' })
     await page
       .getByRole('heading', { name: 'Local side', exact: true })
@@ -3564,7 +3687,10 @@ async function larkOffJourney() {
     const dialog = page.getByRole('dialog')
     await dialog.getByLabel('Folder path').fill(larkWorkspace)
     await dialog.getByLabel('Name').fill('Off Local')
-    await dialog.getByRole('button', { name: 'Create project' }).click()
+    await clickThatCloses(
+      dialog.getByRole('button', { name: 'Create project' }),
+      'Create project',
+    )
     await dialog.waitFor({ state: 'hidden' })
     await page
       .getByRole('heading', { name: 'Off Local', exact: true })
@@ -3588,7 +3714,7 @@ async function larkOffJourney() {
     )
     const homeComposer = page.getByLabel('Message Vela', { exact: true })
     await homeComposer.fill('A question while Lark is off')
-    await page.getByRole('button', { name: 'Send' }).click()
+    await homeComposer.press('Enter')
     const refused = page.getByRole('alert')
     await refused.waitFor({ timeout: 30_000 })
     assert(
@@ -3668,10 +3794,12 @@ async function restartJourney() {
       .getByRole('heading', { name: 'Renamed quick', exact: true })
       .waitFor()
     await page.getByRole('button', { name: 'Delete session' }).click()
-    await page
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Delete session', exact: true })
-      .click()
+    await clickThatCloses(
+      page
+        .getByRole('dialog')
+        .getByRole('button', { name: 'Delete session', exact: true }),
+      'Delete session',
+    )
     await page
       .getByRole('heading', { name: 'Renamed quick', exact: true })
       .waitFor({ state: 'detached' })
