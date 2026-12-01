@@ -58,7 +58,7 @@ export async function loadProjectSettings(
         }
         if (legacy.length > 0) {
           throw new Error(
-            `${projectDir}: found legacy config file(s) (${legacy.join(', ')}) without config.json; v0.9 uses unified config.json`,
+            `${projectDir}: found legacy config file(s) (${legacy.join(', ')}) without config.json; v0.9 uses unified config.json (see docs/upgrading.md)`,
           )
         }
       }

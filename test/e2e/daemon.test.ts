@@ -100,6 +100,17 @@ test('vela daemon start / status / stop manages a single resident daemon PID', a
   expect(after.stdout).toContain('Vela daemon stopped')
 })
 
+test('vela daemon start with an unmigrated v0.8 settings.json prints the upgrade hint without a stack trace', async () => {
+  const agentDir = makeShortDir('vd-legacy-')
+  writeFileSync(join(agentDir, 'settings.json'), '{"defaultModel":"x/y"}')
+
+  const started = await runCli(['daemon', 'start'], { agentDir })
+  expect(started.code).toBe(1)
+  expect(started.stderr).toContain('docs/upgrading.md')
+  expect(started.stderr).not.toContain('at ensureDaemonRunning')
+  expect(started.stderr).not.toMatch(/^Bun v/m)
+})
+
 test('retired commands `vela serve` and `--mode rpc` exit with code 2 and migration guidance', async () => {
   const agentDir = makeShortDir('vd-ret-')
 
