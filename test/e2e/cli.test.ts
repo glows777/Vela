@@ -20,6 +20,19 @@ const scenario = (name: string) =>
 
 setDefaultTimeout(30_000)
 
+/**
+ * A case that starts N CLI processes gets N × this. The budget was flaking on CI, not on a
+ * workstation: a spawn costs under a second here and several seconds on a loaded runner (it runs
+ * this file's cases 20 at a time, next to every other e2e file), so 20 s for three spawns timed out
+ * on PRs that touch nothing near the CLI. `cli()` still kills any single spawn after 25 s, so a CLI
+ * that hangs fails on its output instead of waiting out this budget.
+ */
+const SPAWN_BUDGET_MS = 15_000
+/** Three CLI runs: the skipped project, `--approve`, and the saved trust decision. */
+const TRUST_BUDGET_MS = 3 * SPAWN_BUDGET_MS
+/** Five CLI runs, one per flag combination and one per refused tool name. */
+const TOOLS_BUDGET_MS = 5 * SPAWN_BUDGET_MS
+
 const hasScript =
   process.platform === 'linux' && Bun.spawnSync(['script', '-V']).exitCode === 0
 
@@ -1247,39 +1260,45 @@ test.concurrent('-c -p with a command prints nothing on stdout, not the previous
   expect(second.stdout).toBe('')
 }, 20_000)
 
-test.concurrent('--tools / --exclude-tools limit the tools; an unknown name stops the CLI', async () => {
-  const run = (args: string[]) =>
-    cli(['--mode', 'json', ...args, 'check notes.txt'], {
-      model: `faux:${scenario('read-file')}`,
-      files: { 'notes.txt': 'remember the milk' },
-    })
-  const ended = (stdout: string) =>
-    stdout
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
-      .find((event) => event.type === 'tool_finished')
-  const allowed = await run(['--tools', 're*,grep'])
-  expect(allowed.code).toBe(0)
-  expect(ended(allowed.stdout)).toMatchObject({ isError: false })
-  const excluded = await run(['--exclude-tools', 'read'])
-  // The model isn't offered the tool, so the call fails as an unavailable tool
-  expect(JSON.stringify(ended(excluded.stdout).result)).toContain(
-    "unavailable tool 'read'",
-  )
-  const none = await run(['--no-tools'])
-  expect(JSON.stringify(ended(none.stdout).result)).toContain(
-    'Available tools: .',
-  )
-
-  const typo = await run(['--tools', 'rea_typo'])
-  expect(typo.code).toBe(2)
-  expect(typo.stderr).toContain('Unknown tool: rea_typo. Available: read')
-
-  const retired = await run(['--tools', 'read_file'])
-  expect(retired.code).toBe(2)
-  expect(retired.stderr).toContain('tool "read_file" was renamed to "read"')
-})
+test.concurrent(
+  '--tools / --exclude-tools limit the tools; an unknown name stops the CLI',
+  async () => {
+    const run = (args: string[]) =>
+      cli(['--mode', 'json', ...args, 'check notes.txt'], {
+        model: `faux:${scenario('read-file')}`,
+        files: { 'notes.txt': 'remember the milk' },
+      })
+    const ended = (stdout: string) =>
+      stdout
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find((event) => event.type === 'tool_finished')
+    // Each run owns its directories, so they go at once: five spawns one after another is what
+    // exhausted the budget on a loaded runner, not any single slow CLI.
+    const [allowed, excluded, none, typo, retired] = await Promise.all([
+      run(['--tools', 're*,grep']),
+      run(['--exclude-tools', 'read']),
+      run(['--no-tools']),
+      run(['--tools', 'rea_typo']),
+      run(['--tools', 'read_file']),
+    ])
+    expect(allowed.code).toBe(0)
+    expect(ended(allowed.stdout)).toMatchObject({ isError: false })
+    // The model isn't offered the tool, so the call fails as an unavailable tool
+    expect(JSON.stringify(ended(excluded.stdout).result)).toContain(
+      "unavailable tool 'read'",
+    )
+    expect(JSON.stringify(ended(none.stdout).result)).toContain(
+      'Available tools: .',
+    )
+    expect(typo.code).toBe(2)
+    expect(typo.stderr).toContain('Unknown tool: rea_typo. Available: read')
+    expect(retired.code).toBe(2)
+    expect(retired.stderr).toContain('tool "read_file" was renamed to "read"')
+  },
+  TOOLS_BUDGET_MS,
+)
 
 test.concurrent('+name / -name change the default tools, from --tools or defaultTools', async () => {
   // The demo model streams a character every 30 ms; a scenario makes the same grep call without that wait
@@ -1581,47 +1600,53 @@ test.concurrent('a resumed CLI session uses the saved trust of its own workspace
   expect(allowed.stdout).toContain('B_WORKSPACE_TEMPLATE')
 })
 
-test.concurrent('project extensions load only when the project is trusted', async () => {
-  const files = { '.vela/extensions/local.ts': GREET('local') }
-  const skipped = await cli(['-p', 'hello'], {
-    model: `faux:${scenario('hello')}`,
-    files,
-  })
-  expect(skipped.code).toBe(0)
-  expect(
-    existsSync(join(skipped.agentDir, 'daemon.log'))
-      ? readFileSync(join(skipped.agentDir, 'daemon.log'), 'utf8')
-      : '',
-  ).not.toContain('[local] loaded')
-  expect(skipped.stderr).toContain('[trust] Did not load')
-
-  const approved = await cli(['-p', 'hello', '--approve'], {
-    model: `faux:${scenario('hello')}`,
-    files,
-  })
-  expect(approved.code).toBe(0)
-  expect(readFileSync(join(approved.agentDir, 'daemon.log'), 'utf8')).toContain(
-    '[local] loaded',
-  )
-  expect(approved.stderr).not.toContain('[trust]')
-
-  // A saved decision
-  const home = tempDir('vela-home-')
-  dirs.push(home)
-  const project = tempDir('vela-cli-')
-  dirs.push(project)
-  saveTrust(home.path, project.path, true)
-  const saved = await cli(['-p', 'hello'], {
-    model: `faux:${scenario('hello')}`,
-    files,
-    cwd: project.path,
-    agentDir: home.path,
-  })
-  expect(saved.stderr).not.toContain('[trust]')
-  expect(readFileSync(join(home.path, 'daemon.log'), 'utf8')).toContain(
-    '[local] loaded',
-  )
-}, 20_000)
+test.concurrent(
+  'project extensions load only when the project is trusted',
+  async () => {
+    const files = { '.vela/extensions/local.ts': GREET('local') }
+    // A saved decision for the third run, which has its own project and user directory
+    const home = tempDir('vela-home-')
+    dirs.push(home)
+    const project = tempDir('vela-cli-')
+    dirs.push(project)
+    saveTrust(home.path, project.path, true)
+    // Three runs with their own directories: they go at once, because three spawns one after
+    // another is what exhausted the budget on a loaded runner.
+    const [skipped, approved, saved] = await Promise.all([
+      cli(['-p', 'hello'], {
+        model: `faux:${scenario('hello')}`,
+        files,
+      }),
+      cli(['-p', 'hello', '--approve'], {
+        model: `faux:${scenario('hello')}`,
+        files,
+      }),
+      cli(['-p', 'hello'], {
+        model: `faux:${scenario('hello')}`,
+        files,
+        cwd: project.path,
+        agentDir: home.path,
+      }),
+    ])
+    expect(skipped.code).toBe(0)
+    expect(
+      existsSync(join(skipped.agentDir, 'daemon.log'))
+        ? readFileSync(join(skipped.agentDir, 'daemon.log'), 'utf8')
+        : '',
+    ).not.toContain('[local] loaded')
+    expect(skipped.stderr).toContain('[trust] Did not load')
+    expect(approved.code).toBe(0)
+    expect(
+      readFileSync(join(approved.agentDir, 'daemon.log'), 'utf8'),
+    ).toContain('[local] loaded')
+    expect(approved.stderr).not.toContain('[trust]')
+    expect(saved.stderr).not.toContain('[trust]')
+    expect(readFileSync(join(home.path, 'daemon.log'), 'utf8')).toContain(
+      '[local] loaded',
+    )
+  },
+  TRUST_BUDGET_MS,
+)
 
 test.concurrent('--no-extensions keeps core auditing for file writes and edits', async () => {
   const result = await cli(
