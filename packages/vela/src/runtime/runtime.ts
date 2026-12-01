@@ -26,6 +26,7 @@ import {
   steerSessionInRuntime,
   submitChannelHostMessageInRuntime,
 } from './channel-control.ts'
+import { notifyChannelRecoveryComplete } from './channel-state.ts'
 import type {
   ChannelAdapter,
   ChannelBinding,
@@ -465,6 +466,8 @@ export class VelaRuntimeEngine {
         },
         sessionStatus: (sid) => this.sessions.status(sid),
         listTimers: (filter) => this.timers.list(filter),
+        getSession: (sid) => this.sessions.get(sid),
+        getProject: (pid) => this.projects.get(pid),
       },
       input,
     )
@@ -529,6 +532,7 @@ export class VelaRuntimeEngine {
       this.scheduleSession(sessionId)
     }
     await this.outbox.flushOnce(nowMs)
+    notifyChannelRecoveryComplete(this.db)
     this.syncWakeTimer()
     return {
       interruptedJobs,

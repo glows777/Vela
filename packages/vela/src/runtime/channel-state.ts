@@ -1,0 +1,136 @@
+import type { VelaDatabase } from '../db/index.ts'
+import type { ChannelAdapterContext } from './channels.ts'
+
+export interface ChannelAdapterStateStore {
+  get<T>(key: string): T | undefined
+  set(key: string, value: unknown): void
+  delete(key: string): void
+  list<T>(prefix: string): Array<{ key: string; value: T }>
+  getRunOutcome(runId: string): {
+    runStatus: string | null
+    outboxStatus: string | null
+  }
+  onRecoveryComplete(listener: () => void): () => void
+}
+
+const CONTEXT_STATE_STORES = new WeakMap<
+  ChannelAdapterContext,
+  ChannelAdapterStateStore
+>()
+const RECOVERY_LISTENERS = new WeakMap<VelaDatabase, Set<() => void>>()
+
+function prefixKey(channel: string, key: string): string {
+  return `channel_state:${channel}:${key}`
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&')
+}
+
+export function attachChannelAdapterStateStore(
+  ctx: ChannelAdapterContext,
+  db: VelaDatabase,
+  channel: string,
+): void {
+  const basePrefix = `channel_state:${channel}:`
+  const store: ChannelAdapterStateStore = {
+    get<T>(key: string): T | undefined {
+      if (!db.open) return undefined
+      const row = db.get<{ value_json: string }>(
+        'SELECT value_json FROM kv_meta WHERE key = ?',
+        prefixKey(channel, key),
+      )
+      if (!row) return undefined
+      try {
+        return JSON.parse(row.value_json) as T
+      } catch {
+        return undefined
+      }
+    },
+    set(key: string, value: unknown): void {
+      if (!db.open) return
+      db.run(
+        `INSERT INTO kv_meta (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        prefixKey(channel, key),
+        JSON.stringify(value),
+        new Date().toISOString(),
+      )
+    },
+    delete(key: string): void {
+      if (!db.open) return
+      db.run('DELETE FROM kv_meta WHERE key = ?', prefixKey(channel, key))
+    },
+    list<T>(prefix: string): Array<{ key: string; value: T }> {
+      if (!db.open) return []
+      const fullPrefix = `${basePrefix}${prefix}`
+      const rows = db.all<{ key: string; value_json: string }>(
+        `SELECT key, value_json FROM kv_meta WHERE key LIKE ? ESCAPE '\\'`,
+        `${escapeLike(fullPrefix)}%`,
+      )
+      const results: Array<{ key: string; value: T }> = []
+      for (const row of rows) {
+        try {
+          results.push({
+            key: row.key.slice(basePrefix.length),
+            value: JSON.parse(row.value_json) as T,
+          })
+        } catch {
+          // Ignore malformed JSON entries
+        }
+      }
+      return results
+    },
+    getRunOutcome(runId: string): {
+      runStatus: string | null
+      outboxStatus: string | null
+    } {
+      if (!db.open) return { runStatus: null, outboxStatus: null }
+      const runRow = db.get<{ status: string }>(
+        'SELECT status FROM runs WHERE id = ?',
+        runId,
+      )
+      const outboxRow = db.get<{ status: string }>(
+        `SELECT status FROM outbox
+         WHERE run_id = ? AND kind = 'reply'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        runId,
+      )
+      return {
+        runStatus: runRow?.status ?? null,
+        outboxStatus: outboxRow?.status ?? null,
+      }
+    },
+    onRecoveryComplete(listener: () => void): () => void {
+      let listeners = RECOVERY_LISTENERS.get(db)
+      if (!listeners) {
+        listeners = new Set()
+        RECOVERY_LISTENERS.set(db, listeners)
+      }
+      listeners.add(listener)
+      return () => {
+        listeners?.delete(listener)
+      }
+    },
+  }
+  CONTEXT_STATE_STORES.set(ctx, store)
+}
+
+export function getChannelAdapterStateStore(
+  ctx: ChannelAdapterContext,
+): ChannelAdapterStateStore | undefined {
+  return CONTEXT_STATE_STORES.get(ctx)
+}
+
+export function notifyChannelRecoveryComplete(db: VelaDatabase): void {
+  const listeners = RECOVERY_LISTENERS.get(db)
+  if (!listeners) return
+  for (const listener of [...listeners]) {
+    try {
+      listener()
+    } catch {
+      // Recovery listeners handle their own errors
+    }
+  }
+}

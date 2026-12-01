@@ -30,7 +30,53 @@ export interface ShortcutTarget {
   stopSession(sessionId: string): Promise<boolean>
   restartSession(sessionId: string): Promise<void>
   sessionStatus(sessionId: string): SessionStatusInfo
-  listTimers(filter: { projectId?: string; sessionId?: string }): TimerRecord[]
+  listTimers(filter: {
+    projectId?: string
+    sessionId?: string
+    enabledOnly?: boolean
+  }): TimerRecord[]
+  getSession?: (
+    id: string,
+  ) => { id: string; kind: string; name: string | null } | undefined
+  getProject?: (
+    id: string,
+  ) => { id: string; hubSessionId: string | null } | undefined
+}
+
+function formatTimerSchedule(timer: TimerRecord): string {
+  if ('at' in timer.schedule) {
+    const ms = Date.parse(timer.schedule.at)
+    const label = Number.isFinite(ms)
+      ? routineLocalTime(ms, timer.timezone)
+      : timer.schedule.at
+    return `once ${label}`
+  }
+  const days = timer.schedule.days?.length
+    ? timer.schedule.days.join(',')
+    : 'daily'
+  return `${days} ${timer.schedule.time}`
+}
+
+function formatTimerTarget(
+  runtime: ShortcutTarget,
+  timer: TimerRecord,
+): string {
+  const session = timer.sessionId
+    ? runtime.getSession?.(timer.sessionId)
+    : undefined
+  if (session) {
+    if (session.kind === 'hub') return 'group'
+    if (session.kind === 'chat') return 'direct'
+    if (session.kind === 'topic') {
+      return session.name ? `topic "${session.name}"` : `topic ${session.id}`
+    }
+    return session.name ? `session "${session.name}"` : `session ${session.id}`
+  }
+  if (timer.projectId) {
+    const project = runtime.getProject?.(timer.projectId)
+    return project?.hubSessionId ? 'group' : 'project'
+  }
+  return timer.sessionId ? `session ${timer.sessionId}` : 'direct'
 }
 
 export async function executeControlShortcut(
@@ -64,17 +110,24 @@ export async function executeControlShortcut(
       return { text: lines.join('\n') }
     }
     case 'timers': {
-      const timers = runtime.listTimers(
-        input.projectId
-          ? { projectId: input.projectId }
-          : { sessionId: input.sessionId },
-      )
-      if (!timers.length) return { text: 'No timers configured.' }
+      const timers = runtime
+        .listTimers({
+          ...(input.projectId
+            ? { projectId: input.projectId }
+            : { sessionId: input.sessionId }),
+          enabledOnly: true,
+        })
+        .filter((timer) => timer.enabled && timer.nextFireAt !== null)
+      if (!timers.length) return { text: 'No active timers.' }
       const lines = timers.map((timer) => {
-        const next = timer.nextFireAt
-          ? routineLocalTime(Date.parse(timer.nextFireAt), timer.timezone)
-          : 'inactive'
-        return `- [${timer.kind}] ${timer.id}: "${timer.message}" (next: ${next}, enabled=${timer.enabled})`
+        const scheduleText = formatTimerSchedule(timer)
+        const targetText = formatTimerTarget(runtime, timer)
+        const creatorText = timer.creatorName ?? timer.creatorId ?? 'assistant'
+        const nextText = routineLocalTime(
+          Date.parse(timer.nextFireAt!),
+          timer.timezone,
+        )
+        return `- [${timer.kind}] ${timer.id}: "${timer.message}" | schedule: ${scheduleText} (${timer.timezone}) | target: ${targetText} | creator: ${creatorText} | next: ${nextText} (${timer.timezone})`
       })
       return { text: lines.join('\n') }
     }
