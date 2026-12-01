@@ -112,6 +112,11 @@ function formatHookInputText(inputs: readonly DriverInboxItem[]): string {
     .join('\n\n')
 }
 
+interface SavedHookInput {
+  hookInputText: string
+  inputs?: DriverInboxItem[]
+}
+
 export function saveEffectiveHookInput(
   db: VelaDatabase,
   runId: string,
@@ -137,7 +142,7 @@ export function saveEffectiveHookInput(
   db.run(
     'INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at',
     key,
-    JSON.stringify({ ...base, hookInputText }),
+    JSON.stringify({ ...base, hookInputText, hookInputs: request.inputs }),
     new Date().toISOString(),
   )
 }
@@ -145,17 +150,25 @@ export function saveEffectiveHookInput(
 export function loadEffectiveHookInput(
   db: VelaDatabase,
   runId: string,
-): string | undefined {
+): SavedHookInput | undefined {
   const row = db.get<{ value_json: string }>(
     'SELECT value_json FROM kv_meta WHERE key = ?',
     `run_input_meta:${runId}`,
   )
   if (!row) return undefined
   try {
-    const parsed = JSON.parse(row.value_json) as { hookInputText?: unknown }
-    return typeof parsed.hookInputText === 'string'
-      ? parsed.hookInputText
+    const parsed = JSON.parse(row.value_json) as {
+      hookInputText?: unknown
+      hookInputs?: unknown
+    }
+    if (typeof parsed.hookInputText !== 'string') return undefined
+    const inputs = Array.isArray(parsed.hookInputs)
+      ? (parsed.hookInputs as DriverInboxItem[])
       : undefined
+    return {
+      hookInputText: parsed.hookInputText,
+      ...(inputs ? { inputs } : {}),
+    }
   } catch {
     return undefined
   }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
@@ -16,8 +16,10 @@ import {
 
 const dirs: string[] = []
 const origStoreInbound = BlobStore.prototype.storeInbound
+const origReadOwnedBytes = BlobStore.prototype.readOwnedBytes
 afterEach(() => {
   BlobStore.prototype.storeInbound = origStoreInbound
+  BlobStore.prototype.readOwnedBytes = origReadOwnedBytes
   for (const dir of dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -431,5 +433,169 @@ test('P1: blob write failure after step already consumed the image steer does no
     await runtime.waitForIdle('late-fail')
   } finally {
     await runtime.dispose()
+  }
+})
+
+test('P2: crash after saveEffectiveHookInput before user message commit restores transformed text and image on resume', async () => {
+  const agentDir1 = mkdtempSync(join(tmpdir(), 'vela-s5b-hook-crash1-'))
+  const agentDir2 = mkdtempSync(join(tmpdir(), 'vela-s5b-hook-crash2-'))
+  dirs.push(agentDir1, agentDir2)
+
+  let readStarted = false
+  let releaseRead!: () => void
+  const readStall = new Promise<void>((resolve) => {
+    releaseRead = resolve
+  })
+  BlobStore.prototype.readOwnedBytes = async () => {
+    readStarted = true
+    await readStall
+    throw new Error('simulated crash abort')
+  }
+
+  let hookCalls1 = 0
+  const model1 = createFauxModel({
+    responses: [fauxText('should not run in runtime1')],
+  })
+  const runtime1 = createRuntime({
+    agentDir: agentDir1,
+    defaultModel: 'faux/test',
+    extensions: [
+      (api) => {
+        api.on('input', (ev) => {
+          hookCalls1 += 1
+          return {
+            action: 'transform',
+            text: ev.text.replace('RAW_HOOK_INPUT', 'TRANSFORMED_HOOK_INPUT'),
+          }
+        })
+      },
+    ],
+    providers: {
+      faux: {
+        models: [{ id: 'test', input: ['text', 'image'] }],
+        createModel: () => model1,
+      },
+    },
+  })
+  await runtime1.ready()
+  try {
+    const session = await runtime1.sessions.create({
+      id: 'hook-crash-before-msg',
+      location: { environment: 'local', cwd: agentDir1 },
+    })
+    const pngBytes = readFileSync(
+      new URL('../../../../../test/fixtures/images/blue.png', import.meta.url),
+    )
+    const blob = await runtime1.blobs.storeInbound({
+      sessionId: session.id,
+      filename: 'blue.png',
+      mimeType: 'image/png',
+      bytes: pngBytes,
+    })
+    await runtime1.prompt(session.id, {
+      text: 'RAW_HOOK_INPUT',
+      attachments: [
+        {
+          blobId: blob.id,
+          name: 'blue.png',
+          mimeType: 'image/png',
+          inlineOnly: true,
+        },
+      ],
+    })
+    while (!readStarted) await Bun.sleep(5)
+
+    // Snapshot the live SQLite DB and blobs right before user message commit (without waiting for dispose cleanup).
+    const liveDb = openDatabase({ path: join(agentDir1, 'vela.db') })
+    try {
+      liveDb.run(
+        `VACUUM INTO '${join(agentDir2, 'vela.db').replace(/'/g, "''")}'`,
+      )
+    } finally {
+      liveDb.close()
+    }
+    cpSync(join(agentDir1, 'blobs'), join(agentDir2, 'blobs'), {
+      recursive: true,
+    })
+
+    const snapDb = openDatabase({
+      path: join(agentDir2, 'vela.db'),
+      readonly: true,
+    })
+    try {
+      const userRows = snapDb.all<{ id: string }>(
+        `SELECT id FROM vela_messages WHERE session_id = ? AND kind = 'message' AND role = 'user'`,
+        session.id,
+      )
+      expect(userRows).toHaveLength(0)
+      const metaRows = snapDb.all<{ key: string; value_json: string }>(
+        `SELECT key, value_json FROM kv_meta WHERE key LIKE 'run_input_meta:%'`,
+      )
+      expect(metaRows).toHaveLength(1)
+      expect(metaRows[0]!.value_json).toContain('TRANSFORMED_HOOK_INPUT')
+    } finally {
+      snapDb.close()
+    }
+    expect(hookCalls1).toBe(1)
+    expect(model1.calls).toHaveLength(0)
+  } finally {
+    releaseRead()
+    await runtime1.dispose()
+  }
+
+  BlobStore.prototype.readOwnedBytes = origReadOwnedBytes
+
+  const hookInputsSeen2: string[] = []
+  const model2 = createFauxModel({
+    responses: [fauxText('Resumed first reply'), fauxText('Follow-up reply')],
+  })
+  const runtime2 = createRuntime({
+    agentDir: agentDir2,
+    defaultModel: 'faux/test',
+    extensions: [
+      (api) => {
+        api.on('input', (ev) => {
+          hookInputsSeen2.push(ev.text)
+          return { action: 'transform', text: ev.text }
+        })
+      },
+    ],
+    providers: {
+      faux: {
+        models: [{ id: 'test', input: ['text', 'image'] }],
+        createModel: () => model2,
+      },
+    },
+  })
+  await runtime2.ready()
+  try {
+    // Trigger normal SDK resume via prompt() without calling recover().
+    await runtime2.prompt('hook-crash-before-msg', {
+      text: 'WAKE_AFTER_CRASH',
+    })
+    await runtime2.waitForIdle('hook-crash-before-msg')
+
+    expect(hookInputsSeen2).toEqual(['WAKE_AFTER_CRASH'])
+    expect(model2.calls).toHaveLength(2)
+    const firstReqJson = JSON.stringify(model2.calls[0]!.prompt)
+    expect(firstReqJson).toContain('TRANSFORMED_HOOK_INPUT')
+    expect(firstReqJson).toContain('"type":"file"')
+
+    const finalDb = openDatabase({
+      path: join(agentDir2, 'vela.db'),
+      readonly: true,
+    })
+    try {
+      const userRows = finalDb.all<{ content_json: string }>(
+        `SELECT content_json FROM vela_messages WHERE session_id = 'hook-crash-before-msg' AND kind = 'message' AND role = 'user' ORDER BY seq`,
+      )
+      expect(
+        userRows.some((r) => r.content_json.includes('TRANSFORMED_HOOK_INPUT')),
+      ).toBe(true)
+    } finally {
+      finalDb.close()
+    }
+  } finally {
+    await runtime2.dispose()
   }
 })

@@ -441,9 +441,6 @@ export function createVelaAgentDriver(
           request,
         })
         effectiveRequest = hookRes.request
-        if (hookRes.changed) {
-          saveEffectiveHookInput(options.db, request.runId, effectiveRequest)
-        }
         if (hookRes.handledAll) {
           return {
             status: 'completed',
@@ -451,6 +448,18 @@ export function createVelaAgentDriver(
             silent: true,
             committedInTx: false,
           }
+        }
+        if (hookRes.changed) {
+          saveEffectiveHookInput(options.db, request.runId, effectiveRequest)
+        }
+      } else if (savedHookInput?.inputs) {
+        const savedIds = new Set(savedHookInput.inputs.map((i) => i.id))
+        const extraApprovals = request.inputs.filter(
+          (i) => i.source === 'approval' && !savedIds.has(i.id),
+        )
+        effectiveRequest = {
+          ...request,
+          inputs: [...savedHookInput.inputs, ...extraApprovals],
         }
       }
 
@@ -471,8 +480,7 @@ export function createVelaAgentDriver(
           skills: prepared!.resources.skills,
           hostSkills: prepared!.resources.hostSkills,
           promptTemplates: prepared!.resources.promptTemplates,
-          onlyWaitForInput:
-            alreadyHasRunMessages || savedHookInput !== undefined,
+          onlyWaitForInput: alreadyHasRunMessages,
           deferWaitForInput: defer,
         })
       let turnUserMsg = await prepareTurnMessages(deferWaitForInput)
@@ -496,7 +504,7 @@ export function createVelaAgentDriver(
         tracker,
         hookOutputCommitted,
         ...(savedHookInput !== undefined
-          ? { hookInputText: savedHookInput }
+          ? { hookInputText: savedHookInput.hookInputText }
           : {}),
       })
       systemPromptOverride = beforeAgentStartResult.systemPrompt
