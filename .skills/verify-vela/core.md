@@ -35,7 +35,7 @@ try {
 }
 ```
 
-For driver-level checks, the retained compatibility harness `createTestVela()` (`@glows777/vela/testing` / `test/support/vela.ts`) wraps a temp cwd, seeded files and helpers (`run`, `eventsOf`, `eventTypes`, `lastAssistantText`, `messages`, `model.calls`, `exists`, `readFile`):
+For concise single-session tests, `createTestVela()` (`@glows777/vela/testing` / `test/support/vela.ts`) wraps `createRuntime()` in a temp cwd with seeded files and helpers (`runtime`, `sessionId`, `run`, `eventsOf`, `eventTypes`, `lastAssistantText`, `messages`, `model.calls`, `exists`, `readFile`):
 
 ```ts
 const t = createTestVela({ files: { 'a.txt': 'A' }, responses: [fauxToolCall('read', { path: 'a.txt' }), (req) => fauxText(`saw ${req.toolResults[0].output}`)] })
@@ -52,19 +52,19 @@ Write a script in the run's `work/` that imports `$REPO/packages/vela/src/index.
 
 | Behavior | Recipe | Check | Covered in |
 |---|---|---|---|
-| One turn | `responses: [fauxText('hi')]`, `t.run('x')` | Events start `agent_start`, end `agent_settled`; 2 messages persisted in SQLite `vela.db` | e2e/basic |
+| One turn | `responses: [fauxText('hi')]`, `t.run('x')` | Events start `run_started`, end `run_finished`; 2 messages persisted in SQLite `vela.db` | e2e/basic |
 | Parallel tools | `[[call('read',{path:'a.txt'}), call('read',{path:'b.txt'})], fauxText('ok')]` | `t.model.calls[1].toolResults.length === 2` | e2e/tools |
 | Retry | `[fauxError('429 Too Many Requests'), fauxText('ok')]` | One `auto_retry_start`, answer `ok` | e2e/resilience |
 | No retry on 4xx | `[fauxError('400 Bad Request: …')]` | `run` rejects with the 400; no `auto_retry_start` | e2e/resilience |
 | Broken stream | `[fauxStreamError('ECONNRESET', 'half'), fauxText('whole')]` | Only `whole` is in history | e2e/resilience |
-| Abort | `[fauxHang(), fauxText('again')]`; `session.abort()` after 50 ms | `run` rejects, last `agent_end` reason `aborted`; the next `run` works | e2e/resilience |
+| Abort | `[fauxHang(), fauxText('again')]`; `runtime.stop(sid)` after 50 ms | `run_finished` status `stopped`; the next `run` works | e2e/resilience |
 | Concurrent prompt | Second `prompt()` on a busy session | Both queue safely in `inbox_events`; use `steer` when interrupting an active turn | e2e/resilience, e2e/queue |
 | Steer | `faux: { chunkDelayMs: 20 }`, tool call then `(req) => fauxText(req.lastUserText)`; `steer(sid, 'S')` during the run | The next request ends with `S` | e2e/queue |
-| Truncated tool call | `call('read', {…}, { finishReason: 'length' })` | Error `tool_execution_end`; the loop continues | e2e/resilience |
+| Truncated tool call | `call('read', {…}, { finishReason: 'length' })` | Error `tool_finished`; the loop continues | e2e/resilience |
 | Long tool output | `call('bash', { command: 'seq 1 20000' })` | The model gets a preview and a `tool-results/<id>.txt` path | e2e/tools |
-| Manual compact | 4 turns, `generate: [fauxSummary()]`, `runtime.sessions.compact(sid)` | Message 0 holds `[Summary of the earlier conversation]`; `compaction_end` reason `manual` | e2e/context |
-| Threshold compact | `limits: { summaryThreshold: 50000 }`, four `fauxText` replies with `usage: { input: 60000 }` on the fourth, then one more `fauxText`, `generate: [fauxSummary()]`, five short prompts | No `compaction_end` before the last prompt. That prompt emits reason `threshold`. Six ~800-character turns at a threshold of 6000 emit none, because faux reports prompt tokens and that count stays under 6000 | e2e/context |
-| Overflow | 4 turns, then `fauxError('prompt is too long: 250000 tokens > 200000 maximum')`, `fauxText('after')` | `compaction_end` reason `overflow`, answer `after` | e2e/context |
+| Manual compact | 4 turns, `generate: [fauxSummary()]`, `runtime.sessions.compact(sid)` | Message 0 holds `[Summary of the earlier conversation]`; `compaction_finished` reason `manual` | e2e/context |
+| Threshold compact | `limits: { summaryThreshold: 50000 }`, four `fauxText` replies with `usage: { input: 60000 }` on the fourth, then one more `fauxText`, `generate: [fauxSummary()]`, five short prompts | No `compaction_finished` before the last prompt. That prompt emits reason `threshold`. Six ~800-character turns at a threshold of 6000 emit none, because faux reports prompt tokens and that count stays under 6000 | e2e/context |
+| Overflow | 4 turns, then `fauxError('prompt is too long: 250000 tokens > 200000 maximum')`, `fauxText('after')` | `compaction_finished` reason `overflow`, answer `after` | e2e/context |
 | Tool selection, block hooks, and approval suspension | `defaultTools: ['-write']`; load `examples/extensions/confirm-dangerous.ts` and issue `rm junk.txt`; separately load an extension returning `{ approval: { summary } }` from `tool_call` (or `toolApprovalCheck`) and resolve via `runtime.approvals.resolve` | Unselected tool is not active; `confirm-dangerous.ts` blocks dangerous calls and preserves the file; an `{ approval }` hook suspends the run in `waiting_human`, approval executes the tool, and denial returns the refusal reason without executing | e2e/extensions, e2e/confirm-dangerous |
 | Hooks | `extensions: [(v) => { v.on('tool_call', e => ({ block: true, reason })); v.on('tool_result', () => ({ output: 'X' })) }]` | `[Blocked by hook] …`; the model sees `X`; mutating `e.input` changes the call | e2e/extensions |
 | Providers, model, thinking | `v.registerProvider('local', { models: [{ id: 'm1', reasoning: true }], createModel })`; `await runtime.ready()`; `sessions.setModel(sid, 'local/m1')`, `sessions.setThinkingLevel(sid, 'high')` | Answer from that model; `sessions.inspect(sid).thinkingLevel` | e2e/models |

@@ -4,7 +4,7 @@ import type { VelaSettings } from '../../config/index.ts'
 import type { ContextFile } from '../prompt/context-files.ts'
 import type { ExtensionEntry } from './extension-discovery.ts'
 
-/** Internal source split for resources assembled by loadConfig and consumed by createVela. */
+/** Internal source split for resources assembled by loadConfig and consumed by Runtime. */
 export interface ConfigResourceSplit<Factory = unknown> {
   hostExtensions?: ExtensionEntry[]
   extensionBuiltins?: { names: string[]; defaultOff: string[] }

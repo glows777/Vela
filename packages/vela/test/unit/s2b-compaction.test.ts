@@ -9,10 +9,10 @@ import {
 } from '../../src/driver/context/compressor.ts'
 import { ContextManager } from '../../src/driver/context/manager.ts'
 import { createRequestSnapshot } from '../../src/driver/context/request.ts'
-import { createVela } from '../../src/driver/index.ts'
 import type { ModelMessage } from '../../src/driver/messages.ts'
 import { SessionStore } from '../../src/driver/session/index.ts'
 import { TokenTracker } from '../../src/driver/usage/tracker.ts'
+import { createRuntime } from '../../src/runtime-sdk.ts'
 import { createFauxModel, fauxText } from '../../src/testing/core/faux.ts'
 
 const EMPTY_TOOLS = { sdkTools: {}, toolDefinitions: [], hasHostedTools: false }
@@ -241,11 +241,12 @@ test('R1 #9/#16/#17: non-initial oversized turn splits at assistant boundary, co
   const warnings: string[] = []
   const cdir = mkdtempSync(join(tmpdir(), 'vela-s2b-postcomp-'))
   try {
-    const vela = createVela({
-      cwd: cdir,
-      dataDir: cdir,
+    const runtime = createRuntime({
+      agentDir: cdir,
       limits: { summaryThreshold: 500 },
-      model: createFauxModel({
+      mcp: false,
+      trustOverride: () => true,
+      defaultModel: createFauxModel({
         responses: [
           fauxText('first turn done', { usage: { input: 100, output: 20 } }),
           fauxText(`done ${'w'.repeat(4_000)}`, {
@@ -261,15 +262,26 @@ test('R1 #9/#16/#17: non-initial oversized turn splits at assistant boundary, co
         error: () => {},
       },
     })
-    const sess = vela.session('post-comp')
-    await sess.prompt('turn 1')
-    await expect(
-      sess.prompt('trigger post-turn compact'),
-    ).resolves.toBeUndefined()
-    expect(
-      warnings.some((w) => w.includes('Post-turn compaction failed')),
-    ).toBe(true)
-    await vela.dispose()
+    const finishedStatuses: string[] = []
+    runtime.events.subscribe((ev) => {
+      if (ev.type === 'run_finished' && ev.sessionId === 'post-comp') {
+        finishedStatuses.push(ev.status)
+      }
+    })
+    await runtime.ready()
+    await runtime.sessions.create({
+      id: 'post-comp',
+      location: { environment: 'local', cwd: cdir },
+    })
+    await runtime.prompt('post-comp', { text: 'turn 1' })
+    await runtime.waitForIdle('post-comp')
+    await runtime.prompt('post-comp', { text: 'trigger post-turn compact' })
+    await runtime.waitForIdle('post-comp')
+    expect(finishedStatuses).toEqual(['completed', 'completed'])
+    expect(warnings.some((w) => w.includes('auto-compaction skipped'))).toBe(
+      true,
+    )
+    await runtime.dispose()
   } finally {
     rmSync(cdir, { recursive: true, force: true })
   }

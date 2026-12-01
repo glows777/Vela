@@ -217,9 +217,3 @@ export type VelaEvent =
   | { type: 'notify'; message: string; level: 'info' | 'warning' | 'error' }
 
 export type VelaEventListener = (event: VelaEvent) => void
-
-/** Callback for vela.subscribe(): events from all sessions; the second argument is the event's session id. */
-export type VelaSessionEventListener = (
-  event: VelaEvent,
-  sessionId: string,
-) => void

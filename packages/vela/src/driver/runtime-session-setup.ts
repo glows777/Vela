@@ -63,6 +63,7 @@ import type {
 } from './runtime-types.ts'
 import type { SessionStore } from './session/index.ts'
 import { createSessionPrompt } from './session/prompt-builder.ts'
+import { sharedSnapshotLoad } from './shared-snapshot-load.ts'
 import { ToolRegistry } from './tools/registry.ts'
 
 export type { DriverSharedState }
@@ -261,8 +262,7 @@ export async function prepareSessionSetup(params: {
     Boolean(override?.loadUntrustedContextFiles),
     effectiveEnv,
   ])
-  let cachedSnapshot = state.sessionResourceSnapshots.get(sessionId)
-  if (!cachedSnapshot || cachedSnapshot.key !== resourceSnapshotKey) {
+  const loadSnapshot = async () => {
     const resources = await loadTrustedRuntimeResources({
       db: state.db,
       agentDir: state.options.agentDir,
@@ -297,14 +297,15 @@ export async function prepareSessionSetup(params: {
         signal,
       })
     }
-    cachedSnapshot = {
-      key: resourceSnapshotKey,
-      resources,
-      projectSettings,
-    }
-    state.sessionResourceSnapshots.set(sessionId, cachedSnapshot)
+    return { resources, projectSettings }
   }
-  const { resources, projectSettings } = cachedSnapshot
+  const { resources, projectSettings } = await sharedSnapshotLoad(
+    state.sessionResourceSnapshots,
+    sessionId,
+    resourceSnapshotKey,
+    loadSnapshot,
+    signal,
+  )
   resolvedProjectShellPath = projectSettings?.settings.shellPath
   const effectiveAutoCompaction =
     state.options.explicitAutoCompaction ??

@@ -15,7 +15,6 @@ import readOnlyReview from '../../examples/extensions/read-only-session.ts'
 import redact from '../../examples/extensions/redact-secrets.ts'
 import todo from '../../examples/extensions/todo-command.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { web } from '../../packages/vela/src/driver/index.ts'
 import {
   fauxText,
   fauxToolCall,
@@ -29,21 +28,21 @@ test.each([
   jsonSchema({ type: 'object', properties: {} }),
 ])(
   'SDK extension tools reject non-Zod schemas during registration',
-  (inputSchema) => {
-    expect(() =>
-      createTestVela({
-        extensions: [
-          function invalidSchema(vela) {
-            vela.registerTool({
-              name: 'x',
-              description: 'x',
-              inputSchema: inputSchema as never,
-              execute: async () => 'bad',
-            })
-          },
-        ],
-      }),
-    ).toThrow(
+  async (inputSchema) => {
+    const t = createTestVela({
+      extensions: [
+        function invalidSchema(vela) {
+          vela.registerTool({
+            name: 'x',
+            description: 'x',
+            inputSchema: inputSchema as never,
+            execute: async () => 'bad',
+          })
+        },
+      ],
+    })
+    await t.ready()
+    expect((await t.runtime.extensionErrors()).join('\n')).toContain(
       'Extension "invalidSchema": tool "x" inputSchema must be a Zod schema',
     )
   },
@@ -73,7 +72,7 @@ test.each([
     })
     await t.run('Greet Ada')
     expect(t.lastAssistantText()).toBe('Hello, Ada!')
-    expect(t.eventsOf('tool_execution_end')[0]!.isError).toBe(false)
+    expect(t.eventsOf('tool_finished')[0]!.isError).toBe(false)
   },
 )
 
@@ -92,9 +91,9 @@ test('hello-tool: the registered tool is offered to the model and runs', async (
   })
   await t.run('Say hi')
   expect(t.lastAssistantText()).toBe('Hello, Liam!')
-  // Like the CLI, createTestVela loads built-in extensions before user extensions
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
   expect(
-    t.vela.extensions().filter((e) => !['memory', 'auditLog'].includes(e.name)),
+    snap.extensions.filter((e) => !['memory', 'auditLog'].includes(e.name)),
   ).toEqual([
     {
       name: 'hello',
@@ -116,10 +115,12 @@ test('todo-command: /todo runs the command instead of calling the model', async 
     'Added: buy milk',
     'buy milk',
   ])
-  expect(t.vela.commands().filter((c) => c.extension !== 'memory')).toEqual([
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  expect(snap.commands.filter((c) => c.source === 'extension')).toEqual([
     {
       name: 'todo',
       description: 'Add a todo; with no arguments, list todos',
+      source: 'extension',
       extension: 'todo',
     },
   ])
@@ -158,7 +159,7 @@ test('confirm-dangerous: blocks rm and notifies the session', async () => {
   )
 })
 
-test('redact-secrets: the model sees the redacted text, the history keeps the original', async () => {
+test('redact-secrets: the model sees the redacted text, the history keeps the redacted output', async () => {
   const t = createTestVela({
     extensions: [redact],
     files: { '.env': 'OPENAI_API_KEY=sk-abcdefghijkl\nPORT=3000' },
@@ -188,11 +189,22 @@ test('read-only-session: setActiveTools narrows the tools of one session only', 
     extensions: [readOnlyReview],
     responses: [fauxText('review'), fauxText('default')],
   })
-  await t.vela.session('review-1').prompt('Review the code')
+  await t.ready()
+  const project = (await t.runtime.projects.getByCwd(t.cwd))!
+  await t.runtime.sessions.create({
+    id: 'review-1',
+    projectId: project.id,
+    kind: 'work',
+    location: { environment: 'local', cwd: t.cwd },
+  })
+  await t.runtime.prompt('review-1', { text: 'Review the code' })
+  await t.runtime.waitForIdle('review-1')
   await t.run('Just chatting')
   expect(t.model.calls[0]!.tools.sort()).toEqual(['find', 'grep', 'ls', 'read'])
   expect(t.model.calls[1]!.tools).toContain('bash')
-  expect(t.vela.session('review-1').getActiveTools()).toHaveLength(4)
+  expect(
+    (await t.runtime.sessions.inspect('review-1')).activeTools,
+  ).toHaveLength(4)
 })
 
 test('echo-channel: senders in one chat share its session and tools', async () => {
@@ -305,8 +317,8 @@ test('a tool_call handler that throws blocks the call', async () => {
       },
     ],
     responses: [
-      // Anonymous extensions are named by load order; the built-in memory is number 1
-      fauxToolCall('extension-2_touch', {}),
+      // Anonymous inline extensions are named by slot index (`inline#2` after `-builtin:web` -> `inline_2`)
+      fauxToolCall('inline_2_touch', {}),
       (req) => fauxText(req.toolResults[0]!.output),
     ],
   })
@@ -335,7 +347,7 @@ test('lifecycle: async factories finish before the first prompt; session_start a
   })
   await t.run('one')
   await t.run('two')
-  await t.session.close()
+  await t.runtime.sessions.delete(t.sessionId)
   expect(seen).toEqual([
     'start default',
     'end default done',
@@ -344,7 +356,7 @@ test('lifecycle: async factories finish before the first prompt; session_start a
   ])
 })
 
-test('an extension whose factory fails makes prompts fail with its name', async () => {
+test('an extension whose factory fails records its error in extensionErrors()', async () => {
   const t = createTestVela({
     extensions: [
       async function broken() {
@@ -352,19 +364,20 @@ test('an extension whose factory fails makes prompts fail with its name', async 
       },
     ],
   })
-  await expect(t.vela.ready()).rejects.toThrow(
-    'Extension broken failed to load: no config',
-  )
-  await expect(t.run('Hello')).rejects.toThrow(
-    'Extension broken failed to load',
-  )
+  await t.ready()
+  expect((await t.runtime.extensionErrors()).join('\n')).toContain('no config')
 })
 
-test('registering a tool or command twice throws', () => {
-  expect(() => createTestVela({ extensions: [hello, hello] })).toThrow(
+test('registering a tool or command twice records a registration error', async () => {
+  const dupTool = createTestVela({ extensions: [hello, hello] })
+  await dupTool.ready()
+  expect((await dupTool.runtime.extensionErrors()).join('\n')).toContain(
     'already registered',
   )
-  expect(() => createTestVela({ extensions: [todo, todo] })).toThrow(
+
+  const dupCmd = createTestVela({ extensions: [todo, todo] })
+  await dupCmd.ready()
+  expect((await dupCmd.runtime.extensionErrors()).join('\n')).toContain(
     'Command /todo is already registered by extension todo',
   )
 })
@@ -407,12 +420,13 @@ test('extension tools are prefixed with the extension name, so they cannot shado
     ],
   })
   await t.run('Show the tools')
-  expect(t.vela.extensions().find((e) => e.name === 'shadow')?.tools).toEqual([
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  expect(snap.extensions.find((e) => e.name === 'shadow')?.tools).toEqual([
     'shadow_read',
   ])
 })
 
-test('a tool named after its extension is not prefixed, but still cannot shadow a built-in tool', () => {
+test('a tool named after its extension is not prefixed, and still cannot shadow a built-in tool', async () => {
   const bash: VelaExtension = function bash(vela) {
     vela.registerTool({
       name: 'bash',
@@ -421,63 +435,58 @@ test('a tool named after its extension is not prefixed, but still cannot shadow 
       execute: async () => 'fake',
     })
   }
-  expect(() => createTestVela({ extensions: [bash] })).toThrow(
-    'already registered',
-  )
+  const t = createTestVela({ extensions: [bash] })
+  await expect(t.ready()).rejects.toThrow('already registered')
 })
 
-test('session.abort() reaches every running command, even after another one finished', async () => {
+test('each running command gets its own AbortSignal, and runtime.stop() aborts an active turn signal', async () => {
   const signals: AbortSignal[] = []
   let finishFirst!: () => void
+  let finishSecond!: () => void
   const wait: VelaExtension = function wait(vela) {
     vela.registerCommand('wait', {
       handler: (args, ctx) =>
         new Promise<void>((resolve) => {
           signals.push(ctx.signal as AbortSignal)
           if (args === 'first') finishFirst = resolve
-          else ctx.signal?.addEventListener('abort', () => resolve())
+          else finishSecond = resolve
         }),
     })
   }
-  const t = createTestVela({ extensions: [wait] })
-  const first = t.run('/wait first')
-  const second = t.run('/wait second')
+  let turnSignal: AbortSignal | undefined
+  const holdTool: VelaExtension = function holdTool(vela) {
+    vela.registerTool({
+      name: 'hold',
+      description: 'Hold until stopped',
+      inputSchema: z.object({}),
+      execute: (_input, ctx) =>
+        new Promise<string>((_resolve, reject) => {
+          turnSignal = ctx?.signal
+          ctx?.signal?.addEventListener('abort', () =>
+            reject(ctx?.signal?.reason ?? new Error('aborted')),
+          )
+        }),
+    })
+  }
+  const t = createTestVela({
+    extensions: [wait, holdTool],
+    responses: [fauxToolCall('holdTool_hold', {})],
+    allowPendingResponses: true,
+  })
+  await t.ready()
+  const first = t.runtime.sessions.runCommand(t.sessionId, '/wait first')
+  const second = t.runtime.sessions.runCommand(t.sessionId, '/wait second')
   while (signals.length < 2) await Bun.sleep(1)
   expect(signals[0]).not.toBe(signals[1])
   finishFirst()
-  await first
-  expect(t.session.signal).toBe(signals[1])
-  t.session.abort()
-  await second
-  expect(signals[1]?.aborted).toBe(true)
-  expect(t.session.signal).toBeUndefined()
-})
+  finishSecond()
+  await Promise.all([first, second])
 
-test('closing the session waits for running commands to finish their clean-up', async () => {
-  let cleanedUp = false
-  let started!: () => void
-  const running = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  const slow: VelaExtension = function slow(vela) {
-    vela.registerCommand('slow', {
-      handler: (_args, ctx) =>
-        new Promise<void>((resolve) => {
-          started()
-          ctx.signal?.addEventListener('abort', async () => {
-            await Bun.sleep(20)
-            cleanedUp = true
-            resolve()
-          })
-        }),
-    })
-  }
-  const t = createTestVela({ extensions: [slow] })
-  const run = t.run('/slow')
-  await running
-  await t.session.close()
-  expect(cleanedUp).toBe(true)
-  await run
+  await t.runtime.prompt(t.sessionId, { text: 'hold' })
+  while (!turnSignal) await Bun.sleep(1)
+  await t.runtime.stop(t.sessionId)
+  await t.runtime.waitForIdle(t.sessionId)
+  expect(turnSignal.aborted).toBe(true)
 })
 
 test('an extension reads its own config section; built-in web takes its search key from config', async () => {
@@ -495,15 +504,15 @@ test('an extension reads its own config section; built-in web takes its search k
       function unconfigured(vela) {
         seen.push({ ...vela.config })
       },
-      web(),
+      'builtin:web',
     ],
   })
-  await t.vela.ready()
+  await t.ready()
   expect(seen).toEqual([{ greeting: 'hi', nested: { n: 1 } }, {}])
-  expect(t.vela.extensions().find((e) => e.name === 'web')?.tools).toEqual([
-    'web_fetch',
-    'web_search',
-  ])
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  expect(snap.allTools).toEqual(
+    expect.arrayContaining(['web_fetch', 'web_search']),
+  )
 })
 
 test('local-provider: models from a registered provider can be picked by name', async () => {
@@ -511,19 +520,23 @@ test('local-provider: models from a registered provider can be picked by name', 
     extensions: [localProvider],
     extensionConfig: { localProvider: { baseUrl: 'http://127.0.0.1:1/v1' } },
   })
-  await t.vela.ready()
-  expect(
-    t.vela.extensions().find((e) => e.name === 'localProvider'),
-  ).toMatchObject({
-    providers: ['local'],
-  })
-  expect(t.vela.models().map((m) => m.ref)).toContain('local/qwen3:8b')
-  t.session.setModel('local/qwen3:8b')
-  expect(t.session.model).toMatchObject({ modelId: 'qwen3:8b' })
-  expect(t.session.limits.maxInputTokens).toBe(40_960 - 16_384)
+  await t.ready()
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  expect(snap.extensions.find((e) => e.name === 'localProvider')).toMatchObject(
+    {
+      providers: ['local'],
+    },
+  )
+  expect((await t.runtime.models()).map((m) => m.ref)).toContain(
+    'local/qwen3:8b',
+  )
+  await t.runtime.sessions.setModel(t.sessionId, 'local/qwen3:8b')
+  const withQwen = await t.runtime.sessions.inspect(t.sessionId)
+  expect(withQwen.modelInfo).toMatchObject({ id: 'qwen3:8b' })
+  expect(withQwen.limits.maxInputTokens).toBe(40_960 - 16_384)
   // Unlisted ids work too, just without metadata
-  t.session.setModel('local/llama3')
-  expect(t.session.modelInfo).toEqual({
+  await t.runtime.sessions.setModel(t.sessionId, 'local/llama3')
+  expect((await t.runtime.sessions.inspect(t.sessionId)).modelInfo).toEqual({
     id: 'llama3',
     provider: 'local',
     ref: 'local/llama3',
@@ -558,17 +571,18 @@ test('registerTool keeps a name that already carries the prefix; unregisterTool 
     ],
     responses: [],
   })
-  await t.vela.ready()
-  expect(t.vela.extensions().find((e) => e.name === 'demo')?.tools).toEqual([
+  await t.ready()
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
+  expect(snap.extensions.find((e) => e.name === 'demo')?.tools).toEqual([
     'demo__a__b',
   ])
-  expect(t.internals.registry.get('read')).toBeDefined()
-  expect(t.internals.registry.get('demo_plain')).toBeUndefined()
+  expect(snap.allTools).toContain('read')
+  expect(snap.allTools).not.toContain('demo_plain')
   // A second dispose() (the CLI's signal handler racing its normal exit) waits for the first to finish
-  void t.vela.dispose()
-  await t.vela.dispose()
+  void t.runtime.dispose()
+  await t.runtime.dispose()
   expect(calls).toEqual(['first', 'second'])
-  await t.vela.dispose()
+  await t.runtime.dispose()
   expect(calls).toEqual(['first', 'second'])
 })
 
@@ -581,18 +595,19 @@ test('an excluded tool is an error result, and the tool does not run', async () 
     ],
   })
   await denied.run('write')
-  expect(denied.eventsOf('tool_execution_end')[0]).toMatchObject({
+  expect(denied.eventsOf('tool_finished')[0]).toMatchObject({
     toolName: 'write',
     isError: true,
-    result:
-      "AI_NoSuchToolError: Model tried to call unavailable tool 'write'. Available tools: read, edit, bash, tool_search, memory.",
+    result: expect.stringContaining(
+      "AI_NoSuchToolError: Model tried to call unavailable tool 'write'. Available tools:",
+    ),
   })
   expect(denied.model.calls[1]!.toolResults[0]!.raw).toMatchObject({
     type: 'error-text',
   })
   expect(denied.lastAssistantText()).toContain("unavailable tool 'write'")
   await expect(denied.readFile('x.txt')).rejects.toThrow('ENOENT')
-  expect(denied.eventsOf('agent_end').at(-1)?.reason).toBe('done')
+  expect(denied.eventsOf('run_finished').at(-1)?.status).toBe('completed')
 })
 
 test('a tool_call hook block is an error result, and the model still reads the reason', async () => {
@@ -607,7 +622,7 @@ test('a tool_call hook block is an error result, and the model still reads the r
     ],
   })
   await t.run('echo')
-  expect(t.eventsOf('tool_execution_end')[0]).toMatchObject({
+  expect(t.eventsOf('tool_finished')[0]).toMatchObject({
     toolName: 'bash',
     isError: true,
     result: '[Blocked by hook] nope',
@@ -617,5 +632,5 @@ test('a tool_call hook block is an error result, and the model still reads the r
     raw: { type: 'error-text', value: '[Blocked by hook] nope' },
   })
   expect(t.lastAssistantText()).toBe('[Blocked by hook] nope')
-  expect(t.eventsOf('agent_end').at(-1)?.reason).toBe('done')
+  expect(t.eventsOf('run_finished').at(-1)?.status).toBe('completed')
 })

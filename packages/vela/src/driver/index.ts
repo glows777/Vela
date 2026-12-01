@@ -59,7 +59,6 @@ export type {
   StopReason,
   VelaEvent,
   VelaEventListener,
-  VelaSessionEventListener,
 } from './agent/events.ts'
 export { agentErrorHint, failureHint } from './agent/retry.ts'
 export {
@@ -77,12 +76,6 @@ export type {
   ExtensionConfigContext,
   ExtensionConfigDefinition,
 } from './config/extension-config.ts'
-export {
-  inspectSession,
-  inspectVela,
-  type SessionInspection,
-  type VelaInspection,
-} from './diagnostics.ts'
 export { createLocalExecutionEnv } from './execution/local.ts'
 export type {
   BinaryReader,
@@ -98,13 +91,7 @@ export type {
   ShellExecOptions,
   ShellExecResult,
 } from './execution/types.ts'
-export {
-  type BackgroundOptions,
-  background,
-} from './extensions/background/index.ts'
-export { memory } from './extensions/memory/index.ts'
 export type { LoadedExtension } from './extensions/runner.ts'
-export { todo } from './extensions/todo/index.ts'
 export type {
   CustomMessage,
   ExtensionAPI,
@@ -117,8 +104,6 @@ export type {
   SendMessageOptions,
   VelaExtension,
 } from './extensions/types.ts'
-export { type WebOptions, web, webConfig } from './extensions/web/index.ts'
-export { resolveBinary, setDefaultToolModifiers } from './frontend.ts'
 export type {
   AssistantContent,
   AssistantContentPart,
@@ -179,7 +164,6 @@ export type {
   SessionPersistence,
   SessionUsage,
 } from './session/options.ts'
-export type { SessionSearchHit } from './session/search.ts'
 export type {
   ApprovalDecision,
   PendingApprovalInfo,
@@ -204,11 +188,3 @@ export type {
   StepUsage,
   UsageTotals,
 } from './usage/tracker.ts'
-export {
-  createVela,
-  type SavedSessionOptions,
-  type Vela,
-  type VelaOptions,
-} from './vela.ts'
-export type { ForkResult } from './vela-session.ts'
-export { VelaSession } from './vela-session.ts'

@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import z from 'zod'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { web } from '../../packages/vela/src/driver/index.ts'
 import {
   fauxSummary,
   fauxText,
@@ -133,7 +133,7 @@ test('web_fetch keeps a 20KB page whole and an oversized page head with one reco
   })
   try {
     const t = createTestVela({
-      extensions: [web()],
+      extensions: ['builtin:web'],
       responses: [
         fauxToolCall('web_fetch', {
           url: `http://localhost:${server.port}/small`,
@@ -193,9 +193,15 @@ test('a resumed SQLite session preserves original tool result and error text', a
       },
     ],
   })
-  expect(await second.session.resume()).toBe(true)
-  await second.run('Remember the command output')
-  expect(second.lastAssistantText()).toBe('remembered')
+  try {
+    await second.ready()
+    expect(second.messages.length).toBeGreaterThan(0)
+    await second.run('Remember the command output')
+    expect(second.lastAssistantText()).toBe('remembered')
+  } finally {
+    await second.cleanup()
+    rmSync(first.cwd, { recursive: true, force: true })
+  }
 })
 
 test('a resumed oversized tool result keeps its spill_path recovery path', async () => {
@@ -224,7 +230,7 @@ test('a resumed oversized tool result keeps its spill_path recovery path', async
   )
   db.close()
   expect(spillRow?.spill_path).toBeTruthy()
-  await first.session.close()
+  await first.cleanup({ keepDir: true })
   const second = createTestVela({
     cwd: first.cwd,
     responses: [
@@ -248,9 +254,15 @@ test('a resumed oversized tool result keeps its spill_path recovery path', async
       },
     ],
   })
-  expect(await second.session.resume()).toBe(true)
-  await second.run('Recover the omitted middle')
-  expect(second.lastAssistantText()).toBe('recovered')
+  try {
+    await second.ready()
+    expect(second.messages.length).toBeGreaterThan(0)
+    await second.run('Recover the omitted middle')
+    expect(second.lastAssistantText()).toBe('recovered')
+  } finally {
+    await second.cleanup()
+    rmSync(first.cwd, { recursive: true, force: true })
+  }
 })
 
 test('compaction keeps summary without earlier-output snapshot footer or history guide', async () => {
@@ -259,7 +271,7 @@ test('compaction keeps summary without earlier-output snapshot footer or history
     generate: [fauxSummary()],
   })
   for (let i = 0; i < 4; i++) await t.run(`Question ${i}`)
-  await t.session.compact()
+  await t.runtime.sessions.compact(t.sessionId)
   await t.run('Continue')
   const prompt = JSON.stringify(t.model.calls.at(-1)!.prompt)
   expect(prompt).not.toContain('/snapshots/through-')

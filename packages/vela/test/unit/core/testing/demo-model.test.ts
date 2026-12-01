@@ -4,26 +4,42 @@ import {
   cleanupTestVelas,
   createTestVela,
 } from '../../../../../../test/support/vela.ts'
+import { openDatabase } from '../../../../src/db/index.ts'
+import { entriesToMessages } from '../../../../src/driver/session/entries.ts'
+import { SessionStore } from '../../../../src/driver/session/index.ts'
 import { createMockModel } from '../../../../src/testing/core/demo-model.ts'
 
 afterEach(cleanupTestVelas)
 
 test('demo model answers /compact with a summary that quotes the removed messages', async () => {
-  const t = createTestVela({ model: createMockModel() })
-  for (let i = 0; i < 5; i++) {
-    t.session.append({ role: 'user', content: `question ${i}: hello` })
-    t.session.append({
-      role: 'assistant',
-      content: [{ type: 'text', text: `answer ${i}` }],
+  const db = openDatabase({ path: ':memory:' })
+  try {
+    const t = createTestVela({ model: createMockModel(), db })
+    await t.ready()
+    const store = new SessionStore(t.sessionId, db)
+    await store.loadSaved()
+    for (let i = 0; i < 5; i++) {
+      store.appendMessage({ role: 'user', content: `question ${i}: hello` })
+      store.appendMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: `answer ${i}` }],
+      })
+    }
+
+    await t.runtime.sessions.compact(t.sessionId)
+    const snap = await t.runtime.sessions.inspect(t.sessionId, {
+      includeEntries: true,
     })
+    const messages = entriesToMessages(snap.branch)
+
+    const [first] = messages
+    expect(first?.role).toBe('user')
+    expect(first?.content).toContain('[Summary of the earlier conversation]')
+    expect(first?.content).toContain('question 0: hello')
+    await t.cleanup()
+  } finally {
+    db.close()
   }
-
-  await t.session.compact()
-
-  const [first] = t.session.messages
-  expect(first?.role).toBe('user')
-  expect(first?.content).toContain('[Summary of the earlier conversation]')
-  expect(first?.content).toContain('question 0: hello')
 })
 
 test('demo model reads a local docs/ file instead of searching Notion', async () => {
@@ -52,9 +68,11 @@ async function toolsOf(model: unknown, text: string) {
 test('demo model: test parallel only calls built-in tools', async () => {
   const model = createMockModel()
   const t = createTestVela({ model })
+  await t.ready()
+  const snap = await t.runtime.sessions.inspect(t.sessionId)
   const names = await toolsOf(model, 'test parallel')
   expect(names).toHaveLength(3)
-  for (const name of names) expect(t.internals.registry.get(name)).toBeDefined()
+  for (const name of names) expect(snap.allTools).toContain(name)
 })
 
 test('demo model: "ls" only lists files as a whole word', async () => {

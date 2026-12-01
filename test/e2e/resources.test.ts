@@ -1,12 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { inspectSession } from '../../packages/vela/src/driver/diagnostics.ts'
+import { createRuntime } from '@glows777/vela'
 import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { createVela } from '../support/compat-vela.ts'
-import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
+import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 afterEach(cleanupTestVelas)
 
@@ -46,7 +45,10 @@ test('/skill:<name> args sends the skill body as the user message (SDK, without 
   expect(text).toContain('Read the diff, then list risks.')
   expect(text).toEndWith('</skill>\n\nfocus on tests')
   // The system prompt stays the same: no per-session "active" state
-  expect(t.model.calls[0]!.system).toBe(t.session.buildSystem())
+  const snap = await t.runtime.sessions.inspect(t.sessionId, {
+    previewPrompt: true,
+  })
+  expect(t.model.calls[0]!.system).toBe(snap.promptSnapshot!.systemPrompt)
 })
 
 test('a manual-only skill is not listed to the model but /skill:<name> still runs it', async () => {
@@ -74,18 +76,23 @@ test('prompt templates from .vela/prompts expand with arguments; unknown /names 
   expect(t.model.calls[1]!.lastUserText).toBe('/nothing here')
 })
 
-test('templates expand before steer queues them', async () => {
+test('templates expand when queued into inbox during an active turn or steered on idle', async () => {
   const t = createTestVela({
     files: { '.vela/prompts/next.md': 'Then do $1' },
     responses: [
       () => {
-        void t.session.steer('/next cleanup')
+        void t.runtime.prompt(t.sessionId, { text: '/next cleanup' })
         return fauxText('first')
       },
       fauxText('done'),
     ],
   })
   await t.run('start')
+  const deadline = Date.now() + 3000
+  while (t.model.calls.length < 2 && Date.now() < deadline) {
+    await Bun.sleep(5)
+  }
+  await t.runtime.waitForIdle(t.sessionId)
   expect(t.model.calls[1]!.lastUserText).toBe('Then do cleanup')
 })
 
@@ -94,7 +101,10 @@ test('AGENTS.md and skills go into the system prompt in pi order', async () => {
     files: { 'AGENTS.md': 'Always use bun.' },
     skills: [REVIEW],
   })
-  const system = (await inspectSession(t.vela, t.session)).systemPrompt
+  await t.ready()
+  const system = (
+    await t.runtime.sessions.inspect(t.sessionId, { previewPrompt: true })
+  ).promptSnapshot!.systemPrompt
   expect(system).toContain(
     `<project_instructions path="${join(t.cwd, 'AGENTS.md')}">\nAlways use bun.\n</project_instructions>`,
   )
@@ -106,19 +116,30 @@ test('AGENTS.md and skills go into the system prompt in pi order', async () => {
   expect(system).not.toContain('[Tool call history]')
 })
 
-test('SDK options: contextFiles false loads none, appendSystemPrompt adds an <addendum>', async () => {
+test('SDK options: noContextFiles loads none, appendSystemPrompt adds an <addendum>', async () => {
   const t = createTestVela({ files: { 'AGENTS.md': 'Always use bun.' } })
-  const vela = createVela({
-    model: t.model,
-    cwd: t.cwd,
-    contextFiles: false,
+  const agentDir = tempDir('vela-res-agent-')
+  const runtime = createRuntime({
+    agentDir: agentDir.path,
+    hostEnv: {},
+    mcp: false,
+    defaultModel: t.model,
     appendSystemPrompt: 'Answer in French.',
+    trustOverride: () => true,
   })
   try {
-    const system = vela.session().buildSystem()
+    await runtime.ready()
+    const s = await runtime.sessions.create({
+      location: { environment: 'local', cwd: t.cwd },
+    })
+    await runtime.sessions.configure(s.id, { noContextFiles: true })
+    const system = (
+      await runtime.sessions.inspect(s.id, { previewPrompt: true })
+    ).promptSnapshot!.systemPrompt
     expect(system).not.toContain('Always use bun.')
     expect(system).toContain('<addendum>\nAnswer in French.\n</addendum>')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
+    agentDir.cleanup()
   }
 })

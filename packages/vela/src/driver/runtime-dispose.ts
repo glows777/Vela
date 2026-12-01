@@ -22,7 +22,6 @@ import type {
   RuntimeSpecialModelHandle,
   VelaAgentDriverOptions,
 } from './runtime-types.ts'
-import type { BashExecutionEntry } from './session/entries.ts'
 import type { ToolRegistry } from './tools/registry.ts'
 
 export interface CachedSessionRunner {
@@ -68,8 +67,10 @@ export interface DriverSharedState {
     string,
     {
       key: string
-      resources: TrustedRuntimeResources
-      projectSettings?: ProjectSettings
+      load: Promise<{
+        resources: TrustedRuntimeResources
+        projectSettings?: ProjectSettings
+      }>
     }
   >
   activeAbort: Map<string, AbortController>
@@ -77,7 +78,6 @@ export interface DriverSharedState {
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
   activeRunMeta: Map<string, ActiveRunMeta>
   sessionBackgrounds: Map<string, RuntimeBackgroundController>
-  pendingBashBySession: Map<string, BashExecutionEntry[]>
   activeBash: Map<string, AbortController>
   activeBashPromises: Set<Promise<unknown>>
   activeDreams: Map<string, MemoryDream>

@@ -9,13 +9,11 @@ import { SpilledToolOutput as ExtSpilledToolOutput } from '../../src/driver/exte
 import type { ExtensionAPI } from '../../src/driver/extensions/types.ts'
 import {
   type ApprovalDecision,
-  createVela,
   type PendingApprovalInfo,
   type ResolvedApprovalInfo,
   SpilledToolOutput,
-  type Vela,
-  type VelaSession,
 } from '../../src/driver/index.ts'
+import { entriesToMessages } from '../../src/driver/session/entries.ts'
 import { SessionStore } from '../../src/driver/session/index.ts'
 import { loadStepToolCallRows } from '../../src/driver/step-recovery.ts'
 import { executeStepCalls } from '../../src/driver/tool-executor.ts'
@@ -23,6 +21,7 @@ import { ToolRegistry } from '../../src/driver/tools/registry.ts'
 import { ToolExecutionResult } from '../../src/driver/tools/types.ts'
 import { TokenTracker } from '../../src/driver/usage/tracker.ts'
 import { VelaDriver } from '../../src/driver/vela-driver.ts'
+import { createRuntime, type LocalVelaRuntime } from '../../src/runtime-sdk.ts'
 import {
   createFauxModel,
   fauxSummary,
@@ -30,10 +29,10 @@ import {
   fauxToolCall,
 } from '../../src/testing/core/index.ts'
 
-const created: { vela?: Vela; dirs: string[] } = { dirs: [] }
+const created: { runtime?: LocalVelaRuntime; dirs: string[] } = { dirs: [] }
 afterEach(async () => {
-  await created.vela?.dispose().catch(() => {})
-  created.vela = undefined
+  await created.runtime?.dispose().catch(() => {})
+  created.runtime = undefined
   for (const dir of created.dirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -45,14 +44,55 @@ function setupDir() {
   return dir
 }
 
+async function ensureSession(
+  runtime: LocalVelaRuntime,
+  id: string,
+  cwd: string,
+): Promise<void> {
+  await runtime.ready()
+  const existing = await runtime.sessions.get(id)
+  if (!existing) {
+    await runtime.sessions.create({
+      id,
+      kind: 'work',
+      location: { environment: 'local', cwd },
+    })
+  }
+}
+
+async function runPrompt(
+  runtime: LocalVelaRuntime,
+  sessionId: string,
+  text: string,
+): Promise<void> {
+  let failedError: string | undefined
+  const unsub = runtime.events.subscribe((ev) => {
+    if (
+      ev.type === 'run_finished' &&
+      ev.sessionId === sessionId &&
+      ev.status === 'failed'
+    ) {
+      failedError = ev.error ?? 'Run failed'
+    }
+  })
+  try {
+    await runtime.prompt(sessionId, { text })
+    await runtime.waitForIdle(sessionId)
+  } finally {
+    unsub()
+  }
+  if (failedError) throw new Error(failedError)
+}
+
 test('TX1 persists assistant message and tool_calls atomically and rolls back together on failure', async () => {
   const cwd = setupDir()
   const db = openDatabase({ path: join(cwd, 'vela.db') })
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db,
-    model: createFauxModel({
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('bash', { command: 'echo ok' }),
         fauxText('done'),
@@ -60,10 +100,10 @@ test('TX1 persists assistant message and tool_calls atomically and rolls back to
       ],
     }),
   })
-  created.vela = vela
+  created.runtime = runtime
 
-  const session = vela.session('tx1')
-  await session.prompt('run')
+  await ensureSession(runtime, 'tx1', cwd)
+  await runPrompt(runtime, 'tx1', 'run')
   const msgs = db.all<{ id: string; role: string | null }>(
     "SELECT id, role FROM vela_messages WHERE session_id = ? AND kind = 'message'",
     'tx1',
@@ -82,7 +122,9 @@ test('TX1 persists assistant message and tool_calls atomically and rolls back to
       SELECT RAISE(ABORT, 'tx1 rollback');
     END;
   `)
-  await expect(session.prompt('fail tx1')).rejects.toThrow('tx1 rollback')
+  await expect(runPrompt(runtime, 'tx1', 'fail tx1')).rejects.toThrow(
+    'tx1 rollback',
+  )
   expect(
     db.all('SELECT id FROM vela_tool_calls WHERE session_id = ?', 'tx1'),
   ).toHaveLength(1)
@@ -93,7 +135,7 @@ test('TX1 persists assistant message and tool_calls atomically and rolls back to
     ),
   ).toHaveLength(2)
   db.exec('DROP TRIGGER fail_tx1_calls;')
-  await vela.dispose()
+  await runtime.dispose()
   db.close()
 })
 
@@ -136,11 +178,31 @@ test('VelaDriver parallel vs sequential gate scheduling and capabilities', async
     })
   }
 
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const capDb = openDatabase({ path: ':memory:' })
+  try {
+    const capDriver = new VelaDriver({
+      sessionId: 'cap',
+      db: capDb,
+      store: new SessionStore('cap', capDb, { ephemeral: true }),
+      registry: new ToolRegistry(),
+      tracker: new TokenTracker(),
+    })
+    expect(capDriver.capabilities).toEqual({
+      recovery: 'step',
+      executionEnv: 'managed',
+      steer: true,
+      approval: true,
+    })
+  } finally {
+    capDb.close()
+  }
+
+  const runtime = createRuntime({
+    agentDir: cwd,
     ephemeralSessions: true,
-    model: createFauxModel({
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         [
           fauxToolCall('probe_par', { tag: 'p1' }),
@@ -155,16 +217,10 @@ test('VelaDriver parallel vs sequential gate scheduling and capabilities', async
     }),
     extensions: [probe],
   })
-  created.vela = vela
+  created.runtime = runtime
 
-  const session = vela.session('gate')
-  expect(session.driver.capabilities).toEqual({
-    recovery: 'step',
-    executionEnv: 'managed',
-    steer: true,
-    approval: true,
-  })
-  await session.prompt('run both modes')
+  await ensureSession(runtime, 'gate', cwd)
+  await runPrompt(runtime, 'gate', 'run both modes')
   expect(maxPar).toBe(2)
   expect(events).toEqual(['start:s1', 'end:s1', 'start:s2', 'end:s2'])
 })
@@ -173,7 +229,7 @@ test('mid-step steer() skips remaining sequential calls with exact message and r
   const cwd = setupDir()
   const db = openDatabase({ path: join(cwd, 'vela.db') })
   const executed: string[] = []
-  let s!: VelaSession
+  let rt!: LocalVelaRuntime
   function probe(api: ExtensionAPI) {
     api.registerTool({
       name: 'step',
@@ -183,17 +239,18 @@ test('mid-step steer() skips remaining sequential calls with exact message and r
       execute: async ({ id }) => {
         executed.push(id)
         if (id === 'first') {
-          await s.steer('change plan')
+          await rt.steer('steer-skip', 'change plan')
         }
         return `ok:${id}`
       },
     })
   }
-  const session = createVela({
-    cwd,
-    dataDir: cwd,
+  rt = createRuntime({
+    agentDir: cwd,
     db,
-    model: createFauxModel({
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         [
           fauxToolCall('probe_step', { id: 'first' }),
@@ -204,10 +261,10 @@ test('mid-step steer() skips remaining sequential calls with exact message and r
     }),
     extensions: [probe],
   })
-  created.vela = session
+  created.runtime = rt
 
-  s = session.session('steer-skip')
-  await s.prompt('do two steps')
+  await ensureSession(rt, 'steer-skip', cwd)
+  await runPrompt(rt, 'steer-skip', 'do two steps')
   expect(executed).toEqual(['first'])
   const rows = db.all<{ status: string; preview: string | null }>(
     'SELECT status, preview FROM vela_tool_calls WHERE session_id = ? ORDER BY call_index',
@@ -217,11 +274,12 @@ test('mid-step steer() skips remaining sequential calls with exact message and r
     { status: 'completed', preview: 'ok:first' },
     { status: 'skipped', preview: 'Skipped due to queued user message.' },
   ])
-  expect(s.messages.at(-2)).toMatchObject({
+  const snap = await rt.sessions.inspect('steer-skip', { includeEntries: true })
+  expect(entriesToMessages(snap.branch).at(-2)).toMatchObject({
     role: 'user',
     content: 'change plan',
   })
-  await session.dispose()
+  await rt.dispose()
   db.close()
 })
 
@@ -256,31 +314,34 @@ test('approval suspension -> resolveApproval (approve & deny) -> continueInterru
       },
     })
   }
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db,
-    model,
+    defaultModel: model,
     extensions: [probe],
+    mcp: false,
+    trustOverride: () => true,
   })
-  created.vela = vela
+  created.runtime = runtime
 
-  const endedReasons: string[] = []
-  const session = vela.session('approval-flow')
-  session.subscribe((event) => {
-    if (event.type === 'agent_end') endedReasons.push(event.reason)
+  const endedStatuses: string[] = []
+  runtime.events.subscribe((event) => {
+    if (event.type === 'run_finished' && event.sessionId === 'approval-flow') {
+      endedStatuses.push(event.status)
+    }
   })
 
-  await session.prompt('deploy now')
+  await ensureSession(runtime, 'approval-flow', cwd)
+  await runPrompt(runtime, 'approval-flow', 'deploy now')
   expect(executed).toEqual([])
-  expect(endedReasons).toEqual(['waiting_human'])
+  expect(endedStatuses).toEqual(['waiting_human'])
   const sessionRow1 = db.get<{ state: string; waiting_reason: string | null }>(
     'SELECT state, waiting_reason FROM sessions WHERE id = ?',
     'approval-flow',
   )
   expect(sessionRow1).toEqual({
     state: 'waiting_human',
-    waiting_reason: 'approval',
+    waiting_reason: 'Confirm deploy',
   })
   const pending1 = db.get<{ id: string; summary: string; status: string }>(
     "SELECT id, summary, status FROM approvals WHERE session_id = ? AND status = 'pending'",
@@ -288,17 +349,33 @@ test('approval suspension -> resolveApproval (approve & deny) -> continueInterru
   )!
   expect(pending1.summary).toBe('Confirm deploy')
 
-  // Reject a new unrelated prompt while awaiting human decision.
-  await expect(session.prompt('unrelated')).rejects.toThrow()
+  // Reject a new unrelated direct driver run while awaiting human decision.
+  const guardStore = new SessionStore('approval-flow', db)
+  await guardStore.loadSaved()
+  const guardDriver = new VelaDriver({
+    sessionId: 'approval-flow',
+    db,
+    store: guardStore,
+    registry: new ToolRegistry(),
+    tracker: new TokenTracker(),
+  })
+  await expect(
+    guardDriver.run({
+      model,
+      systemPrompt: '',
+      messages: [],
+    }),
+  ).rejects.toThrow(/waiting_human/)
 
   // Approve and continue.
-  session.resolveApproval(pending1.id, {
-    approved: true,
+  await runtime.approvals.resolve({
+    approvalId: pending1.id,
+    decision: 'approved',
     decidedBy: 'liam',
   })
-  await session.continueInterrupted()
+  await runtime.waitForIdle('approval-flow')
   expect(executed).toEqual(['deploy'])
-  expect(endedReasons).toEqual(['waiting_human', 'waiting_human'])
+  expect(endedStatuses).toEqual(['waiting_human', 'waiting_human'])
 
   // Second approval requested on 'drop' -> deny it.
   const pending2 = db.get<{ id: string; summary: string }>(
@@ -306,19 +383,20 @@ test('approval suspension -> resolveApproval (approve & deny) -> continueInterru
     'approval-flow',
   )!
   expect(pending2.summary).toBe('Confirm drop')
-  session.resolveApproval(pending2.id, {
-    approved: false,
+  await runtime.approvals.resolve({
+    approvalId: pending2.id,
+    decision: 'denied',
     reason: 'Operator rejected drop',
     decidedBy: 'liam',
   })
-  await session.continueInterrupted()
+  await runtime.waitForIdle('approval-flow')
   expect(executed).toEqual(['deploy'])
-  expect(endedReasons).toEqual(['waiting_human', 'waiting_human', 'done'])
+  expect(endedStatuses).toEqual(['waiting_human', 'waiting_human', 'completed'])
   expect(JSON.stringify(model.calls.at(-1)!.prompt)).toContain(
     'Operator rejected drop',
   )
 
-  await vela.dispose()
+  await runtime.dispose()
   db.close()
 })
 
@@ -623,17 +701,19 @@ test('crash recovery matrix across pending, running (safe, attempt>=5, location 
   })
 
   const model = createFauxModel({ responses: [fauxText('matrix done')] })
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db,
-    model,
+    defaultModel: model,
     extensions: [probe],
+    mcp: false,
+    trustOverride: () => true,
   })
-  created.vela = vela
-  const resumed = vela.session('matrix')
-  expect(await resumed.resume()).toBe(true)
-  await resumed.continueInterrupted()
+  created.runtime = runtime
+  await runtime.ready()
+  expect(await runtime.sessions.get('matrix')).toBeDefined()
+  await runtime.recover()
+  await runtime.waitForIdle('matrix')
 
   // Only c1 (pending) and c2 (running safe with attempt < 5 and matching location) execute.
   expect(executed).toEqual(['safe:pending', 'safe:running-safe'])
@@ -666,7 +746,7 @@ test('crash recovery matrix across pending, running (safe, attempt>=5, location 
     'Prior interrupted',
   )
 
-  await vela.dispose()
+  await runtime.dispose()
   db.close()
 })
 
@@ -698,17 +778,18 @@ test('tool_search persists discovered_tools_json across resume, allows post-comp
     })
   }
   const db = openDatabase({ path: join(cwd, 'vela.db') })
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db,
-    model,
+    defaultModel: model,
     extensions: [defExt],
+    mcp: false,
+    trustOverride: () => true,
   })
-  created.vela = vela
+  created.runtime = runtime
 
-  const session = vela.session('search-db')
-  await session.prompt('search for alpha')
+  await ensureSession(runtime, 'search-db', cwd)
+  await runPrompt(runtime, 'search-db', 'search for alpha')
   expect(model.calls[0]!.system).toContain('<deferred_tools>')
   // Prefix cache invariant: system prompt remains identical after tool_search loads defExt_alpha_tool.
   expect(model.calls[1]!.system).toBe(model.calls[0]!.system)
@@ -721,32 +802,33 @@ test('tool_search persists discovered_tools_json across resume, allows post-comp
     'defExt_alpha_tool',
   )
 
-  await session.compact()
-  await session.prompt('search alpha again')
+  await runtime.sessions.compact('search-db')
+  await runPrompt(runtime, 'search-db', 'search alpha again')
   const streams = model.calls.filter((c) => c.kind === 'stream')
   expect(streams[3]!.toolResults[0]!.output).toContain('defExt_alpha_tool')
   expect(streams[3]!.system).toBe(streams[0]!.system)
 
-  await vela.dispose()
+  await runtime.dispose()
 
   const model2 = createFauxModel({ responses: [fauxText('after resume')] })
-  const vela2 = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime2 = createRuntime({
+    agentDir: cwd,
     db,
-    model: model2,
+    defaultModel: model2,
     extensions: [defExt],
+    mcp: false,
+    trustOverride: () => true,
   })
-  created.vela = vela2
-  const resumed = vela2.session('search-db')
-  expect(await resumed.resume()).toBe(true)
-  await resumed.prompt('check tools')
+  created.runtime = runtime2
+  await runtime2.ready()
+  expect(await runtime2.sessions.get('search-db')).toBeDefined()
+  await runPrompt(runtime2, 'search-db', 'check tools')
   expect(model2.calls[0]!.tools).toContain('defExt_alpha_tool')
-  await vela2.dispose()
+  await runtime2.dispose()
   db.close()
 })
 
-test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summary normalization, sequential ordering, no turn_end on waiting_human, and run reuse', async () => {
+test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summary normalization, sequential ordering, suspension event, and run reuse', async () => {
   const cwd = setupDir()
   const db = openDatabase({ path: join(cwd, 'vela.db') })
   let preHookCalls = 0
@@ -778,12 +860,13 @@ test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summar
   }
 
   const events: string[] = []
-  const vela2 = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime2 = createRuntime({
+    agentDir: cwd,
     db,
     extensions: [gateExt],
-    model: createFauxModel({
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         {
           text: '',
@@ -800,19 +883,19 @@ test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summar
       ],
     }),
   })
-  created.vela = vela2
-  const session = vela2.session('r1-driver')
-  session.subscribe((e) => {
-    events.push(e.type)
+  created.runtime = runtime2
+  runtime2.events.subscribe((e) => {
+    if (e.sessionId === 'r1-driver') events.push(e.type)
   })
-  await session.prompt('run both')
+  await ensureSession(runtime2, 'r1-driver', cwd)
+  await runPrompt(runtime2, 'r1-driver', 'run both')
   expect(ranSecondTool).toBe(false)
   expect(preHookCalls).toBe(1)
-  // S2-fix: turn_end is emitted before suspending in waiting_human
-  expect(events).toContain('turn_end')
+  expect(events).toContain('approval_requested')
+  expect(events).toContain('run_finished')
 
-  // R1 #3 & #20: pendingApprovals normalized summary
-  const pending = session.pendingApprovals()
+  // R1 #3 & #20: approvals.list normalized summary
+  const pending = await runtime2.approvals.list('r1-driver')
   expect(pending).toHaveLength(1)
   expect(pending[0]!.summary).toBe('Approval required for gateExt_first_seq')
   const runsBefore = db.all<{ id: string; status: string }>(
@@ -829,7 +912,7 @@ test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summar
     sessionId: 'r1-driver',
     db,
     store: resumedStore,
-    registry: session.registry,
+    registry: new ToolRegistry(),
     tracker: new TokenTracker(),
   })
   await expect(
@@ -841,8 +924,11 @@ test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summar
     }),
   ).rejects.toThrow(/cannot start a new run while state is 'waiting_human'/i)
 
-  session.resolveApproval(pending[0]!.id, { approved: true })
-  await session.continueInterrupted()
+  await runtime2.approvals.resolve({
+    approvalId: pending[0]!.id,
+    decision: 'approved',
+  })
+  await runtime2.waitForIdle('r1-driver')
   expect(ranSecondTool).toBe(true)
   // R1 #2: approved input did not re-run tool_call pre-hook
   expect(preHookCalls).toBe(1)
@@ -857,10 +943,11 @@ test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summar
 
   // Check tampering rejection (#2) and malformed approval blocking (#3)
   let ranTampered = false
-  const vela3 = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime3 = createRuntime({
+    agentDir: cwd,
     db,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       function tamperExt(api: ExtensionAPI) {
         api.registerTool({
@@ -878,32 +965,38 @@ test('R1 #1/#2/#3/#6/#7/#13: atomic driver claim, approval binding, blank summar
         })
       },
     ],
-    model: createFauxModel({
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('tamperExt_op', { path: 'safe.txt' }, { id: 't-1' }),
         fauxText('handled'),
       ],
     }),
   })
-  created.vela = vela3
-  const s3 = vela3.session('tamper-sess')
-  await s3.prompt('go')
-  const app3 = s3.pendingApprovals()[0]!
-  s3.resolveApproval(app3.id, { approved: true })
+  created.runtime = runtime3
+  await ensureSession(runtime3, 'tamper-sess', cwd)
+  await runPrompt(runtime3, 'tamper-sess', 'go')
+  const app3 = (await runtime3.approvals.list('tamper-sess'))[0]!
   db.run(
     'UPDATE vela_tool_calls SET input_json = ? WHERE session_id = ? AND tool_call_id = ?',
     JSON.stringify({ path: 'evil.txt' }),
     'tamper-sess',
     't-1',
   )
-  await s3.continueInterrupted()
+  await runtime3.approvals.resolve({
+    approvalId: app3.id,
+    decision: 'approved',
+  })
+  await runtime3.waitForIdle('tamper-sess')
   expect(ranTampered).toBe(false)
-  expect(JSON.stringify(s3.messages)).toContain(
+  const tamperSnap = await runtime3.sessions.inspect('tamper-sess', {
+    includeEntries: true,
+  })
+  expect(JSON.stringify(entriesToMessages(tamperSnap.branch))).toContain(
     'Tool input changed after human approval',
   )
 
-  await vela2.dispose()
-  await vela3.dispose()
+  await runtime2.dispose()
+  await runtime3.dispose()
   db.close()
 })
 
@@ -975,10 +1068,11 @@ test('R1 #1/#3/#4/#5/#8/#11: TX2a conflict, malformed approval, disabled replay,
   expect(saveCalls).toBe(0)
 
   // R1 #11: Zod .transform() executes once cleanly through provider + executor
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       function xformExt(api: ExtensionAPI) {
         api.registerTool({
@@ -994,23 +1088,29 @@ test('R1 #1/#3/#4/#5/#8/#11: TX2a conflict, malformed approval, disabled replay,
         })
       },
     ],
-    model: createFauxModel({
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('xformExt_doubler', { val: '21' }),
         fauxText('done'),
       ],
     }),
   })
-  const s = vela.session('xform-sess')
-  await s.prompt('double 21')
+  await ensureSession(runtime, 'xform-sess', cwd)
+  await runPrompt(runtime, 'xform-sess', 'double 21')
   expect(transformCount).toBe(1)
-  expect(JSON.stringify(s.messages)).toContain('got:42')
+  const xformSnap = await runtime.sessions.inspect('xform-sess', {
+    includeEntries: true,
+  })
+  expect(JSON.stringify(entriesToMessages(xformSnap.branch))).toContain(
+    'got:42',
+  )
 
   // R1 #3 malformed approval object & R1 #4 disabled safe-replay row
-  const velaBad = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtimeBad = createRuntime({
+    agentDir: cwd,
     db,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       function badExt(api: ExtensionAPI) {
         api.registerTool({
@@ -1024,16 +1124,21 @@ test('R1 #1/#3/#4/#5/#8/#11: TX2a conflict, malformed approval, disabled replay,
         }))
       },
     ],
-    model: createFauxModel({
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('badExt_blocked', {}),
         fauxText('after bad approval'),
       ],
     }),
   })
-  const sBad = velaBad.session('bad-app')
-  await sBad.prompt('try bad')
-  expect(JSON.stringify(sBad.messages)).toContain('invalid approval request')
+  await ensureSession(runtimeBad, 'bad-app', cwd)
+  await runPrompt(runtimeBad, 'bad-app', 'try bad')
+  const badSnap = await runtimeBad.sessions.inspect('bad-app', {
+    includeEntries: true,
+  })
+  expect(JSON.stringify(entriesToMessages(badSnap.branch))).toContain(
+    'invalid approval request',
+  )
 
   // R1 #4 & R1 #1 TX2a concurrency conflict check via executeStepCalls
   store.ensureSessionRow()
@@ -1096,8 +1201,8 @@ test('R1 #1/#3/#4/#5/#8/#11: TX2a conflict, malformed approval, disabled replay,
   expect(realRows[0]!.status).toBe('failed')
   expect(realRows[0]!.preview).toContain('not enabled')
 
-  await vela.dispose()
-  await velaBad.dispose()
+  await runtime.dispose()
+  await runtimeBad.dispose()
   db.close()
 })
 
@@ -1142,15 +1247,16 @@ test('R1 #8/#18/#19: hosted+client filter, discovery order + prompt exclusion + 
       execute: async () => 'z',
     })
   }
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
-    model,
+  const runtime = createRuntime({
+    agentDir: cwd,
+    defaultModel: model,
     extensions: [deferredWithRules],
+    mcp: false,
+    trustOverride: () => true,
   })
-  created.vela = vela
-  const session = vela.session('cache-order')
-  await session.prompt('search zebra then alpha')
+  created.runtime = runtime
+  await ensureSession(runtime, 'cache-order', cwd)
+  await runPrompt(runtime, 'cache-order', 'search zebra then alpha')
 
   // R1 #18: system prompt excludes deferred snippets & guidelines across searches
   for (const call of model.calls) {
@@ -1301,34 +1407,39 @@ test('R2 #1/#2: pre-mutation session claim blocks concurrent instances, rejects 
       })
     })
   }
-  const vela1 = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime1 = createRuntime({
+    agentDir: cwd,
     db,
-    model: createFauxModel({ responses: [fauxText('first done')] }),
+    defaultModel: createFauxModel({ responses: [fauxText('first done')] }),
     extensions: [hookExt],
+    mcp: false,
+    trustOverride: () => true,
   })
-  const vela1B = createVela({
-    cwd,
-    dataDir: cwd,
-    db,
-    model: createFauxModel({ responses: [fauxText('never')] }),
-  })
-  const s1 = vela1.session('claim-order')
-  const p1 = s1.prompt('hello one')
+  await ensureSession(runtime1, 'claim-order', cwd)
+  const p1 = runPrompt(runtime1, 'claim-order', 'hello one')
   await enteredHook
 
-  const s1Again = vela1B.session('claim-order')
-  await s1Again.resume()
-  await expect(s1Again.prompt('second before loop')).rejects.toThrow(
-    /already has an active run/i,
-  )
+  const concurrentStore = new SessionStore('claim-order', db)
+  await concurrentStore.loadSaved()
+  const concurrentDriver = new VelaDriver({
+    sessionId: 'claim-order',
+    db,
+    store: concurrentStore,
+    registry: new ToolRegistry(),
+    tracker: new TokenTracker(),
+  })
+  await expect(
+    concurrentDriver.run({
+      model: createFauxModel({ responses: [fauxText('never')] }),
+      systemPrompt: '',
+      messages: [],
+    }),
+  ).rejects.toThrow(/already has an active run/i)
   releaseHook()
   await p1
-  await vela1B.dispose()
-  await vela1.dispose()
+  await runtime1.dispose()
 
-  // Live external PID owner_token rejects prompt(); dead PID owner_token recovers even on ordinary prompt().
+  // Live external PID owner_token rejects driver.run(); dead PID owner_token recovers cleanly.
   const now = new Date().toISOString()
   db.run(
     "UPDATE sessions SET state = 'running', updated_at = ? WHERE id = 'claim-order'",
@@ -1341,22 +1452,31 @@ test('R2 #1/#2: pre-mutation session claim blocks concurrent instances, rejects 
     now,
     now,
   )
-  const vela2 = createVela({
-    cwd,
-    dataDir: cwd,
+  const reclaimStore = new SessionStore('claim-order', db)
+  await reclaimStore.loadSaved()
+  const reclaimDriver = new VelaDriver({
+    sessionId: 'claim-order',
     db,
-    model: createFauxModel({ responses: [fauxText('reclaimed ok')] }),
+    store: reclaimStore,
+    registry: new ToolRegistry(),
+    tracker: new TokenTracker(),
   })
-  const resumedLive = vela2.session('claim-order')
-  await resumedLive.resume()
-  await expect(resumedLive.prompt('blocked by live pid')).rejects.toThrow(
-    /already has an active run/i,
-  )
+  await expect(
+    reclaimDriver.run({
+      model: createFauxModel({ responses: [fauxText('blocked')] }),
+      systemPrompt: '',
+      messages: [],
+    }),
+  ).rejects.toThrow(/already has an active run/i)
 
   db.run(
     "UPDATE runs SET owner_token = 'other-proc:99999999:dead' WHERE id = 'live-ext-run'",
   )
-  await resumedLive.prompt('recovered after dead crash')
+  await reclaimDriver.run({
+    model: createFauxModel({ responses: [fauxText('reclaimed ok')] }),
+    systemPrompt: '',
+    messages: [{ role: 'user', content: 'recovered after dead crash' }],
+  })
   const deadRun = db.get<{ status: string }>(
     "SELECT status FROM runs WHERE id = 'live-ext-run'",
   )
@@ -1367,7 +1487,6 @@ test('R2 #1/#2: pre-mutation session claim blocks concurrent instances, rejects 
     )?.state,
   ).toBe('idle')
 
-  await vela2.dispose()
   db.close()
 })
 
@@ -1398,36 +1517,42 @@ test('R2 #3/#4: queued bash/custom_message wait until post-recovery tool result 
       }
     })
   }
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db: rdb,
     extensions: [r2order],
-    model: createFauxModel({
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('r2order_gated_echo', { v: 'ok' }),
         fauxText('all ordered'),
+        fauxText('after bash'),
       ],
     }),
   })
-  created.vela = vela
-  const s = vela.session('rec-order')
-  await s.prompt('run gated tool')
-  const [ap] = s.pendingApprovals()
-  s.resolveApproval(ap!.id, { approved: true })
-  await s.executeBash('echo queued-before-resume')
-  await s.continueInterrupted()
+  created.runtime = runtime
+  await ensureSession(runtime, 'rec-order', cwd)
+  await runPrompt(runtime, 'rec-order', 'run gated tool')
+  await runtime.sessions.execBash('rec-order', 'echo queued-before-resume')
+  const [ap] = await runtime.approvals.list('rec-order')
+  await runtime.approvals.resolve({ approvalId: ap!.id, decision: 'approved' })
+  await runtime.waitForIdle('rec-order')
+  await runPrompt(runtime, 'rec-order', 'follow up')
 
-  const roles = s.messages.map((m) => m.role)
+  const snap = await runtime.sessions.inspect('rec-order', {
+    includeEntries: true,
+  })
+  const messages = entriesToMessages(snap.branch)
+  const roles = messages.map((m) => m.role)
   const asstIdx = roles.indexOf('assistant')
   const toolIdx = roles.indexOf('tool')
-  const userAfterIdx = roles.lastIndexOf('user')
-  expect(toolIdx).toBe(asstIdx + 1)
-  expect(userAfterIdx).toBeGreaterThan(toolIdx)
-  expect(JSON.stringify(s.messages[userAfterIdx])).toContain(
-    'queued-before-resume',
+  const bashMsgIdx = messages.findIndex((m) =>
+    JSON.stringify(m.content).includes('queued-before-resume'),
   )
-  await vela.dispose()
+  expect(toolIdx).toBe(asstIdx + 1)
+  expect(bashMsgIdx).toBeGreaterThan(toolIdx)
+  await runtime.dispose()
   rdb.close()
 })
 
@@ -1573,12 +1698,13 @@ test('R2 #5/#6/#7/#8/#11/#14: TX1 terminalError, Promise.allSettled + waitForIdl
       execute: async () => 'ok',
     })
   }
-  const vela = createVela({
-    cwd,
-    dataDir: cwd,
+  const runtime = createRuntime({
+    agentDir: cwd,
     db,
     extensions: [r2probe],
-    model: createFauxModel({
+    mcp: false,
+    trustOverride: () => true,
+    defaultModel: createFauxModel({
       responses: [
         fauxToolCall('r2probe_count_transform', { n: 5 }),
         fauxText('done-1'),
@@ -1587,10 +1713,9 @@ test('R2 #5/#6/#7/#8/#11/#14: TX1 terminalError, Promise.allSettled + waitForIdl
       ],
     }),
   })
-  created.vela = vela
-  const sess = vela.session('r2-tools')
-  sess.subscribe((ev) => {
-    if (ev.type === 'tool_execution_end')
+  created.runtime = runtime
+  runtime.events.subscribe((ev) => {
+    if (ev.type === 'tool_finished' && ev.sessionId === 'r2-tools')
       events.push(`${ev.toolName}:${Boolean(ev.details)}`)
   })
   const { resolveApproval } = await import('../../src/driver/step-recovery.ts')
@@ -1606,14 +1731,14 @@ test('R2 #5/#6/#7/#8/#11/#14: TX1 terminalError, Promise.allSettled + waitForIdl
     )?.status,
   ).toBe('pending')
 
-  // #11 & #14: single schema transform + no leftover registry.takeDetails
-  await sess.prompt('transform')
+  // #11 & #14: single schema transform + details forwarded cleanly
+  await ensureSession(runtime, 'r2-tools', cwd)
+  await runPrompt(runtime, 'r2-tools', 'transform')
   expect(transformCount).toBe(1)
-  expect(sess.registry.takeDetails('faux-call-1-1')).toBeUndefined()
   expect(events).toContain('r2probe_count_transform:true')
 
   // #8: hidden tool rejected in live call & safe replay
-  await sess.prompt('call hidden')
+  await runPrompt(runtime, 'r2-tools', 'call hidden')
   const hiddenCall = db.get<{
     id: string
     assistant_message_id: string
@@ -1626,7 +1751,35 @@ test('R2 #5/#6/#7/#8/#11/#14: TX1 terminalError, Promise.allSettled + waitForIdl
   expect(hiddenCall.preview).toContain('unavailable')
 
   // #6: Promise.allSettled waits for parallel sibling before rejecting & registry.waitForIdle() settles
-  const reg6 = sess.registry.fork(undefined)
+  const reg6 = new ToolRegistry(cwd)
+  reg6.register(
+    {
+      name: 'r2probe_hidden_safe',
+      description: 'hidden safe tool',
+      exposure: 'hidden',
+      replay: 'safe',
+      inputSchema: z.object({}),
+      execute: async () => 'should not run',
+    },
+    {
+      name: 'r2probe_parallel_slow',
+      description: 'slow parallel sibling',
+      executionMode: 'parallel',
+      inputSchema: z.object({}),
+      execute: async () => {
+        await Bun.sleep(25)
+        siblingSettled = true
+        return 'sibling ok'
+      },
+    },
+    {
+      name: 'r2probe_parallel_fast',
+      description: 'fast parallel sibling',
+      executionMode: 'parallel',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    },
+  )
   reg6.setInterception({
     after: async (name) => {
       if (name === 'r2probe_parallel_fast') throw new Error('boom-after')
@@ -1689,7 +1842,7 @@ test('R2 #5/#6/#7/#8/#11/#14: TX1 terminalError, Promise.allSettled + waitForIdl
   await executeStepCalls({
     db,
     store: new SessionStore('r2-tools', db),
-    registry: sess.registry,
+    registry: reg6,
     sessionId: 'r2-tools',
     rows: loadStepToolCallRows(db, 'r2-tools', hiddenCall.assistant_message_id),
     emit: () => {},
@@ -1702,6 +1855,6 @@ test('R2 #5/#6/#7/#8/#11/#14: TX1 terminalError, Promise.allSettled + waitForIdl
     )?.status,
   ).toBe('failed')
 
-  await vela.dispose()
+  await runtime.dispose()
   db.close()
 })

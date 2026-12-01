@@ -240,7 +240,7 @@ test.each(['openai-responses', 'openai-completions'] as const)(
     await t.run('create an enum-key note')
     await t.run('create a valid note')
 
-    const ends = t.eventsOf('tool_execution_end')
+    const ends = t.eventsOf('tool_finished')
     expect(ends.map((event) => event.toolName)).toEqual([
       RECORD_TOOL,
       RECORD_TOOL,

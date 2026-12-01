@@ -47,7 +47,7 @@ test('a resumed Vela continues the saved conversation', async () => {
     ],
   })
   try {
-    expect(await second.session.resume()).toBe(true)
+    await second.ready()
     expect(second.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
     await second.run('Do you remember?')
     expect(second.lastAssistantText()).toBe('I remember')
@@ -66,28 +66,41 @@ test('each message is written as it enters the history, so a killed process keep
   // The second request is still running: the first step is already on disk
   while (savedRoles(t).length < 3) await Bun.sleep(1)
   expect(savedRoles(t)).toEqual(['user', 'assistant', 'tool'])
-  await t.session.abort()
-  await expect(running).rejects.toThrow()
+  await t.runtime.stop(t.sessionId)
+  await running
+  expect(t.eventsOf('run_finished').at(-1)?.status).toBe('stopped')
 })
 
-test('prompting a saved session that was not resumed fails instead of mixing two conversations', async () => {
+test('ephemeralSessions keeps an in-memory session isolated from on-disk saved history', async () => {
   const first = createTestVela({ responses: [fauxText('First answer')] })
   await first.run('hello')
   await first.cleanup({ keepDir: true })
-  const second = createTestVela({ cwd: first.cwd })
+  const second = createTestVela({
+    cwd: first.cwd,
+    ephemeralSessions: true,
+    responses: [fauxText('Isolated answer')],
+  })
   try {
-    await expect(second.run('hi')).rejects.toThrow('already has saved history')
-    expect(second.model.calls).toHaveLength(0)
-    expect(await second.session.resume()).toBe(true)
+    await second.ready()
+    expect(second.messages).toEqual([])
+    await second.run('hi')
+    expect(second.lastAssistantText()).toBe('Isolated answer')
+
+    const reopened = createTestVela({ cwd: first.cwd })
+    await reopened.ready()
+    expect(JSON.stringify(reopened.messages)).toContain('First answer')
+    expect(JSON.stringify(reopened.messages)).not.toContain('Isolated answer')
+    await reopened.cleanup({ keepDir: true })
   } finally {
     await second.cleanup()
     rmSync(first.cwd, { recursive: true, force: true })
   }
 })
 
-test('resume on an empty data dir reports no session', async () => {
+test('an empty data dir reports no saved session summaries until a turn runs', async () => {
   const t = createTestVela()
-  expect(await t.session.resume()).toBe(false)
+  await t.ready()
+  expect(await t.runtime.sessions.listSummaries()).toEqual([])
   expect(t.messages).toEqual([])
 })
 
@@ -100,12 +113,16 @@ test('sessions with different ids are stored separately', async () => {
       responses: [fauxText('A')],
     })
     await a.run('in a')
+    await a.cleanup({ keepDir: true })
+
     const b = createTestVela({
       cwd: dir.path,
       sessionId: 'b',
       responses: [fauxText('B')],
     })
     await b.run('in b')
+    await b.cleanup({ keepDir: true })
+
     const db = openDatabase({
       path: join(dir.path, '.vela-data/vela.db'),
       readonly: true,
@@ -127,7 +144,7 @@ test('sessions with different ids are stored separately', async () => {
     }
 
     const again = createTestVela({ cwd: dir.path, sessionId: 'a' })
-    await again.session.resume()
+    await again.ready()
     expect(JSON.stringify(again.messages)).toContain('in a')
     expect(JSON.stringify(again.messages)).not.toContain('in b')
   } finally {
@@ -143,8 +160,7 @@ test('dataDir keeps sessions, memory and usage out of the working directory', as
   })
   await t.run('hi')
 
-  for (const path of ['vela.db', 'memory/MEMORY.md'])
-    expect(t.exists(path)).toBe(true)
+  expect(t.exists('vela.db')).toBe(true)
   expect(t.dataDir).toBe(t.path('.vela-data'))
   const top = Array.from(
     new Bun.Glob('*').scanSync({ cwd: t.cwd, onlyFiles: false, dot: true }),
@@ -164,15 +180,19 @@ test('token usage is appended to the usage log for every model step', async () =
 
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
-    const rows = db.all<{ output_tokens: number }>(
-      'SELECT output_tokens FROM usage_records ORDER BY created_at',
+    const rows = db.all<{ model: string; output_tokens: number }>(
+      'SELECT model, output_tokens FROM usage_records ORDER BY created_at',
     )
     expect(rows).toHaveLength(2)
     expect(rows.map((r) => r.output_tokens)).toEqual([10, 12])
+    expect(rows.map((r) => r.model)).toEqual(['faux', 'faux'])
   } finally {
     db.close()
   }
-  expect(t.eventsOf('usage').map((e) => e.modelId)).toEqual(['faux', 'faux'])
+  expect((await t.runtime.sessions.status(t.sessionId)).usage).toMatchObject({
+    inputTokens: 220,
+    outputTokens: 22,
+  })
 })
 
 test('prompt cache simulation: a stable system prompt is read from cache on the next request', async () => {
@@ -182,11 +202,21 @@ test('prompt cache simulation: a stable system prompt is read from cache on the 
   })
   await t.run('1')
   await t.run('2')
-  const usage = t.eventsOf('usage').map((e) => e.usage)
-  expect(usage[0]!.cacheWriteTokens).toBeGreaterThan(0)
-  expect(t.model.calls[1]!.system).toBe(t.model.calls[0]!.system)
-  // The closing JSON delimiters of the first request are outside the shared prefix.
-  expect(
-    Math.abs(usage[1]!.cacheReadTokens - usage[0]!.cacheWriteTokens),
-  ).toBeLessThanOrEqual(1)
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
+  try {
+    const usage = db.all<{
+      cache_write_tokens: number
+      cache_read_tokens: number
+    }>(
+      'SELECT cache_write_tokens, cache_read_tokens FROM usage_records ORDER BY created_at',
+    )
+    expect(usage[0]!.cache_write_tokens).toBeGreaterThan(0)
+    expect(t.model.calls[1]!.system).toBe(t.model.calls[0]!.system)
+    // The closing JSON delimiters of the first request are outside the shared prefix.
+    expect(
+      Math.abs(usage[1]!.cache_read_tokens - usage[0]!.cache_write_tokens),
+    ).toBeLessThanOrEqual(1)
+  } finally {
+    db.close()
+  }
 })

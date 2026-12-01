@@ -14,7 +14,7 @@ import * as ts from 'typescript'
 import { z } from 'zod'
 import { logoutCommand } from '../../src/cli/tui/auth-dialogs.ts'
 import { openDatabase } from '../../src/db/sqlite.ts'
-import { createVela } from '../../src/driver/index.ts'
+import { SessionStore } from '../../src/driver/session/index.ts'
 import {
   createRuntime,
   fileCredentialStore,
@@ -806,52 +806,60 @@ test('Round 1 regressions: resume restores saved location on failure, offline ex
   mkdirSync(agentDir, { recursive: true })
   mkdirSync(projectDir, { recursive: true })
 
-  // P2-1 & P2-2: offline navigateTree / exportHtml without model; async rejections for continueInterrupted & clone
-  const vOffline = createVela({ cwd: projectDir, providers: {} })
+  // P2-1 & P2-2: offline navigateTree / export without model; async rejections for clone on empty session
+  const offlineDb = openDatabase({ path: join(agentDir, 'vela.db') })
+  const vOffline = createRuntime({
+    agentDir,
+    db: offlineDb,
+    providers: {},
+    mcp: false,
+  })
   try {
-    const offSession = vOffline.session('offline')
-    await expect(offSession.continueInterrupted()).rejects.toThrow(
-      /No saved turn/,
+    await vOffline.ready()
+    await vOffline.sessions.create({
+      id: 'offline',
+      location: { environment: 'local', cwd: projectDir },
+    })
+    await expect(vOffline.sessions.clone('offline')).rejects.toThrow(
+      /Nothing to clone yet/,
     )
-    await expect(offSession.clone()).rejects.toThrow(/Nothing to clone yet/)
-    offSession.append({ role: 'user', content: 'first' })
-    const leaf1 = offSession.getLeafId()!
-    offSession.append({ role: 'user', content: 'second' })
-    const nav = await offSession.navigateTree(leaf1, { summarize: false })
+    const offStore = new SessionStore('offline', offlineDb)
+    await offStore.loadSaved()
+    const e1 = offStore.appendMessage({ role: 'user', content: 'first' })
+    offStore.appendMessage({ role: 'user', content: 'second' })
+    const nav = await vOffline.sessions.navigateTree('offline', e1.id, {
+      summarize: false,
+    })
     expect(nav.cancelled).toBe(false)
     const htmlPath = join(root, 'out.html')
-    await offSession.exportHtml(htmlPath)
+    await vOffline.sessions.export('offline', 'html', htmlPath)
     expect(existsSync(htmlPath)).toBe(true)
   } finally {
     await vOffline.dispose()
+    offlineDb.close()
   }
 
-  // P1-3: resume() restores saved location authoritatively even when remote environment fails to prepare
+  // P1-3: saved location remains authoritative even when remote environment fails to prepare
   const sharedDb = openDatabase({ path: ':memory:' })
-  const vWrite = createVela({
-    db: sharedDb,
-    cwd: projectDir,
-    model: createFauxModel(),
-  })
-  const sWrite = vWrite.session('relocate-fail')
-  sWrite.append({ role: 'user', content: 'hi' })
-  await sWrite.store.persistLocation({
+  const storeWrite = new SessionStore('relocate-fail', sharedDb)
+  storeWrite.appendMessage({ role: 'user', content: 'hi' })
+  storeWrite.persistLocation({
     environment: 'container-a',
     cwd: '/workspace',
   })
-  await sWrite.save()
-  await vWrite.dispose()
 
-  const vFail = createVela({
+  const vFail = createRuntime({
     db: sharedDb,
-    cwd: projectDir,
-    model: createFauxModel(),
-    env: () => undefined,
+    ephemeral: true,
+    defaultModel: createFauxModel(),
+    mcp: false,
   })
-  const sFail = vFail.session('relocate-fail')
   try {
-    await expect(sFail.resume()).rejects.toThrow(/unavailable/)
-    expect(sFail.location).toEqual({
+    await vFail.ready()
+    await expect(vFail.sessions.inspect('relocate-fail')).rejects.toThrow(
+      /unavailable/,
+    )
+    expect((await vFail.sessions.get('relocate-fail'))?.location).toEqual({
       environment: 'container-a',
       cwd: '/workspace',
     })
@@ -890,22 +898,20 @@ test('Round 1 regressions: resume restores saved location on failure, offline ex
       },
     },
   }
-  const localVela = createVela({
+  const localVela = createRuntime({
+    ephemeral: true,
+    mcp: false,
     providers,
     credentials: creds,
-    model: 'openai/gpt-5.2',
+    defaultModel: 'openai/gpt-5.2',
   })
   try {
-    expect(localVela.models({ channel: 'lark' })).toEqual([])
-    const preResolvedHandle = localVela.model
-    const chanSess = localVela.session('chan-sess', {
-      channel: 'lark',
-      model: preResolvedHandle,
+    await localVela.ready()
+    expect(await localVela.models({ channel: 'lark' })).toEqual([])
+    const preResolvedHandle = resolveModel('openai/gpt-5.2', {
+      providers,
+      credentials: creds,
     })
-    // Re-resolved channel session blocks localOnly OAuth instead of reusing local handle's credential context
-    await expect(chanSess.prompt('hi')).rejects.toThrow(
-      /Credential withheld on channel/,
-    )
 
     // P2-6: createRuntime accepts declarative environments map cleanly without EnvironmentRegistry import
     const runtime = createRuntime({
@@ -919,6 +925,7 @@ test('Round 1 regressions: resume restores saved location on failure, offline ex
       },
     })
     try {
+      await runtime.ready()
       const chat = await runtime.sessions.create({
         id: 'chan-rt',
         projectId: null,
@@ -929,8 +936,15 @@ test('Round 1 regressions: resume restores saved location on failure, offline ex
         kind: 'group',
         sessionId: chat.id,
       })
+      const runErrors: string[] = []
+      runtime.events.subscribe((ev) => {
+        if (ev.type === 'run_finished' && ev.sessionId === chat.id && ev.error)
+          runErrors.push(ev.error)
+      })
       await runtime.prompt(chat.id, { text: 'test channel block' })
       await runtime.waitForIdle(chat.id)
+      // Re-resolved channel session blocks localOnly OAuth instead of reusing local handle's credential context
+      expect(runErrors.join(' ')).toMatch(/Credential withheld on channel/)
       expect((await runtime.sessions.status(chat.id)).session.state).not.toBe(
         'running',
       )
@@ -962,10 +976,10 @@ test('Round 1 regressions: --no-session --forget clears persistent vela.db regis
     subject: 'sub-legacy',
   }))
 
-  // P1-5 & P2-7: --no-session ordinary logout backfills registration into persistent <agentDir>/vela.db; --forget removes it
-  const cliNoSess = createVela({
+  // P1-5 & P2-7: ordinary logout backfills registration into persistent <agentDir>/vela.db; --forget removes it
+  const cliNoSess = createRuntime({
     agentDir,
-    ephemeralSessions: true,
+    mcp: false,
     credentials: diskCreds,
     providers: {
       openai: {
@@ -978,8 +992,12 @@ test('Round 1 regressions: --no-session --forget clears persistent vela.db regis
   })
   fakeOpenAIOAuth({ issuedClientId: 'oaiapp_legacy', subject: 'sub-legacy' })
   try {
+    await cliNoSess.ready()
     expect(await cliNoSess.logout('openai')).toEqual({ removed: true })
-    expect(cliNoSess.loginProviders()[0]?.hasRegistration).toBe(true)
+    expect(
+      (await cliNoSess.loginProviders()).find((p) => p.provider === 'openai')
+        ?.hasRegistration,
+    ).toBe(true)
 
     const verifyDb = openDatabase({ path: dbPath, readonly: true })
     try {
@@ -997,7 +1015,10 @@ test('Round 1 regressions: --no-session --forget clears persistent vela.db regis
       removed: false,
       forgotten: true,
     })
-    expect(cliNoSess.loginProviders()[0]?.hasRegistration).toBeUndefined()
+    expect(
+      (await cliNoSess.loginProviders()).find((p) => p.provider === 'openai')
+        ?.hasRegistration,
+    ).toBeUndefined()
   } finally {
     await cliNoSess.dispose()
   }
@@ -1075,7 +1096,8 @@ test('Round 2 regressions: in-memory emitted declarations expose zero SessionSco
   const targetSrcs = [
     'src/index.ts',
     'src/extension-api.ts',
-    'src/driver/vela-session.ts',
+    'src/runtime-sdk.ts',
+    'src/runtime-sdk-types.ts',
     'src/driver/tools/registry.ts',
     'src/driver/tools/types.ts',
     'src/driver/session/options.ts',
@@ -1091,7 +1113,8 @@ test('Round 2 regressions: in-memory emitted declarations expose zero SessionSco
   for (const rel of [
     'index.d.ts',
     'extension-api.d.ts',
-    'driver/vela-session.d.ts',
+    'runtime-sdk.d.ts',
+    'runtime-sdk-types.d.ts',
     'driver/tools/registry.d.ts',
     'driver/tools/types.d.ts',
   ]) {
@@ -1195,24 +1218,43 @@ test('Round 2 regressions: late channel binding and credential changes enforce l
   }
 
   // Late channel binding rebinds localOnly handles to enforce channel eligibility.
-  const vela = createVela({
-    dataDir: dir,
+  const rtLate = createRuntime({
+    agentDir: dir,
+    mcp: false,
     credentials: oauthCredentials,
     providers: defaultProviders,
+    defaultModel: localOnlyHandle,
   })
   try {
-    expect(vela.models().map((m) => m.ref)).toEqual(['openai/gpt-5.2'])
-    expect(vela.models({ channel: 'lark' })).toEqual([])
+    await rtLate.ready()
+    expect((await rtLate.models()).map((m) => m.ref)).toEqual([
+      'openai/gpt-5.2',
+    ])
+    expect(await rtLate.models({ channel: 'lark' })).toEqual([])
 
-    const session = vela.session('late-ch', { model: localOnlyHandle })
-    void session.model
-    vela.session('late-ch', { channel: 'lark' })
-    expect(session.channel).toBe('lark')
-    await expect(session.prompt('hello')).rejects.toThrow(
-      /Credential withheld on channel/,
-    )
+    const lateSess = await rtLate.sessions.create({ id: 'late-ch' })
+    await rtLate.sessions.inspect(lateSess.id)
+    await rtLate.bindings.upsert({
+      channel: 'lark',
+      externalId: 'late-c1',
+      kind: 'group',
+      sessionId: lateSess.id,
+    })
+    expect((await rtLate.sessions.inspect(lateSess.id)).channel).toBe('lark')
+    const lateErrors: string[] = []
+    rtLate.events.subscribe((ev) => {
+      if (
+        ev.type === 'run_finished' &&
+        ev.sessionId === lateSess.id &&
+        ev.error
+      )
+        lateErrors.push(ev.error)
+    })
+    await rtLate.prompt(lateSess.id, { text: 'hello' })
+    await rtLate.waitForIdle(lateSess.id)
+    expect(lateErrors.join(' ')).toMatch(/Credential withheld on channel/)
   } finally {
-    await vela.dispose()
+    await rtLate.dispose()
   }
 
   // Dynamic credential switch from api_key -> oauth on a cached foreign handle still blocks oauth on channel sessions.
@@ -1251,17 +1293,24 @@ test('Round 2 regressions: late channel binding and credential changes enforce l
     providers: foreignProviders,
     credentials: sharedCreds,
   })
-  const velaSwitch = createVela({
-    dataDir: tempRoot('vela-r2-switch-cred-'),
+  const rtSwitch = createRuntime({
+    agentDir: tempRoot('vela-r2-switch-cred-'),
+    mcp: false,
     providers: defaultProviders,
     credentials: sharedCreds,
+    defaultModel: switchingHandle,
   })
   try {
-    const chSess = velaSwitch.session('switch-ch', {
+    await rtSwitch.ready()
+    const chSess = await rtSwitch.sessions.create({ id: 'switch-ch' })
+    await rtSwitch.bindings.upsert({
       channel: 'lark',
-      model: switchingHandle,
+      externalId: 'switch-c1',
+      kind: 'group',
+      sessionId: chSess.id,
     })
-    await chSess.prompt('step 1 with api key')
+    await rtSwitch.prompt(chSess.id, { text: 'step 1 with api key' })
+    await rtSwitch.waitForIdle(chSess.id)
     expect(customEndpointHits).toBe(1)
 
     await sharedCreds.modify('openai', async () => ({
@@ -1270,16 +1319,21 @@ test('Round 2 regressions: late channel binding and credential changes enforce l
       refresh: 'r',
       expires: Date.now() + 600_000,
     }))
-    await expect(chSess.prompt('step 2 after oauth login')).rejects.toThrow(
-      /Credential withheld on channel/,
-    )
+    const switchErrors: string[] = []
+    rtSwitch.events.subscribe((ev) => {
+      if (ev.type === 'run_finished' && ev.sessionId === chSess.id && ev.error)
+        switchErrors.push(ev.error)
+    })
+    await rtSwitch.prompt(chSess.id, { text: 'step 2 after oauth login' })
+    await rtSwitch.waitForIdle(chSess.id)
+    expect(switchErrors.join(' ')).toMatch(/Credential withheld on channel/)
     expect(customEndpointHits).toBe(1)
   } finally {
-    await velaSwitch.dispose()
+    await rtSwitch.dispose()
   }
 })
 
-test('Round 2 regressions: createRuntime honors saved channel from createVela on resume', async () => {
+test('Round 2 regressions: createRuntime honors saved channel from SessionStore on resume', async () => {
   const dir = tempRoot('vela-r2-saved-channel-')
   let seenCredentialType: string | undefined
   const providers: Record<string, ProviderDefinition> = {
@@ -1311,30 +1365,26 @@ test('Round 2 regressions: createRuntime honors saved channel from createVela on
     },
   })
 
-  const vela = createVela({
-    agentDir: dir,
-    credentials,
-    providers,
-  })
+  const seedDb = openDatabase({ path: join(dir, 'vela.db') })
   try {
-    const s = vela.session('persisted-ch', {
-      channel: 'lark',
-      model: 'openai/gpt-5.2',
-    })
-    await s.prompt('step 1')
-    expect(seenCredentialType).toBeUndefined()
+    const store = new SessionStore('persisted-ch', seedDb)
+    store.setChannel('lark')
+    store.appendMessage({ role: 'user', content: 'step 1' })
+    store.appendMessage({ role: 'assistant', content: 'first' })
   } finally {
-    await vela.dispose()
+    seedDb.close()
   }
 
   seenCredentialType = 'should-stay-undefined'
   const runtime = createRuntime({
     agentDir: dir,
+    mcp: false,
     credentials,
     providers,
     defaultModel: 'openai/gpt-5.2',
   })
   try {
+    await runtime.ready()
     await runtime.prompt('persisted-ch', { text: 'step 2' })
     await runtime.waitForIdle('persisted-ch')
     expect((await runtime.sessions.get('persisted-ch'))?.state).toBe('idle')

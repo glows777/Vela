@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import z from 'zod'
 import { z as z3 } from 'zod/v3'
-import { createVela } from '../../../src/driver/index.ts'
 import {
   fromAiResponseMessage,
   toAiModelMessages,
@@ -14,6 +13,7 @@ import type {
   RuntimeEvent,
   StreamDeltaEvent,
 } from '../../../src/runtime/events.ts'
+import { createRuntime } from '../../../src/runtime-sdk.ts'
 import type { VelaMessage } from '../../../src/shared/messages.ts'
 import {
   createJsonSchema,
@@ -25,6 +25,7 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../../src/testing/core/index.ts'
+import { createTestVela } from '../../../src/testing/core/test-vela.ts'
 
 test('VelaMessage converts to AI SDK wire format and back cleanly', () => {
   const history: VelaMessage[] = [
@@ -194,15 +195,21 @@ test('resuming an SQLite session with an interrupted tool-call reconciles and ca
     }
 
     const model = createFauxModel({ responses: [fauxText('recovered ok')] })
-    const vela = createVela({ cwd: dir, dataDir, model, contextFiles: false })
+    const runtime = createRuntime({
+      agentDir: dataDir,
+      defaultModel: model,
+      contextFiles: [],
+      mcp: false,
+      trustOverride: () => true,
+    })
     try {
-      const session = vela.session('legacy-recover')
-      await session.resume()
-      await session.continueInterrupted()
+      await runtime.ready()
+      await runtime.recover()
+      await runtime.waitForIdle('legacy-recover')
       expect(model.calls).toHaveLength(1)
       expect(JSON.stringify(model.calls[0]!.prompt)).toContain('call-1')
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -227,11 +234,12 @@ test('resuming an SQLite session preserves previously discovered deferred tools'
     }
 
     const model = createFauxModel({ responses: [fauxText('ready')] })
-    const vela = createVela({
-      cwd: dir,
-      dataDir,
-      model,
-      contextFiles: false,
+    const runtime = createRuntime({
+      agentDir: dataDir,
+      defaultModel: model,
+      contextFiles: [],
+      mcp: false,
+      trustOverride: () => true,
       extensions: [
         function ext(api) {
           api.registerTool({
@@ -245,12 +253,12 @@ test('resuming an SQLite session preserves previously discovered deferred tools'
       ],
     })
     try {
-      const session = vela.session('legacy-tools')
-      await session.resume()
-      await session.prompt('use it')
+      await runtime.ready()
+      await runtime.prompt('legacy-tools', { text: 'use it' })
+      await runtime.waitForIdle('legacy-tools')
       expect(model.calls[0]!.tools).toContain('ext_lookup')
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -282,11 +290,17 @@ test('resuming an SQLite session with {type:"file"} image preserves bytes and me
     }
 
     const model = createFauxModel({ responses: [fauxText('still see it')] })
-    const vela = createVela({ cwd: dir, dataDir, model, contextFiles: false })
+    const runtime = createRuntime({
+      agentDir: dataDir,
+      defaultModel: model,
+      contextFiles: [],
+      mcp: false,
+      trustOverride: () => true,
+    })
     try {
-      const session = vela.session('legacy-img')
-      await session.resume()
-      await session.prompt('describe again')
+      await runtime.ready()
+      await runtime.prompt('legacy-img', { text: 'describe again' })
+      await runtime.waitForIdle('legacy-img')
       const userParts = model.calls[0]!.prompt.flatMap((m) =>
         m.role === 'user' ? m.content : [],
       )
@@ -301,7 +315,7 @@ test('resuming an SQLite session with {type:"file"} image preserves bytes and me
         ),
       ).toContain(pngBase64)
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -315,9 +329,12 @@ test('deferred Zod v3 tool preserves parameter names for tool_search discovery',
       fauxText('found'),
     ],
   })
-  const vela = createVela({
-    model,
-    contextFiles: false,
+  const runtime = createRuntime({
+    ephemeral: true,
+    defaultModel: model,
+    contextFiles: [],
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       function ext(api) {
         api.registerTool({
@@ -333,11 +350,13 @@ test('deferred Zod v3 tool preserves parameter names for tool_search discovery',
     ],
   })
   try {
-    const session = vela.session('zod3-discovery')
-    await session.prompt('find zipcode tool')
+    await runtime.ready()
+    await runtime.sessions.create({ id: 'zod3-discovery', kind: 'work' })
+    await runtime.prompt('zod3-discovery', { text: 'find zipcode tool' })
+    await runtime.waitForIdle('zod3-discovery')
     expect(model.calls[1]!.tools).toContain('ext_lookup')
   } finally {
-    await vela.dispose()
+    await runtime.dispose()
   }
 })
 
@@ -347,12 +366,14 @@ test('invalid ModelHandle is rejected cleanly at SDK boundary', async () => {
     provider: 'demo',
     modelId: 'review',
   }
-  const vela = createVela({ model: fake, contextFiles: false })
+  const t = createTestVela({
+    model: fake as never,
+    allowPendingResponses: true,
+  })
   try {
-    const session = vela.session('bad-model')
-    await expect(session.prompt('hi')).rejects.toThrow('Invalid ModelHandle')
+    await expect(t.run('hi')).rejects.toThrow('Invalid ModelHandle')
   } finally {
-    await vela.dispose()
+    await t.cleanup()
   }
 })
 
@@ -436,11 +457,18 @@ test('resuming a transcript with tool-approval-request preserves approval parts 
       seedDb.close()
     }
     const model = createFauxModel({ responses: [fauxText('ok')] })
-    const vela = createVela({ cwd: dir, dataDir, model, contextFiles: false })
+    const runtime = createRuntime({
+      agentDir: dataDir,
+      defaultModel: model,
+      contextFiles: [],
+      mcp: false,
+      trustOverride: () => true,
+    })
     try {
-      const session = vela.session('approval-session')
-      expect(await session.resume()).toBe(true)
-      await session.prompt('follow up')
+      await runtime.ready()
+      expect(await runtime.sessions.get('approval-session')).toBeDefined()
+      await runtime.prompt('approval-session', { text: 'follow up' })
+      await runtime.waitForIdle('approval-session')
       expect(model.calls).toHaveLength(1)
       const approvalPart = model.calls[0]!.prompt.flatMap((m) =>
         m.role === 'tool' ? m.content : [],
@@ -452,7 +480,7 @@ test('resuming a transcript with tool-approval-request preserves approval parts 
         reason: 'ok',
       })
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
     const roundTripped = fromAiResponseMessage({
       role: 'assistant',
@@ -530,11 +558,17 @@ test('resuming a legacy image with provider file reference object preserves stru
       seedDb.close()
     }
     const model = createFauxModel({ responses: [fauxText('still valid')] })
-    const vela = createVela({ cwd: dir, dataDir, model, contextFiles: false })
+    const runtime = createRuntime({
+      agentDir: dataDir,
+      defaultModel: model,
+      contextFiles: [],
+      mcp: false,
+      trustOverride: () => true,
+    })
     try {
-      const session = vela.session('file-ref')
-      await session.resume()
-      await session.prompt('describe')
+      await runtime.ready()
+      await runtime.prompt('file-ref', { text: 'describe' })
+      await runtime.waitForIdle('file-ref')
       expect(model.calls).toHaveLength(1)
       const filePart = model.calls[0]!.prompt.flatMap((m) =>
         m.role === 'user' ? m.content : [],
@@ -547,7 +581,7 @@ test('resuming a legacy image with provider file reference object preserves stru
         reference: { openai: 'file-abc' },
       })
     } finally {
-      await vela.dispose()
+      await runtime.dispose()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

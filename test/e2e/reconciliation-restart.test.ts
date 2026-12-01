@@ -116,14 +116,14 @@ test('SIGKILL restores exact journal output and interrupted sibling once, includ
       },
     ],
   })
-  await t.session.resume()
-  await t.session.continueInterrupted()
+  await t.ready()
+  await t.runtime.recover()
+  await t.runtime.waitForIdle(t.sessionId)
+  const messages = await t.refreshMessages()
   expect(results(records(cwd))).toEqual(repaired)
   expect(await readFile(join(cwd, 'effects.txt'), 'utf8')).toBe('finished\n')
   expect(await readFile(join(cwd, 'started.txt'), 'utf8')).toBe('started\n')
-  expect(
-    t.session.messages.filter((message) => message.role === 'user'),
-  ).toHaveLength(1)
+  expect(messages.filter((message) => message.role === 'user')).toHaveLength(1)
 }, 20_000)
 
 test('a non-safe persisted tool call never replays even when its current declaration is safe', async () => {
@@ -151,8 +151,9 @@ test('a non-safe persisted tool call never replays even when its current declara
       },
     ],
   })
-  await t.session.resume()
-  await t.session.continueInterrupted()
+  await t.ready()
+  await t.runtime.recover()
+  await t.runtime.waitForIdle(t.sessionId)
   expect(executions).toBe(0)
   expect(
     t.model.calls[0]!.toolResults.find((part) => part.toolName === 'probe_wait')
@@ -175,9 +176,10 @@ test('restarting after a hosted search does not invent a local interrupted resul
       },
     ],
   })
-  await t.session.resume()
-  expect(JSON.stringify(t.session.messages)).toContain('hosted-search-1')
-  await t.session.continueInterrupted()
+  await t.ready()
+  expect(JSON.stringify(await t.refreshMessages())).toContain('hosted-search-1')
+  await t.runtime.recover()
+  await t.runtime.waitForIdle(t.sessionId)
   expect(
     results(records(cwd)).some((part) => part.toolCallId === 'hosted-search-1'),
   ).toBe(false)

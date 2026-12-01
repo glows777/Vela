@@ -18,7 +18,7 @@ import {
 } from '../../../../test/support/vela.ts'
 import { openDatabase, savedTrust, saveTrust } from '../../src/db/index.ts'
 import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
-import { createVela, loadConfig } from '../../src/driver/index.ts'
+import { loadConfig } from '../../src/driver/index.ts'
 import { environment } from '../../src/driver/prompt/index.ts'
 import {
   canonicalEnvironmentPath,
@@ -164,26 +164,34 @@ test('R2-P1-1: opening session on day 1 and prompting on day 2 preserves day 1 c
   dirs.push(dir)
   try {
     pin('2026-10-11T23:30:00')
-    const first = createVela({
-      cwd: dir.path,
-      dataDir: join(dir.path, 'data'),
-      model: createFauxModel({ responses: [fauxText('ok')] }),
+    const first = createRuntime({
+      agentDir: join(dir.path, 'data'),
+      defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
+      mcp: false,
+      trustOverride: () => true,
     })
-    const s = first.session('date-span')
+    await first.ready()
+    await first.sessions.create({
+      id: 'date-span',
+      location: { environment: 'local', cwd: dir.path },
+    })
 
     pin('2026-10-12T00:30:00')
-    await s.prompt('hi')
+    await first.prompt('date-span', { text: 'hi' })
+    await first.waitForIdle('date-span')
     await first.dispose()
 
     const resumedModel = createFauxModel({ responses: [fauxText('again')] })
-    const second = createVela({
-      cwd: dir.path,
-      dataDir: join(dir.path, 'data'),
-      model: resumedModel,
+    const second = createRuntime({
+      agentDir: join(dir.path, 'data'),
+      defaultModel: resumedModel,
+      mcp: false,
+      trustOverride: () => true,
     })
-    const rs = second.session('date-span')
-    expect(await rs.resume()).toBe(true)
-    await rs.prompt('second')
+    await second.ready()
+    expect(await second.sessions.get('date-span')).toBeDefined()
+    await second.prompt('date-span', { text: 'second' })
+    await second.waitForIdle('date-span')
     expect(resumedModel.calls[0]!.system).toContain(
       '\nCurrent date: 2026-10-11\n',
     )
@@ -222,10 +230,11 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
       fauxText('loaded'),
     ],
   })
-  const v1 = createVela({
-    cwd: dir.path,
-    dataDir: join(dir.path, 'data'),
-    model: m1,
+  const v1 = createRuntime({
+    agentDir: join(dir.path, 'data'),
+    defaultModel: m1,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       mcp({
         servers: { sample: { command: 'unused' } },
@@ -233,15 +242,22 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
       }),
     ],
   })
-  await v1.session('s-res').prompt('load it')
+  await v1.ready()
+  await v1.sessions.create({
+    id: 's-res',
+    location: { environment: 'local', cwd: dir.path },
+  })
+  await v1.prompt('s-res', { text: 'load it' })
+  await v1.waitForIdle('s-res')
   await v1.dispose()
 
   delayConnect = true
   const m2 = createFauxModel({ responses: [fauxText('resumed-ok')] })
-  const v2 = createVela({
-    cwd: dir.path,
-    dataDir: join(dir.path, 'data'),
-    model: m2,
+  const v2 = createRuntime({
+    agentDir: join(dir.path, 'data'),
+    defaultModel: m2,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       mcp({
         servers: { sample: { command: 'unused' } },
@@ -249,9 +265,10 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
       }),
     ],
   })
-  const s2 = v2.session('s-res')
-  expect(await s2.resume()).toBe(true)
-  const promptTask = s2.prompt('after resume')
+  await v2.ready()
+  expect(await v2.sessions.get('s-res')).toBeDefined()
+  await v2.prompt('s-res', { text: 'after resume' })
+  const promptTask = v2.waitForIdle('s-res')
   for (let i = 0; i < 50 && !releaseConnect; i++) await Bun.sleep(5)
   releaseConnect()
   await promptTask
@@ -277,9 +294,15 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
     await server.connect(side)
     return client
   }
+  const orderAgentDir = join(dir.path, 'order-agent')
+  mkdirSync(orderAgentDir, { recursive: true })
   const orderM1 = createFauxModel({ responses: [fauxText('first')] })
-  const orderV1 = createVela({
-    model: orderM1,
+  const orderV1 = createRuntime({
+    agentDir: orderAgentDir,
+    ephemeralSessions: true,
+    defaultModel: orderM1,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       mcp({
         pool,
@@ -291,8 +314,10 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
       }),
     ],
   })
-  const orderS1 = orderV1.session()
-  const p1 = orderS1.prompt('one')
+  await orderV1.ready()
+  const orderS1 = await orderV1.sessions.create({ kind: 'work' })
+  await orderV1.prompt(orderS1.id, { text: 'one' })
+  const p1 = orderV1.waitForIdle(orderS1.id)
   for (let i = 0; i < 50 && !releaseA; i++) await Bun.sleep(5)
   releaseA()
   await p1
@@ -300,8 +325,12 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
 
   await orderV1.dispose()
   const orderM2 = createFauxModel({ responses: [fauxText('second')] })
-  const orderV2 = createVela({
-    model: orderM2,
+  const orderV2 = createRuntime({
+    agentDir: orderAgentDir,
+    ephemeralSessions: true,
+    defaultModel: orderM2,
+    mcp: false,
+    trustOverride: () => true,
     extensions: [
       mcp({
         pool,
@@ -313,7 +342,10 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
       }),
     ],
   })
-  await orderV2.session().prompt('two')
+  await orderV2.ready()
+  const orderS2 = await orderV2.sessions.create({ kind: 'work' })
+  await orderV2.prompt(orderS2.id, { text: 'two' })
+  await orderV2.waitForIdle(orderS2.id)
   expect(orderM2.calls[0]!.tools).toEqual(firstTools)
   await orderV2.dispose()
   await pool.dispose()

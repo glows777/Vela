@@ -1,10 +1,8 @@
 import type { SessionTreeEvent, TreePreparation } from '../extensions/events.ts'
-import type { ForkResult } from './deps.ts'
 import type { BranchSummaryEntry, SessionEntry } from './entries.ts'
 import { messageText } from './entries.ts'
 import type { SessionStore } from './index.ts'
-import type { NavigateTreeOptions, SessionOptions } from './options.ts'
-import { newSessionId } from './session-id.ts'
+import type { NavigateTreeOptions } from './options.ts'
 
 export function forkPoint(
   store: SessionStore,
@@ -22,35 +20,6 @@ export function forkPoint(
     selectedText = messageText(entry.message.content)
   }
   return { leafId, selectedText }
-}
-
-export async function copyFork<
-  S extends {
-    store: SessionStore
-    close(): Promise<void>
-    seedFrom(parent: S, branch: SessionEntry[]): Promise<void>
-  },
->(
-  parent: S,
-  point: ReturnType<typeof forkPoint>,
-  sessionId: string | undefined,
-  open: (id: string, options: SessionOptions) => S,
-  options: SessionOptions,
-): Promise<ForkResult<S>> {
-  const { leafId, selectedText } = point
-  const branch = leafId === null ? [] : parent.store.getBranch(leafId)
-  const session = open(sessionId ?? newSessionId(), options)
-  try {
-    await session.seedFrom(parent, branch)
-  } catch (error) {
-    await session.close()
-    throw error
-  }
-  return {
-    cancelled: false,
-    session,
-    ...(selectedText === undefined ? {} : { selectedText }),
-  }
 }
 
 export function cloneLeaf(store: SessionStore): string {

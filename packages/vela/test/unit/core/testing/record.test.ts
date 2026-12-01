@@ -8,7 +8,7 @@ import {
   tempDir,
 } from '@glows777/vela/testing'
 import { generateText } from 'ai'
-import type { VelaEvent } from '../../../../src/driver/index.ts'
+import type { RuntimeEvent } from '../../../../src/runtime-sdk-types.ts'
 import {
   createFauxModel,
   type FauxScenario,
@@ -32,23 +32,23 @@ async function record(
   const path = join(dir.path, 'scenario.json')
   const recorder = recordModel(createFauxModel(responses), { path })
   const t = createTestVela({ model: recorder.model, files })
-  t.vela.subscribe((event) => {
-    if (event.type === 'agent_start') recorder.addInput(event.input)
+  let currentInput = ''
+  t.runtime.events.subscribe((event) => {
+    if (event.type === 'run_started') recorder.addInput(currentInput)
   })
-  for (const input of inputs) await t.run(input).catch(() => {})
+  for (const input of inputs) {
+    currentInput = input
+    await t.run(input).catch(() => {})
+  }
   await recorder.flush()
   const scenario = (await Bun.file(path).json()) as FauxScenario
   return { t, path, scenario, dir }
 }
 
-const shape = (events: VelaEvent[]) =>
-  events
-    .filter((e) => e.type !== 'usage')
-    .map((e) =>
-      e.type === 'tool_execution_start'
-        ? `tool_execution_start:${e.toolName}`
-        : e.type,
-    )
+const shape = (events: RuntimeEvent[]) =>
+  events.map((e) =>
+    e.type === 'tool_started' ? `tool_started:${e.toolName}` : e.type,
+  )
 
 test('a recorded session replays offline with the same events and answers', async () => {
   const files = { 'notes.txt': 'remember the milk' }
@@ -124,7 +124,7 @@ test('an aborted request is recorded as hang', async () => {
     const t = createTestVela({ model: recorder.model })
     const running = t.run('Wait')
     while (!t.streamedText()) await Bun.sleep(1)
-    t.session.abort()
+    await t.runtime.stop(t.sessionId)
     await running.catch(() => {})
     await recorder.flush()
     expect(recorder.scenario().responses).toEqual([

@@ -4,8 +4,6 @@ import {
   type InteractiveOptions,
 } from '../../packages/vela/src/cli/interactive.ts'
 import type { VelaRuntime } from '../../packages/vela/src/runtime-sdk-types.ts'
-import type { Vela } from './compat-vela.ts'
-import { legacyVelaAsRuntime } from './legacy-vela-runtime.ts'
 
 /** Fake implementation of pi-tui's Terminal interface: writes nothing and sends keys straight to the TUI. */
 class FakeTerminal implements Terminal {
@@ -64,7 +62,9 @@ export async function stopTuis(): Promise<void> {
   await Promise.all(started.splice(0).map((mode) => mode.shutdown()))
 }
 
-function isRuntime(target: Vela | VelaRuntime): target is VelaRuntime {
+type TuiTarget = VelaRuntime | { runtime: VelaRuntime; cwd: string }
+
+function isRuntime(target: TuiTarget): target is VelaRuntime {
   return 'events' in target && 'sessions' in target && 'agentDir' in target
 }
 
@@ -72,7 +72,7 @@ function isRuntime(target: Vela | VelaRuntime): target is VelaRuntime {
  * Starts interactive mode in a fake terminal.
  */
 export async function startTui(
-  target: Vela | VelaRuntime,
+  target: TuiTarget,
   options: {
     cwd?: string
     sessionId?: string
@@ -90,9 +90,7 @@ export async function startTui(
     agentDir?: string
   } = {},
 ) {
-  const runtime = isRuntime(target)
-    ? target
-    : legacyVelaAsRuntime(target).runtime
+  const runtime = isRuntime(target) ? target : target.runtime
   const cwd = options.cwd ?? (isRuntime(target) ? process.cwd() : target.cwd)
   const terminal = new FakeTerminal()
   let exited = false
