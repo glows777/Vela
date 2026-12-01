@@ -172,7 +172,7 @@ export function createRuntimeControl(
     )
     if (!row) throw new Error(`Session ${sessionId} not found`)
     const store = new SessionStore(sessionId, state.db, {
-      blobsDir: state.options.blobs.rootDir,
+      blobsDir: () => state.options.blobs.rootDir,
       logger: state.logger,
     })
     const saved = await store.loadSaved()

@@ -107,7 +107,7 @@ export class VelaRuntimeEngine {
   private readonly stoppingSessions = new Map<string, number>()
   private readonly inFlightDeliveries = new Set<string>()
   private readonly activeOwners = new Set<string>()
-  private readonly transientBlobDir?: string
+  private transientBlobDir?: string
   private readonly onRestartSession?: (sid: string) => Promise<void> | void
   private readonly trySteerInboxEvent?: VelaRuntimeEngineOptions['trySteerInboxEvent']
   private nextWakeTimer: ReturnType<typeof setTimeout> | undefined
@@ -121,8 +121,7 @@ export class VelaRuntimeEngine {
     this.onRestartSession = options.onRestartSession
     this.trySteerInboxEvent = options.trySteerInboxEvent
     if (options.db.path === ':memory:') {
-      this.transientBlobDir = mkdtempSync(join(tmpdir(), 'vela-blobs-'))
-      this.blobs = new BlobStore(this.db, join(this.transientBlobDir, 'blobs'))
+      this.blobs = new BlobStore(this.db, () => this.transientBlobsRoot())
     } else {
       this.blobs = new BlobStore(this.db, join(this.agentDir, 'blobs'))
     }
@@ -646,6 +645,12 @@ export class VelaRuntimeEngine {
       }
       if (!waitedBackground || this.activeWorkers.size === 0) break
     }
+  }
+
+  /** Creates the in-memory DB's transient blobs root on the first blob write; `undefined` until then. */
+  private transientBlobsRoot(): string {
+    this.transientBlobDir ??= mkdtempSync(join(tmpdir(), 'vela-blobs-'))
+    return join(this.transientBlobDir, 'blobs')
   }
 
   async dispose(): Promise<void> {

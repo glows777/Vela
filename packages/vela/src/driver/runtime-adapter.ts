@@ -221,7 +221,7 @@ export function createVelaAgentDriver(
 
     try {
       const activeStore = new SessionStore(request.sessionId, options.db, {
-        blobsDir: options.blobs.rootDir,
+        blobsDir: () => options.blobs.rootDir,
         logger,
       })
       store = activeStore
