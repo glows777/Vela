@@ -790,7 +790,7 @@ test('the startup banner scrolls with the transcript and comes back on PageUp', 
     .concat('- THE END')
     .join('\n')
   const t = createTestVela({ responses: [fauxText(answer)] })
-  const tui = await startTui(t.vela)
+  const tui = await startTui(t)
   await tui.started
   // The banner is the transcript's first block, so it opens on screen like a pinned header did
   await tui.viewportUntil('Vela v')
