@@ -15,6 +15,7 @@ import {
   type FinishedRunsPatch,
   type LiveStreamState,
   stripCommittedStreamTurn,
+  visibleStream,
 } from '../src/renderer/session/stream-state.ts'
 import {
   applyChannelEventState,
@@ -578,6 +579,49 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
     ],
   )
   expect(suffixPreserved['lark-g']?.text).toBe('passed')
+
+  // The view derives the live turn from the committed messages too, so a commit that lands before
+  // the stream is cleared (a hydration replay, a message event) cannot render the answer twice.
+  const committed = [
+    {
+      id: 'm-u2',
+      sessionId: 'lark-g',
+      role: 'user' as const,
+      text: 'Can the group still answer?',
+      createdAt: '2026-11-29T10:00:02.000Z',
+    },
+    {
+      id: 'm-a2',
+      sessionId: 'lark-g',
+      role: 'assistant' as const,
+      text: 'Group answer after cancel.',
+      createdAt: '2026-11-29T10:00:03.000Z',
+    },
+  ]
+  const streaming = {
+    'lark-g': {
+      channel: 'lark' as const,
+      runId: 'r-g2',
+      text: 'Group answer after cancel.',
+      thinking: '',
+      thinkingActive: false,
+      tools: [],
+    },
+  }
+  expect(visibleStream(streaming, 'lark-g', committed)?.text).toBe('')
+  // A new question starts a new turn: the live text stays until it is committed.
+  expect(
+    visibleStream(streaming, 'lark-g', [
+      ...committed,
+      {
+        id: 'm-u3',
+        sessionId: 'lark-g',
+        role: 'user',
+        text: 'Next question?',
+        createdAt: '2026-11-29T10:00:04.000Z',
+      },
+    ])?.text,
+  ).toBe('Group answer after cancel.')
 
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
