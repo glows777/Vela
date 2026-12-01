@@ -17,6 +17,12 @@ export type LiveStreamState = {
   tools: LiveToolState[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
+  /**
+   * Set when the host replayed a running run's buffered deltas (`run_started` with `reset`), so the
+   * text can restate a step that is already committed. A normal commit clears the Local buffer, so
+   * anything streamed after one is new text.
+   */
+  replayed?: boolean
 }
 
 export type LiveMessagesPatch = Record<string, Message[]>
@@ -152,7 +158,10 @@ export function applyStreamEvent(params: {
     return {
       streams: {
         ...streams,
-        [sessionId]: emptyStream(event.runId, streamChannel),
+        [sessionId]: {
+          ...emptyStream(event.runId, streamChannel),
+          ...(event.reset ? { replayed: true } : {}),
+        },
       },
       messages,
       finishedRuns,
@@ -437,7 +446,13 @@ export function stripCommittedStreamTurn(
     trimmedStream === currentTurnCommitted.at(-1)
   ) {
     remainingText = ''
-  } else if (trimmedStream.startsWith(`${combinedCommitted}\n`)) {
+  } else if (
+    // Lark keeps a step's text in the buffer until a read commits it, and a replay restates what
+    // was committed; a Local run clears the buffer on commit, so text streamed after that is a new
+    // step even when it happens to open with the words of the previous one.
+    (cur.channel === 'lark' || cur.replayed) &&
+    trimmedStream.startsWith(`${combinedCommitted}\n`)
+  ) {
     remainingText = trimmedStream.slice(combinedCommitted.length).trimStart()
   } else {
     return streams

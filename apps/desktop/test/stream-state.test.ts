@@ -681,6 +681,47 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
     ])?.text,
   ).toBe('Second answer')
 
+  // A Local run commits a step, runs a tool, then streams the next step, which may happen to open
+  // with the words of the committed one. `message_committed` already emptied the buffer, so this is
+  // new text and must reach the screen whole (PR #623 review).
+  const nextStep = {
+    'local-1': {
+      channel: 'local' as const,
+      runId: 'r-local',
+      text: 'Status:\nAll checks passed.',
+      thinking: '',
+      thinkingActive: false,
+      tools: [],
+    },
+  }
+  expect(
+    visibleStream(nextStep, 'local-1', [
+      {
+        id: 'l-a1',
+        sessionId: 'local-1',
+        role: 'assistant' as const,
+        text: 'Status:',
+        createdAt: '2026-11-29T10:00:06.000Z',
+      },
+    ])?.text,
+  ).toBe('Status:\nAll checks passed.')
+  // A replayed run restates what was committed, so there the repeated prefix comes off.
+  expect(
+    visibleStream(
+      { 'local-1': { ...nextStep['local-1'], replayed: true } },
+      'local-1',
+      [
+        {
+          id: 'l-a1',
+          sessionId: 'local-1',
+          role: 'assistant' as const,
+          text: 'Status:',
+          createdAt: '2026-11-29T10:00:06.000Z',
+        },
+      ],
+    )?.text,
+  ).toBe('All checks passed.')
+
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
     [
