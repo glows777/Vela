@@ -12,7 +12,7 @@ import type { ExtensionSession } from './extensions/types.ts'
 import type { MemoryDream } from './memory/dream.ts'
 import type { ModelMessage } from './messages.ts'
 import type { RuntimeBackgroundController } from './runtime-background.ts'
-import type { RuntimeExtensionHost } from './runtime-extensions.ts'
+import { RuntimeExtensionHost } from './runtime-extensions.ts'
 import type { TrustedRuntimeResources } from './runtime-resources.ts'
 import type {
   ActiveRunMeta,
@@ -76,6 +76,8 @@ export interface DriverSharedState {
   activeAbort: Map<string, AbortController>
   activeSteering: Map<string, ModelMessage[]>
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
+  activeSteeringRun: Map<string, { runId: string; projectId: string | null }>
+  pendingSteerAttaches: Map<string, Set<Promise<void>>>
   activeRunMeta: Map<string, ActiveRunMeta>
   sessionBackgrounds: Map<string, RuntimeBackgroundController>
   activeBash: Map<string, AbortController>
@@ -144,6 +146,68 @@ export function withSessionRunnerLock<T>(
   return next
 }
 
+export function createDriverSharedState(params: {
+  options: VelaAgentDriverOptions
+  logger: VelaLogger
+  models: ModelRegistry
+  memoryRegistry: MemoryRegistry
+}): DriverSharedState {
+  const { options, logger, models, memoryRegistry } = params
+  return {
+    options,
+    db: options.db,
+    logger,
+    models,
+    registrations: options.registrations,
+    rawConfigProviders: options.rawConfigProviders,
+    memoryRegistry,
+    extHost: new RuntimeExtensionHost({
+      agentDir: options.agentDir,
+      models,
+      logger,
+      onBeforeImport: options.onBeforeExtensionImport,
+    }),
+    reloadable: {
+      defaultModel: options.defaultModel,
+      defaultThinkingLevel: options.defaultThinkingLevel,
+      providers: options.providers,
+      rawConfigProviders: options.rawConfigProviders,
+      shellPath: options.shellPath,
+      limits: options.limits,
+      defaultTools: options.defaultTools,
+      extensionConfig: options.extensionConfig,
+      extensions: options.extensions,
+      enabledModels: options.enabledModels,
+      githubRepositories: options.githubRepositories,
+      dreamEnabled: options.dreamEnabled,
+      autoCompaction: options.autoCompaction,
+      offline: options.offline ?? false,
+    },
+    sessionOverrides: new Map(),
+    specialModels: new Map(),
+    specialModelSources: new Map(),
+    sessionRunners: new Map(),
+    sessionRunnerLocks: new Map(),
+    sessionActiveTools: new Map(),
+    sessionResourceSnapshots: new Map(),
+    activeAbort: new Map(),
+    activeSteering: new Map(),
+    activeSteeringInboxIds: new WeakMap(),
+    activeSteeringRun: new Map(),
+    pendingSteerAttaches: new Map(),
+    activeRunMeta: new Map(),
+    sessionBackgrounds: new Map(),
+    activeBash: new Map(),
+    activeBashPromises: new Set(),
+    activeDreams: new Map(),
+    pendingDreamTasks: new Set(),
+    activeMcpLeases: new Set(),
+    activeTurns: new Set(),
+    disposeController: new AbortController(),
+    disposed: false,
+  }
+}
+
 export async function disposeDriverSharedState(
   state: DriverSharedState,
 ): Promise<void> {
@@ -159,6 +223,12 @@ export async function disposeDriverSharedState(
     controller.abort(new DOMException('Driver disposed', 'AbortError'))
   }
   await Promise.allSettled([...state.activeTurns])
+  const pendingAttaches = [...state.pendingSteerAttaches.values()].flatMap(
+    (set) => [...set],
+  )
+  await Promise.allSettled(pendingAttaches)
+  state.pendingSteerAttaches.clear()
+  state.activeSteeringRun.clear()
   await Promise.allSettled([...state.activeBashPromises])
   await Promise.allSettled(
     [...state.activeDreams.values()].map((d) => d.stop()),

@@ -107,7 +107,13 @@ if (args.daemon) {
     }
   }
   if (args.daemon === 'start') {
-    const hello = await startDaemon({ agentDir, hostEnv: env })
+    const hello = await startDaemon({ agentDir, hostEnv: env }).catch(
+      (error: unknown) => {
+        // The launcher's error already carries the daemon's own startup message (bad config, etc.)
+        console.error(errorMessage(error))
+        process.exit(1)
+      },
+    )
     await writeStdout(
       `Vela daemon running (pid ${hello.pid}, socket ${hello.socketPath})\n`,
     )

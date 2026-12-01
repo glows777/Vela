@@ -671,14 +671,18 @@ export class SessionStore {
   appendCustomMessage(
     message: ModelMessage & { role: 'user' },
     info: CustomMessageInfo,
+    extra: { runId?: string } = {},
   ): CustomMessageEntry {
-    const entry = this.append<CustomMessageEntry>({
-      type: 'custom_message',
-      customType: info.customType,
-      content: message.content,
-      display: info.display,
-      ...(info.details === undefined ? {} : { details: info.details }),
-    })
+    const entry = this.append<CustomMessageEntry>(
+      {
+        type: 'custom_message',
+        customType: info.customType,
+        content: message.content,
+        display: info.display,
+        ...(info.details === undefined ? {} : { details: info.details }),
+      },
+      extra,
+    )
     this.ids.set(message, entry.id)
     return entry
   }

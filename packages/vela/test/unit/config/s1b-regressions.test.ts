@@ -648,7 +648,7 @@ test('R1 #9: trusted legacy project config triggers trust and errors clearly; de
   expect(projectTrustRequired(cwd, agentDir)).toBe(true)
   expect(() => loadConfig({ cwd, agentDir, trusted: false })).not.toThrow()
   expect(() => loadConfig({ cwd, agentDir, trusted: true })).toThrow(
-    'found legacy config file(s)',
+    /found legacy config file\(s\).*docs\/upgrading\.md/,
   )
   await expect(
     loadProjectSettings(createLocalExecutionEnv({ cwd }), {
@@ -656,7 +656,7 @@ test('R1 #9: trusted legacy project config triggers trust and errors clearly; de
       trusted: true,
       agentDir,
     }),
-  ).rejects.toThrow('found legacy config file(s)')
+  ).rejects.toThrow(/found legacy config file\(s\).*docs\/upgrading\.md/)
 
   writeFileSync(
     join(cwd, '.vela', 'config.json'),

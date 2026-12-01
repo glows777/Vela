@@ -336,6 +336,7 @@ export class VelaRuntimeEngine {
       blobs: this.blobs,
       drivers: this.drivers,
       activeWorkers: this.activeWorkers,
+      isStoppingSession: (sid) => (this.stoppingSessions.get(sid) ?? 0) > 0,
       submitPrompt: (input) => this.submitPrompt(input),
       sessionId,
       text,
