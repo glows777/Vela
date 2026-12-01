@@ -65,7 +65,7 @@ const BUSY =
 
 /**
  * Interactive mode (TUI, like pi's interactive mode): pi-tui provides components and rendering.
- * Layout: header -> chat log -> queued messages -> status line -> editor -> footer.
+ * Layout: the transcript (banner, chat log, queued messages, status line) over the editor and footer.
  */
 export async function runInteractive(
   options: InteractiveOptions,
@@ -97,7 +97,7 @@ export class InteractiveMode {
   private refreshCompletion?: () => void
   private session?: CliSessionClient
 
-  private readonly header = new Container()
+  private readonly banner = new Container()
   private readonly transcript = new Container()
   private readonly log = new ChatLog(() => this.tui.requestRender())
   private readonly pendingBash = new Container()
@@ -132,7 +132,6 @@ export class InteractiveMode {
     this.footer = new Footer(options.cwd, () => this.session)
     this.tui = createInteractiveTui(
       this.terminal,
-      this.header,
       this.transcript,
       this.editorArea,
       this.footer,
@@ -141,6 +140,7 @@ export class InteractiveMode {
     this.dispatch = createCliDispatcher(this.runtime)
     this.statusLine = new StatusLine(this.tui, this.status)
     for (const child of [
+      this.banner,
       this.log.container,
       this.pendingBash,
       this.pending,
@@ -316,11 +316,11 @@ export class InteractiveMode {
           options.setupTarget === 'lark'
             ? await larkSetup(wizardHost)
             : await setupWizard(wizardHost)
-        if (!this.shuttingDown) this.renderHeader(saved || modelOk)
+        if (!this.shuttingDown) this.renderBanner(saved || modelOk)
       } catch (error) {
         if (this.shuttingDown) return
         this.addNotice(`Setup failed: ${errorMessage(error)}`, 'error')
-        this.renderHeader(modelOk)
+        this.renderBanner(modelOk)
       }
       if (options.setupOnly) {
         await this.shutdown()
@@ -370,7 +370,7 @@ export class InteractiveMode {
       )
       if (contextFiles) this.addNotice(`[context] ${contextFiles}`)
     }
-    this.renderHeader(modelOk || setupNext)
+    this.renderBanner(modelOk || setupNext)
     if (resumed) {
       this.renderHistory(inspection.branch)
       this.addNotice(
@@ -430,9 +430,10 @@ export class InteractiveMode {
     this.statusLine.stop()
   }
 
-  private renderHeader(modelOk: boolean): void {
+  /** Rebuild the banner, the transcript's first block: a session switch shows the new id and a model change drops the warning. */
+  private renderBanner(modelOk: boolean): void {
     if (!this.session) return
-    this.header.clear()
+    this.banner.clear()
     const lines = [
       `${theme.bold('Vela')} ${theme.fg('dim', headerSessionLabel(this.session.id))}`,
       theme.fg(
@@ -447,8 +448,8 @@ export class InteractiveMode {
           'No model available: pick one with /model provider/id',
         ),
       )
-    this.header.addChild(new Spacer(1))
-    this.header.addChild(new StartupHeader(() => lines, this.tui))
+    this.banner.addChild(new Spacer(1))
+    this.banner.addChild(new StartupHeader(() => lines, this.tui))
   }
 
   private renderHistory(branch: SessionEntry[]): void {
@@ -670,7 +671,7 @@ export class InteractiveMode {
       options: this.options,
       addNotice: this.addNotice.bind(this),
       dialog: this.dialog.bind(this),
-      renderHeader: this.renderHeader.bind(this),
+      renderBanner: this.renderBanner.bind(this),
       updateBorder: this.updateBorder.bind(this),
     }
   }
@@ -687,7 +688,7 @@ export class InteractiveMode {
       select: this.select.bind(this),
       input: this.input.bind(this),
       addNotice: this.addNotice.bind(this),
-      renderHeader: this.renderHeader.bind(this),
+      renderBanner: this.renderBanner.bind(this),
     }
   }
 

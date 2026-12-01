@@ -51,6 +51,8 @@ export const KEYS = {
   ctrlL: '\x0c',
   ctrlO: '\x0f',
   ctrlP: '\x10',
+  ctrlEnd: '\x1b[8^',
+  pageUp: '\x1b[5~',
 }
 
 const started: InteractiveMode[] = []
@@ -121,21 +123,26 @@ export async function startTui(
   started.push(mode)
   const ready = mode.start()
   const app = mode as unknown as {
-    header: { render(width: number): string[] }
     transcript: { render(width: number): string[] }
     editorArea: { render(width: number): string[] }
     footer: { render(width: number): string[] }
   }
-  const screen = () =>
+  const lines = () =>
     [
-      ...app.header.render(terminal.columns),
       ...app.transcript.render(terminal.columns),
       ...app.editorArea.render(terminal.columns),
       ...app.footer.render(terminal.columns),
       ...(mode.tui.hasOverlay() ? mode.tui.getScreenLines() : []),
-    ]
+    ].map((line) => stripTerminalSequences(line).trimEnd())
+  const screen = () => lines().join('\n')
+  /**
+   * The rows of the last rendered frame: what the viewport actually shows. `screen()` renders every
+   * component regardless of the viewport, so it cannot tell whether a line has scrolled out of view.
+   */
+  const viewport = () =>
+    mode.tui
+      .getScreenLines()
       .map((line) => stripTerminalSequences(line).trimEnd())
-      .join('\n')
   const until = async (
     condition: string | (() => boolean),
     timeoutMs = 2000,
@@ -153,11 +160,34 @@ export async function startTui(
       await Bun.sleep(1)
     }
   }
+  /** Wait for a rendered frame (not a component render) to reach `condition`. */
+  const viewportUntil = async (
+    condition: string | ((rows: string[]) => boolean),
+    timeoutMs = 2000,
+  ) => {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const rows = viewport()
+      const check =
+        typeof condition === 'string'
+          ? rows.join('\n').includes(condition)
+          : condition(rows)
+      if (check) return
+      if (Date.now() > deadline)
+        throw new Error(
+          `Timed out waiting for the viewport: ${typeof condition === 'string' ? condition : 'condition'}\n${rows.join('\n')}`,
+        )
+      mode.tui.requestRender()
+      await Bun.sleep(2)
+    }
+  }
   return {
     mode,
     terminal,
     started: ready,
     screen,
+    viewport,
+    viewportUntil,
     until,
     exited: () => exited,
     submit: (text: string) => {

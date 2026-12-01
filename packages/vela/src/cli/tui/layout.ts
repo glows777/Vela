@@ -7,9 +7,13 @@ import {
 } from '@earendil-works/pi-tui'
 import { theme } from './theme.ts'
 
+/**
+ * The alt-screen layout: the transcript scrolls in the space the dock leaves, and everything below it
+ * (editor, footer) stays put. The startup banner is the transcript's first block, so it scrolls away
+ * with the conversation instead of holding a row of its own above it.
+ */
 export function createInteractiveTui(
   terminal: Terminal,
-  header: Component,
   transcript: Component,
   editorArea: Component,
   footer: Component,
@@ -25,7 +29,6 @@ export function createInteractiveTui(
   })
   tui.setLayoutRoot(
     new VStack([
-      { component: header, basis: 'auto', shrink: 0, minSize: 1 },
       { component: transcriptView, basis: 0, grow: 1, minSize: 1 },
       { component: editorArea, basis: 'auto', shrink: 1, minSize: 1 },
       { component: footer, basis: 'auto', shrink: 1, minSize: 1 },

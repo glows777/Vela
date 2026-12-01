@@ -42,6 +42,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Changed
 
+- **CLI TUI: the startup banner scrolls with the transcript:** ([#615](https://github.com/glows777/Vela/issues/615)) The banner (Vela's mark, the version and session line, the key hints and the no-model warning) is now the transcript's first block instead of a fixed row above it, so a long conversation scrolls it out of view and PageUp brings it back, while the editor and footer stay docked — the layout Claude Code's fullscreen renderer uses.
+
 - **Post-S3 runtime, driver, MCP, SDK, and docs hardening (`S3-fix`):** ([#591](https://github.com/glows777/Vela/issues/591), [#534](https://github.com/glows777/Vela/issues/534))
   - `createRuntime()` keeps `hostEnv` defaulting to `{}` in both normal and ephemeral modes (pass `hostEnv: process.env` explicitly to opt in) and loads owner `<agentDir>/config.json` (`model`, `thinkingLevel`, `limits`, `web`, `memory.dream`, `environments`, `providers`, `mcpServers`) when `ephemeral` is not set, while `ephemeral: true` isolates completely from disk `config.json`, `auth.json`, and user `mcpServers` unless explicitly supplied.
   - Exported the full set of public Runtime contract types (`AgentDriverCapabilities`, `ApprovalStatus`, `DriverInboxItem`, `DriverTerminalOutcome`, `DriverTurnRequest`, `DriverTurnResult`, `EnvironmentRegistry`, `EnvironmentRegistryOptions`, `RunTrigger`, `SessionKind`, `SessionState`) from `@glows777/vela`.

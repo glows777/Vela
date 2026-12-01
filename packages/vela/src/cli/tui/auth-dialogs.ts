@@ -11,7 +11,7 @@ interface AuthHost extends DialogHost {
   runtime: VelaRuntime
   options: { openBrowser?: (url: string) => void; loginOptions?: LoginOptions }
   addNotice(text: string, level?: 'info' | 'warning' | 'error' | 'dim'): void
-  renderHeader(modelOk: boolean): void
+  renderBanner(modelOk: boolean): void
 }
 
 /** `/login [provider]` (like pi): pick a provider and a method, then run its sign-in or ask for an API key */
@@ -90,7 +90,7 @@ export async function loginCommand(
   } finally {
     controller.abort()
   }
-  host.renderHeader(true)
+  host.renderBanner(true)
 }
 
 async function authPrompt(
@@ -181,5 +181,5 @@ export async function logoutCommand(
   } catch (error) {
     host.addNotice(errorMessage(error), 'error')
   }
-  host.renderHeader(true)
+  host.renderBanner(true)
 }
