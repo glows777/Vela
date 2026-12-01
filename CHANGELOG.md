@@ -119,6 +119,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- **Desktop: a Local answer no longer flashes twice either.** ([#622](https://github.com/glows777/Vela/issues/622)) The render-time rule from #619 now applies to every channel: the packaged app hydrates a running run by replaying its buffered deltas, which can restate an answer the session already committed, and the project page drew both the message and the live turn until the run ended — for Local sessions too, not only Lark groups. `desktop:verify` also prints the renderer errors it collected when a step fails, instead of leaving a bare 30 s timeout.
+
 - **Desktop: a Lark group answer no longer flashes twice, and the desktop verification driver waits out a cold Electron start.** ([#619](https://github.com/glows777/Vela/issues/619)) The live turn is now derived from the session's committed messages at render time (`visibleStream`), so whichever event commits an answer first — a history read, a hydration replay, or a run's committed message — the project chat and session view cannot draw it as both a message and a live turn. The journey waiter polls for Electron's first window for up to 90 s instead of a single 30 s `waitForEvent('page')`.
 
 - **Post-S4 runtime, packaging, CLI/Desktop approval & routine consolidation:** ([#534](https://github.com/glows777/Vela/issues/534))

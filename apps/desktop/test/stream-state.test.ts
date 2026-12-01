@@ -24,6 +24,124 @@ import {
 } from '../src/renderer/store-state.ts'
 import type { Message } from '../src/shared/bridge.ts'
 
+test('a replayed Local run deduplicates its own answer, then streams the next step whole', () => {
+  // The production sequence: the host attaches mid-run (run_started with reset, buffered deltas
+  // replayed), the step it replayed commits, a tool runs, and the model streams the next step, which
+  // opens with the words of the committed one. The replay must not be drawn twice, and the new step
+  // must not lose its opening (PR #623 review, rounds 1 and 2).
+  let streams: Record<string, LiveStreamState> = {}
+  let messages: Record<string, Message[]> = {
+    'local-2': [
+      {
+        id: 'u-1',
+        sessionId: 'local-2',
+        role: 'user',
+        text: 'Check the build',
+        createdAt: '2026-11-29T10:00:00.000Z',
+      },
+      {
+        id: 'a-1',
+        sessionId: 'local-2',
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-11-29T10:00:01.000Z',
+      },
+    ],
+  }
+  let finishedRuns: FinishedRunsPatch = {}
+
+  const apply = (event: Parameters<typeof applyStreamEvent>[0]['event']) => {
+    ;({ streams, messages, finishedRuns } = applyStreamEvent({
+      streams,
+      messages,
+      finishedRuns,
+      channel: 'local',
+      event,
+    }))
+  }
+
+  apply({
+    type: 'run_started',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    reset: true,
+  })
+  apply({
+    type: 'text_delta',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    delta: 'Status:',
+  })
+  // The host marks where the replay ends; the replayed text is remembered verbatim.
+  apply({ type: 'replay_end', sessionId: 'local-2', runId: 'run-2' })
+  expect(streams['local-2']?.replayed).toBe('Status:')
+  // The session already carries this answer as a message, so the replayed copy is not drawn…
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
+  // …and while that message has not loaded yet it is still drawn, because the reader has not seen
+  // it anywhere else. The decision belongs at render time for exactly this reason: history loads on
+  // its own schedule, which is how the packaged pass drew it twice after the first attempt.
+  expect(
+    visibleStream(
+      streams,
+      'local-2',
+      messages['local-2']!.filter((message) => message.id !== 'a-1'),
+    )?.text,
+  ).toBe('Status:')
+
+  // The step commits, a tool runs, and the model writes the next step.
+  apply({
+    type: 'message_committed',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    messageId: 'a-2',
+    role: 'assistant',
+  })
+  apply({
+    type: 'tool_started',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    toolCallId: 't-1',
+    toolName: 'read',
+  })
+  apply({
+    type: 'tool_finished',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    toolCallId: 't-1',
+    toolName: 'read',
+    isError: false,
+  })
+  apply({
+    type: 'text_delta',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    delta: 'Status:',
+  })
+  // The new step opens with the words of the committed one. Everything after the replay boundary
+  // is live, so the chunk is on screen immediately (#623 review round 3).
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe(
+    'Status:',
+  )
+  apply({
+    type: 'text_delta',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    delta: '\nAll checks passed.',
+  })
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe(
+    'Status:\nAll checks passed.',
+  )
+  // Once it is committed too, it stops being drawn live.
+  apply({
+    type: 'message_committed',
+    sessionId: 'local-2',
+    runId: 'run-2',
+    messageId: 'a-3',
+    role: 'assistant',
+  })
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
+})
+
 test('applyStreamEvent handles live thinking, text deltas, committed local step handoff, and stale runId isolation', () => {
   let streams = {}
   let messages: Record<string, Message[]> = {
@@ -580,48 +698,50 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   )
   expect(suffixPreserved['lark-g']?.text).toBe('passed')
 
-  // The view derives the live turn from the committed messages too, so a commit that lands before
-  // the stream is cleared (a hydration replay, a message event) cannot render the answer twice.
-  const committed = [
+  // A Lark group is the one place the view still compares against the committed messages: the
+  // commit keeps the step's text until a read strips it, so between the two the answer would draw
+  // twice (PR #619). An exact duplicate is hidden; a fresh step that only opens with those words is
+  // not touched.
+  const larkCommitted = [
     {
-      id: 'm-u2',
-      sessionId: 'lark-g',
-      role: 'user' as const,
-      text: 'Can the group still answer?',
-      createdAt: '2026-11-29T10:00:02.000Z',
-    },
-    {
-      id: 'm-a2',
-      sessionId: 'lark-g',
+      id: 'lk-a1',
+      sessionId: 'lark-1',
       role: 'assistant' as const,
-      text: 'Group answer after cancel.',
-      createdAt: '2026-11-29T10:00:03.000Z',
+      text: 'Status:',
+      createdAt: '2026-11-29T10:00:06.000Z',
     },
   ]
-  const streaming = {
-    'lark-g': {
+  const larkStream = {
+    'lark-1': {
       channel: 'lark' as const,
-      runId: 'r-g2',
-      text: 'Group answer after cancel.',
+      runId: 'r-lark',
+      text: 'Status:',
       thinking: '',
       thinkingActive: false,
       tools: [],
     },
   }
-  expect(visibleStream(streaming, 'lark-g', committed)?.text).toBe('')
-  // A new question starts a new turn: the live text stays until it is committed.
+  expect(visibleStream(larkStream, 'lark-1', larkCommitted)?.text).toBe('')
   expect(
-    visibleStream(streaming, 'lark-g', [
-      ...committed,
+    visibleStream(
       {
-        id: 'm-u3',
-        sessionId: 'lark-g',
-        role: 'user',
-        text: 'Next question?',
-        createdAt: '2026-11-29T10:00:04.000Z',
+        'lark-1': {
+          ...larkStream['lark-1'],
+          text: 'Status:\nAll checks passed.',
+        },
       },
-    ])?.text,
-  ).toBe('Group answer after cancel.')
+      'lark-1',
+      larkCommitted,
+    )?.text,
+  ).toBe('Status:\nAll checks passed.')
+  // A Local run never consults them: its buffer only ever holds text that has not committed.
+  expect(
+    visibleStream(
+      { 'local-1': { ...larkStream['lark-1'], channel: 'local' as const } },
+      'local-1',
+      larkCommitted.map((m) => ({ ...m, sessionId: 'local-1' })),
+    )?.text,
+  ).toBe('Status:')
 
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(

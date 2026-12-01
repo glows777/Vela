@@ -17,6 +17,13 @@ export type LiveStreamState = {
   tools: LiveToolState[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
+  /**
+   * The text the host replayed verbatim when a window attached to a running run. While the live turn
+   * still holds exactly this string and the session also has it as a message, the page stops drawing
+   * it: the reader already sees that answer. Once the model streams past it the text differs and
+   * nothing here applies, so a later step that repeats the same words is never touched.
+   */
+  replayed?: string
 }
 
 export type LiveMessagesPatch = Record<string, Message[]>
@@ -153,6 +160,22 @@ export function applyStreamEvent(params: {
       streams: {
         ...streams,
         [sessionId]: emptyStream(event.runId, streamChannel),
+      },
+      messages,
+      finishedRuns,
+    }
+  }
+
+  if (event.type === 'replay_end') {
+    // Remember what was replayed. The session may not have those messages yet (they load on their
+    // own), so the decision to stop drawing it belongs at render time, where the committed messages
+    // are known — and it keys on this exact string, so no fresh text can be mistaken for it.
+    const replayed = streams[sessionId]
+    if (!replayed?.text.trim()) return { streams, messages, finishedRuns }
+    return {
+      streams: {
+        ...streams,
+        [sessionId]: { ...replayed, replayed: replayed.text },
       },
       messages,
       finishedRuns,
@@ -364,6 +387,9 @@ export function applyStreamEvent(params: {
                 textStepCommitted: false,
                 thinkingStepCommitted: false,
                 tools: stillRunning,
+                // The replayed text is now the committed message this just cleared, so the marker
+                // has done its job: what streams next is a new step, even if it repeats those words.
+                replayed: undefined,
               },
             },
             messages,
@@ -390,23 +416,58 @@ export function applyStreamEvent(params: {
 }
 
 /**
- * The live turn to draw after taking away what the committed messages already show. A commit can
- * reach `messages` before the stream is cleared (a history read, a hydration replay, or any path
- * that adds a message without going through the read), so stripping only on reads leaves a window
- * where the same answer renders twice: once committed, once live. Deriving it at render time closes
- * that window whichever event committed the text.
+ * The live turn to draw, with anything the session already shows as a message taken off.
+ *
+ * Two things put the same words on screen twice, and both are known exactly rather than guessed:
+ *
+ * - A window that attaches to a running run receives the run's buffered text (`replay_end` marks
+ *   it). When the session also has that text as a message — now or once history loads — drawing it
+ *   live shows it twice. Only the replayed string is compared, so text the model streams afterwards
+ *   is never mistaken for it, even when it repeats the same words (#623 review round 3).
+ * - A Lark `message_committed` deliberately keeps the step's text until a history read strips it
+ *   (#619), so a Lark live turn equal to the last committed answer is not drawn either.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
   messages: readonly Message[],
 ): LiveStreamState | undefined {
-  return stripCommittedStreamTurn(streams, sessionId, messages)[sessionId]
+  const cur = streams[sessionId]
+  if (!cur?.text.trim()) return cur
+  const committed = committedAnswersFor(messages)
+  if (committed.length === 0) return cur
+  const text = cur.text.trim()
+
+  // Only the whole live text is compared with the replayed string: once the model streams past it,
+  // the step is new output and nothing here may touch it — not even when it repeats the same words.
+  const replayed = cur.replayed?.trim()
+  if (replayed && text === replayed && committed.includes(replayed))
+    return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
+
+  if (cur.channel !== 'lark') return cur
+  const duplicate = text === committed.join('\n\n') || text === committed.at(-1)
+  if (!duplicate) return cur
+  return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
+}
+
+/** The assistant text committed since the last person's message, oldest first. */
+function committedAnswersFor(messages: readonly Message[]): string[] {
+  const texts: string[] = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.role === 'user' || message.postedByApp) break
+    if (message.role === 'assistant' && message.text.trim())
+      texts.unshift(message.text.trim())
+  }
+  return texts
 }
 
 /**
- * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed`
- * has already committed that step into `messages[sessionId]`, preventing duplicate turns.
+ * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed` has
+ * already committed that step into `messages[sessionId]`, preventing duplicate turns. A Lark group
+ * keeps a step's text in the buffer until a read commits it, so a read can also find the buffer
+ * holding committed text plus the step that follows — hence the prefix rule here, which the render
+ * path does not use.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,
@@ -415,14 +476,7 @@ export function stripCommittedStreamTurn(
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
-  const currentTurnCommitted: string[] = []
-  for (let i = committedMessages.length - 1; i >= 0; i--) {
-    const m = committedMessages[i]!
-    if (m.role === 'user' || m.postedByApp) break
-    if (m.role === 'assistant' && m.text.trim()) {
-      currentTurnCommitted.unshift(m.text.trim())
-    }
-  }
+  const currentTurnCommitted = committedAnswersFor(committedMessages)
   if (currentTurnCommitted.length === 0) return streams
   const combinedCommitted = currentTurnCommitted.join('\n\n')
   const trimmedStream = cur.text.trim()
