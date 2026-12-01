@@ -151,7 +151,7 @@ export async function applyBeforeAgentStartHooks(params: {
   activeStore: SessionStore
   messages: ModelMessage[]
   tracker: TokenTracker
-  alreadyHasRunMessages: boolean
+  hookOutputCommitted: boolean
 }): Promise<{
   systemPrompt?: string
   sections?: Record<string, string>
@@ -163,7 +163,7 @@ export async function applyBeforeAgentStartHooks(params: {
     activeStore,
     messages,
     tracker,
-    alreadyHasRunMessages,
+    hookOutputCommitted,
   } = params
   if (!extensionRunner.hasHandlers('before_agent_start')) {
     return {}
@@ -173,18 +173,31 @@ export async function applyBeforeAgentStartHooks(params: {
     .filter(Boolean)
     .join('\n\n')
   const started = await extensionRunner.beforeAgentStart(extView, hookInputText)
-  if (!alreadyHasRunMessages && started.messages.length > 0) {
-    for (const cm of started.messages) {
-      const msg = (await normalizeUserMessage({
-        role: 'user',
-        content: cm.content,
-      })) as ModelMessage & { role: 'user' }
-      activeStore.runInTransaction(() => {
-        const entry = activeStore.appendCustomMessage(msg, {
-          customType: cm.customType,
-          display: cm.display === true,
-          details: cm.details,
-        })
+  if (!hookOutputCommitted && started.messages.length > 0) {
+    const notes = await Promise.all(
+      started.messages.map(
+        async (cm) =>
+          [
+            cm,
+            (await normalizeUserMessage({
+              role: 'user',
+              content: cm.content,
+            })) as ModelMessage & { role: 'user' },
+          ] as const,
+      ),
+    )
+    // One transaction, stamped with the run, so a resumed run can tell whether they landed.
+    activeStore.runInTransaction(() => {
+      for (const [cm, msg] of notes) {
+        const entry = activeStore.appendCustomMessage(
+          msg,
+          {
+            customType: cm.customType,
+            display: cm.display === true,
+            details: cm.details,
+          },
+          { runId: request.runId },
+        )
         request.onEvent({
           type: 'message_committed',
           runId: request.runId,
@@ -193,7 +206,9 @@ export async function applyBeforeAgentStartHooks(params: {
           customType: cm.customType,
           display: cm.display === true,
         })
-      })
+      }
+    })
+    for (const [, msg] of notes) {
       messages.push(msg)
       tracker.addMessage(msg)
     }
