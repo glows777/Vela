@@ -94,7 +94,11 @@ export { errorMessage } from './errors.ts'
 
 const activeReadLiveIds = new Map<string, Set<string>>()
 
-function mergeMessages(sessionId: string, incoming: Message[]) {
+function mergeMessages(
+  sessionId: string,
+  incoming: Message[],
+  handedOver?: Snapshot['streams'],
+) {
   const liveSet = activeReadLiveIds.get(sessionId)
   if (liveSet) {
     for (const message of incoming) {
@@ -110,7 +114,9 @@ function mergeMessages(sessionId: string, incoming: Message[]) {
     }
     return
   }
+  // One publish, so the committed message and the live turn it replaced land in the same render.
   publish({
+    ...(handedOver ? { streams: handedOver } : {}),
     messages: {
       ...snapshot.messages,
       [sessionId]: mergeSessionMessages(existingList, incoming),

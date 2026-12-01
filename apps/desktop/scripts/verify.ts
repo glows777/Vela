@@ -33,6 +33,8 @@ declare global {
   interface Window {
     vela: DesktopBridge
     observedDesktopEvents?: string[]
+    /** Samples how many assistant turns hold an answer, so a duplicate draw cannot pass unseen. */
+    answerTurnSampler?: { max: number; stop: () => void }
   }
 }
 
@@ -749,20 +751,28 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
   const homeComposer = page.getByLabel('Message Vela', { exact: true })
   await homeComposer.fill('A second question')
+  // Watch the answer land: while a Local step commits, its message and the live turn that held the
+  // same words are both mounted for a moment unless the page hands the step over atomically (#645).
+  await startAnswerTurnSampler(page, 'Second answer')
   await homeComposer.press('Enter')
   await page
     .getByRole('region', { name: 'Session messages' })
     .getByText('A second question', { exact: true })
     .waitFor({ timeout: 30_000 })
-  // The committed turn, not any element with that text: while a Local answer commits, the live
-  // turn still holds the same words for a moment and draws them a second time (#645), and a
-  // page-wide locator fails on that transient pair instead of checking the message that stays.
   await page
-    .locator('[data-role="assistant"]:not([data-streaming])')
     .getByText('Second answer', { exact: true })
     .waitFor({ timeout: 30_000 })
+  const shownAtOnce = await stopAnswerTurnSampler(
+    page,
+    await latestSessionId(page, alphaProject.id),
+  )
+  assert.equal(
+    shownAtOnce,
+    1,
+    'A Local answer is never drawn as two assistant turns, not even for one frame',
+  )
   checks.push(
-    'Sending from Home opens that project and shows the answer there.',
+    'Sending from Home opens that project and shows the answer there, and the answer that streams and then commits is never on screen twice.',
   )
 
   // A real rejected submission: Local refuses text over 100000 characters, so the
@@ -1219,6 +1229,40 @@ const waitForIdle = async (
     await Bun.sleep(50)
   }
   throw new Error(`Session ${sessionId} never settled`)
+}
+
+/**
+ * Samples every 10ms how many assistant turns hold `answer`, so a frame that draws it both as the
+ * committed turn and under the live turn cannot pass unseen (#645). Start it before the send.
+ */
+const startAnswerTurnSampler = (page: Page, answer: string) =>
+  page.evaluate((text) => {
+    const holding = () =>
+      [...document.querySelectorAll('[data-role="assistant"]')].filter((turn) =>
+        (turn.textContent ?? '').includes(text),
+      ).length
+    let max = holding()
+    const timer = window.setInterval(() => {
+      const shown = holding()
+      if (shown > max) max = shown
+    }, 10)
+    window.answerTurnSampler = {
+      get max() {
+        return max
+      },
+      stop: () => window.clearInterval(timer),
+    }
+  }, answer)
+
+/** Stops the sampler once the run settled, and returns the most turns that ever held the answer. */
+const stopAnswerTurnSampler = async (page: Page, sessionId: string) => {
+  await waitForIdle(page, sessionId)
+  return page.evaluate(() => {
+    const sampler = window.answerTurnSampler
+    sampler?.stop()
+    window.answerTurnSampler = undefined
+    return sampler?.max ?? 0
+  })
 }
 
 /** The Local project the sidebar lists under this name. */
