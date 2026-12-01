@@ -23,6 +23,23 @@ Intro with a [link](docs/sdk.md).
 First public release.
 `
 
+const DEFERRED_CHANGELOG = `# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- A fix for this release.
+
+### Deferred to 0.2.1
+
+- A fix that ships with the release after this one.
+
+## [0.1.0] - 2026-10-09
+
+First public release.
+`
+
 describe('changelog', () => {
   test('stamps release notes while keeping an empty [Unreleased] for local and tag CI', () => {
     const stamped = stampRelease(CHANGELOG, '0.1.1', '2026-10-10')
@@ -47,6 +64,42 @@ describe('changelog', () => {
     )
     expect(() => unreleasedEntries(released)).toThrow(
       'no "## [Unreleased]" section',
+    )
+  })
+
+  test('a deferred subsection stays unreleased while the rest is stamped', () => {
+    const stamped = stampRelease(DEFERRED_CHANGELOG, '0.2.0', '2026-10-10')
+    // The released body carries the entry it cut, and only that one.
+    expect(releaseNotes(stamped, '0.2.0')).toBe(
+      '### Fixed\n\n- A fix for this release.',
+    )
+    expect(releaseNotes(stamped, '0.2.0')).not.toContain('the release after')
+    // The deferred entry is still under [Unreleased], above the new version section.
+    expect(stamped).toContain(
+      '## [Unreleased]\n\n### Deferred to 0.2.1\n\n- A fix that ships with the release after this one.\n\n## [0.2.0] - 2026-10-10',
+    )
+    expect(unreleasedEntries(stamped)).toBe(
+      '### Deferred to 0.2.1\n\n- A fix that ships with the release after this one.',
+    )
+    // The next release has to move them out of the deferral before it can cut itself.
+    expect(() => stampRelease(stamped, '0.2.1', '2026-10-11')).toThrow(
+      'defers entries to 0.2.1',
+    )
+  })
+
+  test('release candidate notes leave the deferred entries out too', () => {
+    expect(releaseNotes(DEFERRED_CHANGELOG, '0.2.0-rc.1')).toBe(
+      '### Fixed\n\n- A fix for this release.',
+    )
+  })
+
+  test('a changelog with only deferred entries has nothing to release', () => {
+    const onlyDeferred = DEFERRED_CHANGELOG.replace(
+      '### Fixed\n\n- A fix for this release.\n\n',
+      '',
+    )
+    expect(() => stampRelease(onlyDeferred, '0.2.0', '2026-10-10')).toThrow(
+      'nothing to release',
     )
   })
 

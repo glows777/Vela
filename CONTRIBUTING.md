@@ -66,6 +66,8 @@ bun run release 0.4.0-rc.1
 
 Release tests use injected registry/publisher mocks; consumer checks serve local tarballs and never publish npm packages.
 
+An entry that belongs to the release after the one being cut goes under a `### Deferred to X.Y.Z` subsection at the end of `## [Unreleased]`. `bun run release` leaves that subsection under `## [Unreleased]` and stamps everything above it into the version it cuts, so a deferred entry never reaches the release notes it was held back from. Cutting that version stops with an error until the entry is moved into the release's own subsection.
+
 ## API stability
 
 While Vela is on 0.x, breaking changes to the public API bump the minor version and patch releases don't break anything. [docs/sdk.md](docs/sdk.md#api-stability) lists what counts as public.

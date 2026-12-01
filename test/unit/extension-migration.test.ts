@@ -25,7 +25,10 @@ test('CHANGELOG release stamping preserves breaking migration bullets', async ()
     join(import.meta.dir, '../../CHANGELOG.md'),
   ).text()
   const stamped = stampRelease(changelog, '9.9.9', '2026-01-01')
-  expect(unreleasedEntries(stamped)).toBe('')
+  // Only entries deferred to a later version may stay behind; anything else is released.
+  const leftover = unreleasedEntries(stamped)
+  if (leftover !== '')
+    expect(leftover.startsWith('### Deferred to ')).toBe(true)
   for (const text of [changelog, stamped]) {
     const bullet = removedAliasBullet(text)
     expect(migrationImports(bullet)).toEqual([

@@ -31,6 +31,37 @@ export function unreleasedEntries(changelog: string): string {
   return body
 }
 
+/**
+ * A `### Deferred to <version>` subsection keeps entries out of the release being cut: they stay
+ * under `## [Unreleased]`, where that version picks them up. It has to be the last subsection of the
+ * body, because everything above it is stamped into the version being released.
+ */
+const DEFERRED_HEADING = /^### Deferred to (\d+\.\d+\.\d+(?:-rc\.\d+)?)\s*$/m
+
+/** Replaces the body of `## [Unreleased]`, up to the next version heading or the end of the file. */
+function replaceUnreleasedBody(changelog: string, body: string): string {
+  const lines = changelog.split('\n')
+  const start = lines.findIndex(
+    (line) =>
+      line.trimEnd() === UNRELEASED || line.startsWith(`${UNRELEASED} `),
+  )
+  if (start === -1)
+    throw new Error(`CHANGELOG.md has no "${UNRELEASED}" section`)
+  let end = lines.findIndex(
+    (line, index) => index > start && line.startsWith('## ['),
+  )
+  if (end === -1) end = lines.length
+  return [...lines.slice(0, start + 1), '', body, '', ...lines.slice(end)].join(
+    '\n',
+  )
+}
+
+/** The body without its trailing deferred subsection, for the notes a candidate publishes. */
+function withoutDeferred(body: string): string {
+  const at = body.search(DEFERRED_HEADING)
+  return at === -1 ? body : body.slice(0, at).trim()
+}
+
 type Version = {
   major: number
   minor: number
@@ -73,10 +104,29 @@ export function stampRelease(
   version: string,
   date: string,
 ): string {
-  unreleasedEntries(changelog)
-  return changelog.replace(
-    UNRELEASED,
-    `${UNRELEASED}\n\n## [${version}] - ${date}`,
+  const body = unreleasedEntries(changelog)
+  const deferredAt = body.search(DEFERRED_HEADING)
+  if (deferredAt === -1)
+    return changelog.replace(
+      UNRELEASED,
+      `${UNRELEASED}\n\n## [${version}] - ${date}`,
+    )
+  const target = DEFERRED_HEADING.exec(body)?.[1]
+  if (target === version)
+    throw new Error(
+      `CHANGELOG.md defers entries to ${target}, the version being released: move them into the release's own subsection first`,
+    )
+  // `### Deferred …` is the last subsection of the body: it belongs to a later version, so it stays
+  // under [Unreleased] while everything above it becomes this release's section.
+  const deferred = body.slice(deferredAt).trim()
+  const released = body.slice(0, deferredAt).trim()
+  if (!released)
+    throw new Error(
+      `CHANGELOG.md has nothing to release under "${UNRELEASED}" besides entries deferred to ${target}`,
+    )
+  return replaceUnreleasedBody(
+    changelog,
+    `${deferred}\n\n## [${version}] - ${date}\n\n${released}`,
   )
 }
 
@@ -92,9 +142,11 @@ export function releaseChangelog(
 /** Relative links in release notes do not resolve on a GitHub release page. */
 export function releaseNotes(changelog: string, version: string): string {
   const parsed = parseVersion(version)
+  // A candidate publishes the unreleased entries, so it leaves the deferred ones out, exactly as the
+  // final release of the same content would.
   const body =
     parsed !== undefined && parsed.rc !== null
-      ? unreleasedEntries(changelog)
+      ? withoutDeferred(unreleasedEntries(changelog))
       : sectionBody(changelog, `## [${version}]`)
   if (!body) throw new Error(`CHANGELOG.md has no entries for ${version}`)
   return body.replace(
