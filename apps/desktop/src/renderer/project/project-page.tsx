@@ -360,7 +360,11 @@ export function ProjectPage({
               ),
             )
           )}
-          <LiveStreamTurn stream={groupStream} group />
+          <LiveStreamTurn
+            stream={groupStream}
+            sessionId={project.sessionId}
+            group
+          />
         </Conversation>
         <div className={styles.composerDock}>
           <Composer

@@ -7,6 +7,11 @@ import type {
   SessionFailure,
 } from '../shared/bridge.ts'
 import {
+  compareMessagesChronological,
+  extractMessageText,
+  listAllSessionFailureMessages,
+} from './runtime-history-failures.ts'
+import {
   extractThinkingText,
   extractToolCalls,
   foldToolResults,
@@ -26,32 +31,9 @@ export type BridgedMessage = {
   text: string
   content: unknown
   senderName?: string
+  senderId?: string
   display?: boolean
   createdAt: string
-}
-
-export function extractMessageText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(
-      (part): part is { type: string; text: string } =>
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string',
-    )
-    .map((part) => part.text)
-    .join('\n')
-}
-
-export function formatFailedTaskReply(
-  error: string,
-  errorHint?: string,
-): string {
-  return errorHint
-    ? `Task failed: ${error}\n\n${errorHint}`
-    : `Task failed: ${error}`
 }
 
 export function toDesktopMessage(
@@ -255,120 +237,63 @@ function encodeLocalHistoryCursor(cursor: LocalHistoryCursorV2): string {
   return `${V2_CURSOR_PREFIX}${Buffer.from(JSON.stringify(cursor)).toString('base64url')}`
 }
 
-function compareMessagesChronological(
-  a: { createdAt: string; id: string },
-  b: { createdAt: string; id: string },
-): number {
-  return a.createdAt === b.createdAt
-    ? a.id.localeCompare(b.id)
-    : a.createdAt.localeCompare(b.createdAt)
-}
-
-interface CachedSessionFailures {
-  createdAt: string
-  afterSeq: number | undefined
-  firstSeq: number | undefined
-  byId: Map<string, Message>
-}
-
-const sessionFailuresByRuntime = new WeakMap<
-  VelaRuntime,
-  Map<string, CachedSessionFailures>
->()
-
-export function evictSessionFailureCache(
-  runtime: VelaRuntime,
-  sessionId?: string,
-): void {
-  const perRuntime = sessionFailuresByRuntime.get(runtime)
-  if (!perRuntime) return
-  if (sessionId === undefined) {
-    perRuntime.clear()
-    return
-  }
-  perRuntime.delete(sessionId)
-}
-
-async function listAllSessionFailureMessages(
-  runtime: VelaRuntime,
-  sessionId: string,
-  sessionCreatedAt: string,
-  afterFailAt?: { createdAt: string; id: string } | null,
-): Promise<Message[]> {
-  if (afterFailAt === null) return []
-  let perRuntime = sessionFailuresByRuntime.get(runtime)
-  if (!perRuntime) {
-    perRuntime = new Map()
-    sessionFailuresByRuntime.set(runtime, perRuntime)
-  }
-  let cached = perRuntime.get(sessionId)
-  if (!cached || cached.createdAt !== sessionCreatedAt) {
-    cached = {
-      createdAt: sessionCreatedAt,
-      afterSeq: undefined,
-      firstSeq: undefined,
-      byId: new Map(),
-    }
-    perRuntime.set(sessionId, cached)
-  } else if (cached.firstSeq !== undefined && cached.byId.size > 0) {
-    // Guard against external delete + same-millisecond session recreation cascading old events.
-    const probe = await runtime.events
-      .list({ sessionId, afterSeq: cached.firstSeq - 1, limit: 1 })
-      .catch(() => undefined)
-    if (probe !== undefined && probe[0]?.seq !== cached.firstSeq) {
-      cached = {
-        createdAt: sessionCreatedAt,
-        afterSeq: undefined,
-        firstSeq: undefined,
-        byId: new Map(),
-      }
-      perRuntime.set(sessionId, cached)
-    }
-  }
-  while (true) {
-    const page: RuntimeEvent[] = await runtime.events
-      .list({
-        sessionId,
-        ...(cached.afterSeq !== undefined ? { afterSeq: cached.afterSeq } : {}),
-        limit: 200,
-      })
-      .catch(() => [])
-    for (const evt of page) {
-      cached.firstSeq ??= evt.seq
-      if (evt.type === 'session_reset') {
-        cached.byId.clear()
-        continue
-      }
-      if (
-        evt.type === 'run_finished' &&
-        (evt.status === 'failed' || evt.status === 'interrupted') &&
-        evt.error
-      ) {
-        const id = `failed-${evt.runId}`
-        cached.byId.set(id, {
-          id,
-          sessionId,
-          role: 'assistant',
-          text: formatFailedTaskReply(evt.error, evt.errorHint),
-          createdAt: evt.timestamp,
-        })
-      }
-    }
-    const lastSeq = page.at(-1)?.seq
-    if (lastSeq !== undefined) cached.afterSeq = lastSeq
-    if (page.length < 200 || lastSeq === undefined) break
-  }
-  const values = [...cached.byId.values()]
-  return (
-    afterFailAt
-      ? values.filter(
-          (item) => compareMessagesChronological(item, afterFailAt) > 0,
-        )
-      : values
-  ).sort(compareMessagesChronological)
-}
-
 const LARK_APP_AUTHOR_NAME = 'Vela app'
+
+/** How many rows past a page boundary may be read to fold the calls the page ended on. */
+const TOOL_FOLD_LOOKAHEAD_ROWS = 200
+
+/** Whether a persisted row becomes a message the conversation draws. */
+function drawsHistoryRow(row: BridgedMessage): boolean {
+  if (
+    row.role === 'user' &&
+    !row.senderId &&
+    row.senderName === LARK_APP_AUTHOR_NAME
+  ) {
+    return true
+  }
+  return toDesktopMessage(row) !== undefined
+}
+
+/**
+ * Folds the results of tool calls a history page ended on.
+ *
+ * A page can end between an assistant `tool_call` and the `role: 'tool'` row that answers it, and
+ * the fold map only knows calls the page itself produced — so the call the page already showed
+ * would stay `pending` while its result was dropped on the next page. These continuation rows draw
+ * nothing themselves (the page's cursor still points at them, so the next page reads them again
+ * for free), and reading them here is what lets the trailing call arrive folded.
+ */
+async function foldToolResultsAcrossPages(params: {
+  read: (
+    cursor: string,
+    limit: number,
+  ) => Promise<{ messages: BridgedMessage[]; nextCursor?: string }>
+  cursor: string | undefined
+  messages: readonly Message[]
+  byId: ReadonlyMap<string, MessageToolCall>
+}): Promise<void> {
+  const { read, messages, byId } = params
+  const pending = () =>
+    messages.at(-1)?.tools?.some((tool) => tool.status === 'pending') === true
+  if (!params.cursor || !pending()) return
+  let cursor: string | undefined = params.cursor
+  let budget = TOOL_FOLD_LOOKAHEAD_ROWS
+  while (cursor && budget > 0 && pending()) {
+    // Best effort: the page itself already read cleanly, so a failed continuation just leaves the
+    // trailing call as pending instead of failing the whole history read.
+    const next:
+      | { messages: BridgedMessage[]; nextCursor?: string }
+      | undefined = await read(cursor, budget).catch(() => undefined)
+    if (!next || next.messages.length === 0) return
+    for (const row of next.messages) {
+      if (drawsHistoryRow(row)) return
+      budget -= 1
+      if (row.role === 'tool') foldToolResults(row.content, byId)
+      if (budget <= 0) return
+    }
+    cursor = next.nextCursor
+  }
+}
 
 async function resolveMessageSource(
   runtime: VelaRuntime,
@@ -466,6 +391,17 @@ export async function fetchDesktopMessages(
         larkMsgs.push(mapped)
       }
     }
+    await foldToolResultsAcrossPages({
+      read: (cursor, limit) =>
+        runtime.sessions.messages({
+          sessionId: input.sessionId,
+          cursor,
+          limit,
+        }) as Promise<{ messages: BridgedMessage[]; nextCursor?: string }>,
+      cursor: page.nextCursor,
+      messages: larkMsgs,
+      byId: larkToolsById,
+    })
     return {
       messages: larkMsgs,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
@@ -518,6 +454,18 @@ export async function fetchDesktopMessages(
     }
     msgCursor = page.nextCursor
   }
+
+  await foldToolResultsAcrossPages({
+    read: (cursor, limit) =>
+      runtime.sessions.messages({
+        sessionId: input.sessionId,
+        cursor,
+        limit,
+      }) as Promise<{ messages: BridgedMessage[]; nextCursor?: string }>,
+    cursor: reachedDbEnd ? undefined : msgCursor,
+    messages: visibleMsgs.map((entry) => entry.msg),
+    byId: toolCallsById,
+  })
 
   const failures = await listAllSessionFailureMessages(
     runtime,
