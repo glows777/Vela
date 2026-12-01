@@ -2677,3 +2677,146 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
     'late-attached card stopped cleanly via Stop button',
   )
 }, 15_000)
+
+test('Codex P2 (#4754343668): persisted retry deadline auto-arms timer on idle adapter and cancels on stop()', async () => {
+  const dir = makeTempDir()
+  const dbPath = join(dir, 'vela.db')
+  const db1 = openDatabase({ path: dbPath })
+  const eng1 = new VelaRuntimeEngine({ db: db1, agentDir: dir })
+  const project = eng1.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+  })
+  const topicAuto = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Auto Retry Topic',
+  })
+  const topicStop = eng1.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    name: 'Stopped Retry Topic',
+  })
+  eng1.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  eng1.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: 'omt_auto_retry',
+    kind: 'group',
+    projectId: project.id,
+    sessionId: topicAuto.id,
+    enabled: true,
+    config: { rootId: 'om_root_auto' },
+  })
+  eng1.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: 'omt_stop_retry',
+    kind: 'group',
+    projectId: project.id,
+    sessionId: topicStop.id,
+    enabled: true,
+    config: { rootId: 'om_root_stop' },
+  })
+  const now = new Date().toISOString()
+  db1.run(
+    `INSERT INTO runs (id, session_id, project_id, trigger, status, started_at, finished_at, updated_at)
+     VALUES ('run_auto_retry', ?, ?, 'user', 'stopped', ?, ?, ?),
+            ('run_stop_retry', ?, ?, 'user', 'stopped', ?, ?, ?)`,
+    topicAuto.id,
+    project.id,
+    now,
+    now,
+    now,
+    topicStop.id,
+    project.id,
+    now,
+    now,
+    now,
+  )
+  db1.run(
+    `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)`,
+    'channel_state:lark:progress_card:run_auto_retry',
+    JSON.stringify({
+      runId: 'run_auto_retry',
+      sessionId: topicAuto.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_auto_retry',
+      startedAt: Date.now() - 2000,
+      reconcileAttempts: 1,
+      nextRetryAt: Date.now() + 120,
+    }),
+    now,
+  )
+  await eng1.dispose()
+  db1.close()
+
+  // Part 1: Idle adapter automatically fires retry when nextRetryAt elapses without extra activity
+  const fakeAuto = createFakeTransport()
+  const db2 = openDatabase({ path: dbPath })
+  cleanups.push(() => db2.close())
+  const eng2 = new VelaRuntimeEngine({ db: db2, agentDir: dir })
+  cleanups.push(() => eng2.dispose())
+  eng2.registerDriver(
+    createVelaAgentDriver({
+      db: db2,
+      agentDir: dir,
+      blobs: eng2.blobs,
+      environments: eng2.environments,
+      defaultModel: createFauxModel({ responses: [] }),
+    }),
+  )
+  const adapterAuto = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fakeAuto.transport,
+    logger: silentLogger,
+  })
+  await eng2.registerChannel(adapterAuto)
+  await eng2.recover()
+
+  // Not patched yet before nextRetryAt
+  expect(fakeAuto.patches.some((p) => p.messageId === 'card_auto_retry')).toBe(
+    false,
+  )
+  await waitFor(
+    () =>
+      fakeAuto.patches.some((p) => p.messageId === 'card_auto_retry') &&
+      !db2.get(
+        'SELECT key FROM kv_meta WHERE key = ?',
+        'channel_state:lark:progress_card:run_auto_retry',
+      ),
+    'scheduled retry timer automatically finalized idle card after deadline',
+  )
+
+  // Part 2: stop() cancels pending retry timer cleanly
+  db2.run(
+    `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)`,
+    'channel_state:lark:progress_card:run_stop_retry',
+    JSON.stringify({
+      runId: 'run_stop_retry',
+      sessionId: topicStop.id,
+      externalChatId: 'oc_group',
+      cardMessageId: 'card_stop_retry',
+      startedAt: Date.now() - 2000,
+      reconcileAttempts: 1,
+      nextRetryAt: Date.now() + 80,
+    }),
+    now,
+  )
+  await eng2.recover()
+  await adapterAuto.stop()
+  await Bun.sleep(130)
+  expect(fakeAuto.patches.some((p) => p.messageId === 'card_stop_retry')).toBe(
+    false,
+  )
+})

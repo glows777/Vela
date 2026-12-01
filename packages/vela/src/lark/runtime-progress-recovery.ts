@@ -149,6 +149,7 @@ async function finalizePersistedProgressCard(params: {
   logger: VelaLogger
   isStopped: () => boolean
   retryDelays?: readonly number[]
+  onScheduleRetry?: (nextRetryAt: number) => void
 }): Promise<void> {
   const {
     transport,
@@ -158,6 +159,7 @@ async function finalizePersistedProgressCard(params: {
     logger,
     isStopped,
     retryDelays = TERMINAL_RETRY_DELAYS,
+    onScheduleRetry,
   } = params
   if (isStopped()) return
 
@@ -284,6 +286,9 @@ async function finalizePersistedProgressCard(params: {
   state.reconcileAttempts = attempts
   state.nextRetryAt = Date.now() + backoff
   saveState()
+  if (!isStopped()) {
+    onScheduleRetry?.(state.nextRetryAt)
+  }
 }
 
 function larkControlUuid(key: string, step: string): string {
@@ -475,6 +480,7 @@ export function reconcilePersistedProgressCards(params: {
   trackInflight: <T>(task: Promise<T>) => Promise<T>
   logger: VelaLogger
   onAttachRunning?: (card: PersistedProgressCard) => void
+  onScheduleRetry?: (nextRetryAt: number) => void
   overrideOutcome?: { runId: string; outcome: TerminalCardOutcome }
 }): void {
   const {
@@ -487,6 +493,7 @@ export function reconcilePersistedProgressCards(params: {
     trackInflight,
     logger,
     onAttachRunning,
+    onScheduleRetry,
     overrideOutcome,
   } = params
   if (isStopped() || !stateStore) return
@@ -545,6 +552,7 @@ export function reconcilePersistedProgressCards(params: {
       typeof card.nextRetryAt === 'number' &&
       card.nextRetryAt > now
     ) {
+      onScheduleRetry?.(card.nextRetryAt)
       continue
     }
     reconcilingRuns.add(card.runId)
@@ -556,6 +564,7 @@ export function reconcilePersistedProgressCards(params: {
         outcome,
         logger,
         isStopped,
+        onScheduleRetry,
       }).finally(() => {
         reconcilingRuns.delete(card.runId)
       }),

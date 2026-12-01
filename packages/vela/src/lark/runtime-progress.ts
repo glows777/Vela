@@ -93,6 +93,8 @@ export class LarkRuntimeProgressManager {
   private unsubEvents?: () => void
   private unsubDeltas?: () => void
   private unsubRecovery?: () => void
+  private reconcileRetryTimer?: ReturnType<typeof setTimeout>
+  private reconcileRetryAt?: number
   private stopped = false
 
   constructor(
@@ -247,8 +249,33 @@ export class LarkRuntimeProgressManager {
       trackInflight: (task) => this.trackInflight(task),
       logger: this.options.logger,
       onAttachRunning: (card) => this.attachRunningCard(card),
+      onScheduleRetry: (nextRetryAt) =>
+        this.scheduleReconcileRetry(nextRetryAt),
       overrideOutcome,
     })
+  }
+
+  private scheduleReconcileRetry(atMs: number): void {
+    if (this.stopped) return
+    if (
+      this.reconcileRetryTimer &&
+      this.reconcileRetryAt !== undefined &&
+      this.reconcileRetryAt <= atMs
+    ) {
+      return
+    }
+    if (this.reconcileRetryTimer) clearTimeout(this.reconcileRetryTimer)
+    this.reconcileRetryAt = atMs
+    const delay = Math.min(2_147_483_647, Math.max(0, atMs - Date.now()))
+    const timer = setTimeout(() => {
+      if (this.reconcileRetryTimer === timer) {
+        this.reconcileRetryTimer = undefined
+        this.reconcileRetryAt = undefined
+      }
+      if (!this.stopped) this.reconcilePersistedCards()
+    }, delay)
+    timer.unref?.()
+    this.reconcileRetryTimer = timer
   }
 
   private attachRunningCard(card: PersistedProgressCard): void {
@@ -401,6 +428,11 @@ export class LarkRuntimeProgressManager {
 
   async stop(): Promise<void> {
     this.stopped = true
+    if (this.reconcileRetryTimer) {
+      clearTimeout(this.reconcileRetryTimer)
+      this.reconcileRetryTimer = undefined
+      this.reconcileRetryAt = undefined
+    }
     this.unsubEvents?.()
     this.unsubEvents = undefined
     this.unsubDeltas?.()
