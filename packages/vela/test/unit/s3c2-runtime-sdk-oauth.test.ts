@@ -1665,7 +1665,7 @@ test('Round 2 regressions: login/logout ordering, lazy getDeviceId, hostId check
       options: {},
       addNotice: (text: string, level?: string) =>
         notices.push({ text, level }),
-      renderHeader: () => {},
+      renderBanner: () => {},
       select: async () => {
         selected = true
         return undefined
