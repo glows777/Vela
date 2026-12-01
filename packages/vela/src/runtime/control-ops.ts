@@ -233,11 +233,35 @@ export async function startProjectSession(
       })
 
       if (rootBinding) {
+        let anchorMessageId = input.replyToMessageId
+        if (anchorMessageId) {
+          const alreadyAnchoredInOutbox = ctx.db.get<{ ok: number }>(
+            `SELECT 1 AS ok FROM outbox
+             WHERE channel = ? AND external_chat_id = ? AND kind = 'topic_start'
+               AND reply_to_message_id = ? AND status IN ('pending', 'sending', 'sent')
+             LIMIT 1`,
+            rootBinding.channel,
+            rootBinding.externalId,
+            anchorMessageId,
+          )
+          const alreadyAnchoredBinding = ctx.db.get<{ ok: number }>(
+            `SELECT 1 AS ok FROM channel_bindings
+             WHERE channel = ? AND external_id = ? AND thread_id IS NOT NULL
+               AND json_valid(config_json) AND json_extract(config_json, '$.rootId') = ?
+             LIMIT 1`,
+            rootBinding.channel,
+            rootBinding.externalId,
+            anchorMessageId,
+          )
+          if (alreadyAnchoredInOutbox || alreadyAnchoredBinding) {
+            anchorMessageId = undefined
+          }
+        }
         enqueueOutboxInTx(ctx.db, {
           sessionId: created.id,
           channel: rootBinding.channel,
           externalChatId: rootBinding.externalId,
-          replyToMessageId: input.replyToMessageId,
+          replyToMessageId: anchorMessageId,
           kind: 'topic_start',
           text: title,
           title,

@@ -38,6 +38,10 @@ Vela 0.9 is a rebuild of the engine underneath the same CLI, SDK, Lark bot and d
 
 ### Fixed
 
+- **Multiple `session_start` topic starts from one Lark group message stay in distinct threads and keep separate child bindings and file routes** ([#640](https://github.com/glows777/Vela/issues/640)).
+- **Clicking `Stop` on a Lark run-control card posts `Stopped the current run.` to the queued message and retires the chooser card** ([#641](https://github.com/glows777/Vela/issues/641)).
+- **`!timers` omits completed one-off timers and prints each active timer's schedule, timezone, target, creator, and next run** ([#642](https://github.com/glows777/Vela/issues/642)).
+- **Lark topic progress cards finalize cleanly when daemon restart recovery settles an in-flight reply or interrupted run** ([#643](https://github.com/glows777/Vela/issues/643)).
 - **Acknowledged `steer()` inputs survive daemon crashes without being lost or re-run after Stop.** Steering inputs are persisted synchronously before `steer()` resolves, deduplicated in `inspect()` and `clearQueue()`, kept paused when stopped, and unconfirmed image steers are dropped on crash recovery ([#628](https://github.com/glows777/Vela/issues/628)).
 - **Group chat hubs hand off multi-step work into topics, and topic sessions answer direct thank-you replies instead of skipping silently** ([#632](https://github.com/glows777/Vela/issues/632)).
 - **A `before_agent_start` note survives a crash right after the user message is saved.** The resumed run commits the note once, after that user message, and the model sees it ([#607](https://github.com/glows777/Vela/issues/607)).

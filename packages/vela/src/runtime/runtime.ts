@@ -26,6 +26,7 @@ import {
   steerSessionInRuntime,
   submitChannelHostMessageInRuntime,
 } from './channel-control.ts'
+import { notifyChannelRecoveryComplete } from './channel-state.ts'
 import type {
   ChannelAdapter,
   ChannelBinding,
@@ -64,7 +65,7 @@ import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
 import { OutboxDispatcher } from './outbox.ts'
 import { isSessionInChannels, scheduleRuntimeWakeTimer } from './recovery.ts'
 import type { ActiveWorker, VelaRuntimeEngineOptions } from './runtime-types.ts'
-import { type ControlShortcut, executeControlShortcut } from './shortcuts.ts'
+import { type ControlShortcut, executeRuntimeShortcut } from './shortcuts.ts'
 import { SubscriptionManager } from './subscriptions.ts'
 import { TimerScheduler } from './timers.ts'
 import { executeRuntimeClaimedTurn } from './turn-runner.ts'
@@ -455,15 +456,19 @@ export class VelaRuntimeEngine {
     command: ControlShortcut
     sessionId: string
     projectId?: string | null
+    channel?: string
   }): Promise<{ text: string; stopped?: boolean }> {
-    return executeControlShortcut(
+    return executeRuntimeShortcut(
       {
+        projects: this.projects,
+        sessions: this.sessions,
+        bindings: this.bindings,
+        channels: this.channels,
+        timers: this.timers,
         stopSession: (sid) => this.stopSession(sid),
         restartSession: async (sid) => {
           await this.restartSession(sid)
         },
-        sessionStatus: (sid) => this.sessions.status(sid),
-        listTimers: (filter) => this.timers.list(filter),
       },
       input,
     )
@@ -528,6 +533,7 @@ export class VelaRuntimeEngine {
       this.scheduleSession(sessionId)
     }
     await this.outbox.flushOnce(nowMs)
+    notifyChannelRecoveryComplete(this.db)
     this.syncWakeTimer()
     return {
       interruptedJobs,

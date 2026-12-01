@@ -83,7 +83,7 @@ const FINAL_RETRY_DELAYS = [1_000, 2_000] as const
 export class LarkProgress {
   private rows = new Map<string, { state: string; label: string }>()
   private todos?: TodoItem[]
-  private readonly startedAt = Date.now()
+  private readonly startedAt: number
   private stage = 'Working'
   private pending = false
   private closed = false
@@ -104,12 +104,14 @@ export class LarkProgress {
     private report: (error: unknown) => Promise<void>,
     options: {
       initialTodos?: readonly TodoItem[]
+      startedAt?: number
       /** Delay before each live retry; the production schedule bounds a dead card to five attempts. */
       retryDelays?: readonly number[]
       /** Delay before each final retry; the answer is already delivered by then. */
       finalRetryDelays?: readonly number[]
     } = {},
   ) {
+    this.startedAt = options.startedAt ?? Date.now()
     if (options.initialTodos?.length) this.todos = [...options.initialTodos]
     this.retryDelays = options.retryDelays ?? RETRY_DELAYS
     this.finalRetryDelays = options.finalRetryDelays ?? FINAL_RETRY_DELAYS
@@ -174,6 +176,12 @@ export class LarkProgress {
   recordTextDelta(): void {
     if (this.closed || this.failure) return
     this.stage = 'Preparing a response'
+    this.schedule()
+  }
+
+  republish(card?: LarkCard): void {
+    if (this.closed || this.failure) return
+    if (card) this.card = card
     this.schedule()
   }
 

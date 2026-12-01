@@ -387,12 +387,20 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           if (!fireAt) {
             throw new Error('followup timers require fire_at or delay_seconds')
           }
+          const zone = routineTimezone(input.timezone ?? projectDefaultTimezone)
           return deps.timers.createFollowup({
             sessionId: run.sessionId,
             projectId: run.projectId,
             target: run.channelTarget,
+            ...(run.humanProvenance?.senderId
+              ? { creatorId: run.humanProvenance.senderId }
+              : {}),
+            ...(run.humanProvenance?.senderName
+              ? { creatorName: run.humanProvenance.senderName }
+              : {}),
             message: input.message,
             fireAt,
+            timezone: zone,
           })
         }
 
