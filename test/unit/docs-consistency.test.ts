@@ -197,6 +197,20 @@ test('#591 / #599 / #602: checkDocsConsistency catches retired APIs, operational
     expect(issue606And609).toContain(
       'packages/vela/src/stale-error.ts:1: runtime string references retired createVela()/VelaSession (#606)',
     )
+
+    // #618: verify .env.example provider default checks catch mismatches and allow matching defaults
+    writeFileSync(
+      join(root, '.env.example'),
+      '# OpenAI API key (Responses API; defaults to gpt-5.4)\nOPENAI_API_KEY=sk-xxx\n',
+    )
+    expect((await checkDocsConsistency(root)).join('\n')).toContain(
+      '.env.example: OPENAI_API_KEY comment states default "gpt-5.4" but built-in openai defaults to "gpt-5.5" (#618)',
+    )
+    writeFileSync(
+      join(root, '.env.example'),
+      '# OpenAI API key (Responses API; defaults to gpt-5.5)\nOPENAI_API_KEY=sk-xxx\n',
+    )
+    expect((await checkDocsConsistency(root)).join('\n')).not.toContain('#618')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
