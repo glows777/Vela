@@ -51,12 +51,12 @@ import {
   createReconnectableEventCatchUp,
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
-import {
-  DesktopRunSummaryTracker,
-  fetchLastRunSummary,
-} from './runtime-history.ts'
-import { evictSessionFailureCache } from './runtime-history-failures.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
+import {
+  evictSessionEventHistory,
+  fetchLastRunSummary,
+  observeSessionHistoryEvent,
+} from './runtime-session-history.ts'
 import {
   createSessionStreamDispatcher,
   isLarkChannelEnabled as isLarkEnabled,
@@ -89,7 +89,6 @@ export interface DesktopHostController {
 export async function startHost(): Promise<DesktopHostController> {
   const clientIdTracker = new DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
-  const runSummaryTracker = new DesktopRunSummaryTracker()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
   let activeDispatcher: SessionStreamDispatcher | undefined
   let activeDispatcherRt: VelaRuntime | undefined
@@ -105,7 +104,7 @@ export async function startHost(): Promise<DesktopHostController> {
   }
 
   const clearTimersAndCache = () => {
-    runSummaryTracker.clear()
+    if (activeDispatcherRt) evictSessionEventHistory(activeDispatcherRt)
     activeDispatcher?.dispose()
     activeDispatcher = undefined
     activeDispatcherRt = undefined
@@ -155,6 +154,7 @@ export async function startHost(): Promise<DesktopHostController> {
     recordOrId: SessionRecord | string,
     context?: Awaited<ReturnType<typeof getLarkContext>>,
     rt: VelaRuntime = conn.runtime(),
+    eventSeq?: number,
   ) => {
     const record =
       typeof recordOrId === 'string'
@@ -187,9 +187,9 @@ export async function startHost(): Promise<DesktopHostController> {
     const active = Boolean(status?.activeRunId || record.state === 'running')
     const lastRunSummary = active
       ? { status: 'running' }
-      : await fetchLastRunSummary(rt, runSummaryTracker.cache, record.id, {
+      : await fetchLastRunSummary(rt, record, {
           active: false,
-          generations: runSummaryTracker.generations,
+          throughSeq: eventSeq,
         })
     return {
       session: toDesktopSession(
@@ -311,17 +311,20 @@ export async function startHost(): Promise<DesktopHostController> {
           (event) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
-              runSummaryTracker.onEvent(event)
-              if (event.type === 'run_finished') {
-                clientIdTracker.onRunFinished(event.runId)
-              } else if (event.type === 'session_reset') {
-                evictSessionFailureCache(rt, event.sessionId)
+              if (event.type === 'session_reset') {
+                evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
+              } else {
+                observeSessionHistoryEvent(rt, event)
+                if (event.type === 'run_finished') {
+                  clientIdTracker.onRunFinished(event.runId)
+                }
               }
               const info = await buildDesktopSession(
                 event.sessionId,
                 undefined,
                 rt,
+                event.seq,
               )
               if (!info || disposed || conn.runtime() !== rt) return
               if (info.channel === 'lark' && !(await isLarkEnabled(rt))) {
@@ -503,14 +506,12 @@ export async function startHost(): Promise<DesktopHostController> {
       const larkProjects: Project[] = []
       if (larkEnabled) {
         const adapterChats = await rt.channels.chats('lark').catch(() => [])
-        const seenChatIds = new Set<string>()
         for (const root of ctx.bindings) {
           if (root.threadId || !root.enabled || !root.projectId) continue
           const project = ctx.projectsById.get(root.projectId)
           if (!project || project.archived) continue
           const sessionId = root.sessionId ?? project.hubSessionId
           if (!sessionId) continue
-          seenChatIds.add(root.externalId)
           const chatMeta = adapterChats.find(
             (c) => c.chatId === root.externalId,
           )
@@ -518,22 +519,6 @@ export async function startHost(): Promise<DesktopHostController> {
             id: root.externalId,
             channel: 'lark',
             ...(chatMeta?.name ? { name: chatMeta.name } : {}),
-            sessionId,
-          })
-        }
-        for (const chat of adapterChats) {
-          if (seenChatIds.has(chat.chatId)) continue
-          const root = ctx.bindings.find(
-            (b) => b.externalId === chat.chatId && !b.threadId && b.enabled,
-          )
-          if (!root?.projectId) continue
-          const project = ctx.projectsById.get(root.projectId)
-          const sessionId = root.sessionId ?? project?.hubSessionId
-          if (!project || project.archived || !sessionId) continue
-          larkProjects.push({
-            id: chat.chatId,
-            channel: 'lark',
-            ...(chat.name ? { name: chat.name } : {}),
             sessionId,
           })
         }
@@ -637,8 +622,7 @@ export async function startHost(): Promise<DesktopHostController> {
           const deleted = await deleteDesktopSession(rt, request.input)
           if (deleted) {
             activeDispatcher?.invalidateSession(request.input.sessionId)
-            runSummaryTracker.cache.delete(request.input.sessionId)
-            evictSessionFailureCache(rt, request.input.sessionId)
+            evictSessionEventHistory(rt, request.input.sessionId)
             publish({
               type: 'channel',
               channel: 'local',
@@ -665,7 +649,7 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'removeProject': {
           const removed = await removeDesktopProject(rt, request.input)
           if (removed) {
-            evictSessionFailureCache(rt)
+            evictSessionEventHistory(rt)
             publish({
               type: 'channel',
               channel: 'local',
