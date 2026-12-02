@@ -368,6 +368,8 @@ const runtime = createRuntime({
 await runtime.ready()
 ```
 
+When running this example with `node` directly on a `.ts` file, set `"type": "module"` in the consumer project's `package.json`. This tells Node to load the script and its imported extension as ES modules.
+
 See [SDK](sdk.md) and, for testing extensions with the scripted faux model, [Testing](testing.md).
 
 ## Examples

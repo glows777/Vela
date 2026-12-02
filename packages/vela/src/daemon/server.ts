@@ -622,6 +622,27 @@ export async function startDaemonServer(
     })
   })
 
+  const cleanupFailedStartup = async () => {
+    unsubEvents()
+    unsubDeltas()
+    unsubChannels()
+    await larkHost?.stop().catch(() => {})
+    await webhooksHost?.stop().catch(() => {})
+    await runtime.dispose().catch(() => {})
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve())
+    }).catch(() => {})
+    const pidInfo = readOwnerRecord(paths.pidPath)
+    if (
+      didBindSocket &&
+      (!pidInfo?.instanceId || pidInfo.instanceId === instanceId)
+    ) {
+      removeStaleSocketFile(paths.socketPath)
+      rmSync(paths.pidPath, { force: true })
+    }
+    releaseOwner()
+  }
+
   const tmpPidPath = `${paths.pidPath}.${process.pid}.tmp`
   try {
     await new Promise<void>((resolve, reject) => {
@@ -680,24 +701,7 @@ export async function startDaemonServer(
     renameSync(tmpPidPath, paths.pidPath)
   } catch (error) {
     rmSync(tmpPidPath, { force: true })
-    unsubEvents()
-    unsubDeltas()
-    unsubChannels()
-    await larkHost?.stop().catch(() => {})
-    await webhooksHost?.stop().catch(() => {})
-    await runtime.dispose().catch(() => {})
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve())
-    }).catch(() => {})
-    const pidInfo = readOwnerRecord(paths.pidPath)
-    if (
-      didBindSocket &&
-      (!pidInfo?.instanceId || pidInfo.instanceId === instanceId)
-    ) {
-      removeStaleSocketFile(paths.socketPath)
-      rmSync(paths.pidPath, { force: true })
-    }
-    releaseOwner()
+    await cleanupFailedStartup()
     throw error
   }
 
@@ -733,21 +737,7 @@ export async function startDaemonServer(
       await closing
       throw error
     }
-    unsubEvents()
-    unsubDeltas()
-    unsubChannels()
-    await larkHost?.stop().catch(() => {})
-    await webhooksHost?.stop().catch(() => {})
-    await runtime.dispose().catch(() => {})
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve())
-    }).catch(() => {})
-    const pidInfo = readOwnerRecord(paths.pidPath)
-    if (!pidInfo?.instanceId || pidInfo.instanceId === instanceId) {
-      removeStaleSocketFile(paths.socketPath)
-      rmSync(paths.pidPath, { force: true })
-    }
-    releaseOwner()
+    await cleanupFailedStartup()
     throw error
   } finally {
     clearTimeout(larkInitTimer)

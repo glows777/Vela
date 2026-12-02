@@ -164,18 +164,6 @@ export class MemoryDream {
     })
   }
 
-  private pendingMetadata(
-    state: DreamKvState,
-  ): Array<{ seq: number; time: number }> {
-    const legacy = (state.legacyTurns ?? [])
-      .filter((t) => t.seq > state.cursorSeq)
-      .map((t) => ({ seq: t.seq, time: t.time }))
-    const live = state.pendingRefs
-      .filter((r) => r.seq > state.cursorSeq)
-      .map((r) => ({ seq: r.seq, time: r.time }))
-    return [...legacy, ...live]
-  }
-
   private hydrateRefBatch(
     batch: readonly DreamPendingRef[],
   ): Map<string, DreamTurn> {
@@ -289,20 +277,11 @@ export class MemoryDream {
     dropped: number
     maxSeq: number
   } {
-    type Candidate =
-      | { kind: 'legacy'; seq: number; turn: DreamTurn }
-      | { kind: 'ref'; seq: number; ref: DreamPendingRef }
-    const candidates: Candidate[] = [
-      ...(state.legacyTurns ?? [])
-        .filter((t) => t.seq > state.cursorSeq)
-        .map((turn): Candidate => ({ kind: 'legacy', seq: turn.seq, turn })),
-      ...state.pendingRefs
-        .filter((r) => r.seq > state.cursorSeq)
-        .map((ref): Candidate => ({ kind: 'ref', seq: ref.seq, ref })),
-    ].sort((a, b) => a.seq - b.seq)
-
-    const maxSeq = candidates.at(-1)?.seq ?? state.cursorSeq
-    if (candidates.length === 0) {
+    const pending = state.pendingRefs
+      .filter((ref) => ref.seq > state.cursorSeq)
+      .sort((a, b) => a.seq - b.seq)
+    const maxSeq = pending.at(-1)?.seq ?? state.cursorSeq
+    if (pending.length === 0) {
       return { turns: [], dropped: 0, maxSeq }
     }
 
@@ -312,25 +291,19 @@ export class MemoryDream {
     let budgetFull = false
 
     for (
-      let end = candidates.length;
+      let end = pending.length;
       end > 0 && !budgetFull;
       end -= HYDRATE_PAGE_SIZE
     ) {
       const start = Math.max(0, end - HYDRATE_PAGE_SIZE)
-      const page = candidates.slice(start, end)
-      const refBatch = page
-        .filter((c): c is Candidate & { kind: 'ref' } => c.kind === 'ref')
-        .map((c) => c.ref)
-      const hydrated = this.hydrateRefBatch(refBatch)
+      const page = pending.slice(start, end)
+      const hydrated = this.hydrateRefBatch(page)
 
       for (let i = page.length - 1; i >= 0; i--) {
-        const candidate = page[i]!
-        const turn =
-          candidate.kind === 'legacy'
-            ? candidate.turn
-            : hydrated.get(
-                `${candidate.ref.sessionId}:${candidate.ref.messageId}:${candidate.ref.seq}`,
-              )
+        const ref = page[i]!
+        const turn = hydrated.get(
+          `${ref.sessionId}:${ref.messageId}:${ref.seq}`,
+        )
         if (!turn) continue
         const entrySize = dreamTurnByteSize(turn)
         if (bytes + entrySize > MAX_INBOX_BYTES && kept.length > 0) {
@@ -356,14 +329,18 @@ export class MemoryDream {
   due(): boolean {
     if (this.running) return false
     const state = this.state()
-    const meta = this.pendingMetadata(state)
-    if (meta.length === 0) return false
+    const pending = state.pendingRefs.filter((ref) => ref.seq > state.cursorSeq)
+    if (pending.length === 0) return false
     const last = state.lastRun
     if (last && (last.failed !== undefined || last.skipped !== undefined)) {
-      const newerCount = meta.filter((m) => m.seq > last.attemptMaxSeq).length
+      const newerCount = pending.filter(
+        (ref) => ref.seq > last.attemptMaxSeq,
+      ).length
       return newerCount >= 20 || Date.now() - last.time > DAY
     }
-    return meta.length >= 20 || meta.some((m) => Date.now() - m.time > DAY)
+    return (
+      pending.length >= 20 || pending.some((ref) => Date.now() - ref.time > DAY)
+    )
   }
 
   status(): string {
@@ -428,13 +405,10 @@ export class MemoryDream {
         advanceCursorTo !== undefined && advanceCursorTo > state.cursorSeq
           ? advanceCursorTo
           : state.cursorSeq
-      const pendingRefs = state.pendingRefs.filter((r) => r.seq > cursorSeq)
-      const legacyTurns = state.legacyTurns?.filter((t) => t.seq > cursorSeq)
       return {
         ...state,
         cursorSeq,
-        pendingRefs,
-        ...(legacyTurns?.length ? { legacyTurns } : { legacyTurns: undefined }),
+        pendingRefs: state.pendingRefs.filter((r) => r.seq > cursorSeq),
         lastRun: { ...run, time },
         logs: [...state.logs, { time, report: run.report }].slice(-MAX_LOGS),
       }
