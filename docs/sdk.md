@@ -127,6 +127,8 @@ See [03-multi-session.ts](../examples/sdk/03-multi-session.ts) and [daemon-clien
 
 Use `runtime.sessions.*` to create, inspect, list, rename, delete, reset, pause/resume (`waitForIdle`), configure (`model`, `thinkingLevel`, `tools`, `cwd`), and export sessions backed by `vela.db`.
 
+Read a session's messages with `await runtime.sessions.messages({ sessionId, limit: 20 })`. Pass the returned `nextCursor` as `cursor` to fetch the next page.
+
 ### Session tree
 
 Session transcripts form an append-only tree persisted in SQLite (`vela_messages`). Use `runtime.sessions.tree(sessionId)`, `runtime.sessions.navigateTree(sessionId, targetId, options?)`, `runtime.sessions.setLabel(sessionId, entryId, label)`, `runtime.sessions.fork(sessionId, entryId, options?)`, and `runtime.sessions.clone(sessionId, options?)` to branch and summarize without mutating historical entries. See [Sessions](sessions.md#session-tree).
@@ -142,7 +144,7 @@ See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md).
 
 ### Failed agent runs
 
-When `run_finished` has `status: 'failed'`, `errorKind` carries a closed classification (`auth`, `billing`, `rate_limit`, `network`, `context_overflow`, `provider`, `unknown`) alongside `error` and an optional human-actionable `errorHint`.
+When `run_finished` has `status: 'failed'`, `errorKind` carries a closed classification (`auth`, `billing`, `rate_limit`, `network`, `context_overflow`, `provider`, `unknown`) alongside `error` and an optional human-actionable `errorHint`. A missing provider API key reports `errorKind: 'auth'` with `Check your API key: /login or vela setup.` as the hint.
 
 ## Image input
 

@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { APICallError } from '@ai-sdk/provider'
+import { createRuntime, type RuntimeEvent } from '@glows777/vela'
 import { runPrintMode } from '../../packages/vela/src/cli/print-mode.ts'
 import {
   fauxError,
@@ -11,6 +14,7 @@ import {
   captureConsole,
   cleanupTestVelas,
   createTestVela,
+  tempDir,
 } from '../support/vela.ts'
 
 afterEach(async () => {
@@ -227,6 +231,51 @@ for (const scenario of cases) {
     expect(screen).toContain(scenario.hint.replace(/\s+/g, ' '))
   })
 }
+
+test('createRuntime reports a missing configured provider key with the auth hint', async () => {
+  const dir = tempDir('vela-missing-key-')
+  const configPath = join(dir.path, 'config.json')
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      providers: {
+        keyless: {
+          api: 'openai-completions',
+          baseUrl: 'http://127.0.0.1:1/v1',
+          models: [{ id: 'test-model' }],
+        },
+      },
+    }),
+  )
+  const runtime = createRuntime({
+    agentDir: dir.path,
+    defaultModel: 'keyless/test-model',
+    mcp: false,
+    offline: true,
+  })
+  try {
+    await runtime.ready()
+    const session = await runtime.sessions.create({
+      location: { environment: 'local', cwd: dir.path },
+    })
+    const events: RuntimeEvent[] = []
+    runtime.events.subscribe((event) => events.push(event))
+    await runtime.prompt(session.id, { text: 'hello' })
+    await runtime.waitForIdle(session.id)
+    expect(events.find((event) => event.type === 'run_finished')).toMatchObject(
+      {
+        sessionId: session.id,
+        status: 'failed',
+        error: `Provider keyless has no API key (set apiKey in ${configPath})`,
+        errorKind: 'auth',
+        errorHint: 'Check your API key: /login or vela setup.',
+      },
+    )
+  } finally {
+    await runtime.dispose()
+    dir.cleanup()
+  }
+})
 
 test('successful and aborted runs do not acquire an error kind', async () => {
   const t = createTestVela({ responses: [fauxText('ok'), fauxHang('Waiting')] })

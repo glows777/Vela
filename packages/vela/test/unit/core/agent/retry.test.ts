@@ -127,6 +127,20 @@ test('retry backoff is abortable', async () => {
   await expect(waiting).rejects.toThrow('cancel retry')
 })
 
+test('a missing provider API key is an auth failure with the sign-in hint', async () => {
+  const { classifyAgentError, failureHint } = await import(
+    '../../../../src/driver/agent/retry.ts'
+  )
+  const error = new Error(
+    'Provider openai has no API key (run /login openai, or set the OPENAI_API_KEY environment variable)',
+  )
+  const kind = classifyAgentError(error)
+  expect(kind).toBe('auth')
+  expect(failureHint(kind, error)).toBe(
+    'Check your API key: /login or vela setup.',
+  )
+})
+
 test('terminal kinds prefer provider bodies and context detection without changing retry policy', async () => {
   const { classifyAgentError } = await import(
     '../../../../src/driver/agent/retry.ts'

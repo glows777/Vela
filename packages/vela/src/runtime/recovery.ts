@@ -18,6 +18,7 @@ import {
   requeueProcessingForRunInTx,
 } from './inbox.ts'
 import type { OutboxDispatcher } from './outbox.ts'
+import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
 import type { TimerScheduler } from './timers.ts'
 import {
   isSessionInChannels,
@@ -113,30 +114,11 @@ export function recoverRuntimeState(params: {
           nowIso,
           run.id,
         )
-        db.run(
-          'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-          `run_target:${run.id}`,
-          `stop_requested:${run.id}`,
-          `run_silent:${run.id}`,
-          `run_handoff_depth:${run.id}`,
-          `run_input_meta:${run.id}`,
-        )
+        clearRunKvMetaInTx(db, run.id)
         requeuedInboxRuns.push(run.id)
         continue
       }
-      const hasProgress = Boolean(
-        db.get<{ ok: number }>(
-          `SELECT 1 AS ok FROM vela_messages WHERE session_id = ? AND run_id = ? LIMIT 1`,
-          run.session_id,
-          run.id,
-        ) ??
-          db.get<{ ok: number }>(
-            `SELECT 1 AS ok FROM vela_tool_calls WHERE session_id = ? AND run_id = ? LIMIT 1`,
-            run.session_id,
-            run.id,
-          ),
-      )
-      if (hasProgress) {
+      if (hasRunProgressInTx(db, run.session_id, run.id)) {
         db.run(
           `UPDATE runs SET owner_token = NULL, updated_at = ? WHERE id = ?`,
           nowIso,
@@ -166,14 +148,7 @@ export function recoverRuntimeState(params: {
           run.session_id,
         )
         requeueProcessingForRunInTx(db, run.id)
-        db.run(
-          'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-          `run_target:${run.id}`,
-          `stop_requested:${run.id}`,
-          `run_silent:${run.id}`,
-          `run_handoff_depth:${run.id}`,
-          `run_input_meta:${run.id}`,
-        )
+        clearRunKvMetaInTx(db, run.id)
         requeuedInboxRuns.push(run.id)
         if (!isTopicAwaitingBindingInDb(db, run.session_id)) {
           sessionsToWake.add(run.session_id)
@@ -255,27 +230,18 @@ export function recoverRuntimeState(params: {
         )
         continue
       }
-      if (liveRun && liveRun.status === 'waiting_human' && row.session_id) {
-        const hasProgress = Boolean(
-          db.get<{ ok: number }>(
-            `SELECT 1 AS ok FROM vela_messages WHERE session_id = ? AND run_id = ? LIMIT 1`,
-            row.session_id,
-            row.run_id,
-          ) ??
-            db.get<{ ok: number }>(
-              `SELECT 1 AS ok FROM vela_tool_calls WHERE session_id = ? AND run_id = ? LIMIT 1`,
-              row.session_id,
-              row.run_id,
-            ),
+      if (
+        liveRun?.status === 'waiting_human' &&
+        row.session_id &&
+        row.run_id &&
+        hasRunProgressInTx(db, row.session_id, row.run_id)
+      ) {
+        db.run(
+          `UPDATE inbox_events SET status = 'done', processed_at = COALESCE(processed_at, ?) WHERE id = ?`,
+          nowIso,
+          row.id,
         )
-        if (hasProgress) {
-          db.run(
-            `UPDATE inbox_events SET status = 'done', processed_at = COALESCE(processed_at, ?) WHERE id = ?`,
-            nowIso,
-            row.id,
-          )
-          continue
-        }
+        continue
       }
       db.run(
         `UPDATE inbox_events SET status = 'pending', run_id = NULL WHERE id = ?`,
@@ -592,14 +558,7 @@ export function stopSessionRunsInDb(
         now,
         r.id,
       )
-      db.run(
-        'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-        `run_target:${r.id}`,
-        `stop_requested:${r.id}`,
-        `run_silent:${r.id}`,
-        `run_handoff_depth:${r.id}`,
-        `run_input_meta:${r.id}`,
-      )
+      clearRunKvMetaInTx(db, r.id)
       if (eventBus && updated.changes > 0) {
         eventBus.append({
           sessionId,

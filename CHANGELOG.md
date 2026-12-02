@@ -15,6 +15,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- A missing provider API key now reports `errorKind: 'auth'` with the hint `Check your API key: /login or vela setup.` ([#658](https://github.com/glows777/Vela/issues/658))
 - **The desktop app quits when it is asked to quit, however it is asked.** ([#651](https://github.com/glows777/Vela/issues/651)) Re-entering `app.quit()` from the callback of the very `before-quit` that was prevented parked the app in the run loop with its window gone, so a `SIGTERM`, a `SIGINT` or any other request that settled its cleanup in the same turn left a Vela that had to be signalled twice, or killed. The quit sequence now runs one confirmation and one cleanup, and lets Electron end the app once they settle; a request that arrives while the confirmation is still being answered (another ⌘Q, a window close, a signal) can no longer end the app behind an unanswered dialog or leave the guard stuck. `Leave running and quit` still leaves the daemon running, and `Stop and quit` still stops it.
 
 ### Deferred to 0.9.1

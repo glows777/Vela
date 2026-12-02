@@ -596,24 +596,18 @@ export async function prepareRuntimeTurnMessages(options: {
           ? att.mimeType
           : inferImageMimeFromName(att.name)
         if (att.inlineOnly || imageMime) {
-          if (
-            att.mimeType?.startsWith('image/') ||
-            imageMime ||
-            att.inlineOnly
-          ) {
-            const bytes = await blobs.readOwnedBytes(
-              att.blobId,
-              request.sessionId,
-              signal,
-            )
-            imageMime ??= inferImageMimeFromBytes(bytes)
-            if (imageMime) {
-              imageParts.push({
-                type: 'image',
-                data: Buffer.from(bytes).toString('base64'),
-                mimeType: imageMime,
-              })
-            }
+          const bytes = await blobs.readOwnedBytes(
+            att.blobId,
+            request.sessionId,
+            signal,
+          )
+          imageMime ??= inferImageMimeFromBytes(bytes)
+          if (imageMime) {
+            imageParts.push({
+              type: 'image',
+              data: Buffer.from(bytes).toString('base64'),
+              mimeType: imageMime,
+            })
           }
         }
         if (!att.inlineOnly) {

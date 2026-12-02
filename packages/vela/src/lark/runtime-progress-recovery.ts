@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { ChannelAdapterStateStore } from '../runtime/channel-state.ts'
 import type {
   ChannelAdapterContext,
@@ -11,6 +11,7 @@ import {
   runControlsCard,
 } from './cards.ts'
 import { errorMessage } from './log.ts'
+import { larkMessageUuid } from './message-uuid.ts'
 import {
   finishProgress,
   type LarkProgress,
@@ -291,19 +292,13 @@ async function finalizePersistedProgressCard(params: {
   }
 }
 
-function larkControlUuid(key: string, step: string): string {
-  const combined = `${key}:${step}`
-  if (combined.length <= 50) return combined
-  return `${step}:${createHash('sha256').update(combined).digest('hex').slice(0, 42)}`
-}
-
 async function sendControlStopAck(params: {
   transport: LarkTransport
   externalChatId: string
   replyToId?: string
   key: string
 }): Promise<void> {
-  const uuid = larkControlUuid(params.key, 'stop-ack')
+  const uuid = larkMessageUuid(params.key, 'stop-ack')
   if (params.replyToId) {
     await params.transport.reply(
       params.replyToId,
