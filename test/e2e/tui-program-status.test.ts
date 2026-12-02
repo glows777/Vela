@@ -119,6 +119,22 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
+test.skipIf(process.platform === 'win32')(
+  'a delayed probe reply still enables reporting',
+  async () => {
+    const pane = launch([])
+    await pane.waitFor(QUERY)
+    // A slow startup can keep the reply from being read past a fixed probe
+    // window; the terminal has still answered.
+    await Bun.sleep(1_200)
+    pane.write('\x1b]7501;?\x07')
+    await pane.waitFor(report('idle'))
+    pane.write('\x04')
+    await pane.waitFor(report('clear'))
+    expect(await pane.exited).toBe(0)
+  },
+)
+
 async function openPane(id: string) {
   const pane = launch(['--session', id], '')
   await pane.waitFor(QUERY)
