@@ -33,6 +33,8 @@ declare global {
   interface Window {
     vela: DesktopBridge
     observedDesktopEvents?: string[]
+    /** Samples how many assistant turns hold an answer, so a duplicate draw cannot pass unseen. */
+    answerTurnSampler?: { max: number; stop: () => void }
   }
 }
 
@@ -107,11 +109,14 @@ const secondReasoningStep = {
 const movedAwayReasoningLine = 'Reasoning the reader opens and then leaves.'
 const movedAwayReasoningAnswer =
   'The third answer commits after the reader moved on.'
+// The third and fourth turns are the ones a reader turns to while they stream, so their reasoning is
+// long enough that the step cannot finish inside one round trip to a stalled runner: the claim is
+// about a reader acting mid-stream, and a shorter step makes that a race against the clock.
 const movedAwayReasoningStep = {
   reasoning: [
     movedAwayReasoningLine,
     ...Array.from(
-      { length: 40 },
+      { length: 120 },
       (_, index) =>
         `Left-behind reasoning line ${index + 1} of the third turn.`,
     ),
@@ -126,7 +131,7 @@ const leftForTextReasoningStep = {
   reasoning: [
     leftForTextReasoningLine,
     ...Array.from(
-      { length: 40 },
+      { length: 120 },
       (_, index) =>
         `Plain-text reasoning line ${index + 1} of the fourth turn.`,
     ),
@@ -749,20 +754,28 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
   const homeComposer = page.getByLabel('Message Vela', { exact: true })
   await homeComposer.fill('A second question')
+  // Watch the answer land: while a Local step commits, its message and the live turn that held the
+  // same words are both mounted for a moment unless the page hands the step over atomically (#645).
+  await startAnswerTurnSampler(page, 'Second answer')
   await homeComposer.press('Enter')
   await page
     .getByRole('region', { name: 'Session messages' })
     .getByText('A second question', { exact: true })
     .waitFor({ timeout: 30_000 })
-  // The committed turn, not any element with that text: while a Local answer commits, the live
-  // turn still holds the same words for a moment and draws them a second time (#645), and a
-  // page-wide locator fails on that transient pair instead of checking the message that stays.
   await page
-    .locator('[data-role="assistant"]:not([data-streaming])')
     .getByText('Second answer', { exact: true })
     .waitFor({ timeout: 30_000 })
+  const shownAtOnce = await stopAnswerTurnSampler(
+    page,
+    await latestSessionId(page, alphaProject.id),
+  )
+  assert.equal(
+    shownAtOnce,
+    1,
+    'A Local answer is never drawn as two assistant turns, not even for one frame',
+  )
   checks.push(
-    'Sending from Home opens that project and shows the answer there.',
+    'Sending from Home opens that project and shows the answer there, and the answer that streams and then commits is never on screen twice.',
   )
 
   // A real rejected submission: Local refuses text over 100000 characters, so the
@@ -1219,6 +1232,40 @@ const waitForIdle = async (
     await Bun.sleep(50)
   }
   throw new Error(`Session ${sessionId} never settled`)
+}
+
+/**
+ * Samples every 10ms how many assistant turns hold `answer`, so a frame that draws it both as the
+ * committed turn and under the live turn cannot pass unseen (#645). Start it before the send.
+ */
+const startAnswerTurnSampler = (page: Page, answer: string) =>
+  page.evaluate((text) => {
+    const holding = () =>
+      [...document.querySelectorAll('[data-role="assistant"]')].filter((turn) =>
+        (turn.textContent ?? '').includes(text),
+      ).length
+    let max = holding()
+    const timer = window.setInterval(() => {
+      const shown = holding()
+      if (shown > max) max = shown
+    }, 10)
+    window.answerTurnSampler = {
+      get max() {
+        return max
+      },
+      stop: () => window.clearInterval(timer),
+    }
+  }, answer)
+
+/** Stops the sampler once the run settled, and returns the most turns that ever held the answer. */
+const stopAnswerTurnSampler = async (page: Page, sessionId: string) => {
+  await waitForIdle(page, sessionId)
+  return page.evaluate(() => {
+    const sampler = window.answerTurnSampler
+    sampler?.stop()
+    window.answerTurnSampler = undefined
+    return sampler?.max ?? 0
+  })
 }
 
 /** The Local project the sidebar lists under this name. */
@@ -2018,21 +2065,59 @@ const journeyFive = async (page: Page) => {
   await themes(page, 'journey-5')
 }
 
+/** What the page saw when the reader turned to a streaming turn's reasoning. */
+type LiveReasoningTurn =
+  | { found: false }
+  | {
+      found: true
+      /** The toggle the reader turned to belonged to a turn that was still streaming. */
+      liveAtTurn: boolean
+      /** The keyboard was on the live toggle when the reader turned to it. */
+      focusedAtTurn: boolean
+      /** That turn's reasoning is open — in the live turn, or in the message that replaced it. */
+      opened: boolean
+    }
+
 /**
- * Activates the reasoning toggle of the turn that is still streaming.
+ * Turns to the reasoning of the turn that is still streaming: focuses its toggle, opens it, and
+ * reads what happened, all inside the page in one task.
  *
- * A pointer click on that toggle races the transcript: the conversation follows the streaming
- * answer and re-scrolls on every frame of text that arrives, so the toggle moves out from under the
- * pointer between Playwright's hit test and the click. Playwright then reports the answer's own
- * `<p>` as intercepting the click and waits out its 30 s, which is how journey 7 failed once in CI
- * on #637 even though the locator itself was right. Enter on the focused toggle reaches the same
- * `onClick` with no pointer to intercept, and it is the path a keyboard reader takes to the same
- * control — the reason `sendIn` submits with Enter instead of clicking Send.
+ * The activation cannot be a pointer click: the conversation follows the streaming answer and
+ * re-scrolls on every frame, so the toggle moves out from under the pointer between Playwright's
+ * hit test and the click (#647). Neither can "who has the keyboard" be asked from here afterwards:
+ * on a stalled CI runner the rest of the stream finished between the click and the question, the
+ * committed message replaced the live turn, and the assertion read a toggle that had left the page
+ * — `false !== true` in journey 7 at the third turn. The same failure is reproduced on baseline
+ * `b5873dc3` by holding that window open for 2.5 s, so it is the round trip, not the commit
+ * hand-off (#645 review). Reading inside the same task as the activation leaves no window at all.
  */
-const toggleStreamingReasoning = async (page: Page, toggle: Locator) => {
-  await toggle.focus()
-  await page.keyboard.press('Enter')
-}
+const turnToLiveReasoning = (page: Page) =>
+  page.evaluate(async (): Promise<LiveReasoningTurn> => {
+    const toggle = document.querySelector<HTMLButtonElement>(
+      '[data-streaming="true"] [data-thinking-session] button[aria-expanded]',
+    )
+    if (!toggle) return { found: false }
+    toggle.focus()
+    const liveAtTurn = toggle.closest('[data-streaming="true"]') !== null
+    const focusedAtTurn = document.activeElement === toggle
+    if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+    // Let React flush the open state before it is read, still inside this task.
+    await new Promise((done) => setTimeout(done, 0))
+    const live = toggle.isConnected
+    // A commit that landed in that moment hands the block over: read the message that took it.
+    const committed = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[data-role="assistant"]:not([data-streaming]) [data-thinking-session] button[aria-expanded]',
+      ),
+    ].at(-1)
+    return {
+      found: true,
+      liveAtTurn,
+      focusedAtTurn,
+      opened:
+        (live ? toggle : committed)?.getAttribute('aria-expanded') === 'true',
+    }
+  })
 
 /**
  * Journey 7: reasoning opened during a stream stays open, and keeps the keyboard focus, once that
@@ -2061,14 +2146,26 @@ const journeySeven = async (page: Page) => {
     name: /^(Thinking…|Thought)$/,
   })
   await liveToggle.waitFor({ timeout: 30_000 })
-  await toggleStreamingReasoning(page, liveToggle)
+  const firstTurned = await turnToLiveReasoning(page)
+  assert(firstTurned.found, 'The first answer is still streaming')
   assert.equal(
-    await liveToggle.getAttribute('aria-expanded'),
-    'true',
+    firstTurned.liveAtTurn,
+    true,
+    'The first reasoning the reader turned to belonged to a streaming turn',
+  )
+  assert.equal(
+    firstTurned.focusedAtTurn,
+    true,
+    'Turning to the live reasoning puts the keyboard on its toggle',
+  )
+  assert.equal(
+    firstTurned.opened,
+    true,
     'The live reasoning toggle opens when the reader turns to it',
   )
-  // The body is the whole reasoning, so this line is a substring of one long text node.
-  await liveTurn.getByText(openReasoningLine).first().waitFor()
+  // The body is the whole reasoning, so this line is a substring of one long text node. Read in the
+  // conversation, not the live turn: it is the same reasoning once the answer commits.
+  await main.getByText(openReasoningLine).first().waitFor()
   checks.push(
     'Opening the reasoning of a streamed answer shows what the model is thinking.',
   )
@@ -2168,24 +2265,28 @@ const journeySeven = async (page: Page) => {
     name: /^(Thinking…|Thought)$/,
   })
   await thirdLiveToggle.waitFor({ timeout: 30_000 })
-  await toggleStreamingReasoning(page, thirdLiveToggle)
+  const thirdTurned = await turnToLiveReasoning(page)
+  assert(thirdTurned.found, 'The third answer is still streaming')
   assert.equal(
-    await thirdLiveToggle.getAttribute('aria-expanded'),
-    'true',
+    thirdTurned.liveAtTurn,
+    true,
+    'The reader turned to the third turn while it was still streaming',
+  )
+  assert.equal(
+    thirdTurned.opened,
+    true,
     'The third turn reasoning opens when the reader turns to it',
   )
-  // Read mid-stream: the body only exists while the block is open, and the reader opens it first.
-  await thirdLive.getByText(movedAwayReasoningLine).first().waitFor()
   assert.equal(
-    await thirdLiveToggle.evaluate((node) => node === document.activeElement),
+    thirdTurned.focusedAtTurn,
     true,
-    'Clicking it put the keyboard on the live reasoning toggle',
+    'Turning to it put the keyboard on the live reasoning toggle',
   )
-  // The reader moves on to write the next message while this one is still streaming.
-  const composer = main.getByLabel('Message Vela')
-  await composer.click()
+  // Read mid-stream: the body only exists while the block is open, and the reader opened it first.
+  await main.getByText(movedAwayReasoningLine).first().waitFor()
   // The committed turn, not any node with that text: the live turn holds the same words for a
-  // moment as it commits (#645), so this waits on the message that stays.
+  // moment as it commits (#645), so this waits on the message that stays. Resolved before the
+  // reader moves away, so the claim below is about the order of the two, not about a lucky read.
   const committedThird = main
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: movedAwayReasoningAnswer })
@@ -2194,6 +2295,39 @@ const journeySeven = async (page: Page) => {
     name: 'Thought',
     exact: true,
   })
+  // The reader moves on to write the next message while this one is still streaming, and the
+  // answer has still not committed: the move comes first, the commit after it (review round 2).
+  const composer = main.getByLabel('Message Vela')
+  await composer.click()
+  const movedAway = await page.evaluate((answer) => {
+    const active = document.activeElement as HTMLElement | null
+    const committed = [
+      ...document.querySelectorAll(
+        '[data-role="assistant"]:not([data-streaming])',
+      ),
+    ].filter((turn) => (turn.textContent ?? '').includes(answer)).length
+    return {
+      committed,
+      isComposer: active?.getAttribute('aria-label') === 'Message Vela',
+      tag: active?.tagName ?? 'nothing',
+      label: active?.getAttribute('aria-label') ?? '',
+    }
+  }, movedAwayReasoningAnswer)
+  assert.equal(
+    movedAway.committed,
+    0,
+    'The third answer had not committed when the reader moved to the composer',
+  )
+  assert.equal(
+    await committedThird.count(),
+    0,
+    'The committed third turn did not exist yet when the reader moved away',
+  )
+  assert.equal(
+    movedAway.isComposer,
+    true,
+    `The keyboard moved to the composer first (it is on ${movedAway.tag} "${movedAway.label}")`,
+  )
   await committedThirdToggle.waitFor({ timeout: 30_000 })
   assert.equal(
     await committedThirdToggle.getAttribute('aria-expanded'),
@@ -2234,25 +2368,26 @@ const journeySeven = async (page: Page) => {
     name: /^(Thinking…|Thought)$/,
   })
   await fourthLiveToggle.waitFor({ timeout: 30_000 })
-  await toggleStreamingReasoning(page, fourthLiveToggle)
-  // Read mid-stream: the body only exists while the block is open, and the reader opens it first.
-  await fourthLive.getByText(leftForTextReasoningLine).first().waitFor()
+  const fourthTurned = await turnToLiveReasoning(page)
+  assert(fourthTurned.found, 'The fourth answer is still streaming')
   assert.equal(
-    await fourthLiveToggle.evaluate((node) => node === document.activeElement),
+    fourthTurned.liveAtTurn,
+    true,
+    'The reader turned to the fourth turn while it was still streaming',
+  )
+  assert.equal(
+    fourthTurned.opened,
+    true,
+    'The fourth turn reasoning opens when the reader turns to it',
+  )
+  assert.equal(
+    fourthTurned.focusedAtTurn,
     true,
     'Turning to the fourth turn reasoning puts the keyboard on its live toggle',
   )
-  // A message paragraph cannot hold focus, so the click leaves the keyboard on the page body.
-  await committedThird
-    .getByText(movedAwayReasoningAnswer, { exact: true })
-    .click()
-  assert.equal(
-    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
-    'BODY',
-    'Clicking message text leaves the keyboard on the page body',
-  )
-  // The committed turn, not any node with that text: the live turn holds the same words for a
-  // moment as it commits (#645), so this waits on the message that stays.
+  // Read mid-stream: the body only exists while the block is open, and the reader opened it first.
+  await main.getByText(leftForTextReasoningLine).first().waitFor()
+  // Resolved before the reader leaves the toggle, for the same reason as the third turn.
   const committedFourth = main
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: leftForTextReasoningAnswer })
@@ -2261,6 +2396,21 @@ const journeySeven = async (page: Page) => {
     name: 'Thought',
     exact: true,
   })
+  // A message paragraph cannot hold focus, so the click leaves the keyboard on the page body —
+  // before the fourth answer has committed (review round 2).
+  await committedThird
+    .getByText(movedAwayReasoningAnswer, { exact: true })
+    .click()
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    'BODY',
+    'Clicking message text leaves the keyboard on the page body',
+  )
+  assert.equal(
+    await committedFourth.count(),
+    0,
+    'The fourth answer had not committed when the reader clicked plain text',
+  )
   await committedFourthToggle.waitFor({ timeout: 30_000 })
   assert.equal(
     await committedFourthToggle.getAttribute('aria-expanded'),

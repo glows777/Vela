@@ -10,6 +10,7 @@ import type {
 } from '../shared/bridge.ts'
 import type { SessionProgress } from './session/progress.ts'
 import {
+  commitLiveStep,
   type FinishedRunsPatch,
   type LiveStreamState,
   stripCommittedStreamTurn,
@@ -452,7 +453,15 @@ export function applyLocalEventState(params: {
   attempts: Map<string, LiveFailure>
   publish: (change: Partial<Snapshot>) => void
   mergeSessions: (sessions: Session[]) => void
-  mergeMessages: (sessionId: string, incoming: Message[]) => void
+  /**
+   * Merges a live message. A committing Local message also passes the live turn it replaced, so the
+   * store can add the message and take the step off that turn in one publish (#645).
+   */
+  mergeMessages: (
+    sessionId: string,
+    incoming: Message[],
+    handedOver?: Record<string, LiveStreamState>,
+  ) => void
   onSessionReset?: (sessionId: string) => void
 }) {
   const {
@@ -488,10 +497,21 @@ export function applyLocalEventState(params: {
     const message = value.data
     const attempt = attempts.get(message.sessionId)
     if (message.role === 'assistant' && attempt && !attempt.replyId) {
+      // A failure card replaces this reply, so the live turn keeps its partial answer until the
+      // run's own event ends it rather than handing over words nobody will see again.
       attempt.replyId = message.id
       publish({ hidden: { ...snapshot.hidden, [message.id]: true } })
+      mergeMessages(message.sessionId, [message])
+      return
     }
-    mergeMessages(message.sessionId, [message])
+    // The host sends a Local commit as the message and then the stream event that clears the live
+    // turn, so on their own those frames leave one render holding the answer twice (#645). Hand the
+    // step over in this same publish, keyed on the commit and its run, not on the words.
+    mergeMessages(
+      message.sessionId,
+      [message],
+      commitLiveStep(snapshot.streams, message, value.runId),
+    )
     return
   }
   if (value.type === 'progress') {
