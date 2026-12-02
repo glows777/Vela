@@ -28,6 +28,7 @@ class FakeTerminal implements Terminal {
   clearScreen(): void {}
   setTitle(): void {}
   setProgress(): void {}
+  setProgramStatus(): void {}
 
   type(text: string): void {
     for (const char of text) this.onInput?.(char)

@@ -248,7 +248,7 @@ export class ToolBlock implements Component {
 
   invalidate(): void {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const bg =
       this.status === 'pending'
         ? 'toolPendingBg'
@@ -367,7 +367,7 @@ export class BashExecution implements Component {
 
   invalidate(): void {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const color = this.excludeFromContext ? 'dim' : 'green'
     const inner = Math.max(1, width - 2)
     const rule = theme.fg(color, '─'.repeat(width))
@@ -470,7 +470,7 @@ class NoticeText implements Component {
 
   invalidate(): void {}
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const fitted = fitStatusLines(this.text, noticeContentWidth(width))
     return new Text(theme.fg(this.color, fitted), 1, 0).render(width)
   }
