@@ -1054,6 +1054,94 @@ test('Ctrl+S saves the selected model as the user default for fresh sessions', a
   }
 })
 
+test('the thinking picker saves a startup level only on Ctrl+S', async () => {
+  const dir = tempDir()
+  const agentDir = join(dir.path, 'profile')
+  const configPath = join(agentDir, 'config.json')
+  const config = { model: 'fixture/plain', thinkingLevel: 'low' }
+  await Bun.write(configPath, JSON.stringify(config))
+  await Bun.write(
+    join(dir.path, '.vela/config.json'),
+    JSON.stringify({ model: 'fixture/reasoner' }),
+  )
+  const runtime = createRuntime({
+    trustOverride: () => true,
+    agentDir,
+    hostEnv: {},
+    mcp: false,
+    providers: {
+      fixture: {
+        models: [
+          { id: 'plain', reasoning: false },
+          { id: 'reasoner', reasoning: true },
+        ],
+        createModel: (id) => createFauxModel({ modelId: id }),
+      },
+    },
+  })
+  try {
+    const tui = await startTui(runtime, { cwd: dir.path })
+    await tui.started
+    tui.submit('/thinking')
+    await tui.until('Thinking level')
+    expect(tui.screen()).toContain('Ctrl+S switch & save default')
+    tui.terminal.press(KEYS.down)
+    tui.terminal.press(KEYS.enter)
+    await tui.until('thinking: medium')
+    expect(await Bun.file(configPath).json()).toEqual(config)
+
+    tui.submit('/thinking')
+    await tui.until('Thinking level')
+    expect(tui.screen()).toContain('Current: medium')
+    expect(tui.screen()).toContain('User default: low')
+    tui.terminal.press('\x13')
+    await tui.until('Saved user default: medium')
+    expect(await Bun.file(configPath).json()).toEqual({
+      ...config,
+      thinkingLevel: 'medium',
+    })
+    tui.submit('/new')
+    await tui.until('tui-new-1')
+    expect((await runtime.sessions.inspect('tui-new-1')).thinkingLevel).toBe(
+      'medium',
+    )
+
+    await stopTuis()
+    const plain = await startTui(runtime, { cwd: agentDir, sessionId: 'plain' })
+    await plain.started
+    plain.submit('/thinking')
+    await plain.until('Thinking level')
+    expect(plain.screen()).toContain('Current: off')
+    expect(plain.screen()).toContain('User default: medium')
+    expect(plain.screen()).toContain('off ✓')
+    plain.terminal.press(KEYS.escape)
+    expect(await Bun.file(configPath).json()).toEqual({
+      ...config,
+      thinkingLevel: 'medium',
+    })
+  } finally {
+    await stopTuis()
+    await runtime.dispose()
+    dir.cleanup()
+  }
+})
+
+test('the thinking picker keeps the session level when saving the user default fails', async () => {
+  const t = createTestVela()
+  const tui = await startTui(t)
+  await tui.started
+  tui.submit('/thinking')
+  await tui.until('Thinking level')
+  await Bun.write(t.dataPath('settings.json'), '{}')
+  tui.terminal.press(KEYS.down)
+  tui.terminal.press('\x13')
+  await tui.until('Could not save user default')
+  expect(tui.screen()).toContain('Switched this session to high')
+  expect(tui.screen()).not.toContain('Saved user default')
+  expect((await t.runtime.sessions.inspect('tui')).thinkingLevel).toBe('high')
+  expect(t.exists('config.json')).toBe(false)
+})
+
 test('the model picker reports a failed save and keeps the switched session model', async () => {
   const t = createTestVela({
     model: 'fake/big',
@@ -1680,6 +1768,44 @@ test('Ctrl+T hides thinking inside an open turn, and the fold stays open', async
   expect(tui.screen()).toContain('$ echo hi')
   tui.terminal.press('\x14')
   expect(tui.screen()).toContain('Think about it')
+})
+
+test('Ctrl+T remembers thinking visibility for resumed and new turns across terminal launches', async () => {
+  const t = createTestVela({
+    responses: [
+      { reasoning: 'First thought', text: 'First answer' },
+      { reasoning: 'Second thought', text: 'Second answer' },
+    ],
+  })
+  const config = { thinkingLevel: 'medium', tools: ['+grep'] }
+  const profile = Bun.file(t.dataPath('config.json'))
+  const preferences = Bun.file(t.dataPath('cli-preferences.json'))
+  await Bun.write(profile, JSON.stringify(config))
+  const first = await startTui(t)
+  await first.started
+  first.submit('First turn')
+  await first.until('First answer')
+  await waitTurnIdle(t, first)
+  first.terminal.press(KEYS.ctrlO)
+  expect(first.screen()).toContain('First thought')
+  first.terminal.press('\x14')
+  expect(await preferences.json()).toEqual({ hideThinkingBlock: true })
+  await first.mode.shutdown()
+
+  const reopened = await startTui(t, { resume: true })
+  await reopened.started
+  expect(reopened.screen()).toContain('First answer')
+  reopened.terminal.press(KEYS.ctrlO)
+  expect(reopened.screen()).not.toContain('First thought')
+  reopened.submit('Second turn')
+  await reopened.until('Second answer')
+  await waitTurnIdle(t, reopened, 'tui', 2)
+  expect(reopened.screen()).not.toContain('Second thought')
+  reopened.terminal.press('\x14')
+  expect(reopened.screen()).toContain('First thought')
+  expect(reopened.screen()).toContain('Second thought')
+  expect(await preferences.json()).toEqual({ hideThinkingBlock: false })
+  expect(await profile.text()).toBe(JSON.stringify(config))
 })
 
 test('a failed tool call stays visible while its turn is folded', async () => {

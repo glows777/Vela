@@ -12,7 +12,10 @@ const TUI_COMMANDS = [
     name: 'model',
     description: 'Select model (/model provider/id switches directly)',
   },
-  { name: 'thinking', description: 'Select thinking level' },
+  {
+    name: 'thinking',
+    description: 'Select thinking level and optionally save the default',
+  },
   { name: 'login', description: 'Sign in to a provider or store its API key' },
   {
     name: 'logout',
@@ -60,7 +63,7 @@ export const HOTKEYS = [
   `${keyLabel('background')} move the running command to the background (under tmux press it twice; it replaces the editor's ${keyLabel('background')} cursor-left, so use Left)`,
   '/tasks list background tasks, /tasks stop <id> ends one (alias /bashes)',
   `${keyLabel('cycleThinking')} cycle thinking level · ${keyLabel('selectModel')} select model · ${keyLabel('cycleModelForward')} / ${keyLabel('cycleModelBackward')} cycle models`,
-  `${keyLabel('expandTools')} expand / collapse every turn's process (click one line for a single turn) · ${keyLabel('toggleThinking')} show / hide thinking inside an open turn`,
+  `${keyLabel('expandTools')} expand / collapse every turn's process (click one line for a single turn) · ${keyLabel('toggleThinking')} show / hide thinking inside open turns and remember the preference`,
   `${keyLabel('pasteImage')} paste clipboard files as their paths, an image as a temporary path, or text`,
   `${keyLabel('clear')} clear editor, twice to exit · ${keyLabel('exit')} exit when editor is empty`,
 ]

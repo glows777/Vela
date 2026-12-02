@@ -15,6 +15,7 @@ import { backgroundRunning } from './background.ts'
 import type { ChatLog } from './chat-log.ts'
 import { errorMessage } from './components.ts'
 import type { VelaEditor } from './editor.ts'
+import { saveHideThinkingBlock } from './preferences.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveKeyHost {
@@ -120,7 +121,19 @@ export function wireInteractiveKeys(
   actions.set('cycleModelForward', () => host.cycleModel(1))
   actions.set('cycleModelBackward', () => host.cycleModel(-1))
   actions.set('expandTools', () => host.log.toggleExpanded())
-  actions.set('toggleThinking', () => host.log.toggleThinking())
+  actions.set('toggleThinking', () => {
+    const hideThinkingBlock = host.log.toggleThinking()
+    const status = `Thinking blocks ${hideThinkingBlock ? 'hidden' : 'visible'}`
+    try {
+      saveHideThinkingBlock(host.runtime.agentDir, hideThinkingBlock)
+      host.addNotice(status, 'dim')
+    } catch (error) {
+      host.addNotice(
+        `${status} in this terminal. Could not save display preference: ${errorMessage(error)}`,
+        'warning',
+      )
+    }
+  })
 }
 
 async function pasteClipboardIntoEditor(

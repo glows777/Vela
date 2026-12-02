@@ -1,6 +1,6 @@
-import type { Component } from '@earendil-works/pi-tui'
+import type { Component, SelectItem } from '@earendil-works/pi-tui'
 import { readRawConfigFile, updateConfigFile } from '../../config/index.ts'
-import type { ModelInfo } from '../../driver/index.ts'
+import type { ModelInfo, ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { nextModel, scopedModels } from '../model-cycle.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
@@ -13,6 +13,7 @@ interface ModelHost {
   runtime: VelaRuntime
   session: CliSessionClient
   options: { enabledModels?: string[] }
+  signal?: AbortSignal
   addNotice(text: string, level?: 'info' | 'warning' | 'error' | 'dim'): void
   dialog<T>(
     build: (done: (value: T) => void) => {
@@ -42,72 +43,117 @@ export async function selectModel(host: ModelHost): Promise<void> {
     )
     return
   }
-  let userDefault: string | undefined
-  try {
-    const { model } = readRawConfigFile(host.runtime.agentDir)
-    if (typeof model === 'string') userDefault = model
-  } catch (error) {
-    host.addNotice(
-      `Could not read user default: ${errorMessage(error)}`,
-      'warning',
-    )
-  }
   const choice = await pickModel(host, models, {
     current,
+    signal: host.signal,
     canSaveDefault: true,
-    userDefault,
+    userDefault: readUserDefault(host, 'model'),
   })
   if (!choice) return
-  const ref = await switchModel(host, choice.ref)
-  if (ref && choice.saveDefault) await saveUserDefault(host, ref)
+  const ref = await switchModel(host, choice.value)
+  if (ref && choice.saveDefault) await saveUserDefault(host, 'model', ref)
 }
 
-interface ModelPickerOptions {
+export async function selectThinking(host: ModelHost): Promise<void> {
+  const { availableThinkingLevels, thinkingLevel } = host.session
+  const choice = await pickValue<ThinkingLevel>(
+    host,
+    'Thinking level',
+    availableThinkingLevels.map((level) => ({ value: level, label: level })),
+    {
+      current: thinkingLevel,
+      signal: host.signal,
+      canSaveDefault: true,
+      userDefault: readUserDefault(host, 'thinkingLevel'),
+    },
+  )
+  if (choice) await setThinking(host, choice.value, choice.saveDefault)
+}
+
+export async function setThinking(
+  host: ModelHost,
+  level: ThinkingLevel,
+  saveDefault = false,
+): Promise<void> {
+  let next: ThinkingLevel
+  try {
+    next = await host.session.setThinkingLevel(level)
+    host.addNotice(`thinking: ${next}`, 'dim')
+  } catch (error) {
+    host.addNotice(errorMessage(error), 'error')
+    return
+  } finally {
+    host.updateBorder()
+  }
+  if (saveDefault) await saveUserDefault(host, 'thinkingLevel', next)
+}
+
+interface PickerOptions {
   current?: string
   signal?: AbortSignal
   canSaveDefault?: boolean
   userDefault?: string
 }
 
-interface ModelChoice {
-  ref: string
+interface PickerChoice<Value extends string> {
+  value: Value
   saveDefault: boolean
 }
 
-export async function pickModel(
+export function pickModel(
   host: Pick<ModelHost, 'dialog'>,
   models: ModelInfo[],
-  { current, signal, canSaveDefault, userDefault }: ModelPickerOptions,
-): Promise<ModelChoice | undefined> {
+  options: PickerOptions,
+): Promise<PickerChoice<string> | undefined> {
+  return pickValue(
+    host,
+    'Select Model',
+    models.map((m) => ({
+      value: m.ref,
+      label: m.ref,
+      description: [
+        m.name,
+        m.contextWindow && `${Math.round(m.contextWindow / 1000)}k`,
+        m.reasoning === false && 'no thinking',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    })),
+    options,
+  )
+}
+
+async function pickValue<Value extends string>(
+  host: Pick<ModelHost, 'dialog'>,
+  heading: string,
+  items: (SelectItem & { value: Value })[],
+  { current, signal, canSaveDefault, userDefault }: PickerOptions,
+): Promise<PickerChoice<Value> | undefined> {
   if (signal?.aborted) return undefined
-  return host.dialog<ModelChoice | undefined>((done) => {
+  return host.dialog<PickerChoice<Value> | undefined>((done) => {
     const list = new SearchSelect(
-      models.map((m) => ({
-        value: m.ref,
-        label: m.ref === current ? `${m.ref} ✓` : m.ref,
-        description: [
-          m.name,
-          m.contextWindow && `${Math.round(m.contextWindow / 1000)}k`,
-          m.reasoning === false && 'no thinking',
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      })),
+      items.map((item) =>
+        item.value === current ? { ...item, label: `${item.label} ✓` } : item,
+      ),
       10,
       selectListTheme,
       current,
     )
     const close = settleOnce(signal, done)
-    list.onSelect = (item) => close({ ref: item.value, saveDefault: false })
+    const choose = (item: SelectItem, saveDefault: boolean) => {
+      const selected = items.find(({ value }) => value === item.value)
+      if (selected) close({ value: selected.value, saveDefault })
+    }
+    list.onSelect = (item) => choose(item, false)
     list.onCancel = () => close(undefined)
     if (canSaveDefault) {
       list.alternateSelect = {
         key: 'ctrl+s',
-        select: (item) => close({ ref: item.value, saveDefault: true }),
+        select: (item) => choose(item, true),
       }
     }
     const title = [
-      'Select Model',
+      heading,
       canSaveDefault && current && `Current: ${current}`,
       userDefault && `User default: ${userDefault}`,
     ]
@@ -147,15 +193,34 @@ async function switchModel(
   }
 }
 
-async function saveUserDefault(host: ModelHost, ref: string): Promise<void> {
+type DefaultKey = 'model' | 'thinkingLevel'
+
+function readUserDefault(host: ModelHost, key: DefaultKey): string | undefined {
+  try {
+    const value = readRawConfigFile(host.runtime.agentDir)[key]
+    return typeof value === 'string' ? value : undefined
+  } catch (error) {
+    host.addNotice(
+      `Could not read user default: ${errorMessage(error)}`,
+      'warning',
+    )
+    return undefined
+  }
+}
+
+async function saveUserDefault(
+  host: ModelHost,
+  key: DefaultKey,
+  value: string,
+): Promise<void> {
   try {
     updateConfigFile(host.runtime.agentDir, (config) => ({
       ...config,
-      model: ref,
+      [key]: value,
     }))
   } catch (error) {
     host.addNotice(
-      `Switched this session to ${ref}. Could not save user default: ${errorMessage(error)}`,
+      `Switched this session to ${value}. Could not save user default: ${errorMessage(error)}`,
       'error',
     )
     return
@@ -164,12 +229,12 @@ async function saveUserDefault(host: ModelHost, ref: string): Promise<void> {
     await host.runtime.reloadConfig()
   } catch (error) {
     host.addNotice(
-      `Saved user default: ${ref}. Could not reload configuration: ${errorMessage(error)}`,
+      `Saved user default: ${value}. Could not reload configuration: ${errorMessage(error)}`,
       'warning',
     )
     return
   }
-  host.addNotice(`Saved user default: ${ref}`, 'info')
+  host.addNotice(`Saved user default: ${value}`, 'info')
 }
 
 /** Ctrl+P / Shift+Ctrl+P (like pi): the next model of settings `enabledModels`, or of all available models */
