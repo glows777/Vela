@@ -2,11 +2,6 @@ import type { TuiAltScreen } from '@earendil-works/pi-tui'
 import type { RunEndStatus, RuntimeEvent } from '../../runtime/events.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 
-const PROBE = '\x1b]7501;?\x1b\\'
-// ProcessTerminal's StdinBuffer hands the listener complete sequences, separate from keystrokes.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: OSC replies start and end with terminal control bytes
-const PROBE_REPLY = /^\x1b\]7501;\?(?::[^\x07\x1b]*)?(?:\x07|\x1b\\)$/
-
 type ProgramState = 'idle' | 'working' | 'blocked' | 'done' | 'error'
 
 const RUN_OUTCOME: Record<RunEndStatus, ProgramState> = {
@@ -26,10 +21,11 @@ function sessionProgramState(status: SessionStatus): ProgramState {
   return 'idle'
 }
 
-/** The terminal's root status record belongs to the session currently shown in this TUI. */
+/**
+ * Maps the session shown in this TUI onto pi-tui's OSC 7501 reporting. pi-tui owns the probe and
+ * only writes to terminals that answer it; the terminal's root record belongs to this TUI.
+ */
 export class TerminalProgramStatus {
-  private removeInputListener?: () => void
-  private supported = false
   private sessionId?: string
   private state?: ProgramState
   private reported?: ProgramState
@@ -41,19 +37,7 @@ export class TerminalProgramStatus {
   ) {}
 
   start(): void {
-    this.removeInputListener = this.tui.addInputListener((data) => {
-      if (!PROBE_REPLY.test(data)) return
-      // Startup can keep the reply from being read for a while; a late reply
-      // still means the terminal supports the protocol.
-      if (!this.supported) {
-        this.supported = true
-        if (this.state === undefined && this.sessionId)
-          this.refreshSession(this.sessionId)
-        else this.report()
-      }
-      return { consume: true }
-    })
-    this.tui.terminal.write(PROBE)
+    if (this.sessionId) this.refreshSession(this.sessionId)
   }
 
   showSession(sessionId: string): void {
@@ -87,23 +71,17 @@ export class TerminalProgramStatus {
   }
 
   stop(): void {
-    this.removeInputListener?.()
-    this.removeInputListener = undefined
-    this.supported = false
     this.sessionId = undefined
     this.revision++
     if (this.reported === undefined) return
     this.reported = undefined
     // A root clear releases all records in this pane, per the protocol.
-    try {
-      this.tui.terminal.write('\x1b]7501;state=clear\x1b\\')
-    } catch {}
+    this.tui.terminal.setProgramStatus({ state: 'clear' })
   }
 
   private refreshSession(sessionId: string): void {
     const revision = ++this.revision
     this.state = undefined
-    if (!this.supported) return
     void this.runtime.sessions
       .status(sessionId)
       .then((status) => {
@@ -121,8 +99,8 @@ export class TerminalProgramStatus {
   }
 
   private report(): void {
-    if (!this.supported || !this.state || this.state === this.reported) return
-    this.tui.terminal.write(`\x1b]7501;state=${this.state}:app=vela\x1b\\`)
+    if (!this.state || this.state === this.reported) return
+    this.tui.terminal.setProgramStatus({ state: this.state, app: 'vela' })
     this.reported = this.state
   }
 }
