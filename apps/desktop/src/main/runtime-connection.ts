@@ -9,6 +9,11 @@ import {
 } from '@glows777/vela'
 import { app, BrowserWindow, dialog } from 'electron'
 import type { Event, Request } from '../shared/bridge.ts'
+import {
+  type DaemonWorkState,
+  confirmAndStopBeforeQuit as decideQuit,
+  type QuitConfirmation,
+} from './quit-decision.ts'
 
 export { isDisconnectError } from './disconnect-error.ts'
 
@@ -200,97 +205,76 @@ export async function createManagedDaemonClient(
     await current.dispose().catch(() => {})
   }
 
-  const confirmAndStopBeforeQuit = async (
-    stopDaemonOnQuit: boolean,
-  ): Promise<boolean> => {
-    if (!stopDaemonOnQuit) {
-      await dispose()
-      return true
+  /** What the daemon is still running, read the way the confirmation needs it. */
+  const inspectWork = async (): Promise<DaemonWorkState> => {
+    if (disconnected) return 'unknown'
+    const activeSessions = await current.sessions.list({
+      includeArchived: false,
+    })
+    for (const s of activeSessions) {
+      const st = await current.sessions.status(s.id)
+      if (st.activeRunId || st.runningJobs > 0 || s.state === 'running')
+        return 'active-work'
     }
-    let stateKnown = false
-    let hasActiveWork = false
-    if (!disconnected) {
-      try {
-        const activeSessions = await current.sessions.list({
-          includeArchived: false,
-        })
-        for (const s of activeSessions) {
-          const st = await current.sessions.status(s.id)
-          if (st.activeRunId || st.runningJobs > 0 || s.state === 'running') {
-            hasActiveWork = true
-            break
-          }
-        }
-        stateKnown = true
-      } catch {
-        stateKnown = false
-      }
-    }
+    return 'idle'
+  }
 
+  const confirmAndStopBeforeQuit = (stopDaemonOnQuit: boolean) => {
     const owner =
       BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-    const showBox = (options: Electron.MessageBoxOptions) =>
-      owner
+    const ask = (confirmation: QuitConfirmation) => {
+      const options: Electron.MessageBoxOptions = {
+        type: confirmation.type,
+        buttons: confirmation.buttons,
+        defaultId: 0,
+        cancelId: confirmation.cancelId,
+        message: confirmation.message,
+        detail: confirmation.detail,
+      }
+      return owner
         ? dialog.showMessageBox(owner, options)
         : dialog.showMessageBox(options)
-
-    if (!stateKnown) {
-      const status = await getDaemonStatus({
-        agentDir: resolvedAgentDir,
-        hostEnv: process.env,
-      }).catch(() => ({ running: true }))
-      if (!status.running) {
-        await dispose()
-        return true
-      }
-      const choice = await showBox({
-        type: 'warning',
-        buttons: ['Stop and quit', 'Leave running and quit', 'Cancel'],
-        defaultId: 0,
-        cancelId: 2,
-        message: 'Could not check whether background work is running.',
-        detail:
-          'Stopping the background service could interrupt active sessions or routines.',
-      })
-      if (choice.response === 2) return false
-      if (choice.response === 1) {
-        await dispose()
-        return true
-      }
-    } else if (hasActiveWork) {
-      const choice = await showBox({
-        type: 'question',
-        buttons: ['Stop and quit', 'Cancel'],
-        defaultId: 0,
-        cancelId: 1,
-        message: 'A session or routine is still running.',
-        detail: 'Stopping the background service will interrupt active work.',
-      })
-      if (choice.response !== 0) return false
     }
-
-    stoppingForQuit = true
-    await reconnecting?.catch(() => {})
-    try {
-      await stopDaemon({
-        agentDir: resolvedAgentDir,
-        hostEnv: process.env,
-      })
-    } catch (error) {
-      stoppingForQuit = false
-      await showBox({
-        type: 'error',
-        buttons: ['OK'],
-        message: 'Could not stop the background service.',
-        detail: error instanceof Error ? error.message : String(error),
-      })
-      if (disconnected && !disposed) {
-        void reconnect().catch(() => {})
-      }
-      return false
-    }
-    await dispose()
-    return true
+    return decideQuit({
+      stopDaemonOnQuit,
+      inspectWork,
+      daemonRunning: async () =>
+        (
+          await getDaemonStatus({
+            agentDir: resolvedAgentDir,
+            hostEnv: process.env,
+          })
+        ).running,
+      ask,
+      stopDaemon: async () => {
+        stoppingForQuit = true
+        await reconnecting?.catch(() => {})
+        try {
+          await stopDaemon({
+            agentDir: resolvedAgentDir,
+            hostEnv: process.env,
+          })
+        } catch (error) {
+          stoppingForQuit = false
+          throw error
+        }
+      },
+      dispose,
+      reconnectAfterFailedStop: () => {
+        if (disconnected && !disposed) void reconnect().catch(() => {})
+      },
+      reportStopFailure: async (error) => {
+        const options: Electron.MessageBoxOptions = {
+          type: 'error',
+          buttons: ['OK'],
+          message: 'Could not stop the background service.',
+          detail: error instanceof Error ? error.message : String(error),
+        }
+        await (owner
+          ? dialog.showMessageBox(owner, options)
+          : dialog.showMessageBox(options))
+      },
+    })
   }
 
   return {

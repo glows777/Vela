@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
@@ -24,6 +24,7 @@ import {
 } from 'playwright'
 import tokens from '../design/tokens.json'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
+import { runQuitJourney } from './quit-journey.ts'
 import { verifyControls } from './verify-controls.ts'
 import { verifyLarkDiscovery } from './verify-lark-discovery.ts'
 import { seedLarkChat, verifyLarkSettings } from './verify-lark-settings.ts'
@@ -2469,13 +2470,55 @@ async function firstWindow(context: import('playwright').BrowserContext) {
     await Bun.sleep(100)
   }
 }
-async function waitForForge(closed: Promise<void>, destroy: () => void) {
-  try {
-    await withTimeout(closed, 5_000, 'Forge close')
-  } catch (error) {
-    destroy()
-    throw error
+/**
+ * Stops one of this run's scratch daemons for good. A daemon holding a run may refuse to drain,
+ * and its directory is removed right after, so end it by pid rather than leaving it behind.
+ */
+async function stopScratchDaemon(agentDir: string) {
+  // The daemon's command line names the directory this run created, which is what makes these
+  // pids ours to end — and it survives the socket and pid file a draining daemon has removed.
+  const listing = spawnSync('ps', ['-Aww', '-o', 'pid=,command='], {
+    encoding: 'utf8',
+  }).stdout
+  const pids = listing
+    .split('\n')
+    .filter((line) => line.includes(`daemon.mjs --agent-dir ${agentDir}`))
+    .map((line) => Number(line.trim().split(/\s+/)[0]))
+    .filter((pid) => Number.isFinite(pid))
+  await stopDaemon({ agentDir, timeoutMs: 5_000 }).catch(() => {})
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      continue
+    }
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
   }
+}
+
+/**
+ * How long a development app may take to end before this run escalates on its own process group.
+ * Long enough for the daemon confirmation and the handshake the app runs on quit (#651).
+ */
+const QUIT_GRACE_MS = 8_000
+/**
+ * The development apps this run started and has not yet seen exit. A journey that throws, a
+ * launch that never reached a window, and the script's own SIGINT/SIGTERM all end what this
+ * run started — never anything chosen by process name.
+ */
+const liveRuns = new Set<(grace?: number) => Promise<boolean>>()
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    const exit = signal === 'SIGINT' ? 130 : 143
+    const stopping = Promise.allSettled(
+      [...liveRuns].map((stop) => stop(QUIT_GRACE_MS)),
+    )
+    void Promise.race([stopping, Bun.sleep(QUIT_GRACE_MS + 2_000)]).finally(
+      () => process.exit(exit),
+    )
+  })
 }
 async function closeElectron(browser: import('playwright').Browser) {
   const page = browser.contexts()[0]?.pages()[0]
@@ -2553,57 +2596,84 @@ async function launchDev(overrides: Record<string, string | undefined> = {}) {
       reject(new Error(`Forge exited ${code}\n${output}`))
     })
   })
+  /**
+   * Waits for this run's own process group to end, then escalates on that group only. Every
+   * exit path below goes through it, so a launch that never reached a window cannot leak an app.
+   */
+  const stop = async (grace = QUIT_GRACE_MS): Promise<boolean> => {
+    if (child.pid && child.exitCode === null) {
+      try {
+        process.kill(-child.pid, 'SIGTERM')
+      } catch {}
+    }
+    try {
+      await withTimeout(closed, grace, 'Forge close')
+      return true
+    } catch {
+      if (child.pid && child.exitCode === null) {
+        try {
+          process.kill(-child.pid, 'SIGKILL')
+        } catch {}
+      }
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      child.unref()
+      return false
+    }
+  }
+  liveRuns.add(stop)
+  void closed.then(() => liveRuns.delete(stop))
+
   let browser: import('playwright').Browser | undefined
+  let page: Page
   try {
     const url = await endpoint
     console.log('Desktop verification: DevTools endpoint ready')
     browser = await chromium.connectOverCDP(url)
     console.log('Desktop verification: connected to Electron')
+    const context = browser.contexts()[0]!
+    // A cold Forge start can spend a while building before Electron opens its window.
+    // Poll instead of a single waitForEvent() so a window that already exists is never missed.
+    page = await firstWindow(context)
+    watch(page)
+    await page.bringToFront()
+    await page.waitForLoadState('networkidle')
   } catch (error) {
-    // Nothing to close yet: stop the detached Forge ourselves.
-    if (child.pid && child.exitCode === null)
-      process.kill(-child.pid, 'SIGTERM')
+    // A launch that failed before the window was ready still owns an Electron: end it here,
+    // keep the journey's own error as the one that is thrown.
+    await browser?.close().catch(() => {})
+    await stop()
+    await Bun.write(resolve(evidence, 'forge.log'), output).catch(() => {})
     throw error
   }
-  const context = browser.contexts()[0]!
-  // A cold Forge start can spend a while building before Electron opens its window.
-  // Poll instead of a single waitForEvent() so a window that already exists is never missed.
-  const page = await firstWindow(context)
-  watch(page)
-  await page.bringToFront()
-  await page.waitForLoadState('networkidle')
   console.log('Desktop verification: first window loaded')
   return {
     page,
     close: async () => {
+      liveRuns.delete(stop)
       try {
         console.log('Desktop verification: closing Electron')
-        await closeElectron(browser)
+        await closeElectron(browser!)
         console.log('Desktop verification: Electron closed')
+      } catch (error) {
+        teardownIssues.push(
+          error instanceof Error ? error.message : String(error),
+        )
+        console.error(
+          `Desktop verification: ${error instanceof Error ? error.message : error}`,
+        )
       } finally {
-        if (child.pid && child.exitCode === null)
-          process.kill(-child.pid, 'SIGTERM')
         console.log('Desktop verification: waiting for Forge to close')
-        try {
-          await waitForForge(closed, () => {
-            child.stdout?.destroy()
-            child.stderr?.destroy()
-            child.unref()
-          })
-          console.log('Desktop verification: Forge closed')
-        } catch (error) {
-          // Throwing here would replace whatever the journey itself threw and hide it, so end a
-          // Forge that outlives Electron ourselves and report it only if nothing else failed.
+        if (await stop()) console.log('Desktop verification: Forge closed')
+        else {
+          // End a Forge that outlived Electron ourselves and report it only in the teardown
+          // list, so it never replaces whatever the journey itself threw.
           teardownIssues.push(
-            error instanceof Error ? error.message : String(error),
+            'Forge close timed out; the process group was killed',
           )
-          if (child.pid && child.exitCode === null)
-            process.kill(-child.pid, 'SIGKILL')
-          console.error(
-            `Desktop verification: ${error instanceof Error ? error.message : error}`,
-          )
+          console.error('Desktop verification: Forge close timed out')
         }
-        await Bun.write(resolve(evidence, 'forge.log'), output)
+        await Bun.write(resolve(evidence, 'forge.log'), output).catch(() => {})
       }
     },
   }
@@ -4758,7 +4828,13 @@ try {
     await packaged(resolve(root, '../..', path))
   } else if (process.env.VELA_DESKTOP_VERIFY_LARK_DISCOVERY === '1') {
     await groupDiscoveryJourney()
-  } else await development()
+  } else {
+    await development()
+    // The development build exists by now, so the quit journey can launch it directly. The
+    // failure modes above run a different window and their own checks.
+    if (!badConfig && !staleModel && !brokenAuth)
+      await runQuitJourney({ root, evidence, checks })
+  }
   assert.deepEqual(errors, [], 'No renderer console, page, or resource errors')
   await Bun.write(
     resolve(evidence, 'result.json'),
@@ -4796,10 +4872,10 @@ try {
   )
   throw error
 } finally {
-  await stopDaemon({ agentDir: data }).catch(() => {})
-  if (firstRunData) await stopDaemon({ agentDir: firstRunData }).catch(() => {})
-  if (larkData) await stopDaemon({ agentDir: larkData }).catch(() => {})
-  if (larkOffData) await stopDaemon({ agentDir: larkOffData }).catch(() => {})
+  await stopScratchDaemon(data)
+  if (firstRunData) await stopScratchDaemon(firstRunData)
+  if (larkData) await stopScratchDaemon(larkData)
+  if (larkOffData) await stopScratchDaemon(larkOffData)
   await rm(data, { recursive: true, force: true })
   if (firstRunData) await rm(firstRunData, { recursive: true, force: true })
   if (larkData) await rm(larkData, { recursive: true, force: true })
