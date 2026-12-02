@@ -80,13 +80,22 @@ function extractSdkTableOptions(sdkDoc: string): string[] {
   return options
 }
 
-function extractUnreleasedSection(changelog: string): string {
-  const start = changelog.indexOf('## [Unreleased]')
+/** The section starting at `heading`, up to the next `## [` heading, or '' when there is none. */
+function extractSection(changelog: string, heading: string): string {
+  const start = changelog.indexOf(heading)
   if (start === -1) return ''
-  const nextRelease = changelog.indexOf('\n## [', start + 15)
+  const nextRelease = changelog.indexOf('\n## [', start + heading.length)
   return nextRelease === -1
     ? changelog.slice(start)
     : changelog.slice(start, nextRelease)
+}
+
+function extractUnreleasedSection(changelog: string): string {
+  return extractSection(changelog, '## [Unreleased]')
+}
+
+function sectionBody(section: string, heading: string): string {
+  return section.replace(heading, '').trim()
 }
 
 /**
@@ -206,7 +215,17 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   const sessionsDoc = await readFile(join(root, 'docs/sessions.md'), 'utf8')
   const changelogDoc = await readFile(join(root, 'CHANGELOG.md'), 'utf8')
   const unreleased = extractUnreleasedSection(changelogDoc)
-  const unreleasedBody = unreleased.replace(/^## \[Unreleased\]\s*/, '').trim()
+  const unreleasedBody = sectionBody(unreleased, '## [Unreleased]')
+  // #648: stamping 0.9.0 moves the v0.9 storage contract into `## [0.9.0]` and leaves only the
+  // entries deferred to 0.9.1 under `[Unreleased]`. The #583 changelog checks follow the contract
+  // to its stamped section once it exists; before that they read `[Unreleased]` as before.
+  const released090 = extractSection(changelogDoc, '## [0.9.0]')
+  const storageChangelogSections: readonly (readonly [string, string])[] =
+    sectionBody(released090, '## [0.9.0]').length > 0
+      ? [['CHANGELOG.md [0.9.0]', released090] as const]
+      : unreleasedBody.length > 0
+        ? [['CHANGELOG.md [Unreleased]', unreleased] as const]
+        : []
 
   const trustLines = upgradingDoc
     .split('\n')
@@ -241,9 +260,7 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
     ['docs/settings.md', settingsDoc],
     ['docs/upgrading.md', upgradingDoc],
     ['docs/sessions.md', sessionsDoc],
-    ...(unreleasedBody.length > 0
-      ? ([['CHANGELOG.md [Unreleased]', unreleased]] as const)
-      : []),
+    ...storageChangelogSections,
   ] as const) {
     if (
       !content.includes('$VELA_DIR/vela.db') &&
@@ -257,9 +274,7 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
   for (const [label, content] of [
     ['docs/upgrading.md', upgradingDoc],
     ['docs/sessions.md', sessionsDoc],
-    ...(unreleasedBody.length > 0
-      ? ([['CHANGELOG.md [Unreleased]', unreleased]] as const)
-      : []),
+    ...storageChangelogSections,
   ] as const) {
     if (
       !content.includes('createRuntime({ agentDir })') ||
