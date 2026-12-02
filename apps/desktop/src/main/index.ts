@@ -2,16 +2,23 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, nativeTheme, session } from 'electron'
 import tokens from '../../design/tokens.json'
+import type { ThemePreference } from '../shared/bridge.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
 const canvas = tokens.tokens['vela-white']
 
-const createWindow = (hostError = false) => {
+const createWindow = (
+  hostError = false,
+  preferredTheme: ThemePreference = 'system',
+) => {
   const colorScheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
-  const theme = nativeTheme.shouldUseHighContrastColors
-    ? 'high-contrast'
-    : colorScheme
+  const theme =
+    preferredTheme !== 'system'
+      ? preferredTheme
+      : nativeTheme.shouldUseHighContrastColors
+        ? 'high-contrast'
+        : colorScheme
   const isMac = process.platform === 'darwin'
   const window = new BrowserWindow({
     title: 'Vela',
@@ -71,9 +78,10 @@ void app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler(
     (_contents, _permission, respond) => respond(false),
   )
-  createWindow(hostError)
+  createWindow(hostError, hostController?.initialTheme())
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow(hostError)
+    if (BrowserWindow.getAllWindows().length === 0)
+      createWindow(hostError, hostController?.initialTheme())
   })
 })
 

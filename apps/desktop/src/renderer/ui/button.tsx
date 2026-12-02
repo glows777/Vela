@@ -17,7 +17,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     {
       className,
       variant = 'primary',
-      size = 'md',
+      size,
       loading = false,
       disabled,
       type = 'button',
@@ -27,7 +27,13 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     },
     ref,
   ) {
-    const classes = [styles.button, styles[variant], styles[size], className]
+    const resolvedSize = size ?? (variant === 'primary' ? 'lg' : 'md')
+    const classes = [
+      styles.button,
+      styles[variant],
+      styles[resolvedSize],
+      className,
+    ]
       .filter(Boolean)
       .join(' ')
 

@@ -7,13 +7,24 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import {
+  type DesktopPreferences,
+  THEME_PREFERENCES,
+  type ThemePreference,
+} from '../shared/bridge.ts'
 
-export interface DesktopPreferences {
-  stopDaemonOnQuit: boolean
-}
+export type { DesktopPreferences }
 
 const DEFAULT_PREFERENCES: DesktopPreferences = {
   stopDaemonOnQuit: false,
+  theme: 'system',
+}
+
+function isThemePreference(value: unknown): value is ThemePreference {
+  return (
+    typeof value === 'string' &&
+    (THEME_PREFERENCES as readonly string[]).includes(value)
+  )
 }
 
 function resolvePreferencesPath(userDataDir?: string): string {
@@ -29,9 +40,13 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
       stopDaemonOnQuit?: unknown
+      theme?: unknown
     }
     return {
       stopDaemonOnQuit: parsed?.stopDaemonOnQuit === true,
+      theme: isThemePreference(parsed?.theme)
+        ? parsed.theme
+        : DEFAULT_PREFERENCES.theme,
     }
   } catch {
     return { ...DEFAULT_PREFERENCES }
@@ -48,6 +63,7 @@ export function savePreferences(
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit
         : current.stopDaemonOnQuit,
+    theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
   }
   const filePath = resolvePreferencesPath(userDataDir)
   mkdirSync(dirname(filePath), { recursive: true })

@@ -36,17 +36,42 @@ afterEach(() => {
   }
 })
 
-test('preferences default stopDaemonOnQuit to false, persist edits, and ignore corrupt JSON', () => {
+test('preferences default stopDaemonOnQuit to false and theme to system, persist edits, and ignore invalid or corrupt values', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-prefs-'))
   dirs.push(dir)
-  expect(loadPreferences(dir)).toEqual({ stopDaemonOnQuit: false })
+  expect(loadPreferences(dir)).toEqual({
+    stopDaemonOnQuit: false,
+    theme: 'system',
+  })
 
-  const saved = savePreferences({ stopDaemonOnQuit: true }, dir)
-  expect(saved).toEqual({ stopDaemonOnQuit: true })
-  expect(loadPreferences(dir)).toEqual({ stopDaemonOnQuit: true })
+  const saved = savePreferences({ stopDaemonOnQuit: true, theme: 'dark' }, dir)
+  expect(saved).toEqual({ stopDaemonOnQuit: true, theme: 'dark' })
+  expect(loadPreferences(dir)).toEqual({
+    stopDaemonOnQuit: true,
+    theme: 'dark',
+  })
+
+  const hc = savePreferences({ theme: 'high-contrast' }, dir)
+  expect(hc).toEqual({ stopDaemonOnQuit: true, theme: 'high-contrast' })
+  expect(loadPreferences(dir)).toEqual({
+    stopDaemonOnQuit: true,
+    theme: 'high-contrast',
+  })
+
+  writeFileSync(
+    join(dir, 'desktop-preferences.json'),
+    JSON.stringify({ stopDaemonOnQuit: true, theme: 'sepia' }),
+  )
+  expect(loadPreferences(dir)).toEqual({
+    stopDaemonOnQuit: true,
+    theme: 'system',
+  })
 
   writeFileSync(join(dir, 'desktop-preferences.json'), '{not-json')
-  expect(loadPreferences(dir)).toEqual({ stopDaemonOnQuit: false })
+  expect(loadPreferences(dir)).toEqual({
+    stopDaemonOnQuit: false,
+    theme: 'system',
+  })
 })
 
 test('routine-time resolves IANA timezones, wall clock instants, and next occurrence', () => {
