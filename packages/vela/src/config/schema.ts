@@ -23,8 +23,6 @@ export interface VelaSettings {
   model?: string
   /** Default thinking level; medium when unset (like pi) */
   thinkingLevel?: ThinkingLevel
-  /** User preference for hiding thinking text inside open terminal turns. */
-  hideThinkingBlock?: boolean
   /**
    * Models Ctrl+P cycles through (pi's `enabledModels`): `provider/id` patterns where `*` matches anything,
    * or a bare id / pattern matched against every provider. Unset: all available models.
@@ -77,7 +75,6 @@ export const RESOURCE_KEYS = ['extensions', 'skills', 'prompts'] as const
 export const PROJECT_PRIVILEGED_KEYS = [
   'environments',
   'location',
-  'hideThinkingBlock',
   'providers',
   'lark',
   'webhooks',
@@ -278,7 +275,6 @@ function validateProvidersRecord(
 const configObjectSchema = z.strictObject({
   model: z.string().optional(),
   thinkingLevel: z.string().optional(),
-  hideThinkingBlock: z.boolean().optional(),
   enabledModels: z.array(z.string()).optional(),
   tools: z.array(z.string()).optional(),
   providers: z.record(z.string(), z.unknown()).optional(),

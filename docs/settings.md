@@ -6,8 +6,9 @@ Vela reads its configuration from `~/.vela/config.json` (or `$VELA_DIR/config.js
 
 | File | Scope |
 |---|---|
-| `~/.vela/config.json` | User configuration, including model defaults and terminal display preferences. |
-| `<project>/.vela/config.json` | Project configuration. Read only when the project is [trusted](#project-trust). Host-owned keys and user-only preferences are ignored in project config. See [Merge rules](#merge-rules). |
+| `~/.vela/config.json` | User configuration, including model defaults. |
+| `~/.vela/cli-preferences.json` | Terminal display preferences, including `hideThinkingBlock`, which Ctrl+T updates. The terminal reads this file from the active profile. |
+| `<project>/.vela/config.json` | Project configuration. Read only when the project is [trusted](#project-trust). See [Merge rules](#merge-rules) for host-owned keys. |
 | `~/.vela/vela.db` (`trusted_paths`) | Saved project trust decisions (`vela.db` SQLite table). |
 | `~/.vela/extensions/` | User extensions, loaded in every project. |
 | `<project>/.vela/extensions/` | Project extensions. Loaded only when the project is trusted. |
@@ -17,7 +18,7 @@ Vela reads its configuration from `~/.vela/config.json` (or `$VELA_DIR/config.js
 | `~/.vela/SYSTEM.md`, `<project>/.vela/SYSTEM.md` | Replaces the default system prompt. The project file needs trust. See [The system prompt](#the-system-prompt). |
 | `~/.vela/APPEND_SYSTEM.md`, `<project>/.vela/APPEND_SYSTEM.md` | Text appended to the system prompt. The project file needs trust. See [The system prompt](#the-system-prompt). |
 
-All files are optional. A file that is not valid JSON, an unrecognized top-level key, a built-in extension section nested under `extensionConfig`, or a key with the wrong type stops the CLI with a `[config]` error and exit code 2. Startup fails fast across CLI, Desktop, and SDK loaders whenever legacy `settings.json`, `models.json`, or `mcp.json` exist without `config.json`; see [Upgrading](upgrading.md).
+All files are optional. Invalid JSON, an unrecognized top-level key, a built-in extension section nested under `extensionConfig`, or a key with the wrong type in `config.json` stops the CLI with a `[config]` error and exit code 2. Startup fails fast across CLI, Desktop, and SDK loaders whenever legacy `settings.json`, `models.json`, or `mcp.json` exist without `config.json`; see [Upgrading](upgrading.md).
 
 When you start Vela from your home directory, `<project>/.vela` is `~/.vela` itself; it is read once, as user configuration, and no trust question is asked.
 
@@ -39,7 +40,7 @@ Project settings are applied on top of user settings:
 - `mcpServers` entries follow replacement/override semantics: a project entry with `command`, `url`, or `type` replaces the owner entry of that name outright; an entry without those keys overrides only `enabled`, `exposure`, and `toolExposure` (missing `${VAR}` references in `mcpServers` fail strict validation rather than expanding to empty strings; see [MCP servers](mcp.md)).
 - `extensions`, `skills` and `prompts` lists are concatenated: user entries first, then project entries.
 - `tools` with plain names replaces the user list; a list of only `+name` / `-name` entries is appended, and an empty list replaces it with no tools (see [tools](#tools)).
-- Host-owned keys (`environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) and the terminal preference `hideThinkingBlock` are stripped from `<project>/.vela/config.json` before merging.
+- Host-owned keys (`environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) are stripped from `<project>/.vela/config.json` before merging.
 - Every other value is replaced by the project's value.
 
 Relative paths in `extensions`, `skills` and `prompts` resolve from the directory of the config file that lists them. `~` expands to the home directory.
@@ -66,7 +67,6 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 | `model` | `"provider/id"` | none | Model for new sessions. A trusted project's `.vela/config.json` sets it for sessions started in that project. See [Models](models.md#selecting-a-model). |
 | `enabledModels` | string[] | none | Models Ctrl+P (and RPC `cycle_model`) cycles through, like pi's `enabledModels`. See [Enabled models](#enabled-models). |
 | `thinkingLevel` | `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max` | `medium` | Thinking level for new sessions. Save the user default with Ctrl+S in `/thinking`. A trusted project's `.vela/config.json` can override it. |
-| `hideThinkingBlock` | boolean | `false` | User-only preference that hides thinking inside open turns in the interactive terminal. Ctrl+T updates it. |
 | `tools` | string[] | `read`, `write`, `edit`, `bash` | Tools a new CLI session starts with. Plain names (or `*` patterns) select exactly those; `+name` / `-name` entries turn default tools on or off. See [tools](#tools). |
 | `providers` | object | `{}` | Host-only custom model providers and overrides (see [Models](models.md#providers)). |
 | `mcpServers` | object | `{}` | MCP server definitions (see [MCP servers](mcp.md)). |
@@ -159,6 +159,7 @@ Vela keeps per-project data outside the project, in `~/.vela/projects/`. The dir
 ```text
 ~/.vela/
 ├── config.json
+├── cli-preferences.json               terminal display preferences
 ├── vela.db                           sessions, messages, tool calls, runs, approvals, usage, trusted_paths, oauth_registrations
 ├── debug.log                         VELA_DEBUG=1 in interactive mode
 ├── bin/                              rg / fd downloaded by the CLI

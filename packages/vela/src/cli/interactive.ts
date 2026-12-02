@@ -10,7 +10,6 @@ import {
   TruncatedText,
   type TuiAltScreen,
 } from '@earendil-works/pi-tui'
-import { readRawConfigFile } from '../config/index.ts'
 import {
   createBinaryResolver,
   type ImageContent,
@@ -53,6 +52,7 @@ import {
   selectThinking,
   setThinking,
 } from './tui/model-selector.ts'
+import { readHideThinkingBlock } from './tui/preferences.ts'
 import { TerminalProgramStatus } from './tui/program-status.ts'
 import {
   pickSavedSessionInTui,
@@ -374,8 +374,7 @@ export class InteractiveMode {
     this.refreshCompletion()
     if (startup) {
       try {
-        const { hideThinkingBlock } = readRawConfigFile(this.runtime.agentDir)
-        this.log.setHideThinking(hideThinkingBlock === true)
+        this.log.setHideThinking(readHideThinkingBlock(this.runtime.agentDir))
       } catch (error) {
         this.addNotice(
           `Could not read thinking visibility: ${errorMessage(error)}`,

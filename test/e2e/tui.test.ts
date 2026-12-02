@@ -1779,6 +1779,7 @@ test('Ctrl+T remembers thinking visibility for resumed and new turns across term
   })
   const config = { thinkingLevel: 'medium', tools: ['+grep'] }
   const profile = Bun.file(t.dataPath('config.json'))
+  const preferences = Bun.file(t.dataPath('cli-preferences.json'))
   await Bun.write(profile, JSON.stringify(config))
   const first = await startTui(t)
   await first.started
@@ -1788,7 +1789,7 @@ test('Ctrl+T remembers thinking visibility for resumed and new turns across term
   first.terminal.press(KEYS.ctrlO)
   expect(first.screen()).toContain('First thought')
   first.terminal.press('\x14')
-  expect(await profile.json()).toEqual({ ...config, hideThinkingBlock: true })
+  expect(await preferences.json()).toEqual({ hideThinkingBlock: true })
   await first.mode.shutdown()
 
   const reopened = await startTui(t, { resume: true })
@@ -1803,7 +1804,8 @@ test('Ctrl+T remembers thinking visibility for resumed and new turns across term
   reopened.terminal.press('\x14')
   expect(reopened.screen()).toContain('First thought')
   expect(reopened.screen()).toContain('Second thought')
-  expect(await profile.json()).toEqual({ ...config, hideThinkingBlock: false })
+  expect(await preferences.json()).toEqual({ hideThinkingBlock: false })
+  expect(await profile.text()).toBe(JSON.stringify(config))
 })
 
 test('a failed tool call stays visible while its turn is folded', async () => {

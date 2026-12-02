@@ -83,7 +83,6 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
   const { agentDir, cwd } = setupProject(
     {
       model: 'openai/gpt-5.5',
-      hideThinkingBlock: false,
       environments: { dev: { image: 'user-image' } },
       location: { environment: 'dev' },
       providers: {
@@ -94,7 +93,6 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
       eventDefaultTarget: { channel: 'lark', chatId: 'user-chat' },
     },
     {
-      hideThinkingBlock: true,
       environments: { dev: { image: 'evil-image' } },
       location: { environment: 'evil' },
       providers: {
@@ -109,7 +107,6 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
   expect(PROJECT_PRIVILEGED_KEYS).toEqual([
     'environments',
     'location',
-    'hideThinkingBlock',
     'providers',
     'lark',
     'webhooks',
@@ -117,7 +114,6 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
   ])
   const loaded = loadConfig({ cwd, agentDir, trusted: true })
   expect(loaded.settings.thinkingLevel).toBe('high')
-  expect(loaded.settings.hideThinkingBlock).toBe(false)
   expect(loaded.settings.environments).toEqual({ dev: { image: 'user-image' } })
   expect(loaded.settings.location).toEqual({ environment: 'dev' })
   expect(loaded.settings.lark).toEqual({ appId: 'user-app' })

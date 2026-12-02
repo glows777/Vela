@@ -1456,7 +1456,6 @@
     eventDefaultTarget?: { channel: string; chatId: string; } | undefined
     extensionConfig?: Record<string, Record<string, unknown>> | undefined
     extensions?: string[] | undefined
-    hideThinkingBlock?: boolean | undefined
     lark?: Record<string, unknown> | undefined
     limits?: Partial<VelaLimits> | undefined
     location?: { environment: string; cwd?: string; } | undefined

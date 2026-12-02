@@ -1,7 +1,6 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { updateConfigFile } from '../../config/index.ts'
 import type { ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import {
@@ -16,6 +15,7 @@ import { backgroundRunning } from './background.ts'
 import type { ChatLog } from './chat-log.ts'
 import { errorMessage } from './components.ts'
 import type { VelaEditor } from './editor.ts'
+import { saveHideThinkingBlock } from './preferences.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveKeyHost {
@@ -125,10 +125,7 @@ export function wireInteractiveKeys(
     const hideThinkingBlock = host.log.toggleThinking()
     const status = `Thinking blocks ${hideThinkingBlock ? 'hidden' : 'visible'}`
     try {
-      updateConfigFile(host.runtime.agentDir, (config) => ({
-        ...config,
-        hideThinkingBlock,
-      }))
+      saveHideThinkingBlock(host.runtime.agentDir, hideThinkingBlock)
       host.addNotice(status, 'dim')
     } catch (error) {
       host.addNotice(
