@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,18 +9,22 @@ import {
   toDesktopSession,
 } from '../src/main/runtime-bridge.ts'
 import {
-  DesktopRunSummaryTracker,
   fetchDesktopMessages,
-  fetchLastRunSummary,
-  type LastRunSummary,
   toDesktopMessage,
 } from '../src/main/runtime-history.ts'
+import {
+  evictSessionEventHistory,
+  fetchLastRunSummary,
+  listAllSessionFailureMessages,
+  observeSessionHistoryEvent,
+} from '../src/main/runtime-session-history.ts'
 
 function baseEvent(seq: number, sessionId: string) {
   return {
     seq,
     sessionId,
-    timestamp: `2026-11-29T08:00:0${seq}.000Z`,
+    projectId: 'proj-1',
+    timestamp: new Date(Date.UTC(2026, 10, 29, 8, 0, seq)).toISOString(),
   }
 }
 
@@ -28,6 +32,10 @@ function makeRuntimeForHistory(
   events: RuntimeEvent[],
   session: SessionRecord,
 ): VelaRuntime {
+  const listEvents: VelaRuntime['events']['list'] = async ({
+    afterSeq = 0,
+    limit = 200,
+  } = {}) => events.filter((event) => event.seq > afterSeq).slice(0, limit)
   return {
     sessions: {
       get: async (id: string) => (id === session.id ? session : null),
@@ -56,12 +64,7 @@ function makeRuntimeForHistory(
         updatedAt: session.updatedAt,
       }),
     },
-    events: {
-      list: async ({ afterSeq }: { afterSeq?: number } = {}) =>
-        events.filter((e) =>
-          afterSeq === undefined ? true : e.seq > afterSeq,
-        ),
-    },
+    events: { list: listEvents },
   } as unknown as VelaRuntime
 }
 
@@ -75,6 +78,181 @@ const sampleSession: SessionRecord = {
   createdAt: '2026-11-29T08:00:00.000Z',
   updatedAt: '2026-11-29T08:00:05.000Z',
 }
+
+test('run summaries and failure messages share a paginated scan and read only new events afterward', async () => {
+  const { id, createdAt } = sampleSession
+  const events: RuntimeEvent[] = Array.from({ length: 199 }, (_, i) => ({
+    ...baseEvent(i + 1, id),
+    type: 'notify',
+    level: 'info',
+    message: 'Earlier notification',
+  }))
+  events.push(
+    {
+      ...baseEvent(200, id),
+      type: 'message_committed',
+      runId: 'run-one',
+      messageId: 'm-one',
+      message: { role: 'user', content: 'First request' },
+    },
+    {
+      ...baseEvent(201, id),
+      type: 'run_finished',
+      runId: 'run-one',
+      status: 'failed',
+      error: 'Connection lost',
+      errorHint: 'Try again',
+    },
+  )
+  const runtime = makeRuntimeForHistory(events, sampleSession)
+  const list = mock(runtime.events.list)
+  runtime.events.list = list
+  const [summary, messages] = await Promise.all([
+    fetchLastRunSummary(runtime, sampleSession),
+    listAllSessionFailureMessages(runtime, id, createdAt),
+  ])
+  expect(summary.failure).toMatchObject({
+    runId: 'run-one',
+    retryText: 'First request',
+    replyId: 'failed-run-one',
+  })
+  expect(messages.map((message) => [message.id, message.text])).toEqual([
+    ['failed-run-one', 'Task failed: Connection lost\n\nTry again'],
+  ])
+  expect(list.mock.calls.map(([options]) => options?.afterSeq)).toEqual([
+    undefined,
+    200,
+  ])
+
+  events.push(
+    { ...baseEvent(202, id), type: 'session_reset' },
+    {
+      ...baseEvent(203, id),
+      type: 'run_finished',
+      runId: 'run-two',
+      status: 'interrupted',
+      error: 'Process exited',
+    },
+  )
+  list.mockClear()
+  const [nextMessages, nextSummary] = await Promise.all([
+    listAllSessionFailureMessages(runtime, id, createdAt),
+    fetchLastRunSummary(runtime, sampleSession),
+  ])
+  expect(nextSummary.failure?.runId).toBe('run-two')
+  expect(nextMessages.map(({ id }) => id)).toEqual(['failed-run-two'])
+  expect(list.mock.calls.map(([options]) => options?.afterSeq)).toEqual([
+    0, 201,
+  ])
+})
+
+test('evicting session events clears both the run summary and failure messages', async () => {
+  const { id, createdAt } = sampleSession
+  const events: RuntimeEvent[] = [
+    {
+      ...baseEvent(1, id),
+      type: 'run_finished',
+      runId: 'deleted-run',
+      status: 'failed',
+      error: 'Old error',
+    },
+  ]
+  const runtime = makeRuntimeForHistory(events, sampleSession)
+  expect((await fetchLastRunSummary(runtime, sampleSession)).status).toBe(
+    'failed',
+  )
+  expect(
+    await listAllSessionFailureMessages(runtime, id, createdAt),
+  ).toHaveLength(1)
+
+  events.length = 0
+  evictSessionEventHistory(runtime, id)
+  const list = mock(runtime.events.list)
+  runtime.events.list = list
+  const [summary, messages] = await Promise.all([
+    fetchLastRunSummary(runtime, sampleSession),
+    listAllSessionFailureMessages(runtime, id, createdAt),
+  ])
+  expect(summary).toEqual({})
+  expect(messages).toEqual([])
+  expect(list.mock.calls.map(([options]) => options?.afterSeq)).toEqual([
+    undefined,
+  ])
+})
+
+test('same-millisecond session recreation discards the old history for both readers', async () => {
+  const { id, createdAt } = sampleSession
+  const events: RuntimeEvent[] = [
+    {
+      ...baseEvent(1, id),
+      type: 'run_finished',
+      runId: 'old-run',
+      status: 'failed',
+      error: 'Old error',
+    },
+  ]
+  const runtime = makeRuntimeForHistory(events, sampleSession)
+  expect((await fetchLastRunSummary(runtime, sampleSession)).status).toBe(
+    'failed',
+  )
+
+  events.splice(0, events.length, {
+    ...baseEvent(4, id),
+    type: 'run_finished',
+    runId: 'new-run',
+    status: 'failed',
+    error: 'New error',
+  })
+  const [messages, summary] = await Promise.all([
+    listAllSessionFailureMessages(runtime, id, createdAt),
+    fetchLastRunSummary(runtime, sampleSession),
+  ])
+  expect(messages.map(({ id }) => id)).toEqual(['failed-new-run'])
+  expect(summary.failure?.replyId).toBe('failed-new-run')
+})
+
+test('a read finishing after eviction cannot repopulate the session history', async () => {
+  const { id, createdAt } = sampleSession
+  const events: RuntimeEvent[] = [
+    {
+      ...baseEvent(1, id),
+      type: 'run_finished',
+      runId: 'old-run',
+      status: 'failed',
+      error: 'Old error',
+    },
+  ]
+  const runtime = makeRuntimeForHistory(events, sampleSession)
+  const list = runtime.events.list
+  const firstPage = Promise.withResolvers<void>()
+  runtime.events.list = mock(async (options) => {
+    const snapshot = await list(options)
+    if (snapshot[0]?.seq === 1) await firstPage.promise
+    return snapshot
+  })
+
+  const oldSummary = fetchLastRunSummary(runtime, sampleSession)
+  const oldMessages = listAllSessionFailureMessages(runtime, id, createdAt)
+  evictSessionEventHistory(runtime, id)
+  events.splice(0, events.length, {
+    ...baseEvent(2, id),
+    type: 'run_finished',
+    runId: 'new-run',
+    status: 'completed',
+  })
+  expect(await fetchLastRunSummary(runtime, sampleSession)).toEqual({
+    status: 'completed',
+  })
+  firstPage.resolve()
+  expect(await oldSummary).toEqual({})
+  expect(await oldMessages).toEqual([])
+  expect(await fetchLastRunSummary(runtime, sampleSession)).toEqual({
+    status: 'completed',
+  })
+  expect(await listAllSessionFailureMessages(runtime, id, createdAt)).toEqual(
+    [],
+  )
+})
 
 test('fetchLastRunSummary binds retryText strictly to failed run, ignores memory prompts, and honors session_reset', async () => {
   const events: RuntimeEvent[] = [
@@ -121,12 +299,9 @@ test('fetchLastRunSummary binds retryText strictly to failed run, ignores memory
   ]
 
   const runtime = makeRuntimeForHistory(events, sampleSession)
-  const summary = await fetchLastRunSummary(
-    runtime,
-    new Map<string, LastRunSummary>(),
-    'sess-1',
-    { active: false },
-  )
+  const summary = await fetchLastRunSummary(runtime, sampleSession, {
+    active: false,
+  })
   expect(summary).toEqual({
     status: 'failed',
     failure: {
@@ -143,8 +318,7 @@ test('fetchLastRunSummary binds retryText strictly to failed run, ignores memory
   const noPromptEvents = events.filter((e) => e.seq !== 6)
   const noPromptSummary = await fetchLastRunSummary(
     makeRuntimeForHistory(noPromptEvents, sampleSession),
-    new Map<string, LastRunSummary>(),
-    'sess-1',
+    sampleSession,
     { active: false },
   )
   expect(noPromptSummary.failure?.retryText).toBeUndefined()
@@ -156,8 +330,7 @@ test('fetchLastRunSummary binds retryText strictly to failed run, ignores memory
   ]
   const resetSummary = await fetchLastRunSummary(
     makeRuntimeForHistory(resetEvents, sampleSession),
-    new Map<string, LastRunSummary>(),
-    'sess-1',
+    sampleSession,
     { active: false },
   )
   expect(resetSummary).toEqual({})
@@ -169,8 +342,7 @@ test('orphaned running status maps to stopped and renameDesktopSession preserves
   ]
   const orphanSummary = await fetchLastRunSummary(
     makeRuntimeForHistory(orphanEvents, sampleSession),
-    new Map<string, LastRunSummary>(),
-    'sess-1',
+    sampleSession,
     { active: false },
   )
   expect(orphanSummary).toEqual({ status: 'interrupted' })
@@ -255,73 +427,56 @@ test('orphaned running status maps to stopped and renameDesktopSession preserves
   })
 })
 
-test('DesktopRunSummaryTracker invalidates mid-run failure cache when user prompt was unseen', () => {
-  const tracker = new DesktopRunSummaryTracker()
-  tracker.onEvent({
-    ...baseEvent(1, 'sess-1'),
-    type: 'run_started',
-    runId: 'run-1',
-  })
-  tracker.onEvent({
-    ...baseEvent(2, 'sess-1'),
-    type: 'run_finished',
-    runId: 'run-1',
-    status: 'failed',
-    error: 'boom',
-    errorKind: 'provider',
-  })
-  expect(tracker.cache.has('sess-1')).toBe(false)
-
-  tracker.onEvent({
-    ...baseEvent(3, 'sess-2'),
-    type: 'run_started',
-    runId: 'run-2',
-  })
-  tracker.onEvent({
-    ...baseEvent(4, 'sess-2'),
-    type: 'message_committed',
-    runId: 'run-2',
-    messageId: 'm-2',
-    message: { role: 'user', content: 'retry me' },
-  })
-  tracker.onEvent({
-    ...baseEvent(5, 'sess-2'),
-    type: 'run_finished',
-    runId: 'run-2',
-    status: 'failed',
-    error: 'invalid api key',
-    errorKind: 'auth',
-  })
-  expect(tracker.cache.get('sess-2')).toEqual({
-    status: 'failed',
-    failure: {
-      runId: 'run-2',
-      message: 'invalid api key',
-      errorKind: 'auth',
-      replyId: 'failed-run-2',
-      retryText: 'retry me',
+test('a failure after resuming an approval still offers the initiating request', async () => {
+  const { id } = sampleSession
+  const events: RuntimeEvent[] = [
+    {
+      ...baseEvent(1, id),
+      type: 'message_committed',
+      runId: 'paused-run',
+      messageId: 'm-original',
+      message: { role: 'user', content: 'Check the staging folder' },
     },
+    {
+      ...baseEvent(2, id),
+      type: 'run_finished',
+      runId: 'paused-run',
+      status: 'waiting_human',
+    },
+  ]
+  const runtime = makeRuntimeForHistory(events, sampleSession)
+  expect(await fetchLastRunSummary(runtime, sampleSession)).toEqual({
+    status: 'waiting_human',
   })
 
-  // Mid-run attach sees a late steering commit without seeing `run_started`: must force replay.
-  tracker.onEvent({
-    ...baseEvent(6, 'sess-3'),
-    type: 'message_committed',
-    runId: 'run-mid',
-    messageId: 'm-steer',
-    message: { role: 'user', content: 'only the staging folder' },
-  })
-  tracker.onEvent({
-    ...baseEvent(7, 'sess-3'),
-    type: 'run_finished',
-    runId: 'run-mid',
-    status: 'failed',
-    error: 'boom',
-  })
-  expect(tracker.cache.has('sess-3')).toBe(false)
+  events.push(
+    {
+      ...baseEvent(3, id),
+      type: 'run_started',
+      runId: 'paused-run',
+      trigger: 'approval',
+    },
+    {
+      ...baseEvent(4, id),
+      type: 'message_committed',
+      runId: 'paused-run',
+      messageId: 'm-steer',
+      message: { role: 'user', content: 'Only check the latest changes' },
+    },
+    {
+      ...baseEvent(5, id),
+      type: 'run_finished',
+      runId: 'paused-run',
+      status: 'failed',
+      error: 'Unavailable',
+    },
+  )
+  expect(
+    (await fetchLastRunSummary(runtime, sampleSession)).failure?.retryText,
+  ).toBe('Check the staging folder')
 })
 
-test('fetchLastRunSummary omits retryText for image or synthetic inputs and guards slow history reads against live failures', async () => {
+test('fetchLastRunSummary omits retryText for image or synthetic inputs', async () => {
   const imageAndSteerEvents: RuntimeEvent[] = [
     { ...baseEvent(1, 'sess-img'), type: 'run_started', runId: 'run-img' },
     {
@@ -357,8 +512,7 @@ test('fetchLastRunSummary omits retryText for image or synthetic inputs and guar
       ...sampleSession,
       id: 'sess-img',
     }),
-    new Map<string, LastRunSummary>(),
-    'sess-img',
+    { ...sampleSession, id: 'sess-img' },
     { active: false },
   )
   expect(imgSummary.failure?.retryText).toBeUndefined()
@@ -388,66 +542,59 @@ test('fetchLastRunSummary omits retryText for image or synthetic inputs and guar
       ...sampleSession,
       id: 'sess-rot',
     }),
-    new Map<string, LastRunSummary>(),
-    'sess-rot',
+    { ...sampleSession, id: 'sess-rot' },
     { active: false },
   )
   expect(rotSummary.failure?.retryText).toBeUndefined()
+})
 
-  // Generation guard prevents stale history read from overwriting live failure cache.
-  const tracker = new DesktopRunSummaryTracker()
-  let releaseRead!: () => void
-  const slowRuntime = {
-    events: {
-      list: () =>
-        new Promise<RuntimeEvent[]>((resolve) => {
-          releaseRead = () =>
-            resolve([
-              {
-                ...baseEvent(1, 'sess-race'),
-                type: 'run_started',
-                runId: 'r0',
-              },
-              {
-                ...baseEvent(2, 'sess-race'),
-                type: 'run_finished',
-                runId: 'r0',
-                status: 'done',
-              },
-            ])
-        }),
+test('a history read catches up when a live failure arrives after the page snapshot', async () => {
+  const { id, createdAt } = sampleSession
+  const events: RuntimeEvent[] = [
+    {
+      ...baseEvent(1, id),
+      type: 'run_finished',
+      runId: 'old-run',
+      status: 'completed',
     },
-  } as unknown as VelaRuntime
-  const pendingRead = fetchLastRunSummary(
-    slowRuntime,
-    tracker.cache,
-    'sess-race',
-    { active: false, generations: tracker.generations },
-  )
-  tracker.onEvent({
-    ...baseEvent(3, 'sess-race'),
-    type: 'run_started',
-    runId: 'r1',
+  ]
+  const runtime = makeRuntimeForHistory(events, sampleSession)
+  const list = runtime.events.list
+  const pageGate = Promise.withResolvers<void>()
+  runtime.events.list = async (options) => {
+    const snapshot = await list(options)
+    if (options?.afterSeq === undefined) await pageGate.promise
+    return snapshot
+  }
+  const summaryRead = fetchLastRunSummary(runtime, sampleSession, {
+    active: false,
   })
-  tracker.onEvent({
-    ...baseEvent(4, 'sess-race'),
-    type: 'message_committed',
-    runId: 'r1',
-    messageId: 'm-r1',
-    message: { role: 'user', content: 'live prompt' },
-  })
-  tracker.onEvent({
-    ...baseEvent(5, 'sess-race'),
+  const messagesRead = listAllSessionFailureMessages(runtime, id, createdAt)
+  const liveFailure = {
+    ...baseEvent(3, id),
     type: 'run_finished',
-    runId: 'r1',
+    runId: 'live-run',
     status: 'failed',
-    error: 'live boom',
+    error: 'Live failure',
+  } as const
+  events.push(
+    {
+      ...baseEvent(2, id),
+      type: 'message_committed',
+      runId: 'live-run',
+      messageId: 'm-live',
+      message: { role: 'user', content: 'Live prompt' },
+    },
+    liveFailure,
+  )
+  observeSessionHistoryEvent(runtime, liveFailure)
+  pageGate.resolve()
+
+  expect((await summaryRead).failure).toMatchObject({
+    replyId: 'failed-live-run',
+    retryText: 'Live prompt',
   })
-  releaseRead()
-  const readResult = await pendingRead
-  expect(tracker.cache.get('sess-race')?.status).toBe('failed')
-  expect(readResult.status).toBe('failed')
-  expect(readResult.failure?.retryText).toBe('live prompt')
+  expect((await messagesRead).map(({ id }) => id)).toEqual(['failed-live-run'])
 })
 
 test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_result outputs cleanly', async () => {
