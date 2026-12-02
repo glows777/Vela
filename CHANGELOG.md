@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Vela TUI that resumes a long session still reports its state to OSC 7501 terminals.** ([#665](https://github.com/glows777/Vela/issues/665)) The terminal can answer the startup probe after Vela's startup work; a late answer now enables reporting instead of being ignored after one second, so Herdr shows the pane as `vela` with the displayed session's state.
+
 ## [0.9.1] - 2026-12-02
 
 ### Added
