@@ -23,6 +23,7 @@ import {
 } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
 import { recordChildStatusNoteForHubInTx } from './recovery.ts'
+import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
 
 export {
   canWakeSessionInDb,
@@ -343,15 +344,13 @@ export function commitCompletedTurnInTx(params: {
   if (updatedRun.changes !== 1) {
     throw new LostRunOwnershipError(claimed.runId)
   }
-  db.run('DELETE FROM kv_meta WHERE key = ?', `stop_requested:${claimed.runId}`)
-  if (finalStatus !== 'waiting_human') {
+  if (finalStatus === 'waiting_human') {
     db.run(
-      'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?)',
-      `run_target:${claimed.runId}`,
-      `run_silent:${claimed.runId}`,
-      `run_handoff_depth:${claimed.runId}`,
-      `run_input_meta:${claimed.runId}`,
+      'DELETE FROM kv_meta WHERE key = ?',
+      `stop_requested:${claimed.runId}`,
     )
+  } else {
+    clearRunKvMetaInTx(db, claimed.runId)
   }
   db.run(
     `UPDATE sessions
@@ -494,14 +493,7 @@ export function finalizeTurnInDb(params: {
           },
         })
       }
-      db.run(
-        'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-        `run_target:${claimed.runId}`,
-        `stop_requested:${claimed.runId}`,
-        `run_silent:${claimed.runId}`,
-        `run_handoff_depth:${claimed.runId}`,
-        `run_input_meta:${claimed.runId}`,
-      )
+      clearRunKvMetaInTx(db, claimed.runId)
     }
     db.run(
       `UPDATE sessions
@@ -514,24 +506,11 @@ export function finalizeTurnInDb(params: {
       now,
       claimed.session.id,
     )
-    if (status === 'interrupted') {
-      const hasProgress = Boolean(
-        db.get<{ ok: number }>(
-          `SELECT 1 AS ok FROM vela_messages WHERE session_id = ? AND run_id = ? LIMIT 1`,
-          claimed.session.id,
-          claimed.runId,
-        ) ??
-          db.get<{ ok: number }>(
-            `SELECT 1 AS ok FROM vela_tool_calls WHERE session_id = ? AND run_id = ? LIMIT 1`,
-            claimed.session.id,
-            claimed.runId,
-          ),
-      )
-      if (hasProgress) {
-        completeInboxBatchInTx(db, claimed.runId, now)
-      } else {
-        requeueProcessingForRunInTx(db, claimed.runId)
-      }
+    if (
+      status === 'interrupted' &&
+      !hasRunProgressInTx(db, claimed.session.id, claimed.runId)
+    ) {
+      requeueProcessingForRunInTx(db, claimed.runId)
     } else {
       completeInboxBatchInTx(db, claimed.runId, now)
     }

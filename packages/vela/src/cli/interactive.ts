@@ -307,13 +307,13 @@ export class InteractiveMode {
           openBrowser: options.openBrowser,
           signal: this.setupAbort.signal,
           onConfigured: () => options.onConfigured?.(),
-          pickModel: (models, current) =>
-            pickModel(
-              { dialog: this.dialog.bind(this) },
-              models,
-              current,
-              this.setupAbort.signal,
-            ),
+          pickModel: async (models, current) =>
+            (
+              await pickModel({ dialog: this.dialog.bind(this) }, models, {
+                current,
+                signal: this.setupAbort.signal,
+              })
+            )?.ref,
           setSummary: (summary) => {
             this.setupSummary = summary
           },

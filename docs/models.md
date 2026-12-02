@@ -20,10 +20,12 @@ If none applies, interactive Vela starts the setup wizard and leaves the `/model
 
 Inside a session:
 
-- `/model` (or Ctrl+L) opens a searchable picker of the available models: those of providers that have a credential (like pi). Type to filter.
-- `/model provider/id` switches directly, listed or not.
-- Ctrl+P and Shift+Ctrl+P cycle forward and back through the models in `enabledModels` (see [Settings](settings.md#enabled-models)), or through all available models when it is not set.
-- The choice applies to the current session from the next prompt and is saved with it. It does not change `model` in `config.json`.
+- `/model` or Ctrl+L opens a searchable picker of models from providers with usable credentials. The picker shows the **Current** session model and the **User default** when one is configured.
+- In the picker, Enter switches the current session. Ctrl+S switches the model and saves it as `model` in the active [user configuration](settings.md#files), `~/.vela/config.json` by default. A trusted project's `model` setting takes precedence over the saved user default.
+- `/model provider/id` switches the current session directly. You can also name an unlisted model.
+- Ctrl+P and Shift+Ctrl+P cycle the current session through the models in `enabledModels` (see [Settings](settings.md#enabled-models)), or through all available models when it is not set.
+
+The session uses the selected model from its next prompt and saves the choice for resume. If Ctrl+S switches the model and then fails to write the configuration, Vela reports the save failure and the session uses the selected model.
 
 `vela --list-models` prints the available models.
 

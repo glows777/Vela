@@ -16,6 +16,7 @@ const BILLING =
   /insufficient[_ ](?:quota|balance|credits?|funds)|credit balance.*(?:too low|exhausted)|billing[_ ](?:error|limit|hard_limit)|out of (?:credits?|budget)|quota exceeded|exceeded (?:your )?current quota|subscription limit/i
 const NETWORK =
   /ECONNRESET|EPIPE|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|UND_ERR_SOCKET|timeout|timed out|fetch failed|network/i
+const MISSING_PROVIDER_API_KEY = /^Provider .+ has no API key \(/m
 
 /** Classify only the terminal error. Retry and compaction decisions keep their existing rules. */
 export function classifyAgentError(error: unknown): AgentErrorKind {
@@ -51,7 +52,12 @@ export function classifyAgentError(error: unknown): AgentErrorKind {
   const planKind = subscriptionErrorKind(text)
   if (planKind) return planKind
   if (isNonRetryableSubscriptionError(text)) return 'billing'
-  if (status === 401 || status === 403) return 'auth'
+  if (
+    status === 401 ||
+    status === 403 ||
+    (status === undefined && MISSING_PROVIDER_API_KEY.test(text))
+  )
+    return 'auth'
   if (status === 402 || BILLING.test(text)) return 'billing'
   if (contextOverflow) return 'context_overflow'
   if (status === 429) return 'rate_limit'

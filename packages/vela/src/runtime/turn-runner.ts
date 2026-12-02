@@ -10,6 +10,7 @@ import {
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RunEndStatus } from './events.ts'
 import { requeueProcessingForRunInTx } from './inbox.ts'
+import { clearRunKvMetaInTx } from './run-state.ts'
 import {
   type ClaimedTurn,
   commitCompletedTurnInTx,
@@ -104,14 +105,7 @@ export async function executeRuntimeClaimedTurn(params: {
           claimed.session.id,
         )
         requeueProcessingForRunInTx(db, claimed.runId)
-        db.run(
-          'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-          `run_target:${claimed.runId}`,
-          `stop_requested:${claimed.runId}`,
-          `run_silent:${claimed.runId}`,
-          `run_handoff_depth:${claimed.runId}`,
-          `run_input_meta:${claimed.runId}`,
-        )
+        clearRunKvMetaInTx(db, claimed.runId)
       })
       return { lostOwnership: false, status: 'interrupted' }
     }

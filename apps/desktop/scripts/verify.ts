@@ -14,7 +14,8 @@ import {
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { connectRuntime, stopDaemon } from '@glows777/vela'
+import { connectRuntime, startDaemonServer, stopDaemon } from '@glows777/vela'
+import { createFauxModel } from '@glows777/vela/testing'
 import {
   _electron,
   chromium,
@@ -84,61 +85,15 @@ const reasoningModel = 'gpt-5.4'
 const openReasoningLine = 'Keeping the reasoning open while the answer commits.'
 const openReasoningAnswer =
   'The answer committed after the reasoning was opened.'
-const openReasoningStep = {
-  reasoning: [
-    openReasoningLine,
-    ...Array.from(
-      { length: 60 },
-      (_, index) =>
-        `Reasoning line ${index + 1} keeps the live turn streaming while the reader opens the block.`,
-    ),
-  ].join('\n'),
-  text: openReasoningAnswer,
-}
 const secondReasoningLine = 'A second turn reasons before it answers.'
 const secondReasoningAnswer = 'The second answer follows its own reasoning.'
-const secondReasoningStep = {
-  reasoning: [
-    secondReasoningLine,
-    ...Array.from(
-      { length: 40 },
-      (_, index) => `Second reasoning line ${index + 1} of the second turn.`,
-    ),
-  ].join('\n'),
-  text: secondReasoningAnswer,
-}
 const movedAwayReasoningLine = 'Reasoning the reader opens and then leaves.'
 const movedAwayReasoningAnswer =
   'The third answer commits after the reader moved on.'
-// The third and fourth turns are the ones a reader turns to while they stream, so their reasoning is
-// long enough that the step cannot finish inside one round trip to a stalled runner: the claim is
-// about a reader acting mid-stream, and a shorter step makes that a race against the clock.
-const movedAwayReasoningStep = {
-  reasoning: [
-    movedAwayReasoningLine,
-    ...Array.from(
-      { length: 120 },
-      (_, index) =>
-        `Left-behind reasoning line ${index + 1} of the third turn.`,
-    ),
-  ].join('\n'),
-  text: movedAwayReasoningAnswer,
-}
 const leftForTextReasoningLine =
   'Reasoning the reader leaves for the message text.'
 const leftForTextReasoningAnswer =
   'The fourth answer commits after a click on plain text.'
-const leftForTextReasoningStep = {
-  reasoning: [
-    leftForTextReasoningLine,
-    ...Array.from(
-      { length: 120 },
-      (_, index) =>
-        `Plain-text reasoning line ${index + 1} of the fourth turn.`,
-    ),
-  ].join('\n'),
-  text: leftForTextReasoningAnswer,
-}
 
 /** A second enabled group, for the history gap a long disconnect leaves. */
 const gapProject = 'oc_gap'
@@ -285,11 +240,6 @@ await Bun.write(
           (_, index) => `Paragraph ${index + 1} of a long answer from Vela.`,
         ).join('\n\n'),
       },
-      // Journey 7: reasoning long enough to open while it streams, then an answer that commits.
-      openReasoningStep,
-      secondReasoningStep,
-      movedAwayReasoningStep,
-      leftForTextReasoningStep,
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -2124,7 +2074,10 @@ const turnToLiveReasoning = (page: Page) =>
  * Journey 7: reasoning opened during a stream stays open, and keeps the keyboard focus, once that
  * answer commits into the conversation (#637).
  */
-const journeySeven = async (page: Page) => {
+const journeySeven = async (
+  page: Page,
+  releaseAnswer: { first: () => void; third: () => void; fourth: () => void },
+) => {
   const sidebar = page.getByLabel('Sidebar')
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
@@ -2164,9 +2117,8 @@ const journeySeven = async (page: Page) => {
     true,
     'The live reasoning toggle opens when the reader turns to it',
   )
-  // The body is the whole reasoning, so this line is a substring of one long text node. Read in the
-  // conversation, not the live turn: it is the same reasoning once the answer commits.
-  await main.getByText(openReasoningLine).first().waitFor()
+  await liveTurn.getByText(openReasoningLine).first().waitFor()
+  releaseAnswer.first()
   checks.push(
     'Opening the reasoning of a streamed answer shows what the model is thinking.',
   )
@@ -2283,11 +2235,8 @@ const journeySeven = async (page: Page) => {
     true,
     'Turning to it put the keyboard on the live reasoning toggle',
   )
-  // Read mid-stream: the body only exists while the block is open, and the reader opened it first.
-  await main.getByText(movedAwayReasoningLine).first().waitFor()
-  // The committed turn, not any node with that text: the live turn holds the same words for a
-  // moment as it commits (#645), so this waits on the message that stays. Resolved before the
-  // reader moves away, so the claim below is about the order of the two, not about a lucky read.
+  await thirdLive.getByText(movedAwayReasoningLine).first().waitFor()
+  // Scope the checks to the assistant message that stays after the live turn hands it over.
   const committedThird = main
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: movedAwayReasoningAnswer })
@@ -2329,6 +2278,7 @@ const journeySeven = async (page: Page) => {
     true,
     `The keyboard moved to the composer first (it is on ${movedAway.tag} "${movedAway.label}")`,
   )
+  releaseAnswer.third()
   await committedThirdToggle.waitFor({ timeout: 30_000 })
   assert.equal(
     await committedThirdToggle.getAttribute('aria-expanded'),
@@ -2386,9 +2336,7 @@ const journeySeven = async (page: Page) => {
     true,
     'Turning to the fourth turn reasoning puts the keyboard on its live toggle',
   )
-  // Read mid-stream: the body only exists while the block is open, and the reader opened it first.
-  await main.getByText(leftForTextReasoningLine).first().waitFor()
-  // Resolved before the reader leaves the toggle, for the same reason as the third turn.
+  await fourthLive.getByText(leftForTextReasoningLine).first().waitFor()
   const committedFourth = main
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: leftForTextReasoningAnswer })
@@ -2412,6 +2360,7 @@ const journeySeven = async (page: Page) => {
     0,
     'The fourth answer had not committed when the reader clicked plain text',
   )
+  releaseAnswer.fourth()
   await committedFourthToggle.waitFor({ timeout: 30_000 })
   assert.equal(
     await committedFourthToggle.getAttribute('aria-expanded'),
@@ -2437,6 +2386,75 @@ const journeySeven = async (page: Page) => {
     'A reader who focuses the reasoning toggle and then moves to the composer keeps that focus when the answer commits, and the reasoning they opened stays open.',
     'A reader who focuses the reasoning toggle and then clicks plain message text keeps the page body focused when the answer commits, and the reasoning they opened stays open.',
   )
+}
+
+async function verifyReasoningCommit() {
+  const agentDir = resolve(scratch, 'reasoning-data')
+  const overrides = { VELA_DIR: agentDir, VELA_MODEL: undefined }
+  const first = Promise.withResolvers<void>()
+  const third = Promise.withResolvers<void>()
+  const fourth = Promise.withResolvers<void>()
+  const model = createFauxModel({
+    responses: [
+      { reasoning: openReasoningLine, text: openReasoningAnswer },
+      { reasoning: secondReasoningLine, text: secondReasoningAnswer },
+      { reasoning: movedAwayReasoningLine, text: movedAwayReasoningAnswer },
+      { reasoning: leftForTextReasoningLine, text: leftForTextReasoningAnswer },
+    ],
+    generate: [{ text: 'Compacted history' }],
+  })
+  const gates = [first, undefined, third, fourth]
+  const fixtureModel = {
+    ...model,
+    async doStream(options: unknown) {
+      const gate = gates.shift()
+      const reply: { stream: ReadableStream<{ type: string }> } =
+        await model.doStream(options)
+      if (!gate) return reply
+      const stream = reply.stream.pipeThrough(
+        new TransformStream({
+          async transform(part: { type: string }, controller) {
+            // Keep the reasoning visible in a live turn until the window has checked focus.
+            if (part.type === 'text-start') await gate.promise
+            controller.enqueue(part)
+          },
+        }),
+      )
+      return { ...reply, stream }
+    },
+  }
+  const daemon = await startDaemonServer({
+    agentDir,
+    hostEnv: journeyEnv(overrides),
+    enableLark: false,
+    enableWebhooks: false,
+    registerSignalHandlers: false,
+    defaultModel: fixtureModel,
+  })
+  try {
+    await daemon.runtime.projects.create({
+      name: 'Alpha',
+      cwd: alpha,
+      hubSessionId: false,
+    })
+    const app = await launchDev(overrides)
+    try {
+      await app.page.goto(new URL('index.html', app.page.url()).href)
+      await app.page.setViewportSize({ width: 1280, height: 800 })
+      await journeySeven(app.page, {
+        first: first.resolve,
+        third: third.resolve,
+        fourth: fourth.resolve,
+      })
+    } finally {
+      first.resolve()
+      third.resolve()
+      fourth.resolve()
+      await app.close()
+    }
+  } finally {
+    await daemon.close('reasoning journey finished')
+  }
 }
 
 /** Teardown problems, reported only once everything else passed so they never hide a failure. */
@@ -2768,13 +2786,13 @@ async function development() {
     console.log('Desktop verification: starting journey 5')
     await journeyFive(page)
     console.log('Desktop verification: journey 5 passed')
-    console.log('Desktop verification: starting journey 7')
-    await journeySeven(page)
-    console.log('Desktop verification: journey 7 passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})
   }
+  console.log('Desktop verification: starting journey 7')
+  await verifyReasoningCommit()
+  console.log('Desktop verification: journey 7 passed')
   await restartJourney()
   await firstRunJourney()
   await larkJourneys()

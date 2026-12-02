@@ -1,4 +1,5 @@
 import type { Component } from '@earendil-works/pi-tui'
+import { readRawConfigFile, updateConfigFile } from '../../config/index.ts'
 import type { ModelInfo } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { nextModel, scopedModels } from '../model-cycle.ts'
@@ -41,18 +42,45 @@ export async function selectModel(host: ModelHost): Promise<void> {
     )
     return
   }
-  const ref = await pickModel(host, models, current)
-  if (ref) await switchModel(host, ref)
+  let userDefault: string | undefined
+  try {
+    const { model } = readRawConfigFile(host.runtime.agentDir)
+    if (typeof model === 'string') userDefault = model
+  } catch (error) {
+    host.addNotice(
+      `Could not read user default: ${errorMessage(error)}`,
+      'warning',
+    )
+  }
+  const choice = await pickModel(host, models, {
+    current,
+    canSaveDefault: true,
+    userDefault,
+  })
+  if (!choice) return
+  const ref = await switchModel(host, choice.ref)
+  if (ref && choice.saveDefault) await saveUserDefault(host, ref)
+}
+
+interface ModelPickerOptions {
+  current?: string
+  signal?: AbortSignal
+  canSaveDefault?: boolean
+  userDefault?: string
+}
+
+interface ModelChoice {
+  ref: string
+  saveDefault: boolean
 }
 
 export async function pickModel(
   host: Pick<ModelHost, 'dialog'>,
   models: ModelInfo[],
-  current?: string,
-  signal?: AbortSignal,
-): Promise<string | undefined> {
+  { current, signal, canSaveDefault, userDefault }: ModelPickerOptions,
+): Promise<ModelChoice | undefined> {
   if (signal?.aborted) return undefined
-  return host.dialog<string | undefined>((done) => {
+  return host.dialog<ModelChoice | undefined>((done) => {
     const list = new SearchSelect(
       models.map((m) => ({
         value: m.ref,
@@ -70,20 +98,39 @@ export async function pickModel(
       current,
     )
     const close = settleOnce(signal, done)
-    list.onSelect = (item) => close(item.value)
+    list.onSelect = (item) => close({ ref: item.value, saveDefault: false })
     list.onCancel = () => close(undefined)
+    if (canSaveDefault) {
+      list.alternateSelect = {
+        key: 'ctrl+s',
+        select: (item) => close({ ref: item.value, saveDefault: true }),
+      }
+    }
+    const title = [
+      'Select Model',
+      canSaveDefault && current && `Current: ${current}`,
+      userDefault && `User default: ${userDefault}`,
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const actions = canSaveDefault
+      ? 'Enter switch session · Ctrl+S switch & save default'
+      : 'Enter select'
     return {
       component: dialogBox(
-        'Select Model',
+        title,
         list,
-        'Type to search · ↑↓ navigate · Enter select · Esc cancel',
+        `Type to search · ↑↓ navigate · ${actions} · Esc cancel`,
       ),
       focus: list,
     }
   })
 }
 
-async function switchModel(host: ModelHost, ref: string): Promise<void> {
+async function switchModel(
+  host: ModelHost,
+  ref: string,
+): Promise<string | undefined> {
   try {
     const info = await host.session.setModel(ref)
     host.addNotice(
@@ -91,10 +138,38 @@ async function switchModel(host: ModelHost, ref: string): Promise<void> {
       'dim',
     )
     host.renderBanner(true)
+    return info.ref
   } catch (error) {
     host.addNotice(errorMessage(error), 'error')
+    return undefined
+  } finally {
+    host.updateBorder()
   }
-  host.updateBorder()
+}
+
+async function saveUserDefault(host: ModelHost, ref: string): Promise<void> {
+  try {
+    updateConfigFile(host.runtime.agentDir, (config) => ({
+      ...config,
+      model: ref,
+    }))
+  } catch (error) {
+    host.addNotice(
+      `Switched this session to ${ref}. Could not save user default: ${errorMessage(error)}`,
+      'error',
+    )
+    return
+  }
+  try {
+    await host.runtime.reloadConfig()
+  } catch (error) {
+    host.addNotice(
+      `Saved user default: ${ref}. Could not reload configuration: ${errorMessage(error)}`,
+      'warning',
+    )
+    return
+  }
+  host.addNotice(`Saved user default: ${ref}`, 'info')
 }
 
 /** Ctrl+P / Shift+Ctrl+P (like pi): the next model of settings `enabledModels`, or of all available models */

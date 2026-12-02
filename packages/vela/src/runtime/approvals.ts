@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { enqueueInboxEvent } from './inbox.ts'
+import { clearRunKvMetaInTx } from './run-state.ts'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled'
 
@@ -367,14 +368,7 @@ export function resolveRuntimeApproval(
           now,
           row.session_id,
         )
-        db.run(
-          'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-          `run_target:${row.run_id}`,
-          `stop_requested:${row.run_id}`,
-          `run_silent:${row.run_id}`,
-          `run_handoff_depth:${row.run_id}`,
-          `run_input_meta:${row.run_id}`,
-        )
+        clearRunKvMetaInTx(db, row.run_id)
         if (nextRunStatus === 'stopped') {
           eventBus.append({
             sessionId: row.session_id,

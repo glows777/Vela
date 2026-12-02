@@ -68,6 +68,17 @@ export function extensionName(path: string): string {
   return file === 'index' ? basename(dirname(path)) : file
 }
 
+export function parseBuiltinExtensionEntry(
+  entry: string,
+): { name: string; disabled: boolean; legacyOptOut: boolean } | undefined {
+  const match = /^([+-]?)builtin:(.+)$/.exec(entry)
+  if (!match) return undefined
+  const name = match[2]!
+  const disabled = match[1] === '-'
+  // Accept opt-outs for the retired built-in `rag` from existing configs.
+  return { name, disabled, legacyOptOut: disabled && name === 'rag' }
+}
+
 /** Resolve one source layer without importing any extension code. */
 export function resolveExtensionEntries(
   entries: readonly string[],
@@ -78,15 +89,14 @@ export function resolveExtensionEntries(
   const disabled = new Set(defaultOff)
   const paths = [...discovered]
   for (const entry of entries) {
-    const builtin = /^([+-]?)builtin:(.+)$/.exec(entry)
+    const builtin = parseBuiltinExtensionEntry(entry)
     if (builtin) {
-      const name = builtin[2]!
+      const { name, legacyOptOut } = builtin
       if (!builtins.includes(name)) {
-        // Accept legacy opt-outs for the retired built-in `rag` so upgrading users don't fail startup.
-        if (builtin[1] === '-' && name === 'rag') continue
+        if (legacyOptOut) continue
         throw new Error(`Unknown built-in extension builtin:${name}`)
       }
-      if (builtin[1] === '-') disabled.add(name)
+      if (builtin.disabled) disabled.add(name)
       else disabled.delete(name)
     } else paths.push(...discoverExtensions(entry, true))
   }

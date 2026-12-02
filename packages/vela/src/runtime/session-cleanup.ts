@@ -1,5 +1,6 @@
 import { rmSync } from 'node:fs'
 import type { VelaDatabase } from '../db/index.ts'
+import { clearRunKvMetaInTx } from './run-state.ts'
 
 function collectSessionBlobPathsInTx(
   db: VelaDatabase,
@@ -90,14 +91,7 @@ export function cleanupSessionMetadataInTx(
     sessionId,
   )
   for (const runId of runIds) {
-    db.run(
-      'DELETE FROM kv_meta WHERE key IN (?, ?, ?, ?, ?)',
-      `run_target:${runId}`,
-      `stop_requested:${runId}`,
-      `run_silent:${runId}`,
-      `run_handoff_depth:${runId}`,
-      `run_input_meta:${runId}`,
-    )
+    clearRunKvMetaInTx(db, runId)
   }
   for (const timerId of timerIds) {
     db.run('DELETE FROM kv_meta WHERE key = ?', `timer_target:${timerId}`)
