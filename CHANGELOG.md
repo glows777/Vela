@@ -4,6 +4,12 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Deferred to 0.9.1
+
+- **Desktop: a rename in progress keeps its text and the session it belongs to.** ([#631](https://github.com/glows777/Vela/issues/631)) The draft now belongs to the session instead of the view that draws it, so a session-list refresh that mounts that view again returns the form with what was typed and focus back in the field, and Save renames the session the form was opened on. A pinned session that a refresh has not listed yet no longer gives way to whichever session sorts first, so a rename (or a message) cannot land on another conversation.
+
+## [0.9.0] - 2026-12-02
+
 Vela 0.9 is a rebuild of the engine underneath the same CLI, SDK, Lark bot and desktop app. Everything now runs through one resident, single-writer daemon backed by one SQLite database (`vela.db`), so work survives crashes and restarts, and the CLI, the desktop app and Lark see the same sessions live. It is a clean break from 0.8: **read [Upgrading to Vela v0.9](docs/upgrading.md) before you upgrade** — 0.8 config files stop Vela from starting until they are migrated, and 0.8 session transcripts are not imported.
 
 ### Breaking changes
@@ -57,10 +63,6 @@ Vela 0.9 is a rebuild of the engine underneath the same CLI, SDK, Lark bot and d
 ### Known limitations
 
 - The CLI TUI shows "Disconnected from Vela daemon" when the daemon restarts and does not reconnect by itself; restart `vela` to continue (the desktop app reconnects and catches up automatically) ([#629](https://github.com/glows777/Vela/issues/629)).
-
-### Deferred to 0.9.1
-
-- **Desktop: a rename in progress keeps its text and the session it belongs to.** ([#631](https://github.com/glows777/Vela/issues/631)) The draft now belongs to the session instead of the view that draws it, so a session-list refresh that mounts that view again returns the form with what was typed and focus back in the field, and Save renames the session the form was opened on. A pinned session that a refresh has not listed yet no longer gives way to whichever session sorts first, so a rename (or a message) cannot land on another conversation.
 
 ## [0.8.1] - 2026-11-23
 
