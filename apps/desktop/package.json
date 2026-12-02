@@ -14,6 +14,7 @@
     "check": "bun run sdk:build && bun scripts/tokens.ts --check && tsc -p tsconfig.main.json && tsc -p tsconfig.json && tsc -p tsconfig.tools.json && bun scripts/check.ts && bun test test",
     "package": "bun run sdk:build && electron-forge package",
     "verify": "bun run sdk:build && bun scripts/verify.ts",
+    "verify:quit": "bun scripts/quit-journey.ts",
     "sdk:build": "bun ../../scripts/build.ts"
   },
   "dependencies": {
