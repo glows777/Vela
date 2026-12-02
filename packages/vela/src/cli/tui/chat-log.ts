@@ -174,10 +174,14 @@ export class ChatLog {
     this.requestRender()
   }
 
-  toggleThinking(): void {
-    this.hideThinking = !this.hideThinking
-    for (const message of this.allAssistant)
-      message.setHideThinking(this.hideThinking)
+  toggleThinking(): boolean {
+    this.setHideThinking(!this.hideThinking)
+    return this.hideThinking
+  }
+
+  setHideThinking(hidden: boolean): void {
+    this.hideThinking = hidden
+    for (const message of this.allAssistant) message.setHideThinking(hidden)
     this.requestRender()
   }
 

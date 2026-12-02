@@ -1,8 +1,10 @@
+import { clampThinkingLevel } from '../providers/models/catalog.ts'
 import type { ResolvedModel, ThinkingLevel } from '../providers/models/index.ts'
 import {
   DEFAULT_THINKING_LEVEL,
   ModelRegistry,
   resolveModelInput,
+  THINKING_LEVELS,
 } from '../providers/models/index.ts'
 import { loadModels } from '../providers/models-config.ts'
 import {
@@ -757,7 +759,11 @@ export async function prepareSessionSetup(params: {
     specialModel,
     resolved,
     modelError,
-    thinkingLevel,
+    thinkingLevel: clampThinkingLevel(
+      thinkingLevel,
+      resolved?.info ?? {},
+      THINKING_LEVELS,
+    ),
     spillDir,
     resolveEnv,
     resources,

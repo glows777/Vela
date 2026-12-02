@@ -1,5 +1,5 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
-import type { ImageContent, ThinkingLevel } from '../../driver/index.ts'
+import type { ImageContent } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { createCliDispatcher } from '../dispatcher.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
@@ -32,7 +32,7 @@ export interface InteractiveSubmitHost {
   pickSession(): Promise<string | undefined>
   switchSession(id: string, resume: boolean): Promise<void>
   selectModel(): Promise<void>
-  setThinking(level: ThinkingLevel): Promise<void>
+  selectThinking(): Promise<void>
   updateBorder(): void
   updatePending(): void
   startLoader(text: string): void
@@ -157,15 +157,7 @@ export async function submitInteractiveInput(
       return
     case '/thinking':
       if (!args) {
-        const level = await host.select(
-          'Thinking level',
-          session.availableThinkingLevels.map((l) => ({
-            value: l,
-            label: l === session.thinkingLevel ? `${l} ✓` : l,
-          })),
-          session.thinkingLevel,
-        )
-        if (level) await host.setThinking(level as ThinkingLevel)
+        await host.selectThinking()
         return
       }
       break

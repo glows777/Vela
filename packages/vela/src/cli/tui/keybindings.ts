@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { updateConfigFile } from '../../config/index.ts'
 import type { ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import {
@@ -120,7 +121,22 @@ export function wireInteractiveKeys(
   actions.set('cycleModelForward', () => host.cycleModel(1))
   actions.set('cycleModelBackward', () => host.cycleModel(-1))
   actions.set('expandTools', () => host.log.toggleExpanded())
-  actions.set('toggleThinking', () => host.log.toggleThinking())
+  actions.set('toggleThinking', () => {
+    const hideThinkingBlock = host.log.toggleThinking()
+    const status = `Thinking blocks ${hideThinkingBlock ? 'hidden' : 'visible'}`
+    try {
+      updateConfigFile(host.runtime.agentDir, (config) => ({
+        ...config,
+        hideThinkingBlock,
+      }))
+      host.addNotice(status, 'dim')
+    } catch (error) {
+      host.addNotice(
+        `${status} in this terminal. Could not save display preference: ${errorMessage(error)}`,
+        'warning',
+      )
+    }
+  })
 }
 
 async function pasteClipboardIntoEditor(

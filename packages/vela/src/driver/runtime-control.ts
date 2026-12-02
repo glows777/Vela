@@ -165,9 +165,10 @@ export function createRuntimeControl(
   ): Promise<{
     store: SessionStore
     saved: Awaited<ReturnType<SessionStore['loadSaved']>>
+    projectId: string | null
   }> => {
-    const row = state.db.get<{ id: string }>(
-      'SELECT id FROM sessions WHERE id = ?',
+    const row = state.db.get<{ project_id: string | null }>(
+      'SELECT project_id FROM sessions WHERE id = ?',
       sessionId,
     )
     if (!row) throw new Error(`Session ${sessionId} not found`)
@@ -176,7 +177,7 @@ export function createRuntimeControl(
       logger: state.logger,
     })
     const saved = await store.loadSaved()
-    return { store, saved }
+    return { store, saved, projectId: row.project_id }
   }
 
   const emitNotify = (
@@ -376,7 +377,7 @@ export function createRuntimeControl(
         }
         return
       }
-      const { store, saved } = await loadStore(sessionId)
+      const { store, saved, projectId } = await loadStore(sessionId)
       if (override.cwd) {
         const row = state.db.get<{ location_json: string | null }>(
           'SELECT location_json FROM sessions WHERE id = ?',
@@ -455,14 +456,10 @@ export function createRuntimeControl(
         (override.excludeTools && override.excludeTools.length > 0)
       ) {
         state.sessionActiveTools.delete(sessionId)
-        const sessionRow = state.db.get<{ project_id: string | null }>(
-          'SELECT project_id FROM sessions WHERE id = ?',
-          sessionId,
-        )
         const prepared = await prepareSessionSetup({
           state,
           sessionId,
-          projectId: sessionRow?.project_id ?? null,
+          projectId,
           saved,
           store,
           messages: [...(saved?.messages ?? [])],
@@ -534,30 +531,27 @@ export function createRuntimeControl(
           `Thinking level must be one of ${THINKING_LEVELS.join(' / ')}`,
         )
       }
-      const { store, saved } = await loadStore(sessionId)
+      const { store, saved, projectId } = await loadStore(sessionId)
+      const prepared = await prepareSessionSetup({
+        state,
+        sessionId,
+        projectId,
+        saved,
+        store,
+        messages: saved?.messages ?? [],
+        signal: new AbortController().signal,
+        attachMcp: false,
+        allowNoModel: true,
+      })
+      const info = prepared.resolved?.info ?? {}
+      await prepared.releaseSession()
+      const nextLevel = clampThinkingLevel(level, info, THINKING_LEVELS)
       const override = state.sessionOverrides.get(sessionId)
-      if (override) {
+      if (override?.thinkingLevel !== undefined) {
         state.sessionOverrides.set(sessionId, {
           ...override,
           thinkingLevel: undefined,
         })
-      }
-      let nextLevel = level
-      const activeModels = resolveSessionModels(state, override)
-      const channel =
-        getBoundChannelForSession(state.db, sessionId) ?? saved?.channel
-      const modelRef =
-        saved?.model ??
-        (typeof state.reloadable.defaultModel === 'string'
-          ? state.reloadable.defaultModel
-          : undefined)
-      if (modelRef) {
-        try {
-          const info = activeModels.resolve(modelRef, {
-            channel: () => channel,
-          }).info
-          nextLevel = clampThinkingLevel(level, info, THINKING_LEVELS)
-        } catch {}
       }
       updateSessionColumn(state.db, sessionId, 'thinking_level', nextLevel)
       store.setThinkingLevelChoice(nextLevel)

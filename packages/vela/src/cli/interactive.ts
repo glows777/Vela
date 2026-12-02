@@ -10,11 +10,11 @@ import {
   TruncatedText,
   type TuiAltScreen,
 } from '@earendil-works/pi-tui'
+import { readRawConfigFile } from '../config/index.ts'
 import {
   createBinaryResolver,
   type ImageContent,
   type SessionEntry,
-  type ThinkingLevel,
 } from '../driver/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { createCliDispatcher } from './dispatcher.ts'
@@ -46,7 +46,13 @@ import { createInteractiveTui } from './tui/layout.ts'
 import { StartupHeader } from './tui/logo.ts'
 import { captureCliLogs } from './tui/logs.ts'
 import { isModelUsable } from './tui/model-availability.ts'
-import { cycleModel, pickModel, selectModel } from './tui/model-selector.ts'
+import {
+  cycleModel,
+  pickModel,
+  selectModel,
+  selectThinking,
+  setThinking,
+} from './tui/model-selector.ts'
 import { TerminalProgramStatus } from './tui/program-status.ts'
 import {
   pickSavedSessionInTui,
@@ -313,7 +319,7 @@ export class InteractiveMode {
                 current,
                 signal: this.setupAbort.signal,
               })
-            )?.ref,
+            )?.value,
           setSummary: (summary) => {
             this.setupSummary = summary
           },
@@ -367,6 +373,15 @@ export class InteractiveMode {
       )
     this.refreshCompletion()
     if (startup) {
+      try {
+        const { hideThinkingBlock } = readRawConfigFile(this.runtime.agentDir)
+        this.log.setHideThinking(hideThinkingBlock === true)
+      } catch (error) {
+        this.addNotice(
+          `Could not read thinking visibility: ${errorMessage(error)}`,
+          'warning',
+        )
+      }
       const contextFiles = formatContextFileList(
         inspection.resources.contextFiles,
         {
@@ -532,9 +547,9 @@ export class InteractiveMode {
         updateBorder: this.updateBorder.bind(this),
         restoreQueue: this.restoreQueue.bind(this),
         shutdown: () => this.shutdown(),
-        setThinking: this.setThinking.bind(this),
-        selectModel: this.selectModel.bind(this),
-        cycleModel: this.cycleModel.bind(this),
+        setThinking: (level) => setThinking(this.modelHost(), level),
+        selectModel: () => selectModel(this.modelHost()),
+        cycleModel: (direction) => void cycleModel(this.modelHost(), direction),
         requestRender: () => this.tui.requestRender(),
       },
       (text) =>
@@ -588,8 +603,8 @@ export class InteractiveMode {
         copyLastAnswer: this.copyLastAnswer.bind(this),
         pickSession: this.pickSession.bind(this),
         switchSession: this.switchSession.bind(this),
-        selectModel: this.selectModel.bind(this),
-        setThinking: this.setThinking.bind(this),
+        selectModel: () => selectModel(this.modelHost()),
+        selectThinking: () => selectThinking(this.modelHost()),
         updateBorder: this.updateBorder.bind(this),
         updatePending: this.updatePending.bind(this),
         startLoader: (t) => this.statusLine.start(t),
@@ -654,17 +669,6 @@ export class InteractiveMode {
     }
   }
 
-  private async setThinking(level: ThinkingLevel): Promise<void> {
-    if (!this.session) return
-    try {
-      const next = await this.session.setThinkingLevel(level)
-      this.addNotice(`thinking: ${next}`, 'dim')
-    } catch (error) {
-      this.addNotice(errorMessage(error), 'error')
-    }
-    this.updateBorder()
-  }
-
   private modelHost() {
     const mode = this
     return {
@@ -673,17 +677,12 @@ export class InteractiveMode {
         return mode.session!
       },
       options: this.options,
+      signal: this.sessionDialogAbort.signal,
       addNotice: this.addNotice.bind(this),
       dialog: this.dialog.bind(this),
       renderBanner: this.renderBanner.bind(this),
       updateBorder: this.updateBorder.bind(this),
     }
-  }
-  private selectModel(): Promise<void> {
-    return selectModel(this.modelHost())
-  }
-  private cycleModel(direction: 1 | -1): void {
-    void cycleModel(this.modelHost(), direction)
   }
   private authHost() {
     return {

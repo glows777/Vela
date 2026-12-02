@@ -1,9 +1,7 @@
-import { clampThinkingLevel } from '../providers/models/catalog.ts'
 import {
   limitsForModel,
   ModelRegistry,
   reasoningOption,
-  THINKING_LEVELS,
 } from '../providers/models/index.ts'
 import {
   type AgentDriver,
@@ -288,13 +286,7 @@ export function createVelaAgentDriver(
       if (typeof prepared.modelInput === 'string' && resolved.info.ref) {
         activeStore.setModelChoice(resolved.info.ref)
       }
-      activeStore.setThinkingLevelChoice(
-        clampThinkingLevel(
-          prepared.thinkingLevel,
-          resolved.info,
-          THINKING_LEVELS,
-        ),
-      )
+      activeStore.setThinkingLevelChoice(prepared.thinkingLevel)
       const registry = prepared.registry
       const extensionRunner = prepared.extensionRunner
 
@@ -581,14 +573,7 @@ export function createVelaAgentDriver(
         skipFinishRun: true,
         supportsImages: resolved.info.input?.includes('image') ?? true,
         maxOutputTokens: resolved.info.maxTokens,
-        reasoning: reasoningOption(
-          clampThinkingLevel(
-            prepared.thinkingLevel,
-            resolved.info,
-            THINKING_LEVELS,
-          ),
-          resolved.info,
-        ),
+        reasoning: reasoningOption(prepared.thinkingLevel, resolved.info),
         limits: effectiveLimits,
         abortSignal: controller.signal,
         recoverPending: request.recoverPending,
