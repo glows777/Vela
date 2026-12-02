@@ -239,3 +239,80 @@ test('#591 / #599 / #602: checkDocsConsistency catches retired APIs, operational
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+/** The docs the #583 changelog checks compare against, valid so only `CHANGELOG.md` can fail. */
+function writeStorageDocs(root: string) {
+  mkdirSync(join(root, 'docs'), { recursive: true })
+  writeFileSync(
+    join(root, 'docs/settings.md'),
+    '$VELA_DIR/vela.db `env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>` `env:<encodedName>:<posixCwd>`\n',
+  )
+  writeFileSync(
+    join(root, 'docs/upgrading.md'),
+    '`trusted_paths` in `$VELA_DIR/vela.db` (`env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>`, `env:<encodedName>:<posixCwd>`); `createRuntime({ agentDir })` stores in `<agentDir>/vela.db`\n',
+  )
+  writeFileSync(
+    join(root, 'docs/sessions.md'),
+    '$VELA_DIR/vela.db for the CLI; `createRuntime({ agentDir })` stores in `<agentDir>/vela.db`\n',
+  )
+}
+
+test('#583 / #648: a stamped 0.9.0 section carries the SQLite storage changelog checks', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vela-docs-stamped-'))
+  try {
+    writeStorageDocs(root)
+    const changelog = join(root, 'CHANGELOG.md')
+    const deferred =
+      '### Deferred to 0.9.1\n\n- **Desktop: a rename in progress keeps its text.** ([#631](https://github.com/glows777/Vela/issues/631))'
+    const storage =
+      '- **SQLite storage, clean break.** Sessions live in `$VELA_DIR/vela.db` (`~/.vela/vela.db`); SDK callers of `createRuntime({ agentDir })` store in `<agentDir>/vela.db` ([#583](https://github.com/glows777/Vela/issues/583)).'
+    const stamped = (breaking: string) =>
+      [
+        '# Changelog',
+        '',
+        '## [Unreleased]',
+        '',
+        deferred,
+        '',
+        '## [0.9.0] - 2026-01-01',
+        '',
+        '### Breaking changes',
+        '',
+        breaking,
+        '',
+        '## [0.8.1] - 2026-11-23',
+        '',
+        '### Fixed',
+        '',
+        '- An older fix.',
+        '',
+      ].join('\n')
+
+    // Stamped 0.9.0: the contract moved out of [Unreleased], which keeps only the deferred entry.
+    writeFileSync(changelog, stamped(storage))
+    expect(await checkDocsConsistency(root)).toEqual([])
+
+    // A stamped 0.9.0 that lost the contract is reported against [0.9.0], not the deferred leftovers.
+    writeFileSync(changelog, stamped('- An unrelated 0.9.0 breaking change.'))
+    const stampedErrors = (await checkDocsConsistency(root)).join('\n')
+    expect(stampedErrors).toContain(
+      'CHANGELOG.md [0.9.0]: must document $VELA_DIR/vela.db (~/.vela/vela.db) for CLI SQLite storage (#583)',
+    )
+    expect(stampedErrors).toContain(
+      'CHANGELOG.md [0.9.0]: must distinguish SDK createRuntime({ agentDir }) storage at <agentDir>/vela.db (#583)',
+    )
+    expect(stampedErrors).not.toContain('CHANGELOG.md [Unreleased]')
+
+    // Before 0.9.0 is stamped the checks still read [Unreleased], with the same error strings.
+    writeFileSync(changelog, '## [Unreleased]\n\n- An unreleased entry.\n')
+    const unreleasedErrors = (await checkDocsConsistency(root)).join('\n')
+    expect(unreleasedErrors).toContain(
+      'CHANGELOG.md [Unreleased]: must document $VELA_DIR/vela.db (~/.vela/vela.db) for CLI SQLite storage (#583)',
+    )
+    expect(unreleasedErrors).toContain(
+      'CHANGELOG.md [Unreleased]: must distinguish SDK createRuntime({ agentDir }) storage at <agentDir>/vela.db (#583)',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
