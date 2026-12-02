@@ -178,7 +178,7 @@ Vela's own keys:
 | Ctrl+Y, Alt+Y | Paste the last deleted text, cycle older deletions |
 | Ctrl+- | Undo |
 
-In pickers and dialogs: Up and Down move, Enter selects, Esc cancels. Keybindings cannot be changed.
+In pickers and dialogs, use Up and Down to move, Enter to select, and Esc to cancel. In the model picker opened by `/model` or Ctrl+L, Ctrl+S switches to the highlighted model and saves it as the user default. Keybindings cannot be changed. See [Selecting a model](models.md#selecting-a-model).
 
 ### Tool output
 
@@ -213,7 +213,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 | `/new` | Start a new session. |
 | `/resume` | Pick a saved session and switch to it. |
 | `/name [name]` | Show or set the session name. |
-| `/model [provider/id]` | Without an argument, open the searchable model picker (models of providers that have a credential). With an argument, switch to that model. |
+| `/model [provider/id]` | Open the searchable model picker. Enter switches the current session and Ctrl+S also saves the user default. With an argument, switch the current session directly. |
 | `/login [provider]` | Sign in to a provider (Sign in with ChatGPT, OpenRouter, or an API key) and store the credential in `~/.vela/auth.json`. See [Models](models.md#credentials-and-login). |
 | `/logout [provider] [--forget]` | Remove a provider's stored credential (`--forget` also forgets saved OAuth client registration so the next sign-in re-registers). |
 | `/thinking [level]` | Without an argument, open a picker of the levels the model supports. With an argument, set it (clamped to a supported level). |

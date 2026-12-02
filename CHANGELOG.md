@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- **Save your default model from the CLI model picker.** Open `/model` or press Ctrl+L. Enter switches the current session and Ctrl+S also saves the model as your default for new sessions. The picker shows the active model and the saved user default. ([#656](https://github.com/glows777/Vela/issues/656))
+
 ### Changed
 
 - **Desktop theme switcher and design sync.** Settings › General adds an Appearance theme selector (`System`, `Light`, `Dark`, `High contrast`), primary buttons default to the 44px `--vela-control-lg` height, focus rings use a 4px offset, and Desktop design docs (`apps/desktop/design/app.md`, `apps/desktop/design/README.md`) align with the v0.9 UX model.

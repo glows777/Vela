@@ -3,12 +3,12 @@ import { dialogBox, SecretInput } from './components.ts'
 import { selectListTheme } from './theme.ts'
 
 /** Close a dialog once: the first selection or abort wins, and the abort listener is removed. */
-export function settleOnce(
+export function settleOnce<T>(
   signal: AbortSignal | undefined,
-  done: (value: string | undefined) => void,
-): (value: string | undefined) => void {
+  done: (value: T | undefined) => void,
+): (value: T | undefined) => void {
   let closed = false
-  const close = (value: string | undefined) => {
+  const close = (value: T | undefined) => {
     if (closed) return
     closed = true
     signal?.removeEventListener('abort', abort)
