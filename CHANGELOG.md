@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- **Herdr shows Vela again when the installed pi-tui owns the OSC 7501 handshake.** ([#669](https://github.com/glows777/Vela/issues/669)) Vela now uses `@earendil-works/pi-tui` 1.7, whose terminal answers the program-status probe and reports `app=vela` through `setProgramStatus()`; Vela's own probe and raw OSC 7501 writer are removed, and only the session-to-state mapping stays. Installs that resolved pi-tui 1.1 or newer used to stay silent, so Herdr listed the pane as a shell.
+
 ## [0.9.2] - 2026-12-02
 
 ### Fixed

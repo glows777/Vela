@@ -37,7 +37,7 @@
     "@ai-sdk/openai": "^4.0.115",
     "@ai-sdk/provider": "^4.0.37",
     "@cfworker/json-schema": "^4.1.1",
-    "@earendil-works/pi-tui": "^1.0.4",
+    "@earendil-works/pi-tui": "^1.7.0",
     "@larksuiteoapi/node-sdk": "^1.73.3",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@silvia-odwyer/photon-node": "^0.3.4",

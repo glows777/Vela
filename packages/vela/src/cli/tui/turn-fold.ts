@@ -245,7 +245,7 @@ export class TurnFold implements Component {
     this.details.invalidate()
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     const thoughtMs =
       this.thoughtMs +
       (this.thinkingSince === undefined ? 0 : Date.now() - this.thinkingSince)
