@@ -236,11 +236,12 @@ The default is `medium`. Set it with:
 
 - `--thinking <level>` for this run,
 - `thinkingLevel` in [settings](settings.md) for new sessions,
-- `/thinking [level]` or Shift+Tab (cycles through the levels the model supports) in the terminal UI.
+- `/thinking` opens a picker with the current level and any saved user default. Enter applies the highlighted level to the current session. Ctrl+S applies it and saves `thinkingLevel` in the active user profile.
+- `/thinking <level>` and Shift+Tab change the current session. Shift+Tab cycles through the levels the model supports.
 
-A change applies from the next model request, including while the agent is running.
+The level applies to the next turn and the session records its effective value for resume. At startup, `--thinking` takes precedence over a saved session level, which takes precedence over a trusted project setting and then the user default. A successful Ctrl+S writes the user profile, so the next new session without a higher-priority setting uses that default. If writing fails after the level changes, Vela reports the error and keeps the level in the current session.
 
-The level is saved with the session and restored on resume; `--thinking` wins over the saved value. Each provider maps `reasoning` to its own options through the AI SDK; OpenRouter receives it as `reasoning: { effort }`.
+Each provider maps `reasoning` to its own options through the AI SDK. OpenRouter receives it as `reasoning: { effort }`.
 
 Like pi, a level the model doesn't support is clamped to the nearest supported one instead of failing:
 
@@ -248,7 +249,7 @@ Like pi, a level the model doesn't support is clamped to the nearest supported o
 - A reasoning model supports `minimal` to `high`. `xhigh` and `max` are supported only when its `thinkingLevelMap` names them, and a level mapped to `null` is not supported.
 - A model with no metadata supports every level.
 
-The clamp looks for the next higher supported level first, then lower. `/thinking` lists the supported levels and says when the level you picked was clamped; the session records the level actually used, and switching models clamps again.
+The clamp looks for the next higher supported level first, then lower. The picker lists only supported levels. If `/thinking <level>` needs to clamp an explicit choice, Vela shows the effective level. Switching models also clamps the level to the new model's capabilities.
 
 For `openai-responses` providers loaded from configuration, Vela uses the effective model metadata (your merged model entry, then the catalog) before the SDK serializes the request. `reasoning: true` enables the SDK's reasoning path even for an unfamiliar model id. False or missing metadata leaves the SDK's own capability inference unchanged. String values in `thinkingLevelMap` map the selected level to `reasoning.effort`; missing values retain the generic effort (`off` uses `none`). Explicit `providerOptions.openai.forceReasoning` and `reasoningEffort` take precedence. Native OpenAI model-specific effort validation still applies.
 

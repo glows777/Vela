@@ -7,9 +7,15 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { stopDaemon } from '../../packages/vela/src/daemon/index.ts'
+import { connectRuntime } from '@glows777/vela'
+import { createFauxModel, fauxText } from '@glows777/vela/testing'
+import {
+  startDaemonServer,
+  stopDaemon,
+} from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { canonicalLocalPath } from '../../packages/vela/src/db/trust.ts'
+import { startTui, stopTuis } from '../support/terminal.ts'
 
 setDefaultTimeout(30_000)
 
@@ -98,6 +104,60 @@ test('vela daemon start / status / stop manages a single resident daemon PID', a
   const after = await runCli(['daemon', 'status'], { agentDir })
   expect(after.code).toBe(0)
   expect(after.stdout).toContain('Vela daemon stopped')
+})
+
+test('saving terminal thinking visibility preserves the prompt snapshot of another daemon session', async () => {
+  const agentDir = makeShortDir('vd-pref-')
+  const cwd = makeShortDir('vd-project-')
+  const displayCwd = makeShortDir('vd-display-')
+  const instructions = join(cwd, 'AGENTS.md')
+  writeFileSync(instructions, 'PINNED_INSTRUCTIONS')
+  const model = createFauxModel({
+    responses: [fauxText('First'), fauxText('Second'), fauxText('Fresh')],
+  })
+  const daemon = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    defaultModel: model,
+    registerSignalHandlers: false,
+    enableLark: false,
+    enableWebhooks: false,
+  })
+  const client = await connectRuntime({ agentDir, autoStart: false })
+  try {
+    await client.trust.approve(cwd, true)
+    const location = { environment: 'local', cwd }
+    const talk = async (id: string, text: string) => {
+      await client.prompt(id, { text })
+      await client.waitForIdle(id)
+    }
+    await client.sessions.create({ id: 'pinned', location })
+    await talk('pinned', 'Pin the project resources')
+    expect(model.calls[0]!.system).toContain('PINNED_INSTRUCTIONS')
+    writeFileSync(instructions, 'UPDATED_INSTRUCTIONS')
+
+    const tui = await startTui(client, { cwd: displayCwd })
+    await tui.started
+    tui.terminal.press('\x14')
+    await tui.until('Thinking blocks hidden')
+    await tui.mode.shutdown()
+    // daemon status waits for any filesystem-triggered config reload.
+    const status = await runCli(['daemon', 'status'], { agentDir })
+    expect(status.stdout).toContain(`pid ${daemon.hello.pid}`)
+
+    await talk('pinned', 'Continue the prepared session')
+    expect(model.calls[1]!.system).toBe(model.calls[0]!.system)
+    expect(JSON.stringify(model.calls[1]!.tools)).toBe(
+      JSON.stringify(model.calls[0]!.tools),
+    )
+    await client.sessions.create({ id: 'fresh', location })
+    await talk('fresh', 'Read project resources for a new session')
+    expect(model.calls[2]!.system).toContain('UPDATED_INSTRUCTIONS')
+  } finally {
+    await stopTuis()
+    await client.dispose()
+    await daemon.close()
+  }
 })
 
 test('vela daemon start with an unmigrated v0.8 settings.json prints the upgrade hint without a stack trace', async () => {

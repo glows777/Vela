@@ -159,7 +159,7 @@ Vela's own keys:
 | Ctrl+L | Open the model picker. |
 | Ctrl+P, Shift+Ctrl+P | Switch to the next or previous model in `enabledModels` (all available models when unset). |
 | Ctrl+O | Expand or collapse the process of every turn. Clicking a turn's line does the same for that turn only. |
-| Ctrl+T | Show or hide thinking inside open turns. |
+| Ctrl+T | Show or hide thinking inside open turns and remember the preference for future CLI launches. |
 | Ctrl+C | Clear the editor; press twice within half a second to exit. |
 | Ctrl+D | Exit when the editor is empty; otherwise delete the character after the cursor. |
 
@@ -182,13 +182,13 @@ Vela's own keys:
 | Ctrl+Y, Alt+Y | Paste the last deleted text, cycle older deletions |
 | Ctrl+- | Undo |
 
-In pickers and dialogs, use Up and Down to move, Enter to select, and Esc to cancel. In the model picker opened by `/model` or Ctrl+L, Ctrl+S switches to the highlighted model and saves it as the user default. Keybindings cannot be changed. See [Selecting a model](models.md#selecting-a-model).
+In pickers and dialogs, use Up and Down to move, Enter to select, and Esc to cancel. In the `/model` and `/thinking` pickers, Enter applies the choice to the current session and Ctrl+S also saves it as the user default. Ctrl+L opens the model picker too. Keybindings cannot be changed. [Selecting a model](models.md#selecting-a-model) · [Thinking levels](models.md#thinking-levels)
 
 ### Tool output
 
 A turn's process folds into one line above its answer, like Claude Code: `Thought for 12s, searched for 3 patterns, read 2 files, ran 4 shell commands`. During a turn, the fold shows tool-call totals such as `2 shell commands`. The reasoning clock reads `Thinking for …` during reasoning and `Thought for …` when reasoning pauses. Thinking and the tool calls behind that line stay in the transcript but are hidden; Ctrl+O opens every turn and clicking a line opens that turn alone. A turn that left no answer text, because it was interrupted or only ran tools, stays open so its evidence shows. Within a turn, text the model wrote before a tool call is a preamble and joins the fold; the turn's last text stays on screen.
 
-Inside an open turn each tool call is a block showing the tool and its key argument and its full output, like pi. `bash` shows how long it took; `edit` shows the diff of its change. Ctrl+T hides or shows thinking inside open turns. A failed call leaves the fold and stays on screen, as do notices, permission prompts and your own `!` commands (those keep the last 20 lines and expand with Ctrl+O). A resumed session draws the same folds with diffs.
+Inside an open turn each tool call is a block showing the tool and its key argument and its full output, like pi. `bash` shows how long it took; `edit` shows the diff of its change. Ctrl+T hides or shows thinking inside open turns and saves `hideThinkingBlock` in the active profile's `cli-preferences.json`. The preference applies to live and replayed turns without reloading the daemon. Ctrl+O and clicks open turn details for inspection. A failed call leaves the fold and stays on screen, as do notices, permission prompts and your own `!` commands (those keep the last 20 lines and expand with Ctrl+O). A resumed session draws the same folds with diffs.
 
 If the terminal goes away (the window is closed or the SSH connection drops), Vela exits: on SIGHUP it saves and closes the sessions first, and when reading or writing the terminal fails it exits at once with code 129.
 
@@ -220,7 +220,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 | `/model [provider/id]` | Open the searchable model picker. Enter switches the current session and Ctrl+S also saves the user default. With an argument, switch the current session directly. |
 | `/login [provider]` | Sign in to a provider (Sign in with ChatGPT, OpenRouter, or an API key) and store the credential in `~/.vela/auth.json`. See [Models](models.md#credentials-and-login). |
 | `/logout [provider] [--forget]` | Remove a provider's stored credential (`--forget` also forgets saved OAuth client registration so the next sign-in re-registers). |
-| `/thinking [level]` | Without an argument, open a picker of the levels the model supports. With an argument, set it (clamped to a supported level). |
+| `/thinking [level]` | Open a picker of the model's supported levels. Enter switches the current session and Ctrl+S also saves the user default. With an argument, set the session level, clamped to a supported level. |
 | `/compact [focus]` | Summarize the conversation now, optionally telling the summary what to focus on. |
 | `/approve [yes\|no\|cancel]` | Review and resolve pending tool approvals on the current session. |
 | `/tree` | Move to another point in the session tree, optionally summarizing the branch you leave, or label an entry. See [Sessions](sessions.md#session-tree). |
