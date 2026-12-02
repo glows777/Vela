@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
+import { createRuntime } from '@glows777/vela'
 import z from 'zod'
 import todo from '../../examples/extensions/todo-command.ts'
 import type { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
@@ -995,6 +996,87 @@ test('the model picker filters as you type; Ctrl+P cycles through enabledModels'
   await tui.until(() => session.modelInfo?.ref === 'fake/other')
   tui.terminal.press(KEYS.ctrlP)
   await tui.until(() => session.modelInfo?.ref === 'fake/big')
+})
+
+test('Ctrl+S saves the selected model as the user default for fresh sessions', async () => {
+  const dir = tempDir()
+  const agentDir = join(dir.path, 'profile')
+  const configPath = join(agentDir, 'config.json')
+  const config = { model: 'fake/big', thinkingLevel: 'high' }
+  await Bun.write(configPath, JSON.stringify(config))
+  const runtime = createRuntime({
+    agentDir,
+    hostEnv: {},
+    mcp: false,
+    providers: {
+      fake: {
+        models: [{ id: 'big' }, { id: 'plain' }],
+        createModel: (id) => createFauxModel({ modelId: id }),
+      },
+    },
+  })
+  try {
+    const tui = await startTui(runtime, { cwd: dir.path })
+    await tui.started
+
+    tui.terminal.press(KEYS.ctrlL)
+    await tui.until('Select Model')
+    expect(tui.screen()).toContain('Ctrl+S switch & save default')
+    expect(tui.screen()).toContain('Current: fake/big')
+    expect(tui.screen()).toContain('User default: fake/big')
+    tui.terminal.press(KEYS.down)
+    tui.terminal.press(KEYS.enter)
+    await tui.until('Model: fake/plain')
+    expect(await Bun.file(configPath).json()).toEqual(config)
+
+    tui.submit('/model')
+    await tui.until('Select Model')
+    expect(tui.screen()).toContain('Current: fake/plain')
+    expect(tui.screen()).toContain('User default: fake/big')
+    tui.terminal.press('\x13') // Ctrl+S on the already active model
+    await tui.until('Saved user default: fake/plain')
+    expect(await Bun.file(configPath).json()).toEqual({
+      ...config,
+      model: 'fake/plain',
+    })
+
+    await runtime.sessions.create({
+      id: 'fresh',
+      location: { environment: 'local', cwd: dir.path },
+    })
+    expect((await runtime.sessions.inspect('fresh')).modelInfo?.ref).toBe(
+      'fake/plain',
+    )
+  } finally {
+    await stopTuis()
+    await runtime.dispose()
+    dir.cleanup()
+  }
+})
+
+test('the model picker reports a failed save and keeps the switched session model', async () => {
+  const t = createTestVela({
+    model: 'fake/big',
+    providers: {
+      fake: {
+        models: [{ id: 'big' }, { id: 'plain' }],
+        createModel: (id) => createFauxModel({ modelId: id }),
+      },
+    },
+  })
+  const tui = await startTui(t)
+  await tui.started
+  tui.submit('/model')
+  await tui.until('Select Model')
+  // A legacy file appears while the picker is open, so saving a new config is refused.
+  await Bun.write(t.dataPath('settings.json'), '{}')
+  tui.terminal.type('plain')
+  tui.terminal.press('\x13') // Ctrl+S
+  await tui.until('Could not save user default')
+  expect(tui.screen()).toContain('Switched this session to fake/plain')
+  expect(tui.screen()).not.toContain('Saved user default')
+  expect(tuiSession(tui).modelInfo?.ref).toBe('fake/plain')
+  expect(t.exists('config.json')).toBe(false)
 })
 
 test('/login stores an API key or runs an OAuth sign-in; /logout removes it', async () => {

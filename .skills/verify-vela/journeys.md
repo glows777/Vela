@@ -74,6 +74,7 @@ The script adds these settings only to `bun install`, not the CLI. It serves the
 | `/context` | `send "/context"` | Category breakdown (system prompt, tools, memory, skills, messages) |
 | `/hotkeys`, `/hooks`, `/channel`, `/extensions` | One each | A block per command; no model call |
 | `/model`, `/login` | `send "/model"`; `send "/login"` | Offline `/model` explains there are no models; `/login` lists anthropic / openai / openrouter (Esc to leave) |
+| Save a default model | Configure a fixture provider with two faux models and set the user default to A. Start the TUI in tmux with `VELA_MODEL` unset. Open `/model`, select B with `Enter`, then reopen with `C-l` and save B with `C-s`. Launch another CLI against the same daemon after each action. Also open a trusted project with its own model and press `C-s` in the setup wizard's picker. | Enter switches the session to B and a fresh session starts on A. Ctrl+S updates `config.json` and the next fresh session starts on B with the same daemon PID. The picker shows the active model and the saved user default separately. The trusted project uses its own model. The setup picker stays open and the user config retains its original contents. |
 | Unknown flags | `run … --thinking huge -p hi`; `run … --model nope/x -p hi` | exit 2 with usage; exit 1 naming the available providers |
 
 ## Extensions, project trust, skills ([extensions](../../docs/extensions.md), [settings](../../docs/settings.md))
