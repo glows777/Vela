@@ -69,6 +69,46 @@ function emptyStream(
   }
 }
 
+/**
+ * A live turn whose step has committed: its words and reasoning are the message now, and the tools
+ * that are still running stay until they finish.
+ */
+function clearCommittedStep(cur: LiveStreamState): LiveStreamState {
+  return {
+    ...cur,
+    text: '',
+    thinking: '',
+    thinkingActive: false,
+    textStepCommitted: false,
+    thinkingStepCommitted: false,
+    tools: cur.tools.filter((tool) => tool.status === 'running'),
+    // The replayed text is now the committed message this just cleared, so the marker has done
+    // its job: what streams next is a new step, even if it repeats those words.
+    replayed: undefined,
+  }
+}
+
+/**
+ * Takes a Local assistant step off the live turn because the message it became has landed.
+ *
+ * The host announces a commit twice — the committed message, then the `message_committed` stream
+ * event that clears the live turn — and the message arrives first. Clearing the live copy only when
+ * that second frame came left one render holding the committed answer and its live twin, with the
+ * caret (#645). The store therefore calls this in the same publish as the message, keyed on the
+ * commit and the run it belongs to rather than on the words, so a later step that repeats them is
+ * still streamed. Returns `undefined` when this commit is not on screen as a live turn.
+ */
+export function commitLiveStep(
+  streams: Record<string, LiveStreamState>,
+  message: Message,
+  runId: string | undefined,
+): Record<string, LiveStreamState> | undefined {
+  const cur = streams[message.sessionId]
+  if (cur?.channel !== 'local' || message.role !== 'assistant') return undefined
+  if (runId && cur.runId && runId !== cur.runId) return undefined
+  return { ...streams, [message.sessionId]: clearCommittedStep(cur) }
+}
+
 function recordFinishedRun(
   finishedRuns: FinishedRunsPatch,
   sessionId: string,
@@ -375,23 +415,8 @@ export function applyStreamEvent(params: {
     case 'message_committed': {
       if (event.role === 'assistant' && cur) {
         if (channel === 'local') {
-          const stillRunning = cur.tools.filter((t) => t.status === 'running')
           return {
-            streams: {
-              ...streams,
-              [sessionId]: {
-                ...cur,
-                text: '',
-                thinking: '',
-                thinkingActive: false,
-                textStepCommitted: false,
-                thinkingStepCommitted: false,
-                tools: stillRunning,
-                // The replayed text is now the committed message this just cleared, so the marker
-                // has done its job: what streams next is a new step, even if it repeats those words.
-                replayed: undefined,
-              },
-            },
+            streams: { ...streams, [sessionId]: clearCommittedStep(cur) },
             messages,
             finishedRuns,
           }
@@ -418,7 +443,7 @@ export function applyStreamEvent(params: {
 /**
  * The live turn to draw, with anything the session already shows as a message taken off.
  *
- * Two things put the same words on screen twice, and both are known exactly rather than guessed:
+ * Each way the same words reach the screen twice is known exactly rather than guessed:
  *
  * - A window that attaches to a running run receives the run's buffered text (`replay_end` marks
  *   it). When the session also has that text as a message — now or once history loads — drawing it
@@ -426,6 +451,8 @@ export function applyStreamEvent(params: {
  *   is never mistaken for it, even when it repeats the same words (#623 review round 3).
  * - A Lark `message_committed` deliberately keeps the step's text until a history read strips it
  *   (#619), so a Lark live turn equal to the last committed answer is not drawn either.
+ * - A Local commit is taken off the live turn in the same publish that lands its message
+ *   (`commitLiveStep`, #645), so nothing is left for this to take off.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,

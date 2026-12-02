@@ -19,10 +19,184 @@ import {
 } from '../src/renderer/session/stream-state.ts'
 import {
   applyChannelEventState,
+  applyLocalEventState,
   initialSnapshot,
+  type LiveFailure,
+  mergeSessionMessages,
   reconcileLocalMessages,
+  type Snapshot,
 } from '../src/renderer/store-state.ts'
-import type { Message } from '../src/shared/bridge.ts'
+import type { Event, Message } from '../src/shared/bridge.ts'
+
+test('a Local answer is drawn once while it commits, and the next step still streams the same words', () => {
+  // One runtime commit reaches the page as two frames — the committed message, then the
+  // `message_committed` stream event that clears the live turn (#645). Between the two the page used
+  // to hold the answer twice: once as the committed turn, once under the live turn with its caret.
+  // The store now hands the step over in the same publish as the message, so no render can show
+  // both, and it keys on the commit and its run rather than on the words.
+  const sessionId = 'local-645'
+  const runId = 'run-645'
+  const answer = 'Second answer'
+  const committed: Message = {
+    id: 'a-645',
+    sessionId,
+    role: 'assistant',
+    text: answer,
+    createdAt: '2026-12-02T00:00:02.000Z',
+  }
+
+  // The publish plumbing store.ts runs, kept to the fields this sequence touches.
+  let snapshot: Snapshot = initialSnapshot
+  const attempts = new Map<string, LiveFailure>()
+  const publish = (change: Partial<Snapshot>) => {
+    snapshot = { ...snapshot, ...change }
+  }
+  const mergeMessages = (
+    id: string,
+    incoming: Message[],
+    handedOver?: Record<string, LiveStreamState>,
+  ) => {
+    publish({
+      ...(handedOver ? { streams: handedOver } : {}),
+      messages: {
+        ...snapshot.messages,
+        [id]: mergeSessionMessages(snapshot.messages[id] ?? [], incoming),
+      },
+    })
+  }
+  const apply = (event: Event) => {
+    if (event.type === 'stream') {
+      publish(
+        applyStreamEvent({
+          streams: snapshot.streams,
+          messages: snapshot.messages,
+          finishedRuns: snapshot.finishedRuns,
+          channel: event.channel,
+          event: event.value,
+        }),
+      )
+      return
+    }
+    if (event.type === 'local') {
+      applyLocalEventState({
+        value: event.value,
+        snapshot,
+        attempts,
+        publish,
+        mergeSessions: () => {},
+        mergeMessages,
+      })
+    }
+  }
+
+  // How many times the page would show those words: the committed turn, plus the live turn.
+  const drawn = () => {
+    const committedCount = (snapshot.messages[sessionId] ?? []).filter(
+      (message) => message.text.trim() === answer,
+    ).length
+    const live = visibleStream(
+      snapshot.streams,
+      sessionId,
+      snapshot.messages[sessionId] ?? [],
+    )
+    return committedCount + (live?.text.includes(answer) ? 1 : 0)
+  }
+
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: { type: 'run_started', sessionId, runId },
+  })
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: { type: 'text_delta', sessionId, runId, delta: 'Second ' },
+  })
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: { type: 'text_delta', sessionId, runId, delta: 'answer' },
+  })
+  // While it streams it is on screen once, under the live turn.
+  expect(drawn()).toBe(1)
+
+  apply({
+    type: 'local',
+    channel: 'local',
+    value: {
+      version: 1,
+      id: 'evt-4',
+      time: '2026-12-02T00:00:02.000Z',
+      sessionId,
+      runId,
+      type: 'message',
+      data: committed,
+    },
+  })
+  // The frame that used to draw it twice: the committed turn replaced the live copy as it landed.
+  expect(drawn()).toBe(1)
+
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: {
+      type: 'message_committed',
+      sessionId,
+      runId,
+      messageId: committed.id,
+      role: 'assistant',
+    },
+  })
+  expect(drawn()).toBe(1)
+
+  // A tool runs and the model writes the next step with the same words. Nothing compares text, so
+  // the new step is drawn even though the session already holds an assistant message saying it.
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 't-645',
+      toolName: 'read',
+    },
+  })
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId: 't-645',
+      toolName: 'read',
+      isError: false,
+    },
+  })
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: { type: 'text_delta', sessionId, runId, delta: 'Second ' },
+  })
+  apply({
+    type: 'stream',
+    channel: 'local',
+    value: { type: 'text_delta', sessionId, runId, delta: 'answer' },
+  })
+  expect(
+    visibleStream(
+      snapshot.streams,
+      sessionId,
+      snapshot.messages[sessionId] ?? [],
+    )?.text,
+  ).toBe(answer)
+  expect(
+    (snapshot.messages[sessionId] ?? []).filter(
+      (message) => message.text.trim() === answer,
+    ),
+  ).toHaveLength(1)
+})
 
 test('a replayed Local run deduplicates its own answer, then streams the next step whole', () => {
   // The production sequence: the host attaches mid-run (run_started with reset, buffered deltas

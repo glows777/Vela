@@ -52,13 +52,15 @@ Vela 0.9 is a rebuild of the engine underneath the same CLI, SDK, Lark bot and d
 - **Ephemeral sessions no longer leave empty `vela-nosession-*` temp directories:** ([#636](https://github.com/glows777/Vela/issues/636)) Transient blob roots are now created on the first blob write instead of in the `SessionStore` constructor (and, for an in-memory DB, in the Runtime constructor), so `createRuntime({ ephemeral: true })`, `vela --no-session`, and test sessions that never store a blob leave no `$TMPDIR` directory behind; `releaseTransient()` / `runtime.dispose()` still remove the directory once a blob write creates it. `<agentDir>/blobs/` and every other storage layout are unchanged.
 - **Desktop: reasoning opened during an answer stays open, and keeps the keyboard focus, when that answer commits.** ([#637](https://github.com/glows777/Vela/issues/637)) The reasoning fold kept its open state inside the block, so the moment a streamed answer became a message the block collapsed and the removed toggle took the keyboard focus with it. The state belongs to the turn now: a turn's reasoning keeps what the reader chose when it commits, the live turn hands it to the message that replaces it, and opening one turn leaves the conversation's other turns — and other conversations — collapsed. A tool call whose `tool_result` row lands on the next history page also folds into the same completed card instead of staying `pending`, for Local sessions and Lark groups alike. `desktop:verify` gained a journey that opens reasoning mid-stream and checks it is still open, and still focused, once the answer commits.
 
-### Deferred to 0.9.1
-
-- **Desktop: a rename in progress keeps its text and the session it belongs to.** ([#631](https://github.com/glows777/Vela/issues/631)) The draft now belongs to the session instead of the view that draws it, so a session-list refresh that mounts that view again returns the form with what was typed and focus back in the field, and Save renames the session the form was opened on. A pinned session that a refresh has not listed yet no longer gives way to whichever session sorts first, so a rename (or a message) cannot land on another conversation.
+- **Desktop: a Local answer is drawn once while its live turn commits.** ([#645](https://github.com/glows777/Vela/issues/645)) The host announces a commit as the committed message and then the stream event that ends the live turn, and the message arrives first, so for a frame the page showed the answer twice: once as the committed turn and again under the live turn with its caret. The store now takes the step's text and reasoning off the live turn in the same render that adds the message, keyed on the commit and the run it belongs to rather than on the words, so an answer a later step repeats is still streamed. The reasoning fold, the tool cards and the Lark rules are unchanged.
 
 ### Known limitations
 
 - The CLI TUI shows "Disconnected from Vela daemon" when the daemon restarts and does not reconnect by itself; restart `vela` to continue (the desktop app reconnects and catches up automatically) ([#629](https://github.com/glows777/Vela/issues/629)).
+
+### Deferred to 0.9.1
+
+- **Desktop: a rename in progress keeps its text and the session it belongs to.** ([#631](https://github.com/glows777/Vela/issues/631)) The draft now belongs to the session instead of the view that draws it, so a session-list refresh that mounts that view again returns the form with what was typed and focus back in the field, and Save renames the session the form was opened on. A pinned session that a refresh has not listed yet no longer gives way to whichever session sorts first, so a rename (or a message) cannot land on another conversation.
 
 ## [0.8.1] - 2026-11-23
 
