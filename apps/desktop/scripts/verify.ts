@@ -4430,8 +4430,39 @@ async function restartJourney() {
       'Removing a project removes it from Vela while leaving files on disk.',
     )
 
-    // Settings › General exposes Stop background service when quitting Vela (default off).
+    // Settings › General exposes Theme (default system) and Stop background service when quitting Vela (default off).
     await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
+    const themePicker = page.getByRole('combobox', {
+      name: 'Theme',
+      exact: true,
+    })
+    assert.equal((await themePicker.textContent())?.trim(), 'System')
+    assert.equal(
+      await page.evaluate(() => document.documentElement.dataset.theme),
+      undefined,
+    )
+    await pick(page, themePicker, 'Dark')
+    await page.waitForFunction(
+      async () =>
+        document.documentElement.dataset.theme === 'dark' &&
+        (await window.vela.settings()).theme === 'dark',
+    )
+    await pick(page, themePicker, 'High contrast')
+    await page.waitForFunction(
+      async () =>
+        document.documentElement.dataset.theme === 'high-contrast' &&
+        (await window.vela.settings()).theme === 'high-contrast',
+    )
+    await pick(page, themePicker, 'System')
+    await page.waitForFunction(
+      async () =>
+        document.documentElement.dataset.theme === undefined &&
+        (await window.vela.settings()).theme === 'system',
+    )
+    checks.push(
+      'General settings switches Theme (System, Dark, High contrast) and persists desktop-preferences.json.',
+    )
+
     const quitToggle = page.getByRole('switch', {
       name: 'Stop background service when quitting Vela',
     })

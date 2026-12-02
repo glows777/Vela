@@ -130,8 +130,18 @@ type SettingsProvider = {
   models: SettingsModel[]
 }
 
+export const THEME_PREFERENCES = [
+  'system',
+  'light',
+  'dark',
+  'high-contrast',
+] as const
+
+export type ThemePreference = (typeof THEME_PREFERENCES)[number]
+
 export type DesktopPreferences = {
   stopDaemonOnQuit: boolean
+  theme: ThemePreference
 }
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
@@ -151,6 +161,7 @@ export type SettingsState = {
   model?: string
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
+  theme: ThemePreference
   /** Verified home directory for formatting local paths in the renderer. */
   homeDir?: string
   lark: {
