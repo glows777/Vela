@@ -38,6 +38,7 @@ import {
   syncVisibleLarkState,
   topicTitle,
 } from './store-state.ts'
+import { applyTheme } from './theme.ts'
 import { vela } from './vela.ts'
 
 export type { Snapshot }
@@ -50,6 +51,7 @@ const complete = new Set<string>()
 const loading = new Map<string, Promise<boolean>>()
 
 const publish = (change: Partial<Snapshot>) => {
+  if (change.settings) applyTheme(change.settings.theme)
   snapshot = { ...snapshot, ...change }
   for (const listener of listeners) listener()
 }

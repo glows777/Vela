@@ -10,9 +10,11 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  nativeTheme,
   shell,
   type WebContents,
 } from 'electron'
+import tokens from '../../design/tokens.json'
 import {
   EVENT,
   type Event,
@@ -21,6 +23,7 @@ import {
   REQUEST,
   type Request,
   type SettingsState,
+  type ThemePreference,
 } from '../shared/bridge.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
 import {
@@ -63,7 +66,22 @@ import {
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
 
+const canvasColors = tokens.tokens['vela-white']
+
+function resolveCanvasColor(theme: ThemePreference): string {
+  const resolved =
+    theme !== 'system'
+      ? theme
+      : nativeTheme.shouldUseHighContrastColors
+        ? 'high-contrast'
+        : nativeTheme.shouldUseDarkColors
+          ? 'dark'
+          : 'light'
+  return canvasColors[resolved]
+}
+
 export interface DesktopHostController {
+  initialTheme(): ThemePreference
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
@@ -111,11 +129,15 @@ export async function startHost(): Promise<DesktopHostController> {
   )
   const userDataDir = safeUserDataDir(conn.agentDir)
 
-  const withPreferences = (state: RuntimeSettingsState): SettingsState => ({
-    ...state,
-    stopDaemonOnQuit: loadPreferences(userDataDir).stopDaemonOnQuit,
-    homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
-  })
+  const withPreferences = (state: RuntimeSettingsState): SettingsState => {
+    const prefs = loadPreferences(userDataDir)
+    return {
+      ...state,
+      stopDaemonOnQuit: prefs.stopDaemonOnQuit,
+      theme: prefs.theme,
+      homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
+    }
+  }
 
   const getLarkContext = async (rt: VelaRuntime = conn.runtime()) => {
     const [bindings, allProjects] = await Promise.all([
@@ -558,9 +580,7 @@ export async function startHost(): Promise<DesktopHostController> {
             : await isLarkEnabled(rt)
           return [
             { name: 'local', description: 'Work on this computer' },
-            ...(larkAvailable
-              ? [{ name: 'lark', description: 'Feishu / Lark' }]
-              : []),
+            ...(larkAvailable ? [{ name: 'lark', description: 'Lark' }] : []),
           ]
         }
         case 'settings': {
@@ -583,7 +603,11 @@ export async function startHost(): Promise<DesktopHostController> {
           return withPreferences(await rt.settings.saveLark(request.input))
         }
         case 'savePreferences': {
-          savePreferences(request.input, userDataDir)
+          const saved = savePreferences(request.input, userDataDir)
+          const bg = resolveCanvasColor(saved.theme)
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (!win.isDestroyed()) win.setBackgroundColor(bg)
+          }
           return withPreferences(await rt.settings.get())
         }
         case 'discoverLarkGroup': {
@@ -750,7 +774,11 @@ export async function startHost(): Promise<DesktopHostController> {
       return quitOk
     }
 
-    return { dispose, beforeQuit }
+    return {
+      initialTheme: () => loadPreferences(userDataDir).theme,
+      dispose,
+      beforeQuit,
+    }
   } catch (error) {
     ipcMain.removeHandler(REQUEST)
     clearTimersAndCache()
