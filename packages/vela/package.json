@@ -3,6 +3,7 @@
   "version": "0.9.0",
   "description": "A self-hosted AI coworker for team group chats, built on a pi-style terminal agent and TypeScript SDK",
   "license": "MIT",
+  "homepage": "https://velab.si",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/glows777/Vela.git"
