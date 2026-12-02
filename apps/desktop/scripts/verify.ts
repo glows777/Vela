@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
@@ -2471,6 +2471,34 @@ async function firstWindow(context: import('playwright').BrowserContext) {
   }
 }
 /**
+ * Stops one of this run's scratch daemons for good. A daemon holding a run may refuse to drain,
+ * and its directory is removed right after, so end it by pid rather than leaving it behind.
+ */
+async function stopScratchDaemon(agentDir: string) {
+  // The daemon's command line names the directory this run created, which is what makes these
+  // pids ours to end — and it survives the socket and pid file a draining daemon has removed.
+  const listing = spawnSync('ps', ['-Aww', '-o', 'pid=,command='], {
+    encoding: 'utf8',
+  }).stdout
+  const pids = listing
+    .split('\n')
+    .filter((line) => line.includes(`daemon.mjs --agent-dir ${agentDir}`))
+    .map((line) => Number(line.trim().split(/\s+/)[0]))
+    .filter((pid) => Number.isFinite(pid))
+  await stopDaemon({ agentDir, timeoutMs: 5_000 }).catch(() => {})
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      continue
+    }
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {}
+  }
+}
+
+/**
  * How long a development app may take to end before this run escalates on its own process group.
  * Long enough for the daemon confirmation and the handshake the app runs on quit (#651).
  */
@@ -4844,10 +4872,10 @@ try {
   )
   throw error
 } finally {
-  await stopDaemon({ agentDir: data }).catch(() => {})
-  if (firstRunData) await stopDaemon({ agentDir: firstRunData }).catch(() => {})
-  if (larkData) await stopDaemon({ agentDir: larkData }).catch(() => {})
-  if (larkOffData) await stopDaemon({ agentDir: larkOffData }).catch(() => {})
+  await stopScratchDaemon(data)
+  if (firstRunData) await stopScratchDaemon(firstRunData)
+  if (larkData) await stopScratchDaemon(larkData)
+  if (larkOffData) await stopScratchDaemon(larkOffData)
   await rm(data, { recursive: true, force: true })
   if (firstRunData) await rm(firstRunData, { recursive: true, force: true })
   if (larkData) await rm(larkData, { recursive: true, force: true })

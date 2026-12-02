@@ -9,14 +9,12 @@ type Answer = boolean | Error
 
 /**
  * A controller wired to recording stand-ins: `calls` keeps the order of effects, `scheduled`
- * and `delayed` hold the work the controller asked to run later, so a test decides when time
- * moves instead of sleeping.
+ * holds the work the controller asked to run later, so a test decides when time moves instead
+ * of sleeping.
  */
-function harness(answers: Answer[] = [true], forceExitAfterMs?: number) {
+function harness(answers: Answer[] = [true]) {
   const calls: string[] = []
   const scheduled: Array<() => void> = []
-  const delayed: Array<{ task: () => void; ms: number }> = []
-  const cancelled: unknown[] = []
   const queue = [...answers]
 
   const controller = createShutdownController({
@@ -32,17 +30,10 @@ function harness(answers: Answer[] = [true], forceExitAfterMs?: number) {
       })
     },
     quit: () => calls.push('quit'),
-    exit: (code) => calls.push(`exit:${code}`),
     schedule: (task) => {
       scheduled.push(task)
       return scheduled.length
     },
-    delay: (task, ms) => {
-      delayed.push({ task, ms })
-      return delayed.length
-    },
-    cancelDelay: (handle) => cancelled.push(handle),
-    ...(forceExitAfterMs === undefined ? {} : { forceExitAfterMs }),
     log: (message) => calls.push(`log:${message}`),
   })
 
@@ -58,7 +49,7 @@ function harness(answers: Answer[] = [true], forceExitAfterMs?: number) {
     }
     return event
   }
-  /** Lets every queued microtask and macrotask of the decision run. */
+  /** Lets every queued microtask of the decision run. */
   const settle = async () => {
     for (let turn = 0; turn < 5; turn += 1) await Promise.resolve()
     await Bun.sleep(0)
@@ -71,8 +62,6 @@ function harness(answers: Answer[] = [true], forceExitAfterMs?: number) {
   return {
     controller,
     calls,
-    delayed,
-    cancelled,
     preventable,
     settle,
     runScheduled,
@@ -114,7 +103,7 @@ describe('desktop shutdown', () => {
     const menuQuit = h.preventable()
     h.controller.handleBeforeQuit(windowClose)
     h.controller.handleBeforeQuit(menuQuit)
-    // A second ⌘Q, a window close or a signal during the handshake must not end the app
+    // A second ⌘Q, a window close or a signal during the confirmation must not end the app
     // before the answer, and must not consume the one decision.
     expect(windowClose.prevented).toBe(1)
     expect(menuQuit.prevented).toBe(1)
@@ -143,38 +132,6 @@ describe('desktop shutdown', () => {
     await h.settle()
     expect(h.phase()).toBe('idle')
     expect(h.count('quit')).toBe(0)
-  })
-
-  test('a quit that does not end the process is forced out after the deadline', async () => {
-    const h = harness([true], 2_000)
-    h.controller.handleBeforeQuit(h.preventable())
-    await h.settle()
-    h.runScheduled()
-    expect(h.count('quit')).toBe(1)
-    expect(h.delayed).toHaveLength(1)
-    expect(h.delayed[0]!.ms).toBe(2_000)
-    expect(h.count('exit:0')).toBe(0)
-    h.delayed[0]!.task()
-    expect(h.count('exit:0')).toBe(1)
-    expect(h.calls).toContain('log:Desktop shutdown: forcing exit')
-  })
-
-  test('reaching will-quit clears the fallback', async () => {
-    const h = harness([true], 2_000)
-    h.controller.handleBeforeQuit(h.preventable())
-    await h.settle()
-    h.runScheduled()
-    h.controller.handleWillQuit()
-    expect(h.cancelled).toEqual([1])
-    // Still safe if the cleared timer somehow runs: the guard only reports the forcing exit.
-    h.delayed[0]!.task()
-    expect(h.count('exit:0')).toBe(1)
-  })
-
-  test('will-quit with no decision pending cancels nothing', () => {
-    const h = harness()
-    h.controller.handleWillQuit()
-    expect(h.cancelled).toEqual([])
   })
 
   test('the trace keeps the lines the verification scripts read', async () => {

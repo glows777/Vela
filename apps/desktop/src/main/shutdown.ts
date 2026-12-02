@@ -14,6 +14,9 @@
  *   `before-quit` was prevented. Re-entering `quit()` there unwinds through a second
  *   `before-quit` into `window-all-closed`, never reaches `will-quit`, and parks the process
  *   with no window — the hang this module exists to prevent.
+ *
+ * Nothing here ends the process another way: a quit Electron itself does not finish stays a
+ * quit the reader can ask for again.
  */
 
 /** Where a quit request stands. `pending` owns the single decision; `allowed` lets it through. */
@@ -29,15 +32,8 @@ export interface ShutdownControllerOptions {
   beforeQuit: () => Promise<boolean>
   /** Ends the app the normal way, so `will-quit` and `quit` listeners still run. */
   quit: () => void
-  /** Ends the process without its quit events; only ever used after cleanup settled. */
-  exit: (code: number) => void
-  /** Carries `quit()` past the dispatch that was prevented. Defaults to `setImmediate`. */
+  /** Carries `quit()` past the dispatch that was prevented. Defaults to the next macrotask. */
   schedule?: (task: () => void) => unknown
-  /** Schedules the fallback for a `quit()` that did not end the process. */
-  delay?: (task: () => void, ms: number) => unknown
-  cancelDelay?: (handle: unknown) => void
-  /** How long `quit()` may take before the process is ended without its quit events. */
-  forceExitAfterMs?: number
   log?: (message: string) => void
 }
 
@@ -45,40 +41,21 @@ export interface ShutdownController {
   /** Test seam: the phase the controller is in right now. */
   readonly phase: ShutdownPhase
   handleBeforeQuit(event: PreventableEvent): void
-  /** A quit that reached `will-quit` needs no fallback any more. */
-  handleWillQuit(): void
 }
-
-const DEFAULT_FORCE_EXIT_MS = 2_000
 
 export function createShutdownController(
   options: ShutdownControllerOptions,
 ): ShutdownController {
   const schedule =
     options.schedule ?? ((task) => setTimeout(task, 0) as unknown)
-  const delay = options.delay ?? ((task, ms) => setTimeout(task, ms))
-  const cancelDelay =
-    options.cancelDelay ??
-    ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>))
-  const forceExitAfterMs = options.forceExitAfterMs ?? DEFAULT_FORCE_EXIT_MS
   const log = options.log ?? (() => {})
   let phase: ShutdownPhase = 'idle'
-  let fallback: unknown
 
   const end = () => {
     phase = 'allowed'
     log('Desktop shutdown: disposal settled')
     // Outside this dispatch: a re-entrant quit() from here would never reach will-quit.
-    schedule(() => {
-      options.quit()
-      // A quit that stays in the run loop — a listener that prevented it again, or a sequence
-      // that already unwound — must not leave the app running with no window.
-      fallback = delay(() => {
-        fallback = undefined
-        log('Desktop shutdown: forcing exit')
-        options.exit(0)
-      }, forceExitAfterMs)
-    })
+    schedule(() => options.quit())
   }
 
   const decide = () => {
@@ -106,7 +83,7 @@ export function createShutdownController(
     },
     handleBeforeQuit(event) {
       if (phase === 'allowed') {
-        // The approved quit coming back round: let it through without a second handshake.
+        // The approved quit coming back round: let it through without a second decision.
         log('Desktop shutdown: quit allowed')
         return
       }
@@ -118,11 +95,6 @@ export function createShutdownController(
       }
       phase = 'pending'
       decide()
-    },
-    handleWillQuit() {
-      if (fallback === undefined) return
-      cancelDelay(fallback)
-      fallback = undefined
     },
   }
 }

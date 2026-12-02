@@ -75,13 +75,7 @@ const shutdown = createShutdownController({
   // Nothing was hosted yet (startup failed, or the app is still starting): nothing to stop.
   beforeQuit: async () => (hostController ? hostController.beforeQuit() : true),
   quit: () => app.quit(),
-  // Only reachable after the confirmation and cleanup settled and quit() still left the
-  // process running, so the app cannot stay resident with no window (#651).
-  exit: (code) => app.exit(code),
   schedule: (task) => setImmediate(task),
-  delay: (task, ms) => setTimeout(task, ms),
-  cancelDelay: (handle) =>
-    clearTimeout(handle as ReturnType<typeof setTimeout>),
   log: trace,
 })
 void app.whenReady().then(async () => {
@@ -108,4 +102,3 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (event) => shutdown.handleBeforeQuit(event))
-app.on('will-quit', () => shutdown.handleWillQuit())
