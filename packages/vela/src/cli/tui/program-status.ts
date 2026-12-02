@@ -82,6 +82,10 @@ export class TerminalProgramStatus {
     }
   }
 
+  markDisconnected(): void {
+    this.setState('error')
+  }
+
   stop(): void {
     this.removeInputListener?.()
     this.removeInputListener = undefined

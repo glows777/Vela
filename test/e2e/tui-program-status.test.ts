@@ -267,3 +267,34 @@ test.skipIf(process.platform === 'win32')(
     expect(json.output()).not.toContain('\x1b]7501;')
   },
 )
+
+test.skipIf(process.platform === 'win32')(
+  'daemon disconnect updates an active session status to error and still clears on exit',
+  async () => {
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
+      registerSignalHandlers: false,
+      defaultModel: createFauxModel({
+        responses: [fauxHang('Holding before disconnect')],
+      }),
+    })
+    let closed = false
+    try {
+      const pane = await openPane('status-disconnect')
+      pane.write('Start before disconnect\r')
+      await pane.waitFor(report('working'))
+      await pane.waitFor('Holding before disconnect')
+      const from = pane.output().length
+      await daemon.close()
+      closed = true
+      await pane.waitFor('Disconnected from Vela daemon', from)
+      await pane.waitFor(report('error'), from)
+      pane.write('\x04')
+      await pane.waitFor(report('clear'), from)
+      expect(await pane.exited).toBe(0)
+    } finally {
+      if (!closed) await daemon.close()
+    }
+  },
+)

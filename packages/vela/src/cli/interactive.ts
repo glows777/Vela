@@ -240,6 +240,7 @@ export class InteractiveMode {
           this.sessionDialogAbort = new AbortController()
           this.session?.markDisconnected()
           this.statusLine.stop()
+          this.programStatus.markDisconnected()
           this.addNotice(
             `Disconnected from Vela daemon: ${errorMessage(err)}`,
             'error',
