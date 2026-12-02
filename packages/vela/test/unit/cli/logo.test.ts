@@ -32,7 +32,7 @@ const LIGHT_HAIR = foregroundAnsi(
 )
 
 /** The text of each rendered line, without colors or trailing padding. */
-function plain(lines: string[]): string[] {
+function plain(lines: readonly string[]): string[] {
   return lines.map((line) => stripTerminalSequences(line).trimEnd())
 }
 

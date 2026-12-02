@@ -58,7 +58,7 @@
     "@glows777/vela": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@silvia-odwyer/photon-node": "^0.3.4",
-    "@earendil-works/pi-tui": "^1.0.4",
+    "@earendil-works/pi-tui": "^1.7.0",
     "yaml": "^2.9.1",
     "@larksuiteoapi/node-sdk": "^1.73.3"
   }

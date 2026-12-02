@@ -227,7 +227,7 @@ export class StartupHeader implements Component {
     this.text.invalidate()
   }
 
-  render(columns: number): string[] {
+  render(columns: number): readonly string[] {
     const info = this.info()
     const scheme = (this.tui && schemes.get(this.tui)) ?? 'dark'
     if (
@@ -242,6 +242,6 @@ export class StartupHeader implements Component {
   }
 }
 
-function sameLines(a: string[], b: string[]): boolean {
+function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((line, index) => line === b[index])
 }
