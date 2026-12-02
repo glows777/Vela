@@ -7,6 +7,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - **Save your default model from the CLI model picker.** Open `/model` or press Ctrl+L. Enter switches the current session and Ctrl+S also saves the model as your default for new sessions. The picker shows the active model and the saved user default. ([#656](https://github.com/glows777/Vela/issues/656))
+- **Terminal session status.** The interactive CLI identifies itself as `vela` and reports the displayed session's state to terminals that support OSC 7501, including Herdr. It clears the pane's status on exit. [#655](https://github.com/glows777/Vela/issues/655)
 
 ### Changed
 

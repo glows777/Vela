@@ -140,6 +140,10 @@ Text you send while the agent is running is a steering message: it is inserted a
 
 When a project has untrusted configuration, Vela asks once at startup whether to trust it. See [Project trust](settings.md#project-trust).
 
+### Terminal session status
+
+Terminals that support OSC 7501, including Herdr, can show the state of the session displayed in each `vela` pane. Vela reports `idle` for a fresh session or a cancelled turn, `working` during a run, `blocked` while waiting for a reply or approval, `done` after success, and `error` after failure. Reports contain only the state and the app identifier `vela`. The interactive CLI sends reports after the terminal confirms support. On exit it clears the root record, which also clears other OSC 7501 records in the same pane. [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+
 ### Keybindings
 
 Vela's own keys:
