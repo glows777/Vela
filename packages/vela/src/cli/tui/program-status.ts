@@ -3,7 +3,6 @@ import type { RunEndStatus, RuntimeEvent } from '../../runtime/events.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 
 const PROBE = '\x1b]7501;?\x1b\\'
-const PROBE_TIMEOUT_MS = 1000
 // ProcessTerminal's StdinBuffer hands the listener complete sequences, separate from keystrokes.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: OSC replies start and end with terminal control bytes
 const PROBE_REPLY = /^\x1b\]7501;\?(?::[^\x07\x1b]*)?(?:\x07|\x1b\\)$/
@@ -42,10 +41,11 @@ export class TerminalProgramStatus {
   ) {}
 
   start(): void {
-    const deadline = performance.now() + PROBE_TIMEOUT_MS
     this.removeInputListener = this.tui.addInputListener((data) => {
       if (!PROBE_REPLY.test(data)) return
-      if (!this.supported && performance.now() <= deadline) {
+      // Startup can keep the reply from being read for a while; a late reply
+      // still means the terminal supports the protocol.
+      if (!this.supported) {
         this.supported = true
         if (this.state === undefined && this.sessionId)
           this.refreshSession(this.sessionId)
