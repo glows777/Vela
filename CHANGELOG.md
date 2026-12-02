@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- **Terminal session status.** The interactive CLI identifies itself as `vela` and reports the displayed session's state to terminals that support OSC 7501, including Herdr. It clears the pane's status on exit. [#655](https://github.com/glows777/Vela/issues/655)
+
 ### Changed
 
 - **Desktop theme switcher and design sync.** Settings › General adds an Appearance theme selector (`System`, `Light`, `Dark`, `High contrast`), primary buttons default to the 44px `--vela-control-lg` height, focus rings use a 4px offset, and Desktop design docs (`apps/desktop/design/app.md`, `apps/desktop/design/README.md`) align with the v0.9 UX model.
