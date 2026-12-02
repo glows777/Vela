@@ -9,6 +9,11 @@ import {
 } from '@glows777/vela'
 import { app, BrowserWindow, dialog } from 'electron'
 import type { Event, Request } from '../shared/bridge.ts'
+import {
+  createQuitAnswerQueue,
+  isQuitConfirmation,
+  scriptedQuitResponse,
+} from './quit-prompt.ts'
 
 export { isDisconnectError } from './disconnect-error.ts'
 
@@ -70,6 +75,31 @@ export function safeUserDataDir(agentDir: string): string {
   }
 }
 
+/** One `dialog.showMessageBox` answer, with the window that owns the sheet. */
+export type QuitPrompt = (
+  options: Electron.MessageBoxOptions,
+  owner?: BrowserWindow,
+) => Promise<{ response: number }>
+
+/** Answers a quit confirmation from the verification script's queue, if one is set. */
+const nextQuitAnswer = createQuitAnswerQueue()
+
+const showQuitPrompt: QuitPrompt = (options, owner) => {
+  if (isQuitConfirmation(options)) {
+    const scripted = scriptedQuitResponse(options, nextQuitAnswer())
+    if (scripted) {
+      if (process.env.VELA_DESKTOP_TRACE === '1')
+        console.log(
+          `Desktop shutdown: scripted dialog answer ${options.buttons?.[scripted.response] ?? scripted.response}`,
+        )
+      return Promise.resolve(scripted)
+    }
+  }
+  return owner
+    ? dialog.showMessageBox(owner, options)
+    : dialog.showMessageBox(options)
+}
+
 export interface ManagedDaemonClient {
   runtime(): VelaRuntime
   readonly agentDir: string
@@ -84,6 +114,7 @@ export async function createManagedDaemonClient(
   publish: (event: Event) => void,
   onClearCaches: () => void,
   onReconnected?: (rt: VelaRuntime) => void,
+  prompt: QuitPrompt = showQuitPrompt,
 ): Promise<ManagedDaemonClient> {
   const daemonEntry = resolveDaemonEntry()
   let disconnected = false
@@ -230,9 +261,7 @@ export async function createManagedDaemonClient(
     const owner =
       BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
     const showBox = (options: Electron.MessageBoxOptions) =>
-      owner
-        ? dialog.showMessageBox(owner, options)
-        : dialog.showMessageBox(options)
+      prompt(options, owner)
 
     if (!stateKnown) {
       const status = await getDaemonStatus({

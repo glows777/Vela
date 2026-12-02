@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - **Desktop theme switcher and design sync.** Settings › General adds an Appearance theme selector (`System`, `Light`, `Dark`, `High contrast`), primary buttons default to the 44px `--vela-control-lg` height, focus rings use a 4px offset, and Desktop design docs (`apps/desktop/design/app.md`, `apps/desktop/design/README.md`) align with the v0.9 UX model.
 
+### Fixed
+
+- **The desktop app quits when it is asked to quit, however it is asked.** ([#651](https://github.com/glows777/Vela/issues/651)) Re-entering `app.quit()` from the callback of the very `before-quit` that was prevented parked the app in the run loop with its window gone, so a `SIGTERM`, a `SIGINT` or any other request that settled its cleanup in the same turn left a Vela that had to be signalled twice, or killed. The quit sequence now runs one confirmation and one cleanup, and ends the process once they settle; a request that arrives while the confirmation is still being answered (another ⌘Q, a window close, a signal) can no longer end the app behind an unanswered dialog or leave the guard stuck. `Leave running and quit` still leaves the daemon running, and `Stop and quit` still stops it.
+
 ### Deferred to 0.9.1
 
 - **Desktop: a rename in progress keeps its text and the session it belongs to.** ([#631](https://github.com/glows777/Vela/issues/631)) The draft now belongs to the session instead of the view that draws it, so a session-list refresh that mounts that view again returns the form with what was typed and focus back in the field, and Save renames the session the form was opened on. A pinned session that a refresh has not listed yet no longer gives way to whichever session sorts first, so a rename (or a message) cannot land on another conversation.

@@ -4,6 +4,7 @@ import { app, BrowserWindow, nativeTheme, session } from 'electron'
 import tokens from '../../design/tokens.json'
 import type { ThemePreference } from '../shared/bridge.ts'
 import { type DesktopHostController, startHost } from './host.ts'
+import { createShutdownController } from './shutdown.ts'
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
 const canvas = tokens.tokens['vela-white']
@@ -66,7 +67,23 @@ const createWindow = (
 }
 
 let hostController: DesktopHostController | undefined
-let closing = false
+/** The pre-listen trace is what the verification scripts read; keep the wording stable. */
+const trace = (message: string) => {
+  if (process.env.VELA_DESKTOP_TRACE === '1') console.log(message)
+}
+const shutdown = createShutdownController({
+  // Nothing was hosted yet (startup failed, or the app is still starting): nothing to stop.
+  beforeQuit: async () => (hostController ? hostController.beforeQuit() : true),
+  quit: () => app.quit(),
+  // Only reachable after the confirmation and cleanup settled and quit() still left the
+  // process running, so the app cannot stay resident with no window (#651).
+  exit: (code) => app.exit(code),
+  schedule: (task) => setImmediate(task),
+  delay: (task, ms) => setTimeout(task, ms),
+  cancelDelay: (handle) =>
+    clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log: trace,
+})
 void app.whenReady().then(async () => {
   let hostError = false
   try {
@@ -86,29 +103,9 @@ void app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
-  if (process.env.VELA_DESKTOP_TRACE === '1')
-    console.log('Desktop shutdown: window-all-closed')
+  trace('Desktop shutdown: window-all-closed')
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', (event) => {
-  if (process.env.VELA_DESKTOP_TRACE === '1')
-    console.log('Desktop shutdown: before-quit')
-  if (closing || !hostController) return
-  event.preventDefault()
-  closing = true
-  void hostController
-    .beforeQuit()
-    .then((allowQuit) => {
-      if (process.env.VELA_DESKTOP_TRACE === '1')
-        console.log('Desktop shutdown: disposal settled')
-      if (allowQuit) {
-        app.quit()
-      } else {
-        closing = false
-      }
-    })
-    .catch(() => {
-      closing = false
-    })
-})
+app.on('before-quit', (event) => shutdown.handleBeforeQuit(event))
+app.on('will-quit', () => shutdown.handleWillQuit())
