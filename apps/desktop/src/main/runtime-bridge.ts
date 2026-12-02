@@ -21,97 +21,26 @@ import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
   fetchDesktopMessages,
-  fetchLastRunSummary,
-  type LastRunSummary,
   toDesktopMessage,
 } from './runtime-history.ts'
+import {
+  fetchLastRunSummary,
+  type LastRunSummary,
+} from './runtime-session-history.ts'
+import {
+  getLarkProjectIds,
+  requireLocalSession,
+  resolveSessionOwnership,
+  type SessionOwnership,
+} from './runtime-session-scope.ts'
 
 export {
   DesktopClientIdTracker,
   fetchDesktopMessages,
+  getLarkProjectIds,
   mapLocalRuntimeEvent,
+  resolveSessionOwnership,
   toDesktopMessage,
-}
-
-export type SessionOwnership = {
-  channel: 'local' | 'lark'
-  chatId: string | null
-  chatKind: 'group' | 'direct' | 'quick'
-  projectId: string | null
-  topic?: { rootId: string; threadId: string }
-}
-
-/** Resolve which desktop channel (`local` vs `lark`) and scope owns a Runtime session. */
-export function resolveSessionOwnership(
-  session: SessionRecord,
-  bindings: readonly ChannelBinding[],
-  larkProjectIds: ReadonlySet<string>,
-  projectsById?: ReadonlyMap<string, ProjectRecord>,
-): SessionOwnership | undefined {
-  const direct = bindings.find(
-    (b) => b.channel === 'lark' && b.sessionId === session.id,
-  )
-  if (direct) {
-    const root = direct.threadId
-      ? bindings.find(
-          (b) =>
-            b.channel === 'lark' &&
-            b.externalId === direct.externalId &&
-            !b.threadId,
-        )
-      : direct
-    if (!direct.enabled || !root?.enabled) return undefined
-    const rootId =
-      typeof direct.config?.rootId === 'string' && direct.config.rootId
-        ? direct.config.rootId
-        : (direct.threadId ?? session.id)
-    return {
-      channel: 'lark',
-      chatId: direct.externalId,
-      chatKind: direct.kind,
-      projectId: direct.projectId ?? session.projectId ?? null,
-      ...(direct.threadId
-        ? { topic: { rootId, threadId: direct.threadId } }
-        : {}),
-    }
-  }
-  if (session.projectId && larkProjectIds.has(session.projectId)) {
-    const root = bindings.find(
-      (b) =>
-        b.channel === 'lark' &&
-        b.projectId === session.projectId &&
-        !b.threadId,
-    )
-    const project = projectsById?.get(session.projectId)
-    const isHub = project
-      ? session.id === project.hubSessionId
-      : session.kind === 'hub'
-    if (!root?.enabled || !isHub) return undefined
-    return {
-      channel: 'lark',
-      chatId: root.externalId,
-      chatKind: root.kind,
-      projectId: session.projectId,
-    }
-  }
-  if (!session.projectId) {
-    return {
-      channel: 'local',
-      chatId: null,
-      chatKind: 'quick',
-      projectId: null,
-    }
-  }
-  const localProject = projectsById?.get(session.projectId)
-  if (localProject?.archived || localProject?.config?.cliImplicit === true) {
-    return undefined
-  }
-  return {
-    channel: 'local',
-    chatId: session.projectId,
-    chatKind: 'direct',
-    projectId: session.projectId,
-  }
 }
 
 function mapSessionState(
@@ -186,52 +115,6 @@ export function toDesktopSession(
     ...(status?.activeRunId ? { runId: status.activeRunId } : {}),
     ...(lastFailure ? { lastFailure } : {}),
   }
-}
-
-export function getLarkProjectIds(
-  bindings: readonly ChannelBinding[],
-): Set<string> {
-  return new Set(
-    bindings
-      .filter((b) => b.channel === 'lark')
-      .map((b) => b.projectId)
-      .filter((id): id is string => Boolean(id)),
-  )
-}
-
-async function requireLocalSession(
-  runtime: VelaRuntime,
-  sessionId: string,
-  expectedProjectId?: string | null,
-): Promise<{ project?: ProjectRecord; session: SessionRecord }> {
-  const session = await runtime.sessions.get(sessionId)
-  if (!session) {
-    throw new Error(`Session ${sessionId} not found`)
-  }
-  const bindings = await runtime.bindings.list({ channel: 'lark' })
-  const larkProjectIds = getLarkProjectIds(bindings)
-  const isLarkSession =
-    bindings.some((b) => b.sessionId === session.id) ||
-    (session.projectId ? larkProjectIds.has(session.projectId) : false)
-  if (isLarkSession) {
-    throw new Error(`Session ${sessionId} does not belong to Local`)
-  }
-  if (
-    expectedProjectId !== undefined &&
-    session.projectId !== expectedProjectId
-  ) {
-    throw new Error(
-      `Session ${sessionId} does not belong to project ${expectedProjectId ?? 'quick'}`,
-    )
-  }
-  if (session.projectId) {
-    const project = await runtime.projects.get(session.projectId)
-    if (!project || project.archived) {
-      throw new Error(`Unknown project ${session.projectId}`)
-    }
-    return { project, session }
-  }
-  return { session }
 }
 
 function resolveLocalTargetSession(
@@ -344,7 +227,7 @@ export async function renameDesktopSession(
   runtime: VelaRuntime,
   input: { sessionId: string; name: string },
 ): Promise<Session | undefined> {
-  const { session } = await requireLocalSession(runtime, input.sessionId)
+  const session = await requireLocalSession(runtime, input.sessionId)
   const renamed = await runtime.sessions.rename(
     session.id,
     input.name.trim() || null,
@@ -373,9 +256,7 @@ export async function renameDesktopSession(
   const active = Boolean(status?.activeRunId || renamed.state === 'running')
   const summary = active
     ? { status: 'running' }
-    : await fetchLastRunSummary(runtime, new Map(), renamed.id, {
-        active: false,
-      })
+    : await fetchLastRunSummary(runtime, renamed, { active: false })
   return toDesktopSession(
     renamed,
     ownership,
@@ -391,7 +272,7 @@ export async function deleteDesktopSession(
   runtime: VelaRuntime,
   input: { sessionId: string },
 ): Promise<boolean> {
-  const { session } = await requireLocalSession(runtime, input.sessionId)
+  const session = await requireLocalSession(runtime, input.sessionId)
   const status = await runtime.sessions
     .status(session.id)
     .catch(() => undefined)
@@ -437,17 +318,17 @@ export async function submitDesktopMessage(
       const checked = await requireLocalSession(
         runtime,
         msg.sessionId,
-        msg.projectId !== undefined ? msg.projectId : undefined,
+        msg.projectId,
       )
-      if (checked.session.kind === 'hub') {
-        resolvedProjectId = checked.session.projectId ?? null
+      if (checked.kind === 'hub') {
+        resolvedProjectId = checked.projectId ?? null
         session = await runtime.sessions.create({
           projectId: resolvedProjectId,
           kind: 'work',
           name: text.slice(0, 60),
         })
       } else {
-        session = checked.session
+        session = checked
         resolvedProjectId = session.projectId ?? null
       }
     } else if (resolvedProjectId) {
@@ -561,6 +442,26 @@ export async function submitDesktopMessage(
   throw new Error('Invalid channel message')
 }
 
+async function stopSessionIfMatchesRun(
+  runtime: VelaRuntime,
+  sessionId: string,
+  runId: string,
+): Promise<boolean> {
+  const status = await runtime.sessions.status(sessionId).catch(() => undefined)
+  const canStopWaiting =
+    status?.session.state === 'waiting_human' &&
+    (await runtime.approvals.list(sessionId).catch(() => [])).some(
+      (a) => a.runId === runId,
+    )
+  if (
+    (!status?.activeRunId || status.activeRunId !== runId) &&
+    !canStopWaiting
+  ) {
+    return false
+  }
+  return runtime.stop(sessionId, 'Stopped by user', { expectedRunId: runId })
+}
+
 export async function stopDesktopTarget(
   runtime: VelaRuntime,
   request: Extract<Request, { method: 'stop' }>,
@@ -574,24 +475,9 @@ export async function stopDesktopTarget(
       bindings,
       getLarkProjectIds(bindings),
     )
-    if (!target) return false
-    const status = await runtime.sessions
-      .status(target.id)
-      .catch(() => undefined)
-    const canStopWaiting =
-      status?.session.state === 'waiting_human' &&
-      (await runtime.approvals.list(target.id).catch(() => [])).some(
-        (a) => a.runId === request.runId,
-      )
-    if (
-      (!status?.activeRunId || status.activeRunId !== request.runId) &&
-      !canStopWaiting
-    ) {
-      return false
-    }
-    return runtime.stop(target.id, 'Stopped by user', {
-      expectedRunId: request.runId,
-    })
+    return target
+      ? stopSessionIfMatchesRun(runtime, target.id, request.runId)
+      : false
   }
   if (request.channel === 'lark') {
     if (!request.target.chatId) return false
@@ -619,24 +505,9 @@ export async function stopDesktopTarget(
               ?.hubSessionId ?? undefined)
           : undefined)
     }
-    if (!sessionId) return false
-    const status = await runtime.sessions
-      .status(sessionId)
-      .catch(() => undefined)
-    const canStopWaiting =
-      status?.session.state === 'waiting_human' &&
-      (await runtime.approvals.list(sessionId).catch(() => [])).some(
-        (a) => a.runId === request.runId,
-      )
-    if (
-      (!status?.activeRunId || status.activeRunId !== request.runId) &&
-      !canStopWaiting
-    ) {
-      return false
-    }
-    return runtime.stop(sessionId, 'Stopped by user', {
-      expectedRunId: request.runId,
-    })
+    return sessionId
+      ? stopSessionIfMatchesRun(runtime, sessionId, request.runId)
+      : false
   }
   return false
 }

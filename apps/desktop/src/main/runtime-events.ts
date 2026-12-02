@@ -7,7 +7,7 @@ import {
 import {
   extractMessageText,
   formatFailedTaskReply,
-} from './runtime-history-failures.ts'
+} from './runtime-session-history.ts'
 import { mapStreamRuntimeEvent } from './runtime-stream.ts'
 
 /**
