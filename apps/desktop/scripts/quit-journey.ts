@@ -6,10 +6,13 @@
  * the process table. Nothing here counts Electron events: the observables are the main pid, the
  * shutdown trace and the daemon the app leaves behind.
  *
- * Nothing is scripted: ⌘Q is the AppleEvent macOS sends for it, and a native confirmation cannot
- * be clicked from Playwright, so the journey checks what must hold while it waits — the app, the
- * window and the daemon stay, and a second ⌘Q cannot answer for the reader. What the answers
- * then do is driven by `apps/desktop/test/quit-decision.test.ts`, where every branch is reachable.
+ * Every quit request is addressed to the process this run started: the Quit menu item of that
+ * pid through System Events, which is the same command ⌘Q sends. When macOS refuses that because
+ * the runner has not granted Accessibility, the bundle-id AppleEvent is used only after proving
+ * that this run's pid is the only instance with that bundle id, so a developer's own Vela can
+ * never be quit by a verification run. A native confirmation is answered the same way when the
+ * permission is there — Cancel once, then Stop and quit — and when it is not, the journey checks
+ * what must hold while it waits and `apps/desktop/test/quit-decision.test.ts` covers the answers.
  *
  * The development binary needs `.vite/build/` from a prior `electron-forge start`; `verify.ts`
  * calls this once that build exists, and `bun run --cwd apps/desktop verify:quit` runs it alone.
@@ -286,6 +289,95 @@ export async function runQuitJourney(
     )
   }
 
+  /** One AppleScript speaking to this pid's UI; needs Accessibility, which a runner may refuse. */
+  const uiScript = (pid: number, body: string[]) =>
+    spawnSync(
+      'osascript',
+      [
+        '-e',
+        'tell application "System Events"',
+        '-e',
+        `tell (first application process whose unix id is ${pid})`,
+        ...body.flatMap((line) => ['-e', line]),
+        '-e',
+        'end tell',
+        '-e',
+        'end tell',
+      ],
+      { encoding: 'utf8' },
+    )
+
+  /** The app's own Quit menu item: the command ⌘Q sends, addressed to this pid. */
+  const quitByMenu = (pid: number) => {
+    const result = uiScript(pid, [
+      'set processName to name',
+      'repeat with theMenu in menu bar items of menu bar 1',
+      'if name of theMenu is processName then',
+      'repeat with theItem in menu items of menu 1 of theMenu',
+      'if name of theItem starts with "Quit" then',
+      'click theItem',
+      'return "clicked"',
+      'end if',
+      'end repeat',
+      'end if',
+      'end repeat',
+      'return "missing"',
+    ])
+    return result.status === 0 && (result.stdout ?? '').includes('clicked')
+  }
+
+  /** Clicks one button of the app's own sheet, e.g. `Cancel` or `Stop and quit`. */
+  const clickSheetButton = (pid: number, label: string) => {
+    const result = uiScript(pid, [
+      'set theSheet to missing value',
+      'try',
+      'set theSheet to sheet 1 of window 1',
+      'end try',
+      'if theSheet is missing value then return "no sheet"',
+      `click button "${label}" of theSheet`,
+      'return "clicked"',
+    ])
+    return result.status === 0 && (result.stdout ?? '').includes('clicked')
+  }
+
+  /** The pids macOS reports for a bundle id, from `lsappinfo`, so a shared id is never assumed. */
+  const bundleInstances = (bundleId: string): number[] => {
+    const listing = spawnSync('lsappinfo', ['list'], {
+      encoding: 'utf8',
+    }).stdout
+    const pids: number[] = []
+    let inside = false
+    for (const line of listing.split('\n')) {
+      if (/^\s*\d+\)/.test(line)) {
+        inside = false
+        continue
+      }
+      const bundle = line.match(/bundleID="([^"]+)"/)
+      if (bundle) inside = bundle[1] === bundleId
+      const pid = line.match(/^\s*pid = (\d+)/)
+      if (pid && inside) pids.push(Number(pid[1]))
+    }
+    return pids
+  }
+
+  /**
+   * Quits this run's own app. The menu item is per pid; the bundle-id AppleEvent is the fallback
+   * for a runner without Accessibility, and only when this run is the sole instance with that id
+   * — otherwise the request could quit somebody else's Vela, so the journey stops instead.
+   */
+  const quitThisRun = (run: Run, bundleId: string): 'menu' | 'event' => {
+    assert(run.mainPid, `${run.label}: the app's main process was found`)
+    if (quitByMenu(run.mainPid)) return 'menu'
+    const instances = bundleInstances(bundleId)
+    assert(
+      instances.length === 1 && instances[0] === run.mainPid,
+      `refusing a bundle-id quit: ${instances.length} running app(s) use ${bundleId} ` +
+        `(${instances.join(', ') || 'none'}), and this run is ${run.mainPid}`,
+    )
+    quitByAppleEvent(bundleId)
+    return 'event'
+  }
+
   const daemonRunning = async (data: string) =>
     (await getDaemonStatus({ agentDir: data, hostEnv: process.env })).running
 
@@ -295,11 +387,11 @@ export async function runQuitJourney(
   }
 
   /** One trigger with the default preferences: no dialog, one handshake, the app ends. */
-  const triggerCheck = async (label: string, trigger: (run: Run) => void) => {
+  const triggerCheck = async (label: string, trigger: (run: Run) => string) => {
     const { data, profile, env } = await environment(label)
     const run = await launch(label, env, profile)
     const before = run.trace.length
-    trigger(run)
+    const route = trigger(run)
     assert(
       await waitForExit(run, 3_000),
       `${label}: the main process ends within 3 s`,
@@ -326,8 +418,9 @@ export async function runQuitJourney(
     )
     await forget(data, profile)
     results.push(
-      `${label}: exit under 3 s, one handshake, daemon still running`,
+      `${label} (${route}): exit under 3 s, one handshake, daemon still running`,
     )
+    return route
   }
 
   /** Ends one run: its whole group for a development build, the app itself for a package. */
@@ -389,11 +482,20 @@ export async function runQuitJourney(
       : 'com.github.Electron'
 
     // 1-3. The ways the OS or a reader asks the app to quit, with nothing to confirm.
-    await triggerCheck('sigterm', (run) => quitBySignal(run, 'SIGTERM'))
-    await triggerCheck('sigint', (run) => quitBySignal(run, 'SIGINT'))
-    await triggerCheck('menu-quit', () => quitByAppleEvent(bundleId))
+    await triggerCheck('sigterm', (run) => {
+      quitBySignal(run, 'SIGTERM')
+      return 'signal'
+    })
+    await triggerCheck('sigint', (run) => {
+      quitBySignal(run, 'SIGINT')
+      return 'signal'
+    })
+    const menuRoute = await triggerCheck('menu-quit', (run) =>
+      quitThisRun(run, bundleId),
+    )
     checks.push(
       'SIGTERM, SIGINT and ⌘Q each end the app within 3 s after one shutdown handshake, and leave the daemon running while `stopDaemonOnQuit` is off.',
+      `The ⌘Q check addressed this run's own pid through the app's Quit menu item (${menuRoute === 'menu' ? 'menu item' : 'bundle-id AppleEvent, after proving it was the only instance'}).`,
     )
 
     // 4. An active run with `stopDaemonOnQuit: true`: the confirmation owns the decision.
@@ -417,9 +519,9 @@ export async function runQuitJourney(
     )
     assert.equal(typeof receipt.sessionId, 'string')
 
-    // The confirmation is on screen and nobody has answered it. The app must wait, not decide.
+    // The confirmation is on screen. The app must wait for the reader, not decide by itself.
     quitBySignal(run, 'SIGTERM')
-    await sleep(4_000)
+    await sleep(3_000)
     assert.equal(
       run.exited,
       false,
@@ -444,44 +546,87 @@ export async function runQuitJourney(
       'The daemon keeps running while the confirmation waits',
     )
 
-    // A second request cannot answer for the reader. ⌘Q, not a second signal: Electron's signal
-    // handler is one-shot, so a second SIGTERM would end the process at the OS level.
-    const refused = appleQuitEvent(bundleId)
-    assert.notEqual(
-      refused.status,
-      0,
-      'The app refused a second ⌘Q while the confirmation waited',
-    )
-    assert(
-      `${refused.stderr}${refused.stdout}`.includes('(-128)'),
-      `macOS reports the refusal as a cancelled quit: ${refused.stderr || refused.stdout}`,
-    )
-    await sleep(3_000)
-    assert.equal(
-      run.exited,
-      false,
-      'A second ⌘Q cannot end the app behind the confirmation',
-    )
-    // macOS refuses the second request while the sheet waits; either way the app must not have
-    // started a second handshake or let anything through.
-    assert.equal(
-      count(run.trace, `${TRACE}before-quit`),
-      1,
-      'The confirmation still owns the one handshake that was opened',
-    )
-    assert.equal(
-      count(run.trace, `${TRACE}quit allowed`),
-      0,
-      'Nothing was allowed through while the confirmation waited',
-    )
-    // The sheet is still open: teardown kills this run and `cleanUp` stops what it started.
-    results.push(
-      'confirm: the window, the app and the daemon waited for an answer, and a second ⌘Q did not give one',
-    )
-
-    checks.push(
-      'With `stopDaemonOnQuit` on and a run in flight, an unanswered quit confirmation keeps the app, the window and the daemon, and a second ⌘Q cannot answer it.',
-    )
+    // With Accessibility the journey answers the confirmation itself: Cancel once, then the next
+    // quit answers Stop and quit — the native button through the real daemon. A runner without
+    // that permission cannot click a sheet, so it checks the promise instead: a second request
+    // must not answer for the reader.
+    const answered = clickSheetButton(run.mainPid!, 'Cancel')
+    if (answered) {
+      await sleep(2_000)
+      assert.equal(run.exited, false, 'Cancel keeps the app running')
+      assert(await daemonRunning(data), 'Cancel leaves the daemon running')
+      assert.equal(
+        count(run.trace, `${TRACE}disposal settled`),
+        0,
+        'A cancelled quit disposes nothing',
+      )
+      // The same window decides again, and this time the reader says Stop and quit.
+      assert.equal(
+        quitByMenu(run.mainPid!),
+        true,
+        'The app answers its Quit menu item',
+      )
+      await sleep(2_000)
+      assert(
+        clickSheetButton(run.mainPid!, 'Stop and quit'),
+        'Stop and quit closes the second confirmation',
+      )
+      assert(
+        await waitForExit(run, 8_000),
+        'Stop and quit ends the app after a cancelled quit',
+      )
+      assert.equal(
+        await daemonRunning(data),
+        false,
+        'Stop and quit stops the daemon as well',
+      )
+      assert.equal(
+        count(run.trace, `${TRACE}disposal settled`),
+        1,
+        'Only the confirmed quit disposes',
+      )
+      results.push(
+        'confirm: Cancel kept the app and the daemon, and the next quit answered Stop and quit and ended both',
+      )
+      checks.push(
+        'With `stopDaemonOnQuit` on and a run in flight, Cancel in the native confirmation keeps the app and the daemon, and the next quit answered Stop and quit ends both.',
+      )
+    } else {
+      // A second request cannot answer for the reader. ⌘Q, not a second signal: Electron's signal
+      // handler is one-shot, so a second SIGTERM would end the process at the OS level.
+      const refused = appleQuitEvent(bundleId)
+      assert.notEqual(
+        refused.status,
+        0,
+        'The app refused a second ⌘Q while the confirmation waited',
+      )
+      assert(
+        `${refused.stderr}${refused.stdout}`.includes('(-128)'),
+        `macOS reports the refusal as a cancelled quit: ${refused.stderr || refused.stdout}`,
+      )
+      await sleep(3_000)
+      assert.equal(
+        run.exited,
+        false,
+        'A second ⌘Q cannot end the app behind the confirmation',
+      )
+      assert.equal(
+        count(run.trace, `${TRACE}before-quit`),
+        1,
+        'The confirmation still owns the one handshake that was opened',
+      )
+      assert.equal(
+        count(run.trace, `${TRACE}quit allowed`),
+        0,
+        'Nothing was allowed through while the confirmation waited',
+      )
+      results.push(
+        'confirm: the window, the app and the daemon waited for an answer, and a second ⌘Q did not give one (no Accessibility: the sheet was not clicked)',
+      )
+      checks.push(
+        'With `stopDaemonOnQuit` on and a run in flight, an unanswered quit confirmation keeps the app, the window and the daemon, and a second ⌘Q cannot answer it.',
+      )
+    }
     return results
   } finally {
     for (const run of runs) {
