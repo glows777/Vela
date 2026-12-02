@@ -3,6 +3,7 @@ import {
   type Focusable,
   fuzzyFilter,
   Input,
+  type KeyId,
   matchesKey,
   type SelectItem,
   SelectList,
@@ -25,6 +26,7 @@ export class SearchSelect implements Component, Focusable {
   private query = ''
   onSelect?: (item: SelectItem) => void
   onCancel?: () => void
+  alternateSelect?: { key: KeyId; select(item: SelectItem): void }
 
   constructor(
     private readonly items: SelectItem[],
@@ -53,6 +55,12 @@ export class SearchSelect implements Component, Focusable {
   }
 
   handleInput(data: string): void {
+    const alternate = this.alternateSelect
+    if (alternate && matchesKey(data, alternate.key)) {
+      const item = this.list.getSelectedItem()
+      if (item) alternate.select(item)
+      return
+    }
     if (LIST_KEYS.some((key) => matchesKey(data, key))) {
       this.list.handleInput(data)
       return
