@@ -1,0 +1,269 @@
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from 'bun:test'
+import { join, resolve } from 'node:path'
+import {
+  startDaemonServer,
+  stopDaemon,
+} from '../../packages/vela/src/daemon/index.ts'
+import {
+  createFauxModel,
+  fauxError,
+  fauxHang,
+  fauxText,
+  fauxToolCall,
+} from '../../packages/vela/src/testing/index.ts'
+import { tempDir } from '../support/vela.ts'
+
+const CLI = resolve(import.meta.dir, '../../packages/vela/src/cli/main.ts')
+const QUERY = '\x1b]7501;?\x1b\\'
+const report = (state: string) =>
+  `\x1b]7501;state=${state}${state === 'clear' ? '' : ':app=vela'}\x1b\\`
+
+setDefaultTimeout(45_000)
+
+let sandbox: ReturnType<typeof tempDir>
+const closePanes: (() => Promise<void>)[] = []
+
+beforeEach(() => {
+  sandbox = tempDir('vela-program-status-')
+})
+
+afterEach(async () => {
+  try {
+    await Promise.all(closePanes.splice(0).map((close) => close()))
+    await stopDaemon({ agentDir: join(sandbox.path, '.vela'), hostEnv: {} })
+  } finally {
+    sandbox.cleanup()
+  }
+})
+
+function launch(args: string[], model = 'mock') {
+  const decoder = new TextDecoder()
+  let output = ''
+  const child = Bun.spawn([process.execPath, CLI, ...args], {
+    cwd: sandbox.path,
+    env: {
+      PATH: process.env.PATH,
+      HOME: sandbox.path,
+      VELA_DIR: join(sandbox.path, '.vela'),
+      VELA_MODEL: model,
+      VELA_OFFLINE: '1',
+      TERM: 'xterm-256color',
+    },
+    terminal: {
+      cols: 100,
+      rows: 30,
+      data(_terminal, data) {
+        output += decoder.decode(data, { stream: true })
+      },
+    },
+  })
+  const terminal = child.terminal!
+  closePanes.push(async () => {
+    if (child.exitCode === null) child.kill('SIGKILL')
+    await child.exited
+    terminal.close()
+  })
+  return {
+    write: (data: string) => terminal.write(data),
+    output: () => output,
+    terminate: () => child.kill('SIGTERM'),
+    exited: child.exited,
+    async waitFor(text: string, from = 0) {
+      const deadline = performance.now() + 15_000
+      while (!output.includes(text, from)) {
+        if (terminal.closed || performance.now() > deadline) {
+          throw new Error(
+            `CLI did not write ${JSON.stringify(text)}: ${JSON.stringify(output.slice(-2800))}`,
+          )
+        }
+        await Bun.sleep(5)
+      }
+    },
+  }
+}
+
+test.skipIf(process.platform === 'win32')(
+  'OSC 7501 replies split across PTY writes preserve keys on both sides of the reply',
+  async () => {
+    const pane = launch(['--session', 'status-handshake'])
+    await pane.waitFor(QUERY)
+    pane.write('test b\x1b]7501;?:states=idle,working,')
+    // Give the PTY a chance to read the first fragment before writing the rest.
+    await Bun.sleep(5)
+    pane.write('done,blocked,error\x1b\\ash')
+    await pane.waitFor(report('idle'))
+    pane.write('\r')
+    await pane.waitFor('Hello from bash!')
+    await pane.waitFor(report('done'))
+    pane.write('\x04')
+    await pane.waitFor(report('clear'))
+    expect(await pane.exited).toBe(0)
+    const reports = pane
+      .output()
+      .split('\x1b]7501;state=')
+      .slice(1)
+      .map((frame) => frame.split('\x1b\\', 1)[0])
+    expect(reports).toEqual([
+      'idle:app=vela',
+      'working:app=vela',
+      'done:app=vela',
+      'clear',
+    ])
+  },
+)
+
+async function openPane(id: string) {
+  const pane = launch(['--session', id], '')
+  await pane.waitFor(QUERY)
+  pane.write('\x1b]7501;?\x07')
+  await pane.waitFor(report('idle'))
+  return pane
+}
+
+async function resumePane(pane: ReturnType<typeof launch>, id: string) {
+  const from = pane.output().length
+  pane.write('/resume\r')
+  await pane.waitFor(`${id} ·`, from)
+  pane.write('\r')
+  await pane.waitFor(` · session ${id}`, from)
+  return from
+}
+
+test.skipIf(process.platform === 'win32')(
+  'each pane reports its displayed session, including a resumed wait and its outcome',
+  async () => {
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
+      registerSignalHandlers: false,
+      defaultModel: createFauxModel({
+        responses: [
+          fauxToolCall('wait_for_input', { reason: 'Choose a color' }),
+          fauxText('Which color?'),
+          fauxText('Color saved'),
+          fauxHang('Holding the run'),
+          fauxError('400 Requested fixture failure'),
+        ],
+      }),
+    })
+    try {
+      for (const id of ['status-a', 'status-b']) {
+        await daemon.runtime.sessions.create({
+          id,
+          location: { environment: 'local', cwd: sandbox.path },
+        })
+      }
+      const paneA = await openPane('status-a')
+      const paneB = await openPane('status-b')
+      paneB.write('Ask for a color\r')
+      await paneB.waitFor('[Waiting for input] Choose a color')
+      await paneB.waitFor(report('blocked'))
+      expect(paneB.output().split(report('blocked'))).toHaveLength(2)
+      expect(paneA.output()).not.toContain(report('working'))
+      expect(paneA.output()).not.toContain(report('blocked'))
+
+      let from = await resumePane(paneA, 'status-b')
+      await paneA.waitFor(report('blocked'), from)
+      paneB.write('Blue\r')
+      await paneA.waitFor(report('working'), from)
+      await paneA.waitFor(report('done'), from)
+
+      from = paneA.output().length
+      paneA.write('/new\r')
+      await paneA.waitFor(report('idle'), from)
+      paneB.write('Start a long turn\r')
+      await paneB.waitFor('Holding the run')
+      from = await resumePane(paneA, 'status-b')
+      await paneA.waitFor(report('working'), from)
+      from = paneA.output().length
+      paneB.write('\x1b')
+      await paneA.waitFor(report('idle'), from)
+      paneB.write('Fail the next turn\r')
+      await paneA.waitFor(report('error'), from)
+      paneA.terminate()
+      await paneA.waitFor(report('clear'), from)
+      expect(await paneA.exited).toBe(0)
+    } finally {
+      await daemon.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a late attach snapshot cannot overwrite a newer run outcome',
+  async () => {
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
+      registerSignalHandlers: false,
+      defaultModel: createFauxModel({ responses: [fauxText('Latest reply')] }),
+    })
+    const captured = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const status = daemon.runtime.sessions.status
+    const delayed = spyOn(
+      daemon.runtime.sessions,
+      'status',
+    ).mockImplementationOnce(async (id) => {
+      const snapshot = await status(id)
+      captured.resolve()
+      await release.promise
+      return snapshot
+    })
+    try {
+      const pane = launch([], '')
+      await pane.waitFor(QUERY)
+      pane.write('\x1b]7501;?\x07')
+      await pane.waitFor('faux/faux')
+      await captured.promise
+      pane.write('Finish a turn\r')
+      await pane.waitFor(report('done'))
+
+      release.resolve()
+      // A second round trip through the same client lets the held reply reach the TUI.
+      pane.write('/status\r')
+      await pane.waitFor('[status]')
+      expect(pane.output()).not.toContain(report('idle'))
+    } finally {
+      release.resolve()
+      delayed.mockRestore()
+      await daemon.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an unanswered probe leaves the editor usable and sends no status reports',
+  async () => {
+    const pane = launch([])
+    await pane.waitFor(QUERY)
+    await pane.waitFor('mock/mock-model')
+    pane.write('test bash\r')
+    await pane.waitFor('Hello from bash!')
+    pane.write('\x04')
+    expect(await pane.exited).toBe(0)
+    expect(pane.output()).not.toContain('\x1b]7501;state=')
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'print and JSON modes send no OSC 7501 bytes even on a TTY',
+  async () => {
+    const print = launch(['-p', 'test bash'])
+    await print.waitFor('Hello from bash!')
+    expect(await print.exited).toBe(0)
+    expect(print.output()).not.toContain('\x1b]7501;')
+
+    const json = launch(['--mode', 'json', 'test bash'])
+    await json.waitFor('"type":"run_finished"')
+    expect(await json.exited).toBe(0)
+    expect(json.output()).not.toContain('\x1b]7501;')
+  },
+)

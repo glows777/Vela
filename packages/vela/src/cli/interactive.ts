@@ -7,7 +7,6 @@ import {
   ProcessTerminal,
   type SelectItem,
   Spacer,
-  type Terminal,
   TruncatedText,
   type TuiAltScreen,
 } from '@earendil-works/pi-tui'
@@ -48,6 +47,7 @@ import { StartupHeader } from './tui/logo.ts'
 import { captureCliLogs } from './tui/logs.ts'
 import { isModelUsable } from './tui/model-availability.ts'
 import { cycleModel, pickModel, selectModel } from './tui/model-selector.ts'
+import { TerminalProgramStatus } from './tui/program-status.ts'
 import {
   pickSavedSessionInTui,
   prepareInteractiveSession,
@@ -71,7 +71,10 @@ export async function runInteractive(
   options: InteractiveOptions,
 ): Promise<void> {
   const mode = new InteractiveMode(options)
-  await mode.start()
+  await mode.start().catch(async (error) => {
+    await mode.shutdown().catch(() => {})
+    throw error
+  })
   if (options.setupOnly && mode.setupSummary)
     process.stdout.write(`${mode.setupSummary}\n`)
   if (mode.stopped) return mode.exited
@@ -90,7 +93,7 @@ export class InteractiveMode {
   private waitingRunId?: string
   setupSummary?: string
   readonly tui: TuiAltScreen
-  private readonly terminal: Terminal
+  private readonly programStatus: TerminalProgramStatus
   private readonly runtime: VelaRuntime
   private readonly options: InteractiveOptions
   private fdPath?: string
@@ -128,14 +131,14 @@ export class InteractiveMode {
   constructor(options: InteractiveOptions) {
     this.options = options
     this.runtime = options.runtime
-    this.terminal = options.terminal ?? new ProcessTerminal()
     this.footer = new Footer(options.cwd, () => this.session)
     this.tui = createInteractiveTui(
-      this.terminal,
+      options.terminal ?? new ProcessTerminal(),
       this.transcript,
       this.editorArea,
       this.footer,
     )
+    this.programStatus = new TerminalProgramStatus(this.tui, this.runtime)
     this.editor = new VelaEditor(this.tui, editorTheme, { paddingX: 1 })
     this.dispatch = createCliDispatcher(this.runtime)
     this.statusLine = new StatusLine(this.tui, this.status)
@@ -209,11 +212,13 @@ export class InteractiveMode {
     this.tui.setFocus(this.editor)
     this.captureLogs()
     this.registerSignalHandlers()
+    this.programStatus.start()
     options.attachLogger?.((level, message) => this.addNotice(message, level))
 
     const host = this.eventHost()
     const unsubEvents = runtime.events.subscribe((event) => {
       if (!this.session) return
+      this.programStatus.handleEvent(event)
       handleRuntimeEventForTui(host, event, this.session.id)
     })
     const unsubDeltas = runtime.events.subscribeDeltas((delta) => {
@@ -344,6 +349,7 @@ export class InteractiveMode {
     this.sessionDialogAbort.abort()
     this.sessionDialogAbort = new AbortController()
     this.session = session
+    this.programStatus.showSession(session.id)
     this.resetChat()
     if (resumeFailure) {
       this.addNotice(`Failed to resume session: ${resumeFailure}`, 'error')
@@ -372,7 +378,7 @@ export class InteractiveMode {
     }
     this.renderBanner(modelOk || setupNext)
     if (resumed) {
-      this.renderHistory(inspection.branch)
+      renderSessionBranchHistory(this.log, inspection.branch)
       this.addNotice(
         `Resumed session ${inspection.name ?? inspection.sessionId}, ${inspection.entries.length} entries`,
         'dim',
@@ -384,7 +390,7 @@ export class InteractiveMode {
         this.addNotice.bind(this),
       )
     } else if (inspection.parentSession && inspection.branch.length) {
-      this.renderHistory(inspection.branch)
+      renderSessionBranchHistory(this.log, inspection.branch)
       this.addNotice(
         `Session ${inspection.sessionId}, copied from ${inspection.parentSession}`,
         'dim',
@@ -450,10 +456,6 @@ export class InteractiveMode {
       )
     this.banner.addChild(new Spacer(1))
     this.banner.addChild(new StartupHeader(() => lines, this.tui))
-  }
-
-  private renderHistory(branch: SessionEntry[]): void {
-    renderSessionBranchHistory(this.log, branch)
   }
 
   private movePendingBash(): void {
@@ -618,7 +620,8 @@ export class InteractiveMode {
       startLoader: (message: string) => this.statusLine.start(message),
       stopLoader: () => this.statusLine.stop(),
       resetChat: this.resetChat.bind(this),
-      renderHistory: this.renderHistory.bind(this),
+      renderHistory: (branch: SessionEntry[]) =>
+        renderSessionBranchHistory(this.log, branch),
       updateBorder: this.updateBorder.bind(this),
       switchSession: this.switchSession.bind(this),
       editor: this.editor,
@@ -630,7 +633,7 @@ export class InteractiveMode {
     return copyLastAnswerInTui({
       session: this.session,
       options: this.options,
-      terminal: this.terminal,
+      terminal: this.tui.terminal,
       addNotice: this.addNotice.bind(this),
     })
   }
@@ -755,14 +758,17 @@ export class InteractiveMode {
       hasCustomTerminal: Boolean(this.options.terminal),
       onShutdown: () => void this.shutdown({ fromSignal: true }),
       onEmergencyExit: () => this.emergencyExit(),
-      onBeforeCrash: () => {
-        try {
-          this.tui.stop()
-        } catch {}
-        this.restoreLogs?.()
-      },
+      onBeforeCrash: () => this.restoreTerminal(),
       cleanups: this.cleanups,
     })
+  }
+
+  private restoreTerminal(): void {
+    this.programStatus.stop()
+    try {
+      this.tui.stop()
+    } catch {}
+    this.restoreLogs?.()
   }
 
   async shutdown(options: { fromSignal?: boolean } = {}): Promise<void> {
@@ -771,21 +777,15 @@ export class InteractiveMode {
     this.setupAbort.abort()
     this.sessionDialogAbort.abort()
     this.statusLine.stop()
-    const restore = () => {
-      try {
-        this.tui.stop()
-      } catch {}
-      this.restoreLogs?.()
-    }
     try {
-      if (!options.fromSignal) restore()
+      if (!options.fromSignal) this.restoreTerminal()
       this.session?.dispose()
       await this.options.onExit()
     } finally {
       if (this.clipboardDir)
         rmSync(this.clipboardDir, { recursive: true, force: true })
       this.clipboardDir = undefined
-      if (options.fromSignal) restore()
+      if (options.fromSignal) this.restoreTerminal()
       for (const cleanup of this.cleanups.splice(0)) cleanup()
       this.resolveExit()
     }
