@@ -280,14 +280,6 @@ export async function runQuitJourney(
         encoding: 'utf8',
       },
     )
-  const quitByAppleEvent = (bundleId: string) => {
-    const result = appleQuitEvent(bundleId)
-    assert.equal(
-      result.status,
-      0,
-      `osascript quit failed: ${result.stderr || result.stdout}`,
-    )
-  }
 
   /** One AppleScript speaking to this pid's UI; needs Accessibility, which a runner may refuse. */
   const uiScript = (pid: number, body: string[]) =>
@@ -361,20 +353,38 @@ export async function runQuitJourney(
   }
 
   /**
+   * The checked send: a bundle id is not an instance, so the event goes out only when this run
+   * is the only app using it. Every bundle-id quit in this file goes through here.
+   */
+  const sendBundleQuit = (bundleId: string, pid: number) => {
+    const instances = bundleInstances(bundleId)
+    assert(
+      instances.length === 1 && instances[0] === pid,
+      `refusing a bundle-id quit: ${instances.length} running app(s) use ${bundleId} ` +
+        `(${instances.join(', ') || 'none'}), and this run is ${pid}`,
+    )
+    return appleQuitEvent(bundleId)
+  }
+
+  /** A quit request that the app is expected to accept. */
+  const quitByAppleEvent = (bundleId: string, pid: number) => {
+    const result = sendBundleQuit(bundleId, pid)
+    assert.equal(
+      result.status,
+      0,
+      `osascript quit failed: ${result.stderr || result.stdout}`,
+    )
+    return result
+  }
+
+  /**
    * Quits this run's own app. The menu item is per pid; the bundle-id AppleEvent is the fallback
-   * for a runner without Accessibility, and only when this run is the sole instance with that id
-   * — otherwise the request could quit somebody else's Vela, so the journey stops instead.
+   * for a runner without Accessibility, still only for this run's pid.
    */
   const quitThisRun = (run: Run, bundleId: string): 'menu' | 'event' => {
     assert(run.mainPid, `${run.label}: the app's main process was found`)
     if (quitByMenu(run.mainPid)) return 'menu'
-    const instances = bundleInstances(bundleId)
-    assert(
-      instances.length === 1 && instances[0] === run.mainPid,
-      `refusing a bundle-id quit: ${instances.length} running app(s) use ${bundleId} ` +
-        `(${instances.join(', ') || 'none'}), and this run is ${run.mainPid}`,
-    )
-    quitByAppleEvent(bundleId)
+    quitByAppleEvent(bundleId, run.mainPid)
     return 'event'
   }
 
@@ -594,7 +604,7 @@ export async function runQuitJourney(
     } else {
       // A second request cannot answer for the reader. ⌘Q, not a second signal: Electron's signal
       // handler is one-shot, so a second SIGTERM would end the process at the OS level.
-      const refused = appleQuitEvent(bundleId)
+      const refused = sendBundleQuit(bundleId, run.mainPid!)
       assert.notEqual(
         refused.status,
         0,
