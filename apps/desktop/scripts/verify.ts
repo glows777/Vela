@@ -2070,6 +2070,8 @@ type LiveReasoningTurn =
   | { found: false }
   | {
       found: true
+      /** The toggle the reader turned to belonged to a turn that was still streaming. */
+      liveAtTurn: boolean
       /** The keyboard was on the live toggle when the reader turned to it. */
       focusedAtTurn: boolean
       /** That turn's reasoning is open — in the live turn, or in the message that replaced it. */
@@ -2096,6 +2098,7 @@ const turnToLiveReasoning = (page: Page) =>
     )
     if (!toggle) return { found: false }
     toggle.focus()
+    const liveAtTurn = toggle.closest('[data-streaming="true"]') !== null
     const focusedAtTurn = document.activeElement === toggle
     if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
     // Let React flush the open state before it is read, still inside this task.
@@ -2109,6 +2112,7 @@ const turnToLiveReasoning = (page: Page) =>
     ].at(-1)
     return {
       found: true,
+      liveAtTurn,
       focusedAtTurn,
       opened:
         (live ? toggle : committed)?.getAttribute('aria-expanded') === 'true',
@@ -2144,6 +2148,11 @@ const journeySeven = async (page: Page) => {
   await liveToggle.waitFor({ timeout: 30_000 })
   const firstTurned = await turnToLiveReasoning(page)
   assert(firstTurned.found, 'The first answer is still streaming')
+  assert.equal(
+    firstTurned.liveAtTurn,
+    true,
+    'The first reasoning the reader turned to belonged to a streaming turn',
+  )
   assert.equal(
     firstTurned.focusedAtTurn,
     true,
@@ -2259,6 +2268,11 @@ const journeySeven = async (page: Page) => {
   const thirdTurned = await turnToLiveReasoning(page)
   assert(thirdTurned.found, 'The third answer is still streaming')
   assert.equal(
+    thirdTurned.liveAtTurn,
+    true,
+    'The reader turned to the third turn while it was still streaming',
+  )
+  assert.equal(
     thirdTurned.opened,
     true,
     'The third turn reasoning opens when the reader turns to it',
@@ -2270,11 +2284,9 @@ const journeySeven = async (page: Page) => {
   )
   // Read mid-stream: the body only exists while the block is open, and the reader opened it first.
   await main.getByText(movedAwayReasoningLine).first().waitFor()
-  // The reader moves on to write the next message while this one is still streaming.
-  const composer = main.getByLabel('Message Vela')
-  await composer.click()
   // The committed turn, not any node with that text: the live turn holds the same words for a
-  // moment as it commits (#645), so this waits on the message that stays.
+  // moment as it commits (#645), so this waits on the message that stays. Resolved before the
+  // reader moves away, so the claim below is about the order of the two, not about a lucky read.
   const committedThird = main
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: movedAwayReasoningAnswer })
@@ -2283,6 +2295,39 @@ const journeySeven = async (page: Page) => {
     name: 'Thought',
     exact: true,
   })
+  // The reader moves on to write the next message while this one is still streaming, and the
+  // answer has still not committed: the move comes first, the commit after it (review round 2).
+  const composer = main.getByLabel('Message Vela')
+  await composer.click()
+  const movedAway = await page.evaluate((answer) => {
+    const active = document.activeElement as HTMLElement | null
+    const committed = [
+      ...document.querySelectorAll(
+        '[data-role="assistant"]:not([data-streaming])',
+      ),
+    ].filter((turn) => (turn.textContent ?? '').includes(answer)).length
+    return {
+      committed,
+      isComposer: active?.getAttribute('aria-label') === 'Message Vela',
+      tag: active?.tagName ?? 'nothing',
+      label: active?.getAttribute('aria-label') ?? '',
+    }
+  }, movedAwayReasoningAnswer)
+  assert.equal(
+    movedAway.committed,
+    0,
+    'The third answer had not committed when the reader moved to the composer',
+  )
+  assert.equal(
+    await committedThird.count(),
+    0,
+    'The committed third turn did not exist yet when the reader moved away',
+  )
+  assert.equal(
+    movedAway.isComposer,
+    true,
+    `The keyboard moved to the composer first (it is on ${movedAway.tag} "${movedAway.label}")`,
+  )
   await committedThirdToggle.waitFor({ timeout: 30_000 })
   assert.equal(
     await committedThirdToggle.getAttribute('aria-expanded'),
@@ -2326,6 +2371,11 @@ const journeySeven = async (page: Page) => {
   const fourthTurned = await turnToLiveReasoning(page)
   assert(fourthTurned.found, 'The fourth answer is still streaming')
   assert.equal(
+    fourthTurned.liveAtTurn,
+    true,
+    'The reader turned to the fourth turn while it was still streaming',
+  )
+  assert.equal(
     fourthTurned.opened,
     true,
     'The fourth turn reasoning opens when the reader turns to it',
@@ -2337,17 +2387,7 @@ const journeySeven = async (page: Page) => {
   )
   // Read mid-stream: the body only exists while the block is open, and the reader opened it first.
   await main.getByText(leftForTextReasoningLine).first().waitFor()
-  // A message paragraph cannot hold focus, so the click leaves the keyboard on the page body.
-  await committedThird
-    .getByText(movedAwayReasoningAnswer, { exact: true })
-    .click()
-  assert.equal(
-    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
-    'BODY',
-    'Clicking message text leaves the keyboard on the page body',
-  )
-  // The committed turn, not any node with that text: the live turn holds the same words for a
-  // moment as it commits (#645), so this waits on the message that stays.
+  // Resolved before the reader leaves the toggle, for the same reason as the third turn.
   const committedFourth = main
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: leftForTextReasoningAnswer })
@@ -2356,6 +2396,21 @@ const journeySeven = async (page: Page) => {
     name: 'Thought',
     exact: true,
   })
+  // A message paragraph cannot hold focus, so the click leaves the keyboard on the page body —
+  // before the fourth answer has committed (review round 2).
+  await committedThird
+    .getByText(movedAwayReasoningAnswer, { exact: true })
+    .click()
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    'BODY',
+    'Clicking message text leaves the keyboard on the page body',
+  )
+  assert.equal(
+    await committedFourth.count(),
+    0,
+    'The fourth answer had not committed when the reader clicked plain text',
+  )
   await committedFourthToggle.waitFor({ timeout: 30_000 })
   assert.equal(
     await committedFourthToggle.getAttribute('aria-expanded'),
