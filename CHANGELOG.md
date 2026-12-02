@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-02
+
 ### Added
 
 - **Save your default model from the CLI model picker.** Open `/model` or press Ctrl+L. Enter switches the current session and Ctrl+S also saves the model as your default for new sessions. The picker shows the active model and the saved user default. ([#656](https://github.com/glows777/Vela/issues/656))
