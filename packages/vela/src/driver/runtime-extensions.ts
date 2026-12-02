@@ -9,6 +9,7 @@ import {
   discoverExtensions,
   type ExtensionEntry,
   extensionName,
+  parseBuiltinExtensionEntry,
 } from './config/extension-discovery.ts'
 import { importExtension } from './config/extensions.ts'
 import type { ExecutionEnv } from './execution/types.ts'
@@ -289,18 +290,12 @@ function resolveNonBuiltinExtensionEntries(
   const fileEntries: string[] = []
   const errors: string[] = []
   for (const raw of configured) {
-    const m = /^([+-]?)builtin:(.+)$/.exec(raw)
-    if (m) {
-      const name = m[2]!
-      if (m[1] === '-') {
-        disabledBuiltins.add(name)
-      } else {
-        disabledBuiltins.delete(name)
-      }
-      if (
-        !BUILTIN_NATIVE_EXTENSIONS.has(name) &&
-        !(m[1] === '-' && name === 'rag')
-      ) {
+    const builtin = parseBuiltinExtensionEntry(raw)
+    if (builtin) {
+      const { name, disabled, legacyOptOut } = builtin
+      if (disabled) disabledBuiltins.add(name)
+      else disabledBuiltins.delete(name)
+      if (!BUILTIN_NATIVE_EXTENSIONS.has(name) && !legacyOptOut) {
         errors.push(`Unknown built-in extension builtin:${name}`)
       }
       continue
@@ -342,14 +337,10 @@ export function resolveEffectiveDisabledBuiltins(options: {
   const applyList = (list: readonly string[] | undefined) => {
     if (!list) return
     for (const raw of list) {
-      const m = /^([+-]?)builtin:(.+)$/.exec(raw)
-      if (!m) continue
-      const name = m[2]!
-      if (m[1] === '-') {
-        disabled.add(name)
-      } else {
-        disabled.delete(name)
-      }
+      const builtin = parseBuiltinExtensionEntry(raw)
+      if (!builtin) continue
+      if (builtin.disabled) disabled.add(builtin.name)
+      else disabled.delete(builtin.name)
     }
   }
 
@@ -487,18 +478,12 @@ export class RuntimeExtensionHost {
             )
             continue
           }
-          const builtin = /^([+-]?)builtin:(.+)$/.exec(item)
+          const builtin = parseBuiltinExtensionEntry(item)
           if (builtin) {
-            const name = builtin[2]!
-            if (builtin[1] === '-') {
-              disabledBuiltins.add(name)
-            } else {
-              disabledBuiltins.delete(name)
-            }
-            if (
-              !BUILTIN_NATIVE_EXTENSIONS.has(name) &&
-              !(builtin[1] === '-' && name === 'rag')
-            ) {
+            const { name, disabled, legacyOptOut } = builtin
+            if (disabled) disabledBuiltins.add(name)
+            else disabledBuiltins.delete(name)
+            if (!BUILTIN_NATIVE_EXTENSIONS.has(name) && !legacyOptOut) {
               recordLoadError(
                 `[extensions] Unknown built-in extension builtin:${name}`,
               )
@@ -636,13 +621,10 @@ export class RuntimeExtensionHost {
       }
     }
     for (const source of options.extraExtensions) {
-      const builtin = /^([+-]?)builtin:(.+)$/.exec(source)
+      const builtin = parseBuiltinExtensionEntry(source)
       if (builtin) {
-        const name = builtin[2]!
-        if (
-          !BUILTIN_NATIVE_EXTENSIONS.has(name) &&
-          !(builtin[1] === '-' && name === 'rag')
-        ) {
+        const { name, legacyOptOut } = builtin
+        if (!BUILTIN_NATIVE_EXTENSIONS.has(name) && !legacyOptOut) {
           recordError(
             `[extensions] Failed to load ${source}: Unknown built-in extension builtin:${name}`,
           )

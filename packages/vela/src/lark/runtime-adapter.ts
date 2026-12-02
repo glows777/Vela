@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type {
   ChannelAdapter,
@@ -16,11 +16,13 @@ import type {
   ChannelToolSpec,
 } from '../runtime/channels.ts'
 import type { RuntimeMessagePage } from '../runtime/messages.ts'
+import { parseControlShortcut } from '../runtime/shortcuts.ts'
 import { silentLogger, type VelaLogger } from '../shared/logger.ts'
 import { routineTimezone } from '../shared/routine-time.ts'
 import { FileTooLarge, MAX_ATTACHMENT_BYTES } from './attachments.ts'
 import { type LarkChat, parseChats } from './chats.ts'
 import { LarkConnection } from './connection.ts'
+import { larkMessageUuid } from './message-uuid.ts'
 import { messageText } from './messages.ts'
 import {
   listLarkRuntimeMessages,
@@ -44,12 +46,6 @@ import {
 
 const SEEN_MESSAGES = 1000
 const PREFETCH_CACHE_MAX = 128
-
-function outboxUuid(outboxId: string, step: string): string {
-  const combined = `${outboxId}:${step}`
-  if (combined.length <= 50) return combined
-  return `${step}:${createHash('sha256').update(combined).digest('hex').slice(0, 42)}`
-}
 
 function abortPromise<T>(signal?: AbortSignal): Promise<T> {
   if (!signal) return new Promise<T>(() => {})
@@ -340,7 +336,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
         const opened = await this.transport.startTopic(
           message.replyToMessageId,
           title,
-          outboxUuid(message.outboxId, 'topic'),
+          larkMessageUuid(message.outboxId, 'topic'),
         )
         if (opened.threadId && opened.rootId) {
           this.threadRootIds.set(opened.threadId, opened.rootId)
@@ -354,7 +350,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
       const root = await this.transport.send(
         message.externalChatId,
         title,
-        outboxUuid(message.outboxId, 'root'),
+        larkMessageUuid(message.outboxId, 'root'),
       )
       if (!root?.messageId) {
         throw new Error('Lark send returned no message receipt for topic_start')
@@ -362,7 +358,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
       const opened = await this.transport.startTopic(
         root.messageId,
         title,
-        outboxUuid(message.outboxId, 'topic'),
+        larkMessageUuid(message.outboxId, 'topic'),
       )
       if (opened.threadId && opened.rootId) {
         this.threadRootIds.set(opened.threadId, opened.rootId)
@@ -384,7 +380,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
       const receipt = await this.transport.forward(
         forwardId,
         message.threadId,
-        outboxUuid(message.outboxId, 'fwd'),
+        larkMessageUuid(message.outboxId, 'fwd'),
       )
       return {
         externalMessageId: receipt.messageId,
@@ -410,7 +406,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
         bytes,
         replyToId: rootId ?? message.replyToMessageId,
         replyInThread: message.threadId ? true : undefined,
-        uuid: outboxUuid(message.outboxId, 'file'),
+        uuid: larkMessageUuid(message.outboxId, 'file'),
       })
       return { externalMessageId: receipt.messageId }
     }
@@ -432,7 +428,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
       const receipt = await this.transport.reply(
         message.replyToMessageId,
         text,
-        outboxUuid(message.outboxId, 'reply'),
+        larkMessageUuid(message.outboxId, 'reply'),
       )
       if (!this.appId && !message.threadId) {
         this.lastReplies.set(message.externalChatId, receipt)
@@ -450,7 +446,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
       const opened = await this.transport.startTopic(
         rootId,
         text,
-        outboxUuid(message.outboxId, 'reply'),
+        larkMessageUuid(message.outboxId, 'reply'),
       )
       if (opened.threadId && opened.threadId !== message.threadId) {
         throw new Error('Lark returned a different topic')
@@ -468,7 +464,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
     const sent = await this.transport.send(
       message.externalChatId,
       text,
-      outboxUuid(message.outboxId, 'send'),
+      larkMessageUuid(message.outboxId, 'send'),
     )
     return sent?.messageId ? { externalMessageId: sent.messageId } : {}
   }
@@ -485,7 +481,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
     const sendPromise = this.transport.send(
       input.externalChatId,
       input.text,
-      outboxUuid(input.idempotencyKey ?? randomUUID(), 'ann'),
+      larkMessageUuid(input.idempotencyKey ?? randomUUID(), 'ann'),
     )
     const receipt = signal
       ? await Promise.race([
@@ -670,12 +666,8 @@ export class LarkChannelAdapter implements ChannelAdapter {
       !!this.botId &&
       !!message.mentions?.some((mention) => mention.id?.open_id === this.botId)
     const text = messageText(message)
-    const trimmedText = text?.trim()
     const isShortcut =
-      trimmedText === '!timers' ||
-      trimmedText === '!status' ||
-      trimmedText === '!stop' ||
-      trimmedText === '!restart'
+      text !== undefined && parseControlShortcut(text) !== undefined
     const passive = group && !mentioned && !message.thread_id && !isShortcut
     if (group && !this.botId) return
 

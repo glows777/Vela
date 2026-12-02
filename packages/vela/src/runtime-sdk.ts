@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -146,20 +146,11 @@ export function createRuntime(
     }
 
     const initial = computeConfigState()
-    const hasLegacyLarkDisabled = (() => {
-      if (isEphemeral || hasChannelEnabledInDb(db, 'lark')) return false
-      if (initial.ownerConfig.lark?.runInApp === false) return true
-      if (!existsSync(configPath)) return false
-      try {
-        const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
-          lark?: { runInApp?: unknown }
-        }
-        return raw?.lark?.runInApp === false
-      } catch {
-        return false
-      }
-    })()
-    if (hasLegacyLarkDisabled) {
+    if (
+      !isEphemeral &&
+      initial.ownerConfig.lark?.runInApp === false &&
+      !hasChannelEnabledInDb(db, 'lark')
+    ) {
       setChannelEnabledInDb(db, 'lark', false)
     }
     const credentials =

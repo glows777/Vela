@@ -122,18 +122,14 @@ export function parseLarkChatIds(section: Record<string, unknown>): string[] {
 function isLocalOnlyOAuthBlocked(
   ref: string,
   providers: Record<string, ProviderDefinition>,
-  credentials: CredentialStore,
-  blockLocalOnlyOAuth?: boolean,
+  registry: ModelRegistry,
 ): { blocked: boolean; provider?: string } {
-  if (!blockLocalOnlyOAuth) return { blocked: false }
+  if (!registry.blocksLocalOnlyOAuth) return { blocked: false }
   const slash = ref.indexOf('/')
   if (slash <= 0) return { blocked: false }
   const provider = ref.slice(0, slash)
-  const cred = credentials.get(provider)
+  const cred = registry.credentials.get(provider)
   const def = providers[provider]
-  const registry = new ModelRegistry(providers, credentials, undefined, {
-    blockLocalOnlyOAuth: true,
-  })
   const blocked =
     cred?.type === 'oauth' &&
     Boolean(cred.localOnly || def?.oauth?.localOnly) &&
@@ -141,16 +137,9 @@ function isLocalOnlyOAuthBlocked(
   return blocked ? { blocked: true, provider } : { blocked: false }
 }
 
-function resolvesModel(
-  ref: string,
-  providers: Record<string, ProviderDefinition>,
-  credentials: CredentialStore,
-  blockLocalOnlyOAuth?: boolean,
-): boolean {
+function resolvesModel(ref: string, registry: ModelRegistry): boolean {
   try {
-    new ModelRegistry(providers, credentials, undefined, {
-      blockLocalOnlyOAuth,
-    }).resolve(ref)
+    registry.resolve(ref)
     return true
   } catch {
     return false
@@ -265,12 +254,7 @@ export async function getRuntimeSettingsState(params: {
     const hasAvailableModel = available.length > 0
     const blockedOAuth =
       model !== undefined
-        ? isLocalOnlyOAuthBlocked(
-            model,
-            providersMap,
-            credentials,
-            params.blockLocalOnlyOAuth,
-          )
+        ? isLocalOnlyOAuthBlocked(model, providersMap, modelRegistry)
         : { blocked: false }
     return {
       folder: agentDir,
@@ -292,12 +276,7 @@ export async function getRuntimeSettingsState(params: {
                   ? { provider: blockedOAuth.provider }
                   : {}),
               }
-            : resolvesModel(
-                  model,
-                  providersMap,
-                  credentials,
-                  params.blockLocalOnlyOAuth,
-                )
+            : resolvesModel(model, modelRegistry)
               ? usableSetup(
                   usableModel({
                     providers: providersMap,
@@ -693,8 +672,7 @@ export async function assertLarkScopeIdle(
       .map((b) => b.projectId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0),
   )
-  const [sessions, allSessions, approvals] = await Promise.all([
-    runtime.sessions.list({ includeArchived: false }),
+  const [allSessions, approvals] = await Promise.all([
     runtime.sessions.list({ includeArchived: true }),
     runtime.approvals.list().catch(() => []),
   ])
@@ -702,8 +680,8 @@ export async function assertLarkScopeIdle(
     larkSessionIds.has(s.id) ||
     Boolean(s.projectId && larkProjectIds.has(s.projectId))
 
-  for (const s of sessions) {
-    if (!isInLarkScope(s)) continue
+  for (const s of allSessions) {
+    if (s.archived || !isInLarkScope(s)) continue
     const st = await runtime.sessions.status(s.id)
     if (
       st.activeRunId ||

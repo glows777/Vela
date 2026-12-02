@@ -49,8 +49,6 @@ export interface DreamKvState {
   cursorSeq: number
   pendingRefs: DreamPendingRef[]
   recentMessageIds?: Record<string, string[]>
-  legacyTurns?: DreamTurn[]
-  migratedLegacy?: boolean
   lastRun?: DreamRunRecord
   logs: DreamLogEntry[]
 }
@@ -91,33 +89,18 @@ function parseRawKvState(raw: string | undefined): DreamKvState {
             typeof item.time === 'number',
         )
       : []
-    const legacyTurns = Array.isArray(parsed.legacyTurns)
-      ? parsed.legacyTurns.filter(
-          (item): item is DreamTurn =>
-            Boolean(item) &&
-            typeof item.seq === 'number' &&
-            typeof item.id === 'string' &&
-            typeof item.sessionId === 'string' &&
-            typeof item.time === 'number' &&
-            typeof item.user === 'string',
-        )
-      : undefined
     const maxRefSeq = pendingRefs.reduce((max, r) => Math.max(max, r.seq), 0)
-    const maxLegacySeq =
-      legacyTurns?.reduce((max, t) => Math.max(max, t.seq), 0) ?? 0
     const cursorSeq =
       typeof parsed.cursorSeq === 'number' && Number.isFinite(parsed.cursorSeq)
         ? parsed.cursorSeq
         : 0
-    const nextSeq =
+    const nextSeq = Math.max(
       typeof parsed.nextSeq === 'number' && Number.isFinite(parsed.nextSeq)
-        ? Math.max(
-            parsed.nextSeq,
-            cursorSeq + 1,
-            maxRefSeq + 1,
-            maxLegacySeq + 1,
-          )
-        : Math.max(1, cursorSeq + 1, maxRefSeq + 1, maxLegacySeq + 1)
+        ? parsed.nextSeq
+        : 1,
+      cursorSeq + 1,
+      maxRefSeq + 1,
+    )
     return {
       nextSeq,
       cursorSeq,
@@ -125,8 +108,6 @@ function parseRawKvState(raw: string | undefined): DreamKvState {
       ...(parsed.recentMessageIds && typeof parsed.recentMessageIds === 'object'
         ? { recentMessageIds: parsed.recentMessageIds }
         : {}),
-      ...(legacyTurns?.length ? { legacyTurns } : {}),
-      ...(parsed.migratedLegacy === true ? { migratedLegacy: true } : {}),
       ...(parsed.lastRun ? { lastRun: parsed.lastRun } : {}),
       logs: Array.isArray(parsed.logs) ? parsed.logs : [],
     }
