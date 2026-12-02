@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-02
+
 ### Added
 
 - **Save your default thinking level from the CLI.** Open `/thinking` and press Ctrl+S to apply a level and save it for new sessions. Ctrl+T remembers whether to show thinking in open terminal turns. ([#666](https://github.com/glows777/Vela/issues/666))
