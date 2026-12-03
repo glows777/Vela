@@ -850,6 +850,9 @@ test('connectRuntime upgrades live legacy daemon and rejects insecure fallback d
   })
   cleanupTasks.push(() => legacyDaemon.close('test').catch(() => {}))
 
+  cleanupTasks.push(async () => {
+    await stopDaemon({ agentDir: longDir, hostEnv: {} })
+  })
   const upgradedClient = await connectRuntime({
     agentDir: longDir,
     hostEnv: {},
