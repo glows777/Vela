@@ -1,6 +1,11 @@
 import type { ExecutionEnv } from '../shared/execution.ts'
 import type { EnvironmentSpec } from './environment-types.ts'
 
+import type {
+  MaterializedSkillLocation,
+  SkillBundleSource,
+} from './skill-materializer.ts'
+
 export interface SandboxProvider {
   open(
     spec: EnvironmentSpec,
@@ -8,6 +13,7 @@ export interface SandboxProvider {
       name: string
       cwd: string
       dataDir: string
+      agentDir?: string
       hostEnv: Record<string, string | undefined>
     },
   ): Promise<SandboxHandle>
@@ -18,8 +24,9 @@ export interface SandboxHandle {
   readonly env: ExecutionEnv
   scopeToCwd(cwd: string): ExecutionEnv
   materializeSkills?(
-    bundles: readonly { name: string; baseDir: string; digest: string }[],
-  ): Promise<readonly { name: string; baseDir: string; filePath: string }[]>
+    bundles: readonly SkillBundleSource[],
+    signal?: AbortSignal,
+  ): Promise<readonly MaterializedSkillLocation[]>
   isAlive(): Promise<boolean>
   cleanup(): Promise<void>
 }

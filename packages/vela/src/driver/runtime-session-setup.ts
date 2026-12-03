@@ -252,11 +252,15 @@ export async function prepareSessionSetup(params: {
     location,
     state.options.environments.dataDir,
   )
+  const skillAllowlist = state.options.environments.policyFor(
+    location.environment,
+  )?.skills
   const resourceSnapshotKey = JSON.stringify([
     location.environment,
     location.cwd,
     savedTrustState ?? null,
     trustOverride ?? null,
+    skillAllowlist ?? null,
     override?.systemPrompt ?? state.options.systemPrompt ?? null,
     override?.appendSystemPrompt ?? state.options.appendSystemPrompt ?? null,
     Boolean(override?.noContextFiles),
@@ -278,6 +282,9 @@ export async function prepareSessionSetup(params: {
         ? []
         : state.options.contextFiles,
       hostSkills: state.options.skills,
+      skillAllowlist,
+      materializeSkills: () =>
+        state.options.environments.refreshSkills(location.environment, signal),
       hostPromptTemplates: state.options.promptTemplates,
       hostEnv: effectiveEnv,
       trustOverride,

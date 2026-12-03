@@ -72,6 +72,8 @@ for (const [label, fields, error] of [
     { credentials: policy.credentials, env: { ALIAS: '$OWNER_TOKEN' } },
     /credential/,
   ],
+  ['wildcard skill', { skills: ['*'] }, /skill name/],
+  ['skill path', { skills: ['nested/skill'] }, /skill name/],
   ['unknown backend', { type: 'other' }, /type/],
   ...[
     'HOME',

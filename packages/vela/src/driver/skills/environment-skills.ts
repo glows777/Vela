@@ -1,7 +1,6 @@
 import type { ExecutionEnv, FileError, Result } from '../execution/types.ts'
 import { parseSkill } from './definition.ts'
 import {
-  expandHostSkill,
   formatSkillExpansion,
   type ResourceDiagnostic,
   type SkillDefinition,
@@ -127,7 +126,6 @@ export async function expandEnvironmentSkill(
   skills: readonly SkillDefinition[],
   env: ExecutionEnv,
   signal?: AbortSignal,
-  hostSkills?: ReadonlySet<SkillDefinition>,
 ): Promise<string | undefined> {
   if (!text.startsWith('/skill:')) return
   const space = text.search(/\s/)
@@ -136,9 +134,6 @@ export async function expandEnvironmentSkill(
   if (!skill) return
   const content = await env.readTextFile(skill.filePath, signal)
   if (!content.ok) {
-    if (content.error.code === 'not_found' && hostSkills?.has(skill)) {
-      return expandHostSkill(text, skill)
-    }
     throw new Error(
       `Could not load skill ${name} from ${skill.filePath}: ${content.error.message}`,
     )

@@ -2,7 +2,7 @@
 
 This runtime adapter runs Linux containers from a non-root Linux or macOS host and implements Vela's `ExecutionEnv` contract via `EnvironmentRegistry` (`packages/vela/src/runtime/environments.ts`). The workspace build emits `dist/docker/guest.cjs`, bundled inside the installed `@glows777/vela` package. The owner-side factory resolves named entries from the owner's `environments` settings.
 
-First preparation creates or reopens one labeled container per canonical data directory and environment name. It mounts the allocated workspace and, in restricted mode, one read-only proxy directory. It runs as the host's non-root uid:gid, and checks for both `rg` and `fd` before returning an adapter. The owner supplies a local image. The reference Dockerfile (`packages/vela/src/runtime/docker/Dockerfile`) includes the expected tools. Network defaults to `on`. The `off` setting uses Docker's `none` network. Commands run through `DOCKER_HOST` or the default local Linux Docker socket at `unix:///var/run/docker.sock`.
+First preparation creates or reopens one labeled container per canonical data directory and environment name. It mounts the allocated workspace, a read-only skills directory when the owner names skills, and a read-only proxy directory in restricted mode. It runs as the host's non-root uid:gid, and checks for both `rg` and `fd` before returning an adapter. The owner supplies a local image. The reference Dockerfile (`packages/vela/src/runtime/docker/Dockerfile`) includes the expected tools. Network defaults to `on`. The `off` setting uses Docker's `none` network. Commands run through `DOCKER_HOST` or the default local Linux Docker socket at `unix:///var/run/docker.sock`.
 
 Cleanup closes open readers and stops this adapter's command groups. The named container and result files survive adapter cleanup. A change to the image, network, restricted allowlist, or user requires explicit owner recreation of the labeled container. Recreating it preserves the bind-mounted workspace and discards container-local files.
 
@@ -30,6 +30,14 @@ The owner can set non-sensitive variables in `environments.<name>.env`. Docker i
 Use shell variable names and string values. An entire `$HOST_VAR` value requests a single host lookup. A missing variable prevents opening the environment, and an explicitly empty value is passed through. Container processes and Docker inspection can read these values. Use `credentials` for secrets. An `env` key cannot reuse a guest credential name or reference a host variable used by a credential. Vela reserves `HOME`, `TMPDIR`, and the HTTP, HTTPS, FTP, ALL and NO proxy variables (including lowercase forms).
 
 Editing an open environment's `env`, `skills`, `mcp`, or `prompts` declaration requires an explicit owner restart. Recreate the named container to apply a changed declaration or resolved variable value. The workspace survives recreation.
+
+### Sharing owner skills
+
+Set `"skills": ["review", "release-notes"]` in the owner's `environments.<name>` entry. Vela looks up each name in `<agentDir>/skills/<name>/SKILL.md` and copies its bundle into a read-only Docker mount at `/vela/skills/<name>`. Both the model's skill listing and `/skill:<name>` use the guest path. Trusted workspace skills are discovered independently of the owner list. Both the listing and slash expansion use the workspace definition when names match.
+
+Omitting `skills` or setting `"skills": []` disables owner skill sharing and leaves `/vela/skills` unmounted. Trusted workspace skills remain available in both cases. Only the owner environment configuration can select host bundles for sharing. Use lowercase letters, digits and single interior hyphens, up to 64 characters per name.
+
+Vela skips `.git` and `node_modules`, preserves executable helpers and rejects links leaving a bundle. Selected host bundles together may contain up to 1,024 files and 16 MiB. On refresh, Vela compares SHA-256 digests and republishes changed or damaged bundles. It stages the complete replacement outside the mount and uses atomic directory exchange when available. Otherwise, Node moves the previous directory aside, installs the replacement and restores the previous directory if installation fails. During the two renames the skill path can briefly be absent.
 
 ### Host credentials with networking on
 

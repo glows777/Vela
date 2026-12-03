@@ -11,7 +11,9 @@ const DEFAULT_DOCKER_SOCKET = 'unix:///var/run/docker.sock'
 
 export { envInstanceId as dockerContainerId }
 
+export const dockerSkillsMount = Symbol('verified Docker skills mount')
 export type DockerContainerEnv = InternalExecutionEnv & {
+  [dockerSkillsMount]?: string
   [withDockerCwd]?: (cwd: string) => DockerContainerEnv
 }
 

@@ -129,6 +129,7 @@ export class VelaRuntimeEngine {
     this.environments =
       options.environments ??
       new EnvironmentRegistry({ dataDir: this.agentDir })
+    this.environments.setSkillAgentDir(this.agentDir)
     this.projects = new ProjectStore(this.db, () => this.syncWakeTimer())
     this.sessions = new SessionStoreControl(this.db, () => this.syncWakeTimer())
     this.bindings = new ChannelBindingStore(this.db)
