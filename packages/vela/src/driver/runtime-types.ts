@@ -84,6 +84,17 @@ export interface RuntimePromptPreview {
   stages: Array<{ name: string; chars: number | null }>
 }
 
+/** Internal options shared by the CLI and the session inspector. */
+export interface SessionInspectionOptions {
+  previewPrompt?: boolean
+  includeEntries?: boolean
+  includeMessageTokens?: boolean
+}
+
+export interface CliSessionInspection extends RuntimeSessionInspection {
+  estimatedMessageTokens?: number
+}
+
 export interface RuntimeSessionInspection {
   sessionId: string
   cwd: string

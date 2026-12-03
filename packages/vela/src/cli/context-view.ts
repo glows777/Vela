@@ -1,5 +1,4 @@
-import { estimateMessagesTokens } from '../driver/messages.ts'
-import type { ModelMessage, UsageTotals } from '../extension-api.ts'
+import type { UsageTotals } from '../extension-api.ts'
 import { formatUsd } from './format.ts'
 
 interface ContextSlice {
@@ -135,7 +134,7 @@ export function renderContextView(snapshot: ContextSnapshot): string {
   return `\n${out.join('\n')}\n`
 }
 
-// ── Snapshot: token slices from the message list plus known sizes ─────────
+// ── Snapshot: estimated token usage by category ───────────────────────────
 
 export interface BuildSnapshotInput {
   modelName: string // e.g. "Mock Model" / "Qwen Plus"
@@ -145,17 +144,13 @@ export interface BuildSnapshotInput {
   toolDescriptionChars: number
   memoryChars: number
   skillsChars: number
-  messages: ModelMessage[]
+  messageTokens: number
   /** Window above the summary threshold (where autocompaction kicks in); 0 when not given */
   autocompactBufferTokens?: number
 }
 
 function approxTokensFromChars(chars: number): number {
   return Math.ceil(chars * 0.25)
-}
-
-function approxMessageTokens(messages: ModelMessage[]): number {
-  return estimateMessagesTokens(messages)
 }
 
 export function buildContextSnapshot(
@@ -188,7 +183,7 @@ export function buildContextSnapshot(
     },
     {
       name: 'Messages',
-      tokens: approxMessageTokens(input.messages),
+      tokens: input.messageTokens,
       color: COLORS.messages,
       icon: '◎',
     },
