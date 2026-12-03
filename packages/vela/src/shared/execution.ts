@@ -174,6 +174,9 @@ export interface ExecutionLocation {
 /** @internal Private symbol for batched workspace inventory discovery in remote environments. */
 export const workspaceDiscovery = Symbol.for('vela.private.workspaceDiscovery')
 
+/** @internal Sandbox instance identity. Retain the original global key for existing Docker views. */
+export const envInstanceId = Symbol.for('vela.private.dockerContainerId')
+
 /** @internal Private symbol reporting the execution environment's OS platform string (e.g. 'linux'). */
 export const executionEnvOs = Symbol.for('vela.private.executionEnvOs')
 
@@ -202,6 +205,7 @@ export interface WorkspaceInventorySnapshot {
 
 /** @internal ExecutionEnv augmented with optional private runtime fast-path symbols. */
 export type InternalExecutionEnv = ExecutionEnv & {
+  [envInstanceId]?: string
   [executionEnvOs]?: string
   [checkGitRepo]?: (path: string, signal?: AbortSignal) => Promise<boolean>
   [workspaceDiscovery]?: (

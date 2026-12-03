@@ -121,6 +121,16 @@ for (const [label, files, pattern] of [
     /layer direction shared -> db/,
   ],
   [
+    'driver importing Docker backend types',
+    {
+      'packages/vela/src/runtime/docker/container.ts':
+        'export type Instance = string',
+      'packages/vela/src/driver/bad.ts':
+        "export type { Instance } from '../runtime/docker/container.ts'",
+    },
+    /driver may not import runtime\/docker/,
+  ],
+  [
     'driver importing lark',
     {
       'packages/vela/src/lark/ok.ts': 'export const l = 1',

@@ -493,6 +493,15 @@ export async function checkBoundaries(root: string): Promise<string[]> {
           srcLayer !== dstLayer &&
           srcLayer in LAYER_ALLOWED
         ) {
+          if (
+            srcLayer === 'driver' &&
+            inside(destination, resolve(pkg.dir, 'src/runtime/docker'))
+          )
+            report(
+              file,
+              edge.at,
+              `driver may not import runtime/docker (${spec})`,
+            )
           const allowed = LAYER_ALLOWED[srcLayer]!
           if (!allowed.includes(dstLayer))
             report(

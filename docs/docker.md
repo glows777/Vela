@@ -8,6 +8,25 @@ Cleanup closes open readers and stops this adapter's command groups. The named c
 
 On macOS the engine must already serve the configured socket and share the owner-allocated workspace. Files written there must be owned by the host user and writable from both sides. The group reported on the Mac can differ from the group seen in the Linux container.
 
+### Container environment variables
+
+The owner can set non-sensitive variables in `environments.<name>.env`. Docker is the default environment type. For example, this entry in the owner's `config.json` sets a literal mode and reads the region from the host when the environment opens.
+
+```json
+{
+  "environments": {
+    "build": {
+      "image": "vela-base:local",
+      "env": { "BUILD_MODE": "test", "REGION": "$BUILD_REGION" }
+    }
+  }
+}
+```
+
+Use shell variable names and string values. An entire `$HOST_VAR` value requests a single host lookup. A missing variable prevents opening the environment, and an explicitly empty value is passed through. Container processes and Docker inspection can read these values. Use `credentials` for secrets. An `env` key cannot reuse a guest credential name or reference a host variable used by a credential. Vela reserves `HOME`, `TMPDIR`, and the HTTP, HTTPS, FTP, ALL and NO proxy variables (including lowercase forms).
+
+Editing an open environment's `env`, `skills`, `mcp`, or `prompts` declaration requires an explicit owner restart. Recreate the named container to apply a changed declaration or resolved variable value. The workspace survives recreation.
+
 ### Host credentials with networking on
 
 Add credentials only to the owner's environment settings, not a project's settings:

@@ -6,6 +6,7 @@ import { createServer, globalAgent } from 'node:https'
 import { join } from 'node:path'
 import { tempDir } from '@glows777/vela/testing'
 import type { ExecutionEnv } from '../../packages/vela/src/driver/index.ts'
+import { EnvironmentRegistry } from '../../packages/vela/src/index.ts'
 import { openDockerEnvironment } from '../../packages/vela/src/runtime/docker/adapter.ts'
 import {
   createDockerRunner,
@@ -88,6 +89,61 @@ describe.skipIf(!image)('prepared Docker image', () => {
     const b = await open('beta')
     expect(b.id).not.toBe(a.id)
     expect(await b.exists('page')).toEqual({ ok: true, value: false })
+  }, 240000)
+
+  test('SDK owner env reaches guest commands and a changed host value refuses reuse', async () => {
+    const { name, dataDir, image, network, guestPath } = config('owner-env')
+    const options = {
+      dataDir,
+      guestPath,
+      dockerHost,
+      environments: {
+        [name]: {
+          image,
+          network,
+          env: { BUILD_MODE: 'test', REGION: '$OWNER_REGION' },
+        },
+      },
+    }
+    const target = {
+      sessionId: 'build',
+      location: { environment: name, cwd: '/workspace' },
+    }
+    const registry = new EnvironmentRegistry({
+      ...options,
+      hostEnv: { OWNER_REGION: 'west', PRIVATE: 'host-only' },
+    })
+    try {
+      const env = await registry.resolve(target)
+      let output = ''
+      const result = await env!.exec(
+        [
+          'node',
+          '-p',
+          'JSON.stringify([process.env.BUILD_MODE,process.env.REGION,process.env.PRIVATE])',
+        ],
+        {
+          onOutput(text) {
+            output += text
+          },
+        },
+      )
+      expect(result).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      expect(JSON.parse(output)).toEqual(['test', 'west', null])
+    } finally {
+      await registry.dispose()
+    }
+    const reopened = new EnvironmentRegistry({
+      ...options,
+      hostEnv: { OWNER_REGION: 'east' },
+    })
+    try {
+      await expect(reopened.resolve(target)).rejects.toThrow(
+        'explicit owner restart required',
+      )
+    } finally {
+      await reopened.dispose()
+    }
   }, 240000)
 
   test('the installed adapter starts credential mediation and offers only a guest placeholder', async () => {
