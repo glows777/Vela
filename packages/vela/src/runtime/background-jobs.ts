@@ -318,6 +318,32 @@ export class BackgroundJobManager {
     return stopped
   }
 
+  /** The reset notice informs this session. Late command exits must not deliver a second wake. */
+  interruptEnvironmentJobs(sessionId: string, environment: string): void {
+    const now = new Date().toISOString()
+    const rows = this.db.all<{ id: string }>(
+      `UPDATE background_jobs SET status = 'interrupted', finished_at = ?, updated_at = ?, output_path = NULL
+      WHERE session_id = ? AND status = 'running' AND json_extract(location_json, '$.environment') = ? RETURNING id`,
+      now,
+      now,
+      sessionId,
+      environment,
+    )
+    for (const { id } of rows) {
+      this.db.run(
+        'DELETE FROM kv_meta WHERE key IN (?, ?)',
+        jobOwnerKey(id),
+        jobStopKey(id),
+      )
+      this.db.afterCommit(() => {
+        const handle = LIVE_JOB_HANDLES.get(id)
+        if (handle?.dbKey !== resolveDbKey(this.db)) return
+        LIVE_JOB_HANDLES.delete(id)
+        handle.abort()
+      })
+    }
+  }
+
   /** On startup, reconciles orphaned `running` jobs as `interrupted` and notifies via `inbox_events`. */
   recoverInterrupted(
     nowIso = new Date().toISOString(),

@@ -22,6 +22,8 @@ function failure<C extends Failure['code']>(code: C, message: string) {
   }
 }
 
+const GUEST_STOP_GRACE_MS = 1500
+
 // Each docker exec has its own stdin/stdout pair. Process output stays inside labeled JSON
 // records, so a command cannot be mistaken for the Docker client's status or control data.
 class Exchange {
@@ -29,6 +31,10 @@ class Exchange {
   readonly done: Promise<void>
   private stderr = ''
   private stopping = false
+  private closed = false
+  private deadline?: ReturnType<typeof setTimeout>
+  private readonly finish: () => void
+  forced = false
   constructor(
     private child: ChildProcessWithoutNullStreams,
     finished: () => void,
@@ -44,17 +50,33 @@ class Exchange {
     child.stdin.on('error', (err) => {
       this.stderr ||= err.message
     })
-    this.done = new Promise((resolve) =>
-      child.once('close', () => {
-        // A failed spawn can close stdout without an end event.
-        output.close()
-        finished()
-        resolve()
-      }),
-    )
+    const done = Promise.withResolvers<void>()
+    this.done = done.promise
+    this.finish = () => {
+      if (this.closed) return
+      this.closed = true
+      clearTimeout(this.deadline)
+      output.close()
+      finished()
+      done.resolve()
+    }
+    child.once('close', this.finish)
+  }
+  private armDeadline() {
+    if (this.deadline || this.closed) return
+    this.deadline = setTimeout(() => {
+      this.forced = true
+      this.child.kill('SIGKILL')
+      // A descendant can retain a pipe even after the local Docker client exits.
+      this.child.stdin.destroy()
+      this.child.stdout.destroy()
+      this.child.stderr.destroy()
+      this.finish()
+    }, GUEST_STOP_GRACE_MS)
   }
   stop() {
-    if (!this.stopping) {
+    if (!this.stopping && !this.closed) {
+      this.armDeadline()
       this.stopping = true
       this.child.stdin.end()
     }
@@ -62,7 +84,7 @@ class Exchange {
   }
   async cleanup() {
     await this.stop()
-    if (this.child.exitCode !== 0)
+    if (!this.forced && this.child.exitCode !== 0)
       throw new Error(
         this.stderr.trim() || 'Docker guest cleanup could not be confirmed',
       )
@@ -82,6 +104,7 @@ class Exchange {
     onOutput?: ShellExecOptions['onOutput'],
   ): Promise<Result<T, E>> {
     const abort = () => {
+      this.armDeadline()
       if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded)
         this.child.stdin.write('cancel\n')
     }
@@ -95,7 +118,7 @@ class Exchange {
       for (;;) {
         const item = await this.lines.next()
         if (item.done) {
-          await this.done
+          await this.stop()
           throw Error(
             this.stderr.trim() || 'Docker exec closed without a result',
           )
@@ -136,8 +159,14 @@ class Exchange {
       }
     } catch (e) {
       void this.stop()
+      if (this.forced)
+        return failure('aborted', 'Docker operation aborted') as Result<T, E>
       return failure('unavailable', String(e)) as Result<T, E>
     } finally {
+      if (!this.stopping) {
+        clearTimeout(this.deadline)
+        this.deadline = undefined
+      }
       signal?.removeEventListener('abort', abort)
     }
   }
@@ -286,12 +315,38 @@ export function dockerOperations(
           return failure('unavailable', String(e))
         }
         const { onOutput, ...settings } = options
+        // Let the guest return its timeout and spill path first. A stalled transport
+        // must also have a host-side bound when the caller supplied a timeout.
+        const timeoutMs = (settings.timeout ?? 0) * 1000
+        const watchdog = new AbortController()
+        const timer =
+          timeoutMs > 0 && timeoutMs + GUEST_STOP_GRACE_MS <= 2147483647
+            ? setTimeout(
+                () => watchdog.abort(),
+                timeoutMs + GUEST_STOP_GRACE_MS,
+              )
+            : undefined
+        const requestSignal =
+          timer && signal
+            ? AbortSignal.any([signal, watchdog.signal])
+            : timer
+              ? watchdog.signal
+              : signal
         let result: Awaited<ReturnType<Exchange['request']>>
         try {
-          result = await channel.request([command, settings], signal, onOutput)
+          result = await channel.request(
+            [command, settings],
+            requestSignal,
+            onOutput,
+          )
         } finally {
+          clearTimeout(timer)
           await channel.stop()
         }
+        if (watchdog.signal.aborted && !signal?.aborted)
+          return failure('timeout', 'Docker operation timed out')
+        if (channel.forced)
+          return failure('aborted', 'Docker operation aborted')
         if (result.ok) {
           const teardown = channel.teardownError()
           if (teardown) return failure('unavailable', teardown)

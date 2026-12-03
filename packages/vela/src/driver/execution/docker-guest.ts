@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -8,6 +10,43 @@ import {
 import { readEnvironmentInventory } from '../session/environment-inventory.ts'
 import { LocalExecutionEnv } from './local.ts'
 import type { BinaryReader, Result, ShellExecOptions } from './types.ts'
+
+// A worker may start its own process group. Match the complete inherited variable,
+// and recheck ownership on the KILL pass in case Linux has reused a PID.
+async function stopTaggedWorkers(execId: string) {
+  if (process.platform !== 'linux') return
+  const tag = `VELA_EXEC_ID=${execId}`
+  async function signalWorkers(signal: NodeJS.Signals) {
+    let matched = false
+    for (const name of await readdir('/proc')) {
+      if (!/^\d+$/u.test(name) || Number(name) === process.pid) continue
+      try {
+        const env = await readFile(`/proc/${name}/environ`, 'latin1')
+        if (!env.split('\0').includes(tag)) continue
+      } catch (error) {
+        // Processes can exit during enumeration. Other users' environments are private.
+        if (
+          !['ENOENT', 'ESRCH', 'EPERM', 'EACCES'].includes(
+            (error as NodeJS.ErrnoException).code ?? '',
+          )
+        )
+          throw error
+        continue
+      }
+      try {
+        process.kill(Number(name), signal)
+        matched = true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+    }
+    return matched
+  }
+  if (await signalWorkers('SIGTERM')) {
+    await delay(200)
+    await signalWorkers('SIGKILL')
+  }
+}
 
 // This program is supplied by the host on docker exec's argv. Each process owns one operation or reader.
 async function main() {
@@ -43,6 +82,7 @@ async function main() {
   const first = await lines.next()
   if (first.done) return
   const args = JSON.parse(first.value)
+  let execId: string | undefined
   let reader: BinaryReader | undefined
   let credentials:
     | Awaited<ReturnType<typeof prepareGuestCredentials>>
@@ -63,11 +103,12 @@ async function main() {
           },
         )
       }
+      execId = randomUUID()
       const result = await env.exec(
         command,
         {
           ...options,
-          ...(credentials && { env: { ...options.env, ...credentials.env } }),
+          env: { ...options.env, ...credentials?.env, VELA_EXEC_ID: execId },
           onOutput: (text, _signal, { stream }) => {
             emit({ stream, text })
           },
@@ -214,7 +255,11 @@ async function main() {
     try {
       await env.cleanup()
     } finally {
-      await credentials?.close()
+      try {
+        if (execId) await stopTaggedWorkers(execId)
+      } finally {
+        await credentials?.close()
+      }
     }
     input.close()
     process.stdin.destroy()

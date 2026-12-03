@@ -61,6 +61,7 @@ export interface VelaDriverRunOptions {
   limits?: Partial<VelaLimits>
   abortSignal?: AbortSignal
   isDraining?: () => boolean
+  beforeModelStep?: () => void
   prepareContext?: (request: RequestSnapshot) => Promise<void>
   transformContext?: (
     messages: ModelMessage[],
@@ -255,6 +256,7 @@ export class VelaDriver {
       for (;;) {
         if (options.isDraining?.()) throw shutdownError()
         options.abortSignal?.throwIfAborted()
+        options.beforeModelStep?.()
         turn++
         this.emit({ type: 'turn_start', turn })
 
