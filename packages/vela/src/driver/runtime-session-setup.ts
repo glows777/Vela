@@ -40,6 +40,10 @@ import {
   withSessionRunnerLock,
 } from './runtime-dispose.ts'
 import {
+  hasRecordedInstance,
+  resolveSandboxEnvironment,
+} from './runtime-environment-reset.ts'
+import {
   type RuntimeExtensionHost,
   resolveEffectiveDisabledBuiltins,
 } from './runtime-extensions.ts'
@@ -217,17 +221,12 @@ export async function prepareSessionSetup(params: {
         tempRoot: spillDir,
       })
     }
-    const resolvedEnv = await state.options.environments.resolve({
-      sessionId,
-      location,
-    })
-    if (!resolvedEnv) {
-      throw new Error(
-        `Execution environment unavailable for ${location.environment}:${location.cwd}`,
-      )
-    }
-    return resolvedEnv
+    return resolveSandboxEnvironment(state, sessionId, location)
   }
+
+  // A warm turn can otherwise use the cached workspace without resolving the sandbox at all.
+  if (runId && hasRecordedInstance(state.db, sessionId, location.environment))
+    await resolveEnv()
 
   const memoryStores = resolveRuntimeMemoryStores({
     registry: state.memoryRegistry,

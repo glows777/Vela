@@ -258,12 +258,12 @@ export class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
           exitSignal = sig
           finish()
         })
-        child.stdout?.on('data', () => {
-          if (exited && !settled) arm()
-        })
-        child.stderr?.on('data', () => {
-          if (exited && !settled) arm()
-        })
+        // After cancellation a detached writer must not keep extending the drain of a reaped shell.
+        const extendDrain = () => {
+          if (exited && !settled && !stopped) arm()
+        }
+        child.stdout?.on('data', extendDrain)
+        child.stderr?.on('data', extendDrain)
       })
       await queue
       await spillHandle?.close().catch(() => {})

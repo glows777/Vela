@@ -457,6 +457,7 @@ export async function prepareRuntimeTurnMessages(options: {
   promptTemplates?: readonly PromptTemplate[]
   onlyWaitForInput?: boolean
   deferWaitForInput?: boolean
+  flushEnvironmentResets?: () => void
 }): Promise<{ userEntryId?: string; hasHumanText: boolean }> {
   const {
     db,
@@ -480,6 +481,7 @@ export async function prepareRuntimeTurnMessages(options: {
     return loadExistingTurnUserMsg(db, request.sessionId, request.runId)
   }
 
+  options.flushEnvironmentResets?.()
   if (memoryActive && !onlyWaitForInput) {
     const previousMemoryText = lastActiveCustomMessageText({
       db,
