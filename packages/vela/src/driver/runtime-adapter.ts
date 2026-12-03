@@ -480,7 +480,6 @@ export function createVelaAgentDriver(
           resolveEnv: prepared!.resolveEnv,
           signal: controller.signal,
           skills: prepared!.resources.skills,
-          hostSkills: prepared!.resources.hostSkills,
           promptTemplates: prepared!.resources.promptTemplates,
           onlyWaitForInput: alreadyHasRunMessages,
           deferWaitForInput: defer,

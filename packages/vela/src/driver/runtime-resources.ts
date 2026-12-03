@@ -7,6 +7,7 @@ import type {
   MemoryStore,
 } from '../runtime/memory/index.ts'
 import { resolveMemoryDirs } from '../runtime/memory/index.ts'
+import type { MaterializedSkillLocation } from '../runtime/skill-materializer.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
 import { readLocalSystemFile } from './config/runtime-resources.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
@@ -31,6 +32,7 @@ import {
   type InventoryEnv,
   workspaceDiscovery,
 } from './session/workspace-discovery.ts'
+import { parseSkill } from './skills/definition.ts'
 import { loadEnvironmentSkills } from './skills/environment-skills.ts'
 import { type SkillDefinition, SkillLoader } from './skills/loader.ts'
 import type { ToolDefinition } from './tools/registry.ts'
@@ -44,8 +46,6 @@ export interface TrustedRuntimeResources {
   appendSystemPrompt?: string
   contextFiles: ContextFile[]
   skills: SkillDefinition[]
-  /** Unshadowed skills originating from explicit SDK `hostSkills` (for host `/skill:<name>` fallback). */
-  hostSkills: ReadonlySet<SkillDefinition>
   promptTemplates: PromptTemplate[]
 }
 
@@ -64,6 +64,8 @@ export async function loadTrustedRuntimeResources(options: {
   appendSystemPrompt?: string
   hostContextFiles?: readonly ContextFile[]
   hostSkills?: readonly SkillDefinition[]
+  skillAllowlist?: readonly string[]
+  materializeSkills?: () => Promise<readonly MaterializedSkillLocation[]>
   hostPromptTemplates?: readonly PromptTemplate[]
   hostEnv?: Record<string, string | undefined>
   trustOverride?: boolean
@@ -73,7 +75,7 @@ export async function loadTrustedRuntimeResources(options: {
   const trustScopeDir = options.trustDataDir ?? options.agentDir
   const contextFiles: ContextFile[] = []
   const skillsByName = new Map<string, SkillDefinition>()
-  const hostSkillSet = new Set<SkillDefinition>()
+  const allowed = options.skillAllowlist && new Set(options.skillAllowlist)
   const templatesByName = new Map<string, PromptTemplate>()
 
   if (options.hostContextFiles !== undefined) {
@@ -113,39 +115,20 @@ export async function loadTrustedRuntimeResources(options: {
       ) === true
   }
 
-  if (!isLocal && options.hostSkills?.length) {
-    env ??= await options.resolveEnv()
-    for (const skill of options.hostSkills) {
-      let accessibleInEnv = false
-      if (skill.filePath.startsWith('/')) {
-        const exists = await env.exists(skill.filePath, options.signal)
-        accessibleInEnv = exists.ok && exists.value
-      }
-      // Do not advertise host-only paths in <available_skills> where guest tools cannot read them.
-      const effective =
-        !accessibleInEnv && !skill.disableModelInvocation
-          ? { ...skill, disableModelInvocation: true }
-          : skill
-      skillsByName.set(effective.name, effective)
-      hostSkillSet.add(effective)
-    }
-  } else {
-    const userSkills =
-      options.hostSkills ??
-      (isLocal
-        ? new SkillLoader([join(options.agentDir, 'skills')]).load()
-        : [])
-    for (const skill of userSkills) {
+  if (isLocal) {
+    for (const skill of options.hostSkills ??
+      new SkillLoader([join(options.agentDir, 'skills')]).load())
       skillsByName.set(skill.name, skill)
-      if (options.hostSkills !== undefined) hostSkillSet.add(skill)
-    }
-  }
-
-  const buildSkillResult = () => {
-    const skills = [...skillsByName.values()]
-    return {
-      skills,
-      hostSkills: new Set(skills.filter((s) => hostSkillSet.has(s))),
+  } else if (allowed?.size && options.materializeSkills) {
+    env ??= await options.resolveEnv()
+    for (const location of await options.materializeSkills()) {
+      if (!allowed.has(location.name)) continue
+      const content = await env.readTextFile(location.filePath, options.signal)
+      if (!content.ok) throw content.error
+      const skill = parseSkill(location.filePath, content.value, () => {})
+      if (skill?.name !== location.name)
+        throw Error(`Invalid SKILL.md for ${location.name}`)
+      skillsByName.set(skill.name, { ...skill, ...location })
     }
   }
 
@@ -180,7 +163,7 @@ export async function loadTrustedRuntimeResources(options: {
       ...(systemPrompt !== undefined ? { systemPrompt } : {}),
       ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
       contextFiles,
-      ...buildSkillResult(),
+      skills: [...skillsByName.values()],
       promptTemplates: [...templatesByName.values()],
     }
   }
@@ -244,7 +227,7 @@ export async function loadTrustedRuntimeResources(options: {
         project.skillDirs,
       )
   for (const skill of loadedSkills) {
-    skillsByName.set(skill.name, skill)
+    if (!allowed || allowed.has(skill.name)) skillsByName.set(skill.name, skill)
   }
 
   const loadedTemplates = discovered
@@ -264,7 +247,7 @@ export async function loadTrustedRuntimeResources(options: {
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
     ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
     contextFiles,
-    ...buildSkillResult(),
+    skills: [...skillsByName.values()],
     promptTemplates: [...templatesByName.values()],
   }
 }

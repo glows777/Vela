@@ -203,7 +203,7 @@ export function formatSkillExpansion(
   return args ? `${block}\n\n${args}` : block
 }
 
-export function expandHostSkill(text: string, skill: SkillDefinition): string {
+function expandHostSkill(text: string, skill: SkillDefinition): string {
   const space = text.search(/\s/)
   const args = space === -1 ? '' : text.slice(space + 1).trim()
   let raw: string

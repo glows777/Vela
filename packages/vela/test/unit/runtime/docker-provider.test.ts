@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { tempDir } from '@glows777/vela/testing'
 import { openDockerEnvironment } from '../../../src/runtime/docker/adapter.ts'
 import { createDockerProvider } from '../../../src/runtime/docker/provider.ts'
 import { parseEnvironmentSpec } from '../../../src/runtime/environment-types.ts'
+import { resolveSkillBundles } from '../../../src/runtime/skill-materializer.ts'
 import {
   envInstanceId,
   type InternalExecutionEnv,
@@ -52,6 +54,12 @@ ownerTest(
       State: { Running: true },
       Mounts: [mount],
     }
+    const skillsMount = {
+      Type: 'bind',
+      Source: join(dirname(workspace), 'skills'),
+      Destination: '/vela/skills',
+      RW: false,
+    }
     let exists = false
     let createdEnv: string[] = []
     const calls: string[] = []
@@ -67,9 +75,12 @@ ownerTest(
           state.Config.Labels = Object.fromEntries(
             values('--label').map((label) => label.split('=')),
           )
-          expect(values('--mount')).toEqual([
-            `type=bind,src=${workspace},dst=/workspace`,
-          ])
+          expect(values('--mount')).toEqual(
+            state.Mounts.map(
+              (m) =>
+                `type=bind,src=${m.Source},dst=${m.Destination}${m.RW ? '' : ',readonly'}`,
+            ),
+          )
           createdEnv = values('--env')
           return id
         case 'inspect':
@@ -106,13 +117,57 @@ ownerTest(
       )
       await legacy.cleanup()
       exists = false
+      const empty = await open({ skills: [] })
+      expect(empty.materializeSkills).toBeUndefined()
+      expect(state.Config.Labels['org.vela.configuration']).toBe(
+        createHash('sha256')
+          .update(
+            JSON.stringify([
+              workspace,
+              'fixture',
+              state.Config.User,
+              'none',
+              { skills: [] },
+            ]),
+          )
+          .digest('hex'),
+      )
+      await empty.cleanup()
+      exists = false
       const env = {
         REGION: '$OWNER_REGION',
         TEXT: 'a=b $HOME',
         EMPTY: '$EMPTY',
       }
       const fields = { env, skills: ['s'], mcp: ['m'], prompts: ['p'] }
+      state.Mounts.push(skillsMount)
       const first = await open(fields)
+      const source = join(dir.path, 'skills', 's')
+      await mkdir(source, { recursive: true })
+      await writeFile(join(source, 'SKILL.md'), 'first')
+      const publish = async () =>
+        first.materializeSkills!(await resolveSkillBundles(dir.path, ['s']))
+      expect(await publish()).toEqual([
+        {
+          name: 's',
+          baseDir: '/vela/skills/s',
+          filePath: '/vela/skills/s/SKILL.md',
+        },
+      ])
+      const published = join(skillsMount.Source, 's', 'SKILL.md')
+      const before = await stat(published)
+      await publish()
+      expect((await stat(published)).ino).toBe(before.ino)
+      await writeFile(join(source, 'SKILL.md'), 'second')
+      const update = publish()
+      for (let i = 0; i < 32; i++) {
+        expect(['first', 'second']).toContain(await readFile(published, 'utf8'))
+        expect(await readdir(skillsMount.Source)).toEqual(['s'])
+      }
+      await update
+      expect(await readFile(published, 'utf8')).toBe('second')
+      await first.materializeSkills!([])
+      expect(await readdir(skillsMount.Source)).toEqual([])
       expect(createdEnv).toEqual([
         'HOME=/tmp/vela-home',
         'TMPDIR=/tmp',
@@ -150,6 +205,8 @@ ownerTest(
       ctx.hostEnv.OWNER_REGION = 'west'
       for (const mounts of [
         [],
+        [mount],
+        [mount, { ...skillsMount, RW: true }],
         [mount, mount],
         [mount, { ...mount, Destination: '/extra' }],
         [{ ...mount, Type: 'volume' }],

@@ -87,7 +87,7 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 | `promptTemplates` | auto-discovered | Preloaded `PromptTemplate[]` definitions for `/<name>` command expansion. |
 | `providers` | `{}` | Custom `ProviderDefinition` entries merged after `loadModels()`. |
 | `shellPath` | platform shell / `config.json` | Override shell executable path used for local `bash` execution. |
-| `skills` | auto-discovered | Preloaded `SkillDefinition[]` entries included in session system prompts. |
+| `skills` | auto-discovered | Preloaded `SkillDefinition[]` for local sessions. Docker sessions discover trusted workspace skills and owner bundles selected by the environment. See [Sharing owner skills](docker.md#sharing-owner-skills). |
 | `systemPrompt` | none | Override system prompt text (replaces default intro paragraph and omits `<tools>`, `<rules>`, and `<docs>`). |
 | `toolApprovalCheck` | none | Host callback invoked before tool calls to request human approval (`{ requireApproval, summary }`). |
 | `tools` | none | Additional host `ToolDefinition[]` registered alongside built-in tools. |
