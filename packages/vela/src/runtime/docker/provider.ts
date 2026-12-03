@@ -86,18 +86,12 @@ export function createDockerProvider(
                 '--type',
                 'container',
                 '--format',
-                '{{if eq .State.Status "removing"}}missing{{else if .State.Running}}running{{else}}stopped{{end}}',
+                '{{.State.Running}}',
                 id,
               ],
               signal,
             )
-            if (
-              state === 'running' ||
-              state === 'stopped' ||
-              state === 'missing'
-            )
-              return state
-            throw Error(`Unexpected Docker container state: ${state}`)
+            return state === 'true' ? 'running' : 'stopped'
           } catch (error) {
             const detail =
               error instanceof Error ? error.message : String(error)

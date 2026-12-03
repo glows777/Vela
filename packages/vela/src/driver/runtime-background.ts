@@ -30,7 +30,7 @@ function headOf(command: string): string {
 
 interface LiveRuntimeJob {
   environment: string
-  sandboxStatus?: ReturnType<EnvironmentRegistry['captureInstanceStatus']>
+  waitForRemoval?: ReturnType<EnvironmentRegistry['watchInstanceRemoval']>
   id: string
   token: string
   command: string
@@ -62,7 +62,7 @@ class LiveForeground {
     readonly toolCallId?: string,
     readonly runSignal?: AbortSignal,
     readonly excludeFromContext = false,
-    readonly sandboxStatus?: LiveRuntimeJob['sandboxStatus'],
+    readonly waitForRemoval?: LiveRuntimeJob['waitForRemoval'],
     private readonly suspendTimeout?: () => (() => void) | undefined,
   ) {}
 
@@ -152,13 +152,13 @@ export function createRuntimeBackgroundController(params: {
     token: string
     command: string
     startedAt: number
-    sandboxStatus?: LiveRuntimeJob['sandboxStatus']
+    waitForRemoval?: LiveRuntimeJob['waitForRemoval']
     controller: AbortController
     output: OutputTail
   }): { job: LiveRuntimeJob; clearPoll: () => void } => {
     const job: LiveRuntimeJob = {
       environment: currentLocation.environment,
-      sandboxStatus: opts.sandboxStatus,
+      waitForRemoval: opts.waitForRemoval,
       id: opts.id,
       token: opts.token,
       command: opts.command,
@@ -227,15 +227,17 @@ export function createRuntimeBackgroundController(params: {
     clearTimeout(job.deadline)
     clearPoll()
     let interrupted = false
-    if (status === 'failed' && errText !== undefined && job.sandboxStatus) {
-      // A removed sandbox can close exec before the next turn observes its replacement.
-      const sandbox = await job
-        .sandboxStatus(
+    if (status === 'failed' && errText !== undefined && job.waitForRemoval) {
+      const removed = await job
+        .waitForRemoval(
           AbortSignal.any([job.controller.signal, AbortSignal.timeout(1500)]),
         )
-        .catch(() => undefined)
+        .then(
+          () => true,
+          () => false,
+        )
       if (job.stopped) status = 'stopped'
-      else if (sandbox === 'missing') {
+      else if (removed) {
         interrupted = true
         jobs.delete(job.id)
         outputPath = undefined
@@ -330,7 +332,7 @@ export function createRuntimeBackgroundController(params: {
         id,
         token,
         command: entry.command,
-        sandboxStatus: entry.sandboxStatus,
+        waitForRemoval: entry.waitForRemoval,
         startedAt: entry.startedAt,
         controller: entry.controller,
         output: entry.output,
@@ -424,7 +426,7 @@ export function createRuntimeBackgroundController(params: {
           token,
           command,
           startedAt: Date.now(),
-          sandboxStatus: params.environments?.captureInstanceStatus(
+          waitForRemoval: params.environments?.watchInstanceRemoval(
             currentLocation.environment,
           ),
           controller,
@@ -519,7 +521,7 @@ export function createRuntimeBackgroundController(params: {
         toolCallId,
         signal,
         excludeFromContext === true,
-        params.environments?.captureInstanceStatus(currentLocation.environment),
+        params.environments?.watchInstanceRemoval(currentLocation.environment),
         suspendTimeout,
       )
       foreground.add(entry)

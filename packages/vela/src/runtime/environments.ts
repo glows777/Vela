@@ -1,4 +1,5 @@
 import { posix } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { ExecutionEnv, ExecutionLocation } from '../shared/execution.ts'
 import {
   createDockerProvider,
@@ -128,11 +129,16 @@ export class EnvironmentRegistry {
     })
   }
 
-  /** @internal Capture the current handle without opening or replacing a sandbox. */
-  captureInstanceStatus(environment: string) {
-    const handle = this.opened.get(environment)
-    if (handle)
-      return async (signal: AbortSignal) => (await handle).status(signal)
+  /** @internal Watch only the original instance. This never opens a replacement sandbox. */
+  watchInstanceRemoval(environment: string) {
+    const pending = this.opened.get(environment)
+    if (!pending) return
+    return async (signal: AbortSignal) => {
+      const handle = await pending
+      // Docker may close exec while the dying container is still inspectable.
+      while ((await handle.status(signal)) !== 'missing')
+        await delay(200, undefined, { signal })
+    }
   }
 
   hasDockerEnvironments(): boolean {
