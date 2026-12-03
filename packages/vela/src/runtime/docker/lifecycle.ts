@@ -8,6 +8,10 @@ export interface DockerOptions {
   image: string
   network?: 'on' | 'off' | 'restricted'
   allow?: readonly string[]
+  env?: readonly { name: string; source: string; value: string }[]
+  skills?: readonly string[]
+  mcp?: readonly string[]
+  prompts?: readonly string[]
 }
 const hash = (fields: unknown[]) =>
   createHash('sha256').update(JSON.stringify(fields)).digest('hex')
@@ -93,7 +97,18 @@ export async function prepareDocker(
     )
   if (
     Object.keys(o).some(
-      (key) => !['dataDir', 'name', 'image', 'network', 'allow'].includes(key),
+      (key) =>
+        ![
+          'dataDir',
+          'name',
+          'image',
+          'network',
+          'allow',
+          'env',
+          'skills',
+          'mcp',
+          'prompts',
+        ].includes(key),
     )
   )
     throw Error('Unsupported Docker environment option')
@@ -115,12 +130,29 @@ export async function prepareDocker(
   if (/[,"\n\r]/u.test(workspace)) throw Error('Unsupported Docker mount path')
   const user = `${process.getuid()}:${process.getgid()}`
   const network = o.network === 'off' || restricted ? 'none' : 'bridge'
+  const mounts = [
+    { Type: 'bind', Source: workspace, Destination: '/workspace', RW: true },
+    ...(restricted
+      ? [
+          {
+            Type: 'bind',
+            Source: restricted.directory,
+            Destination: restrictedGuestDir,
+            RW: false,
+          },
+        ]
+      : []),
+  ]
   const config = hash([
     workspace,
     o.image,
     user,
     network,
     ...(restricted ? ['restricted-v1', restricted.directory, o.allow] : []),
+    // Keep the original label for containers created before these policy fields existed.
+    ...(o.env || o.skills || o.mcp || o.prompts
+      ? [{ env: o.env, skills: o.skills, mcp: o.mcp, prompts: o.prompts }]
+      : []),
   ])
   const ownerKey = 'org.vela.environment'
   const configKey = 'org.vela.configuration'
@@ -156,20 +188,20 @@ export async function prepareDocker(
         'ALL',
         '--security-opt',
         'no-new-privileges',
-        '--mount',
-        `type=bind,src=${workspace},dst=/workspace`,
-        ...(restricted
-          ? [
-              '--mount',
-              `type=bind,src=${restricted.directory},dst=${restrictedGuestDir},readonly`,
-            ]
-          : []),
+        ...mounts.flatMap(({ Source, Destination, RW }) => [
+          '--mount',
+          `type=bind,src=${Source},dst=${Destination}${RW ? '' : ',readonly'}`,
+        ]),
         '--workdir',
         '/workspace',
         '--env',
         'HOME=/tmp/vela-home',
         '--env',
         'TMPDIR=/tmp',
+        ...(o.env ?? []).flatMap(({ name, value }) => [
+          '--env',
+          `${name}=${value}`,
+        ]),
         '--entrypoint',
         'sleep',
         o.image,
@@ -189,16 +221,18 @@ export async function prepareDocker(
     const [object] = JSON.parse(
       await run(['inspect', '--type', 'container', id]),
     )
-    const mounts: {
-      Type: string
-      Source: string
-      Destination: string
-      RW: boolean
-    }[] = object?.Mounts ?? []
-    const mount = mounts.find((item) => item.Destination === '/workspace')
-    const proxyMount = mounts.find(
-      (item) => item.Destination === restrictedGuestDir,
-    )
+    const actual: typeof mounts = object?.Mounts ?? []
+    const mountsMatch =
+      actual.length === mounts.length &&
+      mounts.every((expected) =>
+        actual.some(
+          (mount) =>
+            mount.Type === expected.Type &&
+            mount.Source === expected.Source &&
+            mount.Destination === expected.Destination &&
+            mount.RW === expected.RW,
+        ),
+      )
     if (
       object?.Id !== id ||
       object.Config?.Labels?.[ownerKey] !== owner ||
@@ -207,14 +241,7 @@ export async function prepareDocker(
       object.Config.Image !== o.image ||
       object.HostConfig?.NetworkMode !== network ||
       object.HostConfig.Privileged !== false ||
-      mounts.length !== (restricted ? 2 : 1) ||
-      mount?.Type !== 'bind' ||
-      mount.Source !== workspace ||
-      mount.RW !== true ||
-      (restricted &&
-        (proxyMount?.Type !== 'bind' ||
-          proxyMount.Source !== restricted.directory ||
-          proxyMount.RW !== false))
+      !mountsMatch
     )
       throw Error(
         'Docker container ownership or configuration differs; explicit owner restart required',

@@ -1,13 +1,14 @@
 import { posix } from 'node:path'
 import type { ExecutionEnv, ExecutionLocation } from '../shared/execution.ts'
-import { openDockerEnvironment } from './docker/adapter.ts'
 import {
-  createDockerRunner,
-  type DockerContainerEnv,
-  dockerContainerId,
-} from './docker/container.ts'
-import { ownerDockerCredentials } from './docker/credentials.ts'
-import { withDockerCwd } from './docker/operations.ts'
+  createDockerProvider,
+  type DockerProviderOptions,
+} from './docker/provider.ts'
+import {
+  type EnvironmentBoundaryPolicy,
+  parseEnvironmentSpec,
+} from './environment-types.ts'
+import type { SandboxHandle, SandboxProvider } from './sandbox-provider.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -40,58 +41,18 @@ export interface EnvironmentRegistryOptions {
   dockerHost?: string
 }
 
-interface EnvironmentRegistryTestHooks {
-  openDocker?: typeof openDockerEnvironment
-  probeAlive?: (containerId: string, env: ExecutionEnv) => Promise<boolean>
-}
-
-let pendingTestHooks: EnvironmentRegistryTestHooks | undefined
+const providerOverride = Symbol('test sandbox provider')
 
 /** Internal-only helper for injecting mock Docker adapters without exposing hooks in the public `.d.ts` constructor. */
 export function createEnvironmentRegistryForTest(
-  options: EnvironmentRegistryOptions & EnvironmentRegistryTestHooks,
+  options: EnvironmentRegistryOptions &
+    DockerProviderOptions & { provider?: SandboxProvider },
 ): EnvironmentRegistry {
-  const { openDocker, probeAlive, ...publicOptions } = options
-  pendingTestHooks = { openDocker, probeAlive }
-  try {
-    return new EnvironmentRegistry(publicOptions)
-  } finally {
-    pendingTestHooks = undefined
+  const injected = {
+    ...options,
+    [providerOverride]: options.provider ?? createDockerProvider(options),
   }
-}
-
-function parseDockerDefinition(
-  name: string,
-  entry: unknown,
-  hostEnv: Record<string, string | undefined>,
-) {
-  if (
-    !isRecord(entry) ||
-    typeof entry.image !== 'string' ||
-    Object.keys(entry).some(
-      (key) => !['image', 'network', 'allow', 'credentials'].includes(key),
-    ) ||
-    (entry.network !== undefined &&
-      entry.network !== 'on' &&
-      entry.network !== 'off' &&
-      entry.network !== 'restricted') ||
-    (entry.allow !== undefined &&
-      (!Array.isArray(entry.allow) ||
-        entry.allow.some((host) => typeof host !== 'string')))
-  )
-    throw Error(`Invalid Docker configuration for owner environment "${name}"`)
-  return {
-    name,
-    image: entry.image,
-    network: entry.network,
-    allow: entry.allow as string[] | undefined,
-    credentials: ownerDockerCredentials(
-      entry.credentials,
-      entry.network,
-      name,
-      hostEnv,
-    ),
-  } as const
+  return new EnvironmentRegistry(injected)
 }
 
 const envRegistryUpdaters = new WeakMap<
@@ -108,22 +69,14 @@ export function updateEnvironmentRegistryConfig(
 }
 
 /**
- * Owns runtime execution environments (local metadata + Docker container lifecycle,
- * credential proxy bindings, and dead-container cache invalidation/re-probing).
+ * Owns environment definitions and shares live sandbox handles across sessions.
  */
 export class EnvironmentRegistry {
   readonly dataDir: string
   private definitions: Record<string, unknown>
   private readonly hostEnv: Record<string, string | undefined>
-  private readonly guestPath?: string
-  private readonly dockerHost?: string
-  private readonly openDocker: typeof openDockerEnvironment
-  private readonly probeAlive: (
-    containerId: string,
-    env: ExecutionEnv,
-  ) => Promise<boolean>
-  private readonly opened = new Map<string, Promise<ExecutionEnv>>()
-  private readonly retired = new Set<Promise<ExecutionEnv>>()
+  private readonly provider: SandboxProvider
+  private readonly opened = new Map<string, Promise<SandboxHandle>>()
   private readonly locks = new Map<string, Promise<unknown>>()
   private readonly cleanups = new Set<Promise<void>>()
   private readonly cleanupErrors: unknown[] = []
@@ -131,39 +84,20 @@ export class EnvironmentRegistry {
   private disposed = false
 
   constructor(options: EnvironmentRegistryOptions) {
-    const hooks = pendingTestHooks
-    pendingTestHooks = undefined
     this.dataDir = options.dataDir
     this.hostEnv = options.hostEnv ?? {}
-    this.guestPath = options.guestPath
-    this.dockerHost = options.dockerHost
-    this.openDocker = hooks?.openDocker ?? openDockerEnvironment
-    const docker = createDockerRunner(this.dockerHost, this.hostEnv)
-    this.probeAlive =
-      hooks?.probeAlive ??
-      (async (containerId) => {
-        try {
-          const state = await docker([
-            'inspect',
-            '--type',
-            'container',
-            '--format',
-            '{{.State.Running}}',
-            containerId,
-          ])
-          return state.trim() === 'true'
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error)
-          if (/no such (?:container|object)/i.test(detail)) return false
-          throw error
-        }
+    this.provider =
+      (options as { [providerOverride]?: SandboxProvider })[providerOverride] ??
+      createDockerProvider({
+        guestPath: options.guestPath,
+        dockerHost: options.dockerHost,
       })
     if (options.environments === undefined) {
       this.definitions = {}
     } else {
       if (!isRecord(options.environments))
         throw Error('Owner environments must be an object')
-      this.definitions = { ...options.environments }
+      this.definitions = structuredClone(options.environments)
     }
     envRegistryUpdaters.set(this, (nextEnvironments) => {
       if (this.disposed) return
@@ -171,7 +105,7 @@ export class EnvironmentRegistry {
         nextEnvironments === undefined
           ? {}
           : isRecord(nextEnvironments)
-            ? { ...nextEnvironments }
+            ? structuredClone(nextEnvironments)
             : undefined
       if (!nextDefs) {
         throw Error('Owner environments must be an object')
@@ -200,6 +134,17 @@ export class EnvironmentRegistry {
     )
   }
 
+  /** @internal Owner policy for a configured non-local environment. */
+  policyFor(environment: string): EnvironmentBoundaryPolicy | undefined {
+    if (
+      environment === 'local' ||
+      !Object.hasOwn(this.definitions, environment)
+    )
+      return
+    return parseEnvironmentSpec(environment, this.definitions[environment])
+      .policy
+  }
+
   osFor(environment: string): string {
     if (environment === 'local') return process.platform
     if (Object.hasOwn(this.definitions, environment)) return 'linux'
@@ -207,19 +152,7 @@ export class EnvironmentRegistry {
   }
 
   networkMode(environment: string): 'on' | 'off' | 'restricted' {
-    if (
-      environment === 'local' ||
-      !Object.hasOwn(this.definitions, environment)
-    ) {
-      return 'on'
-    }
-    const entry = this.definitions[environment]
-    if (isRecord(entry)) {
-      if (entry.network === 'off' || entry.network === 'restricted') {
-        return entry.network
-      }
-    }
-    return 'on'
+    return this.policyFor(environment)?.network ?? 'on'
   }
 
   private normalizeCwd(cwd: string): string {
@@ -227,19 +160,6 @@ export class EnvironmentRegistry {
       throw Error('An absolute Docker working directory is required')
     }
     return posix.resolve('/', cwd)
-  }
-
-  private scopeToCwd(baseEnv: ExecutionEnv, targetCwd: string): ExecutionEnv {
-    if (baseEnv.cwd === targetCwd) return baseEnv
-    const derive = (
-      baseEnv as { [withDockerCwd]?: (nextCwd: string) => ExecutionEnv }
-    )[withDockerCwd]
-    if (derive) return derive(targetCwd)
-    return {
-      ...baseEnv,
-      cwd: targetCwd,
-      cleanup: async () => {},
-    }
   }
 
   async resolve(target: {
@@ -255,31 +175,30 @@ export class EnvironmentRegistry {
         if (this.disposed) throw Error('EnvironmentRegistry has been disposed')
         const cached = this.opened.get(name)
         if (cached) {
-          let env: ExecutionEnv | undefined
+          let handle: SandboxHandle | undefined
           try {
-            env = await cached
+            handle = await cached
           } catch {
             if (this.opened.get(name) === cached) this.opened.delete(name)
           }
-          if (env) {
-            const alive = await this.isContainerAlive(env)
+          if (handle) {
+            const alive = await handle.isAlive()
             if (this.disposed)
               throw Error('EnvironmentRegistry has been disposed')
             // If invalidated or replaced while the probe was in flight, re-resolve.
             if (this.opened.get(name) !== cached) continue
-            if (alive) return this.scopeToCwd(env, normalizedCwd)
+            if (alive) return handle.scopeToCwd(normalizedCwd)
             this.opened.delete(name)
-            await this.trackCleanup(env.cleanup(), false)
+            await this.trackCleanup(handle.cleanup(), false)
           }
         }
-        const options = {
-          ...parseDockerDefinition(name, this.definitions[name], this.hostEnv),
+        const spec = parseEnvironmentSpec(name, this.definitions[name])
+        const pending = this.provider.open(spec, {
+          name,
+          cwd: normalizedCwd,
           dataDir: this.dataDir,
           hostEnv: this.hostEnv,
-          ...(this.guestPath ? { guestPath: this.guestPath } : {}),
-          ...(this.dockerHost ? { dockerHost: this.dockerHost } : {}),
-        }
-        const pending = this.openDocker(options, normalizedCwd)
+        })
         this.opened.set(name, pending)
         try {
           const opened = await pending
@@ -292,7 +211,7 @@ export class EnvironmentRegistry {
             await this.trackCleanup(opened.cleanup(), false)
             continue
           }
-          return this.scopeToCwd(opened, normalizedCwd)
+          return opened.scopeToCwd(normalizedCwd)
         } catch (error) {
           if (this.opened.get(name) === pending) this.opened.delete(name)
           throw error
@@ -317,9 +236,8 @@ export class EnvironmentRegistry {
     this.disposed = true
     this.disposing ??= (async () => {
       await Promise.allSettled([...this.locks.values()])
-      const pending = [...this.opened.values(), ...this.retired.values()]
+      const pending = [...this.opened.values()]
       this.opened.clear()
-      this.retired.clear()
       const results = await Promise.allSettled(pending)
       for (const result of results) {
         if (result.status === 'fulfilled') {
@@ -350,12 +268,6 @@ export class EnvironmentRegistry {
       })
     this.cleanups.add(tracked)
     return tracked
-  }
-
-  private async isContainerAlive(env: ExecutionEnv): Promise<boolean> {
-    const id = (env as DockerContainerEnv)[dockerContainerId]
-    if (!id) return true
-    return await this.probeAlive(id, env)
   }
 
   private serialized<T>(key: string, task: () => Promise<T>): Promise<T> {

@@ -1,15 +1,18 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { GuestCredentialConfig } from '../../shared/docker-guest-credentials.ts'
-import type { ExecutionEnv } from '../../shared/execution.ts'
+import {
+  envInstanceId,
+  type InternalExecutionEnv,
+} from '../../shared/execution.ts'
 import { dockerOperations, withDockerCwd } from './operations.ts'
 
 const DEFAULT_DOCKER_SOCKET = 'unix:///var/run/docker.sock'
 
-export const dockerContainerId = Symbol.for('vela.private.dockerContainerId')
+export { envInstanceId as dockerContainerId }
 
-export type DockerContainerEnv = ExecutionEnv & {
-  [dockerContainerId]?: string
+export type DockerContainerEnv = InternalExecutionEnv & {
+  [withDockerCwd]?: (cwd: string) => DockerContainerEnv
 }
 
 export function dockerClientPath(platform = process.platform): string {
@@ -104,15 +107,10 @@ export function containerOperations(
   const attachContainerId = (
     target: DockerContainerEnv,
   ): DockerContainerEnv => {
-    target[dockerContainerId] = id
-    const derive = (
-      target as { [withDockerCwd]?: (nextCwd: string) => DockerContainerEnv }
-    )[withDockerCwd]
-    if (derive) {
-      ;(
-        target as { [withDockerCwd]?: (nextCwd: string) => DockerContainerEnv }
-      )[withDockerCwd] = (nextCwd: string) => attachContainerId(derive(nextCwd))
-    }
+    target[envInstanceId] = id
+    const derive = target[withDockerCwd]
+    if (derive)
+      target[withDockerCwd] = (nextCwd) => attachContainerId(derive(nextCwd))
     return target
   }
   return attachContainerId(base)
