@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { APICallError } from '@ai-sdk/provider'
+import { stripTerminalSequences } from '@earendil-works/pi-tui'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
   estimateMessagesTokens,
   estimateTextTokens,
+  type ModelMessage,
 } from '../../packages/vela/src/driver/messages.ts'
 import {
   createFauxModel,
@@ -14,6 +16,7 @@ import {
   fauxText,
 } from '../../packages/vela/src/testing/core/index.ts'
 import {
+  captureConsole,
   cleanupTestVelas,
   createTestVela,
   type TestVela,
@@ -42,6 +45,98 @@ async function latestCompactionSummary(t: TestVela): Promise<string> {
     .reverse()
     .find((e) => e.type === 'compaction')
   return compaction?.type === 'compaction' ? compaction.summary : ''
+}
+
+test('/context assigns zero tokens to an empty history and keeps the estimate private', async () => {
+  const t = createTestVela({ extensions: [] })
+  const { output } = await captureConsole(() => t.dispatch('/context'))
+  expect(t.client.snapshot).toMatchObject({ estimatedMessageTokens: 0 })
+  expect(output).toContain('Free space')
+  expect(output).not.toContain('Messages:')
+  const publicPreview = await t.runtime.sessions.inspect(t.sessionId, {
+    previewPrompt: true,
+  })
+  expect(publicPreview).not.toHaveProperty('estimatedMessageTokens')
+})
+
+for (const reason of ['threshold', 'manual'] as const) {
+  test(`/context counts effective messages after ${reason} compaction, a follow-up and resume`, async () => {
+    const prompts = Array.from(
+      { length: 4 },
+      (_, i) => `Round ${i} ${'apple '.repeat(3000)}`,
+    )
+    const summary = 'Earlier decisions about apples. '.repeat(100).trim()
+    const t = createTestVela({
+      extensions: [],
+      limits: { summaryThreshold: 50_000 },
+      responses: prompts.map((_, i) =>
+        fauxText(`Answer ${i}`, {
+          usage: { input: reason === 'threshold' && i === 3 ? 60_000 : 100 },
+        }),
+      ),
+      generate: [fauxText(summary)],
+    })
+    for (const prompt of prompts) await t.run(prompt)
+    if (reason === 'manual') await t.runtime.sessions.compact(t.sessionId)
+    expect(t.eventsOf('compaction_finished').map((e) => e.reason)).toEqual([
+      reason,
+    ])
+
+    const expected: ModelMessage[] = [
+      {
+        role: 'user',
+        content: `[Summary of the earlier conversation]\n${summary}`,
+      },
+      { role: 'user', content: prompts[3]! },
+      { role: 'assistant', content: [{ type: 'text', text: 'Answer 3' }] },
+    ]
+    async function checkDisplay(session: TestVela) {
+      const { output } = await captureConsole(() =>
+        session.dispatch('/context'),
+      )
+      const display = stripTerminalSequences(output)
+      const tokens = estimateMessagesTokens(expected)
+      const snapshot = session.client.snapshot!
+      expect(snapshot).toMatchObject({
+        estimatedMessageTokens: tokens,
+        entries: [],
+        branch: [],
+      })
+      const preview = snapshot.promptSnapshot!
+      const memory = preview.extensionSections.memory?.length ?? 0
+      const fixedTokens = [
+        preview.systemPromptChars - memory - preview.skillsChars,
+        memory,
+        preview.skillsChars,
+        preview.toolDescriptionChars,
+      ].reduce((sum, chars) => sum + Math.ceil(chars / 4), 0)
+      const used = fixedTokens + tokens
+      const k = (value: number) => `${(value / 1000).toFixed(1)}k`
+      expect(display).toContain(`Messages: ${k(tokens)} tokens`)
+      expect(display).toContain(
+        `${k(used)}/${k(preview.windowTokens)} tokens (${((used / preview.windowTokens) * 100).toFixed(1)}%)`,
+      )
+      expect(display).toContain(
+        `Free space: ${k(snapshot.limits.summaryThreshold - used)}`,
+      )
+    }
+    await checkDisplay(t)
+    const followUp = 'Follow up on apples. '.repeat(80)
+    t.model.push(fauxText('Done'))
+    await t.run(followUp)
+    expected.push(
+      { role: 'user', content: followUp },
+      { role: 'assistant', content: [{ type: 'text', text: 'Done' }] },
+    )
+    await checkDisplay(t)
+    await checkDisplay(
+      createTestVela({
+        cwd: t.cwd,
+        extensions: [],
+        limits: { summaryThreshold: 50_000 },
+      }),
+    )
+  })
 }
 
 test('summary compaction replaces old history with a structured summary and keeps recent messages', async () => {

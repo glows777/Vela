@@ -1,5 +1,4 @@
-import type { ModelMessage } from '../../driver/index.ts'
-import type { RuntimeSessionInspection } from '../../driver/runtime-types.ts'
+import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import {
   buildContextSnapshot,
   renderContextView,
@@ -14,7 +13,7 @@ export const contextCommands: CommandHandler[] = [
       try {
         const snap = await session.refresh({
           previewPrompt: true,
-          includeEntries: true,
+          includeMessageTokens: true,
         })
         print(renderContextView(contextSnapshot(snap)))
       } catch (error) {
@@ -34,11 +33,14 @@ export const contextCommands: CommandHandler[] = [
   },
 ]
 
-function contextSnapshot(snap: RuntimeSessionInspection) {
+function contextSnapshot(snap: CliSessionInspection) {
   const info = snap.modelInfo
   const preview = snap.promptSnapshot
   if (!info || !preview) {
     throw new Error(snap.modelError ?? 'No model selected')
+  }
+  if (snap.estimatedMessageTokens === undefined) {
+    throw new Error('Message token estimate unavailable')
   }
   const windowTokens = info.contextWindow ?? preview.windowTokens
   const memoryChars = preview.extensionSections.memory?.length ?? 0
@@ -53,12 +55,7 @@ function contextSnapshot(snap: RuntimeSessionInspection) {
     toolDescriptionChars: preview.toolDescriptionChars,
     memoryChars,
     skillsChars: preview.skillsChars,
-    messages: snap.branch.flatMap((entry): ModelMessage[] => {
-      if (entry.type === 'message') return [entry.message]
-      if (entry.type === 'custom_message')
-        return [{ role: 'user', content: entry.content }]
-      return []
-    }),
+    messageTokens: snap.estimatedMessageTokens,
     autocompactBufferTokens: Math.max(
       0,
       windowTokens - snap.limits.summaryThreshold,

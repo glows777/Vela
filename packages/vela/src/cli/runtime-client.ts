@@ -5,7 +5,11 @@ import { daemonInstances, readCliRecovery } from '../daemon/cli-recovery.ts'
 import { connectRuntime } from '../daemon/index.ts'
 import { canonicalLocalPath } from '../db/trust.ts'
 import type { ImageContent } from '../driver/index.ts'
-import type { RuntimeSessionOverride } from '../driver/runtime-types.ts'
+import type {
+  CliSessionInspection,
+  RuntimeSessionOverride,
+  SessionInspectionOptions,
+} from '../driver/runtime-types.ts'
 import type { ModelInfo, ThinkingLevel } from '../providers/models/index.ts'
 import type {
   RuntimeEvent,
@@ -241,10 +245,9 @@ export class CliSessionClient {
     return this._isBashRunning
   }
 
-  async refresh(options?: {
-    previewPrompt?: boolean
-    includeEntries?: boolean
-  }): Promise<RuntimeSessionInspection> {
+  async refresh(
+    options?: SessionInspectionOptions,
+  ): Promise<CliSessionInspection> {
     const revision = this.runRevision
     const runtime = this.runtime
     const snap = await runtime.sessions.inspect(this.id, {
