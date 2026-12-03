@@ -6,6 +6,10 @@ import { keyLabel } from './editor.ts'
 /** Commands the TUI handles itself (besides extension and CLI slash commands), for autocomplete */
 const TUI_COMMANDS = [
   { name: 'new', description: 'Start a new session' },
+  {
+    name: 'reconnect',
+    description: 'Reconnect to the daemon, starting it if needed',
+  },
   { name: 'resume', description: 'Resume a saved session' },
   { name: 'name', description: 'Set the session name' },
   {

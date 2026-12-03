@@ -30,17 +30,20 @@ export class TerminalProgramStatus {
   private state?: ProgramState
   private reported?: ProgramState
   private revision = 0
+  private lastOutcome?: ProgramState
 
   constructor(
     private readonly tui: TuiAltScreen,
-    private readonly runtime: VelaRuntime,
+    private runtime: VelaRuntime,
   ) {}
 
   start(): void {
     if (this.sessionId) this.refreshSession(this.sessionId)
   }
 
-  showSession(sessionId: string): void {
+  showSession(sessionId: string, runtime = this.runtime): void {
+    if (this.sessionId !== sessionId) this.lastOutcome = undefined
+    this.runtime = runtime
     this.sessionId = sessionId
     this.refreshSession(sessionId)
   }
@@ -49,6 +52,7 @@ export class TerminalProgramStatus {
     if (event.sessionId !== this.sessionId) return
     switch (event.type) {
       case 'run_started':
+        this.lastOutcome = undefined
         this.setState('working')
         break
       case 'approval_requested':
@@ -58,9 +62,11 @@ export class TerminalProgramStatus {
         this.refreshSession(event.sessionId)
         break
       case 'run_finished':
-        this.setState(RUN_OUTCOME[event.status])
+        this.lastOutcome = RUN_OUTCOME[event.status]
+        this.setState(this.lastOutcome)
         break
       case 'session_reset':
+        this.lastOutcome = undefined
         this.setState('idle')
         break
     }
@@ -86,8 +92,14 @@ export class TerminalProgramStatus {
       .status(sessionId)
       .then((status) => {
         // A newer session selection or live event owns the terminal record.
-        if (this.revision === revision)
-          this.setState(sessionProgramState(status))
+        if (this.revision === revision) {
+          const state = sessionProgramState(status)
+          this.setState(
+            state === 'idle' && this.lastOutcome !== 'blocked'
+              ? (this.lastOutcome ?? state)
+              : state,
+          )
+        }
       })
       .catch(() => {})
   }

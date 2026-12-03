@@ -1,6 +1,7 @@
 import type { Socket } from 'node:net'
 import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
 import { createAuthLoginHandler, type PendingLoginClient } from './auth-rpc.ts'
+import { readCliRecovery } from './cli-recovery.ts'
 import {
   type DaemonHello,
   type DaemonStatus,
@@ -66,6 +67,7 @@ export function createDaemonHandlers(deps: {
 
   return {
     'daemon.hello': () => hello,
+    'cli.recovery': (p) => readCliRecovery(runtime, p.sessionId, p.keys),
     'daemon.status': async (): Promise<DaemonStatus> => {
       await getConfigWatcher()?.checkNow()
       return {
