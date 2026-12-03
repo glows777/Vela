@@ -91,8 +91,17 @@ export function keyLabel(
 /** pi-tui's Editor, handling app keybindings first (like pi's CustomEditor). */
 export class VelaEditor extends Editor {
   readonly actions = new Map<AppAction, () => void>()
+  reconnectIfOffline?: () => boolean
 
   override handleInput(data: string): void {
+    if (
+      matchesKey(data, 'enter') &&
+      this.getLines().at(-1)?.trim() === '/reconnect' &&
+      this.reconnectIfOffline?.()
+    ) {
+      this.setText(this.getExpandedText().split('\n').slice(0, -1).join('\n'))
+      return
+    }
     for (const [action, handler] of this.actions) {
       if (!matchesKey(data, APP_KEYS[action])) continue
       // Esc goes to the autocomplete menu first; Ctrl+D exits only when the editor is empty, otherwise it deletes forward

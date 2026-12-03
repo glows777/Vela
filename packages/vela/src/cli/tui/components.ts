@@ -135,6 +135,12 @@ export class AssistantMessage extends Container {
     this.rebuild()
   }
 
+  replaceContent(text: string, thinking: boolean): void {
+    if (thinking) this.thinking = text
+    else this.text = text
+    this.rebuild()
+  }
+
   get hasContent(): boolean {
     return this.thinking.trim() !== '' || this.text.trim() !== ''
   }

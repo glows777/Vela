@@ -8,6 +8,7 @@ import {
   toExtensionConfigView,
   type VelaSettings,
 } from './config/index.ts'
+import { registerCliRecovery } from './daemon/cli-recovery.ts'
 import { registerRuntimeSettingsHooksResolver } from './daemon/settings-discovery.ts'
 import { openDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
@@ -756,6 +757,7 @@ export function createRuntime(
         return disposing
       },
     }
+    registerCliRecovery(runtimeHandle, db)
     registerRuntimeSettingsHooksResolver(runtimeHandle, () =>
       getSettingsApi().then((s) =>
         import('./daemon/settings-discovery.ts').then(

@@ -494,6 +494,7 @@ try {
     }
   } else {
     const { runInteractive } = await import('./interactive.ts')
+    const { openReconnectSocket } = await import('./tui-connection.ts')
     const projectConfigPath = join(cwd, '.vela', 'config.json')
     await runInteractive({
       runtime,
@@ -535,6 +536,9 @@ try {
       agentDir,
       offline,
       attachLogger: interactiveLogger?.attach,
+      reconnect: args.noSession
+        ? undefined
+        : openReconnectSocket(agentDir, env),
       registerDisconnectHandler: (handler) => {
         disconnectListener = handler
         return () => {
@@ -557,7 +561,8 @@ try {
         args.thinking = undefined
         cliOverride = buildCliSessionOverride(args, env, cwd, args.approve)
       },
-      onExit: async () => {
+      onExit: async (current) => {
+        runtime = current
         await clearSessionOverrides?.().catch(() => {})
         await runtime?.dispose()
       },

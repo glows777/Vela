@@ -1,0 +1,113 @@
+import type { VelaRuntime } from '../../runtime-sdk-types.ts'
+import type { CliSessionClient } from '../runtime-client.ts'
+import { type openReconnectSocket, TuiConnection } from '../tui-connection.ts'
+import { notifyResumedApprovalsInTui } from './approval-prompt.ts'
+import type { VelaEditor } from './editor.ts'
+import {
+  handleRuntimeDeltaForTui,
+  handleRuntimeEventForTui,
+  type InteractiveEventHost,
+} from './event-bridge.ts'
+import type { TerminalProgramStatus } from './program-status.ts'
+
+export function handleConnectionInput(
+  connection: TuiConnection,
+  editor: VelaEditor,
+  raw: string,
+): boolean {
+  const text = raw.trim()
+  if (text === '/reconnect') {
+    void connection.reconnect(true)
+    return true
+  }
+  if (!connection.offline || text === '/quit' || text === '/exit') return false
+  editor.setText(raw)
+  return true
+}
+
+export function connectInteractiveView(options: {
+  runtime: VelaRuntime
+  open?: ReturnType<typeof openReconnectSocket>
+  host: InteractiveEventHost
+  editor: VelaEditor
+  programStatus: TerminalProgramStatus
+  bashListeners: Map<string, (chunk: string) => void>
+  session(): CliSessionClient | undefined
+  resetDialogs(): void
+  setWaitingRun(id: string): void
+  refreshView(): void
+}): TuiConnection {
+  const { host, editor, programStatus } = options
+  const connection = new TuiConnection(options.runtime, {
+    open: options.open,
+    session: options.session,
+    event: (event, recoverAssistant, replay) => {
+      programStatus.handleEvent(event)
+      handleRuntimeEventForTui(
+        host,
+        event,
+        event.sessionId,
+        recoverAssistant,
+        replay,
+      )
+    },
+    delta: (delta) =>
+      handleRuntimeDeltaForTui(
+        host,
+        delta,
+        delta.sessionId,
+        options.bashListeners,
+      ),
+    offline: () => {
+      options.resetDialogs()
+      options.session()?.markDisconnected()
+      host.statusLine.stop()
+      programStatus.markDisconnected()
+      editor.disableSubmit = true
+    },
+    restored: () => {
+      editor.disableSubmit = false
+      const session = options.session()
+      if (!session) return
+      programStatus.showSession(session.id, session.runtime)
+      if (session.isRunning) host.statusLine.start('Thinking…')
+      else host.statusLine.stop()
+      options.refreshView()
+      const runtime = session.runtime
+      const current = () =>
+        !connection.offline &&
+        session.runtime === runtime &&
+        options.session() === session
+      void notifyResumedApprovalsInTui(
+        runtime,
+        session.id,
+        current,
+        host.addNotice,
+      ).then((id) => {
+        if (id && current()) options.setWaitingRun(id)
+      })
+    },
+    notice: (text) => host.addNotice(text),
+    restoreDraft: (text, uncertain) => {
+      if (uncertain || editor.getText()) {
+        editor.addToHistory(text)
+        host.addNotice(
+          `${uncertain ? 'Could not confirm submission' : 'Unsent submission'}. Saved in editor history (Up):\n${text}`,
+          'warning',
+        )
+      } else {
+        editor.setText(text)
+        host.addNotice(
+          'The daemon did not receive your submission. Restored it to the editor.',
+          'warning',
+        )
+      }
+    },
+  })
+  editor.reconnectIfOffline = () => {
+    if (!connection.offline) return false
+    void connection.reconnect(true)
+    return true
+  }
+  return connection
+}

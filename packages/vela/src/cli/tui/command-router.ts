@@ -234,7 +234,8 @@ export async function submitInteractiveInput(
       await session.prompt(text, { steer: true })
       await session.refresh().catch(() => {})
     } catch (error) {
-      host.addNotice(host.describeError(error), 'error')
+      if (!session.disconnected)
+        host.addNotice(host.describeError(error), 'error')
     }
     host.updatePending()
     host.requestRender()
@@ -247,7 +248,7 @@ export async function submitInteractiveInput(
       await session.waitForSettled()
     }
   } catch (error) {
-    if (errorMessage(error) !== host.shownError)
+    if (!session.disconnected && errorMessage(error) !== host.shownError)
       host.addNotice(`Error: ${host.describeError(error)}`, 'error')
   }
   host.requestRender()
