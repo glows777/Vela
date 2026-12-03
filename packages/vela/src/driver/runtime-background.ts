@@ -28,6 +28,7 @@ function headOf(command: string): string {
 }
 
 interface LiveRuntimeJob {
+  environment: string
   id: string
   token: string
   command: string
@@ -105,6 +106,7 @@ export interface RuntimeBackgroundController extends BackgroundCommands {
     location?: ExecutionLocation
   }): void
   hasRunningJobs(): boolean
+  forgetEnvironment(environment: string): void
 }
 
 /**
@@ -150,6 +152,7 @@ export function createRuntimeBackgroundController(params: {
     output: OutputTail
   }): { job: LiveRuntimeJob; clearPoll: () => void } => {
     const job: LiveRuntimeJob = {
+      environment: currentLocation.environment,
       id: opts.id,
       token: opts.token,
       command: opts.command,
@@ -357,6 +360,12 @@ export function createRuntimeBackgroundController(params: {
       currentRunId = ctx.runId
       currentWake = ctx.wakeSession
       if (ctx.location) currentLocation = ctx.location
+    },
+
+    forgetEnvironment(environment) {
+      for (const [id, job] of jobs) {
+        if (job.environment === environment) jobs.delete(id)
+      }
     },
 
     hasRunningJobs(): boolean {

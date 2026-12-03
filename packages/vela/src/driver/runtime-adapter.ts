@@ -29,6 +29,7 @@ import {
   recordRuntimeDreamTurn,
   scheduleRuntimeAutoDream,
 } from './runtime-dream.ts'
+import { flushEnvironmentResets } from './runtime-environment-reset.ts'
 import { createRuntimeEventForwarder } from './runtime-events.ts'
 import { createExtensionSessionView } from './runtime-extensions.ts'
 import {
@@ -457,6 +458,15 @@ export function createVelaAgentDriver(
 
       const deferWaitForInput =
         alreadyHasRunMessages && pendingToolCalls(messages).length > 0
+      const flushResets = () =>
+        flushEnvironmentResets(
+          options.db,
+          activeStore,
+          tracker,
+          messages,
+          request,
+          prepared!.location.environment,
+        )
       const prepareTurnMessages = (defer: boolean) =>
         prepareRuntimeTurnMessages({
           db: options.db,
@@ -474,6 +484,7 @@ export function createVelaAgentDriver(
           promptTemplates: prepared!.resources.promptTemplates,
           onlyWaitForInput: alreadyHasRunMessages,
           deferWaitForInput: defer,
+          flushEnvironmentResets: flushResets,
         })
       let turnUserMsg = await prepareTurnMessages(deferWaitForInput)
 
@@ -565,6 +576,7 @@ export function createVelaAgentDriver(
           ),
         systemPrompt: buildSystemPrompt,
         messages,
+        beforeModelStep: flushResets,
         prepareContext: (snapshot) => contextManager.prepare(snapshot),
         transformContext: (msgs, producerForAttempt) =>
           extensionRunner.transformContext(extView, msgs, producerForAttempt),

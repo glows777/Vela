@@ -6,6 +6,10 @@ First preparation creates or reopens one labeled container per canonical data di
 
 Cleanup closes open readers and stops this adapter's command groups. The named container and result files survive adapter cleanup. A change to the image, network, restricted allowlist, or user requires explicit owner recreation of the labeled container. Recreating it preserves the bind-mounted workspace and discards container-local files.
 
+The Linux guest tags each command with a unique `VELA_EXEC_ID`. Cleanup signals the command group, then finds remaining processes that inherited the tag, including workers in separate sessions. If a guest or Docker client stalls during cancellation or teardown, Vela bounds the wait and force-closes the local `docker exec` connection. In that case the host cannot confirm guest cleanup.
+
+The first resolve records the sandbox instance for the session. When Vela observes a replacement instance for the same environment, it refreshes the session's workspace resource snapshot and reconciles its stale background jobs. The model receives an `environment_reset` message before its next request, including when a tool discovers the replacement mid-turn. The workspace survives. Packages installed outside `/workspace`, files under `/tmp` (including historical `~/.vela/uploads/<sessionId>` uploads and tool spill logs), and background processes belonged to the previous container. The notice lives in conversation history so the reset itself preserves the system prompt prefix.
+
 On macOS the engine must already serve the configured socket and share the owner-allocated workspace. Files written there must be owned by the host user and writable from both sides. The group reported on the Mac can differ from the group seen in the Linux container.
 
 ### Container environment variables

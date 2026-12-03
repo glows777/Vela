@@ -596,6 +596,58 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
     },
   )
 
+  test
+    .skipIf(process.platform !== 'linux')
+    .each(['abort', 'timeout', 'cleanup'] as const)(
+    'guest %s cleans up its tagged detached worker',
+    async (mode) => {
+      const ready = Promise.withResolvers<string>()
+      const controller = new AbortController()
+      // A job supervisor launches a worker in its own session. Forward readiness only after
+      // the worker is listening for signals. Its finite lifetime also bounds a failing test.
+      const worker = `process.on('SIGTERM', () => {}); process.stdout.on('error', () => {}); console.log(process.pid, process.env.VELA_EXEC_ID); setInterval(() => process.stdout.write('.'), 40); setTimeout(() => process.exit(), 10000)`
+      const supervisor = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], {detached:true, stdio:['ignore','inherit','ignore']})`
+      const run = env.exec(
+        ['node', '-e', supervisor],
+        {
+          env: { VELA_EXEC_ID: 'caller-value' },
+          timeout: mode === 'timeout' ? 1 : undefined,
+          onOutput: (text) => ready.resolve(text.trim()),
+        },
+        controller.signal,
+      )
+      const [pid, tag] = (await ready.promise).split(' ')
+      let otherTag = ''
+      value(
+        await env.exec(['node', '-p', 'process.env.VELA_EXEC_ID'], {
+          onOutput: (text) => {
+            otherTag += text
+          },
+        }),
+      )
+      if (mode === 'cleanup') await env.cleanup()
+      if (mode === 'abort') controller.abort()
+      expect(await run).toMatchObject({
+        ok: false,
+        error: { code: mode === 'timeout' ? 'timeout' : 'aborted' },
+      })
+      expect(tag).toMatch(/^[a-f0-9-]{36}$/)
+      expect(otherTag.trim()).not.toBe(tag!)
+      // Linux keeps a zombie entry until its parent reaps it.
+      const state = () => {
+        try {
+          return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.[0]
+        } catch {
+          return undefined
+        }
+      }
+      for (let i = 0; i < 50 && state() && state() !== 'Z'; i++)
+        await Bun.sleep(10)
+      expect([undefined, 'Z']).toContain(state())
+    },
+    10000,
+  )
+
   test('command argv, streams, working directory, nonzero exits and complete spill', async () => {
     let out = '',
       err = ''
