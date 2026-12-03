@@ -63,10 +63,10 @@ export function connectInteractiveView(options: {
       options.session()?.markDisconnected()
       host.statusLine.stop()
       programStatus.markDisconnected()
-      editor.disableSubmit = true
+      editor.pauseSubmission(true)
     },
     restored: () => {
-      editor.disableSubmit = false
+      editor.pauseSubmission(false)
       const session = options.session()
       if (!session) return
       programStatus.showSession(session.id, session.runtime)

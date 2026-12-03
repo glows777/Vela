@@ -50,9 +50,7 @@ export function wireInteractiveKeys(
   editor.onSubmit = submit
   let bashMode = false
   editor.onChange = (text) => {
-    editor.disableSubmit =
-      !!host.submissionPaused?.() &&
-      !['/reconnect', '/quit', '/exit'].includes(text.trim())
+    editor.pauseSubmission(!!host.submissionPaused?.(), text)
     const next = text.trimStart().startsWith('!')
     if (next === bashMode) return
     bashMode = next

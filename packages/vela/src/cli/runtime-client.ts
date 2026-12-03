@@ -159,6 +159,7 @@ export async function openCliRuntime(options: {
 export class CliSessionClient {
   private _snapshot?: RuntimeSessionInspection
   private _isRunning = false
+  private runRevision = 0
   private _isBashRunning = false
   private unsubEvents: () => void
   private override?: RuntimeSessionOverride
@@ -184,10 +185,9 @@ export class CliSessionClient {
   private subscribeRuns(): () => void {
     return this.runtime.events.subscribe((event: RuntimeEvent) => {
       if (event.sessionId !== this.id) return
-      if (event.type === 'run_started') {
-        this._isRunning = true
-      } else if (event.type === 'run_finished') {
-        this._isRunning = false
+      if (event.type === 'run_started' || event.type === 'run_finished') {
+        this.runRevision++
+        this._isRunning = event.type === 'run_started'
       }
     })
   }
@@ -245,10 +245,14 @@ export class CliSessionClient {
     previewPrompt?: boolean
     includeEntries?: boolean
   }): Promise<RuntimeSessionInspection> {
-    const snap = await this.runtime.sessions.inspect(this.id, {
+    const revision = this.runRevision
+    const runtime = this.runtime
+    const snap = await runtime.sessions.inspect(this.id, {
       ...options,
       includeEntries: options?.includeEntries ?? false,
     })
+    if (runtime !== this.runtime) return snap
+    if (revision !== this.runRevision) snap.isRunning = this._isRunning
     this._snapshot = snap
     this._isRunning = snap.isRunning
     this._isBashRunning = snap.isBashRunning
@@ -277,11 +281,13 @@ export class CliSessionClient {
 
   async recoverSubmissions(
     restore: (draft: SubmissionDraft, uncertain: boolean) => void,
+    signal: AbortSignal,
   ): Promise<void> {
     if (this.outstanding.size) {
       const { accepted } = await readCliRecovery(this.runtime, this.id, [
         ...this.outstanding.keys(),
       ])
+      signal.throwIfAborted()
       const instance = daemonInstances.get(this.runtime)
       for (const [key, submission] of this.outstanding) {
         if (!accepted?.includes(key))
@@ -296,7 +302,6 @@ export class CliSessionClient {
       }
       this.outstanding.clear()
     }
-    this.disconnected = false
   }
 
   async prompt(
@@ -442,6 +447,8 @@ export class CliSessionClient {
   }
 
   markDisconnected(): void {
+    this.unsubEvents()
+    this.runRevision++
     this.disconnected = true
     this._isRunning = false
     this._isBashRunning = false

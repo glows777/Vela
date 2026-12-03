@@ -93,6 +93,11 @@ export class VelaEditor extends Editor {
   readonly actions = new Map<AppAction, () => void>()
   reconnectIfOffline?: () => boolean
 
+  pauseSubmission(offline: boolean, text = this.getText()): void {
+    this.disableSubmit =
+      offline && !['/reconnect', '/quit', '/exit'].includes(text.trim())
+  }
+
   override handleInput(data: string): void {
     if (
       matchesKey(data, 'enter') &&

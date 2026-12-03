@@ -39,11 +39,10 @@ interface ConnectionHost {
 export class TuiConnection {
   offline = false
   private stopped = false
-  private off: (() => void)[] = []
+  private off?: () => void
   private sessionId?: string
   private lastSeq = 0
   private retry?: AbortController
-  private buffered?: RuntimeEvent[]
   private reconcileAssistant = false
 
   constructor(
@@ -63,18 +62,27 @@ export class TuiConnection {
   }
 
   subscribe(): void {
-    for (const off of this.off.splice(0)) off()
-    this.off.push(
-      this.runtime.events.subscribe((event) => {
-        if (event.sessionId !== this.sessionId) return
-        if (this.buffered) this.buffered.push(event)
-        else this.deliver(event, false)
-      }),
-      this.runtime.events.subscribeDeltas((delta) => {
-        if (!this.buffered && delta.sessionId === this.sessionId)
-          this.host.delta(delta)
-      }),
-    )
+    this.off?.()
+    this.off = this.watch(this.runtime, {})
+  }
+
+  private watch(
+    runtime: VelaRuntime,
+    stream: { buffer?: RuntimeEvent[] },
+  ): () => void {
+    const offEvents = runtime.events.subscribe((event) => {
+      if (event.sessionId !== this.sessionId) return
+      if (stream.buffer) stream.buffer.push(event)
+      else this.deliver(event, false)
+    })
+    const offDeltas = runtime.events.subscribeDeltas((delta) => {
+      if (!stream.buffer && delta.sessionId === this.sessionId)
+        this.host.delta(delta)
+    })
+    return () => {
+      offEvents()
+      offDeltas()
+    }
   }
 
   private deliver(event: RuntimeEvent, replay: boolean): void {
@@ -90,18 +98,21 @@ export class TuiConnection {
   }
 
   disconnected = (): void => {
-    if (this.stopped) return
+    if (this.stopped || this.offline) return
     this.offline = true
+    this.off?.()
+    this.off = undefined
     this.host.offline()
     this.host.notice('Disconnected from Vela daemon. Reconnecting…')
     void this.reconnect(false)
   }
 
   async reconnect(start: boolean): Promise<void> {
-    if (!this.offline || !this.host.open) {
+    const open = this.host.open
+    if (!this.offline || !open) {
       if (start)
         this.host.notice(
-          this.host.open
+          open
             ? 'Already connected.'
             : 'This session runs locally without a daemon.',
         )
@@ -112,42 +123,11 @@ export class TuiConnection {
     this.retry = retry
     let lastError: unknown
     for (const ms of start ? [0] : [200, 400, 800, 1600, 3200]) {
-      let next: VelaRuntime | undefined
       try {
         await delay(ms, undefined, { signal: retry.signal })
-        next = await this.host.open(start, () => {
-          if (next && this.runtime === next) this.disconnected()
-        })
-        retry.signal.throwIfAborted()
-        const session = this.host.session()
-        if (!session) throw new Error('Session is still opening')
-        this.runtime = next
-        this.buffered = []
-        this.subscribe()
-        await session.reattach(next)
-        for (;;) {
-          const page = await next.events.list({
-            sessionId: session.id,
-            afterSeq: this.lastSeq,
-            limit: 200,
-          })
-          retry.signal.throwIfAborted()
-          for (const event of page) this.deliver(event, true)
-          if (page.length < 200) break
-        }
-        await session.refresh()
-        await session.recoverSubmissions(this.host.restoreDraft)
-        retry.signal.throwIfAborted()
-        for (const event of this.buffered.sort((a, b) => a.seq - b.seq))
-          this.deliver(event, true)
-        this.buffered = undefined
-        this.reconcileAssistant = true
-        this.offline = false
-        this.host.restored()
-        this.host.notice('Reconnected to Vela daemon.')
+        await this.attach(open, start, retry.signal)
         return
       } catch (error) {
-        await next?.dispose().catch(() => {})
         if (retry.signal.aborted) return
         lastError = error
         if (/version mismatch/i.test(errorMessage(error))) {
@@ -163,9 +143,90 @@ export class TuiConnection {
     )
   }
 
+  private async attach(
+    open: NonNullable<ConnectionHost['open']>,
+    start: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const session = this.host.session()
+    if (!session) throw new Error('Session is still opening')
+    let lost: Error | undefined
+    let next: VelaRuntime | undefined
+    next = await open(start, (error) => {
+      lost = error
+      if (!this.offline && next === this.runtime) this.disconnected()
+    })
+    const check = () => {
+      signal.throwIfAborted()
+      if (lost) throw lost
+    }
+    const buffered: RuntimeEvent[] = []
+    const stream: { buffer?: RuntimeEvent[] } = { buffer: buffered }
+    const drain = () => {
+      for (const event of buffered.splice(0).sort((a, b) => a.seq - b.seq))
+        this.deliver(event, true)
+    }
+    const off = this.watch(next, stream)
+    let disposal: Promise<void> | undefined
+    const close = () => {
+      disposal ??= next.dispose().catch(() => {})
+      return disposal
+    }
+    signal.addEventListener('abort', close, { once: true })
+    try {
+      check()
+      await session.reattach(next)
+      for (;;) {
+        const page = await next.events.list({
+          sessionId: session.id,
+          afterSeq: this.lastSeq,
+          limit: 200,
+        })
+        check()
+        for (const event of page) this.deliver(event, true)
+        if (page.length < 200) break
+      }
+      await session.recoverSubmissions(this.host.restoreDraft, signal)
+      // Inspect after replay. If a run or message changes while inspect is in flight,
+      // drain that batch and inspect again so the steering queue is current as well.
+      do {
+        check()
+        drain()
+        await session.refresh()
+        check()
+      } while (
+        buffered.some(
+          (e) =>
+            e.type === 'run_started' ||
+            e.type === 'run_finished' ||
+            e.type === 'message_committed',
+        )
+      )
+      drain()
+      stream.buffer = undefined
+    } catch (error) {
+      off()
+      if (session.runtime === next) session.markDisconnected()
+      await close()
+      throw error
+    } finally {
+      signal.removeEventListener('abort', close)
+    }
+    const previous = this.runtime
+    this.runtime = next
+    this.off = off
+    this.offline = false
+    session.disconnected = false
+    this.reconcileAssistant = true
+    if (previous !== next) void previous.dispose().catch(() => {})
+    this.host.restored()
+    this.host.notice('Reconnected to Vela daemon.')
+  }
+
   stop(): void {
     this.stopped = true
     this.retry?.abort()
-    for (const off of this.off.splice(0)) off()
+    this.off?.()
+    this.off = undefined
   }
 }

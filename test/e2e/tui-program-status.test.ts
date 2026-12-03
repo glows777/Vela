@@ -491,7 +491,7 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
-  'daemon disconnect updates an active session status to error and still clears on exit',
+  'daemon disconnect reports error and permits the /quit already in the editor',
   async () => {
     const daemon = await startDaemonServer({
       agentDir: join(sandbox.path, '.vela'),
@@ -507,12 +507,14 @@ test.skipIf(process.platform === 'win32')(
       pane.write('Start before disconnect\r')
       await pane.waitFor(report('working'))
       await pane.waitFor('Holding before disconnect')
+      pane.write('/quit')
+      await pane.waitFor('/quit')
       const from = pane.output().length
       await daemon.close()
       closed = true
       await pane.waitFor('Disconnected from Vela daemon', from)
       await pane.waitFor(report('error'), from)
-      pane.write('\x04')
+      pane.write('\r')
       await pane.waitFor(report('clear'), from)
       expect(await pane.exited).toBe(0)
     } finally {
