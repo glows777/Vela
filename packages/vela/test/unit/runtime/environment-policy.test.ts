@@ -39,6 +39,32 @@ test('owner policy exposes only boundary fields and keeps host references unreso
   expect(registry.policyFor('unknown')).toBeUndefined()
 })
 
+test('owner MCP and prompt policies require explicit names and allow an offline declaration', () => {
+  const policyFor = (fields: object) =>
+    new EnvironmentRegistry({
+      dataDir: '/unused',
+      environments: { dev: { image: 'fixture', network: 'off', ...fields } },
+    }).policyFor('dev')
+  const valid = { mcp: ['Issues_2-API'], prompts: ['review.v2'] }
+  expect(policyFor(valid)).toEqual({ network: 'off', ...valid })
+  for (const key of ['mcp', 'prompts']) {
+    for (const name of [
+      '',
+      '*',
+      'foo*',
+      'a/b',
+      'a\\b',
+      'a..b',
+      'a b',
+      'a\n',
+      'a\0b',
+    ]) {
+      expect(() => policyFor({ [key]: [name] })).toThrow(key)
+    }
+  }
+  expect(() => policyFor({ mcp: ['server.v2'] })).toThrow('mcp')
+})
+
 test('JSON variable maps preserve valid names that also exist on Object.prototype', () => {
   const env = { ['__proto__']: 'legacy', constructor: 'build' }
   const registry = new EnvironmentRegistry({

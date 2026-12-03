@@ -10,6 +10,7 @@ import type {
   ThinkingLevel,
 } from '../providers/models/index.ts'
 import type { ProviderConfig } from '../providers/models-config.ts'
+import type { EnvironmentBoundaryPolicy } from '../runtime/environment-types.ts'
 import type { RuntimeEventBus } from '../runtime/event-bus.ts'
 import type {
   BlobStore,
@@ -47,6 +48,8 @@ export interface RuntimeMcpAdapter {
     cwd: string
     environment: string
     trusted: boolean
+    allowedServers?: readonly string[]
+    network?: EnvironmentBoundaryPolicy['network']
     env?: Record<string, string | undefined>
     waitMs?: number
     discoveredTools?: readonly string[]

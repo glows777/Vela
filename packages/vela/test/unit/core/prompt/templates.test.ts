@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tempDir } from '../../../../../../test/support/vela.ts'
 import {
   expandPromptTemplate,
+  loadOwnerPromptTemplates,
   loadPromptTemplates,
   parseCommandArgs,
   substituteArgs,
@@ -72,6 +73,23 @@ test('templates load from directories and files; description from frontmatter or
   expect(diagnostics.map((d) => d.message)).toEqual([
     `prompt template name "review" is already used by ${join(root, 'project/review.md')}; skipped`,
   ])
+})
+
+test('owner selection accepts only files strictly inside the prompts root', () => {
+  const root = setup({
+    'prompts/yes.md': 'allowed',
+    'prompts/folder.md/nested.md': 'nested',
+    'prompts-private/no.md': 'private',
+  })
+  const prompts = join(root, 'prompts')
+  symlinkSync('../prompts-private/no.md', join(prompts, 'sibling.md'))
+  symlinkSync('.', join(prompts, 'root.md'))
+  expect(loadOwnerPromptTemplates(prompts, [])).toEqual([])
+  expect(
+    loadOwnerPromptTemplates(prompts, ['sibling', 'root', 'folder', 'yes']).map(
+      (t) => t.name,
+    ),
+  ).toEqual(['yes'])
 })
 
 test('expandPromptTemplate replaces /<name> args and leaves other text alone', () => {
