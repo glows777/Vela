@@ -26,9 +26,10 @@ import {
 } from './runtime-session-setup.ts'
 import { buildSteeringMessage } from './runtime-steering.ts'
 import type {
+  CliSessionInspection,
   RuntimeReloadableConfig,
-  RuntimeSessionInspection,
   RuntimeSessionOverride,
+  SessionInspectionOptions,
 } from './runtime-types.ts'
 import {
   hydrateTrackerUsageFromDb,
@@ -88,8 +89,8 @@ export interface RuntimeControlHandle {
   ): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string }>
   inspect(
     sessionId: string,
-    options?: { previewPrompt?: boolean },
-  ): Promise<RuntimeSessionInspection>
+    options?: SessionInspectionOptions,
+  ): Promise<CliSessionInspection>
   execBash(
     sessionId: string,
     command: string,

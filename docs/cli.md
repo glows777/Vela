@@ -243,7 +243,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 | Command | Description |
 |---|---|
 | `/status` | Session overview: CLI version, id, where the session is saved (`vela.db` path; `not written yet` until the first save; in-memory with `--no-session`), working directory, loaded context files, model, thinking level, message count, context estimate and token usage. The dollar amount uses the same rounding as the footer. A channel session also shows its channel; a fork shows the session it was copied from. |
-| `/context` | Context window usage by category (system prompt, tools, memory, skills index, messages) and the autocompact buffer (the window above the summary threshold). |
+| `/context` | Context window usage by category (system prompt, tools, memory, skills index, messages) and the autocompact buffer (the window above the summary threshold). After compaction, Messages counts the active summary, retained messages and subsequent turns. |
 | `/usage` | Token usage, cache hits and cost for this session. |
 | `/skill`, `/skills` | List skills. |
 | `/extensions` | Loaded extensions and the tools, commands and channels each registered. |

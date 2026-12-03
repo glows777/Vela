@@ -7,7 +7,7 @@ import {
   listPendingUserInboxEntries,
 } from '../runtime/control-inbox.ts'
 import type { VelaLimits } from '../shared/limits.ts'
-import type { ModelMessage } from './messages.ts'
+import { estimateMessagesTokens, type ModelMessage } from './messages.ts'
 import { appendPendingBash, queuePendingBash } from './pending-bash.ts'
 import { createRuntimeBackgroundController } from './runtime-background.ts'
 import {
@@ -21,8 +21,9 @@ import {
   prepareSessionSetup,
 } from './runtime-session-setup.ts'
 import type {
+  CliSessionInspection,
   RuntimePromptPreview,
-  RuntimeSessionInspection,
+  SessionInspectionOptions,
 } from './runtime-types.ts'
 import {
   type BashExecutionEntry,
@@ -70,8 +71,8 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
   return {
     async inspect(
       sessionId: string,
-      options?: { previewPrompt?: boolean; includeEntries?: boolean },
-    ): Promise<RuntimeSessionInspection> {
+      options?: SessionInspectionOptions,
+    ): Promise<CliSessionInspection> {
       const row = state.db.get<{
         project_id: string | null
         parent_session_id: string | null
@@ -224,6 +225,11 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
               totals: snap.totals,
             }
           })(),
+          ...(options?.includeMessageTokens && {
+            estimatedMessageTokens: messages.length
+              ? estimateMessagesTokens(messages)
+              : 0,
+          }),
           entries: includeEntries ? store.getEntries() : [],
           branch: includeEntries ? store.getBranch() : [],
           leafId: store.getLeafId(),
