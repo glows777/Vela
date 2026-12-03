@@ -101,7 +101,8 @@ for (const timing of [
                 instanceId: id,
                 env,
                 scopeToCwd: () => env,
-                isAlive: async () => id === String(generation),
+                status: async () =>
+                  id === String(generation) ? 'running' : 'missing',
                 cleanup: async () => {},
               }
             },

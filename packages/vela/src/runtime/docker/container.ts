@@ -45,10 +45,14 @@ export function createDockerRunner(
       HOME: '/var/empty/vela-docker-client',
     },
   }
-  return async function runDocker(args: string[]): Promise<string> {
+  return async function runDocker(
+    args: string[],
+    signal?: AbortSignal,
+  ): Promise<string> {
     try {
       const { stdout } = await invoke('docker', [...endpoint, ...args], {
         ...options,
+        signal,
         maxBuffer: 4 * 1024 * 1024,
       })
       return stdout.trim()

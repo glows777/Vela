@@ -182,9 +182,9 @@ test('a mock sandbox handle supplies the normalized cwd view, liveness and clean
           env,
           instanceId: 'mock-id',
           scopeToCwd: (cwd) => ({ ...env, cwd }),
-          isAlive: async () => {
+          status: async () => {
             probes++
-            return true
+            return 'running'
           },
           cleanup: async () => {
             closes++

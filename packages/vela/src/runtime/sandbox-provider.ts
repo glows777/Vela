@@ -27,6 +27,6 @@ export interface SandboxHandle {
     bundles: readonly SkillBundleSource[],
     signal?: AbortSignal,
   ): Promise<readonly MaterializedSkillLocation[]>
-  isAlive(): Promise<boolean>
+  status(signal?: AbortSignal): Promise<'running' | 'stopped' | 'missing'>
   cleanup(): Promise<void>
 }

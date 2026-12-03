@@ -75,23 +75,33 @@ export function createDockerProvider(
                 publishDockerSkills(dirname(mount), skills, bundles, signal),
             }
           : {}),
-        async isAlive() {
-          if (!id) return true
-          if (options.probeAlive) return options.probeAlive(id, env)
+        async status(signal) {
+          if (!id) return 'running'
+          if (options.probeAlive)
+            return (await options.probeAlive(id, env)) ? 'running' : 'missing'
           try {
-            const state = await docker([
-              'inspect',
-              '--type',
-              'container',
-              '--format',
-              '{{.State.Running}}',
-              id,
-            ])
-            return state.trim() === 'true'
+            const state = await docker(
+              [
+                'inspect',
+                '--type',
+                'container',
+                '--format',
+                '{{if eq .State.Status "removing"}}missing{{else if .State.Running}}running{{else}}stopped{{end}}',
+                id,
+              ],
+              signal,
+            )
+            if (
+              state === 'running' ||
+              state === 'stopped' ||
+              state === 'missing'
+            )
+              return state
+            throw Error(`Unexpected Docker container state: ${state}`)
           } catch (error) {
             const detail =
               error instanceof Error ? error.message : String(error)
-            if (/no such (?:container|object)/i.test(detail)) return false
+            if (/no such (?:container|object)/i.test(detail)) return 'missing'
             throw error
           }
         },

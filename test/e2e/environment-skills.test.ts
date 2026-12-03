@@ -110,7 +110,7 @@ for (const backend of ['fixture', 'Docker'] as const) {
                     instanceId: 'fixture',
                     env,
                     scopeToCwd: () => env,
-                    isAlive: async () => true,
+                    status: async () => 'running',
                     cleanup: async () => {},
                     async materializeSkills(bundles) {
                       mounted.clear()

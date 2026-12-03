@@ -128,6 +128,13 @@ export class EnvironmentRegistry {
     })
   }
 
+  /** @internal Capture the current handle without opening or replacing a sandbox. */
+  captureInstanceStatus(environment: string) {
+    const handle = this.opened.get(environment)
+    if (handle)
+      return async (signal: AbortSignal) => (await handle).status(signal)
+  }
+
   hasDockerEnvironments(): boolean {
     return Object.keys(this.definitions).length > 0
   }
@@ -204,12 +211,12 @@ export class EnvironmentRegistry {
             if (this.opened.get(name) === cached) this.opened.delete(name)
           }
           if (handle) {
-            const alive = await handle.isAlive()
+            const status = await handle.status()
             if (this.disposed)
               throw Error('EnvironmentRegistry has been disposed')
             // If invalidated or replaced while the probe was in flight, re-resolve.
             if (this.opened.get(name) !== cached) continue
-            if (alive) return handle.scopeToCwd(normalizedCwd)
+            if (status === 'running') return handle.scopeToCwd(normalizedCwd)
             this.opened.delete(name)
             await this.trackCleanup(handle.cleanup(), false)
           }

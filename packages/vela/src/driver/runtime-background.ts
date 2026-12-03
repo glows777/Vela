@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import { BackgroundJobManager, jobStopKey } from '../runtime/background-jobs.ts'
+import type { EnvironmentRegistry } from '../runtime/environments.ts'
 import { errorMessage } from '../shared/logger.ts'
 import type {
   ExecutionError,
@@ -29,6 +30,7 @@ function headOf(command: string): string {
 
 interface LiveRuntimeJob {
   environment: string
+  sandboxStatus?: ReturnType<EnvironmentRegistry['captureInstanceStatus']>
   id: string
   token: string
   command: string
@@ -60,6 +62,7 @@ class LiveForeground {
     readonly toolCallId?: string,
     readonly runSignal?: AbortSignal,
     readonly excludeFromContext = false,
+    readonly sandboxStatus?: LiveRuntimeJob['sandboxStatus'],
     private readonly suspendTimeout?: () => (() => void) | undefined,
   ) {}
 
@@ -115,6 +118,7 @@ export interface RuntimeBackgroundController extends BackgroundCommands {
  */
 export function createRuntimeBackgroundController(params: {
   db: VelaDatabase
+  environments?: EnvironmentRegistry
   sessionId: string
   runId: string
   wakeSession?: (sessionId: string) => void
@@ -148,11 +152,13 @@ export function createRuntimeBackgroundController(params: {
     token: string
     command: string
     startedAt: number
+    sandboxStatus?: LiveRuntimeJob['sandboxStatus']
     controller: AbortController
     output: OutputTail
   }): { job: LiveRuntimeJob; clearPoll: () => void } => {
     const job: LiveRuntimeJob = {
       environment: currentLocation.environment,
+      sandboxStatus: opts.sandboxStatus,
       id: opts.id,
       token: opts.token,
       command: opts.command,
@@ -210,7 +216,7 @@ export function createRuntimeBackgroundController(params: {
     }
   }
 
-  const settleJob = (
+  const settleJob = async (
     job: LiveRuntimeJob,
     clearPoll: () => void,
     status: 'completed' | 'failed' | 'stopped',
@@ -220,6 +226,21 @@ export function createRuntimeBackgroundController(params: {
   ) => {
     clearTimeout(job.deadline)
     clearPoll()
+    let interrupted = false
+    if (status === 'failed' && errText !== undefined && job.sandboxStatus) {
+      // A removed sandbox can close exec before the next turn observes its replacement.
+      const sandbox = await job
+        .sandboxStatus(
+          AbortSignal.any([job.controller.signal, AbortSignal.timeout(1500)]),
+        )
+        .catch(() => undefined)
+      if (job.stopped) status = 'stopped'
+      else if (sandbox === 'missing') {
+        interrupted = true
+        jobs.delete(job.id)
+        outputPath = undefined
+      }
+    }
     job.state = 'exited'
     job.endedAt = Date.now()
     job.exitCode = exitCode
@@ -243,11 +264,11 @@ export function createRuntimeBackgroundController(params: {
         db.run('DELETE FROM kv_meta WHERE key = ?', jobStopKey(job.token))
         manager.recordFinish({
           id: job.token,
-          status,
+          status: interrupted ? 'interrupted' : status,
           exitCode: exitCode ?? null,
           outputPath: outputPath ?? null,
           summaryText,
-          silent: Boolean(job.stopped && !job.timedOut),
+          silent: interrupted || Boolean(job.stopped && !job.timedOut),
         })
       } catch {}
     }
@@ -259,15 +280,20 @@ export function createRuntimeBackgroundController(params: {
     exit: CommandExit,
   ) => {
     if (job.stopped) {
-      settleJob(job, clearPoll, 'stopped', exit.exitCode, exit.spillPath)
-      return
+      return settleJob(job, clearPoll, 'stopped', exit.exitCode, exit.spillPath)
     }
     if (exit.error !== undefined) {
-      settleJob(job, clearPoll, 'failed', undefined, exit.spillPath, exit.error)
-      return
+      return settleJob(
+        job,
+        clearPoll,
+        'failed',
+        undefined,
+        exit.spillPath,
+        exit.error,
+      )
     }
     const code = exit.exitCode
-    settleJob(
+    return settleJob(
       job,
       clearPoll,
       (code ?? 0) === 0 ? 'completed' : 'failed',
@@ -304,6 +330,7 @@ export function createRuntimeBackgroundController(params: {
         id,
         token,
         command: entry.command,
+        sandboxStatus: entry.sandboxStatus,
         startedAt: entry.startedAt,
         controller: entry.controller,
         output: entry.output,
@@ -397,6 +424,9 @@ export function createRuntimeBackgroundController(params: {
           token,
           command,
           startedAt: Date.now(),
+          sandboxStatus: params.environments?.captureInstanceStatus(
+            currentLocation.environment,
+          ),
           controller,
           output,
         }))
@@ -419,18 +449,17 @@ export function createRuntimeBackgroundController(params: {
         .then(
           (res: Result<ShellExecResult, ExecutionError>) => {
             if (job.stopped) {
-              settleJob(
+              return settleJob(
                 job,
                 clearPoll,
                 'stopped',
                 res.ok ? res.value.exitCode : undefined,
                 res.ok ? res.value.spillPath : res.error.spillPath,
               )
-              return
             }
             if (res.ok) {
               const code = res.value.exitCode
-              settleJob(
+              return settleJob(
                 job,
                 clearPoll,
                 code === 0 ? 'completed' : 'failed',
@@ -438,7 +467,7 @@ export function createRuntimeBackgroundController(params: {
                 res.value.spillPath,
               )
             } else {
-              settleJob(
+              return settleJob(
                 job,
                 clearPoll,
                 'failed',
@@ -490,6 +519,7 @@ export function createRuntimeBackgroundController(params: {
         toolCallId,
         signal,
         excludeFromContext === true,
+        params.environments?.captureInstanceStatus(currentLocation.environment),
         suspendTimeout,
       )
       foreground.add(entry)
