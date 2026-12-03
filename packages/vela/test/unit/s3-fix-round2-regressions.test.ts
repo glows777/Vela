@@ -666,15 +666,9 @@ test('#594: loadTrustedRuntimeResources preserves explicit SDK host resources on
   })
   expect(res.trusted).toBe(false)
   expect(res.contextFiles).toEqual(hostContextFiles)
-  expect(res.skills.map((s) => s.name)).toEqual([
-    'host-skill',
-    'container-skill',
-  ])
-  expect(res.skills[0]?.disableModelInvocation).toBe(true)
-  expect(res.skills[1]?.disableModelInvocation).toBe(false)
+  expect(res.skills).toEqual([])
   const advertisedUntrusted = formatSkillsForPrompt(res.skills, ['read'])
-  expect(advertisedUntrusted).toContain('container-skill')
-  expect(advertisedUntrusted).not.toContain('host-skill')
+  expect(advertisedUntrusted).toBeNull()
   expect(res.promptTemplates.map((t) => t.name)).toEqual(['host-tpl'])
 
   const trustedRes = await loadTrustedRuntimeResources({
@@ -690,12 +684,7 @@ test('#594: loadTrustedRuntimeResources preserves explicit SDK host resources on
   })
   expect(trustedRes.trusted).toBe(true)
   expect(trustedRes.contextFiles).toEqual(hostContextFiles)
-  expect(trustedRes.skills.map((s) => s.name)).toEqual([
-    'host-skill',
-    'container-skill',
-  ])
-  expect(trustedRes.skills[0]?.disableModelInvocation).toBe(true)
-  expect(trustedRes.skills[1]?.disableModelInvocation).toBe(false)
+  expect(trustedRes.skills).toEqual([])
   expect(trustedRes.promptTemplates.map((t) => t.name)).toEqual(['host-tpl'])
 
   db.close()
@@ -758,7 +747,7 @@ test('#594: non-local trailing-slash Docker cwd normalizes consistently across r
     }),
   ).rejects.toThrow('An absolute Docker working directory is required')
 
-  // Runtime + VelaAgentDriver executes a session persisted with '/workspace/' cleanly and expands host-only SDK skills
+  // Runtime + VelaAgentDriver executes a session persisted with '/workspace/' cleanly and keeps SDK-only skills out of the guest turn
   const hostSkillDir = join(dir, 'host-skills/deploy')
   mkdirSync(hostSkillDir, { recursive: true })
   const hostSkillPath = join(hostSkillDir, 'SKILL.md')
@@ -815,7 +804,7 @@ test('#594: non-local trailing-slash Docker cwd normalizes consistently across r
   )
   expect(lastRun?.status).toBe('completed')
   expect(lastRun?.error).toBeNull()
-  expect(seenPrompts.join('\n')).toContain('Run the host checklist carefully.')
+  expect(seenPrompts).toEqual(['/skill:deploy staging'])
   expect(seenSystems.join('\n')).not.toContain(hostSkillPath)
   expect(seenSystems.join('\n')).not.toContain('<available_skills>')
 

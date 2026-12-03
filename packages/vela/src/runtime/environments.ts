@@ -10,6 +10,8 @@ import {
 } from './environment-types.ts'
 import type { SandboxHandle, SandboxProvider } from './sandbox-provider.ts'
 
+import { resolveSkillBundles } from './skill-materializer.ts'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -73,6 +75,7 @@ export function updateEnvironmentRegistryConfig(
  */
 export class EnvironmentRegistry {
   readonly dataDir: string
+  private skillAgentDir: string
   private definitions: Record<string, unknown>
   private readonly hostEnv: Record<string, string | undefined>
   private readonly provider: SandboxProvider
@@ -85,6 +88,7 @@ export class EnvironmentRegistry {
 
   constructor(options: EnvironmentRegistryOptions) {
     this.dataDir = options.dataDir
+    this.skillAgentDir = options.dataDir
     this.hostEnv = options.hostEnv ?? {}
     this.provider =
       (options as { [providerOverride]?: SandboxProvider })[providerOverride] ??
@@ -145,6 +149,24 @@ export class EnvironmentRegistry {
       .policy
   }
 
+  /** @internal A supplied registry can store Docker data separately from the runtime owner directory. */
+  setSkillAgentDir(agentDir: string) {
+    this.skillAgentDir = agentDir
+  }
+
+  /** @internal Refresh the open sandbox when loading a new session resource snapshot. */
+  async refreshSkills(environment: string, signal: AbortSignal) {
+    return this.serialized(environment, async () => {
+      const handle = await this.opened.get(environment)
+      const names = this.policyFor(environment)?.skills
+      if (!handle?.materializeSkills || !names?.length) return []
+      return handle.materializeSkills(
+        await resolveSkillBundles(this.skillAgentDir, names, signal),
+        signal,
+      )
+    })
+  }
+
   osFor(environment: string): string {
     if (environment === 'local') return process.platform
     if (Object.hasOwn(this.definitions, environment)) return 'linux'
@@ -198,6 +220,9 @@ export class EnvironmentRegistry {
           cwd: normalizedCwd,
           dataDir: this.dataDir,
           hostEnv: this.hostEnv,
+          ...(spec.policy.skills?.length
+            ? { agentDir: this.skillAgentDir }
+            : {}),
         })
         this.opened.set(name, pending)
         try {

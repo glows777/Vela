@@ -4,7 +4,12 @@ import { isIP } from 'node:net'
 import { dirname, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ExecutionEnv } from '../../shared/execution.ts'
-import { containerOperations, createDockerRunner } from './container.ts'
+import { resolveSkillBundles } from '../skill-materializer.ts'
+import {
+  containerOperations,
+  createDockerRunner,
+  dockerSkillsMount,
+} from './container.ts'
 import {
   type DockerCredential,
   openDockerCredentialBinding,
@@ -15,6 +20,7 @@ import {
   prepareDocker,
   restrictedDirectory,
 } from './lifecycle.ts'
+import { publishDockerSkills } from './skills.ts'
 
 const dnsHost =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu
@@ -71,6 +77,7 @@ export function resolveDockerGuestPath(explicit?: string): string {
 // Validate the installed guest before creating or starting an owned container.
 export async function openDockerEnvironment(
   config: DockerOptions & {
+    skillAgentDir?: string
     credentials?: readonly DockerCredential[]
     guestPath?: string
     dockerHost?: string
@@ -84,6 +91,7 @@ export async function openDockerEnvironment(
   const guest = await readFile(resolveDockerGuestPath(config.guestPath), 'utf8')
   const {
     credentials = [],
+    skillAgentDir = config.dataDir,
     guestPath: _,
     dockerHost,
     hostEnv,
@@ -106,12 +114,20 @@ export async function openDockerEnvironment(
       binding && 'proxySocket' in binding.guest
         ? binding.guest.proxySocket
         : undefined
-    const { id, name } = await prepareDocker(
+    const { id, name, skills } = await prepareDocker(
       allow ? { ...options, allow } : options,
       docker,
       transport && guestSocket
         ? { directory: transport.directory, socket: guestSocket }
         : undefined,
+      async (mount) => {
+        const names = options.skills ?? []
+        return publishDockerSkills(
+          dirname(mount),
+          names,
+          await resolveSkillBundles(skillAgentDir, names),
+        )
+      },
     )
     const env = containerOperations(
       id,
@@ -122,6 +138,7 @@ export async function openDockerEnvironment(
       dockerHost,
       hostEnv,
     )
+    if (skills) env[dockerSkillsMount] = skills
     if (!binding) return env
     const baseCleanup = env.cleanup.bind(env)
     env.cleanup = async (signal) => {

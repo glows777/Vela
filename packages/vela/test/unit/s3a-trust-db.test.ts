@@ -74,7 +74,7 @@ test('savedTrust reads existing vela.db without requiring write permissions when
   }
 })
 
-test('untrusted container workspace skips workspace config/AGENTS/skills/prompts and omits <docs>; trusted loads them with real os', async () => {
+test('an empty owner skill list preserves trust-gated workspace resources and the container OS in the prompt', async () => {
   const dir = tempDir('vela-container-trust-')
   dirs.push(dir)
   const agentDir = join(dir.path, 'agent')
@@ -133,7 +133,7 @@ test('untrusted container workspace skips workspace config/AGENTS/skills/prompts
   })
   const envReg = createEnvironmentRegistryForTest({
     dataDir: join(dir.path, 'data'),
-    environments: { dev: { image: 'alpine', network: 'on' } },
+    environments: { dev: { image: 'alpine', network: 'on', skills: [] } },
     openDocker: async (_cfg, cwd = '/workspace') => createContainerEnv(cwd),
     probeAlive: async () => true,
   })

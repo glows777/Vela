@@ -1,9 +1,15 @@
+import { dirname } from 'node:path'
 import { type ExecutionEnv, envInstanceId } from '../../shared/execution.ts'
 import type { SandboxProvider } from '../sandbox-provider.ts'
 import { openDockerEnvironment } from './adapter.ts'
-import { createDockerRunner, type DockerContainerEnv } from './container.ts'
+import {
+  createDockerRunner,
+  type DockerContainerEnv,
+  dockerSkillsMount,
+} from './container.ts'
 import { ownerDockerCredentials, ownerDockerEnv } from './credentials.ts'
 import { withDockerCwd } from './operations.ts'
+import { publishDockerSkills } from './skills.ts'
 
 export interface DockerProviderOptions {
   guestPath?: string
@@ -16,7 +22,7 @@ export function createDockerProvider(
   options: DockerProviderOptions,
 ): SandboxProvider {
   return {
-    async open({ image, policy }, { name, cwd, dataDir, hostEnv }) {
+    async open({ image, policy }, { name, cwd, dataDir, agentDir, hostEnv }) {
       const { network, allow, skills, mcp, prompts } = policy
       const credentials = ownerDockerCredentials(
         policy.credentials,
@@ -34,6 +40,7 @@ export function createDockerProvider(
           network,
           allow,
           skills,
+          ...(agentDir ? { skillAgentDir: agentDir } : {}),
           mcp,
           prompts,
           credentials,
@@ -44,6 +51,7 @@ export function createDockerProvider(
         },
         cwd,
       )
+      const mount = env[dockerSkillsMount]
       const id = env[envInstanceId]
       const docker = createDockerRunner(options.dockerHost, hostEnv)
       return {
@@ -61,6 +69,12 @@ export function createDockerProvider(
             }
           )
         },
+        ...(mount && skills?.length
+          ? {
+              materializeSkills: (bundles, signal) =>
+                publishDockerSkills(dirname(mount), skills, bundles, signal),
+            }
+          : {}),
         async isAlive() {
           if (!id) return true
           if (options.probeAlive) return options.probeAlive(id, env)

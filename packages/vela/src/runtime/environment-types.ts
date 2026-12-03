@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { isPlainObject } from '../shared/interpolate.ts'
 
+import { skillNamePattern } from './skill-materializer.ts'
+
 const variable = /^[A-Za-z_][A-Za-z0-9_]*$/u
 const credentialReference =
   /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/u
@@ -33,7 +35,9 @@ const boundary = z.strictObject({
       origins: names,
     }),
   ).optional(),
-  skills: names.optional(),
+  skills: z
+    .array(z.string().regex(skillNamePattern, 'invalid skill name'))
+    .optional(),
   mcp: names.optional(),
   prompts: names.optional(),
 })

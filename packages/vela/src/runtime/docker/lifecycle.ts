@@ -16,6 +16,16 @@ export interface DockerOptions {
 const hash = (fields: unknown[]) =>
   createHash('sha256').update(JSON.stringify(fields)).digest('hex')
 
+export async function ensureDockerDirectory(path: string) {
+  try {
+    await mkdir(path, { mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+  }
+  if (!(await lstat(path)).isDirectory())
+    throw Error('Invalid Docker workspace directory')
+}
+
 function validateImage(image: string) {
   if (
     typeof image !== 'string' ||
@@ -69,6 +79,7 @@ export async function prepareDocker(
   o: DockerOptions,
   run: (args: string[]) => Promise<string>,
   restricted?: { directory: string; socket: string },
+  prepareSkills?: (mount: string) => Promise<unknown>,
 ) {
   if (
     (process.platform !== 'linux' && process.platform !== 'darwin') ||
@@ -119,19 +130,27 @@ export async function prepareDocker(
   let workspace = data
   for (const part of ['environments', owner, 'workspace']) {
     workspace = join(workspace, part)
-    try {
-      await mkdir(workspace, { mode: 0o700 })
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
-    }
-    if (!(await lstat(workspace)).isDirectory())
-      throw Error('Invalid Docker workspace directory')
+    await ensureDockerDirectory(workspace)
   }
   if (/[,"\n\r]/u.test(workspace)) throw Error('Unsupported Docker mount path')
   const user = `${process.getuid()}:${process.getgid()}`
   const network = o.network === 'off' || restricted ? 'none' : 'bridge'
+  const skills = o.skills?.length
+    ? join(data, 'environments', owner, 'skills')
+    : undefined
+  if (skills) await ensureDockerDirectory(skills)
   const mounts = [
     { Type: 'bind', Source: workspace, Destination: '/workspace', RW: true },
+    ...(skills
+      ? [
+          {
+            Type: 'bind',
+            Source: skills,
+            Destination: '/vela/skills',
+            RW: false,
+          },
+        ]
+      : []),
     ...(restricted
       ? [
           {
@@ -246,6 +265,7 @@ export async function prepareDocker(
       throw Error(
         'Docker container ownership or configuration differs; explicit owner restart required',
       )
+    if (skills) await prepareSkills?.(skills)
     if (!object.State.Running) {
       restoreStopped = true
       await run(['start', id])
@@ -303,5 +323,5 @@ export async function prepareDocker(
     }
     throw cause
   }
-  return { id, name }
+  return { id, name, skills }
 }
