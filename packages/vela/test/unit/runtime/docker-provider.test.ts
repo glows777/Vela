@@ -239,7 +239,7 @@ ownerTest(
         'TEXT=a=b $HOME',
       ])
       expect(first.instanceId).toBe(id)
-      expect(await first.isAlive()).toBe(true)
+      expect(await first.status()).toBe('running')
       const view = first.scopeToCwd('/workspace/sub') as InternalExecutionEnv
       expect(view.cwd).toBe('/workspace/sub')
       expect(view[envInstanceId]).toBe(id)

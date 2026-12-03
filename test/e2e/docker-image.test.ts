@@ -4,9 +4,18 @@ import { createHash } from 'node:crypto'
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer, globalAgent } from 'node:https'
 import { join } from 'node:path'
-import { tempDir } from '@glows777/vela/testing'
+import {
+  createFauxModel,
+  fauxText,
+  fauxToolCall,
+  tempDir,
+} from '@glows777/vela/testing'
+import { openDatabase } from '../../packages/vela/src/db/index.ts'
 import type { ExecutionEnv } from '../../packages/vela/src/driver/index.ts'
-import { EnvironmentRegistry } from '../../packages/vela/src/index.ts'
+import {
+  createRuntime,
+  EnvironmentRegistry,
+} from '../../packages/vela/src/index.ts'
 import { openDockerEnvironment } from '../../packages/vela/src/runtime/docker/adapter.ts'
 import {
   createDockerRunner,
@@ -145,6 +154,58 @@ describe.skipIf(!image)('prepared Docker image', () => {
       await reopened.dispose()
     }
   }, 240000)
+
+  test('removing a stopped sandbox after exec disconnects interrupts its job without a failure wake', async () => {
+    const { name, dataDir, guestPath, network, image } = config('job-removal')
+    const agentDir = join(dir.path, 'job-owner')
+    const model = createFauxModel({
+      responses: [
+        fauxToolCall('bash', { command: 'sleep 60', run_in_background: true }),
+        fauxText('started'),
+        fauxText('checked'),
+      ],
+    })
+    const rt = createRuntime({
+      agentDir,
+      defaultModel: model,
+      mcp: false,
+      environments: new EnvironmentRegistry({
+        dataDir,
+        guestPath,
+        dockerHost,
+        environments: { [name]: { image, network } },
+      }),
+    })
+    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+    try {
+      const { id } = await rt.sessions.create({
+        location: { environment: name, cwd: '/workspace' },
+      })
+      await rt.prompt(id, { text: 'start the background job' })
+      await rt.waitForIdle(id)
+      expect(await rt.jobs.list(id)).toHaveLength(1)
+      const container = await lookup(owner(name))
+      expect(container).toMatch(/^[a-f0-9]{64}$/)
+      await docker(['stop', '--timeout', '0', container])
+      // Keep the old ID inspectable briefly after Docker has closed the exec stream.
+      await Bun.sleep(200)
+      await docker(['rm', '-fv', container])
+      const status = () =>
+        db.get<{ status: string }>('SELECT status FROM background_jobs')?.status
+      const deadline = Date.now() + 5000
+      while (status() === 'running' && Date.now() < deadline)
+        await Bun.sleep(20)
+      expect(status()).toBe('interrupted')
+      expect(
+        db.get<{ n: number }>(
+          "SELECT count(*) AS n FROM inbox_events WHERE source = 'job'",
+        )?.n,
+      ).toBe(0)
+    } finally {
+      db.close()
+      await rt.dispose()
+    }
+  }, 30000)
 
   test('the installed adapter starts credential mediation and offers only a guest placeholder', async () => {
     const options = config('credentials-on')

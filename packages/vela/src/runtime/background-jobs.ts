@@ -181,7 +181,7 @@ export class BackgroundJobManager {
 
   recordFinish(input: {
     id: string
-    status: 'completed' | 'failed' | 'stopped'
+    status: 'completed' | 'failed' | 'stopped' | 'interrupted'
     exitCode?: number | null
     outputPath?: string | null
     summaryText?: string
@@ -198,12 +198,14 @@ export class BackgroundJobManager {
       this.db.run('DELETE FROM kv_meta WHERE key = ?', jobStopKey(input.id))
       const res = this.db.run(
         `UPDATE background_jobs
-         SET status = ?, exit_code = ?, output_path = COALESCE(?, output_path),
+         SET status = ?, exit_code = ?, output_path = ?,
              finished_at = ?, updated_at = ?
          WHERE id = ? AND status = 'running'`,
         input.status,
         input.exitCode ?? null,
-        input.outputPath ?? null,
+        input.status === 'interrupted'
+          ? null
+          : (input.outputPath ?? existing.outputPath),
         now,
         now,
         input.id,

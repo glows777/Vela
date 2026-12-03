@@ -13,6 +13,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- Removing a Docker sandbox interrupts its background jobs without waking the session for a spurious command failure. ([#679](https://github.com/glows777/Vela/issues/679))
 - Docker command cancellation and cleanup bound the wait for a stalled guest and stop tagged detached workers. Sessions receive an `environment_reset` notice when their container is recreated, including during a tool call. ([#672](https://github.com/glows777/Vela/issues/672))
 - `/context` now shows the space occupied by the summary and retained messages after compaction, including when you resume the session. ([#673](https://github.com/glows777/Vela/issues/673))
 - Open terminal sessions reconnect after a daemon restart, preserve editor drafts and catch up on missed replies. Use `/reconnect` to start a stopped daemon from the same window. ([#629](https://github.com/glows777/Vela/issues/629))
