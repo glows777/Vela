@@ -1,15 +1,12 @@
 import { isIP } from 'node:net'
+import {
+  credentialHostVariable,
+  type EnvironmentBoundaryPolicy,
+} from '../environment-types.ts'
 import type { DockerCredential } from './credential-binding.ts'
 
-const variableName = /^[A-Za-z_][A-Za-z0-9_]*$/
-const hostReference =
-  /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/
 const dnsHost =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 function origin(value: unknown) {
   if (
@@ -28,8 +25,8 @@ function origin(value: unknown) {
 }
 
 export function ownerDockerCredentials(
-  credentials: unknown,
-  network: 'on' | 'off' | 'restricted' | undefined,
+  credentials: EnvironmentBoundaryPolicy['credentials'],
+  network: EnvironmentBoundaryPolicy['network'],
   environment: string,
   hostEnv: Record<string, string | undefined> = {},
 ): DockerCredential[] {
@@ -40,23 +37,9 @@ export function ownerDockerCredentials(
   }
   if (credentials === undefined) return []
   if (network === 'off') invalid('credentials cannot be used with network off')
-  if (!record(credentials)) return invalid('credentials must be an object')
 
   return Object.entries(credentials).map(([variable, entry]) => {
-    if (!variableName.test(variable))
-      return invalid('invalid guest variable name')
-    if (
-      !record(entry) ||
-      Object.keys(entry).some((key) => key !== 'value' && key !== 'origins')
-    )
-      return invalid(`${variable} must contain only a value and HTTPS origins`)
-    const match =
-      typeof entry.value === 'string' && hostReference.exec(entry.value)
-    if (!match)
-      return invalid(
-        `${variable} must use a host environment variable reference`,
-      )
-    if (!Array.isArray(entry.origins) || entry.origins.length === 0)
+    if (entry.origins.length === 0)
       return invalid(`${variable} requires at least one exact HTTPS origin`)
     const origins = entry.origins.map(
       (value) =>
@@ -65,11 +48,55 @@ export function ownerDockerCredentials(
           `${variable} requires exact HTTPS origins with the default port`,
         ),
     )
-    const host = (match[1] ?? match[2])!
-    const value = hostEnv[host]
+    const host = credentialHostVariable(entry.value)!
+    const value = Object.hasOwn(hostEnv, host) ? hostEnv[host] : undefined
     if (!value) return invalid(`host variable ${host} is unset or empty`)
     if (/[\r\n\0]/u.test(value))
       return invalid(`host variable ${host} contains invalid header characters`)
     return { variable, value, origins: [...new Set(origins)] }
   })
+}
+
+/** Keep declarations and resolved values together for Docker's persistent configuration label. */
+export function ownerDockerEnv(
+  { env, credentials }: EnvironmentBoundaryPolicy,
+  hostEnv: Record<string, string | undefined>,
+) {
+  if (!env) return
+  const credentialSources = new Set(
+    Object.values(credentials ?? {}).map(({ value }) =>
+      credentialHostVariable(value),
+    ),
+  )
+  return Object.keys(env)
+    .sort()
+    .map((name) => {
+      if (
+        name === 'HOME' ||
+        name === 'TMPDIR' ||
+        /^(?:https?|ftp|all|no)_proxy$/iu.test(name)
+      )
+        throw Error(`Docker env variable ${name} is reserved`)
+      const source = env[name]!
+      const reference = /^\$([A-Za-z_][A-Za-z0-9_]*)$/u.exec(source)?.[1]
+      if (
+        (credentials && Object.hasOwn(credentials, name)) ||
+        (reference && credentialSources.has(reference))
+      )
+        throw Error(`Docker env variable ${name} conflicts with a credential`)
+      let value = source
+      if (reference) {
+        const hostValue = Object.hasOwn(hostEnv, reference)
+          ? hostEnv[reference]
+          : undefined
+        if (hostValue === undefined)
+          throw Error(
+            `Docker env variable ${name}: host variable ${reference} is unset`,
+          )
+        value = hostValue
+      }
+      if (value.includes('\0'))
+        throw Error(`Docker env variable ${name} contains NUL`)
+      return { name, source, value }
+    })
 }
