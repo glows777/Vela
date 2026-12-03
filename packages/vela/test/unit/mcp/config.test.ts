@@ -126,6 +126,24 @@ test('project mcp.json is read only when trusted; an entry without command/url/t
   ])
 })
 
+test('owner selection uses exact configured names before interpolation or tool namespace normalization', () => {
+  const dirs = setup({
+    mcpServers: {
+      docs_api: { command: 'other' },
+      'docs-api': { command: 'selected' },
+      private: { command: '$UNSET' },
+    },
+  })
+  const loaded = loadMcpServers({
+    ...dirs,
+    trusted: false,
+    env: {},
+    allowedServers: new Set(['docs-api']),
+  })
+  expect(loaded.errors).toEqual([])
+  expect(loaded.servers).toEqual({ 'docs-api': { command: 'selected' } })
+})
+
 test('an unset variable or a broken file is an error, not an empty value', () => {
   const { agentDir, projectDir } = setup(
     {

@@ -1,5 +1,11 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { ResourceDiagnostic } from '../skills/loader.ts'
 import { type PromptTemplate, parseTemplate } from './template-definition.ts'
 
@@ -39,6 +45,40 @@ export function loadPromptTemplates(paths: readonly string[]): {
   return { templates: [...templates.values()], diagnostics }
 }
 
+/** Read only named files under the canonical owner prompt directory. Keep a permitted symlink's command name. */
+export function loadOwnerPromptTemplates(
+  directory: string,
+  names: readonly string[],
+): PromptTemplate[] {
+  if (!names.length) return []
+  let root: string
+  try {
+    root = realpathSync(directory)
+  } catch {
+    return []
+  }
+  const templates: PromptTemplate[] = []
+  for (const name of names) {
+    try {
+      const file = realpathSync(join(root, `${name}.md`))
+      const path = relative(root, file)
+      if (
+        !path ||
+        path === '..' ||
+        path.startsWith(`..${sep}`) ||
+        isAbsolute(path) ||
+        !isFile(file)
+      )
+        continue
+      const template = loadTemplate(file, name)
+      if (!('message' in template)) templates.push(template)
+    } catch {
+      // Missing files and dangling links contribute no template.
+    }
+  }
+  return templates
+}
+
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile()
@@ -47,13 +87,12 @@ function isFile(path: string): boolean {
   }
 }
 
-function loadTemplate(filePath: string): PromptTemplate | ResourceDiagnostic {
+function loadTemplate(
+  filePath: string,
+  name = basename(filePath, '.md'),
+): PromptTemplate | ResourceDiagnostic {
   try {
-    return parseTemplate(
-      basename(filePath, '.md'),
-      filePath,
-      readFileSync(filePath, 'utf-8'),
-    )
+    return parseTemplate(name, filePath, readFileSync(filePath, 'utf-8'))
   } catch (error) {
     return { message: (error as Error).message, path: filePath }
   }

@@ -23,7 +23,11 @@ import {
 } from './prompt/context-files.ts'
 import { loadEnvironmentContextFiles } from './prompt/environment-context-files.ts'
 import { loadEnvironmentTemplates } from './prompt/environment-templates.ts'
-import { loadPromptTemplates, type PromptTemplate } from './prompt/templates.ts'
+import {
+  loadOwnerPromptTemplates,
+  loadPromptTemplates,
+  type PromptTemplate,
+} from './prompt/templates.ts'
 import type { SessionStore } from './session/index.ts'
 import { messageText } from './session/message-queue.ts'
 import { canonicalEnvironmentPath } from './session/project-config.ts'
@@ -67,6 +71,7 @@ export async function loadTrustedRuntimeResources(options: {
   skillAllowlist?: readonly string[]
   materializeSkills?: () => Promise<readonly MaterializedSkillLocation[]>
   hostPromptTemplates?: readonly PromptTemplate[]
+  promptAllowlist?: readonly string[]
   hostEnv?: Record<string, string | undefined>
   trustOverride?: boolean
   loadUntrustedContextFiles?: boolean
@@ -84,11 +89,12 @@ export async function loadTrustedRuntimeResources(options: {
     const userContext = loadAgentContextFile(options.agentDir)
     if (userContext) contextFiles.push(userContext)
   }
+  const promptDir = join(options.agentDir, 'prompts')
   const userTemplates =
     options.hostPromptTemplates ??
     (isLocal
-      ? loadPromptTemplates([join(options.agentDir, 'prompts')]).templates
-      : [])
+      ? loadPromptTemplates([promptDir]).templates
+      : loadOwnerPromptTemplates(promptDir, options.promptAllowlist ?? []))
   for (const tpl of userTemplates) {
     templatesByName.set(tpl.name, tpl)
   }

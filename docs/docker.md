@@ -12,24 +12,37 @@ The first resolve records the sandbox instance for the session. When Vela observ
 
 On macOS the engine must already serve the configured socket and share the owner-allocated workspace. Files written there must be owned by the host user and writable from both sides. The group reported on the Mac can differ from the group seen in the Linux container.
 
-### Container environment variables
+### Owner environment reference
 
-The owner can set non-sensitive variables in `environments.<name>.env`. Docker is the default environment type. For example, this entry in the owner's `config.json` sets a literal mode and reads the region from the host when the environment opens.
+Define host capabilities in the owner's `~/.vela/config.json`. Each named environment selects what its sessions can use. This example shares a build mode and region, a proxied GitHub credential, one skill bundle, one host MCP server and two prompt templates. Docker is the default environment type.
 
 ```json
 {
+  "mcpServers": {
+    "docs": { "url": "https://docs.example.com/mcp" }
+  },
   "environments": {
     "build": {
+      "type": "docker",
       "image": "vela-base:local",
-      "env": { "BUILD_MODE": "test", "REGION": "$BUILD_REGION" }
+      "network": "on",
+      "env": { "BUILD_MODE": "test", "REGION": "$BUILD_REGION" },
+      "credentials": {
+        "GH_TOKEN": { "value": "$GH_TOKEN", "origins": ["https://api.github.com"] }
+      },
+      "skills": ["review"],
+      "mcp": ["docs"],
+      "prompts": ["plan", "release-notes"]
     }
   }
 }
 ```
 
-Use shell variable names and string values. An entire `$HOST_VAR` value requests a single host lookup. A missing variable prevents opening the environment, and an explicitly empty value is passed through. Container processes and Docker inspection can read these values. Use `credentials` for secrets. An `env` key cannot reuse a guest credential name or reference a host variable used by a credential. Vela reserves `HOME`, `TMPDIR`, and the HTTP, HTTPS, FTP, ALL and NO proxy variables (including lowercase forms).
+Editing an open environment's declaration requires an explicit owner restart. Stop the runtime that owns it and recreate the named container with the updated settings. Recreating the container preserves `/workspace` and resets container-local state. Existing sessions receive the `environment_reset` notice described above when they next observe the new instance.
 
-Editing an open environment's `env`, `skills`, `mcp`, or `prompts` declaration requires an explicit owner restart. Recreate the named container to apply a changed declaration or resolved variable value. The workspace survives recreation.
+### Container environment variables
+
+Use shell variable names and string values. An entire `$HOST_VAR` value requests a single host lookup. A missing variable prevents opening the environment, and an explicitly empty value is passed through. Container processes and Docker inspection can read these values. Use `credentials` for secrets. An `env` key cannot reuse a guest credential name or reference a host variable used by a credential. Vela reserves `HOME`, `TMPDIR`, and the HTTP, HTTPS, FTP, ALL and NO proxy variables (including lowercase forms).
 
 ### Sharing owner skills
 
@@ -38,6 +51,18 @@ Set `"skills": ["review", "release-notes"]` in the owner's `environments.<name>`
 Omitting `skills` or setting `"skills": []` disables owner skill sharing and leaves `/vela/skills` unmounted. Trusted workspace skills remain available in both cases. Only the owner environment configuration can select host bundles for sharing. Use lowercase letters, digits and single interior hyphens, up to 64 characters per name.
 
 Vela skips `.git` and `node_modules`, preserves executable helpers and rejects links leaving a bundle. Selected host bundles together may contain up to 1,024 files and 16 MiB. On refresh, Vela compares SHA-256 digests and republishes changed or damaged bundles. It stages the complete replacement outside the mount and uses atomic directory exchange when available. Otherwise, Node moves the previous directory aside, installs the replacement and restores the previous directory if installation fails. During the two renames the skill path can briefly be absent.
+
+### Sharing owner MCP servers
+
+`environments.<name>.mcp` selects exact names from `mcpServers` in the owner's `config.json`. Names accept ASCII letters, digits, `_` and `-`. An omitted or empty list attaches zero servers. With `network` set to `on` or `restricted`, Vela connects to the selected servers on the host. A stdio server starts in the owner directory (`agentDir`) by default and resolves its configured `cwd` relative to that directory. Under `restricted`, guest egress follows `allow`. Each selected host server has the capabilities of its host configuration.
+
+With `network` set to `off`, Vela skips all configured MCP connections, including stdio, and logs an `[mcp]` notice when the owner selected servers. Vela ignores `mcpServers` from the non-local workspace's `.vela/config.json` even when trusted. A workspace therefore cannot start a host process, select a host endpoint or override an owner server through MCP configuration.
+
+### Sharing owner prompt templates
+
+`environments.<name>.prompts` selects command names. For example, `"prompts": ["plan"]` makes `/plan release` expand `<agentDir>/prompts/plan.md` with `release` as its argument. The host reads the template as text and adds the expansion to the user message. The resolved file must stay inside the owner's prompts directory. Use individual names without wildcards, path separators, `..`, whitespace or NUL. An omitted or empty list shares zero owner template files.
+
+Trusted workspace templates are discovered independently, including `.vela/prompts/*.md`. A workspace template takes precedence over a same-named owner template. Explicit SDK `promptTemplates` supply the host template list when provided. The owner's `~/.vela/AGENTS.md` stays outside a non-local session's default context.
 
 ### Host credentials with networking on
 

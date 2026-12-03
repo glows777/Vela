@@ -38,8 +38,23 @@ const boundary = z.strictObject({
   skills: z
     .array(z.string().regex(skillNamePattern, 'invalid skill name'))
     .optional(),
-  mcp: names.optional(),
-  prompts: names.optional(),
+  mcp: z
+    .array(z.string().regex(/^[A-Za-z0-9_-]+$/u, 'invalid MCP server name'))
+    .optional(),
+  prompts: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine(
+          (name) =>
+            !/[*/\\\s]/u.test(name) &&
+            !name.includes('..') &&
+            !name.includes('\0'),
+          'invalid prompt template name',
+        ),
+    )
+    .optional(),
 })
 const dockerSpec = boundary.extend({
   type: z.literal('docker').default('docker'),
