@@ -6,6 +6,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- `environments.<name>.mcp` lets Docker sessions use named owner MCP servers with networking on or restricted. Offline sessions skip MCP connections, and workspace settings cannot start host MCP servers. ([#672](https://github.com/glows777/Vela/issues/672))
+- `environments.<name>.prompts` shares named owner prompt templates with Docker sessions through `/<name>`. Trusted workspace templates take precedence when names match. ([#672](https://github.com/glows777/Vela/issues/672))
 - Owners can share named skills with Docker sessions through `environments.<name>.skills`. The guest reads complete bundles at `/vela/skills/<name>`, and trusted workspace skills take precedence when names match. ([#672](https://github.com/glows777/Vela/issues/672))
 - Owners can pass non-sensitive variables into Docker environments with `environments.<name>.env`. Values can be literal strings or references to host variables. ([#672](https://github.com/glows777/Vela/issues/672))
 

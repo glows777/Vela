@@ -275,6 +275,7 @@ export function loadMcpServers(options: {
   trusted: boolean
   env: Env
   skipUserConfig?: boolean
+  allowedServers?: ReadonlySet<string>
 }): McpServersFile {
   const result: McpServersFile = { servers: {}, sources: {}, errors: [] }
   const failedUserServers = new Set<string>()
@@ -308,6 +309,7 @@ export function loadMcpServers(options: {
       continue
     }
     for (const [name, raw] of Object.entries(servers)) {
+      if (options.allowedServers && !options.allowedServers.has(name)) continue
       const existing = result.servers[name]
       if (
         isPlainObject(raw) &&
