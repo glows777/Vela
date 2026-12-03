@@ -44,7 +44,8 @@ export async function resolveSkillBundles(
           `Skill ${name} must be a directory inside the owner skills root`,
         )
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue // The allowlist can also select workspace skills.
+      // Omitting a missing owner bundle lets the provider prune its published copy.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
       throw error
     }
     const canonical = join(await realpath(agentDir), 'skills', name)

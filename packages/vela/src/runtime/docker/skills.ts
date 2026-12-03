@@ -16,9 +16,8 @@ import {
 } from '../skill-materializer.ts'
 import { ensureDockerDirectory } from './lifecycle.ts'
 
-// POSIX rename cannot replace a populated directory. Exchange both directory entries
-// in one filesystem operation, so guest readers always see a complete generation.
-const exchange = `import ctypes, os, sys
+// Linux and macOS expose a single-operation swap for populated directories.
+const exchangeScript = `import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 a, b = map(os.fsencode, sys.argv[1:])
 if sys.platform == 'darwin':
@@ -28,12 +27,23 @@ else:
 if status != 0:
     raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))`
 const invoke = promisify(execFile)
+async function exchangeDirectories(
+  staged: string,
+  dest: string,
+): Promise<void> {
+  await invoke(
+    '/usr/bin/python3',
+    ['-IS', '-c', exchangeScript, staged, dest],
+    { cwd: '/', env: {} },
+  )
+}
 
 export async function publishDockerSkills(
   directory: string,
   names: readonly string[],
   bundles: readonly SkillBundleSource[],
   signal?: AbortSignal,
+  exchange = exchangeDirectories,
 ): Promise<MaterializedSkillLocation[]> {
   signal?.throwIfAborted()
   for (const bundle of bundles)
@@ -62,11 +72,15 @@ export async function publishDockerSkills(
         baseDir,
         filePath: `${baseDir}/SKILL.md`,
       })
-      const [current] = await resolveSkillBundles(
-        directory,
-        [bundle.name],
-        signal,
-      )
+      let current: SkillBundleSource | undefined
+      try {
+        current = (
+          await resolveSkillBundles(directory, [bundle.name], signal)
+        )[0]
+      } catch {
+        // A damaged published copy can be replaced from the validated owner snapshot.
+        signal?.throwIfAborted()
+      }
       if (current?.digest === bundle.digest) continue
       const staged = join(work, bundle.name)
       await mkdir(staged, { mode: 0o700 })
@@ -92,22 +106,23 @@ export async function publishDockerSkills(
         await rename(staged, dest)
       } catch (error) {
         if (
-          !['EEXIST', 'ENOTEMPTY'].includes(
+          !['EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes(
             (error as NodeJS.ErrnoException).code ?? '',
           )
         )
           throw error
         try {
-          await invoke(
-            '/usr/bin/python3',
-            ['-IS', '-c', exchange, staged, dest],
-            { cwd: '/', env: {} },
-          )
-        } catch (cause) {
-          throw Error(
-            `Cannot atomically replace skill ${bundle.name}. Check the host filesystem's directory-exchange support and /usr/bin/python3.`,
-            { cause },
-          )
+          await exchange(staged, dest)
+        } catch {
+          signal?.throwIfAborted()
+          const backup = join(await mkdtemp(join(work, '.backup-')), 'previous')
+          await rename(dest, backup)
+          try {
+            await rename(staged, dest)
+          } catch (installError) {
+            await rename(backup, dest)
+            throw installError
+          }
         }
       }
     }

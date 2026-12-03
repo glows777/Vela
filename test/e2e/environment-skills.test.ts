@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { createFauxModel, fauxText, tempDir } from '@glows777/vela/testing'
 import { createLocalExecutionEnv } from '../../packages/vela/src/driver/execution/local.ts'
 import {
   createRuntime,
   EnvironmentRegistry,
+  type ExecutionEnv,
 } from '../../packages/vela/src/index.ts'
 import { createDockerRunner } from '../../packages/vela/src/runtime/docker/container.ts'
 import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
@@ -16,9 +17,62 @@ import { buildDockerGuest } from '../../scripts/build-docker-guest.ts'
 const image = process.env.VELA_TEST_DOCKER_IMAGE
 const skill = (name: string, description: string) =>
   `---\nname: ${name}\ndescription: ${description}\n---\nFollow ${description}\n`
+// The fixture exposes only its fresh workspace and the materialized file map.
+function fixtureEnv(cwd: string, mounted: Map<string, string>): ExecutionEnv {
+  const local = createLocalExecutionEnv({ cwd })
+  const missing = async () => ({
+    ok: false as const,
+    error: Object.assign(Error('Missing guest path'), {
+      code: 'not_found' as const,
+    }),
+  })
+  function inWorkspace<A extends unknown[], R>(
+    operation: (path: string, ...args: A) => Promise<R>,
+  ) {
+    return (path: string, ...args: A) => {
+      const absolute = resolve(cwd, path)
+      return absolute === cwd || absolute.startsWith(cwd + sep)
+        ? operation(absolute, ...args)
+        : missing()
+    }
+  }
+  const read = inWorkspace(local.readTextFile.bind(local))
+  return {
+    id: 'fixture',
+    cwd,
+    joinPath: local.joinPath.bind(local),
+    absolutePath: local.absolutePath.bind(local),
+    canonicalPath: inWorkspace(local.canonicalPath.bind(local)),
+    fileInfo: inWorkspace(local.fileInfo.bind(local)),
+    listDir: inWorkspace(local.listDir.bind(local)),
+    exists: async (path, signal) => {
+      if (mounted.has(path)) return { ok: true, value: true }
+      const result = await inWorkspace(local.exists.bind(local))(path, signal)
+      return !result.ok && result.error.code === 'not_found'
+        ? { ok: true, value: false }
+        : result
+    },
+    readTextFile: (path, signal) =>
+      mounted.has(path)
+        ? Promise.resolve({ ok: true, value: mounted.get(path)! })
+        : read(path, signal),
+    createDir: inWorkspace(local.createDir.bind(local)),
+    writeFile: inWorkspace(local.writeFile.bind(local)),
+    readBinaryFile: missing,
+    openBinaryReader: missing,
+    renameFile: missing,
+    remove: missing,
+    createTempFile: missing,
+    exec: async () => {
+      throw Error('Unexpected command in skill fixture')
+    },
+    cleanup: async () => {},
+  }
+}
+
 for (const backend of ['fixture', 'Docker'] as const) {
   test.skipIf(backend === 'Docker' && !image)(
-    `${backend} SDK skill listing, expansion and mount use the owner allowlist`,
+    `${backend} SDK lists and expands trusted workspace skills alongside allowlisted owner bundles`,
     async () => {
       const dir = tempDir()
       const agentDir = join(dir.path, 'owner')
@@ -51,12 +105,7 @@ for (const backend of ['fixture', 'Docker'] as const) {
               ...options,
               provider: {
                 async open() {
-                  const env = createLocalExecutionEnv({ cwd })
-                  const read = env.readTextFile.bind(env)
-                  env.readTextFile = (path, signal) =>
-                    mounted.has(path)
-                      ? Promise.resolve({ ok: true, value: mounted.get(path)! })
-                      : read(path, signal)
+                  const env = fixtureEnv(cwd, mounted)
                   return {
                     instanceId: 'fixture',
                     env,
@@ -121,15 +170,15 @@ for (const backend of ['fixture', 'Docker'] as const) {
           skill('shared', 'workspace shared'),
         )
         await put(
-          '.skills/blocked/SKILL.md',
-          skill('blocked', 'workspace blocked'),
+          '.skills/workspace-only/SKILL.md',
+          skill('workspace-only', 'workspace release checklist'),
         )
         await put(
           '.vela/config.json',
           JSON.stringify({
             skills: [join(agentDir, 'skills/private')],
             environments: {
-              dev: { ...dev, skills: ['private', 'blocked', 'sdk'] },
+              dev: { ...dev, skills: ['private', 'sdk'] },
             },
           }),
         )
@@ -137,7 +186,13 @@ for (const backend of ['fixture', 'Docker'] as const) {
           id: target.sessionId,
           location: target.location,
         })
-        const commands = ['review', 'shared', 'private', 'blocked', 'sdk']
+        const commands = [
+          'review',
+          'shared',
+          'workspace-only',
+          'private',
+          'sdk',
+        ]
         for (const name of commands) {
           await rt.prompt('work', { text: `/skill:${name} now` })
           await rt.waitForIdle('work')
@@ -146,11 +201,13 @@ for (const backend of ['fixture', 'Docker'] as const) {
         const prefix = model.calls[0]!.system
         expect(prefix).toContain('/vela/skills/review/SKILL.md')
         expect(prefix).toContain('workspace shared')
+        expect(
+          prefix.match(/<available_skills>[\s\S]*?<\/available_skills>/)?.[0],
+        ).toContain('workspace release checklist')
         for (const hidden of [
           agentDir,
           'owner shared',
           'owner private',
-          'workspace blocked',
           'SDK private',
         ])
           expect(prefix).not.toContain(hidden)
@@ -161,7 +218,10 @@ for (const backend of ['fixture', 'Docker'] as const) {
         expect(model.calls[1]!.lastUserText).toContain(
           'Follow workspace shared',
         )
-        for (let i = 2; i < commands.length; i++)
+        expect(model.calls[2]!.lastUserText).toContain(
+          'Follow workspace release checklist',
+        )
+        for (let i = 3; i < commands.length; i++)
           expect(model.calls[i]!.lastUserText).toBe(`/skill:${commands[i]} now`)
         const review = join(agentDir, 'skills', 'review')
         await writeFile(
@@ -200,12 +260,20 @@ for (const backend of ['fixture', 'Docker'] as const) {
         await rt.waitForIdle('work')
         expect(model.calls[6]?.lastUserText).toBe('/skill:review')
         expect(model.calls[6]?.system).not.toContain('/vela/skills/review')
-        if (backend === 'Docker')
-          expect(await env.exists('/vela/skills/review')).toEqual({
-            ok: true,
-            value: false,
-          })
-        else expect(mounted.has('/vela/skills/review/SKILL.md')).toBe(false)
+        if (backend === 'Docker') {
+          const entries = await env.listDir('/vela/skills')
+          expect(
+            entries.ok && entries.value.map((entry) => entry.name),
+          ).toEqual(['shared'])
+          // macOS Docker can cache a path lookup briefly after the bind directory lists the removal.
+          const deadline = Date.now() + 5000
+          let exists = await env.exists('/vela/skills/review')
+          while (exists.ok && exists.value && Date.now() < deadline) {
+            await Bun.sleep(50)
+            exists = await env.exists('/vela/skills/review')
+          }
+          expect(exists).toEqual({ ok: true, value: false })
+        } else expect(mounted.has('/vela/skills/review/SKILL.md')).toBe(false)
       } finally {
         await rt.dispose()
         if (backend === 'Docker') {

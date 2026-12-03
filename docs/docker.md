@@ -33,11 +33,11 @@ Editing an open environment's `env`, `skills`, `mcp`, or `prompts` declaration r
 
 ### Sharing owner skills
 
-Set `"skills": ["review", "release-notes"]` in the owner's `environments.<name>` entry. Vela looks up each name in `<agentDir>/skills/<name>/SKILL.md` and copies its bundle into a read-only Docker mount at `/vela/skills/<name>`. Both the model's skill listing and `/skill:<name>` use the guest path. A trusted workspace definition takes precedence for the same name. A name present only in the workspace can also appear in the allowlist.
+Set `"skills": ["review", "release-notes"]` in the owner's `environments.<name>` entry. Vela looks up each name in `<agentDir>/skills/<name>/SKILL.md` and copies its bundle into a read-only Docker mount at `/vela/skills/<name>`. Both the model's skill listing and `/skill:<name>` use the guest path. Trusted workspace skills are discovered independently of the owner list. Both the listing and slash expansion use the workspace definition when names match.
 
-Omitting `skills` keeps normal trusted workspace skill discovery and creates no skills mount. An empty list disables skills for that environment. With an explicit list, only listed names can be advertised or expanded. Workspace configuration and SDK skill paths cannot grant access to host files. Use lowercase letters, digits and single interior hyphens, up to 64 characters per name.
+Omitting `skills` or setting `"skills": []` disables owner skill sharing and leaves `/vela/skills` unmounted. Trusted workspace skills remain available in both cases. Only the owner environment configuration can select host bundles for sharing. Use lowercase letters, digits and single interior hyphens, up to 64 characters per name.
 
-Vela skips `.git` and `node_modules`, preserves executable helpers and rejects links leaving a bundle. Selected host bundles together may contain up to 1,024 files and 16 MiB. Resource refresh compares SHA-256 digests and publishes changed bundles atomically. Replacing an existing populated bundle requires `/usr/bin/python3` on the Docker host to invoke the Linux or macOS atomic directory exchange. Staging files stay in a sibling directory outside the mount.
+Vela skips `.git` and `node_modules`, preserves executable helpers and rejects links leaving a bundle. Selected host bundles together may contain up to 1,024 files and 16 MiB. On refresh, Vela compares SHA-256 digests and republishes changed or damaged bundles. It stages the complete replacement outside the mount and uses atomic directory exchange when available. Otherwise, Node moves the previous directory aside, installs the replacement and restores the previous directory if installation fails. During the two renames the skill path can briefly be absent.
 
 ### Host credentials with networking on
 

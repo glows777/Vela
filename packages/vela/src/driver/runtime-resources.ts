@@ -227,7 +227,7 @@ export async function loadTrustedRuntimeResources(options: {
         project.skillDirs,
       )
   for (const skill of loadedSkills) {
-    if (!allowed || allowed.has(skill.name)) skillsByName.set(skill.name, skill)
+    skillsByName.set(skill.name, skill)
   }
 
   const loadedTemplates = discovered

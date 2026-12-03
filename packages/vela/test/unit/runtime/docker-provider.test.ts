@@ -1,16 +1,65 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tempDir } from '@glows777/vela/testing'
 import { openDockerEnvironment } from '../../../src/runtime/docker/adapter.ts'
 import { createDockerProvider } from '../../../src/runtime/docker/provider.ts'
+import { publishDockerSkills } from '../../../src/runtime/docker/skills.ts'
 import { parseEnvironmentSpec } from '../../../src/runtime/environment-types.ts'
 import { resolveSkillBundles } from '../../../src/runtime/skill-materializer.ts'
 import {
   envInstanceId,
   type InternalExecutionEnv,
 } from '../../../src/shared/execution.ts'
+
+test('Node fallback replaces a complete bundle and restores the previous copy on installation failure', async () => {
+  const dir = tempDir()
+  const directory = join(dir.path, 'environment')
+  const source = join(dir.path, 'skills', 's')
+  const mount = join(directory, 'skills')
+  const published = join(mount, 's', 'SKILL.md')
+  try {
+    await mkdir(mount, { recursive: true })
+    await mkdir(source, { recursive: true })
+    const bundles = async (text: string) => {
+      await writeFile(join(source, 'SKILL.md'), text)
+      return resolveSkillBundles(dir.path, ['s'])
+    }
+    await publishDockerSkills(directory, ['s'], await bundles('first'))
+    let attempts = 0
+    const unavailable = async () => {
+      attempts++
+      throw Error('No native exchange')
+    }
+    await publishDockerSkills(
+      directory,
+      ['s'],
+      await bundles('second'),
+      undefined,
+      unavailable,
+    )
+    expect(attempts).toBe(1)
+    expect(await readFile(published, 'utf8')).toBe('second')
+    await expect(
+      publishDockerSkills(
+        directory,
+        ['s'],
+        await bundles('third'),
+        undefined,
+        async (staged: string) => {
+          await rm(staged, { recursive: true })
+          throw Error('No native exchange')
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(published, 'utf8')).toBe('second')
+    expect(await readdir(mount)).toEqual(['s'])
+    expect(await readdir(join(directory, 'skills-tmp'))).toEqual([])
+  } finally {
+    dir.cleanup()
+  }
+})
 
 const ownerTest = test.skipIf(
   !['linux', 'darwin'].includes(process.platform) ||
@@ -161,11 +210,25 @@ ownerTest(
       await writeFile(join(source, 'SKILL.md'), 'second')
       const update = publish()
       for (let i = 0; i < 32; i++) {
-        expect(['first', 'second']).toContain(await readFile(published, 'utf8'))
-        expect(await readdir(skillsMount.Source)).toEqual(['s'])
+        try {
+          expect(['first', 'second']).toContain(
+            await readFile(published, 'utf8'),
+          )
+        } catch (error) {
+          // The Node fallback briefly moves the old directory outside the mount.
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+        expect(
+          (await readdir(skillsMount.Source)).filter((name) => name !== 's'),
+        ).toEqual([])
       }
       await update
       expect(await readFile(published, 'utf8')).toBe('second')
+      await rm(published)
+      await writeFile(join(skillsMount.Source, 's', 'obsolete'), 'damaged copy')
+      await publish()
+      expect(await readFile(published, 'utf8')).toBe('second')
+      expect(await readdir(dirname(published))).toEqual(['SKILL.md'])
       await first.materializeSkills!([])
       expect(await readdir(skillsMount.Source)).toEqual([])
       expect(createdEnv).toEqual([
