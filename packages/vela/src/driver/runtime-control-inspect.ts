@@ -329,6 +329,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
               let bg = state.sessionBackgrounds.get(sessionId)
               if (!bg) {
                 bg = createRuntimeBackgroundController({
+                  environments: state.options.environments,
                   db: state.db,
                   sessionId,
                   runId: randomUUID(),
@@ -564,6 +565,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         let bg = state.sessionBackgrounds.get(sessionId)
         if (!bg) {
           bg = createRuntimeBackgroundController({
+            environments: state.options.environments,
             db: state.db,
             sessionId,
             runId: randomUUID(),

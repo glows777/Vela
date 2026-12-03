@@ -294,6 +294,7 @@ export function createVelaAgentDriver(
       let bgController = state.sessionBackgrounds.get(request.sessionId)
       if (!bgController) {
         bgController = createRuntimeBackgroundController({
+          environments: options.environments,
           db: options.db,
           sessionId: request.sessionId,
           runId: request.runId,

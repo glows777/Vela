@@ -1,4 +1,5 @@
 import { posix } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { ExecutionEnv, ExecutionLocation } from '../shared/execution.ts'
 import {
   createDockerProvider,
@@ -128,6 +129,18 @@ export class EnvironmentRegistry {
     })
   }
 
+  /** @internal Watch only the original instance. This never opens a replacement sandbox. */
+  watchInstanceRemoval(environment: string) {
+    const pending = this.opened.get(environment)
+    if (!pending) return
+    return async (signal: AbortSignal) => {
+      const handle = await pending
+      // Docker may close exec while the dying container is still inspectable.
+      while ((await handle.status(signal)) !== 'missing')
+        await delay(200, undefined, { signal })
+    }
+  }
+
   hasDockerEnvironments(): boolean {
     return Object.keys(this.definitions).length > 0
   }
@@ -204,12 +217,12 @@ export class EnvironmentRegistry {
             if (this.opened.get(name) === cached) this.opened.delete(name)
           }
           if (handle) {
-            const alive = await handle.isAlive()
+            const status = await handle.status()
             if (this.disposed)
               throw Error('EnvironmentRegistry has been disposed')
             // If invalidated or replaced while the probe was in flight, re-resolve.
             if (this.opened.get(name) !== cached) continue
-            if (alive) return handle.scopeToCwd(normalizedCwd)
+            if (status === 'running') return handle.scopeToCwd(normalizedCwd)
             this.opened.delete(name)
             await this.trackCleanup(handle.cleanup(), false)
           }
