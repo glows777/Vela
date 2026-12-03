@@ -24,10 +24,12 @@ for (const timing of [
   'during tool execution',
   'after reopening the database',
   'after an out-of-turn resolve',
+  'after its background transport closes',
 ] as const) {
   test(`session observes a replacement sandbox ${timing}`, async () => {
     const dir = tempDir()
     const agentDir = join(dir.path, 'owner')
+    const transportClosed = Promise.withResolvers<void>()
     let generation = 1,
       discoveries = 0
     const model = createFauxModel({
@@ -74,12 +76,21 @@ for (const timing of [
               env.exec = async (command, options, signal) => {
                 if (command === 'long fixture') {
                   await new Promise<void>((resolve) => {
+                    if (timing === 'after its background transport closes')
+                      void transportClosed.promise.then(resolve)
                     if (signal?.aborted) resolve()
                     else
                       signal?.addEventListener('abort', () => resolve(), {
                         once: true,
                       })
                   })
+                  if (generation !== Number(id) && !signal?.aborted)
+                    return {
+                      ok: false,
+                      error: Object.assign(Error('Transport closed'), {
+                        code: 'unavailable' as const,
+                      }),
+                    }
                 } else
                   options?.onOutput?.(`generation ${id}`, signal, {
                     stream: 'stdout',
@@ -134,6 +145,21 @@ for (const timing of [
         expect(identity()).toEqual({ environment: 'box', instanceId: '1' })
         const before = discoveries
         if (timing !== 'during tool execution') generation++
+        if (timing === 'after its background transport closes') {
+          transportClosed.resolve()
+          const status = () =>
+            db.get<{ status: string }>('SELECT status FROM background_jobs')
+              ?.status
+          const deadline = Date.now() + 2000
+          while (status() === 'running' && Date.now() < deadline)
+            await Bun.sleep(5)
+          expect(status()).toBe('interrupted')
+          expect(
+            db.get<{ n: number }>(
+              "SELECT count(*) AS n FROM inbox_events WHERE source = 'job'",
+            )?.n,
+          ).toBe(0)
+        }
         if (timing === 'after an out-of-turn resolve') {
           await rt.sessions.execBash('build', 'report generation')
           expect(identity().instanceId).toBe('2')
