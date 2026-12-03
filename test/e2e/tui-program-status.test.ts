@@ -8,6 +8,7 @@ import {
 } from 'bun:test'
 import { join, resolve } from 'node:path'
 import {
+  getDaemonStatus,
   startDaemonServer,
   stopDaemon,
 } from '../../packages/vela/src/daemon/index.ts'
@@ -285,7 +286,212 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
-  'daemon disconnect updates an active session status to error and still clears on exit',
+  'a restarted daemon restores the same TUI, its draft and its model override',
+  async () => {
+    const options = {
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: { PATH: process.env.PATH },
+      registerSignalHandlers: false,
+    }
+    const first = await startDaemonServer(options)
+    const pane = launch([
+      '--session',
+      'restart-draft',
+      '--thinking',
+      'low',
+      '--tools',
+      'read',
+    ])
+    await pane.waitFor('mock/mock-model')
+    pane.write('/thinking high\r')
+    await pane.waitFor('mock/mock-model · high')
+    pane.write('read a.txt')
+    await first.close()
+    await pane.waitFor('Disconnected from Vela daemon')
+    pane.write('\r')
+    const second = await startDaemonServer(options)
+    try {
+      await pane.waitFor('Reconnected to Vela daemon')
+      const restored = await second.runtime.sessions.inspect('restart-draft')
+      expect(restored.modelInfo?.id).toBe('mock-model')
+      expect(restored.thinkingLevel).toBe('high')
+      expect(restored.activeTools).toEqual(['read'])
+      expect(
+        (
+          await second.runtime.events.list({ sessionId: 'restart-draft' })
+        ).filter((e) => e.type === 'run_started'),
+      ).toHaveLength(0)
+      pane.write('\r')
+      await pane.waitFor('read 1 file')
+    } finally {
+      await second.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a pane catches up a completed reply and can stop the current run',
+  async () => {
+    const id = 'active-reconnect'
+    const options = {
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: {},
+      registerSignalHandlers: false,
+      defaultModel: createFauxModel({
+        responses: [
+          fauxText('Reply committed offline'),
+          fauxHang('Waiting for interrupt'),
+        ],
+      }),
+    }
+    const first = await startDaemonServer(options)
+    const pane = await openPane(id)
+    await first.close()
+    await pane.waitFor('Could not reconnect:')
+    const second = await startDaemonServer(options)
+    try {
+      await second.runtime.prompt(id, { text: 'Finish while offline' })
+      await second.runtime.waitForIdle(id)
+      const streaming = Promise.withResolvers<void>()
+      const off = second.runtime.events.subscribeDeltas(() =>
+        streaming.resolve(),
+      )
+      await second.runtime.prompt(id, { text: 'Keep running' })
+      await streaming.promise
+      off()
+      const from = pane.output().length
+      pane.write('/reconnect\r')
+      await pane.waitFor('Reconnected to Vela daemon', from)
+      await pane.waitFor('Reply committed offline', from)
+      await pane.waitFor(report('working'), from)
+      pane.write('\x1b')
+      await pane.waitFor(report('idle'), from)
+      await second.runtime.waitForIdle(id)
+      expect((await second.runtime.sessions.status(id)).activeRunId).toBeNull()
+    } finally {
+      await second.close()
+    }
+  },
+)
+
+for (const scenario of ['unaccepted', 'accepted', 'unaccepted attachment']) {
+  const accepted = scenario === 'accepted'
+  const withImage = scenario === 'unaccepted attachment'
+  test.skipIf(process.platform === 'win32')(
+    `lost submit reply: ${scenario}`,
+    async () => {
+      const options = {
+        agentDir: join(sandbox.path, '.vela'),
+        hostEnv: {},
+        registerSignalHandlers: false,
+        defaultModel: createFauxModel({
+          responses: [fauxText('Recovered reply'), fauxText('New draft reply')],
+        }),
+      }
+      const first = await startDaemonServer(options)
+      const id = 'lost-submit'
+      const received =
+        Promise.withResolvers<Parameters<typeof first.runtime.prompt>[1]>()
+      const release = Promise.withResolvers<void>()
+      const prompt = first.runtime.prompt
+      // Hold the acknowledgement at the daemon boundary. A queued input can exist before any transcript entry.
+      spyOn(first.runtime, 'prompt').mockImplementationOnce(
+        async (sid, input) => {
+          const result = accepted
+            ? await prompt(sid, { ...input, wake: false })
+            : undefined
+          received.resolve(input)
+          await release.promise
+          if (!result) throw new Error('Stopped before accepting input')
+          return result
+        },
+      )
+      try {
+        const pane = withImage
+          ? launch(
+              [
+                '--session',
+                id,
+                `@${resolve(import.meta.dir, '../fixtures/images/blue.png')}`,
+                'Original submission',
+              ],
+              '',
+            )
+          : await openPane(id)
+        if (!withImage) pane.write('Original submission\r')
+        const input = await received.promise
+        if (withImage)
+          expect(input.attachments?.[0]?.mimeType).toBe('image/png')
+        expect(
+          await first.runtime.sessions.messages({ sessionId: id }),
+        ).toMatchObject({ messages: [] })
+        await first.close()
+        await pane.waitFor('Disconnected from Vela daemon')
+        if (accepted) pane.write('A newer draft')
+        const second = await startDaemonServer(options)
+        try {
+          await pane.waitFor('Reconnected to Vela daemon')
+          if (accepted) await pane.waitFor('Steering: Original submission')
+          else await pane.waitFor('Restored it to the editor')
+          if (withImage) {
+            await pane.waitFor('Reattach the original image')
+            expect(
+              (await second.runtime.sessions.messages({ sessionId: id }))
+                .messages,
+            ).toHaveLength(0)
+            return
+          }
+          await second.runtime.waitForIdle(id)
+          pane.write('\r')
+          await pane.waitFor('Recovered reply')
+          await second.runtime.waitForIdle(id)
+          const messages = (
+            await second.runtime.sessions.messages({ sessionId: id })
+          ).messages
+          const userText = messages
+            .filter((m) => m.role === 'user')
+            .map((m) => m.text)
+            .join('\n')
+          expect(userText.match(/Original submission/g)).toHaveLength(1)
+          if (accepted) expect(userText.match(/A newer draft/g)).toHaveLength(1)
+        } finally {
+          await second.close()
+        }
+      } finally {
+        release.resolve()
+        await first.close()
+      }
+    },
+  )
+}
+
+test.skipIf(process.platform === 'win32')(
+  'an incompatible daemon survives automatic and manual reconnect',
+  async () => {
+    const options = {
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: {},
+      registerSignalHandlers: false,
+    }
+    const first = await startDaemonServer(options)
+    const pane = launch(['--session', 'version-check'])
+    await pane.waitFor('mock/mock-model')
+    await first.close()
+    const second = await startDaemonServer({ ...options, appVersion: '99.0.0' })
+    try {
+      await pane.waitFor('vela --session version-check')
+      const from = pane.output().length
+      pane.write('/reconnect\r')
+      await pane.waitFor('version mismatch', from)
+      expect((await getDaemonStatus(options)).appVersion).toBe('99.0.0')
+    } finally {
+      await second.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'daemon disconnect reports error and permits the /quit already in the editor',
   async () => {
     const daemon = await startDaemonServer({
       agentDir: join(sandbox.path, '.vela'),
@@ -301,12 +507,14 @@ test.skipIf(process.platform === 'win32')(
       pane.write('Start before disconnect\r')
       await pane.waitFor(report('working'))
       await pane.waitFor('Holding before disconnect')
+      pane.write('/quit')
+      await pane.waitFor('/quit')
       const from = pane.output().length
       await daemon.close()
       closed = true
       await pane.waitFor('Disconnected from Vela daemon', from)
       await pane.waitFor(report('error'), from)
-      pane.write('\x04')
+      pane.write('\r')
       await pane.waitFor(report('clear'), from)
       expect(await pane.exited).toBe(0)
     } finally {

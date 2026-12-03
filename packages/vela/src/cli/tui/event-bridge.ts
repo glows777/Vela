@@ -96,6 +96,8 @@ export function handleRuntimeEventForTui(
   host: InteractiveEventHost,
   event: RuntimeEvent,
   activeSessionId: string,
+  recoverAssistant = false,
+  replay = false,
 ): void {
   if (event.sessionId !== activeSessionId) return
   switch (event.type) {
@@ -113,6 +115,7 @@ export function handleRuntimeEventForTui(
           : undefined
         host.log.renderMessage(msg, false, custom)
       } else if (msg.role === 'assistant') {
+        if (recoverAssistant) host.log.recoverAssistant(msg)
         host.log.nextMessage()
       }
       break
@@ -177,7 +180,7 @@ export function handleRuntimeEventForTui(
       break
     case 'approval_requested':
       host.statusLine.stop()
-      host.onApprovalRequested?.(event)
+      if (!replay) host.onApprovalRequested?.(event)
       break
     case 'run_finished': {
       host.log.endTurn()
@@ -196,7 +199,7 @@ export function handleRuntimeEventForTui(
           'error',
         )
       }
-      host.onRunFinished(event)
+      if (!replay) host.onRunFinished(event)
       break
     }
   }
@@ -212,10 +215,10 @@ export function handleRuntimeDeltaForTui(
 ): void {
   if (delta.sessionId !== activeSessionId) return
   if (delta.type === 'thinking_delta') {
-    host.log.appendThinking(delta.delta)
+    host.log.appendThinking(delta.delta, delta.contentIndex)
     host.statusLine.set('Thinking…')
   } else if (delta.type === 'text_delta') {
-    host.log.appendText(delta.delta)
+    host.log.appendText(delta.delta, delta.contentIndex)
     host.statusLine.set('Answering…')
   } else if (delta.type === 'toolcall_end') {
     host.log.addTool(

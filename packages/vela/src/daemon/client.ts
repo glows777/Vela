@@ -7,6 +7,7 @@ import type {
   StreamDeltaListener,
 } from '../runtime/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
+import { cliRecoveryReaders, daemonInstances } from './cli-recovery.ts'
 import {
   type DaemonCommandOverride,
   ensureDaemonRunning,
@@ -121,6 +122,7 @@ export async function connectRuntime(
         `Daemon app version mismatch at ${paths.socketPath}: expected ${options.appVersion}, got ${hello.appVersion}`,
       )
     }
+    daemonInstances.set(runtime, hello.instanceId)
     return runtime
   } catch (error) {
     await runtime.dispose().catch(() => {})
@@ -655,6 +657,9 @@ function createSocketRuntimeClient(
       socket.destroy()
     },
   }
+  cliRecoveryReaders.set(runtime, (sessionId, keys) =>
+    rpc('cli.recovery', { sessionId, keys }),
+  )
   return {
     runtime,
     verifyHello: () => rpc<DaemonHello>('daemon.hello'),

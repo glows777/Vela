@@ -37,6 +37,7 @@ export class ChatLog {
   private lastAnswer?: AssistantMessage
   /** Thinking of the assistant message being written, inside the fold */
   private thinking?: AssistantMessage
+  private readonly streamed = new Map<number, AssistantMessage>()
   private turnsExpanded = false
   /** `!` output the user can expand on its own, outside any turn's fold */
   private bashExpanded = false
@@ -50,6 +51,7 @@ export class ChatLog {
     for (const turn of this.turns) turn.stop()
     this.container.clear()
     this.tools.clear()
+    this.streamed.clear()
     this.allTools.length = 0
     this.allAssistant.length = 0
     this.allBash.length = 0
@@ -125,14 +127,44 @@ export class ChatLog {
 
   // ---------------------------------------------------------------- The turn
 
-  appendThinking(delta: string): void {
+  appendThinking(delta: string, index = 0): void {
     this.currentTurn().startThinking()
-    this.thinkingText().appendThinking(delta)
+    const block = this.thinkingText()
+    this.streamed.set(index, block)
+    block.appendThinking(delta)
   }
 
-  appendText(delta: string): void {
+  appendText(delta: string, index = 0): void {
     this.turn?.stopThinking()
-    this.answerText().appendText(delta)
+    const block = this.answerText()
+    this.streamed.set(index, block)
+    block.appendText(delta)
+  }
+
+  /** A committed reply can span two sockets. Fill its existing blocks from the durable message. */
+  recoverAssistant(
+    message: Extract<ModelMessage, { role: 'assistant' }>,
+  ): void {
+    const parts =
+      typeof message.content === 'string'
+        ? [{ type: 'text' as const, text: message.content }]
+        : message.content
+    const contents = new Map<AssistantMessage, string>()
+    for (const [index, part] of parts.entries()) {
+      if (part.type === 'tool_call') {
+        if (!this.hasTool(part.toolCallId))
+          this.addTool(part.toolCallId, part.toolName, part.input)
+      } else if (part.type === 'text' || part.type === 'thinking') {
+        const thinking = part.type === 'thinking'
+        if (thinking) this.currentTurn().noteThought()
+        const block =
+          this.streamed.get(index) ??
+          (thinking ? this.thinkingText() : this.answerText())
+        const text = (contents.get(block) ?? '') + part.text
+        contents.set(block, text)
+        block.replaceContent(text, thinking)
+      }
+    }
   }
 
   /** The request behind the streaming text failed: that text stays, marked, and a retry starts anew. */
@@ -143,6 +175,7 @@ export class ChatLog {
 
   /** A new assistant message: the previous one's thinking and answer references end here. */
   nextMessage(): void {
+    this.streamed.clear()
     this.turn?.stopThinking()
     this.thinking = undefined
     this.answer = undefined
@@ -150,6 +183,7 @@ export class ChatLog {
 
   /** The prompt's run is over: settle its fold. A turn that left no answer stays open. */
   endTurn(): void {
+    this.streamed.clear()
     const turn = this.turn
     this.turn = undefined
     const answered = this.lastAnswer?.hasText ?? false

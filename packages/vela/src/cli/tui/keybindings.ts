@@ -20,6 +20,7 @@ import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveKeyHost {
   readonly runtime: VelaRuntime
+  submissionPaused?(): boolean
   readonly editor: VelaEditor
   readonly log: ChatLog
   readonly options: InteractiveOptions
@@ -49,6 +50,7 @@ export function wireInteractiveKeys(
   editor.onSubmit = submit
   let bashMode = false
   editor.onChange = (text) => {
+    editor.pauseSubmission(!!host.submissionPaused?.(), text)
     const next = text.trimStart().startsWith('!')
     if (next === bashMode) return
     bashMode = next

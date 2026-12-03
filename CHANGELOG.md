@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Open terminal sessions reconnect after a daemon restart, preserve editor drafts and catch up on missed replies. Use `/reconnect` to start a stopped daemon from the same window. ([#629](https://github.com/glows777/Vela/issues/629))
+
 ## [0.9.3] - 2026-12-02
 
 ### Added

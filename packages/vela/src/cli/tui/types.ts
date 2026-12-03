@@ -2,6 +2,7 @@ import type { Terminal } from '@earendil-works/pi-tui'
 import type { ImageContent, LoginOptions } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
+import type { openReconnectSocket } from '../tui-connection.ts'
 
 export type LogLevel = 'info' | 'warning' | 'error'
 
@@ -32,7 +33,7 @@ export interface InteractiveOptions {
     },
   ) => Promise<boolean> | boolean
   /** Called before exit */
-  onExit: () => Promise<void>
+  onExit: (runtime: VelaRuntime) => Promise<void>
   /** Fake terminal for tests; defaults to the real terminal */
   terminal?: Terminal
   /** Attach the logger: warn / error show in the chat log */
@@ -65,5 +66,6 @@ export interface InteractiveOptions {
   /** Transient caller provider credentials for model discovery in TUI (`/model` / Ctrl+P). */
   modelEnv?: Record<string, string>
   onConfigured?: () => void
+  reconnect?: ReturnType<typeof openReconnectSocket>
   registerDisconnectHandler?: (handler: (error: Error) => void) => () => void
 }

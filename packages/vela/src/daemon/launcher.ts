@@ -289,6 +289,7 @@ async function waitForDaemonExit(
  */
 export async function ensureDaemonRunning(
   options: DaemonLifecycleOptions = {},
+  replaceMismatch = true,
 ): Promise<DaemonHello> {
   // vela-boundary: allow
   const rawHostEnv = options.hostEnv ?? process.env
@@ -394,6 +395,11 @@ export async function ensureDaemonRunning(
     if (secondEndpoint) {
       const targetSocketPath = secondEndpoint.socketPath
       const secondCheck = secondEndpoint.hello
+      if (!replaceMismatch) {
+        throw new Error(
+          `Daemon version mismatch at ${targetSocketPath}: expected app ${expectedApp} protocol ${expectedProto}, got app ${secondCheck.appVersion} protocol ${secondCheck.protocolVersion}`,
+        )
+      }
       const pidRecord = readPidRecord(paths.pidPath)
       const target = {
         pid: secondCheck.pid ?? pidRecord?.pid,

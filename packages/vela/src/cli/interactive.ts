@@ -15,7 +15,6 @@ import {
   type ImageContent,
   type SessionEntry,
 } from '../driver/index.ts'
-import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { createCliDispatcher } from './dispatcher.ts'
 import type { CliSessionClient } from './runtime-client.ts'
 import { formatContextFileList, headerSessionLabel } from './status-display.ts'
@@ -32,8 +31,6 @@ import { commandCompletions, HOTKEYS } from './tui/commands.ts'
 import { errorMessage, oneLine } from './tui/components.ts'
 import { keyLabel, VelaEditor } from './tui/editor.ts'
 import {
-  handleRuntimeDeltaForTui,
-  handleRuntimeEventForTui,
   type InteractiveEventHost,
   renderSessionBranchHistory,
 } from './tui/event-bridge.ts'
@@ -55,6 +52,10 @@ import {
 import { readHideThinkingBlock } from './tui/preferences.ts'
 import { TerminalProgramStatus } from './tui/program-status.ts'
 import {
+  connectInteractiveView,
+  handleConnectionInput,
+} from './tui/reconnect.ts'
+import {
   pickSavedSessionInTui,
   prepareInteractiveSession,
 } from './tui/session-open.ts'
@@ -63,6 +64,7 @@ import { StatusLine } from './tui/status-line.ts'
 import { registerInteractiveSignalHandlers } from './tui/terminal-signals.ts'
 import { editorTheme, theme } from './tui/theme.ts'
 import type { InteractiveOptions, LogLevel } from './tui/types.ts'
+import type { TuiConnection } from './tui-connection.ts'
 
 export type { InteractiveOptions } from './tui/types.ts'
 
@@ -100,7 +102,10 @@ export class InteractiveMode {
   setupSummary?: string
   readonly tui: TuiAltScreen
   private readonly programStatus: TerminalProgramStatus
-  private readonly runtime: VelaRuntime
+  private readonly connection: TuiConnection
+  private get runtime() {
+    return this.connection.runtime
+  }
   private readonly options: InteractiveOptions
   private fdPath?: string
   private refreshCompletion?: () => void
@@ -136,7 +141,6 @@ export class InteractiveMode {
 
   constructor(options: InteractiveOptions) {
     this.options = options
-    this.runtime = options.runtime
     this.footer = new Footer(options.cwd, () => this.session)
     this.tui = createInteractiveTui(
       options.terminal ?? new ProcessTerminal(),
@@ -144,10 +148,31 @@ export class InteractiveMode {
       this.editorArea,
       this.footer,
     )
-    this.programStatus = new TerminalProgramStatus(this.tui, this.runtime)
+    this.programStatus = new TerminalProgramStatus(this.tui, options.runtime)
     this.editor = new VelaEditor(this.tui, editorTheme, { paddingX: 1 })
-    this.dispatch = createCliDispatcher(this.runtime)
+    this.dispatch = createCliDispatcher(options.runtime)
     this.statusLine = new StatusLine(this.tui, this.status)
+    this.connection = connectInteractiveView({
+      runtime: options.runtime,
+      open: options.reconnect,
+      host: this.eventHost(),
+      editor: this.editor,
+      programStatus: this.programStatus,
+      bashListeners: this.bashOutputListeners,
+      session: () => this.session,
+      resetDialogs: () => {
+        this.waitingRunId = undefined
+        this.sessionDialogAbort.abort()
+        this.sessionDialogAbort = new AbortController()
+      },
+      setWaitingRun: (id) => {
+        this.waitingRunId = id
+      },
+      refreshView: () => {
+        this.updatePending()
+        this.updateBorder()
+      },
+    })
     for (const child of [
       this.banner,
       this.log.container,
@@ -216,45 +241,18 @@ export class InteractiveMode {
     const { runtime, options } = this
     this.tui.start()
     this.tui.setFocus(this.editor)
-    this.captureLogs()
+    this.restoreLogs = captureCliLogs((text, level) =>
+      this.addNotice(text, level),
+    )
     this.registerSignalHandlers()
     this.programStatus.start()
     options.attachLogger?.((level, message) => this.addNotice(message, level))
 
-    const host = this.eventHost()
-    const unsubEvents = runtime.events.subscribe((event) => {
-      if (!this.session) return
-      this.programStatus.handleEvent(event)
-      handleRuntimeEventForTui(host, event, this.session.id)
-    })
-    const unsubDeltas = runtime.events.subscribeDeltas((delta) => {
-      if (!this.session) return
-      handleRuntimeDeltaForTui(
-        host,
-        delta,
-        this.session.id,
-        this.bashOutputListeners,
-      )
-    })
-    this.cleanups.push(unsubEvents, unsubDeltas)
-    if (options.registerDisconnectHandler) {
-      this.cleanups.push(
-        options.registerDisconnectHandler((err) => {
-          if (this.shuttingDown) return
-          this.waitingRunId = undefined
-          this.sessionDialogAbort.abort()
-          this.sessionDialogAbort = new AbortController()
-          this.session?.markDisconnected()
-          this.statusLine.stop()
-          this.programStatus.markDisconnected()
-          this.addNotice(
-            `Disconnected from Vela daemon: ${errorMessage(err)}`,
-            'error',
-          )
-          this.tui.requestRender()
-        }),
-      )
-    }
+    this.connection.subscribe()
+    const unsubscribe = options.registerDisconnectHandler?.(
+      this.connection.disconnected,
+    )
+    if (unsubscribe) this.cleanups.push(unsubscribe)
 
     let sessionId = options.sessionId
     let resume = options.resume
@@ -344,6 +342,7 @@ export class InteractiveMode {
   }
 
   private async openSession(id: string, resume: boolean, startup = false) {
+    const displaySession = await this.connection.prepareSession(id)
     const { session, inspection, resumed, resumeFailure, setupNext } =
       await prepareInteractiveSession(
         this.runtime,
@@ -356,6 +355,8 @@ export class InteractiveMode {
     this.sessionDialogAbort.abort()
     this.sessionDialogAbort = new AbortController()
     this.session = session
+    displaySession()
+    session.trackSubmissions = !!this.options.reconnect
     this.programStatus.showSession(session.id)
     this.resetChat()
     if (resumeFailure) {
@@ -525,9 +526,13 @@ export class InteractiveMode {
   }
 
   private setupKeys(): void {
+    const mode = this
     wireInteractiveKeys(
       {
-        runtime: this.runtime,
+        get runtime() {
+          return mode.runtime
+        },
+        submissionPaused: () => this.connection.offline,
         editor: this.editor,
         log: this.log,
         options: this.options,
@@ -579,6 +584,7 @@ export class InteractiveMode {
   }
 
   async submit(raw: string, images?: ImageContent[]): Promise<void> {
+    if (handleConnectionInput(this.connection, this.editor, raw)) return
     await submitInteractiveInput(
       {
         runtime: this.runtime,
@@ -746,12 +752,6 @@ export class InteractiveMode {
     )
   }
 
-  private captureLogs(): void {
-    this.restoreLogs = captureCliLogs((text, level) =>
-      this.addNotice(text, level),
-    )
-  }
-
   private registerSignalHandlers(): void {
     registerInteractiveSignalHandlers({
       hasCustomTerminal: Boolean(this.options.terminal),
@@ -773,13 +773,14 @@ export class InteractiveMode {
   async shutdown(options: { fromSignal?: boolean } = {}): Promise<void> {
     if (this.shuttingDown) return
     this.shuttingDown = true
+    this.connection.stop()
     this.setupAbort.abort()
     this.sessionDialogAbort.abort()
     this.statusLine.stop()
     try {
       if (!options.fromSignal) this.restoreTerminal()
       this.session?.dispose()
-      await this.options.onExit()
+      await this.options.onExit(this.runtime)
     } finally {
       if (this.clipboardDir)
         rmSync(this.clipboardDir, { recursive: true, force: true })
