@@ -833,6 +833,9 @@ test('connectRuntime upgrades live legacy daemon and rejects insecure fallback d
   const longDir = join(shortBase, 'l'.repeat(110))
   mkdirSync(longDir, { recursive: true, mode: 0o700 })
   const newPaths = resolveDaemonPaths(longDir)
+  cleanupTasks.unshift(() => {
+    expect(existsSync(newPaths.socketPath)).toBe(false)
+  })
   const legacySock = legacyFallbackSocketPath(longDir)!
   cleanupTasks.push(() => rmSync(legacySock, { force: true }))
 
