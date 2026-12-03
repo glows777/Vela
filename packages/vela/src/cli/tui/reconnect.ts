@@ -88,7 +88,14 @@ export function connectInteractiveView(options: {
       })
     },
     notice: (text) => host.addNotice(text),
-    restoreDraft: (text, uncertain) => {
+    restoreDraft: ({ text, imageCount }, uncertain) => {
+      if (imageCount) {
+        host.addNotice(
+          `Reattach the original ${imageCount === 1 ? 'image' : 'images'} before retrying. To send the image data again, reopen this session with the original @file arguments.`,
+          'warning',
+        )
+      }
+      if (!text) return
       if (uncertain || editor.getText()) {
         editor.addToHistory(text)
         host.addNotice(

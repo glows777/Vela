@@ -83,6 +83,8 @@ Local CLI sessions connect over `<VELA_DIR>/vela.sock` to a resident single-writ
 
 If the connection drops, the interactive CLI keeps the current session and editor draft open and briefly retries the existing socket. Once the daemon returns, missed replies appear in the transcript and you can submit again. If the daemon stays offline, use `/reconnect` to start it from the same window. With a draft in the editor, add `/reconnect` on a separate last line and press Enter to keep the draft. If the new daemon belongs to another Vela version, reopen the saved session with `vela --session <id>` using the matching CLI.
 
+If a submission loses its acknowledgement, the CLI checks whether the daemon received it. When a recovered draft included images, the notice prompts you to reopen the session with the original `@file` arguments to attach the image data again.
+
 - `vela daemon start`: ensures the daemon is running and prints its PID and socket path.
 - `vela daemon status`: prints whether the daemon is running, its PID, app version, and socket path.
 - `vela daemon stop`: stops the daemon cleanly and reaps any active background jobs.

@@ -48,7 +48,7 @@ for pair in "a:A:low" "b:B:high"; do
   grep -Fq "mock/mock-model · $thinking" "$evidence/pane-$id.txt"
 done
 "$helper" run "$run" deliberate-stop daemon stop
-wait_for "$pane_b" 'Run /reconnect'
+wait_for "$pane_b" 'Could not reconnect:'
 "$helper" run "$run" offline-status daemon status
 grep -Fq 'daemon stopped' "$evidence/offline-status.stdout"
 # Bracketed paste inserts a literal newline before the command.

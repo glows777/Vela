@@ -6,7 +6,7 @@ import { getAppVersion } from '../daemon/protocol.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from '../runtime/events.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { errorMessage } from './error.ts'
-import type { CliSessionClient } from './runtime-client.ts'
+import type { CliSessionClient, SubmissionDraft } from './runtime-client.ts'
 
 export function openReconnectSocket(
   agentDir: string,
@@ -32,7 +32,7 @@ interface ConnectionHost {
   offline(): void
   restored(): void
   notice(message: string): void
-  restoreDraft(text: string, uncertain: boolean): void
+  restoreDraft(draft: SubmissionDraft, uncertain: boolean): void
 }
 
 /** Owns the socket subscriptions and replay cursor for the session displayed in one terminal. */

@@ -347,7 +347,7 @@ test.skipIf(process.platform === 'win32')(
     const first = await startDaemonServer(options)
     const pane = await openPane(id)
     await first.close()
-    await pane.waitFor('Run /reconnect')
+    await pane.waitFor('Could not reconnect:')
     const second = await startDaemonServer(options)
     try {
       await second.runtime.prompt(id, { text: 'Finish while offline' })
@@ -374,9 +374,11 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
-for (const accepted of [false, true]) {
+for (const scenario of ['unaccepted', 'accepted', 'unaccepted attachment']) {
+  const accepted = scenario === 'accepted'
+  const withImage = scenario === 'unaccepted attachment'
   test.skipIf(process.platform === 'win32')(
-    `lost submit reply, durable acceptance = ${accepted}`,
+    `lost submit reply: ${scenario}`,
     async () => {
       const options = {
         agentDir: join(sandbox.path, '.vela'),
@@ -388,7 +390,8 @@ for (const accepted of [false, true]) {
       }
       const first = await startDaemonServer(options)
       const id = 'lost-submit'
-      const received = Promise.withResolvers<void>()
+      const received =
+        Promise.withResolvers<Parameters<typeof first.runtime.prompt>[1]>()
       const release = Promise.withResolvers<void>()
       const prompt = first.runtime.prompt
       // Hold the acknowledgement at the daemon boundary. A queued input can exist before any transcript entry.
@@ -397,16 +400,28 @@ for (const accepted of [false, true]) {
           const result = accepted
             ? await prompt(sid, { ...input, wake: false })
             : undefined
-          received.resolve()
+          received.resolve(input)
           await release.promise
           if (!result) throw new Error('Stopped before accepting input')
           return result
         },
       )
       try {
-        const pane = await openPane(id)
-        pane.write('Original submission\r')
-        await received.promise
+        const pane = withImage
+          ? launch(
+              [
+                '--session',
+                id,
+                `@${resolve(import.meta.dir, '../fixtures/images/blue.png')}`,
+                'Original submission',
+              ],
+              '',
+            )
+          : await openPane(id)
+        if (!withImage) pane.write('Original submission\r')
+        const input = await received.promise
+        if (withImage)
+          expect(input.attachments?.[0]?.mimeType).toBe('image/png')
         expect(
           await first.runtime.sessions.messages({ sessionId: id }),
         ).toMatchObject({ messages: [] })
@@ -418,6 +433,14 @@ for (const accepted of [false, true]) {
           await pane.waitFor('Reconnected to Vela daemon')
           if (accepted) await pane.waitFor('Steering: Original submission')
           else await pane.waitFor('Restored it to the editor')
+          if (withImage) {
+            await pane.waitFor('Reattach the original image')
+            expect(
+              (await second.runtime.sessions.messages({ sessionId: id }))
+                .messages,
+            ).toHaveLength(0)
+            return
+          }
           await second.runtime.waitForIdle(id)
           pane.write('\r')
           await pane.waitFor('Recovered reply')

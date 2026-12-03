@@ -15,6 +15,11 @@ import type {
 import type { VelaLogger } from '../shared/logger.ts'
 import type { CliArgs } from './setup.ts'
 
+export interface SubmissionDraft {
+  text: string
+  imageCount: number
+}
+
 const TRANSIENT_ENV_KEYS = [
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
@@ -159,7 +164,7 @@ export class CliSessionClient {
   private override?: RuntimeSessionOverride
   private readonly outstanding = new Map<
     string,
-    { text: string; keyed: boolean; instance?: string }
+    SubmissionDraft & { keyed: boolean; instance?: string }
   >()
   disconnected = false
   trackSubmissions = false
@@ -271,7 +276,7 @@ export class CliSessionClient {
   }
 
   async recoverSubmissions(
-    restore: (text: string, uncertain: boolean) => void,
+    restore: (draft: SubmissionDraft, uncertain: boolean) => void,
   ): Promise<void> {
     if (this.outstanding.size) {
       const { accepted } = await readCliRecovery(this.runtime, this.id, [
@@ -281,7 +286,7 @@ export class CliSessionClient {
       for (const [key, submission] of this.outstanding) {
         if (!accepted?.includes(key))
           restore(
-            submission.text,
+            submission,
             !accepted ||
               !submission.keyed ||
               !instance ||
@@ -302,6 +307,7 @@ export class CliSessionClient {
     const runtime = this.runtime
     const submission = {
       text,
+      imageCount: options?.images?.length ?? 0,
       keyed: false,
       instance: daemonInstances.get(runtime),
     }
