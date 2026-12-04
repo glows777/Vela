@@ -379,3 +379,13 @@ test('every test file using createTestVela() registers cleanup', async () => {
   }
   expect(violations).toEqual([])
 })
+
+test('vela-driver.ts keeps SQL queries confined to store and recovery helpers', async () => {
+  const root = resolve(import.meta.dir, '../..')
+  const driverSource = stripComments(
+    await Bun.file(
+      join(root, 'packages/vela/src/driver/vela-driver.ts'),
+    ).text(),
+  )
+  expect(driverSource).not.toMatch(/\bFROM\s+vela_(?:tool_calls|messages)\b/i)
+})

@@ -198,6 +198,26 @@ export async function checkDesktopSecurity(
     }
   }
 
+  const hostFile = Bun.file(resolve(desktopRoot, 'src/main/host.ts'))
+  if (await hostFile.exists()) {
+    const hostSource = await hostFile.text()
+    if (/\.\.\.(?:prefs|loadPreferences\s*\()/.test(hostSource)) {
+      errors.push(
+        'src/main/host.ts: map DesktopPreferences fields explicitly instead of spreading ...prefs into SettingsState',
+      )
+    }
+  }
+
+  const prefsFile = Bun.file(resolve(desktopRoot, 'src/main/preferences.ts'))
+  if (await prefsFile.exists()) {
+    const prefsSource = await prefsFile.text()
+    if (/parsed\?\.[A-Za-z0-9_]+\s*!==\s*(?:false|true)\b/.test(prefsSource)) {
+      errors.push(
+        'src/main/preferences.ts: use strict typeof boolean checks instead of !== false / !== true coercion when loading preferences',
+      )
+    }
+  }
+
   return errors
 }
 

@@ -53,6 +53,10 @@ test('checkDesktopSecurity rejects weakened Electron flags, CSP, direct createRu
       '<meta http-equiv="Content-Security-Policy" content="default-src *; script-src \'self\' \'unsafe-inline\'" />',
     'src/main/bad.ts':
       "import { createRuntime } from '@glows777/vela'\nvoid createRuntime\n",
+    'src/main/host.ts':
+      'const withPreferences = (s: object) => ({ ...s, ...prefs })\nvoid withPreferences\n',
+    'src/main/preferences.ts':
+      'const flag = parsed?.confirmSessionDelete !== false\nvoid flag\n',
     'src/preload/index.ts':
       "contextBridge.exposeInMainWorld('ipc', ipcRenderer)",
   })
@@ -64,5 +68,9 @@ test('checkDesktopSecurity rejects weakened Electron flags, CSP, direct createRu
   expect(errors).toContain("default-src 'self'")
   expect(errors).toContain('unsafe-inline')
   expect(errors).toContain('src/main/bad.ts: imports createRuntime')
+  expect(errors).toContain('src/main/host.ts: map DesktopPreferences fields')
+  expect(errors).toContain(
+    'src/main/preferences.ts: use strict typeof boolean checks',
+  )
   expect(errors).toContain('must not expose raw ipcRenderer')
 })
