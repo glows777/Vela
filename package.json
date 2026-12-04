@@ -17,7 +17,7 @@
     "apps/*"
   ],
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.10"
   },
   "scripts": {
     "dev": "bun --watch run packages/vela/src/cli/main.ts",
