@@ -12,5 +12,5 @@ The design for the Vela desktop app. Use these files when you build or review an
 
 How they fit together:
 
-- **Colours, fonts, control sizes, radii, spacing, and motion** come from [`tokens.json`](tokens.json) (`vela-` names). Use the native controls in [`src/renderer/ui/`](../src/renderer/ui/) and follow the [design ownership rules](../AGENTS.md#design-ownership). Where `app.md` or a board names a size or radius, use the closest existing token instead of adding a new one.
+- **Colours, fonts, control sizes, radii, spacing, and motion** come from [`tokens.json`](tokens.json) (`vela-` names). Use the native controls in [`src/renderer/ui/`](../src/renderer/ui/). Where `app.md` or a board names a size or radius, use the closest existing token instead of adding a new one.
 - **The boards predate the v0.9 UX cutover and show designs ahead of the product.** Some screens depend on things Vela doesn't have yet: approval and decision cards, the step checklist, branches and forks, the menu bar, notifications. The boards also predate the v0.9 S4c-1 layout (`Quick chat`, full-width `SessionView` with the `320px` `SessionPanel` list rail, and the thin daemon client); where a board differs from `app.md`, `app.md` wins. Build a screen only when its issue asks for it, and show only what Vela actually records. Names and data on the boards are samples.

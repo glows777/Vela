@@ -58,10 +58,17 @@ function extractInterfaceKeys(
   const rest = publicApi.slice(start + marker.length)
   for (const line of rest.split('\n')) {
     if (!line.startsWith('    ')) break
-    const match = /^\s{4}([A-Za-z0-9_]+)\??:/.exec(line)
+    const match = /^\s{4}(?:readonly\s+)?([A-Za-z0-9_]+)\??:/.exec(line)
     if (match?.[1]) keys.add(match[1])
   }
   return keys
+}
+
+function extractMarkdownSection(doc: string, heading: string): string {
+  const start = doc.indexOf(heading)
+  if (start === -1) return ''
+  const nextHeading = doc.indexOf('\n## ', start + heading.length)
+  return nextHeading === -1 ? doc.slice(start) : doc.slice(start, nextHeading)
 }
 
 function extractSdkTableOptions(sdkDoc: string): string[] {
@@ -204,6 +211,20 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
         if (!documentedSet.has(opt)) {
           errors.push(
             `docs/sdk.md: public CreateRuntimeOptions property "${opt}" is missing from "## createRuntime options" table (#576)`,
+          )
+        }
+      }
+    }
+    const velaRuntimeKeys = extractInterfaceKeys(publicApi, 'VelaRuntime')
+    const runtimeSection = extractMarkdownSection(
+      sdkDoc,
+      '## connectRuntime() and VelaRuntime\n',
+    )
+    if (velaRuntimeKeys.size > 0 && runtimeSection) {
+      for (const member of velaRuntimeKeys) {
+        if (!new RegExp(`\\b${member}\\b`).test(runtimeSection)) {
+          errors.push(
+            `docs/sdk.md: public VelaRuntime member "${member}" is missing from "## connectRuntime() and VelaRuntime" (#359)`,
           )
         }
       }
