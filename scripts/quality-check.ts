@@ -21,6 +21,7 @@ import { checkBoundaries } from './check-boundaries.ts'
 import { checkDocLinks } from './check-doc-links.ts'
 import { checkDocsConsistency } from './check-docs-consistency.ts'
 import { checkExecutionBoundaries } from './check-execution-boundaries.ts'
+import { checkRepoHygiene } from './check-repo-hygiene.ts'
 import { readWorkspaces } from './workspaces.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
@@ -228,6 +229,12 @@ report(
   docs.length === 0,
   `docs consistency: ${docs.length === 0 ? 'ok' : `${docs.length} mismatch(es)`}`,
   docs,
+)
+const hygiene = await checkRepoHygiene(ROOT)
+report(
+  hygiene.length === 0,
+  `repo hygiene: ${hygiene.length === 0 ? 'ok' : `${hygiene.length} issue(s)`}`,
+  hygiene,
 )
 const elapsed = ((performance.now() - started) / 1000).toFixed(1)
 

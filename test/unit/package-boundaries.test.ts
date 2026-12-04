@@ -494,4 +494,20 @@ test('boundary checker closes IIFE, createRequire alias, type re-export, unknown
       })
     ).join('\n'),
   ).toMatch(/source escape/)
+
+  expect(
+    (
+      await errors({
+        'packages/vela/src/shared/extless.ts': "export { shared } from './ok'",
+      })
+    ).join('\n'),
+  ).toMatch(/must carry an explicit \.ts extension/)
+
+  expect(
+    (
+      await errors({
+        'packages/vela/src/shared/jsext.ts': "export { shared } from './ok.js'",
+      })
+    ).join('\n'),
+  ).toMatch(/must carry an explicit \.ts extension/)
 })

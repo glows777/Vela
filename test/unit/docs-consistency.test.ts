@@ -316,3 +316,52 @@ test('#583 / #648: a stamped 0.9.0 section carries the SQLite storage changelog 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('#359: checkDocsConsistency verifies VelaRuntime public members in docs/sdk.md', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'vela-sdk-members-'))
+  try {
+    mkdirSync(join(root, 'docs'), { recursive: true })
+    mkdirSync(join(root, 'packages/vela/api'), { recursive: true })
+    writeFileSync(
+      join(root, 'packages/vela/api/public-api.txt'),
+      [
+        '  interface CreateRuntimeOptions',
+        '    agentDir?: string | undefined',
+        '  interface VelaRuntime',
+        '    dispose: () => Promise<void>',
+        '    readonly approvals: { list(): Promise<unknown[]>; }',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/sdk.md'),
+      [
+        '## createRuntime options',
+        '| `agentDir` | none | Dir |',
+        '',
+        '## connectRuntime() and VelaRuntime',
+        'Calls `dispose()`.',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(root, 'docs/settings.md'),
+      '$VELA_DIR/vela.db `env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>` `env:<encodedName>:<posixCwd>`\n',
+    )
+    writeFileSync(
+      join(root, 'docs/upgrading.md'),
+      '`trusted_paths` `$VELA_DIR/vela.db` `env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>` `env:<encodedName>:<posixCwd>` `createRuntime({ agentDir })` `<agentDir>/vela.db`\n',
+    )
+    writeFileSync(
+      join(root, 'docs/sessions.md'),
+      '$VELA_DIR/vela.db `createRuntime({ agentDir })` `<agentDir>/vela.db`\n',
+    )
+    writeFileSync(join(root, 'CHANGELOG.md'), '## [Unreleased]\n')
+
+    const errors = (await checkDocsConsistency(root)).join('\n')
+    expect(errors).toContain(
+      'docs/sdk.md: public VelaRuntime member "approvals" is missing from "## connectRuntime() and VelaRuntime" (#359)',
+    )
+    expect(errors).not.toContain('member "dispose"')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

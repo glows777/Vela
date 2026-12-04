@@ -407,6 +407,13 @@ export async function checkBoundaries(root: string): Promise<string[]> {
         continue
       }
       if (spec.startsWith('.')) {
+        if (!/\.(?:[cm]?ts|json)$/.test(spec)) {
+          report(
+            file,
+            edge.at,
+            `relative import "${spec}" must carry an explicit .ts extension`,
+          )
+        }
         destination = resolve(dirname(file), spec)
         if (!inside(destination, join(pkg.dir, 'src')))
           report(file, edge.at, `source escape ${spec}`)
