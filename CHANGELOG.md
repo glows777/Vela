@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-04
+
 ### Added
 
 - `environments.<name>.mcp` lets Docker sessions use named owner MCP servers with networking on or restricted. Offline sessions skip MCP connections, and workspace settings cannot start host MCP servers. ([#672](https://github.com/glows777/Vela/issues/672))
