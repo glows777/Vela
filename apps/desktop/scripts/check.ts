@@ -5,104 +5,210 @@ import ts from 'typescript'
 import tokens from '../design/tokens.json'
 
 const root = resolve(import.meta.dir, '..')
-const definedTokens = new Set(Object.keys(tokens.tokens))
-for await (const path of new Glob('src/styles/**/*.css').scan(root)) {
-  const source = await Bun.file(resolve(root, path)).text()
-  for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
-    const name = match[1]!
-    if (name.startsWith('--vela-')) continue
-    throw new Error(
-      `Unprefixed Vela token ${name} in ${path}. Use --vela-* in design/tokens.json.`,
-    )
-  }
-}
-for await (const path of new Glob('src/**/*.css').scan(root)) {
-  const source = await Bun.file(resolve(root, path)).text()
-  const localDeclarations = new Set<string>()
-  for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
-    localDeclarations.add(match[1]!.slice(2))
-  }
-  for (const match of source.matchAll(/var\(\s*(--[\w-]+)/g)) {
-    const varName = match[1]!
-    const key = varName.slice(2)
-    if (!definedTokens.has(key) && !localDeclarations.has(key)) {
+
+async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
+  const definedTokens = new Set(Object.keys(tokens.tokens))
+  for await (const path of new Glob('src/styles/**/*.css').scan(desktopRoot)) {
+    const source = await Bun.file(resolve(desktopRoot, path)).text()
+    for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
+      const name = match[1]!
+      if (name.startsWith('--vela-')) continue
       throw new Error(
-        `Undefined CSS variable ${varName} in ${path}. Define it in design/tokens.json (--vela-*) or locally.`,
+        `Unprefixed Vela token ${name} in ${path}. Use --vela-* in design/tokens.json.`,
       )
     }
   }
-}
-const forbidden = new Set([
-  ...builtinModules,
-  ...builtinModules.map((name) => `node:${name}`),
-  'electron',
-])
-const roles = {
-  main: ['main', 'shared', 'assets', 'design'],
-  preload: ['preload', 'shared'],
-  renderer: ['renderer', 'shared', 'assets', 'styles', 'design'],
-  shared: ['shared'],
-}
-type Role = keyof typeof roles
-const roleOf = (path: string): Role | undefined =>
-  (['main', 'preload', 'renderer', 'shared'] satisfies Role[]).find((role) =>
-    path.startsWith(`src/${role}/`),
-  )
-const config = ts.readConfigFile(
-  resolve(root, 'tsconfig.json'),
-  ts.sys.readFile,
-)
-const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, root)
-for await (const path of new Glob('src/**/*.{ts,tsx}').scan(root)) {
-  if (path === 'src/forge-env.d.ts') continue
-  const role = roleOf(path)
-  if (!role) throw new Error(`Source has no process owner: ${path}`)
-  const source = await Bun.file(resolve(root, path)).text()
-  for (const imported of ts.preProcessFile(source, true, true).importedFiles) {
-    const name = imported.fileName
-    if (name === 'bun' || name.startsWith('bun:'))
-      throw new Error(`${path} imports unsupported runtime ${name}`)
-    if (name.startsWith('@glows777/vela')) {
-      if (role !== 'main')
+  for await (const path of new Glob('src/**/*.css').scan(desktopRoot)) {
+    const source = await Bun.file(resolve(desktopRoot, path)).text()
+    const localDeclarations = new Set<string>()
+    for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
+      localDeclarations.add(match[1]!.slice(2))
+    }
+    for (const match of source.matchAll(/var\(\s*(--[\w-]+)/g)) {
+      const varName = match[1]!
+      const key = varName.slice(2)
+      if (!definedTokens.has(key) && !localDeclarations.has(key)) {
         throw new Error(
-          `${path} imports SDK ${name}; only main may host the SDK`,
+          `Undefined CSS variable ${varName} in ${path}. Define it in design/tokens.json (--vela-*) or locally.`,
         )
+      }
+    }
+  }
+  const forbidden = new Set([
+    ...builtinModules,
+    ...builtinModules.map((name) => `node:${name}`),
+    'electron',
+  ])
+  const roles = {
+    main: ['main', 'shared', 'assets', 'design'],
+    preload: ['preload', 'shared'],
+    renderer: ['renderer', 'shared', 'assets', 'styles', 'design'],
+    shared: ['shared'],
+  }
+  type Role = keyof typeof roles
+  const roleOf = (path: string): Role | undefined =>
+    (['main', 'preload', 'renderer', 'shared'] satisfies Role[]).find((role) =>
+      path.startsWith(`src/${role}/`),
+    )
+  const config = ts.readConfigFile(
+    resolve(desktopRoot, 'tsconfig.json'),
+    ts.sys.readFile,
+  )
+  const { options } = ts.parseJsonConfigFileContent(
+    config.config,
+    ts.sys,
+    desktopRoot,
+  )
+  for await (const path of new Glob('src/**/*.{ts,tsx}').scan(desktopRoot)) {
+    if (path === 'src/forge-env.d.ts') continue
+    const role = roleOf(path)
+    if (!role) throw new Error(`Source has no process owner: ${path}`)
+    const source = await Bun.file(resolve(desktopRoot, path)).text()
+    for (const imported of ts.preProcessFile(source, true, true)
+      .importedFiles) {
+      const name = imported.fileName
+      if (name === 'bun' || name.startsWith('bun:'))
+        throw new Error(`${path} imports unsupported runtime ${name}`)
+      if (name.startsWith('@glows777/vela')) {
+        if (role !== 'main')
+          throw new Error(
+            `${path} imports SDK ${name}; only main may host the SDK`,
+          )
+        continue
+      }
+      if (
+        (role === 'renderer' || role === 'shared') &&
+        (forbidden.has(name) ||
+          name.startsWith('node:') ||
+          name.startsWith('electron/'))
+      )
+        throw new Error(`${path} imports privileged module ${name}`)
+      let destination = ts.resolveModuleName(
+        name,
+        resolve(desktopRoot, path),
+        options,
+        ts.sys,
+      ).resolvedModule?.resolvedFileName
+      if (!destination && name.startsWith('.'))
+        destination = resolve(desktopRoot, path, '..', name)
+      else if (!destination && name.startsWith('@/'))
+        destination = resolve(desktopRoot, 'src/renderer', name.slice(2))
+      else if (!destination && name.startsWith('/'))
+        destination = resolve(desktopRoot, `.${name}`)
+      if (destination) {
+        const target = relative(desktopRoot, destination)
+        if (target.split('/').includes('node_modules')) continue
+        if (
+          !roles[role].some((owner) =>
+            target.startsWith(owner === 'design' ? 'design/' : `src/${owner}/`),
+          )
+        )
+          throw new Error(
+            `${path} imports outside ${role} ownership: ${name} resolves to ${target}`,
+          )
+      }
+    }
+  }
+}
+
+export async function checkDesktopSecurity(
+  desktopRoot: string,
+): Promise<string[]> {
+  const errors: string[] = []
+  const mainIndexPath = resolve(desktopRoot, 'src/main/index.ts')
+  const mainIndex = await Bun.file(mainIndexPath).text()
+  for (const [label, pattern] of [
+    ['nodeIntegration: false', /\bnodeIntegration\s*:\s*false\b/],
+    ['contextIsolation: true', /\bcontextIsolation\s*:\s*true\b/],
+    ['sandbox: true', /\bsandbox\s*:\s*true\b/],
+    ['setWindowOpenHandler', /\bsetWindowOpenHandler\s*\(/],
+    ['will-navigate', /['"]will-navigate['"]/],
+    ['setPermissionRequestHandler', /\bsetPermissionRequestHandler\s*\(/],
+  ] as const) {
+    if (!pattern.test(mainIndex)) {
+      errors.push(
+        `src/main/index.ts: missing Electron security guard (${label})`,
+      )
+    }
+  }
+
+  for (const htmlFile of ['index.html', 'specimen.html']) {
+    const html = await Bun.file(resolve(desktopRoot, htmlFile)).text()
+    const metaMatch =
+      /<meta\b[^>]*http-equiv=(?:"Content-Security-Policy"|'Content-Security-Policy')[^>]*>/i.exec(
+        html,
+      )
+    const contentMatch = metaMatch
+      ? /\bcontent=(?:"([^"]*)"|'([^']*)')/i.exec(metaMatch[0])
+      : null
+    const csp = contentMatch?.[1] ?? contentMatch?.[2]
+    if (!csp) {
+      errors.push(`${htmlFile}: missing Content-Security-Policy meta tag`)
       continue
     }
+    if (!/default-src\s+'self'/.test(csp)) {
+      errors.push(`${htmlFile}: CSP must include default-src 'self'`)
+    }
+    const scriptSrc = /script-src\s+([^;]+)/.exec(csp)?.[1] ?? ''
     if (
-      (role === 'renderer' || role === 'shared') &&
-      (forbidden.has(name) ||
-        name.startsWith('node:') ||
-        name.startsWith('electron/'))
-    )
-      throw new Error(`${path} imports privileged module ${name}`)
-    let destination = ts.resolveModuleName(
-      name,
-      resolve(root, path),
-      options,
-      ts.sys,
-    ).resolvedModule?.resolvedFileName
-    if (!destination && name.startsWith('.'))
-      destination = resolve(root, path, '..', name)
-    else if (!destination && name.startsWith('@/'))
-      destination = resolve(root, 'src/renderer', name.slice(2))
-    else if (!destination && name.startsWith('/'))
-      destination = resolve(root, `.${name}`)
-    if (destination) {
-      const target = relative(root, destination)
-      if (target.split('/').includes('node_modules')) continue
-      if (
-        !roles[role].some((owner) =>
-          target.startsWith(owner === 'design' ? 'design/' : `src/${owner}/`),
-        )
+      !/'self'/.test(scriptSrc) ||
+      /unsafe-inline|unsafe-eval/.test(scriptSrc)
+    ) {
+      errors.push(
+        `${htmlFile}: CSP script-src must restrict to 'self' without unsafe-inline or unsafe-eval`,
       )
-        throw new Error(
-          `${path} imports outside ${role} ownership: ${name} resolves to ${target}`,
-        )
     }
   }
+
+  for await (const path of new Glob('src/main/**/*.{ts,tsx}').scan(
+    desktopRoot,
+  )) {
+    if (path.startsWith('src/main/testing/')) continue
+    const source = await Bun.file(resolve(desktopRoot, path)).text()
+    const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isImportDeclaration(node) &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        node.moduleSpecifier.text.startsWith('@glows777/vela') &&
+        node.importClause?.namedBindings &&
+        ts.isNamedImports(node.importClause.namedBindings)
+      ) {
+        for (const el of node.importClause.namedBindings.elements) {
+          if ((el.propertyName?.text ?? el.name.text) === 'createRuntime') {
+            errors.push(
+              `${path}: imports createRuntime; main must host connectRuntime() over the daemon`,
+            )
+          }
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+
+  for await (const path of new Glob('src/preload/**/*.{ts,tsx}').scan(
+    desktopRoot,
+  )) {
+    const source = await Bun.file(resolve(desktopRoot, path)).text()
+    if (/exposeInMainWorld\s*\([^)]*\bipcRenderer\b/.test(source)) {
+      errors.push(
+        `${path}: must not expose raw ipcRenderer via exposeInMainWorld`,
+      )
+    }
+  }
+
+  return errors
 }
-console.log('Desktop token and process ownership boundaries pass.')
-console.log(
-  `Bun ${Bun.version}; Node ${process.versions.node}; ${process.platform}/${process.arch}`,
-)
+
+if (import.meta.main) {
+  await checkDesktopBoundaries(root)
+  const securityErrors = await checkDesktopSecurity(root)
+  if (securityErrors.length > 0) {
+    throw new Error(securityErrors.join('\n'))
+  }
+  console.log('Desktop token and process ownership boundaries pass.')
+  console.log(
+    `Bun ${Bun.version}; Node ${process.versions.node}; ${process.platform}/${process.arch}`,
+  )
+}

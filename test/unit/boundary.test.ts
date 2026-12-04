@@ -347,3 +347,35 @@ test('image modules do not depend on the higher-level messages module', async ()
   }
   expect(violations).toEqual([])
 })
+
+test('multi-session channel and lark e2e suites do not sample model.calls.at(-1)', async () => {
+  const root = resolve(import.meta.dir, '../..')
+  const violations: string[] = []
+  for (const pattern of [
+    'test/e2e/lark-*.test.ts',
+    'test/e2e/*channel*.test.ts',
+  ]) {
+    for await (const rel of new Bun.Glob(pattern).scan(root)) {
+      const source = stripComments(await Bun.file(join(root, rel)).text())
+      if (/\.calls\.at\(\s*-1\s*\)/.test(source)) violations.push(rel)
+    }
+  }
+  expect(violations).toEqual([])
+})
+
+test('every test file using createTestVela() registers cleanup', async () => {
+  const root = resolve(import.meta.dir, '../..')
+  const violations: string[] = []
+  for (const pattern of ['test/**/*.test.ts', 'packages/*/test/**/*.test.ts']) {
+    for await (const rel of new Bun.Glob(pattern).scan(root)) {
+      const source = stripComments(await Bun.file(join(root, rel)).text())
+      if (
+        /\bcreateTestVela\s*\(/.test(source) &&
+        !/\bcleanupTestVelas\b|\.cleanup\s*\(/.test(source)
+      ) {
+        violations.push(rel)
+      }
+    }
+  }
+  expect(violations).toEqual([])
+})
