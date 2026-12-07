@@ -43,7 +43,8 @@ function parseQuestionOptions(
 
 /** Converts a runtime approval record into the serializable desktop DTO. */
 export function toPendingApproval(record: ApprovalRecord): PendingApproval {
-  const isQuestion = record.toolName === 'wait_for_input'
+  const isQuestion =
+    record.toolName === 'wait_for_input' && record.toolCallRowId == null
   const input =
     record.input && typeof record.input === 'object'
       ? (record.input as Record<string, unknown>)

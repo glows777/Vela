@@ -101,6 +101,24 @@ test('toPendingApproval normalizes wait_for_input questions and extension tool a
     input: { target: 'staging', dryRun: false },
     createdAt: '2026-12-07T10:01:00.000Z',
   })
+
+  const gatedWaitRecord: ApprovalRecord = {
+    id: 'apr-w-exec',
+    sessionId: 'sess-1',
+    runId: 'run-1',
+    toolCallRowId: 15,
+    toolCallId: 'tc-15',
+    toolName: 'wait_for_input',
+    summary: 'Approve calling wait_for_input',
+    input: {
+      question: 'Which database?',
+      options: [{ id: 'pg', label: 'Postgres' }],
+    },
+    status: 'pending',
+    createdAt: '2026-12-07T10:02:00.000Z',
+  }
+
+  expect(toPendingApproval(gatedWaitRecord).kind).toBe('tool_approval')
 })
 
 test('listDesktopApprovals and resolveDesktopApproval support wait_for_input options, tool denial, and stamp decidedBy=Vela app', async () => {
