@@ -108,7 +108,7 @@ export function DialogContent({
   }
 
   const transition: Transition = {
-    duration: velaMotion.duration.quick,
+    duration: velaMotion.duration.dialog,
     ease: [...velaMotion.ease.out],
   }
 
@@ -122,7 +122,10 @@ export function DialogContent({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={transition}
+              transition={{
+                duration: velaMotion.duration.micro,
+                ease: [...velaMotion.ease.out],
+              }}
             />
           </DialogPrimitive.Overlay>
           <DialogPrimitive.Content
@@ -133,7 +136,7 @@ export function DialogContent({
           >
             <motion.div
               className={classes}
-              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.965 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0 }}
               transition={transition}

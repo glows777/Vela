@@ -1,6 +1,9 @@
-/** Vela motion constants from design/app.md: two durations and two curves. */
+/** Vela v0.10.0 motion constants: crisp 120–200ms macOS ease-out curves. */
 export const velaMotion = {
   duration: {
+    micro: 0.12,
+    fast: 0.16,
+    dialog: 0.19,
     quick: 0.2,
     base: 0.3,
   },

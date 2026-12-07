@@ -4,9 +4,11 @@ import '../styles/base.css'
 import styles from './app.module.css'
 import { App } from './app.tsx'
 import { Wordmark } from './frame/wordmark.tsx'
-import { applyStoredTheme } from './theme.ts'
+import { applyStoredTheme, installSystemThemeSync } from './theme.ts'
+import { vela } from './vela.ts'
 
 applyStoredTheme()
+installSystemThemeSync(vela?.onEvent)
 
 function HostError() {
   return (

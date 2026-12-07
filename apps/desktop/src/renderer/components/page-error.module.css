@@ -15,7 +15,6 @@
   border-radius: var(--vela-radius-sm);
   background: transparent;
   color: inherit;
-  cursor: pointer;
 }
 
 .dismiss:hover {

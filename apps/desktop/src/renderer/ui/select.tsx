@@ -1,10 +1,10 @@
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronsUpDown } from 'lucide-react'
 import { type KeyboardEvent, type Ref, useId, useRef, useState } from 'react'
 import styles from './select.module.css'
 
-type Option<T extends string> = { value: T; label: string }
+export type SelectOption<T extends string> = { value: T; label: string }
 
-/** A select-only combobox. The browser's popover keeps the list out of dock/dialog clipping. */
+/** A custom warm macOS pop-up menu backed by the native top-layer popover API. */
 export function Select<T extends string>({
   id,
   label,
@@ -13,15 +13,17 @@ export function Select<T extends string>({
   onChange,
   disabled,
   compact,
+  displayPrefix,
   triggerRef,
 }: {
   id?: string
   label: string
   value: T
-  options: readonly Option<T>[]
+  options: readonly SelectOption<T>[]
   onChange: (value: T) => void
   disabled?: boolean
   compact?: boolean
+  displayPrefix?: string
   triggerRef?: Ref<HTMLButtonElement>
 }) {
   const listId = useId()
@@ -129,9 +131,12 @@ export function Select<T extends string>({
         onBlur={() => menu.current?.hidePopover()}
       >
         <span className={styles.value}>
+          {displayPrefix ? (
+            <span className={styles.prefix}>{displayPrefix} </span>
+          ) : null}
           {options[selected]?.label ?? 'Choose…'}
         </span>
-        <ChevronDown size={14} aria-hidden="true" />
+        <ChevronsUpDown size={12} aria-hidden="true" />
       </button>
       <div
         id={listId}
@@ -164,7 +169,7 @@ export function Select<T extends string>({
             onClick={() => choose(index)}
           >
             <span>{item.label}</span>
-            {index === selected ? <Check size={14} aria-hidden="true" /> : null}
+            {index === selected ? <Check size={13} aria-hidden="true" /> : null}
           </button>
         ))}
       </div>

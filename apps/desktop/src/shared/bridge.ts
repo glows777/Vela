@@ -139,9 +139,17 @@ export const THEME_PREFERENCES = [
 
 export type ThemePreference = (typeof THEME_PREFERENCES)[number]
 
+export type WindowBounds = {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export type DesktopPreferences = {
   stopDaemonOnQuit: boolean
   theme: ThemePreference
+  windowBounds?: WindowBounds
 }
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
@@ -324,6 +332,7 @@ export type Event =
   | { type: 'channel'; channel: string; value: ChannelEventPayload }
   | { type: 'local'; channel: 'local'; value: LocalEvent }
   | { type: 'stream'; channel: string; value: StreamEvent }
+  | { type: 'system_theme_changed' }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
 
 type LocalEvent = {

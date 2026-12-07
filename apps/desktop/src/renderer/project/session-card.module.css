@@ -10,7 +10,6 @@
   color: var(--vela-ink);
   box-shadow: var(--vela-paper-shadow);
   text-align: left;
-  cursor: pointer;
 }
 
 .card:hover {

@@ -82,7 +82,6 @@
   border-radius: var(--vela-radius-paper);
   background: var(--vela-button);
   color: var(--vela-on-button);
-  cursor: pointer;
   transition:
     background-color var(--vela-duration-quick) var(--vela-ease-out),
     opacity var(--vela-duration-quick) var(--vela-ease-out);

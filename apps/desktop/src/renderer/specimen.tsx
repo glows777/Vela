@@ -1,6 +1,8 @@
-import { StrictMode, useState } from 'react'
+import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import tokens from '../../design/tokens.json'
+import { THEME_PREFERENCES, type ThemePreference } from '../shared/bridge.ts'
+import { applyTheme, installSystemThemeSync } from './theme.ts'
 import { Button } from './ui/button.tsx'
 import {
   Dialog,
@@ -8,16 +10,25 @@ import {
   DialogContent,
   DialogTrigger,
 } from './ui/dialog.tsx'
+import { MacCheckboxTile } from './ui/mac-checkbox-tile.tsx'
+import { MacPopupMenu } from './ui/mac-popup-menu.tsx'
+import { MacSegmented } from './ui/mac-segmented.tsx'
 import { Switch } from './ui/switch.tsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.tsx'
 import '../styles/base.css'
 import '../styles/specimen.css'
 
-const themeChoices = ['system', ...tokens.themes]
+const themeChoices = THEME_PREFERENCES
 
 function Specimen() {
-  const [theme, setTheme] = useState('system')
+  const [theme, setTheme] = useState<ThemePreference>('system')
   const [pressed, setPressed] = useState(false)
+  const [sourceKind, setSourceKind] = useState<'local' | 'lark'>('local')
+  const [envChoice, setEnvChoice] = useState<'local' | 'docker'>('local')
+  const [skillChecked, setSkillChecked] = useState(true)
+
+  useEffect(() => installSystemThemeSync(), [])
+
   return (
     <main className="specimen">
       <header className="specimen-header">
@@ -36,9 +47,7 @@ function Specimen() {
                 aria-pressed={theme === choice}
                 onClick={() => {
                   setTheme(choice)
-                  if (choice === 'system')
-                    delete document.documentElement.dataset.theme
-                  else document.documentElement.dataset.theme = choice
+                  applyTheme(choice, false, true)
                 }}
               >
                 {choice.replace('-', ' ')}
@@ -96,6 +105,34 @@ function Specimen() {
               </DialogClose>
             </DialogContent>
           </Dialog>
+          <MacPopupMenu
+            label="Sample environment"
+            value={envChoice}
+            options={[
+              { value: 'local', label: 'Local host' },
+              { value: 'docker', label: 'Docker sandbox' },
+            ]}
+            onChange={setEnvChoice}
+            compact
+          />
+          <MacSegmented
+            label="Project source"
+            value={sourceKind}
+            options={[
+              { value: 'local', label: 'Local folder' },
+              { value: 'lark', label: 'Lark group' },
+            ]}
+            onChange={setSourceKind}
+          />
+        </div>
+        <div style={{ marginTop: 12, maxWidth: 360 }}>
+          <MacCheckboxTile
+            title="Allowed Skills (:ro)"
+            meta="v0.10"
+            description="Mount read-only workspace skills inside the environment."
+            checked={skillChecked}
+            onChange={setSkillChecked}
+          />
         </div>
         <p className="muted">
           Use Tab, Enter, and Escape to inspect focus and dismissal.

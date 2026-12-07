@@ -80,7 +80,6 @@ textarea.input {
   color: var(--vela-ink);
   font: inherit;
   font-size: var(--vela-text-sm);
-  cursor: pointer;
 }
 
 .day[aria-pressed="true"] {

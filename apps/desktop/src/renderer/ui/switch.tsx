@@ -8,7 +8,7 @@ export interface SwitchProps
   label: string
 }
 
-/** Native Vela pill switch matching design/vela-app.html (.switch). */
+/** Restrained macOS pill switch matching the v0.10.0 warm design spec. */
 export function Switch({ label, className, id, ...props }: SwitchProps) {
   const autoId = useId()
   const switchId = id ?? autoId

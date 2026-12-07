@@ -34,7 +34,6 @@
   color: var(--vela-teal);
   font-size: var(--vela-text-xs);
   font-weight: 600;
-  cursor: pointer;
 }
 
 .back:hover {

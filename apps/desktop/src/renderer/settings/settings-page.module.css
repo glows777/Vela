@@ -46,7 +46,6 @@
   font: inherit;
   font-size: var(--vela-text-md);
   text-align: left;
-  cursor: pointer;
 }
 
 .navRow:hover {
