@@ -8,6 +8,10 @@ import type {
   Request,
 } from '../shared/bridge.ts'
 import { loadPreferences, normalizeWorkspacePathKey } from './preferences.ts'
+import {
+  listDesktopApprovals,
+  resolveDesktopApproval,
+} from './runtime-approvals.ts'
 import { getLarkProjectIds, probeLocalProjectChecks } from './runtime-bridge.ts'
 import { requireLocalSession } from './runtime-session-scope.ts'
 
@@ -36,6 +40,8 @@ export type OwnerRequest = Extract<
       | 'inspectSession'
       | 'compactSession'
       | 'revealPath'
+      | 'listApprovals'
+      | 'resolveApproval'
   }
 >
 
@@ -58,6 +64,8 @@ export function isOwnerRequestMethod(method: Request['method']): boolean {
     case 'inspectSession':
     case 'compactSession':
     case 'revealPath':
+    case 'listApprovals':
+    case 'resolveApproval':
       return true
     default:
       return false
@@ -426,5 +434,9 @@ export async function handleDesktopOwnerRequest(
       revealFile(resolved)
       return
     }
+    case 'listApprovals':
+      return listDesktopApprovals(rt, request.sessionId)
+    case 'resolveApproval':
+      return resolveDesktopApproval(rt, request.input)
   }
 }

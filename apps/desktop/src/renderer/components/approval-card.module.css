@@ -1,0 +1,170 @@
+.card {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--vela-space-3);
+  padding: 18px 20px;
+  border: 1.5px solid var(--vela-accent);
+  border-radius: var(--vela-radius-lg);
+  background: var(--vela-paper);
+  box-shadow: var(--vela-paper-shadow);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
+}
+
+.toolChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--vela-rule-soft);
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-sidebar);
+  color: var(--vela-teal);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
+}
+
+.title {
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-lg);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.reason {
+  margin: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
+  line-height: 1.5;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-2);
+}
+
+.optionButton {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--vela-rule-soft);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  font-family: var(--vela-family-sans);
+  text-align: start;
+  transition:
+    background-color var(--vela-duration-quick) var(--vela-ease-out),
+    border-color var(--vela-duration-quick) var(--vela-ease-out);
+}
+
+.optionButton:hover:not(:disabled) {
+  border-color: var(--vela-accent);
+  background: var(--vela-menu-hover);
+}
+
+.optionButton:disabled {
+  opacity: 0.6;
+}
+
+.optionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
+.optionLabel {
+  font-size: var(--vela-text-sm);
+  font-weight: 600;
+  color: var(--vela-ink);
+}
+
+.recommended {
+  padding: 1px 7px;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-mint);
+  color: var(--vela-on-mint);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
+}
+
+.optionDesc {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+  line-height: 1.45;
+}
+
+.payload {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--vela-terminal-border);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-inverse);
+  color: var(--vela-on-inverse);
+  box-shadow: var(--vela-bash-shadow);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.formRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
+.textInput {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--vela-rule-soft);
+  border-radius: var(--vela-radius-control);
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  font-family: var(--vela-family-sans);
+  font-size: var(--vela-text-sm);
+}
+
+.textInput:focus {
+  outline: 1.5px solid var(--vela-accent);
+  outline-offset: -1px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
+.error {
+  margin: 0;
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+}

@@ -113,3 +113,52 @@ export type WorkspacePreference = {
   name?: string
   defaultModel?: string
 }
+
+export type PendingApprovalOption = {
+  id: string
+  label: string
+  description?: string
+  recommended?: boolean
+}
+
+export type PendingApproval = {
+  id: string
+  sessionId: string
+  runId: string
+  toolCallId?: string
+  toolName: string
+  kind: 'question' | 'tool_approval'
+  summary: string
+  question?: string
+  reason?: string
+  options?: PendingApprovalOption[]
+  input?: Record<string, unknown>
+  createdAt: string
+}
+
+export type ResolveApprovalInput = {
+  approvalId: string
+  decision: 'approved' | 'denied' | 'cancelled'
+  reason?: string
+  optionId?: string
+}
+
+export type TrayStatus = 'idle' | 'running' | 'waiting' | 'error'
+
+export type TrayWaitingItem = {
+  sessionId: string
+  channel: string
+  title: string
+  subtitle: string
+  approvalId?: string
+}
+
+export type TraySnapshot = {
+  status: TrayStatus
+  runningCount: number
+  waitingCount: number
+  errorCount: number
+  larkEnabled: boolean
+  larkConnected: boolean
+  waitingItems: TrayWaitingItem[]
+}

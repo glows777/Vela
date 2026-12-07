@@ -40,6 +40,7 @@ import {
   createSession,
   loadProject,
   loadQuickChats,
+  onNavigateSession,
   removeProject,
   reportPageError,
   savePreferences,
@@ -155,7 +156,7 @@ export function App() {
     (projectId: string, sessionId?: string) => {
       const target = snapshot.projects.find((item) => item.id === projectId)
       const hubId =
-        target?.channel === 'local' ? target.hubSessionId : undefined
+        target?.channel === 'local' ? target.hubSessionId : target?.sessionId
       const isHubSession =
         sessionId !== undefined &&
         (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
@@ -284,6 +285,21 @@ export function App() {
     },
     [snapshot.sessions, standaloneWorkspaceFor, openProjectPage, openQuickChat],
   )
+
+  const [pendingNavSessionId, setPendingNavSessionId] = useState<string>()
+  useEffect(() => {
+    return onNavigateSession((sessionId) => {
+      setPendingNavSessionId(sessionId)
+    })
+  }, [])
+  useEffect(() => {
+    if (!pendingNavSessionId || !snapshot.ready) return
+    const target = snapshot.sessions[pendingNavSessionId]
+    setPendingNavSessionId(undefined)
+    if (target) {
+      openSession(sessionProjectId(target), target.sessionId)
+    }
+  }, [pendingNavSessionId, snapshot.ready, snapshot.sessions, openSession])
 
   const openSettingsSection = useCallback(
     (section: SettingsSection) => {

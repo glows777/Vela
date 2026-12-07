@@ -7,6 +7,7 @@ import type {
   OwnerEnvironmentInput,
   ProjectInstructions,
   ProjectUsage,
+  ResolveApprovalInput,
   SessionInspectionSummary,
   WorkspacePreference,
 } from '../shared/bridge.ts'
@@ -95,6 +96,12 @@ export function inspectDesktopSession(
 
 export function compactDesktopSession(sessionId: string): Promise<boolean> {
   return vela.compactSession(sessionId)
+}
+
+export function resolveDesktopApproval(
+  input: ResolveApprovalInput,
+): Promise<boolean> {
+  return vela.resolveApproval(input)
 }
 
 export async function updateWorkspacePreference(
