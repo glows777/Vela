@@ -20,7 +20,6 @@
   font-family: var(--vela-family-sans);
   font-size: var(--vela-text-sm);
   text-align: start;
-  cursor: pointer;
   transition: background-color var(--vela-duration-quick) var(--vela-ease-out);
 }
 

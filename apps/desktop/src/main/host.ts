@@ -81,6 +81,7 @@ function resolveCanvasColor(theme: ThemePreference): string {
 }
 
 export interface DesktopHostController {
+  readonly userDataDir: string
   initialTheme(): ThemePreference
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
@@ -759,6 +760,7 @@ export async function startHost(): Promise<DesktopHostController> {
     }
 
     return {
+      userDataDir,
       initialTheme: () => loadPreferences(userDataDir).theme,
       dispose,
       beforeQuit,

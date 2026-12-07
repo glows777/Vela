@@ -115,7 +115,6 @@
   color: var(--vela-ink);
   box-shadow: var(--vela-paper-shadow);
   text-align: left;
-  cursor: pointer;
 }
 
 .attention:hover {
@@ -204,7 +203,6 @@
   background: transparent;
   color: var(--vela-ink);
   text-align: left;
-  cursor: pointer;
 }
 
 .row:hover {

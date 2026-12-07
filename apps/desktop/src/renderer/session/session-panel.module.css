@@ -110,7 +110,6 @@
   background: transparent;
   color: var(--vela-ink);
   text-align: left;
-  cursor: pointer;
 }
 
 .row:hover,

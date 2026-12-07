@@ -55,7 +55,6 @@
   font-size: var(--vela-text-md);
   font-weight: 600;
   text-align: left;
-  cursor: pointer;
   transition:
     background-color var(--vela-duration-quick) var(--vela-ease-out),
     border-color var(--vela-duration-quick) var(--vela-ease-out);
@@ -120,7 +119,6 @@
   border-radius: var(--vela-radius-sm);
   background: transparent;
   color: var(--vela-muted);
-  cursor: pointer;
 }
 
 .add:hover {
@@ -150,7 +148,6 @@
   color: var(--vela-ink);
   font-size: var(--vela-text-md);
   text-align: left;
-  cursor: pointer;
 }
 
 .row:hover:not(:disabled) {
@@ -190,7 +187,6 @@
   border-radius: var(--vela-radius-md);
   background: transparent;
   color: var(--vela-muted);
-  cursor: pointer;
 }
 
 .removeBtn:hover {

@@ -17,8 +17,8 @@
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
   padding: var(--vela-space-6);
-  border: 1px solid var(--vela-paper-edge);
-  border-radius: var(--vela-radius-lg);
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-dialog);
   background: var(--vela-paper);
   color: var(--vela-ink);
   box-shadow: var(--vela-dialog-shadow);
@@ -63,19 +63,23 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: var(--vela-control-sm);
-  height: var(--vela-control-sm);
+  width: var(--vela-control-xs);
+  height: var(--vela-control-xs);
   padding: 0;
   border: 0;
-  border-radius: var(--vela-radius-md);
+  border-radius: var(--vela-radius-control);
   background: transparent;
   color: var(--vela-muted);
-  cursor: pointer;
+  cursor: default;
 }
 
 .close:hover {
   background: var(--vela-menu-hover);
   color: var(--vela-ink);
+}
+
+.close:active {
+  background: var(--vela-surface-active);
 }
 
 .body {
