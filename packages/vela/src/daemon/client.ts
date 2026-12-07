@@ -352,7 +352,28 @@ function createSocketRuntimeClient(
     ready: () => rpc('runtime.ready'),
     extensionErrors: () => rpc('runtime.extensionErrors'),
     reloadConfig: () => rpc('runtime.reloadConfig'),
+    memory: {
+      get: (filename, projectId) => rpc('memory.get', { filename, projectId }),
+      list: (projectId) => rpc('memory.list', { projectId }),
+      save: (entry, options) => rpc('memory.save', { entry, options }),
+      delete: (filename, projectId) =>
+        rpc('memory.delete', { filename, projectId }),
+      lint: (projectId) => rpc('memory.lint', { projectId }),
+    },
+    environments: {
+      list: () => rpc('environments.list'),
+      save: (name, definition, options) =>
+        rpc('environments.save', { name, definition, options }),
+      delete: (name) => rpc('environments.delete', { name }),
+      restart: (name, options) =>
+        rpc('environments.restart', { name, options }),
+      catalog: () => rpc('environments.catalog'),
+    },
     projects: {
+      getInstructions: (id) => rpc('projects.getInstructions', { id }),
+      saveInstructions: (id, content) =>
+        rpc('projects.saveInstructions', { id, content }),
+      usage: (id) => rpc('projects.usage', { id }),
       list: (opts) => rpc('projects.list', opts),
       get: (id) => rpc('projects.get', { id }),
       ensureHub: (id) => rpc('projects.ensureHub', { id }),

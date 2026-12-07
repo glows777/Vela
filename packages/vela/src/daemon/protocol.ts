@@ -29,6 +29,7 @@ export interface DaemonHello {
 }
 
 export interface DaemonStatus {
+  logPath?: string
   running: boolean
   agentDir: string
   socketPath: string

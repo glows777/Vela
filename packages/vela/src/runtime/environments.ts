@@ -141,6 +141,91 @@ export class EnvironmentRegistry {
     }
   }
 
+  /** @internal Raw owner declarations (host references have not been interpolated). */
+  ownerDefinitions() {
+    return structuredClone(this.definitions)
+  }
+
+  private specChanged(name: string, next: unknown) {
+    return (
+      !Object.hasOwn(this.definitions, name) ||
+      !deepEqualConfigValue(
+        parseEnvironmentSpec(name, this.definitions[name]),
+        parseEnvironmentSpec(name, next),
+      )
+    )
+  }
+
+  /** @internal Serialize config publication and sandbox lifetime with ordinary resolves. */
+  async applyOwnerChange(
+    name: string,
+    action: 'save' | 'delete' | 'restart',
+    options: {
+      next?: unknown
+      publish?: () => void
+      beforeReplace?: () => Promise<void>
+      checkReferences?: () => void
+    } = {},
+  ): Promise<void> {
+    const { next, publish, beforeReplace, checkReferences } = options
+    const drain = await this.serialized(name, async () => {
+      if (this.disposed) throw Error('EnvironmentRegistry has been disposed')
+      const handle = await this.opened.get(name)
+      const changed = action === 'save' && this.specChanged(name, next)
+      const ctx = { name, dataDir: this.dataDir, hostEnv: this.hostEnv }
+      const instanceId =
+        handle?.instanceId ??
+        (changed || action === 'delete'
+          ? await this.provider.findExisting?.(ctx)
+          : undefined)
+      if (changed && instanceId && beforeReplace) return beforeReplace
+      if (
+        (instanceId && (action !== 'save' || changed)) ||
+        action === 'restart'
+      ) {
+        checkReferences?.()
+        if (handle) {
+          await handle.cleanup()
+          this.opened.delete(name)
+          checkReferences?.()
+        }
+        await this.provider.remove?.(ctx, instanceId)
+      }
+      if (action === 'restart') return
+      let replacement: SandboxHandle | undefined
+      if (changed && instanceId) {
+        const spec = parseEnvironmentSpec(name, next)
+        replacement = await this.provider.open(spec, {
+          ...ctx,
+          cwd: handle?.env.cwd ?? '/workspace',
+          agentDir: this.skillAgentDir,
+        })
+      }
+      try {
+        publish?.()
+      } catch (error) {
+        if (replacement) {
+          await replacement.cleanup()
+          await this.provider.remove?.(ctx, replacement.instanceId)
+        }
+        throw error
+      }
+      if (action === 'delete') delete this.definitions[name]
+      else
+        this.definitions = {
+          ...this.definitions,
+          [name]: structuredClone(next),
+        }
+      if (replacement) this.opened.set(name, Promise.resolve(replacement))
+    })
+    if (drain) {
+      // A stopping worker can itself be waiting on resolve(). Drain it outside
+      // the per-name lock, while the caller still holds the admission barrier.
+      await drain()
+      await this.applyOwnerChange(name, action, { next, publish })
+    }
+  }
+
   hasDockerEnvironments(): boolean {
     return Object.keys(this.definitions).length > 0
   }
@@ -206,6 +291,7 @@ export class EnvironmentRegistry {
     if (name === 'local' || !Object.hasOwn(this.definitions, name)) return
     const normalizedCwd = this.normalizeCwd(target.location.cwd)
     return this.serialized(name, async () => {
+      if (!Object.hasOwn(this.definitions, name)) return
       for (;;) {
         if (this.disposed) throw Error('EnvironmentRegistry has been disposed')
         const cached = this.opened.get(name)

@@ -24,6 +24,7 @@ export interface RuntimeSettingsLarkState {
 }
 
 export interface RuntimeSettingsState {
+  logPath?: string
   folder: string
   files: { config: string; auth: string }
   setup: {

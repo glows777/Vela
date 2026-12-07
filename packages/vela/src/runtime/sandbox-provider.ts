@@ -6,7 +6,15 @@ import type {
   SkillBundleSource,
 } from './skill-materializer.ts'
 
+export interface SandboxOwner {
+  name: string
+  dataDir: string
+  hostEnv: Record<string, string | undefined>
+}
+
 export interface SandboxProvider {
+  findExisting?(ctx: SandboxOwner): Promise<string | undefined>
+  remove?(ctx: SandboxOwner, expectedId?: string): Promise<void>
   open(
     spec: EnvironmentSpec,
     ctx: {

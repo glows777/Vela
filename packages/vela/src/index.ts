@@ -217,5 +217,12 @@ export {
   type RuntimeSettingsState,
   type VelaRuntime,
 } from './runtime-sdk.ts'
+export type {
+  HostAssetCatalog,
+  OwnerEnvironment,
+  OwnerEnvironmentInput,
+  ProjectInstructions,
+  ProjectUsage,
+} from './runtime-sdk-types.ts'
 export type { OAuthRegistration } from './shared/oauth-registration.ts'
 export type { RoutineSchedule } from './shared/routine-time.ts'

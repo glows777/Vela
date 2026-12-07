@@ -69,6 +69,7 @@ import type { ActiveWorker, VelaRuntimeEngineOptions } from './runtime-types.ts'
 import { type ControlShortcut, executeRuntimeShortcut } from './shortcuts.ts'
 import { SubscriptionManager } from './subscriptions.ts'
 import { TimerScheduler } from './timers.ts'
+import { TurnAdmission } from './turn-admission.ts'
 import { executeRuntimeClaimedTurn } from './turn-runner.ts'
 import {
   canWakeSessionInDb,
@@ -106,7 +107,13 @@ export class VelaRuntimeEngine {
   private readonly channels = new Map<string, ChannelAdapter>()
   private readonly channelStatuses: ChannelStatusTracker
   private readonly activeWorkers = new Map<string, ActiveWorker>()
-  private readonly stoppingSessions = new Map<string, number>()
+  readonly admission = new TurnAdmission(
+    (id) => this.sessions.get(id)?.location?.environment ?? 'local',
+    (id) => {
+      if (!this.disposed && this.db.open && this.canWakeSessionNow(id))
+        this.scheduleSession(id)
+    },
+  )
   private readonly inFlightDeliveries = new Set<string>()
   private readonly activeOwners = new Set<string>()
   private transientBlobDir?: string
@@ -338,7 +345,7 @@ export class VelaRuntimeEngine {
       blobs: this.blobs,
       drivers: this.drivers,
       activeWorkers: this.activeWorkers,
-      isStoppingSession: (sid) => (this.stoppingSessions.get(sid) ?? 0) > 0,
+      isStoppingSession: (sid) => this.admission.isStopping(sid),
       submitPrompt: (input) => this.submitPrompt(input),
       sessionId,
       text,
@@ -379,31 +386,13 @@ export class VelaRuntimeEngine {
     return result
   }
 
-  private enterStopFence(sessionId: string): void {
-    this.stoppingSessions.set(
-      sessionId,
-      (this.stoppingSessions.get(sessionId) ?? 0) + 1,
-    )
-  }
-
-  private leaveStopFence(sessionId: string): void {
-    const depth = (this.stoppingSessions.get(sessionId) ?? 0) - 1
-    if (depth > 0) {
-      this.stoppingSessions.set(sessionId, depth)
-      return
-    }
-    this.stoppingSessions.delete(sessionId)
-    if (!this.disposed && this.db.open && this.canWakeSessionNow(sessionId)) {
-      this.scheduleSession(sessionId)
-    }
-  }
-
   async stopSession(
     sessionId: string,
     reason = 'Stopped by user',
     options?: { expectedRunId?: string },
+    preserveBackgroundJobs = false,
   ): Promise<boolean> {
-    this.enterStopFence(sessionId)
+    this.admission.enterStop(sessionId)
     try {
       return await stopSessionInRuntime({
         db: this.db,
@@ -417,14 +406,15 @@ export class VelaRuntimeEngine {
         sessionId,
         reason,
         expectedRunId: options?.expectedRunId,
+        preserveBackgroundJobs,
       })
     } finally {
-      this.leaveStopFence(sessionId)
+      this.admission.leaveStop(sessionId)
     }
   }
 
   async restartSession(sessionId: string): Promise<SessionRecord> {
-    this.enterStopFence(sessionId)
+    this.admission.enterStop(sessionId)
     try {
       await this.stopSession(sessionId, 'Session restarted')
       const remaining = this.db.all<{ id: string; owner_token: string | null }>(
@@ -448,7 +438,7 @@ export class VelaRuntimeEngine {
       })
       return resetSession
     } finally {
-      this.leaveStopFence(sessionId)
+      this.admission.leaveStop(sessionId)
     }
   }
 
@@ -491,7 +481,7 @@ export class VelaRuntimeEngine {
 
   isSessionBusy(sessionId: string): boolean {
     return (
-      this.activeWorkers.has(sessionId) || this.stoppingSessions.has(sessionId)
+      this.activeWorkers.has(sessionId) || this.admission.isStopping(sessionId)
     )
   }
 
@@ -546,8 +536,9 @@ export class VelaRuntimeEngine {
   scheduleSession(sessionId: string): void {
     if (
       this.disposed ||
+      this.admission.deferWake(sessionId) ||
       this.activeWorkers.has(sessionId) ||
-      this.stoppingSessions.has(sessionId) ||
+      this.admission.isStopping(sessionId) ||
       (this.ignoredChannels.size > 0 &&
         isSessionInChannels(this.db, sessionId, this.ignoredChannels))
     ) {
@@ -574,7 +565,7 @@ export class VelaRuntimeEngine {
         if (
           !this.disposed &&
           !worker.controller.signal.aborted &&
-          !this.stoppingSessions.has(sessionId) &&
+          !this.admission.isStopping(sessionId) &&
           this.canWakeSessionNow(sessionId, worker.suppressedInterruptedIds)
         ) {
           this.scheduleSession(sessionId)
@@ -712,6 +703,7 @@ export class VelaRuntimeEngine {
     worker: ActiveWorker,
   ): Promise<void> {
     while (!this.disposed && !worker.controller.signal.aborted) {
+      if (this.admission.deferWake(sessionId)) break
       const preOwnerToken = `${PROCESS_OWNER_PREFIX}:${process.pid}:${randomUUID()}`
       let stopWaitResolve: (() => void) | undefined
       const stoppedDone = new Promise<void>((resolve) => {

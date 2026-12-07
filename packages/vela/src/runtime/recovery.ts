@@ -633,6 +633,7 @@ export async function stopSessionInRuntime(params: {
   sessionId: string
   reason: string
   expectedRunId?: string
+  preserveBackgroundJobs?: boolean
 }): Promise<boolean> {
   const {
     db,
@@ -708,7 +709,7 @@ export async function stopSessionInRuntime(params: {
       reason,
       expectedRunId,
     )
-    if (expectedRunId === undefined) {
+    if (!params.preserveBackgroundJobs && expectedRunId === undefined) {
       stoppedJobs += backgroundJobs.stopSessionJobs(sessionId)
     }
     const dbStopped = stopSessionRunsInDb(
@@ -723,6 +724,7 @@ export async function stopSessionInRuntime(params: {
     if (dbStopped.cancelled) cancelledRun = true
     if (
       expectedRunId !== undefined &&
+      !params.preserveBackgroundJobs &&
       (cancelledRun || cancelledApprovals > 0)
     ) {
       stoppedJobs += backgroundJobs.stopSessionJobs(sessionId, expectedRunId)
