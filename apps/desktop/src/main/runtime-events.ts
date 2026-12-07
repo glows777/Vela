@@ -302,6 +302,8 @@ export function publishDesktopRuntimeEvent(params: {
   retryTimersBySession: Map<string, ReturnType<typeof setTimeout>>
   isDisposed: () => boolean
   publish: (event: Event) => void
+  /** The caller already published this event's stream frame, so publish it only once. */
+  streamPublished?: boolean
 }): void {
   const {
     event,
@@ -310,8 +312,10 @@ export function publishDesktopRuntimeEvent(params: {
     retryTimersBySession,
     isDisposed,
     publish,
+    streamPublished = false,
   } = params
   const emitStream = () => {
+    if (streamPublished) return
     const stream = mapStreamRuntimeEvent(event)
     if (stream) {
       publish({ type: 'stream', channel: info.channel, value: stream })

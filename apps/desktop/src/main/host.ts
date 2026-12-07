@@ -62,6 +62,7 @@ import {
 import {
   createSessionStreamDispatcher,
   isLarkChannelEnabled as isLarkEnabled,
+  mapStreamRuntimeEvent,
   type SessionStreamDispatcher,
 } from './runtime-stream.ts'
 
@@ -199,10 +200,14 @@ export async function startHost(): Promise<DesktopHostController> {
   try {
     const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
       activeDispatcher?.dispose()
+      // Last channel each session resolved to, so a commit frame never waits on a session read
+      // just to name the channel it belongs to. Delta authorization refreshes it constantly.
+      const knownChannel = new Map<string, 'local' | 'lark'>()
       const dispatcher = createSessionStreamDispatcher({
         isActive: () => !disposed && conn.runtime() === rt,
         resolveChannel: async (sessionId) => {
           const ownership = await resolveSessionOwnershipFresh(rt, sessionId)
+          if (ownership?.channel) knownChannel.set(sessionId, ownership.channel)
           return ownership?.channel
         },
         isLarkAuthorized: async (sessionId) => {
@@ -224,6 +229,21 @@ export async function startHost(): Promise<DesktopHostController> {
           (event) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
+              // A commit names the step it covers. Publish that frame before the session refresh
+              // below: the refresh can make the history read that carries the same reply, and a
+              // row drawn first would sit beside its own live copy until this frame trims it.
+              let streamPublished = false
+              if (
+                event.type === 'message_committed' &&
+                event.message.role === 'assistant' &&
+                knownChannel.get(event.sessionId) === 'lark'
+              ) {
+                const frame = mapStreamRuntimeEvent(event)
+                if (frame) {
+                  publish({ type: 'stream', channel: 'lark', value: frame })
+                  streamPublished = true
+                }
+              }
               if (event.type === 'session_reset') {
                 evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
@@ -271,6 +291,7 @@ export async function startHost(): Promise<DesktopHostController> {
                 retryTimersBySession,
                 isDisposed: () => disposed,
                 publish,
+                ...(streamPublished ? { streamPublished: true } : {}),
               })
             }),
           () => !disposed && conn.runtime() === rt,
