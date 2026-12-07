@@ -372,19 +372,41 @@ export class LarkChannelAdapter implements ChannelAdapter {
 
     if (kind === 'forward') {
       const forwardId = message.forwardMessageId ?? message.replyToMessageId
-      if (!forwardId || !message.threadId) {
+      if (!message.threadId) {
+        throw new Error('Lark forward delivery requires threadId')
+      }
+      if (forwardId) {
+        const receipt = await this.transport.forward(
+          forwardId,
+          message.threadId,
+          larkMessageUuid(message.outboxId, 'fwd'),
+        )
+        return {
+          externalMessageId: receipt.messageId,
+          threadId: message.threadId,
+        }
+      }
+      const text = message.text.trim()
+      if (!text) {
         throw new Error(
-          'Lark forward delivery requires forwardMessageId and threadId',
+          `Cannot deliver forward to Lark topic ${message.threadId}: missing forward message ID and text`,
         )
       }
-      const receipt = await this.transport.forward(
-        forwardId,
-        message.threadId,
+      const rootId = this.resolveTopicRoot(message.threadId)
+      if (!rootId) {
+        throw new Error(
+          `Cannot deliver forward to Lark topic ${message.threadId}: unknown root message ID`,
+        )
+      }
+      const opened = await this.transport.startTopic(
+        rootId,
+        message.text,
         larkMessageUuid(message.outboxId, 'fwd'),
       )
       return {
-        externalMessageId: receipt.messageId,
-        threadId: message.threadId,
+        externalMessageId: opened.messageId,
+        threadId: opened.threadId ?? message.threadId,
+        rootId: opened.rootId ?? rootId,
       }
     }
 
