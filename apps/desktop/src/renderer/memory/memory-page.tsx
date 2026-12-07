@@ -84,6 +84,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   )
   const dirtyRef = useRef(false)
   const draftKeyRef = useRef<string | undefined>(undefined)
+  const draftTokenRef = useRef(0)
   const editRevisionRef = useRef(0)
 
   const markDirty = () => {
@@ -211,6 +212,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     const defaultProjectId =
       scope === 'all' || scope === 'global' ? null : scope
     draftKeyRef.current = undefined
+    draftTokenRef.current += 1
     dirtyRef.current = false
     editRevisionRef.current += 1
     setCreatingNew(true)
@@ -226,14 +228,9 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
 
   const saveDraft = useCallback(async () => {
     if (!draft || saving) return
+    const submittedToken = draftTokenRef.current
     const submittedRevision = editRevisionRef.current
     const submittedProjectId = draft.projectId
-    const priorDraftKey = draft.targetFilename
-      ? memoryNoteKey({
-          projectId: submittedProjectId,
-          filename: draft.targetFilename,
-        })
-      : undefined
     setSaving(true)
     setError('')
     try {
@@ -255,22 +252,32 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
         projectId: submittedProjectId,
         filename: savedFilename,
       })
-      const noNewerEdits = editRevisionRef.current === submittedRevision
-      const sameDraft =
-        noNewerEdits ||
-        (priorDraftKey !== undefined && draftKeyRef.current === priorDraftKey)
-      if (noNewerEdits) {
+      const stillSameDraftBeforeLoad = draftTokenRef.current === submittedToken
+      const noNewerEditsBeforeLoad =
+        stillSameDraftBeforeLoad &&
+        editRevisionRef.current === submittedRevision
+      if (stillSameDraftBeforeLoad) {
         draftKeyRef.current = nextKey
-        dirtyRef.current = false
-      } else if (sameDraft) {
-        draftKeyRef.current = nextKey
+        setSelectedKey(nextKey)
+        if (noNewerEditsBeforeLoad) {
+          dirtyRef.current = false
+        }
       }
       await loadScope(scope)
-      if (sameDraft) {
+      const stillSameDraft = draftTokenRef.current === submittedToken
+      const noNewerEdits =
+        stillSameDraft && editRevisionRef.current === submittedRevision
+      if (stillSameDraft) {
+        draftKeyRef.current = nextKey
+        if (noNewerEdits) {
+          dirtyRef.current = false
+        }
         setCreatingNew(false)
         setSelectedKey(nextKey)
         setDraft((cur) =>
-          cur ? { ...cur, targetFilename: savedFilename } : undefined,
+          cur && cur.projectId === submittedProjectId
+            ? { ...cur, targetFilename: savedFilename }
+            : cur,
         )
       }
       if (noNewerEdits) {
@@ -290,6 +297,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     try {
       await deleteMemoryNote(note.filename, note.projectId)
       draftKeyRef.current = undefined
+      draftTokenRef.current += 1
       dirtyRef.current = false
       editRevisionRef.current += 1
       setSelectedKey(undefined)
@@ -344,6 +352,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
               options={scopeOptions}
               onChange={(next) => {
                 draftKeyRef.current = undefined
+                draftTokenRef.current += 1
                 dirtyRef.current = false
                 editRevisionRef.current += 1
                 setCreatingNew(false)
@@ -438,6 +447,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                         onClick={() => {
                           setSavedFlash(false)
                           draftKeyRef.current = key
+                          draftTokenRef.current += 1
                           dirtyRef.current = false
                           editRevisionRef.current += 1
                           setCreatingNew(false)

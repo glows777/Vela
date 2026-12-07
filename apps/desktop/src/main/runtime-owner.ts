@@ -190,6 +190,31 @@ export function resolveWorkspaceSessionDefaults(
   }
 }
 
+async function resolveOwnerProjectId(
+  rt: VelaRuntime,
+  desktopProjectId: string,
+): Promise<string> {
+  const [project, bindings] = await Promise.all([
+    rt.projects.get(desktopProjectId),
+    rt.bindings.list({ channel: 'lark' }),
+  ])
+  const larkRoot = bindings.find(
+    (b) => !b.threadId && b.enabled && b.externalId === desktopProjectId,
+  )
+  if (larkRoot?.projectId) {
+    const bound = await rt.projects.get(larkRoot.projectId)
+    if (!bound || bound.archived) {
+      throw new Error(`Unknown project ${desktopProjectId}`)
+    }
+    return bound.id
+  }
+  const larkIds = getLarkProjectIds(bindings)
+  if (!project || project.archived || larkIds.has(project.id)) {
+    throw new Error(`Unknown project ${desktopProjectId}`)
+  }
+  return project.id
+}
+
 async function requireLocalProject(rt: VelaRuntime, projectId: string) {
   const [project, bindings] = await Promise.all([
     rt.projects.get(projectId),
@@ -230,25 +255,42 @@ export async function handleDesktopOwnerRequest(
 ): Promise<unknown> {
   switch (request.method) {
     case 'listMemory': {
-      const pid = request.projectId ?? null
-      const list = await rt.memory.list(pid)
-      return list.map((entry) => toMemoryNote(entry, pid))
+      const desktopPid = request.projectId ?? null
+      const runtimePid =
+        desktopPid === null ? null : await resolveOwnerProjectId(rt, desktopPid)
+      const list = await rt.memory.list(runtimePid)
+      return list.map((entry) => toMemoryNote(entry, desktopPid))
     }
     case 'getMemory': {
-      const pid = request.projectId ?? null
-      const entry = await rt.memory.get(request.filename, pid)
-      return entry ? toMemoryNote(entry, pid) : null
+      const desktopPid = request.projectId ?? null
+      const runtimePid =
+        desktopPid === null ? null : await resolveOwnerProjectId(rt, desktopPid)
+      const entry = await rt.memory.get(request.filename, runtimePid)
+      return entry ? toMemoryNote(entry, desktopPid) : null
     }
-    case 'saveMemory':
-      return rt.memory.save(request.entry, request.options)
-    case 'deleteMemory':
-      return rt.memory.delete(request.filename, request.projectId ?? null)
+    case 'saveMemory': {
+      const desktopPid = request.options?.projectId ?? null
+      const runtimePid =
+        desktopPid === null ? null : await resolveOwnerProjectId(rt, desktopPid)
+      return rt.memory.save(request.entry, {
+        ...request.options,
+        projectId: runtimePid,
+      })
+    }
+    case 'deleteMemory': {
+      const desktopPid = request.projectId ?? null
+      const runtimePid =
+        desktopPid === null ? null : await resolveOwnerProjectId(rt, desktopPid)
+      return rt.memory.delete(request.filename, runtimePid)
+    }
     case 'lintMemory': {
-      const pid = request.projectId ?? null
-      const reports = await rt.memory.lint(pid)
+      const desktopPid = request.projectId ?? null
+      const runtimePid =
+        desktopPid === null ? null : await resolveOwnerProjectId(rt, desktopPid)
+      const reports = await rt.memory.lint(runtimePid)
       return reports.map(
         (report): MemoryLintReport => ({
-          entry: toMemoryNote(report.entry, pid),
+          entry: toMemoryNote(report.entry, desktopPid),
           issues: report.issues,
         }),
       )
@@ -270,15 +312,18 @@ export async function handleDesktopOwnerRequest(
       return
     case 'hostCatalog':
       return rt.environments.catalog()
-    case 'getProjectInstructions':
-      await requireLocalProject(rt, request.projectId)
-      return rt.projects.getInstructions(request.projectId)
-    case 'saveProjectInstructions':
-      await requireLocalProject(rt, request.projectId)
-      return rt.projects.saveInstructions(request.projectId, request.content)
-    case 'getProjectUsage':
-      await requireLocalProject(rt, request.projectId)
-      return rt.projects.usage(request.projectId)
+    case 'getProjectInstructions': {
+      const runtimePid = await resolveOwnerProjectId(rt, request.projectId)
+      return rt.projects.getInstructions(runtimePid)
+    }
+    case 'saveProjectInstructions': {
+      const runtimePid = await resolveOwnerProjectId(rt, request.projectId)
+      return rt.projects.saveInstructions(runtimePid, request.content)
+    }
+    case 'getProjectUsage': {
+      const runtimePid = await resolveOwnerProjectId(rt, request.projectId)
+      return rt.projects.usage(runtimePid)
+    }
     case 'updateProject': {
       const project = await requireLocalProject(rt, request.projectId)
       const patch = request.patch

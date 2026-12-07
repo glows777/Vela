@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
 import { createFauxModel } from '@glows777/vela/testing'
 import {
@@ -288,4 +288,113 @@ test('buildEnvironmentDefinition omits allowlist when network is not restricted 
       environment: 'dev',
     }),
   ).rejects.toThrow(/\/workspace/)
+})
+
+test('handleDesktopOwnerRequest resolves Lark root externalId bindings for memory and project queries', async () => {
+  const agentDir = tempDir('vela-lark-owner-agent-')
+  const userDataDir = tempDir('vela-lark-owner-userdata-')
+  const wsDir = tempDir('vela-lark-owner-ws-')
+  const rt = await createRuntime({
+    agentDir,
+    defaultModel: createFauxModel(),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  const proj = await rt.projects.create({ name: 'Lark Group', cwd: wsDir })
+  await rt.bindings.upsert({
+    channel: 'lark',
+    kind: 'group',
+    externalId: 'oc_lark_mem_1',
+    projectId: proj.id,
+    enabled: true,
+  })
+
+  const savedFilename = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'saveMemory',
+      entry: {
+        name: 'Lark note',
+        type: 'project',
+        description: 'Group preference',
+        content: 'Keep replies short.',
+      },
+      options: { projectId: 'oc_lark_mem_1' },
+    },
+    () => {},
+  )) as string
+
+  const list = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'listMemory', projectId: 'oc_lark_mem_1' },
+    () => {},
+  )) as MemoryNote[]
+  expect(list).toHaveLength(1)
+  expect(list[0]?.filename).toBe(savedFilename)
+  expect(list[0]?.projectId).toBe('oc_lark_mem_1')
+
+  const got = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'getMemory',
+      filename: savedFilename,
+      projectId: 'oc_lark_mem_1',
+    },
+    () => {},
+  )) as MemoryNote | null
+  expect(got?.projectId).toBe('oc_lark_mem_1')
+  expect(got?.content).toBe('Keep replies short.')
+
+  const runtimeEntries = await rt.memory.list(proj.id)
+  expect(runtimeEntries).toHaveLength(1)
+  expect(basename(runtimeEntries[0]!.filePath)).toBe(savedFilename)
+
+  const linted = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'lintMemory', projectId: 'oc_lark_mem_1' },
+    () => {},
+  )) as Array<{ entry: MemoryNote; issues: unknown[] }>
+  for (const report of linted) {
+    expect(report.entry.projectId).toBe('oc_lark_mem_1')
+  }
+
+  const instructions = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'getProjectInstructions', projectId: 'oc_lark_mem_1' },
+    () => {},
+  )) as { environment: string }
+  expect(instructions.environment).toBe('local')
+
+  await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'deleteMemory',
+      filename: savedFilename,
+      projectId: 'oc_lark_mem_1',
+    },
+    () => {},
+  )
+  const afterDelete = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'listMemory', projectId: 'oc_lark_mem_1' },
+    () => {},
+  )) as MemoryNote[]
+  expect(afterDelete).toEqual([])
+
+  await expect(
+    handleDesktopOwnerRequest(
+      rt,
+      userDataDir,
+      { method: 'listMemory', projectId: proj.id },
+      () => {},
+    ),
+  ).rejects.toThrow(/Unknown project/)
 })
