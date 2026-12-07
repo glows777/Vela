@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
-import {
-  needsYou,
-  projectName,
-  sessionProjectId,
-  shortHomePath,
-} from './format.ts'
+import { needsYou, projectSessions, sessionProjectId } from './format.ts'
 import { AddWorkspaceDialog } from './frame/add-workspace.tsx'
+import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { CommandPalette } from './frame/command-palette.tsx'
 import {
   type CommandPaletteItem,
@@ -22,13 +18,17 @@ import {
   groupStandaloneSessions,
   normalizeWorkspacePath,
   resolveStandaloneTargetCwd,
-  workspaceDisplayName,
 } from './frame/workspace-groups.ts'
 import { WorkspaceSettingsDialog } from './frame/workspace-settings.tsx'
 import { Home } from './home/home.tsx'
+import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import { MemoryPage } from './memory/memory-page.tsx'
 import type { Panel } from './panel.ts'
 import { ProjectPage } from './project/project-page.tsx'
+import {
+  ProjectSettingsDialog,
+  type ProjectSettingsTab,
+} from './project/project-settings.tsx'
 import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
 import {
@@ -68,14 +68,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
-function sessionTone(
-  state: 'running' | 'queued' | 'waiting' | 'done' | 'stopped',
-): 'waiting' | 'running' | 'idle' {
-  if (state === 'waiting') return 'waiting'
-  if (state === 'running' || state === 'queued') return 'running'
-  return 'idle'
-}
-
 /** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
 export function App() {
   const snapshot = useStore()
@@ -85,13 +77,27 @@ export function App() {
   const [editingWorkspaceCwd, setEditingWorkspaceCwd] = useState<
     string | undefined
   >()
+  const [projectSettingsTarget, setProjectSettingsTarget] = useState<{
+    projectId: string
+    tab: ProjectSettingsTab
+    seq: number
+  }>()
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [fullViewState, setFullViewState] = useState<{
+    projectId: string
+    sessionId: string
+  }>()
   const [settingsRequest, setSettingsRequest] = useState<{
     section: SettingsSection
     seq: number
   }>({ section: 'general', seq: 0 })
+  const [memoryScopeRequest, setMemoryScopeRequest] = useState<{
+    scope: MemoryScopeFilter
+    seq: number
+  }>({ scope: 'all', seq: 0 })
 
   const pinnedWorkspaces = useMemo(
     () => snapshot.settings?.pinnedWorkspaces ?? [],
@@ -125,6 +131,7 @@ export function App() {
     setErrorView(
       next.name === 'project' ? `project:${next.projectId}` : next.name,
     )
+    setInspectorOpen(false)
     setView(next)
   }, [])
 
@@ -301,6 +308,91 @@ export function App() {
     [openSettingsSection],
   )
 
+  const openProjectSettings = useCallback(
+    (projectId: string, tab: ProjectSettingsTab = 'general') => {
+      setProjectSettingsTarget((prev) => ({
+        projectId,
+        tab,
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+    },
+    [],
+  )
+
+  const handleRemoveProject = useCallback(
+    async (projectId: string) => {
+      const removed = await removeProject(projectId)
+      if (removed && view.name === 'project' && view.projectId === projectId) {
+        navigate({ name: 'home' })
+      }
+    },
+    [navigate, view],
+  )
+
+  const fullViewSessionId =
+    project && fullViewState?.projectId === project.id
+      ? fullViewState.sessionId
+      : undefined
+
+  const setProjectFullViewSession = useCallback(
+    (nextId?: string) => {
+      if (!project) return
+      setFullViewState(
+        nextId ? { projectId: project.id, sessionId: nextId } : undefined,
+      )
+    },
+    [project],
+  )
+
+  const inspectableSession = useMemo(() => {
+    if (view.name === 'quick') {
+      const list = view.workspaceCwd
+        ? (workspaces.find(
+            (ws) =>
+              normalizeWorkspacePath(ws.cwd) ===
+              normalizeWorkspacePath(view.workspaceCwd!),
+          )?.sessions ?? [])
+        : quickChats
+      return (
+        (panel.sessionId
+          ? list.find((s) => s.sessionId === panel.sessionId)
+          : undefined) ?? list[0]
+      )
+    }
+    if (project?.channel === 'local') {
+      const localSessions = projectSessions(snapshot, project)
+      const hub =
+        localSessions.find((s) => s.sessionId === project.hubSessionId) ??
+        localSessions.find((s) => s.isHub)
+      const threads = localSessions.filter(
+        (s) => s.sessionId !== hub?.sessionId && !s.isHub,
+      )
+      const fullThread = fullViewSessionId
+        ? threads.find(
+            (s) =>
+              s.sessionId === fullViewSessionId &&
+              s.sessionId === panel.sessionId,
+          )
+        : undefined
+      return fullThread ?? hub
+    }
+    return undefined
+  }, [
+    view,
+    workspaces,
+    quickChats,
+    panel.sessionId,
+    project,
+    snapshot,
+    fullViewSessionId,
+  ])
+
+  const inProjectFullView = Boolean(
+    project?.channel === 'local' &&
+      inspectableSession &&
+      fullViewSessionId === inspectableSession.sessionId,
+  )
+
   const hasSessionsRail = Boolean(project) || view.name === 'quick'
   const ready = snapshot.settings?.setup.required === false
 
@@ -335,7 +427,15 @@ export function App() {
       }
       if (key === 'i' && hasSessionsRail && !isEditableTarget(event.target)) {
         event.preventDefault()
-        setPanel((cur) => ({ ...cur, open: !cur.open }))
+        if (
+          inspectableSession &&
+          (inProjectFullView || view.name === 'quick')
+        ) {
+          setInspectorOpen((cur) => !cur)
+        } else {
+          setInspectorOpen(false)
+          setPanel((cur) => ({ ...cur, open: !cur.open }))
+        }
         return
       }
       if (key === 'n') {
@@ -353,6 +453,8 @@ export function App() {
     ready,
     paletteOpen,
     hasSessionsRail,
+    inspectableSession,
+    inProjectFullView,
     view,
     newSession,
     newWorkspaceSession,
@@ -361,207 +463,44 @@ export function App() {
 
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     const mod = isMac ? '⌘' : 'Ctrl+'
-    const projectMap = new Map(snapshot.projects.map((item) => [item.id, item]))
-    const projectItems: CommandPaletteItem[] = snapshot.projects.map(
-      (item) => ({
-        id: `project:${item.id}`,
-        group: 'Projects',
-        label: projectName(item),
-        detail: item.channel === 'local' ? item.cwd : 'Lark',
-        iconKind: item.channel === 'lark' ? 'lark' : 'local',
-        keywords: item.channel,
-        onSelect: () => openProjectPage(item.id),
-      }),
-    )
-
-    const workspaceItems: CommandPaletteItem[] = workspaces.map((ws) => ({
-      id: `workspace:${normalizeWorkspacePath(ws.cwd)}`,
-      group: 'Workspaces',
-      label: ws.name,
-      detail: shortHomePath(ws.cwd, homeDir),
-      iconKind: 'local',
-      keywords: `workspace folder sessions ${ws.cwd}`,
-      onSelect: () => openWorkspace(ws.cwd),
-    }))
-
-    const sessionItems: CommandPaletteItem[] = Object.values(snapshot.sessions)
-      .filter(
-        (item) =>
-          !item.archived &&
-          (item.channel === 'local' || item.topic !== undefined),
-      )
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((item) => {
-        const pid = sessionProjectId(item)
-        const owner = pid ? projectMap.get(pid) : undefined
-        const wsTarget = pid ? undefined : standaloneWorkspaceFor(item)
-        return {
-          id: `session:${item.sessionId}`,
-          group: 'Sessions',
-          label: item.isHub ? 'Main session' : item.task || 'New session',
-          detail: owner
-            ? projectName(owner)
-            : wsTarget?.workspaceCwd
-              ? workspaceDisplayName(
-                  wsTarget.workspaceCwd,
-                  workspacePreferences,
-                )
-              : 'Quick chat',
-          iconKind: 'session',
-          tone: sessionTone(item.state),
-          keywords: item.channel,
-          onSelect: () => openSession(pid, item.sessionId),
-        }
-      })
-
-    const commands: CommandPaletteItem[] = [
-      {
-        id: 'cmd:new-session',
-        group: 'Commands',
-        label: 'New session',
-        shortcut: `${mod}N`,
-        iconKind: 'new',
-        keywords: 'create compose chat',
-        onSelect: newSession,
+    return buildAppPaletteItems({
+      projects: snapshot.projects,
+      workspaces,
+      sessions: snapshot.sessions,
+      homeDir,
+      workspacePreferences,
+      activeProject: project,
+      activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
+      hasSessionsRail,
+      panelOpen: panel.open,
+      canInspect: Boolean(inspectableSession),
+      inspectorOpen,
+      inProjectFullView,
+      mod,
+      standaloneWorkspaceFor,
+      openProjectPage,
+      openWorkspace,
+      openSession,
+      newSession,
+      openNewProject: () => setCreating(true),
+      openAddWorkspace: () => setAddingWorkspace(true),
+      goHome: () => navigate({ name: 'home' }),
+      openQuickChat,
+      goRoutines: () => navigate({ name: 'routines' }),
+      goMemory: () => navigate({ name: 'memory' }),
+      togglePanel: () => {
+        setInspectorOpen(false)
+        setPanel((cur) => ({ ...cur, open: !cur.open }))
       },
-      {
-        id: 'cmd:new-project',
-        group: 'Commands',
-        label: 'New project',
-        iconKind: 'local',
-        keywords: 'folder lark group add',
-        onSelect: () => setCreating(true),
+      toggleInspector: () => setInspectorOpen((cur) => !cur),
+      openProjectSettings,
+      openWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
+      openGeneralSettings,
+      openSettingsSection,
+      setTheme: (theme) => {
+        void savePreferences({ theme })
       },
-      {
-        id: 'cmd:add-workspace',
-        group: 'Commands',
-        label: 'Add workspace…',
-        iconKind: 'local',
-        keywords: 'folder sessions pin workspace',
-        onSelect: () => setAddingWorkspace(true),
-      },
-      {
-        id: 'cmd:home',
-        group: 'Commands',
-        label: 'Go to Home',
-        iconKind: 'home',
-        keywords: 'overview dashboard',
-        onSelect: () => navigate({ name: 'home' }),
-      },
-      {
-        id: 'cmd:quick',
-        group: 'Commands',
-        label: 'Open Quick chat',
-        iconKind: 'quick',
-        keywords: 'scratch chat',
-        onSelect: () => openQuickChat(),
-      },
-      {
-        id: 'cmd:routines',
-        group: 'Commands',
-        label: 'Open Routines',
-        iconKind: 'routines',
-        keywords: 'schedules timers',
-        onSelect: () => navigate({ name: 'routines' }),
-      },
-      {
-        id: 'cmd:memory',
-        group: 'Commands',
-        label: 'Open Memory',
-        iconKind: 'memory',
-        keywords: 'notes memory knowledge',
-        onSelect: () => navigate({ name: 'memory' }),
-      },
-      ...(hasSessionsRail
-        ? [
-            {
-              id: 'cmd:toggle-panel',
-              group: 'Commands' as const,
-              label:
-                project?.channel === 'local'
-                  ? panel.open
-                    ? 'Hide Threads drawer'
-                    : 'Show Threads drawer'
-                  : panel.open
-                    ? 'Hide Sessions drawer'
-                    : 'Show Sessions drawer',
-              shortcut: `${mod}I`,
-              iconKind: 'panel' as const,
-              keywords: 'rail sidebar panel threads',
-              onSelect: () => setPanel((cur) => ({ ...cur, open: !cur.open })),
-            },
-          ]
-        : []),
-      ...(view.name === 'quick' && view.workspaceCwd
-        ? [
-            {
-              id: 'cmd:workspace-settings',
-              group: 'Commands' as const,
-              label: `Workspace Settings · ${workspaceDisplayName(view.workspaceCwd, workspacePreferences)}`,
-              iconKind: 'settings' as const,
-              keywords: 'workspace settings model environment rename',
-              onSelect: () => setEditingWorkspaceCwd(view.workspaceCwd),
-            },
-          ]
-        : []),
-      {
-        id: 'cmd:settings',
-        group: 'Commands',
-        label: 'Open Settings',
-        shortcut: `${mod},`,
-        iconKind: 'settings',
-        keywords: 'preferences lark models',
-        onSelect: openGeneralSettings,
-      },
-      {
-        id: 'cmd:settings-environments',
-        group: 'Commands',
-        label: 'Settings: Environments',
-        iconKind: 'settings',
-        keywords: 'docker sandbox catalog skills mcp',
-        onSelect: () => openSettingsSection('environments'),
-      },
-      {
-        id: 'cmd:settings-logs',
-        group: 'Commands',
-        label: 'Settings: Logs & Data',
-        iconKind: 'settings',
-        keywords: 'daemon log folder config auth',
-        onSelect: () => openSettingsSection('logs'),
-      },
-      {
-        id: 'cmd:theme-light',
-        group: 'Commands',
-        label: 'Theme: Light',
-        iconKind: 'theme',
-        keywords: 'appearance warm light',
-        onSelect: () => {
-          void savePreferences({ theme: 'light' })
-        },
-      },
-      {
-        id: 'cmd:theme-dark',
-        group: 'Commands',
-        label: 'Theme: Dark',
-        iconKind: 'theme',
-        keywords: 'appearance dark night',
-        onSelect: () => {
-          void savePreferences({ theme: 'dark' })
-        },
-      },
-      {
-        id: 'cmd:theme-system',
-        group: 'Commands',
-        label: 'Theme: System',
-        iconKind: 'theme',
-        keywords: 'appearance auto system',
-        onSelect: () => {
-          void savePreferences({ theme: 'system' })
-        },
-      },
-    ]
-
-    return [...projectItems, ...workspaceItems, ...sessionItems, ...commands]
+    })
   }, [
     snapshot.projects,
     snapshot.sessions,
@@ -569,15 +508,19 @@ export function App() {
     homeDir,
     hasSessionsRail,
     panel.open,
+    inspectableSession,
+    inspectorOpen,
+    inProjectFullView,
     navigate,
     newSession,
     openGeneralSettings,
     openProjectPage,
+    openProjectSettings,
     openQuickChat,
     openSession,
     openSettingsSection,
     openWorkspace,
-    project?.channel,
+    project,
     standaloneWorkspaceFor,
     view,
     workspacePreferences,
@@ -652,16 +595,9 @@ export function App() {
         onUnpinWorkspace={unpinWorkspace}
         onSettings={openGeneralSettings}
         onLarkSettings={openLarkSettings}
+        onOpenProjectSettings={(projectId) => openProjectSettings(projectId)}
         onRemoveProject={(projectId) => {
-          void removeProject(projectId).then((removed) => {
-            if (
-              removed &&
-              view.name === 'project' &&
-              view.projectId === projectId
-            ) {
-              navigate({ name: 'home' })
-            }
-          })
+          void handleRemoveProject(projectId)
         }}
         newSessionShortcut={`${mod}N`}
         paletteShortcut={`${mod}K`}
@@ -688,6 +624,7 @@ export function App() {
           waiting={waiting}
           panelOpen={hasSessionsRail ? panel.open : undefined}
           panelKind={project?.channel === 'local' ? 'threads' : 'sessions'}
+          inspectorOpen={inspectableSession ? inspectorOpen : undefined}
           workspaceSwitcher={
             view.name === 'quick'
               ? {
@@ -705,15 +642,33 @@ export function App() {
           }
           onTogglePanel={
             hasSessionsRail
-              ? () => setPanel((cur) => ({ ...cur, open: !cur.open }))
+              ? () => {
+                  if (inspectorOpen) {
+                    setInspectorOpen(false)
+                    setPanel((cur) => ({ ...cur, open: true }))
+                  } else {
+                    setPanel((cur) => ({ ...cur, open: !cur.open }))
+                  }
+                }
               : undefined
+          }
+          onToggleInspector={
+            inspectableSession
+              ? () => setInspectorOpen((cur) => !cur)
+              : undefined
+          }
+          onOpenProjectSettings={
+            project ? (projectId) => openProjectSettings(projectId) : undefined
           }
         />
         <main className={styles.content}>
           {view.name === 'routines' ? (
             <RoutinesPage snapshot={snapshot} />
           ) : view.name === 'memory' ? (
-            <MemoryPage projects={snapshot.projects} />
+            <MemoryPage
+              projects={snapshot.projects}
+              requestedScope={memoryScopeRequest}
+            />
           ) : view.name === 'settings' ? (
             <SettingsPage
               settings={snapshot.settings}
@@ -724,7 +679,10 @@ export function App() {
               snapshot={snapshot}
               workspaceCwd={view.workspaceCwd}
               panel={panel}
+              inspectorOpen={inspectorOpen}
               onPanel={setPanel}
+              onCloseInspector={() => setInspectorOpen(false)}
+              onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
               onUpdateKey={openModelsSettings}
             />
           ) : project ? (
@@ -732,6 +690,13 @@ export function App() {
               snapshot={snapshot}
               project={project}
               panel={panel}
+              fullViewSessionId={fullViewSessionId}
+              inspectorOpen={inspectorOpen}
+              onFullViewSessionChange={setProjectFullViewSession}
+              onCloseInspector={() => setInspectorOpen(false)}
+              onOpenProjectSettings={(projectId) =>
+                openProjectSettings(projectId)
+              }
               onPanel={setPanel}
               onUpdateKey={openModelsSettings}
             />
@@ -778,6 +743,30 @@ export function App() {
           if (!nextOpen) setEditingWorkspaceCwd(undefined)
         }}
         onUnpin={unpinWorkspace}
+      />
+      <ProjectSettingsDialog
+        open={Boolean(projectSettingsTarget)}
+        project={
+          projectSettingsTarget
+            ? snapshot.projects.find(
+                (item) => item.id === projectSettingsTarget.projectId,
+              )
+            : undefined
+        }
+        initialTab={projectSettingsTarget?.tab}
+        tabSeq={projectSettingsTarget?.seq}
+        settings={snapshot.settings}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setProjectSettingsTarget(undefined)
+        }}
+        onOpenMemoryPage={(projectId) => {
+          setMemoryScopeRequest((prev) => ({
+            scope: projectId,
+            seq: prev.seq + 1,
+          }))
+          navigate({ name: 'memory' })
+        }}
+        onRemoveProject={handleRemoveProject}
       />
     </div>
   )

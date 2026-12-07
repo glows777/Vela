@@ -6,6 +6,7 @@ import type {
   Message,
   ModelSetup,
   Project,
+  ProjectUpdatePatch,
   Session,
   SettingsState,
 } from '../shared/bridge.ts'
@@ -377,6 +378,15 @@ export async function openProject(input: { cwd: string; name?: string }) {
   await reload()
   await loadProject(project.id)
   return project
+}
+
+export async function updateProjectSettings(
+  projectId: string,
+  patch: ProjectUpdatePatch,
+) {
+  const updated = await vela.updateProject(projectId, patch)
+  await reload()
+  return updated
 }
 
 export async function removeProject(projectId: string): Promise<boolean> {

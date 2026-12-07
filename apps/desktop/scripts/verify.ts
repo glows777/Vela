@@ -2855,6 +2855,9 @@ async function development() {
     console.log('Desktop verification: starting M2 PR1 journey')
     await m2Pr1Journey(page)
     console.log('Desktop verification: M2 PR1 journey passed')
+    console.log('Desktop verification: starting M2 PR2 journey')
+    await m2Pr2Journey(page)
+    console.log('Desktop verification: M2 PR2 journey passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})
@@ -2983,6 +2986,127 @@ const m2Pr1Journey = async (page: Page) => {
 
   checks.push(
     'Command palette toggle/focus restore (#696), Memory page CRUD, Workspace nav state (#699), and Workspace Settings modal work end to end.',
+  )
+}
+
+const m2Pr2Journey = async (page: Page) => {
+  const sidebar = page.getByLabel('Sidebar')
+  const projFolder = resolve(scratch, 'm2-proj-dir')
+  await mkdir(projFolder, { recursive: true })
+
+  // Create a dedicated local project for Project Settings & Inspector verification.
+  await sidebar.getByRole('button', { name: 'New project' }).click()
+  const createDlg = page.getByRole('dialog')
+  await createDlg.getByLabel('Folder path').fill(projFolder)
+  await createDlg.getByLabel('Name').fill('M2 Project')
+  await createDlg.getByRole('button', { name: 'Create project' }).click()
+  await createDlg.waitFor({ state: 'hidden' })
+  await page
+    .getByRole('banner')
+    .getByRole('heading', { name: 'M2 Project', exact: true })
+    .waitFor()
+
+  // Project Settings (860×600 warm modal): General, Instructions, Environment, Memory, Routines.
+  await page.getByRole('button', { name: 'Project Settings' }).click()
+  const projDlg = page.getByRole('dialog')
+  await projDlg.waitFor()
+  await themes(page, 'm2-project-settings')
+
+  await projDlg.getByLabel('Name').fill('M2 Project Updated')
+  await projDlg.getByRole('button', { name: 'Save', exact: true }).click()
+  await projDlg.getByText('✓ Saved', { exact: true }).waitFor()
+  await projDlg.getByText('Runs', { exact: true }).waitFor()
+  await projDlg.getByText('Known cost', { exact: true }).waitFor()
+
+  // Instructions tab + AGENTS.md persistence on disk.
+  await projDlg
+    .getByRole('button', { name: 'Instructions', exact: true })
+    .click()
+  const instEditor = projDlg.getByLabel('Project AGENTS.md instructions')
+  await instEditor.waitFor()
+  await instEditor.fill('Always write concise verification tests.')
+  await snapshot(page, 'm2-project-settings-instructions-light')
+  await projDlg.getByRole('button', { name: /Save/i }).click()
+  await projDlg.getByText('✓ Saved', { exact: true }).waitFor()
+  const savedAgents = await readFile(resolve(projFolder, 'AGENTS.md'), 'utf8')
+  assert.ok(
+    savedAgents.includes('Always write concise verification tests.'),
+    'Project Settings Instructions saves AGENTS.md to disk',
+  )
+
+  // Environment tab (separate Skills vs MCP/Prompts cards).
+  await projDlg
+    .getByRole('button', { name: 'Environment', exact: true })
+    .click()
+  await projDlg.getByText(/Allowed Skills/).waitFor()
+  await projDlg.getByText(/Allowed MCP Servers & Host Prompts/).waitFor()
+
+  // Memory tab + Open Memory page scoped jump.
+  await projDlg.getByRole('button', { name: 'Memory', exact: true }).click()
+  await projDlg.getByRole('button', { name: 'New note' }).click()
+  await projDlg.getByLabel('Project note name').fill('Project rule note')
+  await projDlg
+    .getByLabel('Project note description')
+    .fill('Added in Project Settings Memory tab')
+  await projDlg
+    .getByLabel('Project note content')
+    .fill('Shared across Main session and Threads.')
+  await projDlg.getByRole('button', { name: 'Save', exact: true }).click()
+  await projDlg.getByText('✓ Saved', { exact: true }).waitFor()
+  await projDlg
+    .getByRole('list', { name: 'Project memory notes' })
+    .getByRole('button', { name: /Project rule note/ })
+    .waitFor()
+  await projDlg.getByRole('button', { name: 'Open Memory page' }).click()
+  await projDlg.waitFor({ state: 'hidden' })
+  await page
+    .getByRole('banner')
+    .getByRole('heading', { name: 'Memory', exact: true })
+    .waitFor()
+  await page
+    .getByRole('list', { name: 'Memory notes' })
+    .getByRole('button', { name: /Project rule note/ })
+    .waitFor()
+
+  // Return to project, check Routines tab, then open on-demand Inspector.
+  await sidebar.getByRole('button', { name: 'M2 Project Updated' }).click()
+  await page.getByRole('button', { name: 'Project Settings' }).click()
+  const routinesDlg = page.getByRole('dialog')
+  await routinesDlg
+    .getByRole('button', { name: 'Routines', exact: true })
+    .click()
+  await routinesDlg
+    .getByText('No routines scheduled for this project yet.', { exact: true })
+    .waitFor()
+  await routinesDlg.getByRole('button', { name: 'Close dialog' }).click()
+  await routinesDlg.waitFor({ state: 'hidden' })
+
+  await page.getByRole('button', { name: 'Toggle Inspector' }).click()
+  const inspector = page.getByRole('complementary', { name: 'Inspector' })
+  await inspector.waitFor()
+  await inspector.getByText('Context Window', { exact: true }).waitFor()
+  await inspector.getByText('Session & Boundary', { exact: true }).waitFor()
+  await inspector.getByRole('button', { name: 'Compact now' }).click()
+  await inspector
+    .getByText(/✓ Compacted|Nothing to compact|no split point/i)
+    .waitFor()
+  await themes(page, 'm2-inspector')
+  await inspector.getByRole('button', { name: 'Close inspector' }).click()
+  await inspector.waitFor({ state: 'detached' })
+
+  // Clean up test project via Project Settings -> Remove project.
+  await page.getByRole('button', { name: 'Project Settings' }).click()
+  const cleanupDlg = page.getByRole('dialog')
+  await cleanupDlg.getByRole('button', { name: 'Remove project' }).click()
+  const confirmRemove = page.getByRole('dialog', { name: 'Remove project' })
+  await confirmRemove.getByRole('button', { name: 'Remove project' }).click()
+  await confirmRemove.waitFor({ state: 'detached' })
+  await sidebar
+    .getByRole('button', { name: 'M2 Project Updated' })
+    .waitFor({ state: 'detached' })
+
+  checks.push(
+    'Project Settings modal (5 real-RPC tabs) and on-demand Session Inspector work end to end.',
   )
 }
 

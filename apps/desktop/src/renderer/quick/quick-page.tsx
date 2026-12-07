@@ -1,3 +1,4 @@
+import { AnimatePresence } from 'motion/react'
 import { useEffect } from 'react'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
@@ -10,6 +11,7 @@ import {
 } from '../frame/workspace-groups.ts'
 import type { Panel } from '../panel.ts'
 import styles from '../project/project-page.module.css'
+import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionPanel } from '../session/session-panel.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import type { Snapshot } from '../store.ts'
@@ -24,13 +26,19 @@ export function QuickChatPage({
   snapshot,
   workspaceCwd,
   panel,
+  inspectorOpen = false,
   onPanel,
+  onCloseInspector,
+  onOpenWorkspaceSettings,
   onUpdateKey,
 }: {
   snapshot: Snapshot
   workspaceCwd?: string
   panel: Panel
+  inspectorOpen?: boolean
   onPanel: (panel: Panel) => void
+  onCloseInspector?: () => void
+  onOpenWorkspaceSettings?: (cwd: string) => void
   onUpdateKey?: () => void
 }) {
   const homeDir = snapshot.settings?.homeDir
@@ -126,30 +134,43 @@ export function QuickChatPage({
           </div>
         </div>
       )}
-      <SessionPanel
-        sessions={sessions}
-        open={panel.open}
-        activeSessionId={active?.sessionId}
-        subtitle={
-          workspaceCwd
-            ? shortHomePath(workspaceCwd, homeDir)
-            : 'Chats without a linked folder.'
-        }
-        emptyCopy={
-          workspaceCwd
-            ? 'No sessions in this workspace yet. Start one below or click +.'
-            : 'No quick chats yet. Start one below or click +.'
-        }
-        onNewSession={() => {
-          void createSession(null, workspaceCwd ? { cwd: workspaceCwd } : {})
-            .then((created) =>
-              onPanel({ open: panel.open, sessionId: created.sessionId }),
-            )
-            .catch((cause) => reportPageError('quick', cause))
-        }}
-        onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
-        onClose={() => onPanel({ open: false, sessionId: active?.sessionId })}
-      />
+      {inspectorOpen && active && onCloseInspector ? (
+        <AnimatePresence>
+          <SessionInspector
+            key={active.sessionId}
+            snapshot={snapshot}
+            session={active}
+            workspaceCwd={workspaceCwd}
+            onClose={onCloseInspector}
+            onOpenWorkspaceSettings={onOpenWorkspaceSettings}
+          />
+        </AnimatePresence>
+      ) : (
+        <SessionPanel
+          sessions={sessions}
+          open={panel.open}
+          activeSessionId={active?.sessionId}
+          subtitle={
+            workspaceCwd
+              ? shortHomePath(workspaceCwd, homeDir)
+              : 'Chats without a linked folder.'
+          }
+          emptyCopy={
+            workspaceCwd
+              ? 'No sessions in this workspace yet. Start one below or click +.'
+              : 'No quick chats yet. Start one below or click +.'
+          }
+          onNewSession={() => {
+            void createSession(null, workspaceCwd ? { cwd: workspaceCwd } : {})
+              .then((created) =>
+                onPanel({ open: panel.open, sessionId: created.sessionId }),
+              )
+              .catch((cause) => reportPageError('quick', cause))
+          }}
+          onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
+          onClose={() => onPanel({ open: false, sessionId: active?.sessionId })}
+        />
+      )}
     </div>
   )
 }

@@ -1,0 +1,142 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-white);
+}
+
+.compact {
+  padding: 9px 10px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-xs);
+  font-weight: 650;
+}
+
+.icon {
+  color: var(--vela-teal);
+}
+
+.count {
+  color: var(--vela-muted);
+  font-family: var(--vela-family-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.barTrack {
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-progress-track);
+}
+
+.barFill {
+  height: 100%;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-teal);
+  transition: width var(--vela-duration-quick) var(--vela-ease-out);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: var(--vela-text-sm);
+  line-height: 1.4;
+}
+
+.compact .item {
+  font-size: var(--vela-text-xs);
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 18px;
+}
+
+.doneMark {
+  color: var(--vela-teal);
+}
+
+.progressDot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--vela-radius-round);
+  background: var(--vela-accent);
+  animation: todoPulse 1.4s var(--vela-ease-out) infinite;
+}
+
+.pendingMark {
+  color: var(--vela-subtle);
+}
+
+.doneText {
+  color: var(--vela-muted);
+  text-decoration: line-through;
+}
+
+.progressText {
+  color: var(--vela-ink);
+  font-weight: 600;
+}
+
+.pendingText {
+  color: var(--vela-ink);
+}
+
+.cleared {
+  margin: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+
+@keyframes todoPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .barFill {
+    transition: none;
+  }
+
+  .progressDot {
+    animation: none;
+  }
+}

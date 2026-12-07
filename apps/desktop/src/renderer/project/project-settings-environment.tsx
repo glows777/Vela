@@ -1,0 +1,389 @@
+import { RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  HostAssetCatalog,
+  OwnerEnvironment,
+  Project,
+} from '../../shared/bridge.ts'
+import {
+  fetchHostAssetCatalog,
+  listOwnerEnvironments,
+  restartOwnerEnvironment,
+  saveOwnerEnvironment,
+} from '../owner-api.ts'
+import { errorMessage, updateProjectSettings } from '../store.ts'
+import { Button } from '../ui/button.tsx'
+import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { MacCheckboxTile } from '../ui/mac-checkbox-tile.tsx'
+import { Select } from '../ui/select.tsx'
+import styles from './project-settings.module.css'
+
+function toggleList(list: readonly string[], item: string): string[] {
+  return list.includes(item)
+    ? list.filter((entry) => entry !== item)
+    : [...list, item]
+}
+
+function isForceRetryableError(message: string): boolean {
+  return /retry with force:\s*true/i.test(message)
+}
+
+export function ProjectSettingsEnvironment({ project }: { project: Project }) {
+  const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
+  const [catalog, setCatalog] = useState<HostAssetCatalog | undefined>()
+  const [loading, setLoading] = useState(true)
+  const [pending, setPending] = useState(false)
+  const [savedNotice, setSavedNotice] = useState('')
+  const [error, setError] = useState('')
+  const [pendingForceSave, setPendingForceSave] = useState<{
+    label: string
+    runForce: () => Promise<void>
+  }>()
+  const [confirmForce, setConfirmForce] = useState<{
+    title: string
+    description: string
+    trigger: HTMLButtonElement
+    runForce: () => Promise<void>
+  }>()
+  const reqSeqRef = useRef(0)
+
+  const currentEnvName =
+    project.channel === 'local'
+      ? (project.location?.environment ?? 'local')
+      : 'local'
+
+  const loadData = useCallback(async () => {
+    const seq = ++reqSeqRef.current
+    setLoading(true)
+    setError('')
+    try {
+      const [envs, cat] = await Promise.all([
+        listOwnerEnvironments(),
+        fetchHostAssetCatalog(),
+      ])
+      if (reqSeqRef.current !== seq) return
+      setEnvironments(envs)
+      setCatalog(cat)
+    } catch (cause) {
+      if (reqSeqRef.current !== seq) return
+      setError(errorMessage(cause))
+    } finally {
+      if (reqSeqRef.current === seq) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  const selectedEnv = useMemo(
+    () => environments.find((env) => env.name === currentEnvName),
+    [environments, currentEnvName],
+  )
+  const selectedDef = selectedEnv?.definition ?? null
+
+  const envOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      { value: 'local', label: 'Local (Host machine)' },
+    ]
+    const seen = new Set<string>(['local'])
+    for (const env of environments) {
+      if (!env.definition || seen.has(env.name)) continue
+      seen.add(env.name)
+      opts.push({ value: env.name, label: `Docker · environments.${env.name}` })
+    }
+    if (currentEnvName !== 'local' && !seen.has(currentEnvName)) {
+      opts.push({
+        value: currentEnvName,
+        label: `Docker · ${currentEnvName}`,
+      })
+    }
+    return opts
+  }, [environments, currentEnvName])
+
+  const handleEnvironmentSelect = async (nextEnv: string) => {
+    if (pending || project.channel !== 'local') return
+    setPending(true)
+    setSavedNotice('')
+    setError('')
+    setPendingForceSave(undefined)
+    try {
+      await updateProjectSettings(project.id, { defaultEnvironment: nextEnv })
+      setSavedNotice('✓ Saved')
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const updateSelectedEnvAssets = async (
+    kind: 'skills' | 'mcp' | 'prompts',
+    item: string,
+  ) => {
+    if (!selectedEnv || !selectedDef || pending) return
+    const nextDef = {
+      ...selectedDef,
+      [kind]: toggleList(selectedDef[kind] ?? [], item),
+    }
+    setPending(true)
+    setSavedNotice('')
+    setError('')
+    setPendingForceSave(undefined)
+    try {
+      await saveOwnerEnvironment(selectedEnv.name, nextDef)
+      await loadData()
+      setSavedNotice('✓ Saved')
+    } catch (cause) {
+      const msg = errorMessage(cause)
+      setError(msg)
+      if (isForceRetryableError(msg)) {
+        setPendingForceSave({
+          label: `Force recreate ${selectedEnv.name} & save`,
+          runForce: async () => {
+            await saveOwnerEnvironment(selectedEnv.name, nextDef, {
+              force: true,
+            })
+            await loadData()
+            setSavedNotice('✓ Saved')
+          },
+        })
+      }
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const handleRestartEnv = async (trigger: HTMLButtonElement) => {
+    if (!selectedEnv || pending) return
+    setPending(true)
+    setSavedNotice('')
+    setError('')
+    try {
+      await restartOwnerEnvironment(selectedEnv.name)
+      setSavedNotice('✓ Restarted')
+    } catch (cause) {
+      const msg = errorMessage(cause)
+      if (isForceRetryableError(msg)) {
+        setConfirmForce({
+          title: `Force restart ${selectedEnv.name}?`,
+          description: msg,
+          trigger,
+          runForce: async () => {
+            await restartOwnerEnvironment(selectedEnv.name, { force: true })
+            setSavedNotice('✓ Restarted')
+          },
+        })
+      } else {
+        setError(msg)
+      }
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const envVarKeys = Object.keys(selectedDef?.env ?? {})
+  const skills = catalog?.skills ?? []
+  const mcpServers = catalog?.mcp ?? []
+  const prompts = catalog?.prompts ?? []
+
+  return (
+    <div className={styles.tabBody}>
+      {error ? (
+        <div className={styles.errorBanner} role="alert">
+          <div>{error}</div>
+          {pendingForceSave ? (
+            <div style={{ marginTop: 8 }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={pending}
+                onClick={() => {
+                  const action = pendingForceSave.runForce
+                  setPendingForceSave(undefined)
+                  setError('')
+                  setPending(true)
+                  void action()
+                    .catch((cause) => setError(errorMessage(cause)))
+                    .finally(() => setPending(false))
+                }}
+              >
+                {pendingForceSave.label}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div>
+        <div className={styles.groupHeadRow}>
+          <span className={styles.groupLabel}>Execution Sandbox</span>
+          {savedNotice ? (
+            <span className={styles.statusBadge}>{savedNotice}</span>
+          ) : null}
+        </div>
+        <div className={styles.card}>
+          <div className={styles.row}>
+            <div className={styles.rowText}>
+              <span className={styles.rowTitle}>Environment</span>
+              <span className={styles.rowSub}>
+                {project.channel === 'local'
+                  ? 'Host loop or Docker sandbox (environments.<name>)'
+                  : 'Configured via daemon host settings for Lark groups'}
+              </span>
+            </div>
+            {project.channel === 'local' ? (
+              <div className={styles.selectBox}>
+                <Select
+                  id="proj-settings-env"
+                  label="Project environment"
+                  compact
+                  disabled={loading || pending}
+                  value={currentEnvName}
+                  options={envOptions}
+                  onChange={(val) => void handleEnvironmentSelect(val)}
+                />
+              </div>
+            ) : (
+              <span className={styles.activeBadge}>{currentEnvName}</span>
+            )}
+          </div>
+          {selectedDef ? (
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <span className={styles.rowTitle}>Env passthrough</span>
+                <span className={`${styles.rowSub} ${styles.mono}`}>
+                  {envVarKeys.length > 0
+                    ? envVarKeys.join(' · ')
+                    : 'None configured'}
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={pending}
+                onClick={(event) => void handleRestartEnv(event.currentTarget)}
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                Restart environment
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div>
+        <div className={styles.groupLabel}>
+          Allowed Skills (mounted :ro at /vela/skills/&lt;name&gt;)
+        </div>
+        <div className={styles.card}>
+          {currentEnvName === 'local' ? (
+            <p className={styles.emptyCopy}>
+              Host Local runs inherit all enabled host skills directly. Switch
+              to a Docker environment above to customize per-container `:ro`
+              mounts.
+            </p>
+          ) : !selectedDef ? (
+            <p className={styles.emptyCopy}>
+              {loading
+                ? 'Loading host skills…'
+                : 'Selected environment definition could not be loaded.'}
+            </p>
+          ) : skills.length === 0 ? (
+            <p className={styles.emptyCopy}>No host skills found.</p>
+          ) : (
+            <div className={styles.cardBody}>
+              <div className={styles.checkGrid}>
+                {skills.map((skill) => (
+                  <MacCheckboxTile
+                    key={skill.name}
+                    title={skill.name}
+                    description={
+                      skill.description || `~/.vela/skills/${skill.name}`
+                    }
+                    checked={(selectedDef.skills ?? []).includes(skill.name)}
+                    disabled={pending}
+                    onChange={() =>
+                      void updateSelectedEnvAssets('skills', skill.name)
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div>
+        <div className={styles.groupLabel}>
+          Allowed MCP Servers &amp; Host Prompts
+        </div>
+        <div className={styles.card}>
+          {currentEnvName === 'local' ? (
+            <p className={styles.emptyCopy}>
+              Host Local runs access host MCP servers and prompts directly.
+            </p>
+          ) : !selectedDef ? (
+            <p className={styles.emptyCopy}>
+              {loading
+                ? 'Loading host MCP servers and prompts…'
+                : 'Selected environment definition could not be loaded.'}
+            </p>
+          ) : mcpServers.length === 0 && prompts.length === 0 ? (
+            <p className={styles.emptyCopy}>
+              No host MCP servers or prompts configured.
+            </p>
+          ) : (
+            <div className={styles.cardBody}>
+              <div className={styles.checkGrid}>
+                {mcpServers.map((srv) => (
+                  <MacCheckboxTile
+                    key={`mcp:${srv.name}`}
+                    title={srv.name}
+                    description={`MCP (${srv.transport})`}
+                    checked={(selectedDef.mcp ?? []).includes(srv.name)}
+                    disabled={pending}
+                    onChange={() =>
+                      void updateSelectedEnvAssets('mcp', srv.name)
+                    }
+                  />
+                ))}
+                {prompts.map((prompt) => (
+                  <MacCheckboxTile
+                    key={`prompt:${prompt.name}`}
+                    title={prompt.name}
+                    description="Host prompt"
+                    checked={(selectedDef.prompts ?? []).includes(prompt.name)}
+                    disabled={pending}
+                    onChange={() =>
+                      void updateSelectedEnvAssets('prompts', prompt.name)
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {confirmForce ? (
+        <ConfirmDialog
+          title={confirmForce.title}
+          description={confirmForce.description}
+          trigger={confirmForce.trigger}
+          onCancel={() => setConfirmForce(undefined)}
+          onConfirm={() => {
+            const action = confirmForce.runForce
+            setConfirmForce(undefined)
+            setPending(true)
+            void action()
+              .catch((cause) => setError(errorMessage(cause)))
+              .finally(() => setPending(false))
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}

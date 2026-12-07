@@ -243,6 +243,10 @@ function toLocalProject(
       ? { checks: probeLocalProjectChecks(cwd) }
       : {}),
     ...(project.hubSessionId ? { hubSessionId: project.hubSessionId } : {}),
+    ...(project.defaultModel ? { defaultModel: project.defaultModel } : {}),
+    ...(project.defaultThinkingLevel
+      ? { defaultThinkingLevel: project.defaultThinkingLevel }
+      : {}),
     name: project.name,
   }
 }
@@ -327,22 +331,47 @@ export async function handleDesktopOwnerRequest(
     case 'updateProject': {
       const project = await requireLocalProject(rt, request.projectId)
       const patch = request.patch
-      const locationCwd = project.defaultLocation?.cwd ?? project.cwd
+      let trimmedName: string | undefined
+      if (patch.name !== undefined) {
+        trimmedName = patch.name.trim()
+        if (!trimmedName) {
+          throw new Error('Project name cannot be empty')
+        }
+      }
+      let nextLocation: NonNullable<typeof project.defaultLocation> | undefined
+      if (patch.defaultEnvironment !== undefined) {
+        const nextEnv = patch.defaultEnvironment?.trim() || 'local'
+        if (nextEnv === 'local') {
+          if (!project.cwd) {
+            throw new Error(
+              'Cannot switch a container-only project to Local without a host folder',
+            )
+          }
+          nextLocation = { environment: 'local', cwd: project.cwd }
+        } else {
+          const envs = await rt.environments.list()
+          if (!envs.some((env) => env.name === nextEnv)) {
+            throw new Error(`Unknown environment "${nextEnv}"`)
+          }
+          nextLocation = {
+            environment: nextEnv,
+            cwd:
+              project.defaultLocation?.environment === nextEnv
+                ? project.defaultLocation.cwd
+                : '/workspace',
+          }
+        }
+      }
       const updated = await rt.projects.update(project.id, {
-        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(trimmedName !== undefined ? { name: trimmedName } : {}),
         ...(patch.defaultModel !== undefined
           ? { defaultModel: patch.defaultModel }
           : {}),
         ...(patch.defaultThinkingLevel !== undefined
           ? { defaultThinkingLevel: patch.defaultThinkingLevel }
           : {}),
-        ...(patch.defaultEnvironment !== undefined && locationCwd
-          ? {
-              defaultLocation: {
-                environment: patch.defaultEnvironment?.trim() || 'local',
-                cwd: locationCwd,
-              },
-            }
+        ...(nextLocation !== undefined
+          ? { defaultLocation: nextLocation }
           : {}),
         ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
       })
