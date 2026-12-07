@@ -70,10 +70,17 @@ export function toDesktopSession(
   lastRun?: string | LastRunSummary | null,
   waitingRunId?: string | null,
   waitingSummary?: string | null,
+  hasActivity?: boolean,
 ): Session {
   const lastRunStatus =
     typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
   const active = Boolean(status?.activeRunId || session.state === 'running')
+  const computedHasActivity =
+    Boolean(hasActivity) ||
+    active ||
+    Boolean(lastRunStatus) ||
+    session.state !== 'idle' ||
+    Boolean(session.name?.trim())
   const rawFailure =
     !active && typeof lastRun === 'object' && lastRun !== null
       ? lastRun.failure
@@ -100,6 +107,7 @@ export function toDesktopSession(
     ...(ownership.channel === 'local' && session.kind === 'hub'
       ? { isHub: true }
       : {}),
+    ...(computedHasActivity ? { hasActivity: true } : {}),
     ...(session.archived ? { archived: true } : {}),
     ...(session.location ? { location: session.location } : {}),
     task: session.name?.trim() || fallbackTask || '',

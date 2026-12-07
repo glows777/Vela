@@ -133,7 +133,7 @@ export function ProjectPage({
             reportPageError(`project:${project.id}`, msg),
           )
         : sendInNewLocalSession(project.id, text, (sessionId) =>
-            onPanel({ open: panel.open, sessionId }),
+            onPanel({ open: true, sessionId }),
           )
     const readyCard = (
       <section className={styles.readyCard}>
@@ -269,7 +269,7 @@ export function ProjectPage({
               place={`project:${project.id}`}
               centered
             >
-              {readyCard}
+              {activeThreads.length === 0 ? readyCard : inlineThreadCards}
             </Conversation>
             <div className={styles.composerDock}>
               <Composer
@@ -279,7 +279,7 @@ export function ProjectPage({
                 hint={formatLoc(projectLoc)}
                 onSend={(text) =>
                   sendInNewLocalSession(project.id, text, (sessionId) =>
-                    onPanel({ open: panel.open, sessionId }),
+                    onPanel({ open: true, sessionId }),
                   )
                 }
               />

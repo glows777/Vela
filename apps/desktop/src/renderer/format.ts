@@ -191,6 +191,7 @@ export function recentSessions(snapshot: Snapshot): Session[] {
         !(
           session.isHub &&
           !session.task &&
+          !session.hasActivity &&
           (snapshot.messages[session.sessionId]?.length ?? 0) === 0
         ),
     )

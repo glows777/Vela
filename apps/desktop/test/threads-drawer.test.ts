@@ -8,9 +8,12 @@ import {
   ensureLocalProjectHub,
   openLocalDesktopProject,
   setDesktopSessionArchived,
+  submitDesktopMessage,
 } from '../src/main/runtime-bridge.ts'
 import { mapThreadUpdatedEvent } from '../src/main/runtime-events.ts'
-import { groupThreads } from '../src/renderer/format.ts'
+import { listDesktopSessions } from '../src/main/runtime-listing.ts'
+import { groupThreads, recentSessions } from '../src/renderer/format.ts'
+import { initialSnapshot } from '../src/renderer/store-state.ts'
 import type { Session } from '../src/shared/bridge.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -211,4 +214,53 @@ test('mapThreadUpdatedEvent maps live thread updates and deletions', () => {
       data: { sessionId: 'thread-9' },
     },
   })
+})
+
+test('recentSessions skips empty new Main sessions but keeps active unnamed Main sessions across restarts', async () => {
+  const dir = tempDir('vela-hub-recent-')
+  const projDir = tempDir('vela-hub-recent-proj-')
+  const rt = await createRuntime({
+    agentDir: dir,
+    defaultModel: createFauxModel(),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  const proj = await openLocalDesktopProject(rt, { cwd: projDir })
+  const beforeSessions = await listDesktopSessions(rt, 'local', proj.id)
+  const unusedHub = beforeSessions.find(
+    (s) => s.sessionId === proj.hubSessionId,
+  )
+  expect(unusedHub?.isHub).toBe(true)
+  expect(unusedHub?.hasActivity).toBeUndefined()
+  expect(
+    recentSessions({
+      ...initialSnapshot,
+      sessions: { [unusedHub!.sessionId]: unusedHub! },
+    }),
+  ).toEqual([])
+
+  const receipt = await submitDesktopMessage(rt, false, undefined, {
+    method: 'submit',
+    channel: 'local',
+    message: {
+      projectId: proj.id,
+      sessionId: proj.hubSessionId,
+      text: 'Hello coordinator',
+    },
+  })
+  expect(receipt.sessionId).toBe(proj.hubSessionId)
+  await rt.waitForIdle(proj.hubSessionId!)
+
+  const afterSessions = await listDesktopSessions(rt, 'local', proj.id)
+  const activeHub = afterSessions.find((s) => s.sessionId === proj.hubSessionId)
+  expect(activeHub?.task).toBe('')
+  expect(activeHub?.hasActivity).toBe(true)
+  expect(
+    recentSessions({
+      ...initialSnapshot,
+      sessions: { [activeHub!.sessionId]: activeHub! },
+      messages: {},
+    }).map((s) => s.sessionId),
+  ).toEqual([proj.hubSessionId!])
 })

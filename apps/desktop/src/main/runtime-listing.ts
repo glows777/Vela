@@ -69,6 +69,17 @@ export async function buildDesktopSession(
         active: false,
         throughSeq: eventSeq,
       })
+  let hasActivity =
+    active ||
+    Boolean(lastRunSummary.status) ||
+    record.state !== 'idle' ||
+    Boolean(record.name?.trim())
+  if (!hasActivity && ownership.channel === 'local' && record.kind === 'hub') {
+    const firstMsg = await rt.sessions
+      .messages({ sessionId: record.id, limit: 1 })
+      .catch(() => undefined)
+    hasActivity = (firstMsg?.messages.length ?? 0) > 0
+  }
   return {
     session: toDesktopSession(
       record,
@@ -78,6 +89,7 @@ export async function buildDesktopSession(
       lastRunSummary,
       waitingRunId,
       waitingApproval?.summary,
+      hasActivity,
     ),
     chatId: ownership.chatId,
     channel: ownership.channel,

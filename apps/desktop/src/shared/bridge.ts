@@ -20,8 +20,10 @@ export type Session = {
   /** Linked project id, or `null` for Quick Chat sessions. */
   projectId: string | null
   topic?: { rootId: string; threadId: string }
-  /** True when this Local session is a legacy pre-cutover triage hub. */
+  /** True when this Local session is a Coordinator Main session hub. */
   isHub?: boolean
+  /** Persisted history/run indicator so unnamed Main sessions stay in Home after restart. */
+  hasActivity?: boolean
   /** Execution environment and working directory when present on the session. */
   location?: { environment: string; cwd: string }
   /** Archived/resolved flag on Local Project child threads. */
