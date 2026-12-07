@@ -142,7 +142,13 @@ export function createSessionStreamDispatcher(deps: {
   let disposed = false
   const tails = new Map<string, Promise<void>>()
   const activeBuckets = new Map<string, StreamDeltaEvent[]>()
-  const hydratingLive = new Map<string, StreamDeltaEvent[]>()
+  // While a hydration read is in flight, live frames are captured for replay. If a durable event
+  // is reserved or enqueued first, capture stops and `queuedFrom` records the first cursor that is
+  // instead queued behind that event on the session tail.
+  const hydratingLive = new Map<
+    string,
+    { frames: StreamDeltaEvent[]; queuedFrom?: number }
+  >()
   const lastSeenSeq = new Map<string, number>()
   const commitSeqByEvent = new Map<string, number>()
   const lastCommitEventByRun = new Map<string, number>()
@@ -180,6 +186,15 @@ export function createSessionStreamDispatcher(deps: {
       const seq = (item as { seq?: unknown }).seq
       return typeof seq !== 'number' || seq > through
     })
+  }
+
+  /** Stops capturing live frames for hydration after a durable event claims the tail. */
+  const stopHydrationCapture = (sessionId: string) => {
+    const capture = hydratingLive.get(sessionId)
+    if (capture) {
+      capture.queuedFrom ??= (lastSeenSeq.get(sessionId) ?? -1) + 1
+      hydratingLive.delete(sessionId)
+    }
   }
 
   const resolveAuthorizedChannel = async (
@@ -247,7 +262,7 @@ export function createSessionStreamDispatcher(deps: {
   return {
     reserveDurable: (sessionId, seq) => {
       if (!canRun()) return
-      hydratingLive.delete(sessionId)
+      stopHydrationCapture(sessionId)
       const key = keyOf(sessionId, seq)
       if (barriers.has(key)) return
       activeBuckets.delete(sessionId)
@@ -334,7 +349,7 @@ export function createSessionStreamDispatcher(deps: {
     },
     enqueueDurable: (sessionId, seq, fn) => {
       if (!canRun()) return Promise.resolve()
-      hydratingLive.delete(sessionId)
+      stopHydrationCapture(sessionId)
       const key = keyOf(sessionId, seq)
       const barrier = barriers.get(key)
       if (barrier) return barrier.deliver(fn)
@@ -356,9 +371,9 @@ export function createSessionStreamDispatcher(deps: {
         if (seq <= watermark) return
         lastSeenSeq.set(delta.sessionId, seq)
       }
-      const captured = hydratingLive.get(delta.sessionId)
-      if (captured) {
-        captured.push(delta)
+      const capture = hydratingLive.get(delta.sessionId)
+      if (capture) {
+        capture.frames.push(delta)
         return
       }
       const existing = activeBuckets.get(delta.sessionId)
@@ -382,15 +397,17 @@ export function createSessionStreamDispatcher(deps: {
         if (!canRun()) return
         const channel = await resolveAuthorizedChannel(sessionId)
         if (!channel || !canRun()) return
-        const captured: StreamDeltaEvent[] = []
         // Frames already queued on the tail were never published; keep them with the live frames
         // captured during hydration so each window receives them exactly once.
+        const capture: { frames: StreamDeltaEvent[]; queuedFrom?: number } = {
+          frames: [],
+        }
         const pending = activeBuckets.get(sessionId)
         if (pending?.length) {
           activeBuckets.delete(sessionId)
-          captured.push(...pending)
+          capture.frames.push(...pending)
         }
-        hydratingLive.set(sessionId, captured)
+        hydratingLive.set(sessionId, capture)
         let deltas: readonly StreamDeltaEvent[] = []
         let cleared = false
         try {
@@ -412,7 +429,7 @@ export function createSessionStreamDispatcher(deps: {
             }
           }
         } finally {
-          if (hydratingLive.get(sessionId) === captured) {
+          if (hydratingLive.get(sessionId) === capture) {
             hydratingLive.delete(sessionId)
           }
         }
@@ -422,20 +439,26 @@ export function createSessionStreamDispatcher(deps: {
 
         // Buffered frames and live frames share one per-session cursor. Drop the captured prefix
         // the snapshot already covers; the text-overlap fallback only serves frames without one.
+        const captured = capture.frames
         const useSeq = deltas.every(hasDeltaSeq) && captured.every(hasDeltaSeq)
         const overlap = useSeq ? 0 : findDeltaOverlap(deltas, captured)
         const bufferedSeq = useSeq ? lastDeltaSeq(deltas) : -1
         const commitSeq = runId
           ? deliveredCommitSeqByRun.get(runKeyOf(sessionId, runId))
           : undefined
+        // Frames at or above `queuedFrom` arrived after a durable event claimed the tail, so they
+        // are queued behind it and will be published in that order. Replaying them here would put
+        // the next step ahead of the commit that precedes it, and the commit would then clear it.
+        const queuedFrom = capture.queuedFrom
         const replay = cleared
           ? []
-          : deltas.filter(
-              (item) =>
-                commitSeq === undefined ||
-                typeof (item as { seq?: unknown }).seq !== 'number' ||
-                (item as { seq: number }).seq > commitSeq,
-            )
+          : deltas.filter((item) => {
+              const seq = (item as { seq?: unknown }).seq
+              if (typeof seq !== 'number') return true
+              if (commitSeq !== undefined && seq <= commitSeq) return false
+              if (queuedFrom !== undefined && seq >= queuedFrom) return false
+              return true
+            })
         const liveTail = useSeq
           ? captured.filter(
               (item) => item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
@@ -482,10 +505,10 @@ export function createSessionStreamDispatcher(deps: {
             if (mapped) publishTo.others(mapped)
           }
         }
-        // Everything hydrated is now on screen exactly once. A frame queued behind this task must
-        // not repaint it; frames from the next step carry a higher cursor and still pass.
+        // Everything hydration actually published is now on screen exactly once. A claimed frame's
+        // own queued task must not repaint it; frames the queue still holds (at or above
+        // `queuedFrom`) are deliberately not covered here, so they reach every window in order.
         const through = Math.max(
-          bufferedSeq,
           lastDeltaSeq(replay),
           lastDeltaSeq(liveTail),
           lastDeltaSeq(captured),
