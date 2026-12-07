@@ -1,0 +1,120 @@
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { startDaemonServer } from '../../../packages/vela/src/daemon/server.ts'
+import type {
+  LarkCard,
+  LarkCardAction,
+  LarkCardResponse,
+} from '../../../packages/vela/src/lark/cards.ts'
+import type {
+  LarkMessageEvent,
+  LarkTransport,
+} from '../../../packages/vela/src/lark/transport.ts'
+import {
+  createFauxModel,
+  type FauxResponse,
+} from '../../../packages/vela/src/testing/core/faux.ts'
+
+// A disposable real daemon. Only the model and external transport are scripted.
+const [agentDir, behavior, script] = process.argv.slice(2) as [
+  string,
+  string,
+  string,
+]
+const wire = join(agentDir, 'transport.jsonl')
+type Send = {
+  type: 'card'
+  id: string
+  uuid?: string
+  chatId: string
+  replyToId?: string
+  card: LarkCard
+}
+const visible: Send[] = existsSync(wire)
+  ? readFileSync(wire, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .filter((row) => row.type === 'card')
+  : []
+function record(event: object) {
+  appendFileSync(wire, `${JSON.stringify(event)}\n`)
+}
+let message!: (e: LarkMessageEvent) => void
+let click!: (e: LarkCardAction) => LarkCardResponse
+const textReceipt = (text: string) => {
+  const messageId = crypto.randomUUID()
+  record({ type: 'text', messageId, text })
+  return { messageId, createTime: String(Date.now()) }
+}
+const transport: LarkTransport = {
+  start: async (msg, action) => {
+    message = msg
+    click = action
+  },
+  stop() {},
+  getBotId: async () => 'ou_bot',
+  getSenderName: async () => 'Owner',
+  sendCard: async (chatId, card, replyToId, uuid) => {
+    const original = uuid ? visible.find((r) => r.uuid === uuid) : undefined
+    const id = original?.id ?? crypto.randomUUID()
+    record({ type: 'attempt', id, uuid, replyToId })
+    if (!original) {
+      const row: Send = { type: 'card', id, chatId, replyToId, uuid, card }
+      visible.push(row)
+      record(row)
+    }
+    if (uuid && behavior === 'lose-receipt')
+      return new Promise<string>(() => {})
+    return id
+  },
+  patchCard: async (id, card) => {
+    if (!visible.some((row) => row.id === id))
+      throw new Error('Unknown fixture message ID')
+    if (behavior === 'expired' && visible.find((row) => row.id === id)?.uuid) {
+      record({ type: 'patchFailure', id })
+      throw new Error('Fixture card expired')
+    }
+    record({ type: 'patch', id, card })
+  },
+  reply: async (_id, text) => textReceipt(text),
+  send: async (_id, text) => textReceipt(text),
+  startTopic: async (rootId, text) => ({
+    ...textReceipt(text),
+    rootId,
+    threadId: 'thread',
+  }),
+  forward: async () => {
+    throw new Error('Unexpected forward')
+  },
+  getResource: async () => {
+    throw new Error('Unexpected attachment')
+  },
+  addReaction: async () => 'reaction',
+  removeReaction: async () => {},
+  listTopicMessages: async () => ({ items: [] }),
+  searchMessages: async () => ({ items: [] }),
+  listMessages: async () => [],
+}
+const responses = JSON.parse(script) as FauxResponse[]
+await startDaemonServer({
+  agentDir,
+  hostEnv: { LARK_APP_ID: 'fixture', LARK_APP_SECRET: 'fixture' },
+  enableWebhooks: false,
+  registerSignalHandlers: false,
+  larkTransport: transport,
+  defaultModel: createFauxModel({
+    responses: responses.map((step) => () => {
+      record({ type: 'model' })
+      return step
+    }),
+  }),
+})
+process.on(
+  'message',
+  (command: { message?: LarkMessageEvent; click?: LarkCardAction }) => {
+    if (command.message) message(command.message)
+    process.send?.(command.click ? click(command.click) : { ok: true })
+  },
+)
+process.send?.({ ready: true })

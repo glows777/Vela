@@ -1,6 +1,10 @@
 import { expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
-import { connectRuntime, createRuntime } from '@glows777/vela'
+import {
+  type ChannelAdapterContext,
+  connectRuntime,
+  createRuntime,
+} from '@glows777/vela'
 import {
   createFauxModel,
   fauxText,
@@ -253,6 +257,78 @@ test('an existing reason-only pending row still accepts an ordinary numeric repl
     expect(decisions[0]).toMatchObject({ reason: '12' })
     expect(decisions[0]).not.toHaveProperty('optionId')
     expect(model.calls[0]!.lastUserText).toContain('12')
+  } finally {
+    await runtime.dispose()
+    dir.cleanup()
+  }
+})
+
+test('the channel approval bridge scopes list, lookup and resolution to the enabled session and reads the committed choice', async () => {
+  const dir = tempDir('vela-channel-approval-scope-')
+  const runtime = createRuntime({
+    agentDir: dir.path,
+    hostEnv: {},
+    mcp: false,
+    defaultModel: createFauxModel({
+      responses: [
+        fauxToolCall('wait_for_input', { question, options }),
+        fauxText(question),
+        fauxText('Saved'),
+      ],
+    }),
+  })
+  try {
+    let ctx!: ChannelAdapterContext
+    await runtime.registerChannel({
+      name: 'fixture',
+      start: async (context) => {
+        ctx = context
+      },
+      stop: async () => {},
+      deliver: async () => ({}),
+    })
+    const create = () =>
+      runtime.sessions.create({
+        location: { environment: 'local', cwd: dir.path },
+      })
+    const local = await create()
+    const bound = await create()
+    const binding = await runtime.bindings.upsert({
+      channel: 'fixture',
+      kind: 'direct',
+      externalId: 'dm',
+      sessionId: bound.id,
+    })
+    await runtime.prompt(bound.id, { text: 'Ask' })
+    await runtime.waitForIdle(bound.id)
+    const [record] = ctx.listApprovals!(bound.id)
+    const decision = {
+      approvalId: record!.id,
+      decision: 'approved',
+      optionId: 'fri',
+      reason: 'A different reason',
+      decidedBy: 'Fixture member',
+    } as const
+    for (const sid of ['', local.id]) {
+      expect(ctx.listApprovals!(sid)).toEqual([])
+      expect(ctx.getApproval!(sid, record!.id)).toBeUndefined()
+      expect(() => ctx.resolveApproval!(sid, decision)).toThrow('unavailable')
+    }
+    await runtime.bindings.setEnabled(binding.id, false)
+    expect(ctx.listApprovals!(bound.id)).toEqual([])
+    expect(() => ctx.resolveApproval!(bound.id, decision)).toThrow(
+      'unavailable',
+    )
+    await runtime.bindings.setEnabled(binding.id, true)
+    ctx.resolveApproval!(bound.id, decision)
+    await runtime.waitForIdle(bound.id)
+    expect(ctx.listApprovals!(bound.id)).toEqual([])
+    expect(ctx.getApproval!(bound.id, record!.id)).toMatchObject({
+      status: 'approved',
+      optionId: 'fri',
+      decisionReason: 'A different reason',
+      decidedBy: 'Fixture member',
+    })
   } finally {
     await runtime.dispose()
     dir.cleanup()

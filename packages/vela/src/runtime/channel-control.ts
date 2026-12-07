@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer'
 import type { VelaDatabase } from '../db/index.ts'
+import type { ApprovalRecord, ResolveApprovalInput } from './approvals.ts'
 import type { BlobStore } from './blobs.ts'
+import { channelApprovalContext } from './channel-approvals.ts'
 import {
   getHostPostAuthorInDb,
   ingestChannelMessageInRuntime,
@@ -8,7 +10,10 @@ import {
   persistHostPostAuthorInTx,
   setChannelEnabledInDb,
 } from './channel-ingress.ts'
-import { attachChannelAdapterStateStore } from './channel-state.ts'
+import {
+  attachChannelAdapterStateStore,
+  isRunControlPending,
+} from './channel-state.ts'
 import type {
   ChannelAdapter,
   ChannelAdapterContext,
@@ -107,6 +112,7 @@ async function steerInboxEventInRuntime(params: {
   sessionId: string
   inboxEventId: string
   text: string
+  expectedRunId?: string
 }): Promise<boolean> {
   const { db, blobs, sessionId, inboxEventId, text } = params
   const pendingRow = db.get<{ status: string; payload_json: string }>(
@@ -169,7 +175,12 @@ async function steerInboxEventInRuntime(params: {
     inboxEventId,
     sessionId,
   )
-  if (stillPending?.status !== 'pending') return false
+  if (
+    stillPending?.status !== 'pending' ||
+    (params.expectedRunId &&
+      !isRunControlPending(db, sessionId, params.expectedRunId, inboxEventId))
+  )
+    return false
 
   const inlineImages = images.length > 0 ? images : undefined
   if (params.trySteerInboxEvent) {
@@ -204,6 +215,7 @@ export function createChannelAdapterContext(params: {
   bindings: ChannelBindingStore
   eventBus: import('./event-bus.ts').RuntimeEventBus
   inFlightDeliveries: Set<string>
+  resolveApproval: (input: ResolveApprovalInput) => { approval: ApprovalRecord }
   adapter: ChannelAdapter
   executeShortcut: (input: {
     command: import('./shortcuts.ts').ControlShortcut
@@ -212,7 +224,11 @@ export function createChannelAdapterContext(params: {
     channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
-  stopSession: (sessionId: string, reason?: string) => Promise<boolean>
+  stopSession: (
+    sessionId: string,
+    reason?: string,
+    expectedRunId?: string,
+  ) => Promise<boolean>
   steerSession: (sessionId: string, text: string) => Promise<void>
   trySteerSession?: (
     sessionId: string,
@@ -255,7 +271,21 @@ export function createChannelAdapterContext(params: {
     }
     return receipt
   }
+  const hasSession = (id: string) => {
+    const session = params.sessions.get(id)
+    if (!session || session.archived) return false
+    const binding = resolveSessionChannelBinding(
+      params.db,
+      params.bindings,
+      session,
+    )
+    return (
+      binding?.channel === params.adapter.name &&
+      isBindingActive(params.db, params.bindings, binding)
+    )
+  }
   const ctx: ChannelAdapterContext = {
+    ...channelApprovalContext(params.db, hasSession, params.resolveApproval),
     ingest: async (message) => {
       await ingestWithReceipt(message)
     },
@@ -266,7 +296,7 @@ export function createChannelAdapterContext(params: {
     steerSession: params.steerSession,
     discardInboxEvent: (inboxEventId) =>
       cancelPendingInboxEventInDb(params.db, inboxEventId),
-    steerInboxEvent: (sessionId, inboxEventId, text) =>
+    steerInboxEvent: (sessionId, inboxEventId, text, expectedRunId) =>
       steerInboxEventInRuntime({
         db: params.db,
         blobs: params.blobs,
@@ -276,6 +306,7 @@ export function createChannelAdapterContext(params: {
         sessionId,
         inboxEventId,
         text,
+        expectedRunId,
       }),
     listBindings: (filter) => params.bindings.list(filter),
     getSession: (id) => params.sessions.get(id),

@@ -21,8 +21,8 @@ import {
   listProcessingInboxForRun,
   requeueProcessingForRunInTx,
 } from './inbox.ts'
-import { enqueueOutboxInTx } from './outbox.ts'
 import { recordChildStatusNoteForHubInTx } from './recovery.ts'
+import { enqueueTurnReplies } from './reply-outbox.ts'
 import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
 import { setSessionStateInTx } from './thread-updates.ts'
 
@@ -355,11 +355,13 @@ export function commitCompletedTurnInTx(params: {
     now,
   )
   completeInboxBatchInTx(db, claimed.runId, now)
-  const willDeliverReply = Boolean(
-    (finalStatus === 'completed' || finalStatus === 'waiting_human') &&
-      !outcome.silent &&
-      outcome.replyText &&
-      outboxTarget,
+  const willDeliverReply = enqueueTurnReplies(
+    db,
+    claimed.session.id,
+    claimed.runId,
+    finalStatus,
+    outcome,
+    outboxTarget,
   )
   eventBus.append({
     sessionId: claimed.session.id,
@@ -373,22 +375,6 @@ export function commitCompletedTurnInTx(params: {
       ...(willDeliverReply ? { replyPending: true } : {}),
     },
   })
-  if (willDeliverReply && outboxTarget) {
-    enqueueOutboxInTx(db, {
-      sessionId: claimed.session.id,
-      runId: claimed.runId,
-      channel: outboxTarget.channel,
-      externalChatId: outboxTarget.externalChatId,
-      threadId: outboxTarget.threadId,
-      replyToMessageId: outboxTarget.replyToMessageId,
-      recipientId: outboxTarget.recipientId,
-      mentionRecipient: outboxTarget.mentionRecipient,
-      isRoutine: outboxTarget.isRoutine,
-      isHandoff: outboxTarget.isHandoff,
-      kind: 'reply',
-      text: outcome.replyText!,
-    })
-  }
   recordChildStatusNoteForHubInTx(
     db,
     claimed,
@@ -503,11 +489,13 @@ export function finalizeTurnInDb(params: {
     } else {
       completeInboxBatchInTx(db, claimed.runId, now)
     }
-    const willDeliverReply = Boolean(
-      (status === 'completed' || status === 'waiting_human') &&
-        !result.silent &&
-        result.replyText &&
-        outboxTarget,
+    const willDeliverReply = enqueueTurnReplies(
+      db,
+      claimed.session.id,
+      claimed.runId,
+      status,
+      result,
+      outboxTarget,
     )
     eventBus.append({
       sessionId: claimed.session.id,
@@ -524,22 +512,6 @@ export function finalizeTurnInDb(params: {
         ...(result.errorHint ? { errorHint: result.errorHint } : {}),
       },
     })
-    if (willDeliverReply && outboxTarget) {
-      enqueueOutboxInTx(db, {
-        sessionId: claimed.session.id,
-        runId: claimed.runId,
-        channel: outboxTarget.channel,
-        externalChatId: outboxTarget.externalChatId,
-        threadId: outboxTarget.threadId,
-        replyToMessageId: outboxTarget.replyToMessageId,
-        recipientId: outboxTarget.recipientId,
-        mentionRecipient: outboxTarget.mentionRecipient,
-        isRoutine: outboxTarget.isRoutine,
-        isHandoff: outboxTarget.isHandoff,
-        kind: 'reply',
-        text: result.replyText!,
-      })
-    }
     if (status !== 'interrupted') {
       recordChildStatusNoteForHubInTx(
         db,

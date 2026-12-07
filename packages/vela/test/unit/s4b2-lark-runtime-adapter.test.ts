@@ -60,8 +60,12 @@ function createFakeTransport() {
     replyToId?: string
     replyInThread?: boolean
   }> = []
-  const cards: Array<{ chatId: string; replyToId?: string; card: LarkCard }> =
-    []
+  const cards: Array<{
+    id: string
+    chatId: string
+    replyToId?: string
+    card: LarkCard
+  }> = []
   const patches: Array<{ messageId: string; card: LarkCard }> = []
   const reactions: Array<{
     messageId: string
@@ -124,8 +128,9 @@ function createFakeTransport() {
       }
     },
     sendCard: async (chatId, card, replyToId) => {
-      cards.push({ chatId, replyToId, card })
-      return `card_${cards.length}`
+      const id = `card_${cards.length + 1}`
+      cards.push({ id, chatId, replyToId, card })
+      return id
     },
     patchCard: async (messageId, card) => {
       patches.push({ messageId, card })
@@ -772,7 +777,7 @@ test('LarkChannelAdapter supports listChats, listMessages, submitFromHost, lark_
 
   const callbackRes = fake.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_group' },
+    context: { open_chat_id: 'oc_group', open_message_id: controlCard.id },
     action: { value: stopButton.value },
   })
   expect(callbackRes?.toast?.content).toBe('Stopping the current run.')

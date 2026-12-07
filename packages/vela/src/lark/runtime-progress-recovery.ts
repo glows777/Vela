@@ -1,17 +1,11 @@
-import { randomUUID } from 'node:crypto'
 import type { ChannelAdapterStateStore } from '../runtime/channel-state.ts'
 import type {
   ChannelAdapterContext,
   ChannelBinding,
 } from '../runtime/channels.ts'
 import type { VelaLogger } from '../shared/logger.ts'
-import {
-  type LarkCard,
-  resolvedRunControlsCard,
-  runControlsCard,
-} from './cards.ts'
+import type { LarkCard } from './cards.ts'
 import { errorMessage } from './log.ts'
-import { larkMessageUuid } from './message-uuid.ts'
 import {
   finishProgress,
   type LarkProgress,
@@ -292,49 +286,6 @@ async function finalizePersistedProgressCard(params: {
   }
 }
 
-async function sendControlStopAck(params: {
-  transport: LarkTransport
-  externalChatId: string
-  replyToId?: string
-  key: string
-}): Promise<void> {
-  const uuid = larkMessageUuid(params.key, 'stop-ack')
-  if (params.replyToId) {
-    await params.transport.reply(
-      params.replyToId,
-      'Stopped the current run.',
-      uuid,
-    )
-  } else {
-    await params.transport.send(
-      params.externalChatId,
-      'Stopped the current run.',
-      uuid,
-    )
-  }
-}
-
-async function retireControlCard(params: {
-  transport: LarkTransport
-  cardPromise: Promise<string | undefined>
-  state: 'queue' | 'steer' | 'stop' | 'expired'
-  isStopped: () => boolean
-  logger: VelaLogger
-}): Promise<void> {
-  try {
-    const cardMessageId = await params.cardPromise
-    if (!cardMessageId || params.isStopped()) return
-    await params.transport.patchCard(
-      cardMessageId,
-      resolvedRunControlsCard(params.state),
-    )
-  } catch (error) {
-    params.logger.warn(
-      `[lark] Failed to retire control card: ${errorMessage(error)}`,
-    )
-  }
-}
-
 export interface RunFeedbackTarget {
   runId: string
   messageId?: string
@@ -567,85 +518,6 @@ export function reconcilePersistedProgressCards(params: {
   }
 }
 
-export function executeCardControlAction(params: {
-  action: 'queue' | 'steer' | 'stop'
-  token: string
-  entry: {
-    sessionId: string
-    inboxEventId?: string
-    replyToId?: string
-    externalChatId: string
-    isTopic: boolean
-    text: string
-    retireCard?: (state: 'queue' | 'steer' | 'stop' | 'expired') => void
-  }
-  ctx: ChannelAdapterContext
-  transport: LarkTransport
-  isStopped: () => boolean
-  trackInflight: <T>(task: Promise<T>) => Promise<T>
-}): void {
-  const { action, token, entry, ctx, transport, isStopped, trackInflight } =
-    params
-  if (action === 'queue') {
-    if (!entry.isTopic) entry.retireCard?.('queue')
-    return
-  }
-  if (action === 'stop') {
-    if (entry.inboxEventId) {
-      ctx.discardInboxEvent?.(entry.inboxEventId)
-    }
-    trackInflight(
-      Promise.resolve(
-        ctx.stopSession?.(entry.sessionId, 'lark_card_stop'),
-      ).then(async (stopped) => {
-        if (isStopped() || entry.isTopic) return
-        if (stopped === false) {
-          entry.retireCard?.('expired')
-          return
-        }
-        entry.retireCard?.('stop')
-        await sendControlStopAck({
-          transport,
-          externalChatId: entry.externalChatId,
-          replyToId: entry.replyToId,
-          key: entry.inboxEventId ?? token,
-        })
-      }),
-    )
-    return
-  }
-  if (entry.text) {
-    const steerPromise =
-      entry.inboxEventId && ctx.steerInboxEvent
-        ? ctx.steerInboxEvent(entry.sessionId, entry.inboxEventId, entry.text)
-        : Promise.resolve(ctx.steerSession?.(entry.sessionId, entry.text)).then(
-            () => true,
-          )
-    trackInflight(
-      steerPromise.then((steered) => {
-        if (isStopped() || entry.isTopic) return
-        entry.retireCard?.(steered ? 'steer' : 'queue')
-      }),
-    )
-    return
-  }
-  if (!entry.isTopic) entry.retireCard?.('queue')
-}
-
-export interface ControlEntry {
-  sessionId: string
-  runId: string
-  inboxEventId?: string
-  replyToId?: string
-  externalChatId: string
-  isTopic: boolean
-  isDirect: boolean
-  text: string
-  handled: boolean
-  retireCard?: (state: 'queue' | 'steer' | 'stop' | 'expired') => void
-  clear: () => void
-}
-
 export function resolveActiveLarkBinding(params: {
   ctx: ChannelAdapterContext
   stateStore: ChannelAdapterStateStore | undefined
@@ -685,76 +557,4 @@ export function resolveActiveLarkBinding(params: {
     }
   }
   return binding
-}
-
-export function launchIdleControlsCard(params: {
-  transport: LarkTransport
-  controls: Map<string, ControlEntry>
-  active: { sessionId: string; runId: string; controlTokens: Set<string> }
-  input: {
-    inboxEventId: string
-    externalChatId: string
-    messageId?: string
-    replyToId?: string
-    text: string
-    isDirect: boolean
-  }
-  isStopped: () => boolean
-  trackInflight: <T>(task: Promise<T>) => Promise<T>
-  logger: VelaLogger
-}): void {
-  const {
-    transport,
-    controls,
-    active,
-    input,
-    isStopped,
-    trackInflight,
-    logger,
-  } = params
-  const token = randomUUID()
-  const replyTarget = input.isDirect
-    ? undefined
-    : (input.replyToId ?? input.messageId)
-  const ackTarget = input.isDirect
-    ? input.replyToId
-    : (input.replyToId ?? input.messageId)
-  const entry: ControlEntry = {
-    sessionId: active.sessionId,
-    runId: active.runId,
-    inboxEventId: input.inboxEventId,
-    replyToId: ackTarget,
-    externalChatId: input.externalChatId,
-    isTopic: false,
-    isDirect: input.isDirect,
-    text: input.text,
-    handled: false,
-    clear: () => {
-      controls.delete(token)
-      active.controlTokens.delete(token)
-    },
-  }
-  controls.set(token, entry)
-  active.controlTokens.add(token)
-  const cardPromise = transport
-    .sendCard(input.externalChatId, runControlsCard(token), replyTarget)
-    .catch((error) => {
-      entry.clear()
-      logger.warn(`[lark] Control card failed: ${errorMessage(error)}`)
-      return undefined
-    })
-  let retired = false
-  entry.retireCard = (state) => {
-    if (retired) return
-    retired = true
-    trackInflight(
-      retireControlCard({
-        transport,
-        cardPromise,
-        state,
-        isStopped,
-        logger,
-      }),
-    )
-  }
 }

@@ -194,9 +194,11 @@ export class VelaRuntimeEngine {
         eventBus: this.eventBus,
         inFlightDeliveries: this.inFlightDeliveries,
         adapter,
+        resolveApproval: (input) => this.resolveApproval(input),
         executeShortcut: (s) => this.executeShortcut(s),
         scheduleSession: (sid) => this.scheduleSession(sid),
-        stopSession: (sid, r) => this.stopSession(sid, r),
+        stopSession: (sid, r, expectedRunId) =>
+          this.stopSession(sid, r, { expectedRunId }),
         steerSession: async (sid, t) => {
           await this.steerSession(sid, t)
         },
