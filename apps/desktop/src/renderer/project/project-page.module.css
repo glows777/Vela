@@ -98,7 +98,6 @@
   color: var(--vela-ink);
   font-size: var(--vela-text-md);
   text-align: left;
-  cursor: pointer;
 }
 
 .chip:hover {

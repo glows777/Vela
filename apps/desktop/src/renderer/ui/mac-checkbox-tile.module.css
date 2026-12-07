@@ -1,0 +1,100 @@
+.tile {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-md);
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  font-size: var(--vela-text-xs);
+  text-align: left;
+  cursor: default;
+  transition:
+    border-color 110ms var(--vela-ease-out),
+    background-color 110ms var(--vela-ease-out);
+}
+
+.tile:hover:not(.disabled) {
+  border-color: var(--vela-border-strong);
+}
+
+.tile:active:not(.disabled) {
+  background: var(--vela-surface-active);
+}
+
+.tile:has(.input:focus-visible) {
+  outline: 2.5px solid var(--vela-focus-ring);
+  outline-offset: 0;
+}
+
+.disabled {
+  opacity: 0.55;
+}
+
+.input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.box {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border: 1px solid var(--vela-border-strong);
+  border-radius: 4px;
+  background: var(--vela-white);
+  color: var(--vela-on-button);
+  transition:
+    background-color 110ms var(--vela-ease-out),
+    border-color 110ms var(--vela-ease-out);
+}
+
+.checked {
+  border-color: var(--vela-button);
+  background: var(--vela-button);
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.title {
+  color: var(--vela-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.meta {
+  flex: none;
+  color: var(--vela-subtle);
+  font-family: var(--vela-family-mono);
+  font-size: 11px;
+}
+
+.description {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+  line-height: 1.4;
+}

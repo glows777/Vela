@@ -1,4 +1,5 @@
 @import "./tokens.generated.css";
+@import "./motion.css";
 
 :root,
 :root[data-theme="light"],
@@ -37,21 +38,36 @@
 
 * {
   box-sizing: border-box;
+  -webkit-touch-callout: none;
 }
 
+html,
 body {
   margin: 0;
   min-width: 320px;
   color: var(--vela-ink);
   background: var(--vela-white);
+  cursor: default;
   user-select: none;
   -webkit-user-select: none;
+}
+
+button,
+select {
+  cursor: default;
+}
+
+input,
+textarea {
+  cursor: text;
 }
 
 input,
 textarea,
 code,
-pre {
+pre,
+.selectable,
+.selectable * {
   user-select: text;
   -webkit-user-select: text;
 }
@@ -68,13 +84,25 @@ textarea {
 }
 
 :focus-visible {
-  outline: 3px solid var(--vela-accent);
-  outline-offset: 4px;
+  outline: 2.5px solid var(--vela-focus-ring);
+  outline-offset: 0;
+}
+
+:root[data-theme="high-contrast"] :focus-visible {
+  outline: 2px solid var(--vela-accent);
+  outline-offset: 2px;
 }
 
 ::selection {
   color: var(--vela-on-mint);
   background: var(--vela-mint);
+}
+
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none;
 }
 
 ::-webkit-scrollbar {

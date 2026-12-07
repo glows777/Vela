@@ -1,0 +1,58 @@
+.track {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-control);
+  background: var(--vela-surface-subtle);
+}
+
+.option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--vela-muted);
+  font: inherit;
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+  transition:
+    background-color 110ms var(--vela-ease-out),
+    color 110ms var(--vela-ease-out);
+}
+
+.option:hover:not(.disabled, .active) {
+  color: var(--vela-ink);
+}
+
+.option:has(.input:focus-visible) {
+  outline: 2.5px solid var(--vela-focus-ring);
+  outline-offset: 0;
+}
+
+.input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.active {
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(10, 34, 36, 0.07);
+}
+
+.disabled {
+  opacity: 0.55;
+}

@@ -1,8 +1,8 @@
 {
   "tokens": {
     "source": "User-supplied Vela design export, tokens.json",
-    "exportVersion": 2,
-    "transformation": "Canonical Vela design tokens exported from design/vela-app.html with vela- prefixes across light, dark, and high-contrast themes. Owns colors, shadows, fonts, radii, spacing, control sizes, and motion."
+    "exportVersion": 3,
+    "transformation": "Canonical Vela v0.10.0 design tokens synced from design/vela-app.html and design/app.md with vela- prefixes across light, dark, and high-contrast themes. Owns colors, shadows, fonts, radii, spacing, 28px native control sizes, and micro-motion."
   },
   "assets": [
     {

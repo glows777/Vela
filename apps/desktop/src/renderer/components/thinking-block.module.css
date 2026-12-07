@@ -16,7 +16,6 @@
   color: var(--vela-muted);
   font-family: var(--vela-family-sans);
   font-size: var(--vela-text-sm);
-  cursor: pointer;
   transition: color var(--vela-duration-quick) var(--vela-ease-out);
 }
 

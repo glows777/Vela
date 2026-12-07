@@ -101,7 +101,6 @@
   border-radius: var(--vela-radius-md);
   background: transparent;
   color: var(--vela-muted);
-  cursor: pointer;
 }
 
 .toggle:hover,
