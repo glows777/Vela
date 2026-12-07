@@ -134,10 +134,10 @@
     ingestWithReceipt?: ((message: ChannelInboundMessage) => Promise<ChannelIngestReceipt>) | undefined
     listApprovals?: ((sessionId: string) => ApprovalRecord[]) | undefined
     listBindings?: ((filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }) => ChannelBinding[]) | undefined
-    readBlob?: ((blobId: string, sessionId: string, signal?: AbortSignal) => Promise<Uint8Array>) | undefined
     recordHostPostAuthor?: ((externalMessageId: string, authorName: string) => void) | undefined
     reportStatus?: ((status: ChannelConnectionState) => void) | undefined
     resolveApproval?: ((sessionId: string, input: ResolveApprovalInput) => ApprovalRecord) | undefined
+    resolveHostSubmitAttachments?: ((attachments: readonly ChannelHostSubmitAttachment[], options: { sessionId?: string; }) => Promise<ChannelHostSubmitAttachmentUpload[]>) | undefined
     steerInboxEvent?: ((sessionId: string, inboxEventId: string, text: string, expectedRunId?: string) => Promise<boolean>) | undefined
     steerSession?: ((sessionId: string, text: string) => Promise<void>) | undefined
     stopSession?: ((sessionId: string, reason?: string, expectedRunId?: string) => Promise<boolean>) | undefined
@@ -175,6 +175,10 @@
   interface ChannelHostSubmitAttachment
     blobId: string
     inlineOnly?: boolean | undefined
+    mimeType?: string | undefined
+    name: string
+  interface ChannelHostSubmitAttachmentUpload
+    bytes: Uint8Array<ArrayBufferLike>
     mimeType?: string | undefined
     name: string
   interface ChannelHostSubmitInput

@@ -202,6 +202,10 @@ export class RuntimeEventBus {
     return events.filter((event) => event.seq > afterSeq)
   }
 
+  /**
+   * Clears the active step buffer only. The per-session delta cursor deliberately survives, so a
+   * next turn in the same process continues above what a connected client has already applied.
+   */
   clearDeltas(sessionId: string): void {
     this.activeDeltaBuffer.delete(sessionId)
   }

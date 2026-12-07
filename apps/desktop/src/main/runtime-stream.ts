@@ -462,6 +462,10 @@ function findDeltaOverlap(
  * Uses ingress durable barriers so in-flight lookups never allow later deltas to overtake durable
  * lifecycle events, cancels later barriers when catch-up replays earlier events, deduplicates
  * live deltas against buffered snapshots, and verifies fresh ownership on every batch.
+ *
+ * Delta cursor state belongs to one dispatcher. A reconnect creates a new runtime and a new
+ * dispatcher (`host.ts`), so a restarted daemon's low `seq` values are applied instead of being
+ * filtered against a cursor from the previous instance.
  */
 export function createSessionStreamDispatcher(deps: {
   isActive: () => boolean

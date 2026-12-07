@@ -27,7 +27,9 @@ off()
 await runtime.dispose()
 ```
 
-`submit` also accepts `clientMessageId` (1–200 characters) and `attachments`. The ID is persisted on the committed user message and returned by `runtime.sessions.messages(...)` as `clientMessageIds`, so a host can reconcile an optimistic send by ID rather than by text. Attachments reference blobs already stored through `runtime.blobs.storeInbound(...)`. Lark uploads them with the submitted message and the Runtime binds them to the session that runs the turn:
+`submit` also accepts `clientMessageId` (1–200 characters) and `attachments`. The ID is persisted on the committed user message and returned by `runtime.sessions.messages(...)` as `clientMessageIds`, so a host can reconcile an optimistic send by ID rather than by text. Attachments reference blobs already stored through `runtime.blobs.storeInbound(...)`. Lark uploads them with the submitted message and the Runtime binds them to the session that runs the turn.
+
+Attachments are authorized against the destination **before anything is posted or uploaded**. A blob must be unbound, or already owned by the target session; a blob owned by another session rejects the whole submission with `not-sent`, and no post, upload or turn happens. A `newTopic` submission has no destination yet, so it accepts only unbound blobs, and the ingest claims them for the session it creates. Adapters implement this pre-flight through `ctx.resolveHostSubmitAttachments(attachments, { sessionId? })`; the partial-delivery result (`posted` plus an error) is reserved for an actual transport failure after the text was posted.
 
 ```ts
 const blob = await runtime.blobs.storeInbound({

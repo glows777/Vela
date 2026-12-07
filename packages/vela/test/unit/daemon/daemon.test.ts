@@ -954,3 +954,90 @@ test('startDaemonServer honors ambient VELA_DAEMON_SOCKET like connectRuntime', 
     else process.env.VELA_DAEMON_SOCKET = prevSock
   }
 })
+
+test('delta cursors are per daemon process: a restart starts at 1 and the client must discard the old cursor', async () => {
+  const agentDir = makeShortTempDir('vd-delta-restart-')
+  const registerDeltaDriver = (runtime: DaemonServerHandle['runtime']) => {
+    runtime.registerDriver({
+      name: 'vela',
+      capabilities: {
+        recovery: 'step',
+        executionEnv: 'self',
+        steer: false,
+        approval: false,
+      },
+      async runTurn(request) {
+        request.onDelta({
+          type: 'text_delta',
+          sessionId: request.sessionId,
+          runId: request.runId,
+          contentIndex: 0,
+          delta: 'hello',
+        })
+        request.onDelta({
+          type: 'text_delta',
+          sessionId: request.sessionId,
+          runId: request.runId,
+          contentIndex: 0,
+          delta: ' world',
+        })
+        return { status: 'completed', replyText: 'hello world' }
+      },
+    })
+  }
+  let handle: DaemonServerHandle = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    registerSignalHandlers: false,
+  })
+  registerDeltaDriver(handle.runtime)
+  cleanupTasks.push(() => handle?.close('test-cleanup').catch(() => {}))
+  const first = await connectRuntime({ agentDir, autoStart: false })
+  let firstDisposed = false
+  cleanupTasks.push(() => {
+    if (firstDisposed) return Promise.resolve()
+    firstDisposed = true
+    return first.dispose().catch(() => {})
+  })
+  await first.ready()
+  const session = await first.sessions.create({ id: 'delta-restart' })
+
+  const oldSeqs: number[] = []
+  const offOld = first.events.subscribeDeltas((delta) => {
+    if (delta.sessionId === session.id) oldSeqs.push(delta.seq)
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  await first.prompt(session.id, { text: 'first turn' })
+  await first.waitForIdle(session.id)
+  offOld()
+  expect(oldSeqs.length).toBeGreaterThan(0)
+  const oldMax = Math.max(...oldSeqs)
+
+  firstDisposed = true
+  await first.dispose().catch(() => {})
+  await handle.close('restart')
+  handle = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    registerSignalHandlers: false,
+  })
+  registerDeltaDriver(handle.runtime)
+
+  const second = await connectRuntime({ agentDir, autoStart: false })
+  cleanupTasks.push(() => second.dispose().catch(() => {}))
+  await second.ready()
+  const newSeqs: number[] = []
+  const offNew = second.events.subscribeDeltas((delta) => {
+    if (delta.sessionId === session.id) newSeqs.push(delta.seq)
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  await second.prompt(session.id, { text: 'second turn' })
+  await second.waitForIdle(session.id)
+  offNew()
+
+  expect(newSeqs.length).toBeGreaterThan(0)
+  expect(Math.min(...newSeqs)).toBe(1)
+  expect(newSeqs).toEqual([...newSeqs].sort((a, b) => a - b))
+  // A client that replayed with the previous instance's cursor would drop every new frame.
+  expect(oldMax).toBeGreaterThanOrEqual(Math.max(...newSeqs))
+})

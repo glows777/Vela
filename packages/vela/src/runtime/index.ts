@@ -16,6 +16,7 @@ export type {
   ChannelConnectionState,
   ChannelDeliveryResult,
   ChannelHostSubmitAttachment,
+  ChannelHostSubmitAttachmentUpload,
   ChannelHostSubmitInput,
   ChannelHostSubmitResult,
   ChannelInboundAttachment,

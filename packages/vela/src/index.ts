@@ -159,6 +159,7 @@ export {
   type ChannelConnectionState,
   type ChannelDeliveryResult,
   type ChannelHostSubmitAttachment,
+  type ChannelHostSubmitAttachmentUpload,
   type ChannelHostSubmitInput,
   type ChannelHostSubmitResult,
   type ChannelInboundAttachment,

@@ -86,3 +86,37 @@ test('StreamDeltaEvent carries a per-session monotonic cursor aligned with buffe
   ])
   off()
 })
+
+test('a new daemon instance starts its in-memory delta cursor at 1 on the same database', () => {
+  const { bus, sessionId } = busAndSession()
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-old',
+    contentIndex: 0,
+    delta: 'old instance',
+  })
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-old',
+    contentIndex: 0,
+    delta: ' still old',
+  })
+  expect(bus.bufferedDeltas(sessionId).map((delta) => delta.seq)).toEqual([
+    1, 2,
+  ])
+
+  // A restarted daemon builds a new bus over the same vela.db: the delta cursor is process-local,
+  // so it restarts at 1 and a reconnecting client must discard the old cursor before replay.
+  const restarted = new RuntimeEventBus(db!)
+  expect(restarted.bufferedDeltas(sessionId)).toEqual([])
+  const first = restarted.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-new',
+    contentIndex: 0,
+    delta: 'new instance',
+  })
+  expect(first.seq).toBe(1)
+})

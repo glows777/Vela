@@ -190,6 +190,8 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 - **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`, `thread_updated`.
 - **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
 
+The delta cursor is in-memory and process-local. It survives a completed run clearing its buffer and keeps increasing across consecutive turns in one daemon process, but it is **not** the durable `events.seq`: a restarted daemon starts again at `1`. On reconnect to a new daemon instance, discard any stored delta cursor before replay; `afterSeq` only refers to the current process.
+
 To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
 A `thread_updated` event belongs to the coordinator (`sessionId`) and identifies the child in `threadSessionId`. Its reason is `created`, `renamed`, `archived`, `reopened`, `deleted` or `state_changed`. Refresh the session projection on these events. On reconnect, replay `events.list({ sessionId: hubId, afterSeq })` or filter by `projectId`, including after a child was deleted.
