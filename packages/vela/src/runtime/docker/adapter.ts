@@ -25,9 +25,9 @@ import { publishDockerSkills } from './skills.ts'
 const dnsHost =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu
 
-function restrictedAllow(
+export function restrictedAllow(
   options: DockerOptions,
-  credentials: readonly DockerCredential[],
+  credentials: readonly Pick<DockerCredential, 'origins'>[],
 ) {
   if (options.network !== 'restricted') {
     if (options.allow !== undefined)

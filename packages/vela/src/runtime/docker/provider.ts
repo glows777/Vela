@@ -1,6 +1,6 @@
 import { dirname } from 'node:path'
 import { type ExecutionEnv, envInstanceId } from '../../shared/execution.ts'
-import type { SandboxProvider } from '../sandbox-provider.ts'
+import type { SandboxOwner, SandboxProvider } from '../sandbox-provider.ts'
 import { openDockerEnvironment } from './adapter.ts'
 import {
   createDockerRunner,
@@ -8,6 +8,7 @@ import {
   dockerSkillsMount,
 } from './container.ts'
 import { ownerDockerCredentials, ownerDockerEnv } from './credentials.ts'
+import { findOwnerContainer, removeOwnerContainer } from './lifecycle.ts'
 import { withDockerCwd } from './operations.ts'
 import { publishDockerSkills } from './skills.ts'
 
@@ -22,6 +23,21 @@ export function createDockerProvider(
   options: DockerProviderOptions,
 ): SandboxProvider {
   return {
+    ...(!options.openDocker && {
+      findExisting: (ctx: SandboxOwner) =>
+        findOwnerContainer(
+          ctx.dataDir,
+          ctx.name,
+          createDockerRunner(options.dockerHost, ctx.hostEnv),
+        ),
+      remove: (ctx: SandboxOwner, expectedId?: string) =>
+        removeOwnerContainer(
+          ctx.dataDir,
+          ctx.name,
+          createDockerRunner(options.dockerHost, ctx.hostEnv),
+          expectedId,
+        ),
+    }),
     async open({ image, policy }, { name, cwd, dataDir, agentDir, hostEnv }) {
       const { network, allow, skills, mcp, prompts } = policy
       const credentials = ownerDockerCredentials(

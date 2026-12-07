@@ -2,6 +2,7 @@ import type { Socket } from 'node:net'
 import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
 import { createAuthLoginHandler, type PendingLoginClient } from './auth-rpc.ts'
 import { readCliRecovery } from './cli-recovery.ts'
+import { resolveDaemonPaths } from './paths.ts'
 import {
   type DaemonHello,
   type DaemonStatus,
@@ -72,6 +73,7 @@ export function createDaemonHandlers(deps: {
       await getConfigWatcher()?.checkNow()
       return {
         running: true,
+        logPath: resolveDaemonPaths(hello.agentDir).logPath,
         agentDir: hello.agentDir,
         socketPath: hello.socketPath,
         pid: hello.pid,
@@ -90,6 +92,22 @@ export function createDaemonHandlers(deps: {
     'runtime.ready': () => runtime.ready(),
     'runtime.extensionErrors': () => runtime.extensionErrors(),
     'runtime.reloadConfig': () => runtime.reloadConfig(),
+    'projects.getInstructions': (p) => runtime.projects.getInstructions(p.id),
+    'projects.saveInstructions': (p) =>
+      runtime.projects.saveInstructions(p.id, p.content),
+    'projects.usage': (p) => runtime.projects.usage(p.id),
+    'memory.get': (p) => runtime.memory.get(p.filename, p.projectId),
+    'memory.list': (p) => runtime.memory.list(p.projectId),
+    'memory.save': (p) => runtime.memory.save(p.entry, p.options),
+    'memory.delete': (p) => runtime.memory.delete(p.filename, p.projectId),
+    'memory.lint': (p) => runtime.memory.lint(p.projectId),
+    'environments.list': () => runtime.environments.list(),
+    'environments.save': (p) =>
+      runtime.environments.save(p.name, p.definition, p.options),
+    'environments.delete': (p) => runtime.environments.delete(p.name),
+    'environments.restart': (p) =>
+      runtime.environments.restart(p.name, p.options),
+    'environments.catalog': () => runtime.environments.catalog(),
     'projects.list': (p) => runtime.projects.list(p),
     'projects.get': (p) => runtime.projects.get(p.id),
     'projects.ensureHub': (p) => runtime.projects.ensureHub(p.id),

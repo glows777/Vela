@@ -101,7 +101,8 @@ Key `VelaRuntime` namespaces and methods:
 | Area | Members |
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
-| Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
+| Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove,getInstructions,saveInstructions,usage}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
+| Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
 | Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
@@ -109,6 +110,26 @@ Key `VelaRuntime` namespaces and methods:
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
 
 `LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `ingestWebhookEvent(event, defaultTarget?)`, `getWebhookConfig()`, and `getLarkConfig()`.
+
+### Owner configuration and inspection
+
+Use `memory.list(projectId?)`, `get(filename, projectId?)`, `delete(filename, projectId?)`, and `lint(projectId?)` on the same store. Omit the project ID or pass `null` for global memory. An explicit ID must identify an existing project. Save returns the note's basename. Keep it when editing the note's title or type.
+
+```ts
+const note = { name: 'Release notes', type: 'project' as const, description: 'Release process', content: 'Ask the maintainer before tagging.' }
+const filename = await runtime.memory.save(note, { projectId })
+await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targetFilename: filename })
+```
+
+`projects.getInstructions(id)` and `saveInstructions(id, content)` return `{ path, content, exists, environment, trusted }` for the project's own `AGENTS.md`. They use its saved workspace, including group workspaces and the selected Docker environment. A missing file in an available workspace returns empty content and `exists: false`. Reading and saving preserve the existing trust decision and running turns' instruction snapshots.
+
+`projects.usage(id)` returns the retained run count, usage record count, input/output and cache read/write tokens, `knownCostUsd` (the sum of priced records, or `null` if none were priced), and `unknownCostRecords`. A usage record can identify the project directly or through its session. Direct attribution survives thread deletion.
+
+`environments.list()` includes the built-in local environment and named owner definitions. Each credential reports its name, host-variable reference, allowed origins and whether its host variable is present. Edit credentials in the owner's `config.json`. `environments.catalog()` lists owner skills, MCP server names and transport kinds, prompt names and built-in tools for allowlist selection. The catalog resolves host variables for enabled owner MCP servers and reports configuration errors without exposing their values. Disabled servers remain visible even when their host variables are unset.
+
+`environments.save(name, definition, { force? })` replaces the editable Docker definition and preserves existing credentials. A changed, open sandbox is replaced before the new config is published, including a container that survived a daemon restart. `environments.restart(name, { force? })` releases the selected sandbox so the next use opens a fresh instance. Both operations report active runs and background jobs before interrupting work. Passing `force: true` stops the selected environment's runs and interrupts its jobs. Other environments continue running. `environments.delete(name)` requires a named definition without credentials, project defaults, unarchived session references or active work. During container removal, the owner runtime refuses new references to that environment.
+
+`settings.get().logPath` and `getDaemonStatus().logPath` point to the owner's resolved daemon log file.
 
 ### Daemon helpers
 

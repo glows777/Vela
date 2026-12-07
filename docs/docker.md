@@ -38,7 +38,9 @@ Define host capabilities in the owner's `~/.vela/config.json`. Each named enviro
 }
 ```
 
-Editing an open environment's declaration requires an explicit owner restart. Stop the runtime that owns it and recreate the named container with the updated settings. Recreating the container preserves `/workspace` and resets container-local state. Existing sessions receive the `environment_reset` notice described above when they next observe the new instance.
+Owner SDK and authenticated daemon clients can call `runtime.environments.save(name, definition)` to replace an open container with the updated settings while the runtime stays online. To recreate it with the current settings, call `runtime.environments.restart(name)`. The next use opens a fresh instance. If the selected environment has active runs or background jobs, both operations refuse replacement. Pass `{ force: true }` as the final argument to stop those runs and interrupt those jobs. Other environments keep running.
+
+Recreating the container preserves `/workspace` and resets container-local state. Existing sessions receive the `environment_reset` notice described above when they next observe the new instance.
 
 ### Container environment variables
 

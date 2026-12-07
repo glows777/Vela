@@ -52,6 +52,8 @@ import {
 export { DaemonAlreadyRunningError }
 
 export interface StartDaemonServerOptions {
+  /** @internal Supply a disposable sandbox registry for daemon integration tests. */
+  environments?: import('../runtime/environments.ts').EnvironmentRegistry
   agentDir?: string
   socketPath?: string
   hostEnv?: Record<string, string | undefined>
@@ -169,6 +171,7 @@ export async function startDaemonServer(
 
     initialConfigSig = readConfigStatSig(paths.agentDir)
     runtime = createRuntime({
+      environments: options.environments,
       agentDir: paths.agentDir,
       hostEnv,
       ...(options.defaultModel ? { defaultModel: options.defaultModel } : {}),

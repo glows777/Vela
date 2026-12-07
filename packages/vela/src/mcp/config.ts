@@ -72,13 +72,19 @@ export interface McpServerEntry {
 
 /** Server names: letters, digits, `_` and `-` (like pi). */
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/
+const HOST_REFERENCE =
+  /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g
 
 const stringRecord = (value: unknown): value is Record<string, string> =>
   isPlainObject(value) &&
   Object.values(value).every((item) => typeof item === 'string')
 
 /** Validates one `mcpServers` entry; throws a message naming the problem. */
-function parseServerConfig(name: string, raw: unknown): McpServerConfig {
+function parseServerConfig(
+  name: string,
+  raw: unknown,
+  allowDisabledUrlTemplates: boolean,
+): McpServerConfig {
   const fail = (message: string): never => {
     throw new Error(`MCP server "${name}": ${message}`)
   }
@@ -128,7 +134,15 @@ function parseServerConfig(name: string, raw: unknown): McpServerConfig {
     type === 'streamable-http' ||
     (type === undefined && raw.url !== undefined)
   if (isHttp) {
-    if (typeof raw.url !== 'string' || !URL.canParse(raw.url))
+    // Disabled owner definitions retain their raw references until enabled.
+    const deferredUrl =
+      allowDisabledUrlTemplates &&
+      raw.enabled === false &&
+      typeof raw.url === 'string' &&
+      Array.from(raw.url.matchAll(HOST_REFERENCE)).some(
+        (match) => match[0] !== '$$',
+      )
+    if (typeof raw.url !== 'string' || (!URL.canParse(raw.url) && !deferredUrl))
       fail('url must be a valid URL')
     if (raw.headers !== undefined && !stringRecord(raw.headers))
       fail('headers must be an object of strings')
@@ -160,13 +174,18 @@ function parseServerConfig(name: string, raw: unknown): McpServerConfig {
 export function parseServers(
   servers: Record<string, unknown>,
   sources: Record<string, string> = {},
+  options: { allowDisabledUrlTemplates?: boolean } = {},
 ): { entries: McpServerEntry[]; errors: string[] } {
   const entries: McpServerEntry[] = []
   const errors: string[] = []
   const keys = new Map<string, string>()
   for (const [name, raw] of Object.entries(servers)) {
     try {
-      const config = parseServerConfig(name, raw)
+      const config = parseServerConfig(
+        name,
+        raw,
+        options.allowDisabledUrlTemplates === true,
+      )
       const key = name.replaceAll('-', '_')
       const clash = keys.get(key)
       if (clash)
@@ -219,7 +238,7 @@ type Env = Record<string, string | undefined>
 /** `${NAME}` / `$NAME` in env and header values; unlike settings.json, an unset variable is an error (the server would fail anyway). */
 function interpolateStrict(value: string, env: Env, where: string): string {
   return value.replace(
-    /\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+    HOST_REFERENCE,
     (match, braced?: string, bare?: string) => {
       if (match === '$$') return '$'
       const name = (braced ?? bare) as string

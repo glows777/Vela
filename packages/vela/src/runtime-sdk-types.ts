@@ -90,6 +90,58 @@ export type {
 } from './shared/settings-types.ts'
 export type { RuntimeEvent, RuntimeSessionInspection }
 
+type MemoryEntry = import('./runtime/memory/store.ts').MemoryEntry
+type MemoryReport =
+  import('./runtime/memory/validator.ts').ValidationReport<MemoryEntry>
+
+export interface ProjectInstructions {
+  path: string
+  content: string
+  exists: boolean
+  trusted: boolean
+  environment: string
+}
+
+export interface ProjectUsage {
+  runs: number
+  records: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  knownCostUsd: number | null
+  unknownCostRecords: number
+}
+
+export interface OwnerEnvironmentInput {
+  image: string
+  type?: 'docker'
+  network?: 'on' | 'off' | 'restricted'
+  allow?: string[]
+  env?: Record<string, string>
+  skills?: string[]
+  mcp?: string[]
+  prompts?: string[]
+}
+
+export interface OwnerEnvironment {
+  name: string
+  definition: OwnerEnvironmentInput | null
+  credentials: {
+    name: string
+    reference: string
+    origins: string[]
+    present: boolean
+  }[]
+}
+
+export interface HostAssetCatalog {
+  skills: { name: string; description: string }[]
+  prompts: { name: string }[]
+  mcp: { name: string; transport: 'http' | 'stdio' }[]
+  builtinTools: { name: string }[]
+}
+
 export interface RuntimePromptInput {
   text: string
   dedupeKey?: string
@@ -124,7 +176,37 @@ export interface VelaRuntime {
   ready(): Promise<void>
   extensionErrors(): Promise<string[]>
   reloadConfig(): Promise<void>
+  readonly environments: {
+    list(): Promise<OwnerEnvironment[]>
+    save(
+      name: string,
+      definition: OwnerEnvironmentInput,
+      options?: { force?: boolean },
+    ): Promise<void>
+    delete(name: string): Promise<void>
+    restart(name: string, options?: { force?: boolean }): Promise<void>
+    catalog(): Promise<HostAssetCatalog>
+  }
+  readonly memory: {
+    list(projectId?: string | null): Promise<MemoryEntry[]>
+    get(
+      filename: string,
+      projectId?: string | null,
+    ): Promise<MemoryEntry | null>
+    save(
+      entry: Pick<
+        MemoryEntry,
+        'name' | 'type' | 'description' | 'content' | 'sources'
+      >,
+      options?: { projectId?: string | null; targetFilename?: string },
+    ): Promise<string>
+    delete(filename: string, projectId?: string | null): Promise<boolean>
+    lint(projectId?: string | null): Promise<MemoryReport[]>
+  }
   readonly projects: {
+    getInstructions(id: string): Promise<ProjectInstructions>
+    saveInstructions(id: string, content: string): Promise<ProjectInstructions>
+    usage(id: string): Promise<ProjectUsage>
     list(options?: { includeArchived?: boolean }): Promise<ProjectRecord[]>
     get(id: string): Promise<ProjectRecord | undefined>
     ensureHub(id: string): Promise<ProjectRecord | undefined>

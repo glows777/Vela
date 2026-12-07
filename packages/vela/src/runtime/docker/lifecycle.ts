@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
@@ -26,7 +27,7 @@ export async function ensureDockerDirectory(path: string) {
     throw Error('Invalid Docker workspace directory')
 }
 
-function validateImage(image: string) {
+export function validateImage(image: string) {
   if (
     typeof image !== 'string' ||
     !image.trim() ||
@@ -72,6 +73,53 @@ export async function restrictedDirectory(
   )
     throw Error('Docker restricted proxy directory is not owner-private')
   return directory
+}
+
+function ownedContainerLookup(owner: string) {
+  return [
+    'ps',
+    '-aq',
+    '--no-trunc',
+    '--filter',
+    `name=^/vela-${owner.slice(0, 32)}$`,
+    '--filter',
+    `label=org.vela.environment=${owner}`,
+  ]
+}
+
+/** A previously prepared workspace can still have a container after daemon shutdown. */
+export async function findOwnerContainer(
+  dataDir: string,
+  name: string,
+  run: (args: string[]) => Promise<string>,
+) {
+  const data = await realpath(dataDir)
+  const owner = hash([data, name])
+  // prepareDocker creates this directory before creating a container. Unused definitions
+  // remain editable on hosts without a Docker engine.
+  if (!lstatSync(join(data, 'environments', owner), { throwIfNoEntry: false }))
+    return
+  const id = await run(ownedContainerLookup(owner))
+  if (!id) return
+  if (!/^[a-f0-9]{64}$/u.test(id))
+    throw Error('Ambiguous Docker container identity')
+  return id
+}
+
+/** Verify the selected immutable instance before removal. */
+export async function removeOwnerContainer(
+  dataDir: string,
+  name: string,
+  run: (args: string[]) => Promise<string>,
+  expectedId?: string,
+) {
+  const id = expectedId
+    ? await run(ownedContainerLookup(hash([await realpath(dataDir), name])))
+    : await findOwnerContainer(dataDir, name, run)
+  if (!id) return
+  if (!/^[a-f0-9]{64}$/u.test(id) || (expectedId && expectedId !== id))
+    throw Error('Selected Docker instance changed; retry the owner restart')
+  await run(['rm', '-f', id])
 }
 
 // The workspace is allocated under the trusted owner data directory. There is no caller-supplied bind source.
@@ -175,16 +223,7 @@ export async function prepareDocker(
   ])
   const ownerKey = 'org.vela.environment'
   const configKey = 'org.vela.configuration'
-  const lookup = () =>
-    run([
-      'ps',
-      '-aq',
-      '--no-trunc',
-      '--filter',
-      `name=^/${name}$`,
-      '--filter',
-      `label=${ownerKey}=${owner}`,
-    ])
+  const lookup = () => run(ownedContainerLookup(owner))
   let id = await lookup()
   let created = false
   if (!id) {
