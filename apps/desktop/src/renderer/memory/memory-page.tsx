@@ -84,6 +84,13 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   )
   const dirtyRef = useRef(false)
   const draftKeyRef = useRef<string | undefined>(undefined)
+  const editRevisionRef = useRef(0)
+
+  const markDirty = () => {
+    setSavedFlash(false)
+    dirtyRef.current = true
+    editRevisionRef.current += 1
+  }
 
   useEffect(() => {
     return () => {
@@ -205,6 +212,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
       scope === 'all' || scope === 'global' ? null : scope
     draftKeyRef.current = undefined
     dirtyRef.current = false
+    editRevisionRef.current += 1
     setCreatingNew(true)
     setSelectedKey(undefined)
     setDraft({
@@ -218,6 +226,14 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
 
   const saveDraft = useCallback(async () => {
     if (!draft || saving) return
+    const submittedRevision = editRevisionRef.current
+    const submittedProjectId = draft.projectId
+    const priorDraftKey = draft.targetFilename
+      ? memoryNoteKey({
+          projectId: submittedProjectId,
+          filename: draft.targetFilename,
+        })
+      : undefined
     setSaving(true)
     setError('')
     try {
@@ -229,27 +245,39 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
           content: draft.content,
         },
         {
-          projectId: draft.projectId,
+          projectId: submittedProjectId,
           ...(draft.targetFilename
             ? { targetFilename: draft.targetFilename }
             : {}),
         },
       )
       const nextKey = memoryNoteKey({
-        projectId: draft.projectId,
+        projectId: submittedProjectId,
         filename: savedFilename,
       })
-      draftKeyRef.current = nextKey
-      dirtyRef.current = false
+      const noNewerEdits = editRevisionRef.current === submittedRevision
+      const sameDraft =
+        noNewerEdits ||
+        (priorDraftKey !== undefined && draftKeyRef.current === priorDraftKey)
+      if (noNewerEdits) {
+        draftKeyRef.current = nextKey
+        dirtyRef.current = false
+      } else if (sameDraft) {
+        draftKeyRef.current = nextKey
+      }
       await loadScope(scope)
-      setCreatingNew(false)
-      setSelectedKey(nextKey)
-      setDraft((cur) =>
-        cur ? { ...cur, targetFilename: savedFilename } : undefined,
-      )
-      setSavedFlash(true)
-      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
-      savedTimerRef.current = setTimeout(() => setSavedFlash(false), 1800)
+      if (sameDraft) {
+        setCreatingNew(false)
+        setSelectedKey(nextKey)
+        setDraft((cur) =>
+          cur ? { ...cur, targetFilename: savedFilename } : undefined,
+        )
+      }
+      if (noNewerEdits) {
+        setSavedFlash(true)
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+        savedTimerRef.current = setTimeout(() => setSavedFlash(false), 1800)
+      }
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
@@ -263,6 +291,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
       await deleteMemoryNote(note.filename, note.projectId)
       draftKeyRef.current = undefined
       dirtyRef.current = false
+      editRevisionRef.current += 1
       setSelectedKey(undefined)
       setDraft(undefined)
       await loadScope(scope)
@@ -316,6 +345,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
               onChange={(next) => {
                 draftKeyRef.current = undefined
                 dirtyRef.current = false
+                editRevisionRef.current += 1
                 setCreatingNew(false)
                 setSelectedKey(undefined)
                 setDraft(undefined)
@@ -409,6 +439,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                           setSavedFlash(false)
                           draftKeyRef.current = key
                           dirtyRef.current = false
+                          editRevisionRef.current += 1
                           setCreatingNew(false)
                           setSelectedKey(key)
                           setDraft({
@@ -509,8 +540,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                     placeholder="Note name (e.g. Testing conventions)"
                     value={draft.name}
                     onChange={(event) => {
-                      setSavedFlash(false)
-                      dirtyRef.current = true
+                      markDirty()
                       setDraft((cur) =>
                         cur ? { ...cur, name: event.target.value } : undefined,
                       )
@@ -522,8 +552,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                     value={draft.type}
                     options={NOTE_TYPE_OPTIONS}
                     onChange={(type) => {
-                      setSavedFlash(false)
-                      dirtyRef.current = true
+                      markDirty()
                       setDraft((cur) => (cur ? { ...cur, type } : undefined))
                     }}
                   />
@@ -535,8 +564,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                         value={draft.projectId ?? '__global__'}
                         options={targetScopeOptions}
                         onChange={(value) => {
-                          setSavedFlash(false)
-                          dirtyRef.current = true
+                          markDirty()
                           setDraft((cur) =>
                             cur
                               ? {
@@ -557,8 +585,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                     placeholder="Short one-line summary for MEMORY.md index"
                     value={draft.description}
                     onChange={(event) => {
-                      setSavedFlash(false)
-                      dirtyRef.current = true
+                      markDirty()
                       setDraft((cur) =>
                         cur
                           ? { ...cur, description: event.target.value }
@@ -574,8 +601,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                   placeholder="Write durable facts, decisions, or preferences…"
                   value={draft.content}
                   onChange={(event) => {
-                    setSavedFlash(false)
-                    dirtyRef.current = true
+                    markDirty()
                     setDraft((cur) =>
                       cur ? { ...cur, content: event.target.value } : undefined,
                     )
