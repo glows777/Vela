@@ -19,6 +19,7 @@ import {
 } from './inbox.ts'
 import type { OutboxDispatcher } from './outbox.ts'
 import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
+import { setSessionStateInTx } from './thread-updates.ts'
 import type { TimerScheduler } from './timers.ts'
 import {
   isSessionInChannels,
@@ -102,11 +103,9 @@ export function recoverRuntimeState(params: {
           nowIso,
           run.id,
         )
-        db.run(
-          `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ? WHERE id = ? AND state = 'running'`,
-          nowIso,
-          run.session_id,
-        )
+        setSessionStateInTx(db, run.session_id, 'idle', null, nowIso, [
+          'running',
+        ])
         db.run(
           `UPDATE inbox_events
            SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
@@ -124,11 +123,7 @@ export function recoverRuntimeState(params: {
           nowIso,
           run.id,
         )
-        db.run(
-          `UPDATE sessions SET state = 'running', updated_at = ? WHERE id = ?`,
-          nowIso,
-          run.session_id,
-        )
+        setSessionStateInTx(db, run.session_id, 'running', null, nowIso)
         recoveredRuns.push(run.id)
         if (!isTopicAwaitingBindingInDb(db, run.session_id)) {
           sessionsToWake.add(run.session_id)
@@ -142,11 +137,9 @@ export function recoverRuntimeState(params: {
           nowIso,
           run.id,
         )
-        db.run(
-          `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ? WHERE id = ? AND state = 'running'`,
-          nowIso,
-          run.session_id,
-        )
+        setSessionStateInTx(db, run.session_id, 'idle', null, nowIso, [
+          'running',
+        ])
         requeueProcessingForRunInTx(db, run.id)
         clearRunKvMetaInTx(db, run.id)
         requeuedInboxRuns.push(run.id)
@@ -532,12 +525,10 @@ export function stopSessionRunsInDb(
     }
     if (rows.length === 0) {
       if (!expectedRunId) {
-        db.run(
-          `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ?
-           WHERE id = ? AND state IN ('running', 'waiting_human')`,
-          now,
-          sessionId,
-        )
+        setSessionStateInTx(db, sessionId, 'idle', null, now, [
+          'running',
+          'waiting_human',
+        ])
       }
       return { cancelled: false, liveOtherRuns: false }
     }
@@ -580,12 +571,10 @@ export function stopSessionRunsInDb(
         )
       : undefined
     if (!otherLiveRun) {
-      db.run(
-        `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ?
-         WHERE id = ? AND state IN ('running', 'waiting_human')`,
-        now,
-        sessionId,
-      )
+      setSessionStateInTx(db, sessionId, 'idle', null, now, [
+        'running',
+        'waiting_human',
+      ])
     }
     const latestStoppedRun = rows.at(-1)
     if (session && latestStoppedRun) {

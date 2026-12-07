@@ -24,6 +24,7 @@ import {
 import { enqueueOutboxInTx } from './outbox.ts'
 import { recordChildStatusNoteForHubInTx } from './recovery.ts'
 import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
+import { setSessionStateInTx } from './thread-updates.ts'
 
 export {
   canWakeSessionInDb,
@@ -195,11 +196,7 @@ export function claimNextTurnInDb(params: {
         now,
         waitingRun.id,
       )
-      db.run(
-        `UPDATE sessions SET state = 'running', waiting_reason = NULL, updated_at = ? WHERE id = ?`,
-        now,
-        sessionId,
-      )
+      setSessionStateInTx(db, sessionId, 'running', null, now)
       eventBus.append({
         sessionId,
         projectId: session.projectId,
@@ -272,11 +269,7 @@ export function claimNextTurnInDb(params: {
         now,
       )
     }
-    db.run(
-      `UPDATE sessions SET state = 'running', waiting_reason = NULL, updated_at = ? WHERE id = ?`,
-      now,
-      sessionId,
-    )
+    setSessionStateInTx(db, sessionId, 'running', null, now)
     eventBus.append({
       sessionId,
       projectId: session.projectId,
@@ -352,16 +345,14 @@ export function commitCompletedTurnInTx(params: {
   } else {
     clearRunKvMetaInTx(db, claimed.runId)
   }
-  db.run(
-    `UPDATE sessions
-     SET state = ?, waiting_reason = ?, updated_at = ?
-     WHERE id = ?`,
+  setSessionStateInTx(
+    db,
+    claimed.session.id,
     finalStatus === 'waiting_human' ? 'waiting_human' : 'idle',
     finalStatus === 'waiting_human'
       ? (pendingApproval?.summary ?? 'approval')
       : null,
     now,
-    claimed.session.id,
   )
   completeInboxBatchInTx(db, claimed.runId, now)
   const willDeliverReply = Boolean(
@@ -495,16 +486,14 @@ export function finalizeTurnInDb(params: {
       }
       clearRunKvMetaInTx(db, claimed.runId)
     }
-    db.run(
-      `UPDATE sessions
-       SET state = ?, waiting_reason = ?, updated_at = ?
-       WHERE id = ?`,
+    setSessionStateInTx(
+      db,
+      claimed.session.id,
       nextSessionState,
       nextSessionState === 'waiting_human'
         ? (pendingApproval?.summary ?? 'approval')
         : null,
       now,
-      claimed.session.id,
     )
     if (
       status === 'interrupted' &&

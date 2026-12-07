@@ -191,12 +191,7 @@ test('session_start, topic_start channel binding writeback, session_forward, ses
     })
 
     const project = runtime.projects.create({ name: 'proj', cwd: root })
-    const hub = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
-    })
-    runtime.projects.update(project.id, { hubSessionId: hub.id })
+    const hub = runtime.sessions.get(project.hubSessionId!)!
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-hub-1',
@@ -259,7 +254,6 @@ test('session_message enforces MAX_DEPTH = 3 across handoffs', async () => {
   })
   try {
     const project = runtime.projects.create({ name: 'p', cwd: root })
-    const hub = runtime.sessions.create({ projectId: project.id, kind: 'hub' })
     const workerA = runtime.sessions.create({
       projectId: project.id,
       kind: 'work',
@@ -270,7 +264,6 @@ test('session_message enforces MAX_DEPTH = 3 across handoffs', async () => {
       kind: 'work',
       name: 'B',
     })
-    runtime.projects.update(project.id, { hubSessionId: hub.id })
 
     expect(() =>
       sendProjectSessionMessage(
@@ -336,11 +329,7 @@ test('timers and subscriptions tools create, list, edit, and cancel/remove scope
   })
   try {
     const project = runtime.projects.create({ name: 'p', cwd: root })
-    const s = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
-    })
+    const s = runtime.sessions.get(project.hubSessionId!)!
     runtime.submitPrompt({
       sessionId: s.id,
       text: 'Set timer and subscription',
@@ -558,11 +547,7 @@ test('send_file snapshots workspace file to blob and enqueues outbox file item w
     })
 
     const project = runtime.projects.create({ name: 'p', cwd: root })
-    const hub = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
-    })
+    const hub = runtime.sessions.get(project.hubSessionId!)!
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-file',
@@ -771,12 +756,7 @@ test('multi-room session_start routes topic to invoking room, clones attachments
 
   try {
     const project = runtime.projects.create({ name: 'proj', cwd: root })
-    const hub = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
-    })
-    runtime.projects.update(project.id, { hubSessionId: hub.id })
+    const hub = runtime.sessions.get(project.hubSessionId!)!
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-room-1',
@@ -862,12 +842,7 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
 
   try {
     const project = runtime.projects.create({ name: 'p', cwd: root })
-    const hub = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
-    })
-    runtime.projects.update(project.id, { hubSessionId: hub.id })
+    const hub = runtime.sessions.get(project.hubSessionId!)!
     const child = runtime.sessions.create({
       projectId: project.id,
       kind: 'work',
@@ -1123,12 +1098,7 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
 
   try {
     const project = runtime.projects.create({ name: 'p2', cwd: root })
-    const hub = runtime.sessions.create({
-      projectId: project.id,
-      kind: 'hub',
-      location: { environment: 'local', cwd: root },
-    })
-    runtime.projects.update(project.id, { hubSessionId: hub.id })
+    const hub = runtime.sessions.get(project.hubSessionId!)!
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'chat-A',

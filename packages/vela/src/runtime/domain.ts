@@ -7,6 +7,8 @@ import {
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
 import { clearPendingBash } from './pending-bash.ts'
+import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
+import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 export { ChannelBindingStore, type UpsertChannelBindingInput }
 
@@ -30,7 +32,7 @@ export interface CreateProjectInput {
   name: string
   cwd?: string | null
   dataDir?: string | null
-  /** Pass `true` to auto-create a `hub` session (Lark group), a session id, or `null` for direct local Project. */
+  /** Explicit projects get a coordinator by default. Pass a session id to link it, or null/false to opt out. */
   hubSessionId?: string | null | boolean
   defaultDriver?: string
   defaultLocation?: ExecutionLocation | null
@@ -178,91 +180,46 @@ export class ProjectStore {
     assertSafePathSegment(id, 'projectId')
     const now = new Date().toISOString()
     return this.db.transaction(() => {
+      const implicit = input.config?.cliImplicit === true
       if (
+        !implicit &&
         !input.id &&
         input.cwd &&
-        !input.hubSessionId &&
-        input.config?.cliImplicit !== true
+        typeof input.hubSessionId !== 'string'
       ) {
-        const implicitCandidate = this.db.get<Record<string, unknown>>(
-          `SELECT p.* FROM projects p
-           WHERE p.cwd = ? AND p.archived = 0
-             AND NOT EXISTS (
-               SELECT 1 FROM channel_bindings cb WHERE cb.project_id = p.id
-             )
-           ORDER BY p.updated_at DESC LIMIT 1`,
+        const candidate = this.db.get<{ id: string; config_json: string }>(
+          `SELECT id, config_json FROM projects p
+           WHERE cwd = ? AND archived = 0 AND json_type(config_json, '$.cliImplicit') = 'true'
+             AND NOT EXISTS (SELECT 1 FROM channel_bindings WHERE project_id = p.id)
+           ORDER BY updated_at DESC LIMIT 1`,
           input.cwd,
-        ) as ProjectRow | undefined
-        if (implicitCandidate) {
-          const parsedCfg = parseJson<Record<string, unknown>>(
-            implicitCandidate.config_json,
-          )
-          if (parsedCfg?.cliImplicit === true) {
-            const { cliImplicit: _, ...restCfg } = parsedCfg
-            let nextCfgJson: string | null
-            if (input.config === null) {
-              nextCfgJson = null
-            } else if (input.config !== undefined) {
-              const { cliImplicit: _in, ...extraCfg } = input.config
-              nextCfgJson = JSON.stringify({ ...restCfg, ...extraCfg })
-            } else {
-              const serialized = JSON.stringify(restCfg)
-              nextCfgJson = serialized !== '{}' ? serialized : null
-            }
-            const nextDataDir =
-              input.dataDir !== undefined
-                ? input.dataDir
-                : implicitCandidate.data_dir
-            const nextDriver =
-              input.defaultDriver ?? implicitCandidate.default_driver
-            const nextLocationJson =
-              input.defaultLocation !== undefined
-                ? input.defaultLocation
-                  ? JSON.stringify(input.defaultLocation)
-                  : null
-                : implicitCandidate.default_location_json
-            const nextModel =
-              input.defaultModel !== undefined
-                ? input.defaultModel
-                : implicitCandidate.default_model
-            const nextThinking =
-              input.defaultThinkingLevel !== undefined
-                ? input.defaultThinkingLevel
-                : implicitCandidate.default_thinking_level
-            const nextToolsJson =
-              input.defaultTools !== undefined
-                ? input.defaultTools
-                  ? JSON.stringify(input.defaultTools)
-                  : null
-                : implicitCandidate.default_tools_json
-            this.db.run(
-              `UPDATE projects
-               SET name = ?, data_dir = ?, hub_session_id = NULL, default_driver = ?,
-                   default_location_json = ?, default_model = ?, default_thinking_level = ?,
-                   default_tools_json = ?, config_json = ?, updated_at = ?
-               WHERE id = ?`,
-              input.name || implicitCandidate.name,
-              nextDataDir,
-              nextDriver,
-              nextLocationJson,
-              nextModel,
-              nextThinking,
-              nextToolsJson,
-              nextCfgJson,
-              now,
-              implicitCandidate.id,
-            )
-            return this.get(implicitCandidate.id)!
+        )
+        if (candidate) {
+          const { cliImplicit: _, ...config } = {
+            ...parseJson<Record<string, unknown>>(candidate.config_json),
+            ...input.config,
           }
+          const promoted = this.update(candidate.id, {
+            name: input.name || undefined,
+            dataDir: input.dataDir,
+            defaultDriver: input.defaultDriver,
+            defaultLocation: input.defaultLocation,
+            defaultModel: input.defaultModel,
+            defaultThinkingLevel: input.defaultThinkingLevel,
+            defaultTools: input.defaultTools,
+            config:
+              input.config === null ||
+              (!Object.keys(config).length && !input.config)
+                ? null
+                : config,
+            hubSessionId:
+              input.hubSessionId === false || input.hubSessionId === null
+                ? null
+                : undefined,
+          })
+          return this.ensureHub(promoted.id)!
         }
       }
-      const autoHub = input.hubSessionId === true
-      const hubSessionId =
-        typeof input.hubSessionId === 'string'
-          ? input.hubSessionId
-          : autoHub
-            ? `hub-${id}`
-            : null
 
       this.db.run(
         `INSERT INTO projects (
@@ -274,7 +231,9 @@ export class ProjectStore {
         input.name,
         input.cwd ?? null,
         input.dataDir ?? null,
-        hubSessionId,
+        !implicit && typeof input.hubSessionId === 'string'
+          ? input.hubSessionId
+          : null,
         input.defaultDriver ?? 'vela',
         input.defaultLocation ? JSON.stringify(input.defaultLocation) : null,
         input.defaultModel ?? null,
@@ -285,26 +244,29 @@ export class ProjectStore {
         now,
       )
 
-      if (autoHub && hubSessionId) {
-        const location =
-          input.defaultLocation ??
-          (input.cwd ? { environment: 'local', cwd: input.cwd } : null)
-        this.db.run(
-          `INSERT INTO sessions (
-             id, project_id, kind, driver, model, thinking_level, location_json,
-             state, created_at, updated_at
-           ) VALUES (?, ?, 'hub', ?, ?, ?, ?, 'idle', ?, ?)`,
-          hubSessionId,
-          id,
-          input.defaultDriver ?? 'vela',
-          input.defaultModel ?? null,
-          input.defaultThinkingLevel ?? null,
-          location ? JSON.stringify(location) : null,
-          now,
-          now,
-        )
+      if (
+        !implicit &&
+        (input.hubSessionId === false || input.hubSessionId === null)
+      ) {
+        setHubOptOutInTx(this.db, id, true, now)
       }
-      return this.get(id)!
+      return implicit || typeof input.hubSessionId === 'string'
+        ? this.get(id)!
+        : this.ensureHub(id)!
+    })
+  }
+
+  ensureHub(id: string): ProjectRecord | undefined {
+    return this.db.transaction(() => {
+      const project = this.get(id)
+      if (!project) return undefined
+      return ensureProjectHubInTx(this.db, project, (hubId) => {
+        new SessionStoreControl(this.db).create({
+          id: hubId,
+          projectId: id,
+          kind: 'hub',
+        })
+      })
     })
   }
 
@@ -384,6 +346,15 @@ export class ProjectStore {
         now,
         id,
       )
+      if (
+        patch.hubSessionId === null &&
+        (patch.config === undefined ? existing.config : patch.config)
+          ?.cliImplicit !== true
+      ) {
+        setHubOptOutInTx(this.db, id, true, now)
+      } else if (patch.hubSessionId !== undefined) {
+        setHubOptOutInTx(this.db, id, false)
+      }
       return this.get(id)!
     })
   }
@@ -440,6 +411,7 @@ export class ProjectStore {
         }
         this.db.run('DELETE FROM sessions WHERE project_id = ?', id)
       }
+      setHubOptOutInTx(this.db, id, false)
       const res = this.db.run('DELETE FROM projects WHERE id = ?', id)
       return {
         removed: res.changes > 0,
@@ -499,26 +471,34 @@ export class SessionStoreControl {
         (project.cwd ? { environment: 'local', cwd: project.cwd } : null)
     }
 
-    this.db.run(
-      `INSERT INTO sessions (
+    return this.db.transaction(() => {
+      this.db.run(
+        `INSERT INTO sessions (
          id, project_id, kind, driver, external_session_id, name, archived,
          model, thinking_level, location_json, parent_session_id, state,
          created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)`,
-      id,
-      input.projectId ?? null,
-      input.kind ?? 'chat',
-      driver,
-      input.externalSessionId ?? null,
-      input.name ?? null,
-      inheritedModel,
-      inheritedThinking,
-      inheritedLocation ? JSON.stringify(inheritedLocation) : null,
-      input.parentSessionId ?? null,
-      now,
-      now,
-    )
-    return this.get(id)!
+        id,
+        input.projectId ?? null,
+        input.kind ?? 'chat',
+        driver,
+        input.externalSessionId ?? null,
+        input.name ?? null,
+        inheritedModel,
+        inheritedThinking,
+        inheritedLocation ? JSON.stringify(inheritedLocation) : null,
+        input.parentSessionId ?? null,
+        now,
+        now,
+      )
+      appendThreadUpdateInTx(this.db, id, {
+        reason: 'created',
+        name: input.name ?? null,
+        state: 'idle',
+        archived: false,
+      })
+      return this.get(id)!
+    })
   }
 
   get(id: string): SessionRecord | undefined {
@@ -552,15 +532,49 @@ export class SessionStoreControl {
   }
 
   rename(id: string, name: string | null): SessionRecord {
-    const now = new Date().toISOString()
-    const res = this.db.run(
-      'UPDATE sessions SET name = ?, updated_at = ? WHERE id = ?',
-      name,
-      now,
-      id,
-    )
-    if (res.changes === 0) throw new Error(`Session ${id} not found`)
-    return this.get(id)!
+    return this.db.transaction(() => {
+      const session = this.get(id)
+      if (!session) throw new Error(`Session ${id} not found`)
+      if (session.name === name) return session
+      this.db.run(
+        'UPDATE sessions SET name = ?, updated_at = ? WHERE id = ?',
+        name,
+        new Date().toISOString(),
+        id,
+      )
+      appendThreadUpdateInTx(this.db, id, { reason: 'renamed', name })
+      return this.get(id)!
+    })
+  }
+
+  setArchived(id: string, archived: boolean): SessionRecord {
+    if (typeof archived !== 'boolean')
+      throw new Error('archived must be a boolean')
+    return this.db.transaction(() => {
+      const session = this.get(id)
+      if (!session) throw new Error(`Session ${id} not found`)
+      if (
+        archived &&
+        (session.kind === 'hub' ||
+          this.db.get('SELECT 1 FROM projects WHERE hub_session_id = ?', id))
+      ) {
+        throw new Error(
+          'Archive the whole project with projects.update(id, { archived: true })',
+        )
+      }
+      if (session.archived === archived) return session
+      this.db.run(
+        'UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?',
+        archived ? 1 : 0,
+        new Date().toISOString(),
+        id,
+      )
+      appendThreadUpdateInTx(this.db, id, {
+        reason: archived ? 'archived' : 'reopened',
+        archived,
+      })
+      return this.get(id)!
+    })
   }
 
   reconcileProjectDefaults(
@@ -676,6 +690,7 @@ export class SessionStoreControl {
       }
       const cleaned = cleanupSessionMetadataInTx(this.db, id)
       clearPendingBash(this.db, id)
+      appendThreadUpdateInTx(this.db, id, { reason: 'deleted' })
       const res = this.db.run('DELETE FROM sessions WHERE id = ?', id)
       return {
         deleted: res.changes > 0,
@@ -716,6 +731,11 @@ export class SessionStoreControl {
         id,
       )
       clearPendingBash(this.db, id)
+      appendThreadUpdateInTx(this.db, id, {
+        reason: 'state_changed',
+        state: 'idle',
+        waitingReason: null,
+      })
       return this.get(id)!
     })
   }

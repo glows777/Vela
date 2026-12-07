@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import { isOwnerLive } from './driver.ts'
+import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 type InboxStatus = 'pending' | 'processing' | 'done' | 'dropped'
 
@@ -101,15 +102,30 @@ export function enqueueInboxEvent(
       JSON.stringify(input.payload),
       now,
     )
-    if (res.changes === 0 && dedupeKey !== null) {
-      const existing = db.get<InboxRow>(
-        'SELECT * FROM inbox_events WHERE source = ? AND dedupe_key = ?',
-        input.source,
-        dedupeKey,
+    if (res.changes === 0) {
+      const existing =
+        (dedupeKey === null
+          ? undefined
+          : db.get<InboxRow>(
+              'SELECT * FROM inbox_events WHERE source = ? AND dedupe_key = ?',
+              input.source,
+              dedupeKey,
+            )) ??
+        db.get<InboxRow>('SELECT * FROM inbox_events WHERE id = ?', id)
+      if (!existing) throw new Error(`Could not enqueue inbox event ${id}`)
+      return { event: rowToInbox(existing), inserted: false }
+    }
+    if (wake === 1 && passive === 0) {
+      const reopened = db.run(
+        "UPDATE sessions SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1 AND kind != 'hub'",
+        now,
+        input.sessionId,
       )
-      if (existing) {
-        return { event: rowToInbox(existing), inserted: false }
-      }
+      if (reopened.changes)
+        appendThreadUpdateInTx(db, input.sessionId, {
+          reason: 'reopened',
+          archived: false,
+        })
     }
     if (isHumanWakeInput(input)) {
       db.run(

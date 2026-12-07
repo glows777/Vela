@@ -368,7 +368,11 @@ test('R2 #4,#5,#6,#9,#10,#11,#12,#14,#15: binding revocation, disabled sub suppr
   })
 
   // #12: Bound DM on channel works for default webhook without announce() & DM routine uses normal deliver()
-  const dmProj = engine.projects.create({ name: 'DMProj', cwd: projDir })
+  const dmProj = engine.projects.create({
+    name: 'DMProj',
+    cwd: projDir,
+    hubSessionId: false,
+  })
   const dmSess = engine.sessions.create({
     projectId: dmProj.id,
     kind: 'chat',
