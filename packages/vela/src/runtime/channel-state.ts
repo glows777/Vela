@@ -5,14 +5,23 @@ import type { ChannelAdapterContext } from './channels.ts'
 export interface ChannelAdapterStateStore {
   get<T>(key: string): T | undefined
   set(key: string, value: unknown): void
-  delete(key: string): void
+  delete(key: string): boolean
   list<T>(prefix: string): Array<{ key: string; value: T }>
   getRunOutcome(runId: string): {
     runStatus: string | null
     outboxStatus: string | null
     silent: boolean
   }
-  isTargetActive(externalChatId: string, sessionId: string): boolean
+  isControlPending(
+    sessionId: string,
+    runId: string,
+    inboxEventId?: string,
+  ): boolean
+  isTargetActive(
+    externalChatId: string,
+    sessionId: string,
+    bindingId?: string,
+  ): boolean
   onRecoveryComplete(listener: () => void): () => void
 }
 
@@ -28,6 +37,28 @@ function prefixKey(channel: string, key: string): string {
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&')
+}
+
+export function isRunControlPending(
+  db: VelaDatabase,
+  sessionId: string,
+  runId: string,
+  inboxEventId?: string,
+) {
+  return (
+    db.open &&
+    Boolean(
+      db.get(
+        `SELECT id FROM runs WHERE session_id = ? AND id = ? AND status = 'running'
+           AND (? IS NULL OR EXISTS (SELECT 1 FROM inbox_events WHERE session_id = ? AND id = ? AND status = 'pending'))`,
+        sessionId,
+        runId,
+        inboxEventId ?? null,
+        sessionId,
+        inboxEventId ?? null,
+      ),
+    )
+  )
 }
 
 export function attachChannelAdapterStateStore(
@@ -61,9 +92,12 @@ export function attachChannelAdapterStateStore(
         new Date().toISOString(),
       )
     },
-    delete(key: string): void {
-      if (!db.open) return
-      db.run('DELETE FROM kv_meta WHERE key = ?', prefixKey(channel, key))
+    delete(key: string): boolean {
+      return (
+        db.open &&
+        db.run('DELETE FROM kv_meta WHERE key = ?', prefixKey(channel, key))
+          .changes === 1
+      )
     },
     list<T>(prefix: string): Array<{ key: string; value: T }> {
       if (!db.open) return []
@@ -126,7 +160,13 @@ export function attachChannelAdapterStateStore(
         silent,
       }
     },
-    isTargetActive(externalChatId: string, sessionId: string): boolean {
+    isControlPending: (sessionId, runId, inboxEventId) =>
+      isRunControlPending(db, sessionId, runId, inboxEventId),
+    isTargetActive(
+      externalChatId: string,
+      sessionId: string,
+      bindingId?: string,
+    ): boolean {
       if (!db.open || !isChannelEnabledInDb(db, channel)) return false
       const root = db.get<{ enabled: number }>(
         `SELECT enabled FROM channel_bindings
@@ -139,10 +179,13 @@ export function attachChannelAdapterStateStore(
       const sessionBinding = db.get<{ enabled: number }>(
         `SELECT enabled FROM channel_bindings
          WHERE channel = ? AND external_id = ? AND session_id = ?
+           AND (? IS NULL OR id = ?)
          LIMIT 1`,
         channel,
         externalChatId,
         sessionId,
+        bindingId ?? null,
+        bindingId ?? null,
       )
       if (sessionBinding) return sessionBinding.enabled === 1
       return Boolean(root && root.enabled === 1)

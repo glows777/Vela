@@ -1,7 +1,7 @@
 /** The fields used from a `card.action.trigger` callback (v2). */
 export interface LarkCardAction {
-  operator?: { open_id?: string }
-  context?: { open_chat_id?: string }
+  operator?: { open_id?: string; name?: string }
+  context?: { open_chat_id?: string; open_message_id?: string }
   action?: { value?: unknown }
 }
 
@@ -27,7 +27,7 @@ export interface LarkCard {
           type: 'primary' | 'default' | 'danger'
           behaviors: {
             type: 'callback'
-            value: { action: string; token: string }
+            value: { action: string; token: string; choice?: string }
           }[]
         }[]
       }[]

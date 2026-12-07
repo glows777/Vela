@@ -124,6 +124,7 @@ export interface OutboxRecord {
   replyToMessageId: string | null
   kind: OutboxKind
   payload: {
+    approvalCard?: ChannelOutboundMessage['approvalCard']
     text: string
     title?: string
     forwardMessageId?: string
@@ -152,6 +153,7 @@ export interface EnqueueOutboxInput {
   threadId?: string | null
   replyToMessageId?: string | null
   kind?: OutboxKind
+  approvalCard?: ChannelOutboundMessage['approvalCard']
   text: string
   title?: string
   forwardMessageId?: string
@@ -238,6 +240,7 @@ export function enqueueOutboxInTx(
   const now = new Date().toISOString()
   const payload = {
     text: input.text,
+    ...(input.approvalCard ? { approvalCard: input.approvalCard } : {}),
     ...(input.title ? { title: input.title } : {}),
     ...(input.forwardMessageId
       ? { forwardMessageId: input.forwardMessageId }
@@ -512,6 +515,9 @@ export class OutboxDispatcher {
       const { row, adapter, leaseToken } = candidate
       const message: ChannelOutboundMessage = {
         outboxId: row.id,
+        ...(row.payload.approvalCard
+          ? { approvalCard: row.payload.approvalCard }
+          : {}),
         ...(row.runId ? { runId: row.runId } : {}),
         kind: row.kind,
         channel: row.channel,

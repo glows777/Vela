@@ -6,6 +6,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Feishu/Lark sends structured questions and extension approvals as durable interactive replies. Answers from a card, topic reply or authenticated client update the original card. Queue, Steer and Stop controls survive daemon restart while their run and input remain active. ([#686](https://github.com/glows777/Vela/issues/686))
+
 - SDK and daemon clients can edit project or global memory, read and save workspace instructions, inspect project usage and the daemon log path, and manage named environments with scoped restart and read-only credential metadata. ([#685](https://github.com/glows777/Vela/issues/685))
 - **Local Project Coordinator `Main session`, inline Thread cards, and pure `Threads` drawer.** Switched Local Projects to open on the project Coordinator (`Main session`) with lazy `ensureHub` upgrade for legacy projects, inline active Thread cards with active left-border emphasis, a pure right `Threads` drawer grouped by `Waiting on you`, `Working`, `Ready for review`, and collapsed `Resolved` with `Resolve`/`Reopen`, push/pop drill-in, `Full view` toggle, and live `thread_updated` synchronization. ([#688](https://github.com/glows777/Vela/issues/688))
 - `wait_for_input` supports numbered CLI choices and free-text answers. SDK and daemon clients can select a stable `optionId` with `approvals.resolve` and replay it on `approval_resolved`. Channel-bound tools can now pause for extension-requested approval before running. ([#685](https://github.com/glows777/Vela/issues/685))

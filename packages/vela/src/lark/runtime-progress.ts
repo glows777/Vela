@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import {
   type ChannelAdapterStateStore,
   getChannelAdapterStateStore,
@@ -9,6 +8,7 @@ import type {
 } from '../runtime/channels.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from '../runtime/events.ts'
 import type { VelaLogger } from '../shared/logger.ts'
+import { LarkApprovalCards } from './approval-cards.ts'
 import {
   type LarkCardAction,
   type LarkCardResponse,
@@ -16,13 +16,11 @@ import {
 } from './cards.ts'
 import { errorMessage } from './log.ts'
 import { LarkProgress, type LarkRunOutcome } from './progress.ts'
+import { LarkRunControls } from './run-controls.ts'
 import {
   buildTerminalProgressCard,
-  type ControlEntry,
   cancelRunFeedback,
-  executeCardControlAction,
   finalizeRunFeedback,
-  launchIdleControlsCard,
   loadProgressCard,
   type PersistedProgressCard,
   persistProgressCard,
@@ -35,9 +33,6 @@ import type { LarkTransport } from './transport.ts'
 interface PendingAck {
   messageId?: string
   replyToId?: string
-  text: string
-  isTopic: boolean
-  isDirect: boolean
   passive?: boolean
 }
 
@@ -63,7 +58,6 @@ interface ActiveRunFeedback {
   progressCardMessageId?: string
   progressPromise?: Promise<void>
   sawSkipReply: boolean
-  controlTokens: Set<string>
 }
 
 function mapRunEndOutcome(
@@ -82,7 +76,8 @@ function mapRunEndOutcome(
 export class LarkRuntimeProgressManager {
   private readonly pendingAcks = new Map<string, PendingAck>()
   private readonly activeRuns = new Map<string, ActiveRunFeedback>()
-  private readonly controls = new Map<string, ControlEntry>()
+  private readonly controls: LarkRunControls
+  readonly approvalCards: LarkApprovalCards
   private readonly awaitingOutbox = new Map<
     string,
     { settle: (ok: boolean) => void; cancel: () => Promise<void> }
@@ -107,6 +102,26 @@ export class LarkRuntimeProgressManager {
     },
   ) {
     this.stateStore = getChannelAdapterStateStore(ctx)
+    const binding = this.resolveLarkBinding.bind(this)
+    this.approvalCards = new LarkApprovalCards(
+      ctx,
+      this.stateStore,
+      transport,
+      binding,
+      options.isOwner,
+      (at) => this.scheduleReconcileRetry(at),
+      options.logger,
+    )
+    this.controls = new LarkRunControls(
+      ctx,
+      this.stateStore,
+      transport,
+      binding,
+      options.isOwner,
+      (sid, rid) => this.activeRuns.get(sid)?.runId === rid,
+      () => this.stopped,
+      (task) => this.trackInflight(task),
+    )
   }
 
   start(): void {
@@ -118,7 +133,7 @@ export class LarkRuntimeProgressManager {
       this.onStreamDelta(delta)
     })
     this.unsubRecovery = this.stateStore?.onRecoveryComplete(() => {
-      this.reconcilePersistedCards()
+      this.recoverCards()
     })
   }
 
@@ -154,7 +169,7 @@ export class LarkRuntimeProgressManager {
         ownActive.messageId &&
         !ownActive.progressPromise
       ) {
-        this.startTopicProgressCard(ownActive, ownActive.messageId, input.text)
+        this.startTopicProgressCard(ownActive, ownActive.messageId)
       }
       return
     }
@@ -186,22 +201,20 @@ export class LarkRuntimeProgressManager {
       !input.threadId &&
       !input.passive
     ) {
-      launchIdleControlsCard({
-        transport: this.transport,
-        controls: this.controls,
-        active,
-        input,
-        isStopped: () => this.stopped,
-        trackInflight: (task) => this.trackInflight(task),
-        logger: this.options.logger,
-      })
+      this.trackInflight(
+        this.controls.send({
+          ...input,
+          sessionId: active.sessionId,
+          runId: active.runId,
+          replyToId: input.isDirect
+            ? input.replyToId
+            : (input.replyToId ?? input.messageId),
+        }),
+      )
     }
     this.pendingAcks.set(input.inboxEventId, {
       messageId: input.messageId,
       replyToId: input.replyToId,
-      text: input.text,
-      isTopic: Boolean(input.threadId),
-      isDirect: input.isDirect,
       passive: input.passive,
     })
     if (this.pendingAcks.size > 256) {
@@ -222,7 +235,13 @@ export class LarkRuntimeProgressManager {
     })
   }
 
-  reconcilePersistedCards(overrideOutcome?: {
+  recoverCards(): void {
+    this.approvalCards.reconcile()
+    this.controls.expire()
+    this.reconcilePersistedCards()
+  }
+
+  private reconcilePersistedCards(overrideOutcome?: {
     runId: string
     outcome: 'done' | 'failed' | 'stopped' | 'silent'
   }): void {
@@ -272,7 +291,7 @@ export class LarkRuntimeProgressManager {
         this.reconcileRetryTimer = undefined
         this.reconcileRetryAt = undefined
       }
-      if (!this.stopped) this.reconcilePersistedCards()
+      if (!this.stopped) this.recoverCards()
     }, delay)
     timer.unref?.()
     this.reconcileRetryTimer = timer
@@ -304,10 +323,9 @@ export class LarkRuntimeProgressManager {
           }
         : {}),
       sawSkipReply: false,
-      controlTokens: new Set(),
     }
     this.activeRuns.set(card.sessionId, active)
-    this.startTopicProgressCard(active, active.messageId ?? '', '', card)
+    this.startTopicProgressCard(active, active.messageId ?? '', card)
   }
 
   private trackInflight<T>(task: Promise<T>): Promise<T> {
@@ -323,19 +341,6 @@ export class LarkRuntimeProgressManager {
       })
     this.inflightFinish.add(tracked as Promise<void>)
     return tracked
-  }
-
-  private releaseControls(active: ActiveRunFeedback, expire = false): void {
-    for (const token of active.controlTokens) {
-      if (expire) {
-        const entry = this.controls.get(token)
-        if (entry && !entry.handled && !entry.isTopic) {
-          entry.retireCard?.('expired')
-        }
-      }
-      this.controls.delete(token)
-    }
-    active.controlTokens.clear()
   }
 
   private persistActiveCard(
@@ -375,55 +380,16 @@ export class LarkRuntimeProgressManager {
     const value = event.action?.value
     if (this.stopped || !value || typeof value !== 'object') return ignored
     const { action, token } = value as { action?: unknown; token?: unknown }
-    if (
-      typeof token !== 'string' ||
-      (action !== 'queue' && action !== 'steer' && action !== 'stop')
-    ) {
-      return ignored
-    }
-    const entry = this.controls.get(token)
-    const operator = event.operator?.open_id
-    if (
-      !entry ||
-      entry.handled ||
-      !operator ||
-      event.context?.open_chat_id !== entry.externalChatId
-    ) {
-      return ignored
-    }
-    if (
-      !this.options.isChatEnabled(entry.externalChatId) &&
-      !(entry.isDirect && this.options.isOwner(operator))
-    ) {
-      return ignored
-    }
-    if (entry.isTopic && action !== 'stop') return ignored
-    const active = this.activeRuns.get(entry.sessionId)
-    if (!active || active.runId !== entry.runId) {
-      entry.clear()
-      return ignored
-    }
-    entry.handled = true
-    entry.clear()
-    executeCardControlAction({
-      action,
-      token,
-      entry,
-      ctx: this.ctx,
-      transport: this.transport,
-      isStopped: () => this.stopped,
-      trackInflight: (task) => this.trackInflight(task),
-    })
-    return {
-      toast: {
-        type: 'success',
-        content: {
-          queue: 'Message queued.',
-          steer: 'Adding the message to the current run.',
-          stop: 'Stopping the current run.',
-        }[action],
-      },
-    }
+    if (typeof token !== 'string') return ignored
+    if (action === 'approval')
+      return this.approvalCards.click(
+        event,
+        token,
+        (value as { choice?: unknown }).choice,
+      )
+    if (action === 'queue' || action === 'steer' || action === 'stop')
+      return this.controls.click(event, token, action)
+    return ignored
   }
 
   async stop(): Promise<void> {
@@ -439,10 +405,6 @@ export class LarkRuntimeProgressManager {
     this.unsubDeltas = undefined
     this.unsubRecovery?.()
     this.unsubRecovery = undefined
-    for (const entry of [...this.controls.values()]) {
-      entry.clear()
-    }
-    this.controls.clear()
     this.pendingAcks.clear()
 
     const pendingOutboxCancels = [...this.awaitingOutbox.values()].map((item) =>
@@ -457,17 +419,24 @@ export class LarkRuntimeProgressManager {
     )
 
     await Promise.allSettled([
+      this.approvalCards.stop(),
       ...pendingOutboxCancels,
       ...teardownTasks,
       ...this.inflightFinish,
     ])
   }
 
-  private resolveLarkBinding(sessionId: string): ChannelBinding | undefined {
+  private resolveLarkBinding(
+    sessionId: string,
+    externalChatId?: string,
+    threadId?: string,
+  ): ChannelBinding | undefined {
     return resolveActiveLarkBinding({
       ctx: this.ctx,
       stateStore: this.stateStore,
       sessionId,
+      externalChatId,
+      threadId,
       isChatEnabled: this.options.isChatEnabled,
       logger: this.options.logger,
     })
@@ -502,26 +471,16 @@ export class LarkRuntimeProgressManager {
   private startTopicProgressCard(
     active: ActiveRunFeedback,
     messageId: string,
-    text: string,
     persisted?: PersistedProgressCard,
   ): void {
     if (active.progressPromise) return
-    const token = randomUUID()
-    const entry: ControlEntry = {
+    const token = this.controls.topic({
       sessionId: active.sessionId,
       runId: active.runId,
       externalChatId: active.externalChatId,
-      isTopic: true,
-      isDirect: false,
-      text,
-      handled: false,
-      clear: () => {
-        this.controls.delete(token)
-        active.controlTokens.delete(token)
-      },
-    }
-    this.controls.set(token, entry)
-    active.controlTokens.add(token)
+      threadId: active.threadId,
+      cardMessageId: persisted?.cardMessageId,
+    })
     const card = topicRunCard(token)
     const createProgress = (cardMessageId: string) =>
       new LarkProgress(
@@ -546,6 +505,7 @@ export class LarkRuntimeProgressManager {
     active.progressPromise = this.transport
       .sendCard(active.externalChatId, card, messageId)
       .then((cardMessageId) => {
+        this.controls.received(token, cardMessageId)
         active.progressCardMessageId = cardMessageId
         if (this.stopped) {
           this.persistActiveCard(active, { force: true })
@@ -574,7 +534,7 @@ export class LarkRuntimeProgressManager {
         }
       })
       .catch((error) => {
-        entry.clear()
+        this.controls.forget(token)
         this.options.logger.warn(
           `[lark] Topic control card failed: ${errorMessage(error)}`,
         )
@@ -634,6 +594,14 @@ export class LarkRuntimeProgressManager {
 
   private onRuntimeEvent(event: RuntimeEvent): void {
     if (this.stopped) return
+    if (
+      event.type === 'approval_requested' ||
+      event.type === 'approval_resolved'
+    ) {
+      this.approvalCards.reconcile(event.approvalId)
+      return
+    }
+    if (event.type === 'run_finished') this.controls.expire(event.runId)
     if (event.type === 'run_started') {
       const binding = this.resolveLarkBinding(event.sessionId)
       if (!binding) return
@@ -686,12 +654,11 @@ export class LarkRuntimeProgressManager {
             }
           : {}),
         sawSkipReply: false,
-        controlTokens: new Set(),
       }
       const previous = this.activeRuns.get(event.sessionId)
       if (previous) {
         this.activeRuns.delete(event.sessionId)
-        this.releaseControls(previous, true)
+        if (previous.runId !== event.runId) this.controls.expire(previous.runId)
         void cancelRunFeedback(this.transport, previous)
       }
       this.activeRuns.set(event.sessionId, active)
@@ -701,18 +668,9 @@ export class LarkRuntimeProgressManager {
       }
 
       if (persisted) {
-        this.startTopicProgressCard(
-          active,
-          active.messageId ?? '',
-          pending?.text ?? '',
-          persisted,
-        )
+        this.startTopicProgressCard(active, active.messageId ?? '', persisted)
       } else if (binding.threadId && active.messageId) {
-        this.startTopicProgressCard(
-          active,
-          active.messageId,
-          pending?.text ?? '',
-        )
+        this.startTopicProgressCard(active, active.messageId)
       }
       if (this.stateStore) {
         this.reconcilePersistedCards()
@@ -752,7 +710,6 @@ export class LarkRuntimeProgressManager {
     }
 
     if (event.type === 'run_finished') {
-      this.releaseControls(active, true)
       if (this.activeRuns.get(event.sessionId) === active) {
         this.activeRuns.delete(event.sessionId)
       }

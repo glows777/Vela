@@ -224,7 +224,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
         (event) => this.receive(event),
         (event) => manager.handleCardAction(event),
       )
-      manager.reconcilePersistedCards()
+      manager.recoverCards()
       if (this.customTransport && active()) {
         report({ connected: true })
       }
@@ -411,6 +411,19 @@ export class LarkChannelAdapter implements ChannelAdapter {
       return { externalMessageId: receipt.messageId }
     }
 
+    if (message.approvalCard) {
+      const replyToId =
+        message.replyToMessageId ?? this.resolveTopicRoot(message.threadId)
+      if (message.threadId && !replyToId)
+        throw new Error('Cannot deliver approval card without a topic root')
+      if (!this.progressManager)
+        throw new Error('Lark approval manager unavailable')
+      return this.progressManager.approvalCards.deliver(
+        message,
+        message.approvalCard,
+        replyToId,
+      )
+    }
     const shouldMention =
       Boolean(message.recipientId) &&
       !message.recipientId!.startsWith('sdk:') &&

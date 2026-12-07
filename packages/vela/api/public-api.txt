@@ -126,17 +126,20 @@
     submitFromHost?: ((input: ChannelHostSubmitInput) => Promise<ChannelHostSubmitResult>) | undefined
   interface ChannelAdapterContext
     discardInboxEvent?: ((inboxEventId: string) => boolean) | undefined
+    getApproval?: ((sessionId: string, approvalId: string) => (ApprovalRecord & { optionId?: string; }) | undefined) | undefined
     getHostPostAuthor?: ((externalMessageId: string) => string | undefined) | undefined
     getProject?: ((id: string) => ProjectRecord | undefined) | undefined
     getSession?: ((id: string) => SessionRecord | undefined) | undefined
     ingest: (message: ChannelInboundMessage) => Promise<void>
     ingestWithReceipt?: ((message: ChannelInboundMessage) => Promise<ChannelIngestReceipt>) | undefined
+    listApprovals?: ((sessionId: string) => ApprovalRecord[]) | undefined
     listBindings?: ((filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }) => ChannelBinding[]) | undefined
     recordHostPostAuthor?: ((externalMessageId: string, authorName: string) => void) | undefined
     reportStatus?: ((status: ChannelConnectionState) => void) | undefined
-    steerInboxEvent?: ((sessionId: string, inboxEventId: string, text: string) => Promise<boolean>) | undefined
+    resolveApproval?: ((sessionId: string, input: ResolveApprovalInput) => ApprovalRecord) | undefined
+    steerInboxEvent?: ((sessionId: string, inboxEventId: string, text: string, expectedRunId?: string) => Promise<boolean>) | undefined
     steerSession?: ((sessionId: string, text: string) => Promise<void>) | undefined
-    stopSession?: ((sessionId: string, reason?: string) => Promise<boolean>) | undefined
+    stopSession?: ((sessionId: string, reason?: string, expectedRunId?: string) => Promise<boolean>) | undefined
     subscribeDeltas?: ((listener: StreamDeltaListener) => () => void) | undefined
     subscribeEvents?: ((listener: RuntimeEventListener) => () => void) | undefined
   interface ChannelAnnouncementInput
@@ -213,13 +216,14 @@
     sessionId?: string | undefined
     shortcut?: boolean | undefined
   interface ChannelOutboundMessage
+    approvalCard?: ({ approvalId: string; sessionId: string; summary: string; } & ({ cardKind: "decision"; options: NonNullable<WaitForInput["options"]>; } | { cardKind: "tool"; toolName: string; })) | undefined
     channel: string
     externalChatId: string
     files?: { path: string; name?: string; mimeType?: string; }[] | undefined
     forwardMessageId?: string | undefined
     isHandoff?: boolean | undefined
     isRoutine?: boolean | undefined
-    kind?: "reply" | "topic_start" | "forward" | "file" | undefined
+    kind?: "file" | "reply" | "topic_start" | "forward" | undefined
     mentionRecipient?: boolean | undefined
     outboxId: string
     recipientId?: string | undefined
@@ -569,14 +573,14 @@
     providerOptions?: ProviderOptions | undefined
     type: "image"
   interface LarkCard
-    body: { elements: { tag: "markdown" | "column_set"; content?: string; columns?: { tag: "column"; width: "weighted"; weight: number; elements: { tag: "button"; text: { tag: "plain_text"; content: string; }; type: "primary" | "default" | "danger"; behaviors: { type: "callback"; value: { action: string; token: string; }; }[]; }[]; }[]; }[]; }
+    body: { elements: { tag: "markdown" | "column_set"; content?: string; columns?: { tag: "column"; width: "weighted"; weight: number; elements: { tag: "button"; text: { tag: "plain_text"; content: string; }; type: "primary" | "default" | "danger"; behaviors: { type: "callback"; value: { action: string; token: string; choice?: string; }; }[]; }[]; }[]; }[]; }
     config?: { update_multi: true; } | undefined
     header: { title: { tag: "plain_text"; content: string; }; }
     schema: "2.0"
   interface LarkCardAction
     action?: { value?: unknown; } | undefined
-    context?: { open_chat_id?: string; } | undefined
-    operator?: { open_id?: string; } | undefined
+    context?: { open_chat_id?: string; open_message_id?: string; } | undefined
+    operator?: { open_id?: string; name?: string; } | undefined
   interface LarkCardResponse
     toast: { type: "success" | "info"; content: string; }
   class LarkChannelAdapter
@@ -631,7 +635,7 @@
     reply: (messageId: string, text: string, uuid?: string) => Promise<LarkSentMessage>
     searchMessages: (chatId: string, options: { startTime: string; endTime: string; limit: number; pageToken?: string; }) => Promise<{ items: LarkHistoryMessage[]; pageToken?: string; }>
     send: (chatId: string, text: string, uuid?: string) => Promise<void | LarkSentMessage>
-    sendCard: (chatId: string, card: LarkCard, replyToId?: string) => Promise<string>
+    sendCard: (chatId: string, card: LarkCard, replyToId?: string, uuid?: string, replyInThread?: boolean) => Promise<string>
     sendFile?: ((chatId: string, file: { kind: "image" | "file"; name: string; bytes: Uint8Array; }, options?: { replyToId?: string; replyInThread?: boolean; uuid?: string; }) => Promise<LarkSentMessage>) | undefined
     start: (onMessage: (event: LarkMessageEvent) => void, onAction: (event: LarkCardAction) => LarkCardResponse) => Promise<void>
     startTopic: (messageId: string, title: string, uuid?: string) => Promise<LarkSentMessage & { rootId: string; threadId: string; }>
@@ -1058,7 +1062,7 @@
     id: string
     kind: string
     producedBy?: string | undefined
-    role: "user" | "assistant" | "tool" | "system" | null
+    role: "tool" | "user" | "assistant" | "system" | null
     runId: string | null
     senderId?: string | undefined
     senderName?: string | undefined
@@ -1214,7 +1218,7 @@
     message: VelaMessage
     parentId: string | null
     producedBy?: string | undefined
-    stopReason?: "aborted" | "error" | undefined
+    stopReason?: "error" | "aborted" | undefined
     timestamp: string
     type: "message"
   type SessionPersistence = | { type: 'file'; path: string }

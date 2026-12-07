@@ -8,8 +8,12 @@ import {
   createRuntime,
   type LocalVelaRuntime,
 } from '@glows777/vela'
+import type { VelaExtension } from '@glows777/vela/extension-api'
 import * as sdk from '@larksuiteoapi/node-sdk'
 import { DaemonLarkHost } from '../../packages/vela/src/daemon/lark-host.ts'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
+import type { LarkCard } from '../../packages/vela/src/lark/cards.ts'
+import { larkMessageUuid } from '../../packages/vela/src/lark/message-uuid.ts'
 import {
   createFauxModel,
   fauxText,
@@ -171,6 +175,7 @@ afterEach(async () => {
 
 async function start(
   responses: NonNullable<Parameters<typeof createFauxModel>[0]>['responses'],
+  extensions?: VelaExtension[],
 ) {
   const agentDir = mkdtempSync(join(tmpdir(), 'vela-lark-tx-'))
   dirs.push(agentDir)
@@ -178,6 +183,7 @@ async function start(
   const runtime: LocalVelaRuntime = createRuntime({
     agentDir,
     defaultModel: model,
+    extensions,
     hostEnv: {},
     mcp: false,
   })
@@ -681,3 +687,107 @@ test('chats() names the enabled groups from the default transport only', async (
     { chatId: 'oc_group' },
   ])
 })
+
+test.each(['create', 'reply'] as const)(
+  'the SDK interactive %s carries the outbox UUID and resolves a textless extension wait through the card dispatcher',
+  async (method) => {
+    const summary = 'Confirm reading the fixture'
+    const confirm: VelaExtension = (vela) => {
+      vela.on('tool_call', (e) =>
+        e.toolName === 'read' ? { approval: { summary } } : undefined,
+      )
+    }
+    const { runtime, groupSessionId, agentDir } = await start(
+      [fauxToolCall('read', { path: 'fixture.txt' }), fauxText('Finished')],
+      [confirm],
+    )
+    const project = (await runtime.projects.list()).find(
+      (p) => p.hubSessionId === groupSessionId,
+    )!
+    await writeFile(join(project.cwd!, 'fixture.txt'), 'fixture contents')
+    if (method === 'create')
+      await runtime.prompt(groupSessionId, { text: 'Read the fixture' })
+    else await receive({})
+    await until(() => calls.some((c) => c.body.msg_type === 'interactive'))
+    await runtime.waitForIdle(groupSessionId)
+    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+    try {
+      const [wait] = await runtime.approvals.list(groupSessionId)
+      expect(wait).toMatchObject({ toolName: 'read', summary })
+      const [row] = db.all<{
+        id: string
+        status: string
+        external_message_id: string
+        payload_json: string
+      }>('SELECT * FROM outbox')
+      expect(JSON.parse(row!.payload_json)).toMatchObject({
+        text: summary,
+        approvalCard: { approvalId: wait!.id, cardKind: 'tool' },
+      })
+      expect(row!.status).toBe('sent')
+      const sends = calls.filter((c) => c.body.msg_type)
+      expect(sends).toHaveLength(1)
+      expect(sends[0]!.path).toBe(
+        method === 'create'
+          ? '/open-apis/im/v1/messages'
+          : '/open-apis/im/v1/messages/om_in/reply',
+      )
+      expect(sends[0]!.body.uuid).toBe(
+        larkMessageUuid(row!.id, method === 'create' ? 'send' : 'reply'),
+      )
+      const card = JSON.parse(sends[0]!.body.content as string) as LarkCard
+      expect(card.schema).toBe('2.0')
+      expect(JSON.stringify(card)).toContain(summary)
+      const buttons = card.body.elements
+        .flatMap((e) => e.columns ?? [])
+        .flatMap((c) => c.elements)
+      expect(buttons.map((b) => b.text.content)).toEqual(['Approve', 'Deny'])
+      const choice = method === 'create' ? 'denied' : 'approved'
+      const value = buttons
+        .flatMap((b) => b.behaviors)
+        .find((b) => b.value.choice === choice)!.value
+      const ack = await dispatcher!.invoke(
+        {
+          schema: '2.0',
+          header: {
+            event_type: 'card.action.trigger',
+            event_id: crypto.randomUUID(),
+            app_id: APP_ID,
+          },
+          event: {
+            operator: { open_id: 'ou_alice' },
+            context: {
+              open_chat_id: 'oc_group',
+              open_message_id: row!.external_message_id,
+            },
+            action: { value },
+          },
+        },
+        { needCheck: false },
+      )
+      expect(ack).toMatchObject({ toast: { type: 'success' } })
+      await until(() =>
+        calls.some(
+          (c) =>
+            c.method === 'PATCH' && c.path.endsWith(row!.external_message_id),
+        ),
+      )
+      const [resolved] = (
+        await runtime.events.list({ sessionId: groupSessionId })
+      ).filter((e) => e.type === 'approval_resolved')
+      expect(resolved).toMatchObject({ decision: choice, decidedBy: 'Alice' })
+      await runtime.waitForIdle(groupSessionId)
+      expect(
+        db.all("SELECT id FROM inbox_events WHERE source='approval'"),
+      ).toHaveLength(1)
+      expect(
+        db.get(
+          'SELECT status FROM vela_tool_calls WHERE id=?',
+          wait!.toolCallRowId,
+        ),
+      ).toMatchObject({ status: method === 'create' ? 'failed' : 'completed' })
+    } finally {
+      db.close()
+    }
+  },
+)

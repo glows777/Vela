@@ -1,7 +1,9 @@
 import type { ToolInputSchema } from '../shared/tool-schema.ts'
+import type { ApprovalRecord, ResolveApprovalInput } from './approvals.ts'
 import type { ProjectRecord, SessionRecord } from './domain-types.ts'
 import type { RuntimeEventListener, StreamDeltaListener } from './event-bus.ts'
 import type { RuntimeMessagePage } from './messages.ts'
+import type { WaitForInput } from './wait-for-input.ts'
 
 /**
  * v0.9 Runtime-level channel adapter contracts, completely decoupled from `ExtensionAPI`.
@@ -65,6 +67,14 @@ export interface ChannelInboundMessage {
 /** Outbound payload delivered by `Runtime` `outbox` through a `ChannelAdapter`. */
 export interface ChannelOutboundMessage {
   outboxId: string
+  approvalCard?: {
+    approvalId: string
+    sessionId: string
+    summary: string
+  } & (
+    | { cardKind: 'decision'; options: NonNullable<WaitForInput['options']> }
+    | { cardKind: 'tool'; toolName: string }
+  )
   runId?: string
   kind?: 'reply' | 'topic_start' | 'forward' | 'file'
   channel: string
@@ -169,15 +179,29 @@ export interface ChannelAdapterContext {
   ingestWithReceipt?(
     message: ChannelInboundMessage,
   ): Promise<ChannelIngestReceipt>
+  listApprovals?(sessionId: string): ApprovalRecord[]
+  getApproval?(
+    sessionId: string,
+    approvalId: string,
+  ): (ApprovalRecord & { optionId?: string }) | undefined
+  resolveApproval?(
+    sessionId: string,
+    input: ResolveApprovalInput,
+  ): ApprovalRecord
   subscribeEvents?(listener: RuntimeEventListener): () => void
   subscribeDeltas?(listener: StreamDeltaListener): () => void
-  stopSession?(sessionId: string, reason?: string): Promise<boolean>
+  stopSession?(
+    sessionId: string,
+    reason?: string,
+    expectedRunId?: string,
+  ): Promise<boolean>
   steerSession?(sessionId: string, text: string): Promise<void>
   discardInboxEvent?(inboxEventId: string): boolean
   steerInboxEvent?(
     sessionId: string,
     inboxEventId: string,
     text: string,
+    expectedRunId?: string,
   ): Promise<boolean>
   listBindings?(filter?: {
     channel?: string

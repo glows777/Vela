@@ -553,7 +553,7 @@ test('#641: Stop button on queued group card replies with "Stopped the current r
 
   const cbRes = fake.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_group' },
+    context: { open_chat_id: 'oc_group', open_message_id: controlCard.id },
     action: { value: stopBtn.value },
   })
   expect(cbRes?.toast?.content).toBe('Stopping the current run.')
@@ -1664,7 +1664,7 @@ test('Codex R1 regressions: DM chooser card stays standalone, non-inline steer r
     )!
   fake.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_dm_1' },
+    context: { open_chat_id: 'oc_dm_1', open_message_id: fake.cards[0]!.id },
     action: { value: steerBtn.value },
   })
   await waitFor(
@@ -1827,7 +1827,7 @@ test('Codex R1 regressions: reattached running card publishes fresh Stop token a
     )!
   const stopRes = fake2.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_group' },
+    context: { open_chat_id: 'oc_group', open_message_id: 'card_reattach' },
     action: { value: stopBtn.value },
   })
   expect(stopRes?.toast?.content).toBe('Stopping the current run.')
@@ -2068,7 +2068,10 @@ test('Codex R2 regressions: disabled group skips resumed card writes, shutdown s
     )!
   const lockStopResp = fakeLock.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_lock' },
+    context: {
+      open_chat_id: 'oc_lock',
+      open_message_id: fakeLock.cards[0]!.id,
+    },
     action: { value: lockStopBtn.value },
   })
   expect(lockStopResp?.toast?.content).toBe('Stopping the current run.')
@@ -2663,7 +2666,7 @@ test('Codex R2 regressions: late Lark registration reattaches running card, reac
     )!
   const stopLateResp = fake.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_group' },
+    context: { open_chat_id: 'oc_group', open_message_id: 'card_late_attach' },
     action: { value: lateStopBtn.value },
   })
   expect(stopLateResp?.toast?.content).toBe('Stopping the current run.')

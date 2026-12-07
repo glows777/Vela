@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream'
 import type {
   LarkCard,
+  LarkCardAction,
   LarkHistoryMessage,
   LarkMessageEvent,
   LarkTransport,
@@ -9,9 +10,14 @@ import type {
 /** Offline Lark boundary; the actual extension and gateway still process every event. */
 export function fakeLark() {
   let receive: ((event: LarkMessageEvent) => void) | undefined
-  let action: ((event: CardAction) => unknown) | undefined
+  let action: ((event: LarkCardAction) => unknown) | undefined
   const sent: { chatId?: string; messageId?: string; text: string }[] = []
-  const cards: { chatId: string; replyToId?: string; card: Card }[] = []
+  const cards: {
+    id: string
+    chatId: string
+    replyToId?: string
+    card: Card
+  }[] = []
   const patches: { messageId: string; card: LarkCard }[] = []
   const reactions: {
     messageId: string
@@ -101,8 +107,9 @@ export function fakeLark() {
       }
     },
     sendCard: async (chatId: string, card: Card, replyToId?: string) => {
-      cards.push({ chatId, replyToId, card })
-      return `card_${cards.length}`
+      const id = `card_${cards.length + 1}`
+      cards.push({ id, chatId, replyToId, card })
+      return id
     },
     patchCard: async (messageId, card) => {
       patches.push({ messageId, card })
@@ -132,11 +139,11 @@ export function fakeLark() {
     resourceCalls,
     sent,
     cards,
-    callback: (event: CardAction) => action?.(event),
+    callback: (event: LarkCardAction) => action?.(event),
     click: (
       index: number,
       choice: string,
-      overrides: Partial<CardAction> = {},
+      overrides: Partial<LarkCardAction> = {},
     ) => {
       const item = cards[index]
       if (!item) throw new Error(`No card at index ${index}`)
@@ -150,7 +157,7 @@ export function fakeLark() {
       if (!callback) throw new Error(`No ${choice} callback button`)
       return action?.({
         operator: { open_id: 'ou_bob' },
-        context: { open_chat_id: item.chatId },
+        context: { open_chat_id: item.chatId, open_message_id: item.id },
         action: { value: callback.value },
         ...overrides,
       })
@@ -186,12 +193,6 @@ interface Card {
       }[]
     }[]
   }
-}
-
-interface CardAction {
-  operator?: { open_id?: string }
-  context?: { open_chat_id?: string }
-  action?: { value?: unknown }
 }
 
 export function larkEvent(
