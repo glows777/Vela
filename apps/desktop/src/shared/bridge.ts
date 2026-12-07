@@ -122,8 +122,18 @@ export type Message = {
  * `Vela app` constant, so Lark records it as the bot's own message.
  */
 export type LarkSubmit =
-  | { chatId: string; sessionId: string; text: string }
-  | { chatId: string; newTopic: { title: string }; text: string }
+  | {
+      chatId: string
+      sessionId: string
+      text: string
+      clientMessageId?: string
+    }
+  | {
+      chatId: string
+      newTopic: { title: string }
+      text: string
+      clientMessageId?: string
+    }
 
 export type LocalSubmit = {
   projectId?: string | null
@@ -331,6 +341,7 @@ export type StreamEvent =
       toolName?: string
       delta: string
       replace?: boolean
+      seq?: number
     }
   | {
       type: 'tool_finished'

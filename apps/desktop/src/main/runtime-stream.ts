@@ -267,6 +267,7 @@ export function mapStreamDeltaEvent(
           toolName: delta.toolName,
           delta: parsed.text,
           ...(parsed.replace ? { replace: true } : {}),
+          ...(typeof delta.seq === 'number' ? { seq: delta.seq } : {}),
         },
       }
     }
@@ -475,6 +476,7 @@ export function createSessionStreamDispatcher(deps: {
   const tails = new Map<string, Promise<void>>()
   const activeBuckets = new Map<string, StreamDeltaEvent[]>()
   const hydratingLive = new Map<string, StreamDeltaEvent[]>()
+  const lastSeenSeq = new Map<string, number>()
   const barriers = new Map<string, DurableBarrier>()
 
   const canRun = () => !disposed && deps.isActive()
@@ -531,7 +533,15 @@ export function createSessionStreamDispatcher(deps: {
       ((last.type === 'text_delta' && delta.type === 'text_delta') ||
         (last.type === 'thinking_delta' && delta.type === 'thinking_delta'))
     ) {
-      bucket[bucket.length - 1] = { ...last, delta: last.delta + delta.delta }
+      const seq =
+        typeof last.seq === 'number' && typeof delta.seq === 'number'
+          ? Math.max(last.seq, delta.seq)
+          : (delta.seq ?? last.seq)
+      bucket[bucket.length - 1] = {
+        ...last,
+        delta: last.delta + delta.delta,
+        seq,
+      }
       return true
     }
     if (bucket.length < MAX_BUFFERED_DELTA_BATCH) {
@@ -625,6 +635,12 @@ export function createSessionStreamDispatcher(deps: {
     },
     enqueueDelta: (delta) => {
       if (!canRun()) return
+      const seq = (delta as { seq?: unknown }).seq
+      if (typeof seq === 'number') {
+        const watermark = lastSeenSeq.get(delta.sessionId) ?? -1
+        if (seq <= watermark) return
+        lastSeenSeq.set(delta.sessionId, seq)
+      }
       const captured = hydratingLive.get(delta.sessionId)
       if (captured) {
         captured.push(delta)
@@ -671,6 +687,14 @@ export function createSessionStreamDispatcher(deps: {
         const liveTail = useSeq
           ? captured.filter((item) => item.seq > bufferedSeq)
           : captured.slice(overlap)
+        const maxHydratedSeq = Math.max(
+          lastSeenSeq.get(sessionId) ?? -1,
+          lastDeltaSeq(deltas),
+          lastDeltaSeq(liveTail),
+        )
+        if (maxHydratedSeq >= 0) {
+          lastSeenSeq.set(sessionId, maxHydratedSeq)
+        }
         const targetPublish = publishTo?.target ?? deps.publish
         if (runId) {
           targetPublish({
@@ -708,6 +732,7 @@ export function createSessionStreamDispatcher(deps: {
     invalidateSession: (sessionId) => {
       activeBuckets.delete(sessionId)
       hydratingLive.delete(sessionId)
+      lastSeenSeq.delete(sessionId)
       for (const barrier of [...barriers.values()]) {
         if (barrier.sessionId === sessionId) barrier.cancel()
       }
@@ -716,6 +741,7 @@ export function createSessionStreamDispatcher(deps: {
       disposed = true
       activeBuckets.clear()
       hydratingLive.clear()
+      lastSeenSeq.clear()
       for (const barrier of [...barriers.values()]) barrier.cancel()
       barriers.clear()
       tails.clear()
