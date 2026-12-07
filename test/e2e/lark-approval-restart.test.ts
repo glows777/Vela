@@ -26,6 +26,7 @@ type Wire = {
   card: LarkCard
   id: string
   uuid?: string
+  chatId?: string
   text?: string
   replyToId?: string
 }
@@ -196,6 +197,47 @@ function rows(db: ReturnType<typeof openDatabase>) {
     payload_json: string
   }>("SELECT * FROM outbox WHERE kind='reply' ORDER BY rowid")
 }
+
+test('a shared session sends and resolves the card only in the originating chat', async () => {
+  const f = fixture()
+  try {
+    const rpc = await f.start([ask, fauxText(question), fauxText(final)])
+    const session = await rpc.sessions.create({ kind: 'chat' })
+    for (const externalId of ['oc_other', 'oc_dm']) {
+      await rpc.bindings.upsert({
+        channel: 'lark',
+        kind: 'direct',
+        externalId,
+        sessionId: session.id,
+      })
+    }
+    await f.inbound('direct', 'Ask')
+    const visible = await until(
+      () => f.wire().find((r) => r.type === 'card' && r.uuid),
+      'card for original chat',
+    )
+    expect(visible.chatId).toBe('oc_dm')
+    const choice = button(visible.card, 'approval', 'fri')
+    expect(
+      (await f.send({ click: click(visible, choice, 'ou_owner', 'oc_other') }))
+        .toast.type,
+    ).toBe('info')
+    expect(
+      (await f.send({ click: click(visible, choice, 'ou_owner', 'oc_dm') }))
+        .toast.type,
+    ).toBe('success')
+    const answer = await until(
+      () => f.wire().find((r) => r.type === 'text' && r.text?.includes(final)),
+      'reply to original chat',
+    )
+    if (answer.replyToId) expect(answer.replyToId).toBe(visible.replyToId)
+    else expect(answer.chatId).toBe('oc_dm')
+    expect(f.wire().filter((r) => r.type === 'card' && r.uuid)).toHaveLength(1)
+    expect(f.wire().filter((r) => r.type === 'text')).toHaveLength(1)
+  } finally {
+    await f.close()
+  }
+})
 
 test.each(['create', 'reply'] as const)(
   'SIGKILL after interactive %s acceptance retries one row and patches the unclicked card',

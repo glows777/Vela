@@ -522,14 +522,21 @@ export function resolveActiveLarkBinding(params: {
   ctx: ChannelAdapterContext
   stateStore: ChannelAdapterStateStore | undefined
   sessionId: string
+  externalChatId?: string
+  threadId?: string
   isChatEnabled: (chatId: string) => boolean
   logger: VelaLogger
 }): ChannelBinding | undefined {
   const { ctx, stateStore, sessionId, isChatEnabled, logger } = params
-  const bindings = ctx.listBindings?.({
-    channel: 'lark',
-    enabledOnly: true,
-  })
+  const all = ctx.listBindings?.({ channel: 'lark', enabledOnly: true })
+  const bindings =
+    params.externalChatId === undefined
+      ? all
+      : all?.filter(
+          (b) =>
+            b.externalId === params.externalChatId &&
+            (b.threadId ?? undefined) === params.threadId,
+        )
   if (!bindings?.length) return undefined
   let binding = bindings.find((b) => b.sessionId === sessionId)
   if (!binding) {
@@ -546,7 +553,9 @@ export function resolveActiveLarkBinding(params: {
   }
   if (stateStore) {
     try {
-      if (!stateStore.isTargetActive(binding.externalId, sessionId)) {
+      if (
+        !stateStore.isTargetActive(binding.externalId, sessionId, binding.id)
+      ) {
         return undefined
       }
     } catch (error) {

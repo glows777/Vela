@@ -42,9 +42,12 @@ function record(event: object) {
 }
 let message!: (e: LarkMessageEvent) => void
 let click!: (e: LarkCardAction) => LarkCardResponse
-const textReceipt = (text: string) => {
+const textReceipt = (
+  text: string,
+  target: { chatId?: string; replyToId?: string },
+) => {
   const messageId = crypto.randomUUID()
-  record({ type: 'text', messageId, text })
+  record({ type: 'text', messageId, text, ...target })
   return { messageId, createTime: String(Date.now()) }
 }
 const transport: LarkTransport = {
@@ -77,10 +80,10 @@ const transport: LarkTransport = {
     }
     record({ type: 'patch', id, card })
   },
-  reply: async (_id, text) => textReceipt(text),
-  send: async (_id, text) => textReceipt(text),
+  reply: async (replyToId, text) => textReceipt(text, { replyToId }),
+  send: async (chatId, text) => textReceipt(text, { chatId }),
   startTopic: async (rootId, text) => ({
-    ...textReceipt(text),
+    ...textReceipt(text, { replyToId: rootId }),
     rootId,
     threadId: 'thread',
   }),

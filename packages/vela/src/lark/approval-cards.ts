@@ -126,7 +126,11 @@ export class LarkApprovalCards {
     private readonly ctx: ChannelAdapterContext,
     private readonly store: ChannelAdapterStateStore | undefined,
     private readonly transport: LarkTransport,
-    private readonly binding: (sessionId: string) => ChannelBinding | undefined,
+    private readonly binding: (
+      sessionId: string,
+      externalChatId: string,
+      threadId?: string,
+    ) => ChannelBinding | undefined,
     private readonly isOwner: (id: string) => boolean,
     private readonly retryAt: (at: number) => void,
     private readonly logger: VelaLogger,
@@ -137,13 +141,12 @@ export class LarkApprovalCards {
     data: CardData,
     replyToId?: string,
   ) {
-    const binding = this.binding(data.sessionId)
-    if (
-      !this.store ||
-      !binding ||
-      binding.externalId !== message.externalChatId ||
-      (binding.threadId ?? undefined) !== message.threadId
+    const binding = this.binding(
+      data.sessionId,
+      message.externalChatId,
+      message.threadId,
     )
+    if (!this.store || !binding)
       throw new Error(
         'Cannot deliver approval card outside its bound Lark session',
       )
@@ -182,11 +185,9 @@ export class LarkApprovalCards {
   }
 
   private active(state: CardState) {
-    const binding = this.binding(state.data.sessionId)
     return (
-      binding?.externalId === state.externalChatId &&
-      binding.kind === state.kind &&
-      (binding.threadId ?? undefined) === state.threadId
+      this.binding(state.data.sessionId, state.externalChatId, state.threadId)
+        ?.kind === state.kind
     )
   }
 

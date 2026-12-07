@@ -57,7 +57,11 @@ export class LarkRunControls {
     private readonly ctx: ChannelAdapterContext,
     private readonly store: ChannelAdapterStateStore | undefined,
     private readonly transport: LarkTransport,
-    private readonly binding: (id: string) => ChannelBinding | undefined,
+    private readonly binding: (
+      id: string,
+      externalChatId: string,
+      threadId?: string,
+    ) => ChannelBinding | undefined,
     private readonly owner: (id: string) => boolean,
     private readonly live: (sessionId: string, runId: string) => boolean,
     private readonly stopped: () => boolean,
@@ -124,7 +128,7 @@ export class LarkRunControls {
       !this.stopped() &&
       c.cardMessageId &&
       !c.threadId &&
-      this.binding(c.sessionId)?.externalId === c.externalChatId
+      this.binding(c.sessionId, c.externalChatId, c.threadId)
     ) {
       this.track(
         this.transport.patchCard(
@@ -166,11 +170,9 @@ export class LarkRunControls {
       (c.threadId && action !== 'stop')
     )
       return ignored
-    const binding = this.binding(c.sessionId)
+    const binding = this.binding(c.sessionId, c.externalChatId, c.threadId)
     if (
       !binding ||
-      binding.externalId !== c.externalChatId ||
-      (binding.threadId ?? undefined) !== c.threadId ||
       (binding.kind === 'direct') !== c.isDirect ||
       (c.isDirect && !this.owner(operator)) ||
       !this.pending(c) ||

@@ -17,7 +17,11 @@ export interface ChannelAdapterStateStore {
     runId: string,
     inboxEventId?: string,
   ): boolean
-  isTargetActive(externalChatId: string, sessionId: string): boolean
+  isTargetActive(
+    externalChatId: string,
+    sessionId: string,
+    bindingId?: string,
+  ): boolean
   onRecoveryComplete(listener: () => void): () => void
 }
 
@@ -158,7 +162,11 @@ export function attachChannelAdapterStateStore(
     },
     isControlPending: (sessionId, runId, inboxEventId) =>
       isRunControlPending(db, sessionId, runId, inboxEventId),
-    isTargetActive(externalChatId: string, sessionId: string): boolean {
+    isTargetActive(
+      externalChatId: string,
+      sessionId: string,
+      bindingId?: string,
+    ): boolean {
       if (!db.open || !isChannelEnabledInDb(db, channel)) return false
       const root = db.get<{ enabled: number }>(
         `SELECT enabled FROM channel_bindings
@@ -171,10 +179,13 @@ export function attachChannelAdapterStateStore(
       const sessionBinding = db.get<{ enabled: number }>(
         `SELECT enabled FROM channel_bindings
          WHERE channel = ? AND external_id = ? AND session_id = ?
+           AND (? IS NULL OR id = ?)
          LIMIT 1`,
         channel,
         externalChatId,
         sessionId,
+        bindingId ?? null,
+        bindingId ?? null,
       )
       if (sessionBinding) return sessionBinding.enabled === 1
       return Boolean(root && root.enabled === 1)

@@ -102,7 +102,7 @@ export class LarkRuntimeProgressManager {
     },
   ) {
     this.stateStore = getChannelAdapterStateStore(ctx)
-    const binding = (id: string) => this.resolveLarkBinding(id)
+    const binding = this.resolveLarkBinding.bind(this)
     this.approvalCards = new LarkApprovalCards(
       ctx,
       this.stateStore,
@@ -426,11 +426,17 @@ export class LarkRuntimeProgressManager {
     ])
   }
 
-  private resolveLarkBinding(sessionId: string): ChannelBinding | undefined {
+  private resolveLarkBinding(
+    sessionId: string,
+    externalChatId?: string,
+    threadId?: string,
+  ): ChannelBinding | undefined {
     return resolveActiveLarkBinding({
       ctx: this.ctx,
       stateStore: this.stateStore,
       sessionId,
+      externalChatId,
+      threadId,
       isChatEnabled: this.options.isChatEnabled,
       logger: this.options.logger,
     })
