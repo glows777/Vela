@@ -246,6 +246,72 @@ test('RuntimeWebhookReceiver validates HMAC, filters GitHub labels/own comments,
   ])
 })
 
+test('github.apps rejects an explicit empty list while omitting apps keeps the github-actions default', async () => {
+  expect(
+    () =>
+      new RuntimeWebhookReceiver(
+        {
+          port: 0,
+          github: {
+            secret: 'apps-secret',
+            repositories: ['owner/repo'],
+            apps: [],
+          },
+        },
+        () => {},
+        silentLogger,
+      ),
+  ).toThrow(
+    /Invalid webhooks: github\.apps: .*check-suite app slug, or omit apps to use the github-actions default/,
+  )
+
+  const received: Array<{ key: string; summary: string }> = []
+  const receiver = new RuntimeWebhookReceiver(
+    {
+      port: 0,
+      github: { secret: 'apps-secret', repositories: ['owner/repo'] },
+    },
+    (event) => {
+      received.push({ key: event.key, summary: event.summary })
+    },
+    silentLogger,
+  )
+  await receiver.start()
+  cleanups.push(() => receiver.stop())
+
+  const suite = JSON.stringify({
+    action: 'completed',
+    repository: { full_name: 'owner/repo' },
+    check_suite: {
+      app: { slug: 'github-actions' },
+      head_sha: 'a'.repeat(40),
+      conclusion: 'success',
+      updated_at: '2026-10-28T10:00:00Z',
+      url: 'https://api.github.com/repos/owner/repo/check-suites/1',
+      pull_requests: [{ number: 171 }],
+    },
+  })
+  const response = await fetch(
+    `http://127.0.0.1:${receiver.port}/events/github`,
+    {
+      method: 'POST',
+      headers: {
+        'x-github-event': 'check_suite',
+        'x-github-delivery': 'suite-default',
+        'x-hub-signature-256': signPayload('apps-secret', suite),
+      },
+      body: suite,
+    },
+  )
+  expect(response.status).toBe(202)
+  expect(received).toEqual([
+    {
+      key: 'github:owner/repo#pr/171',
+      summary: expect.stringContaining('GitHub check suite github-actions'),
+    },
+  ])
+})
+
 test('daemon hosts webhooks, routes eventDefaultTarget with announce(), hot-reloads, and degrades gracefully on errors', async () => {
   const root = makeTempDir('vela-daemon-wh-')
   const agentDir = join(root, 'agent')
