@@ -1,3 +1,4 @@
+import * as DialogPrimitive from '@radix-ui/react-dialog'
 import {
   Clock,
   Folder,
@@ -77,7 +78,7 @@ export function CommandPalette({
 }) {
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const composingRef = useRef(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
 
@@ -113,22 +114,11 @@ export function CommandPalette({
     flatItems.length === 0 ? 0 : Math.min(activeIndex, flatItems.length - 1)
 
   useEffect(() => {
-    if (open) {
-      previousFocusRef.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null
-      setQuery('')
-      setActiveIndex(0)
-      requestAnimationFrame(() => inputRef.current?.focus())
-      return
-    }
-    const prev = previousFocusRef.current
-    previousFocusRef.current = null
-    if (prev?.isConnected) prev.focus()
+    if (!open) return
+    composingRef.current = false
+    setQuery('')
+    setActiveIndex(0)
   }, [open])
-
-  if (!open) return null
 
   const close = () => onOpenChange(false)
 
@@ -146,7 +136,14 @@ export function CommandPalette({
       ?.scrollIntoView({ block: 'nearest' })
   }
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (
+      composingRef.current ||
+      event.nativeEvent.isComposing ||
+      event.key === 'Process'
+    ) {
+      return
+    }
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -188,107 +185,128 @@ export function CommandPalette({
   }
 
   return (
-    <div className={styles.overlay}>
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label="Close command palette"
-        className={styles.scrimButton}
-        onClick={close}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        className={styles.palette}
-      >
-        <div className={styles.head}>
-          <Search size={15} className={styles.searchIcon} aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="text"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={
-              flatItems[safeActiveIndex] ? optionId(safeActiveIndex) : undefined
-            }
-            aria-label="Command palette search"
-            className={styles.input}
-            placeholder="Jump to project, session, or command…"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setActiveIndex(0)
-            }}
-            onKeyDown={handleKeyDown}
-          />
-          <span className={styles.esc} aria-hidden="true">
-            Esc
-          </span>
-        </div>
-        <div id={listId} role="listbox" className={styles.list}>
-          {orderedSections.length === 0 ? (
-            <p className={styles.empty}>No matching projects or commands.</p>
-          ) : (
-            orderedSections.map((section) => (
-              <section key={section.group} aria-label={section.group}>
-                <div className={styles.groupLabel}>{section.group}</div>
-                {section.entries.map((entry) => {
-                  const active = entry.flatIndex === safeActiveIndex
-                  return (
-                    <button
-                      key={entry.item.id}
-                      id={optionId(entry.flatIndex)}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      className={
-                        active ? `${styles.item} ${styles.active}` : styles.item
-                      }
-                      onMouseMove={() => setActiveIndex(entry.flatIndex)}
-                      onClick={() => choose(entry)}
-                    >
-                      <span className={styles.itemLeft}>
-                        <span className={styles.itemIcon}>
-                          {itemIcon(entry.item.iconKind)}
-                        </span>
-                        <span className={styles.itemLabel}>
-                          {entry.item.label}
-                        </span>
-                        {entry.item.detail ? (
-                          <span className={styles.itemDetail}>
-                            {entry.item.detail}
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className={styles.overlay} />
+        <DialogPrimitive.Content
+          className={styles.palette}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            inputRef.current?.focus()
+          }}
+          onEscapeKeyDown={(event) => {
+            if (composingRef.current) event.preventDefault()
+          }}
+          onKeyDown={handleKeyDown}
+        >
+          <DialogPrimitive.Title className={styles.srOnly}>
+            Command palette
+          </DialogPrimitive.Title>
+          <DialogPrimitive.Description className={styles.srOnly}>
+            Search projects, sessions, and commands.
+          </DialogPrimitive.Description>
+          <div className={styles.head}>
+            <Search
+              size={15}
+              className={styles.searchIcon}
+              aria-hidden="true"
+            />
+            <input
+              ref={inputRef}
+              type="text"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-activedescendant={
+                flatItems[safeActiveIndex]
+                  ? optionId(safeActiveIndex)
+                  : undefined
+              }
+              aria-label="Command palette search"
+              className={styles.input}
+              placeholder="Jump to project, session, or command…"
+              value={query}
+              onCompositionStart={() => {
+                composingRef.current = true
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false
+              }}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                setActiveIndex(0)
+              }}
+            />
+            <span className={styles.esc} aria-hidden="true">
+              Esc
+            </span>
+          </div>
+          <div id={listId} role="listbox" className={styles.list}>
+            {orderedSections.length === 0 ? (
+              <p className={styles.empty}>No matching projects or commands.</p>
+            ) : (
+              orderedSections.map((section) => (
+                <section key={section.group} aria-label={section.group}>
+                  <div className={styles.groupLabel}>{section.group}</div>
+                  {section.entries.map((entry) => {
+                    const active = entry.flatIndex === safeActiveIndex
+                    return (
+                      <button
+                        key={entry.item.id}
+                        id={optionId(entry.flatIndex)}
+                        type="button"
+                        tabIndex={-1}
+                        role="option"
+                        aria-selected={active}
+                        className={
+                          active
+                            ? `${styles.item} ${styles.active}`
+                            : styles.item
+                        }
+                        onMouseMove={() => setActiveIndex(entry.flatIndex)}
+                        onClick={() => choose(entry)}
+                      >
+                        <span className={styles.itemLeft}>
+                          <span className={styles.itemIcon}>
+                            {itemIcon(entry.item.iconKind)}
                           </span>
-                        ) : null}
-                      </span>
-                      <span className={styles.itemRight}>
-                        {entry.item.tone ? (
-                          <span
-                            className={`${styles.dot} ${toneClass(entry.item.tone)}`}
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                        {entry.item.shortcut ? (
-                          <kbd className={styles.shortcut}>
-                            {entry.item.shortcut}
-                          </kbd>
-                        ) : null}
-                      </span>
-                    </button>
-                  )
-                })}
-              </section>
-            ))
-          )}
-        </div>
-        <div className={styles.foot} aria-hidden="true">
-          <span>↑↓ Navigate · ↵ Open · Esc Close</span>
-          <span>
-            {flatItems.length} {flatItems.length === 1 ? 'result' : 'results'}
-          </span>
-        </div>
-      </div>
-    </div>
+                          <span className={styles.itemLabel}>
+                            {entry.item.label}
+                          </span>
+                          {entry.item.detail ? (
+                            <span className={styles.itemDetail}>
+                              {entry.item.detail}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className={styles.itemRight}>
+                          {entry.item.tone ? (
+                            <span
+                              className={`${styles.dot} ${toneClass(entry.item.tone)}`}
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          {entry.item.shortcut ? (
+                            <kbd className={styles.shortcut}>
+                              {entry.item.shortcut}
+                            </kbd>
+                          ) : null}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </section>
+              ))
+            )}
+          </div>
+          <div className={styles.foot} aria-hidden="true">
+            <span>↑↓ Navigate · ↵ Open · Esc Close</span>
+            <span>
+              {flatItems.length} {flatItems.length === 1 ? 'result' : 'results'}
+            </span>
+          </div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   )
 }

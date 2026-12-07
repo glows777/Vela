@@ -60,8 +60,12 @@ export function SessionPanel({
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   )
-  const [savedWidth, setSavedWidth] = useState<number | null>(() =>
-    loadSavedRailWidth(),
+  const [initialSaved] = useState(() => loadSavedRailWidth())
+  const [savedWidth, setSavedWidth] = useState<number | null>(
+    initialSaved.width,
+  )
+  const [storageError, setStorageError] = useState<string | null>(
+    initialSaved.error,
   )
   const [dragging, setDragging] = useState(false)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
@@ -106,7 +110,7 @@ export function SessionPanel({
     const onUp = () => {
       cleanup()
       setDragging(false)
-      saveRailWidth(latestWidth)
+      setStorageError(saveRailWidth(latestWidth))
     }
 
     window.addEventListener('pointermove', onMove)
@@ -117,7 +121,7 @@ export function SessionPanel({
 
   const resetWidth = () => {
     setSavedWidth(null)
-    saveRailWidth(null)
+    setStorageError(saveRailWidth(null))
   }
 
   const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
@@ -127,7 +131,7 @@ export function SessionPanel({
       const delta = event.key === 'ArrowLeft' ? 24 : -24
       const next = resolveRailWidth(resolvedWidth + delta, viewportWidth)
       setSavedWidth(next)
-      saveRailWidth(next)
+      setStorageError(saveRailWidth(next))
     } else if (event.key === 'Home') {
       event.preventDefault()
       resetWidth()
@@ -213,6 +217,19 @@ export function SessionPanel({
               </Button>
             </div>
           </header>
+          {storageError ? (
+            <div role="alert" className={styles.storageError}>
+              <span className={styles.storageErrorText}>{storageError}</span>
+              <button
+                type="button"
+                className={styles.storageErrorDismiss}
+                aria-label="Dismiss drawer width error"
+                onClick={() => setStorageError(null)}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
           <div className={styles.body}>
             {groups.length === 0 ? (
               <div className={styles.emptyState}>

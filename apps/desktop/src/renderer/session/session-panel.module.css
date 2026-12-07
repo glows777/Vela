@@ -92,6 +92,43 @@
   gap: 2px;
 }
 
+.storageError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--vela-line);
+  background: var(--vela-paper);
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+  line-height: 1.4;
+}
+
+.storageErrorText {
+  flex: 1;
+  min-width: 0;
+}
+
+.storageErrorDismiss {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-control);
+  background: transparent;
+  color: var(--vela-muted);
+  cursor: default;
+}
+
+.storageErrorDismiss:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
+}
+
 .body {
   display: flex;
   flex: 1;

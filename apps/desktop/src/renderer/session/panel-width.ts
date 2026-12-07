@@ -41,27 +41,42 @@ export function resolveRailWidth(
   return Math.max(RAIL_MIN_WIDTH, Math.min(base, upper))
 }
 
-export function loadSavedRailWidth(): number | null {
-  if (typeof localStorage === 'undefined') return null
+function formatStorageError(action: string, cause: unknown): string {
+  const detail = cause instanceof Error ? cause.message : String(cause)
+  return detail
+    ? `Could not ${action} drawer width: ${detail}`
+    : `Could not ${action} drawer width.`
+}
+
+export function loadSavedRailWidth(): {
+  width: number | null
+  error: string | null
+} {
+  if (typeof localStorage === 'undefined') return { width: null, error: null }
   try {
     const raw = localStorage.getItem(RAIL_WIDTH_STORAGE_KEY)
-    if (!raw) return null
+    if (!raw) return { width: null, error: null }
     const parsed = Number.parseInt(raw, 10)
-    return Number.isFinite(parsed) && parsed >= RAIL_MIN_WIDTH ? parsed : null
-  } catch {
-    return null
+    return {
+      width:
+        Number.isFinite(parsed) && parsed >= RAIL_MIN_WIDTH ? parsed : null,
+      error: null,
+    }
+  } catch (cause) {
+    return { width: null, error: formatStorageError('read saved', cause) }
   }
 }
 
-export function saveRailWidth(width: number | null): void {
-  if (typeof localStorage === 'undefined') return
+export function saveRailWidth(width: number | null): string | null {
+  if (typeof localStorage === 'undefined') return null
   try {
     if (width === null) {
       localStorage.removeItem(RAIL_WIDTH_STORAGE_KEY)
     } else {
       localStorage.setItem(RAIL_WIDTH_STORAGE_KEY, String(Math.round(width)))
     }
-  } catch {
-    // Ignore storage errors under restricted contexts.
+    return null
+  } catch (cause) {
+    return formatStorageError('save', cause)
   }
 }
