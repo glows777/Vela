@@ -333,7 +333,9 @@ export function createEnvironmentSettings(
         env: hostEnv,
         skipUserConfig: options.ephemeral,
       })
-      const mcp = parseServers(loaded.servers, loaded.sources)
+      const mcp = parseServers(loaded.servers, loaded.sources, {
+        allowDisabledUrlTemplates: true,
+      })
       const failures = [...loaded.errors, ...mcp.errors]
       if (failures.length) {
         // Validation details may contain owner configuration. Return only server names.

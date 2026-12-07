@@ -197,6 +197,11 @@ for (const mode of ['SDK', 'daemon']) {
         },
         mcpServers: {
           demo: { command: 'unused-fixture', args: ['private-arg'] },
+          dormant: {
+            enabled: false,
+            url: '$DISABLED_URL',
+            headers: { Authorization: '$SETTING_NOT_NEEDED' },
+          },
           remote: {
             url: `\${MCP_URL}`,
             headers: { Authorization: '$DISPOSABLE_VAR' },
@@ -220,6 +225,7 @@ for (const mode of ['SDK', 'daemon']) {
     expect(catalog.prompts).toContainEqual({ name: 'check' })
     expect(catalog.mcp).toContainEqual({ name: 'demo', transport: 'stdio' })
     expect(catalog.mcp).toContainEqual({ name: 'remote', transport: 'http' })
+    expect(catalog.mcp).toContainEqual({ name: 'dormant', transport: 'http' })
     expect(catalog.builtinTools.some((tool) => tool.name === 'read')).toBe(true)
     expect(JSON.stringify(catalog)).not.toMatch(
       /private prompt body|private skill body|private-arg|unused-fixture|private-owner-endpoint|Authorization|fixture-value-only/,
