@@ -40,6 +40,7 @@ import {
   createSession,
   loadProject,
   loadQuickChats,
+  onNavigateSession,
   removeProject,
   reportPageError,
   savePreferences,
@@ -284,6 +285,21 @@ export function App() {
     },
     [snapshot.sessions, standaloneWorkspaceFor, openProjectPage, openQuickChat],
   )
+
+  const [pendingNavSessionId, setPendingNavSessionId] = useState<string>()
+  useEffect(() => {
+    return onNavigateSession((sessionId) => {
+      setPendingNavSessionId(sessionId)
+    })
+  }, [])
+  useEffect(() => {
+    if (!pendingNavSessionId || !snapshot.ready) return
+    const target = snapshot.sessions[pendingNavSessionId]
+    setPendingNavSessionId(undefined)
+    if (target) {
+      openSession(sessionProjectId(target), target.sessionId)
+    }
+  }, [pendingNavSessionId, snapshot.ready, snapshot.sessions, openSession])
 
   const openSettingsSection = useCallback(
     (section: SettingsSection) => {

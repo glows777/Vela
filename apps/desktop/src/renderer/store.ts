@@ -46,8 +46,20 @@ export type { Snapshot }
 
 let snapshot = initialSnapshot
 const listeners = new Set<() => void>()
+const navigationListeners = new Set<
+  (sessionId: string, channel?: string) => void
+>()
 let starting: Promise<void> | undefined
 const attempts = new Map<string, LiveFailure>()
+
+export function onNavigateSession(
+  listener: (sessionId: string, channel?: string) => void,
+): () => void {
+  navigationListeners.add(listener)
+  return () => {
+    navigationListeners.delete(listener)
+  }
+}
 
 const publish = (change: Partial<Snapshot>) => {
   if (change.settings) applyTheme(change.settings.theme)
@@ -747,6 +759,10 @@ export async function start() {
         }
       } else if (event.type === 'channel') {
         applyChannel(event.channel, event.value)
+      } else if (event.type === 'navigate_session') {
+        for (const listener of navigationListeners) {
+          listener(event.sessionId, event.channel)
+        }
       }
     })
     await reload()

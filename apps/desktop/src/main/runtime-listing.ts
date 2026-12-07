@@ -1,5 +1,6 @@
 import type { ProjectRecord, SessionRecord, VelaRuntime } from '@glows777/vela'
 import type { LocalProject, Project, Session } from '../shared/bridge.ts'
+import { toPendingApproval } from './runtime-approvals.ts'
 import {
   getLarkProjectIds,
   probeLocalProjectChecks,
@@ -90,6 +91,7 @@ export async function buildDesktopSession(
       waitingRunId,
       waitingApproval?.summary,
       hasActivity,
+      waitingApproval ? toPendingApproval(waitingApproval) : undefined,
     ),
     chatId: ownership.chatId,
     channel: ownership.channel,

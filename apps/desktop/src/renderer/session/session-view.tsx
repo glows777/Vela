@@ -1,6 +1,7 @@
 import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../shared/bridge.ts'
+import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
@@ -13,6 +14,7 @@ import {
   stateWord,
   visibleMessages,
 } from '../format.ts'
+import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import {
   deleteSession,
@@ -135,6 +137,7 @@ export function SessionView({
   )
   const waitingReason =
     session.state === 'waiting' &&
+    !session.pendingApproval &&
     session.waitingReason &&
     !messages.some(
       (m) =>
@@ -143,6 +146,22 @@ export function SessionView({
     )
       ? session.waitingReason
       : undefined
+  const activeApproval =
+    session.state === 'waiting' && !running
+      ? session.pendingApproval
+      : undefined
+  const approvalPrompt = (
+    activeApproval?.question ||
+    activeApproval?.summary ||
+    ''
+  ).trim()
+  const duplicatePromptInMessages = Boolean(
+    activeApproval?.kind === 'question' &&
+      approvalPrompt &&
+      messages.some(
+        (m) => m.role === 'assistant' && m.text.trim() === approvalPrompt,
+      ),
+  )
   const status = snapshot.statuses[session.sessionId] || waitingReason
   const rawRetryText =
     activeFailure &&
@@ -317,6 +336,15 @@ export function SessionView({
           sessionId={session.sessionId}
           group={lark}
         />
+        {activeApproval ? (
+          <ApprovalCard
+            key={activeApproval.id}
+            approval={activeApproval}
+            disabled={running}
+            duplicatePromptInMessages={duplicatePromptInMessages}
+            onResolve={resolveDesktopApproval}
+          />
+        ) : null}
         {activeFailure ? (
           <ErrorCard
             message={activeFailure.message}

@@ -115,6 +115,8 @@ const createWindow = (
       window.hide()
     }
   })
+  window.on('show', () => hostController?.notifyWindowVisibilityChanged())
+  window.on('hide', () => hostController?.notifyWindowVisibilityChanged())
   window.on('closed', () => {
     if (boundsSaveTimer) {
       clearTimeout(boundsSaveTimer)
@@ -146,12 +148,28 @@ const createWindow = (
         : undefined,
     )
   }
+  return window
+}
+
+const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
+  const existing = BrowserWindow.getAllWindows().find(
+    (window) => !window.isDestroyed(),
+  )
+  if (existing) {
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
+    return existing
+  }
+  return createWindow(hostError, hostController?.initialTheme())
 }
 
 void app.whenReady().then(async () => {
   let hostError = false
   try {
-    hostController = await startHost()
+    hostController = await startHost({
+      onShowWindow: () => showOrCreateMainWindow(hostError),
+    })
   } catch (error) {
     hostError = true
     console.error('Vela startup failed:', error)
@@ -170,16 +188,7 @@ void app.whenReady().then(async () => {
   })
   createWindow(hostError, hostController?.initialTheme())
   app.on('activate', () => {
-    const existing = BrowserWindow.getAllWindows().find(
-      (window) => !window.isDestroyed(),
-    )
-    if (existing) {
-      if (existing.isMinimized()) existing.restore()
-      existing.show()
-      existing.focus()
-      return
-    }
-    createWindow(hostError, hostController?.initialTheme())
+    showOrCreateMainWindow(hostError)
   })
 })
 

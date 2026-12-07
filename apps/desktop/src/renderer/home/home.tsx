@@ -135,7 +135,11 @@ export function Home({
                         <span className={styles.what}>
                           <span className={styles.attentionMeta}>
                             {[
-                              'Waiting for you',
+                              session.pendingApproval?.kind === 'tool_approval'
+                                ? `Approval · ${session.pendingApproval.toolName}`
+                                : session.pendingApproval?.kind === 'question'
+                                  ? 'Question for you'
+                                  : 'Waiting for you',
                               owner
                                 ? projectName(owner)
                                 : standaloneSessionLabel(
@@ -152,7 +156,9 @@ export function Home({
                               .join(' · ')}
                           </span>
                           <span className={styles.question}>
-                            {session.waitingReason}
+                            {session.pendingApproval?.question ||
+                              session.pendingApproval?.summary ||
+                              session.waitingReason}
                           </span>
                         </span>
                         <span className={styles.go}>

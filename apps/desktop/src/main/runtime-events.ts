@@ -501,6 +501,15 @@ export function publishDesktopRuntimeEvent(params: {
         text: 'Retrying after a transient error',
       },
     })
+  } else if (
+    event.type === 'approval_requested' ||
+    event.type === 'approval_resolved'
+  ) {
+    publish({
+      type: 'session',
+      channel: 'lark',
+      value: { session: info.session },
+    })
   }
   emitStream()
 }
