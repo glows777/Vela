@@ -232,20 +232,28 @@ export class MemoryStore {
     writePrivate(this.indexPath, lines.join('\n'))
   }
 
+  get(filename: string): MemoryEntry | null {
+    const filePath = this.memoryFile(filename)
+    if (!fs.existsSync(filePath)) return null
+    const parsed = this.parseFrontmatter(fs.readFileSync(filePath, 'utf-8'))
+    return parsed && { ...parsed, filePath }
+  }
+
   list(): MemoryEntry[] {
     this.init()
     const entries: MemoryEntry[] = []
-    const files = fs
-      .readdirSync(this.memoryDir)
-      .filter((f) => f.endsWith('.md') && f !== INDEX_FILE)
-
-    for (const file of files) {
-      const filePath = path.join(this.memoryDir, file)
-      const raw = fs.readFileSync(filePath, 'utf-8')
-      const parsed = this.parseFrontmatter(raw)
-      if (parsed) {
-        entries.push({ ...parsed, filePath })
-      }
+    for (const file of fs.readdirSync(this.memoryDir, {
+      withFileTypes: true,
+    })) {
+      if (
+        !file.isFile() ||
+        !file.name.endsWith('.md') ||
+        file.name === INDEX_FILE
+      )
+        continue
+      const filePath = path.join(this.memoryDir, file.name)
+      const parsed = this.parseFrontmatter(fs.readFileSync(filePath, 'utf-8'))
+      if (parsed) entries.push({ ...parsed, filePath })
     }
     return entries
   }
@@ -295,13 +303,18 @@ export class MemoryStore {
       filename !== path.basename(filename) ||
       filename.includes('\\') ||
       !filename.endsWith('.md') ||
-      filename === INDEX_FILE ||
+      filename.toLowerCase() === INDEX_FILE.toLowerCase() ||
+      filename.includes('\0') ||
       filename.startsWith('.')
     )
       throw new Error(
         `Invalid memory filename "${filename}": use a file name from the memory index, such as user_example.md`,
       )
-    return path.join(this.memoryDir, filename)
+    const filePath = path.join(this.memoryDir, filename)
+    const info = fs.lstatSync(filePath, { throwIfNoEntry: false })
+    if (info && !info.isFile())
+      throw Error('Memory notes must be regular files')
+    return filePath
   }
 
   loadFile(

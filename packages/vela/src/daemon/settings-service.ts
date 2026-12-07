@@ -25,6 +25,7 @@ import type {
   RuntimeSettingsProvider,
   RuntimeSettingsState,
 } from '../shared/settings-types.ts'
+import { resolveDaemonPaths } from './paths.ts'
 
 const VERIFY_TIMEOUT_MS = 60_000
 
@@ -258,6 +259,7 @@ export async function getRuntimeSettingsState(params: {
         : { blocked: false }
     return {
       folder: agentDir,
+      logPath: resolveDaemonPaths(agentDir).logPath,
       files: {
         config: join(agentDir, 'config.json'),
         auth: join(agentDir, 'auth.json'),

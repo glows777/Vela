@@ -34,6 +34,8 @@ import {
   updateEnvironmentRegistryConfig,
   VelaRuntimeEngine,
 } from './runtime/index.ts'
+import { MemoryRegistry } from './runtime/memory/index.ts'
+import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
 import {
   checkPendingLarkOutboxDeliveries,
   createLazyRuntimeMcpAdapter,
@@ -47,6 +49,7 @@ import {
   seedEphemeralDbFromOwner,
   trySteerSessionInboxEvent,
 } from './runtime-sdk-helpers.ts'
+import { createProjectSettings } from './runtime-sdk-project-settings.ts'
 import type {
   CreateRuntimeOptions,
   LocalVelaRuntime,
@@ -222,7 +225,10 @@ export function createRuntime(
 
     const explicitExtensions = options.extensions
 
+    const memoryRegistry = new MemoryRegistry(logger)
+    const projectSettings = createProjectSettings(engine, memoryRegistry)
     const velaDriver = createVelaAgentDriver({
+      memoryRegistry,
       db,
       agentDir,
       blobs: engine.blobs,
@@ -425,7 +431,10 @@ export function createRuntime(
         return velaDriver.control.extensionErrors()
       },
       reloadConfig: () => reloadConfigInternal(true),
+      environments: createEnvironmentSettings(engine, memoryRegistry, options),
+      memory: projectSettings.memory,
       projects: {
+        ...projectSettings.projects,
         list: async (opts) => engine.projects.list(opts),
         get: async (id) => engine.projects.get(id),
         ensureHub: async (id) => engine.projects.ensureHub(id),

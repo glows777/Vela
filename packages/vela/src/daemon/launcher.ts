@@ -636,6 +636,7 @@ export async function getDaemonStatus(
   if (!reachable) {
     return {
       running: false,
+      logPath: paths.logPath,
       agentDir: paths.agentDir,
       socketPath: paths.socketPath,
     }
@@ -651,6 +652,7 @@ export async function getDaemonStatus(
   } catch {
     return {
       running: true,
+      logPath: paths.logPath,
       agentDir: paths.agentDir,
       socketPath: targetSocketPath,
       pid: hello.pid,

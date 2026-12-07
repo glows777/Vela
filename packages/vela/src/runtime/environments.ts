@@ -141,6 +141,76 @@ export class EnvironmentRegistry {
     }
   }
 
+  /** @internal Raw owner declarations (host references have not been interpolated). */
+  ownerDefinitions() {
+    return structuredClone(this.definitions)
+  }
+
+  /** @internal Include an open queued behind the per-name handle lock. */
+  needsOwnerRestart(name: string, next: unknown) {
+    return (
+      (this.opened.has(name) || this.locks.has(name)) &&
+      this.specChanged(name, next)
+    )
+  }
+
+  private specChanged(name: string, next: unknown) {
+    return (
+      !Object.hasOwn(this.definitions, name) ||
+      !deepEqualConfigValue(
+        parseEnvironmentSpec(name, this.definitions[name]),
+        parseEnvironmentSpec(name, next),
+      )
+    )
+  }
+
+  /** @internal Serialize config publication and sandbox lifetime with ordinary resolves. */
+  applyOwnerChange(
+    name: string,
+    action: 'save' | 'delete' | 'restart',
+    next?: unknown,
+    publish?: () => void,
+  ) {
+    return this.serialized(name, async () => {
+      if (this.disposed) throw Error('EnvironmentRegistry has been disposed')
+      const handle = await this.opened.get(name)
+      const changed =
+        action === 'save' && Boolean(handle) && this.specChanged(name, next)
+      const ctx = { name, dataDir: this.dataDir, hostEnv: this.hostEnv }
+      if ((handle && (action !== 'save' || changed)) || action === 'restart') {
+        await handle?.cleanup()
+        this.opened.delete(name)
+        await this.provider.remove?.(ctx, handle?.instanceId)
+      }
+      if (action === 'restart') return
+      let replacement: SandboxHandle | undefined
+      if (action === 'save' && handle && changed) {
+        const spec = parseEnvironmentSpec(name, next)
+        replacement = await this.provider.open(spec, {
+          ...ctx,
+          cwd: handle.env.cwd,
+          agentDir: this.skillAgentDir,
+        })
+      }
+      try {
+        publish?.()
+      } catch (error) {
+        if (replacement) {
+          await replacement.cleanup()
+          await this.provider.remove?.(ctx, replacement.instanceId)
+        }
+        throw error
+      }
+      if (action === 'delete') delete this.definitions[name]
+      else
+        this.definitions = {
+          ...this.definitions,
+          [name]: structuredClone(next),
+        }
+      if (replacement) this.opened.set(name, Promise.resolve(replacement))
+    })
+  }
+
   hasDockerEnvironments(): boolean {
     return Object.keys(this.definitions).length > 0
   }
@@ -206,6 +276,7 @@ export class EnvironmentRegistry {
     if (name === 'local' || !Object.hasOwn(this.definitions, name)) return
     const normalizedCwd = this.normalizeCwd(target.location.cwd)
     return this.serialized(name, async () => {
+      if (!Object.hasOwn(this.definitions, name)) return
       for (;;) {
         if (this.disposed) throw Error('EnvironmentRegistry has been disposed')
         const cached = this.opened.get(name)

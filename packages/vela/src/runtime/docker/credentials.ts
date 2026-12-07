@@ -24,17 +24,20 @@ function origin(value: unknown) {
   }
 }
 
-export function ownerDockerCredentials(
+function invalidCredential(environment: string, reason: string): never {
+  throw Error(
+    `Invalid Docker credentials for owner environment "${environment}": ${reason}`,
+  )
+}
+
+export function describeDockerCredentials(
   credentials: EnvironmentBoundaryPolicy['credentials'],
   network: EnvironmentBoundaryPolicy['network'],
   environment: string,
-  hostEnv: Record<string, string | undefined> = {},
-): DockerCredential[] {
-  const invalid = (description: string): never => {
-    throw Error(
-      `Invalid Docker credentials for owner environment "${environment}": ${description}`,
-    )
-  }
+  hostEnv: Record<string, string | undefined>,
+) {
+  const invalid = (description: string): never =>
+    invalidCredential(environment, description)
   if (credentials === undefined) return []
   if (network === 'off') invalid('credentials cannot be used with network off')
 
@@ -49,11 +52,40 @@ export function ownerDockerCredentials(
         ),
     )
     const host = credentialHostVariable(entry.value)!
-    const value = Object.hasOwn(hostEnv, host) ? hostEnv[host] : undefined
-    if (!value) return invalid(`host variable ${host} is unset or empty`)
+    return {
+      name: variable,
+      reference: entry.value,
+      origins: [...new Set(origins)],
+      present: Object.hasOwn(hostEnv, host) && Boolean(hostEnv[host]),
+    }
+  })
+}
+
+export function ownerDockerCredentials(
+  credentials: EnvironmentBoundaryPolicy['credentials'],
+  network: EnvironmentBoundaryPolicy['network'],
+  environment: string,
+  hostEnv: Record<string, string | undefined> = {},
+): DockerCredential[] {
+  return describeDockerCredentials(
+    credentials,
+    network,
+    environment,
+    hostEnv,
+  ).map(({ name, reference, present, origins }) => {
+    const host = credentialHostVariable(reference)!
+    const value = hostEnv[host]
+    if (!present || !value)
+      return invalidCredential(
+        environment,
+        `host variable ${host} is unset or empty`,
+      )
     if (/[\r\n\0]/u.test(value))
-      return invalid(`host variable ${host} contains invalid header characters`)
-    return { variable, value, origins: [...new Set(origins)] }
+      return invalidCredential(
+        environment,
+        `host variable ${host} contains invalid header characters`,
+      )
+    return { variable: name, value, origins }
   })
 }
 

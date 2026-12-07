@@ -325,7 +325,8 @@ export class BackgroundJobManager {
     const now = new Date().toISOString()
     const rows = this.db.all<{ id: string }>(
       `UPDATE background_jobs SET status = 'interrupted', finished_at = ?, updated_at = ?, output_path = NULL
-      WHERE session_id = ? AND status = 'running' AND json_extract(location_json, '$.environment') = ? RETURNING id`,
+      WHERE session_id = ? AND status = 'running' AND COALESCE(json_extract(location_json, '$.environment'),
+        (SELECT json_extract(s.location_json, '$.environment') FROM sessions s WHERE s.id = background_jobs.session_id)) = ? RETURNING id`,
       now,
       now,
       sessionId,

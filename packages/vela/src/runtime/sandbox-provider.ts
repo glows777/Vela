@@ -7,6 +7,14 @@ import type {
 } from './skill-materializer.ts'
 
 export interface SandboxProvider {
+  remove?(
+    ctx: {
+      name: string
+      dataDir: string
+      hostEnv: Record<string, string | undefined>
+    },
+    expectedId?: string,
+  ): Promise<void>
   open(
     spec: EnvironmentSpec,
     ctx: {

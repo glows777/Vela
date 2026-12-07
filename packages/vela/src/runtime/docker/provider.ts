@@ -8,6 +8,7 @@ import {
   dockerSkillsMount,
 } from './container.ts'
 import { ownerDockerCredentials, ownerDockerEnv } from './credentials.ts'
+import { removeOwnerContainer } from './lifecycle.ts'
 import { withDockerCwd } from './operations.ts'
 import { publishDockerSkills } from './skills.ts'
 
@@ -22,6 +23,22 @@ export function createDockerProvider(
   options: DockerProviderOptions,
 ): SandboxProvider {
   return {
+    ...(!options.openDocker && {
+      remove: (
+        ctx: {
+          name: string
+          dataDir: string
+          hostEnv: Record<string, string | undefined>
+        },
+        expectedId?: string,
+      ) =>
+        removeOwnerContainer(
+          ctx.dataDir,
+          ctx.name,
+          createDockerRunner(options.dockerHost, ctx.hostEnv),
+          expectedId,
+        ),
+    }),
     async open({ image, policy }, { name, cwd, dataDir, agentDir, hostEnv }) {
       const { network, allow, skills, mcp, prompts } = policy
       const credentials = ownerDockerCredentials(
