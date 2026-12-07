@@ -1,6 +1,7 @@
 import type { SelectItem, Terminal } from '@earendil-works/pi-tui'
 import type { ApprovalRecord } from '../../runtime/approvals.ts'
 import type { RuntimeEvent } from '../../runtime/events.ts'
+import { storedQuestionOptions } from '../../runtime/wait-for-input.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { copyToClipboard } from '../clipboard.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
@@ -285,55 +286,153 @@ export async function approvePendingCommand(
   }
 }
 
+type DisplayedQuestion = { approvalId: string; optionIds: string[] }
+const displayedQuestions = new WeakMap<CliSessionClient, DisplayedQuestion>()
+const draftQuestions = new WeakMap<CliSessionClient, DisplayedQuestion>()
+
+// A number being edited still refers to the menu visible when typing began.
+export function startQuestionDraft(session: CliSessionClient) {
+  const question = displayedQuestions.get(session)
+  if (question) draftQuestions.set(session, question)
+  else draftQuestions.delete(session)
+}
+
+export async function submitQuestionChoice(
+  session: CliSessionClient,
+  text: string,
+  addNotice: InteractiveApprovalHost['addNotice'],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const displayed = displayedQuestions.get(session)
+  const question = draftQuestions.get(session) ?? displayed
+  draftQuestions.delete(session)
+  if (!question) return false
+  if (!/^[+-]?\d+$/.test(text)) {
+    if (!text.startsWith('/') && !text.startsWith('!'))
+      displayedQuestions.delete(session)
+    return false
+  }
+  const id = question.optionIds[Number(text) - 1]
+  if (!id) {
+    addNotice(
+      `Enter a number from 1 to ${question.optionIds.length}, or type your own answer.`,
+      'warning',
+    )
+    return true
+  }
+  try {
+    const result = await session.runtime.approvals.resolve({
+      approvalId: question.approvalId,
+      decision: 'approved',
+      optionId: id,
+    })
+    if (signal?.aborted) return true
+    addNotice(
+      `Selected: ${cleanText(result.approval.decisionReason ?? id)}`,
+      'dim',
+    )
+    if (displayedQuestions.get(session) === question) {
+      displayedQuestions.delete(session)
+      if (!result.shouldWake) {
+        await notifyWaitingHumanInTui(
+          session,
+          result.approval.runId,
+          () => !signal?.aborted,
+          addNotice,
+        )
+      }
+    }
+  } catch (error) {
+    if (signal?.aborted) return true
+    addNotice(
+      `${errorMessage(error)}. Check the current question before replying.`,
+      'warning',
+    )
+    if (displayedQuestions.get(session) === question) {
+      const pending = await session.runtime.approvals
+        .list(session.id)
+        .catch(() => undefined)
+      if (
+        pending &&
+        !pending.some((item) => item.id === question.approvalId) &&
+        displayedQuestions.get(session) === question
+      ) {
+        displayedQuestions.delete(session)
+      }
+    }
+  }
+  return true
+}
+
+function showQuestion(
+  session: CliSessionClient,
+  item: ApprovalRecord,
+  addNotice: InteractiveApprovalHost['addNotice'],
+) {
+  const options = storedQuestionOptions(item.input)
+  const heading = `[Waiting for input] ${cleanText(item.summary, 240)}`
+  if (!options) {
+    displayedQuestions.delete(session)
+    addNotice(`${heading} (reply in the editor, or press Esc to cancel)`, 'dim')
+    return
+  }
+  displayedQuestions.set(session, {
+    approvalId: item.id,
+    optionIds: options.map((option) => option.id),
+  })
+  const choices = options.map((option, index) => {
+    const recommended = option.recommended ? ' (Recommended)' : ''
+    const description = option.description
+      ? ` — ${cleanText(option.description)}`
+      : ''
+    return `${index + 1}. ${cleanText(option.label)}${recommended}${description}`
+  })
+  addNotice(
+    [heading, ...choices, 'Enter a number or type your own answer.'].join('\n'),
+    'dim',
+  )
+}
+
 export async function notifyWaitingHumanInTui(
-  runtime: VelaRuntime,
-  sessionId: string,
+  session: CliSessionClient,
   runId: string,
   isCurrentSession: () => boolean,
   addNotice: (text: string, level?: LogLevel | 'dim', raw?: boolean) => void,
 ): Promise<void> {
-  const pending = await runtime.approvals.list(sessionId).catch(() => [])
+  const pending = await session.runtime.approvals
+    .list(session.id)
+    .catch(() => [])
   if (!isCurrentSession()) return
-  for (const item of pending) {
-    if (item.runId !== runId || !isHumanInputApproval(item)) continue
-    addNotice(
-      `[Waiting for input] ${cleanText(item.summary, 240)} (reply in the editor, or press Esc to cancel)`,
-      'dim',
-    )
-  }
+  const question = pending.find(
+    (item) => item.runId === runId && isHumanInputApproval(item),
+  )
+  if (question) showQuestion(session, question, addNotice)
 }
 
 export async function notifyResumedApprovalsInTui(
-  runtime: VelaRuntime,
-  sessionId: string,
+  session: CliSessionClient,
   isCurrentSession: () => boolean,
   addNotice: (text: string, level?: LogLevel | 'dim', raw?: boolean) => void,
 ): Promise<string | undefined> {
   const [status, pending] = await Promise.all([
-    runtime.sessions.status(sessionId).catch(() => undefined),
-    runtime.approvals.list(sessionId).catch(() => []),
+    session.runtime.sessions.status(session.id).catch(() => undefined),
+    session.runtime.approvals.list(session.id).catch(() => []),
   ])
   if (!isCurrentSession()) return undefined
   const isSettledWaiting =
     Boolean(status) &&
     !status!.activeRunId &&
     status!.session.state === 'waiting_human'
+  const question = pending.find(isHumanInputApproval)
+  if (isSettledWaiting && question) showQuestion(session, question, addNotice)
   for (const item of pending) {
+    if (isHumanInputApproval(item)) continue
     const safeTool = cleanText(item.toolName, 64)
     const safeSummary = cleanText(item.summary, 240)
-    if (isHumanInputApproval(item)) {
-      if (isSettledWaiting) {
-        addNotice(
-          `[Waiting for input] ${safeSummary} (reply in the editor, or press Esc to cancel)`,
-          'dim',
-        )
-      }
-    } else {
-      addNotice(
-        `[Pending approval] ${safeTool}: ${safeSummary} (run /approve to review, or press Esc to cancel)`,
-        'warning',
-      )
-    }
+    addNotice(
+      `[Pending approval] ${safeTool}: ${safeSummary} (run /approve to review, or press Esc to cancel)`,
+      'warning',
+    )
   }
   return isSettledWaiting ? pending[0]?.runId : undefined
 }

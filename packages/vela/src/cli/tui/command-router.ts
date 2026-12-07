@@ -3,7 +3,10 @@ import type { ImageContent } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { createCliDispatcher } from '../dispatcher.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
-import { approvePendingCommand } from './approval-prompt.ts'
+import {
+  approvePendingCommand,
+  submitQuestionChoice,
+} from './approval-prompt.ts'
 import { loginCommand, logoutCommand } from './auth-dialogs.ts'
 import { errorMessage } from './components.ts'
 import { forkCommand, treeCommand } from './session-tree.ts'
@@ -60,6 +63,17 @@ export async function submitInteractiveInput(
   if (!session) return
   host.editorAddHistory(text)
   host.editorSetText('')
+
+  if (
+    !images?.length &&
+    (await submitQuestionChoice(
+      session,
+      text,
+      host.addNotice,
+      host.sessionAbortSignal,
+    ))
+  )
+    return
 
   if (text.startsWith('!')) {
     const excluded = text.startsWith('!!')

@@ -97,6 +97,12 @@ async function formatInboxItemText(
       reason && decision && reason !== decision
         ? `[User decision: ${decision}]\n${reason}`
         : reason || decision
+    if (typeof p.optionId === 'string') {
+      return {
+        text: `[Selected option: ${p.optionId}]\n${combined}`,
+        humanText: reason,
+      }
+    }
     return { text: combined, humanText: combined || undefined }
   }
   if (item.source === 'channel') {

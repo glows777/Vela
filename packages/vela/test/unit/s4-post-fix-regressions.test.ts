@@ -20,6 +20,7 @@ import {
 import { openDatabase } from '../../src/db/index.ts'
 import { importExtension } from '../../src/driver/config/extensions.ts'
 import type { VelaExtension } from '../../src/extension-api.ts'
+import type { ChannelAdapterContext } from '../../src/runtime/channels.ts'
 import { resolveDockerGuestPath } from '../../src/runtime/docker/adapter.ts'
 import type { RuntimeEvent } from '../../src/runtime/events.ts'
 import { TimerScheduler } from '../../src/runtime/timers.ts'
@@ -570,59 +571,106 @@ test('TUI approval helpers sanitize control chars, leave Esc dismissal pending, 
   expect(waitNotices.join('\n')).toContain('waiting for your reply')
 })
 
-test('channel-bound sessions block extension approval hooks cleanly and stop emits run_finished on waiting_human', async () => {
-  const dir = tempDir('vela-chan-approval-')
-  const confirmExt: VelaExtension = (vela) => {
-    vela.on('tool_call', (evt) => {
-      if (evt.toolName === 'bash') {
-        return { approval: { summary: 'Confirm channel bash' } }
-      }
-      return undefined
+test.each(['approved', 'denied', 'block'] as const)(
+  'channel extension decision %s gates execution',
+  async (decision) => {
+    const dir = tempDir('vela-chan-approval-')
+    const confirmExt: VelaExtension = (vela) => {
+      vela.on('tool_call', (evt) => {
+        if (evt.toolName === 'bash') {
+          if (decision === 'block')
+            return { block: true, reason: 'Blocked by extension' }
+          return { approval: { summary: 'Confirm channel bash' } }
+        }
+        return undefined
+      })
+    }
+    const model = createFauxModel({
+      responses: [
+        fauxToolCall('bash', { command: 'echo once >> channel-effect.txt' }),
+        (req) => fauxText(`Channel saw: ${req.toolResults[0]?.output ?? ''}`),
+      ],
     })
-  }
-  const model = createFauxModel({
-    responses: [
-      fauxToolCall('bash', { command: 'echo blocked-in-channel' }),
-      (req) => fauxText(`Channel saw: ${req.toolResults[0]?.output ?? ''}`),
-    ],
-  })
-  const rt = createRuntime({
-    agentDir: dir,
-    defaultModel: model,
-    extensions: [confirmExt],
-    mcp: false,
-    trustOverride: () => true,
-  })
-  cleanups.push(() => rt.dispose())
-  await rt.ready()
-  await rt.registerChannel({
-    name: 'mockchat',
-    start: async () => {},
-    stop: async () => {},
-    deliver: async () => ({ externalMessageId: 'm1' }),
-  })
-  const proj = await rt.projects.create({
-    name: 'ChatProj',
-    cwd: dir,
-    hubSessionId: true,
-  })
-  await rt.bindings.upsert({
-    channel: 'mockchat',
-    externalId: 'chat_1',
-    kind: 'group',
-    projectId: proj.id,
-    sessionId: proj.hubSessionId!,
-    enabled: true,
-  })
-  await rt.prompt(proj.hubSessionId!, { text: 'run in channel' })
-  await rt.waitForIdle(proj.hubSessionId!)
-  expect(model.calls[1]?.toolResults[0]?.output).toContain(
-    'unavailable in mockchat sessions',
-  )
-  expect((await rt.sessions.status(proj.hubSessionId!)).session.state).toBe(
-    'idle',
-  )
+    const rt = createRuntime({
+      agentDir: dir,
+      defaultModel: model,
+      extensions: [confirmExt],
+      mcp: false,
+      trustOverride: () => true,
+    })
+    cleanups.push(() => rt.dispose())
+    await rt.ready()
+    let ingest!: ChannelAdapterContext['ingest']
+    await rt.registerChannel({
+      name: 'mockchat',
+      start: async (ctx) => {
+        ingest = ctx.ingest
+      },
+      stop: async () => {},
+      deliver: async () => ({ externalMessageId: 'm1' }),
+    })
+    const proj = await rt.projects.create({
+      name: 'ChatProj',
+      cwd: dir,
+      hubSessionId: true,
+    })
+    await rt.bindings.upsert({
+      channel: 'mockchat',
+      externalId: 'chat_1',
+      kind: 'group',
+      projectId: proj.id,
+      sessionId: proj.hubSessionId!,
+      enabled: true,
+    })
+    const send = (text: string) =>
+      ingest({
+        channel: 'mockchat',
+        externalChatId: 'chat_1',
+        dedupeKey: text,
+        kind: 'group',
+        senderId: 'member',
+        senderName: 'Member',
+        mentioned: true,
+        text,
+        timestamp: new Date().toISOString(),
+      })
+    await send('run in channel')
+    await rt.waitForIdle(proj.hubSessionId!)
+    const id = proj.hubSessionId!
+    const effect = join(dir, 'channel-effect.txt')
+    expect(existsSync(effect)).toBe(false)
+    const pending = await rt.approvals.list(id)
+    if (decision === 'block') {
+      expect(pending).toHaveLength(0)
+      expect(model.calls[1]?.toolResults[0]?.output).toContain(
+        'Blocked by extension',
+      )
+    } else {
+      expect(pending).toHaveLength(1)
+      expect((await rt.sessions.status(id)).session.state).toBe('waiting_human')
+      expect(model.calls).toHaveLength(1)
+      const approvalId = pending[0]!.id
+      await expect(
+        rt.approvals.resolve({
+          approvalId,
+          decision: 'approved',
+          optionId: 'yes',
+        }),
+      ).rejects.toThrow(/option/i)
+      await send('yes')
+      expect(await rt.approvals.list(id)).toEqual(pending)
+      expect(existsSync(effect)).toBe(false)
+      await rt.approvals.resolve({ approvalId, decision })
+      await rt.waitForIdle(id)
+      if (decision === 'approved')
+        expect(await Bun.file(effect).text()).toBe('once\n')
+      else expect(existsSync(effect)).toBe(false)
+    }
+  },
+)
 
+test('stop emits run_finished on waiting_human', async () => {
+  const dir = tempDir('vela-stop-work-')
   const waitRt = createRuntime({
     agentDir: tempDir('vela-stop-wait-'),
     defaultModel: createFauxModel({

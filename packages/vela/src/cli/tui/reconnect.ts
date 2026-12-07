@@ -78,14 +78,11 @@ export function connectInteractiveView(options: {
         !connection.offline &&
         session.runtime === runtime &&
         options.session() === session
-      void notifyResumedApprovalsInTui(
-        runtime,
-        session.id,
-        current,
-        host.addNotice,
-      ).then((id) => {
-        if (id && current()) options.setWaitingRun(id)
-      })
+      void notifyResumedApprovalsInTui(session, current, host.addNotice).then(
+        (id) => {
+          if (id && current()) options.setWaitingRun(id)
+        },
+      )
     },
     notice: (text) => host.addNotice(text),
     restoreDraft: ({ text, imageCount }, uncertain) => {
