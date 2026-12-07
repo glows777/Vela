@@ -650,7 +650,10 @@ test.skipIf(process.platform === 'win32')(
       const pane = launch(['--session', id], '')
       await pane.waitFor('1. North')
       await pane.waitFor('2. South')
-      pane.write('1\r')
+      const draftAt = pane.output().length
+      pane.write('1')
+      await pane.waitFor('1', draftAt)
+      pane.write('\r')
       const [rpc] = await Promise.allSettled([
         client.approvals.resolve({
           approvalId: wait!.id,
@@ -673,6 +676,114 @@ test.skipIf(process.platform === 'win32')(
       expect(model.calls).toHaveLength(3)
     } finally {
       await client.dispose()
+      await daemon.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a number drafted before a menu remains an ordinary reply',
+  async () => {
+    const question = 'Which route?'
+    const ask = fauxToolCall('wait_for_input', {
+      question,
+      options: [{ id: 'north', label: 'North' }],
+    })
+    const model = createFauxModel({
+      responses: [ask, fauxText(question), fauxText('Numeric prompt received')],
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stream = model.doStream.bind(model)
+    model.doStream = async (request) => {
+      entered.resolve()
+      await release.promise
+      return stream(request)
+    }
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: {},
+      defaultModel: model,
+      registerSignalHandlers: false,
+      enableLark: false,
+      enableWebhooks: false,
+    })
+    try {
+      const id = 'numeric-draft'
+      const pane = await openPane(id)
+      pane.write('Ask me\r')
+      await entered.promise
+      const from = pane.output().length
+      pane.write('1')
+      await pane.waitFor('1', from)
+      release.resolve()
+      await pane.waitFor('1. North')
+      pane.write('\r')
+      await pane.waitFor('Numeric prompt received')
+      const events = await daemon.runtime.events.list({ sessionId: id })
+      expect(
+        events
+          .filter((e) => e.type === 'approval_resolved')
+          .map((e) => [e.reason, e.optionId]),
+      ).toEqual([['1', undefined]])
+      expect(await daemon.runtime.approvals.list(id)).toEqual([])
+    } finally {
+      release.resolve()
+      await daemon.close()
+    }
+  },
+)
+
+test
+  .skipIf(process.platform === 'win32')
+  .each(['Esc', 'another client'] as const)(
+  'a new numeric prompt is ordinary text after %s closes the menu',
+  async (closer) => {
+    const question = 'Which route?'
+    const model = createFauxModel({
+      responses: [
+        fauxToolCall('wait_for_input', {
+          question,
+          options: [{ id: 'north', label: 'North' }],
+        }),
+        fauxText(question),
+        ...(closer === 'another client'
+          ? [fauxText('External decision received')]
+          : []),
+        fauxText('New numeric prompt received'),
+      ],
+    })
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: {},
+      defaultModel: model,
+      registerSignalHandlers: false,
+      enableLark: false,
+      enableWebhooks: false,
+    })
+    try {
+      const id = 'closed-menu'
+      const pane = await openPane(id)
+      pane.write('Ask me\r')
+      await pane.waitFor('1. North')
+      if (closer === 'Esc') {
+        pane.write('\x1b')
+        await pane.waitFor('Interrupted')
+      } else {
+        const [wait] = await daemon.runtime.approvals.list(id)
+        await daemon.runtime.approvals.resolve({
+          approvalId: wait!.id,
+          decision: 'approved',
+          optionId: 'north',
+        })
+        await pane.waitFor('External decision received')
+      }
+      const text = closer === 'Esc' ? '99' : '1'
+      pane.write(`${text}\r`)
+      await pane.waitFor('New numeric prompt received')
+      expect(model.calls.at(-1)?.lastUserText).toBe(text)
+      expect(await daemon.runtime.approvals.list(id)).toEqual([])
+    } finally {
       await daemon.close()
     }
   },

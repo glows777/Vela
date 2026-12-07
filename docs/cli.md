@@ -146,7 +146,7 @@ Text you send while the agent is running is a steering message: it is inserted a
 
 When a project has untrusted configuration, Vela asks once at startup whether to trust it. See [Project trust](settings.md#project-trust).
 
-When a session pauses for a question with choices, the editor shows a numbered list. Enter a number to select that choice, or type your own answer. A recommended choice is marked `(Recommended)`. If a number is out of range, enter one of the listed numbers. If another client already answered, check the current question before submitting again. For an open-ended question, a number is sent as ordinary text.
+When a session pauses for a question with choices, the editor shows a numbered list. Enter a number to select that choice, or type your own answer. A recommended choice is marked `(Recommended)`. If a number is out of range, enter one of the listed numbers. A number selects from the menu visible when you started typing. If that question has since closed, check the current question and enter a fresh answer. Numbers started before a menu appears, after it closes, or during an open-ended question are sent as ordinary text.
 
 ### Terminal session status
 

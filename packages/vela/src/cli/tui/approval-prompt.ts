@@ -286,32 +286,18 @@ export async function approvePendingCommand(
   }
 }
 
-type DisplayedQuestion = { approvalId: string; optionIds: string[] }
-const displayedQuestions = new WeakMap<CliSessionClient, DisplayedQuestion>()
-const draftQuestions = new WeakMap<CliSessionClient, DisplayedQuestion>()
-
-// A number being edited still refers to the menu visible when typing began.
-export function startQuestionDraft(session: CliSessionClient) {
-  const question = displayedQuestions.get(session)
-  if (question) draftQuestions.set(session, question)
-  else draftQuestions.delete(session)
-}
-
 export async function submitQuestionChoice(
   session: CliSessionClient,
   text: string,
   addNotice: InteractiveApprovalHost['addNotice'],
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const displayed = displayedQuestions.get(session)
-  const question = draftQuestions.get(session) ?? displayed
-  draftQuestions.delete(session)
-  if (!question) return false
-  if (!/^[+-]?\d+$/.test(text)) {
-    if (!text.startsWith('/') && !text.startsWith('!'))
-      displayedQuestions.delete(session)
-    return false
-  }
+  const question =
+    session.draftQuestion === undefined
+      ? session.displayedQuestion
+      : session.draftQuestion
+  session.draftQuestion = undefined
+  if (!question || !/^[+-]?\d+$/.test(text)) return false
   const id = question.optionIds[Number(text) - 1]
   if (!id) {
     addNotice(
@@ -331,16 +317,15 @@ export async function submitQuestionChoice(
       `Selected: ${cleanText(result.approval.decisionReason ?? id)}`,
       'dim',
     )
-    if (displayedQuestions.get(session) === question) {
-      displayedQuestions.delete(session)
-      if (!result.shouldWake) {
-        await notifyWaitingHumanInTui(
-          session,
-          result.approval.runId,
-          () => !signal?.aborted,
-          addNotice,
-        )
-      }
+    if (session.displayedQuestion === question)
+      session.displayedQuestion = undefined
+    if (!result.shouldWake) {
+      await notifyWaitingHumanInTui(
+        session,
+        result.approval.runId,
+        () => !signal?.aborted,
+        addNotice,
+      )
     }
   } catch (error) {
     if (signal?.aborted) return true
@@ -348,16 +333,16 @@ export async function submitQuestionChoice(
       `${errorMessage(error)}. Check the current question before replying.`,
       'warning',
     )
-    if (displayedQuestions.get(session) === question) {
+    if (session.displayedQuestion === question) {
       const pending = await session.runtime.approvals
         .list(session.id)
         .catch(() => undefined)
       if (
         pending &&
         !pending.some((item) => item.id === question.approvalId) &&
-        displayedQuestions.get(session) === question
+        session.displayedQuestion === question
       ) {
-        displayedQuestions.delete(session)
+        session.displayedQuestion = undefined
       }
     }
   }
@@ -372,14 +357,14 @@ function showQuestion(
   const options = storedQuestionOptions(item.input)
   const heading = `[Waiting for input] ${cleanText(item.summary, 240)}`
   if (!options) {
-    displayedQuestions.delete(session)
+    session.displayedQuestion = undefined
     addNotice(`${heading} (reply in the editor, or press Esc to cancel)`, 'dim')
     return
   }
-  displayedQuestions.set(session, {
+  session.displayedQuestion = {
     approvalId: item.id,
     optionIds: options.map((option) => option.id),
-  })
+  }
   const choices = options.map((option, index) => {
     const recommended = option.recommended ? ' (Recommended)' : ''
     const description = option.description

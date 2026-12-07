@@ -11,7 +11,6 @@ import {
   readClipboardText,
 } from '../clipboard.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
-import { startQuestionDraft } from './approval-prompt.ts'
 import { backgroundRunning } from './background.ts'
 import type { ChatLog } from './chat-log.ts'
 import { errorMessage } from './components.ts'
@@ -53,7 +52,8 @@ export function wireInteractiveKeys(
   let editing = false
   editor.onChange = (text) => {
     const session = host.getSession()
-    if (!editing && text && session) startQuestionDraft(session)
+    if (!editing && text && session)
+      session.draftQuestion = session.displayedQuestion ?? null
     editing = Boolean(text)
     editor.pauseSubmission(!!host.submissionPaused?.(), text)
     const next = text.trimStart().startsWith('!')
