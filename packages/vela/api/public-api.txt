@@ -451,6 +451,7 @@
     source: string
     wake: boolean
   interface DriverTerminalOutcome
+    assistantMessageId?: string | undefined
     replyText?: string | undefined
     silent?: boolean | undefined
     status: "completed"
@@ -470,6 +471,7 @@
     trigger: RunTrigger
     wakeSession?: ((sessionId: string) => void) | undefined
   interface DriverTurnResult
+    assistantMessageId?: string | undefined
     committedInTx?: boolean | undefined
     error?: string | undefined
     errorHint?: string | undefined

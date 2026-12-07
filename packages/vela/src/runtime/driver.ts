@@ -102,6 +102,8 @@ export interface DriverTerminalOutcome {
   status: 'completed'
   replyText?: string
   silent?: boolean
+  /** Persisted assistant message the terminal reply text belongs to, bound when the outbox row is created. */
+  assistantMessageId?: string
 }
 
 export interface DriverTurnRequest {
@@ -130,6 +132,8 @@ export interface DriverTurnResult {
   status: 'completed' | 'waiting_human' | 'stopped' | 'failed' | 'interrupted'
   replyText?: string
   silent?: boolean
+  /** Persisted assistant message `replyText` was committed as, bound when the outbox row is created. */
+  assistantMessageId?: string
   error?: string
   errorKind?: AgentErrorKind
   errorHint?: string

@@ -238,16 +238,41 @@ export interface DeliveryReceiptPersistence {
  */
 export function recordDeliveryOnAssistantMessageInTx(
   db: VelaDatabase,
-  input: { sessionId: string; runId: string; delivery: RuntimeMessageDelivery },
+  input: {
+    sessionId: string
+    runId: string
+    /**
+     * Assistant message the reply was committed as, bound when the outbox row was created.
+     * A resumed run keeps the same `runId`, so the run-level fallback alone can pick up a later
+     * message; an exact id always wins when present.
+     */
+    assistantMessageId?: string
+    delivery: RuntimeMessageDelivery
+  },
 ): DeliveryReceiptPersistence {
-  const row = db.get<{ id: string; details_json: string | null }>(
-    `SELECT id, details_json FROM vela_messages
-     WHERE session_id = ? AND run_id = ? AND kind = 'message' AND role = 'assistant'
-     ORDER BY seq DESC LIMIT 1`,
-    input.sessionId,
-    input.runId,
-  )
-  if (!row) return { persisted: false }
+  const row = input.assistantMessageId
+    ? db.get<{ id: string; details_json: string | null }>(
+        `SELECT id, details_json FROM vela_messages
+         WHERE session_id = ? AND id = ? AND kind = 'message' AND role = 'assistant'`,
+        input.sessionId,
+        input.assistantMessageId,
+      )
+    : db.get<{ id: string; details_json: string | null }>(
+        `SELECT id, details_json FROM vela_messages
+         WHERE session_id = ? AND run_id = ? AND kind = 'message' AND role = 'assistant'
+         ORDER BY seq DESC LIMIT 1`,
+        input.sessionId,
+        input.runId,
+      )
+  if (!row) {
+    return input.assistantMessageId
+      ? {
+          persisted: false,
+          messageId: input.assistantMessageId,
+          reason: `assistant message ${input.assistantMessageId} not found`,
+        }
+      : { persisted: false }
+  }
   let details: Record<string, unknown> = {}
   if (row.details_json) {
     let parsed: unknown

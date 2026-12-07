@@ -312,3 +312,85 @@ test('ambiguous legacy runs leave the external row unchanged', () => {
   expect(page.messages[0]?.content).toBe('channel text om_amb_1')
   expect(page.messages[1]?.content).toBe('channel text om_amb_2')
 })
+
+test('a delayed reply binds its receipt to the assistant message recorded on its own outbox row', async () => {
+  const database = openTestDb()
+  insertMessage(database, {
+    id: 'a-question',
+    seq: 1,
+    runId: 'r-shared',
+    role: 'assistant',
+    text: 'Which colour should I use?',
+  })
+  insertMessage(database, {
+    id: 'a-answer',
+    seq: 2,
+    runId: 'r-shared',
+    role: 'assistant',
+    text: 'Blue it is.',
+  })
+  const now = new Date().toISOString()
+  const insertReply = (
+    id: string,
+    text: string,
+    assistantMessageId: string,
+  ) => {
+    database.run(
+      `INSERT INTO outbox (
+         id, session_id, run_id, channel, external_chat_id, kind, payload_json,
+         status, attempt, created_at, updated_at
+       ) VALUES (?, 's-delivery', 'r-shared', 'lark', 'oc_group', 'reply', ?,
+         'pending', 0, ?, ?)`,
+      id,
+      JSON.stringify({ text, assistantMessageId }),
+      now,
+      now,
+    )
+  }
+  // Both replies belong to one run, as a suspended run and its resumed completion do.
+  insertReply('o-question', 'Which colour should I use?', 'a-question')
+  insertReply('o-answer', 'Blue it is.', 'a-answer')
+
+  let attempts = 0
+  const adapter: ChannelAdapter = {
+    name: 'lark',
+    async start() {},
+    async stop() {},
+    async deliver() {
+      attempts++
+      if (attempts === 1) throw new Error('Lark is briefly unavailable')
+      return {
+        externalMessageId: attempts === 2 ? 'om_question' : 'om_answer',
+      }
+    },
+  }
+  const outbox = new OutboxDispatcher(database, () => adapter)
+
+  const first = await outbox.flushOnce()
+  expect(first.delivered).toBe(0)
+  expect(attempts).toBe(1)
+  // The retry becomes due after the backoff; both queued replies deliver in one pass.
+  const deadline = Date.now() + 5_000
+  while (Date.now() < deadline) {
+    const res = await outbox.flushOnce()
+    if (res.delivered === 2) break
+    await Bun.sleep(50)
+  }
+  expect(attempts).toBe(3)
+
+  // The write path must persist each receipt on the message its own row recorded; the read-side
+  // legacy fallback would otherwise hide a missing receipt behind a synthesized one.
+  const detailsOf = (id: string) =>
+    JSON.parse(
+      database.get<{ details_json: string }>(
+        'SELECT details_json FROM vela_messages WHERE id = ?',
+        id,
+      )!.details_json,
+    ) as { delivery?: RuntimeMessageDelivery }
+  expect(detailsOf('a-question').delivery?.externalMessageId).toBe(
+    'om_question',
+  )
+  expect(detailsOf('a-question').delivery?.outboxId).toBe('o-question')
+  expect(detailsOf('a-answer').delivery?.externalMessageId).toBe('om_answer')
+  expect(detailsOf('a-answer').delivery?.outboxId).toBe('o-answer')
+})

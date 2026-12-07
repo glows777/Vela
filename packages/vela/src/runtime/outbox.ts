@@ -135,6 +135,8 @@ export interface OutboxRecord {
     isRoutine?: boolean
     isHandoff?: boolean
     files?: { path: string; name?: string; mimeType?: string }[]
+    /** Persisted assistant message this reply was committed as, bound at enqueue time. */
+    assistantMessageId?: string
   }
   status: OutboxStatus
   attempt: number
@@ -164,6 +166,12 @@ export interface EnqueueOutboxInput {
   isRoutine?: boolean
   isHandoff?: boolean
   files?: { path: string; name?: string; mimeType?: string }[]
+  /**
+   * Persisted assistant message the reply text was committed as. Bound when the row is created so
+   * a delayed delivery writes its receipt to that message, even when a resumed run of the same
+   * `runId` has since committed another one.
+   */
+  assistantMessageId?: string
 }
 
 type OutboxRow = {
@@ -252,6 +260,9 @@ export function enqueueOutboxInTx(
     ...(input.isRoutine ? { isRoutine: true } : {}),
     ...(input.isHandoff ? { isHandoff: true } : {}),
     ...(input.files?.length ? { files: input.files } : {}),
+    ...(input.assistantMessageId
+      ? { assistantMessageId: input.assistantMessageId }
+      : {}),
   }
   db.run(
     `INSERT INTO outbox (
@@ -598,6 +609,9 @@ export class OutboxDispatcher {
               const recorded = recordDeliveryOnAssistantMessageInTx(this.db, {
                 sessionId: row.sessionId,
                 runId: row.runId,
+                ...(row.payload.assistantMessageId
+                  ? { assistantMessageId: row.payload.assistantMessageId }
+                  : {}),
                 delivery: {
                   channel: row.channel,
                   externalChatId: row.externalChatId,
