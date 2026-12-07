@@ -1164,80 +1164,47 @@ test('a Lark history refresh strips a committed tail only when the read brought 
   expect(arrived.streams?.[sessionId]?.text).toBe('I checked the setting.')
 })
 
-test('a Lark row that lands before its commit frame is not drawn live twice', () => {
-  const sessionId = 'lark-race'
-  const row: Message = {
-    id: 'lk-race-1',
+test('a window that attaches mid-run still streams a fresh repeat of an earlier row (#625)', () => {
+  const sessionId = 'lark-attach'
+  // An earlier step of the same run is already in history, committed before this window attached.
+  const earlier: Message = {
+    id: 'lk-attach-1',
     sessionId,
     role: 'assistant',
-    runId: 'r-race',
-    text: 'Group answer after cancel.',
-    createdAt: '2026-12-07T06:13:51.449Z',
+    text: 'Status:',
+    createdAt: '2026-12-07T06:00:00.000Z',
   }
-  const commit = (streams: Record<string, LiveStreamState>) =>
-    applyStreamEvent({
-      streams,
-      messages: {},
-      channel: 'lark',
-      event: {
-        type: 'message_committed',
-        sessionId,
-        runId: 'r-race',
-        messageId: 'lk-race-1',
-        role: 'assistant',
-        text: 'Group answer after cancel.',
-      },
-    })
-
-  // The group's history read lands the committed row before the commit frame reaches the window.
-  // The live copy is that same step, so the page must draw the row alone.
-  const streamed = applyStreamEvent({
+  // `run_started(reset)` from hydration starts an empty stream; the replay carries no text, so the
+  // next delta is genuinely new output even though it repeats the earlier row word for word.
+  let snapshot: Partial<Snapshot> = applyStreamEvent({
     streams: {},
     messages: {},
     channel: 'lark',
     event: {
-      type: 'text_delta',
+      type: 'run_started',
       sessionId,
-      runId: 'r-race',
-      delta: 'Group answer after cancel.',
+      runId: 'r-attach',
+      reset: true,
     },
   })
-  expect(streamed.streams[sessionId]?.text).toBe('Group answer after cancel.')
-  expect(visibleStream(streamed.streams, sessionId, [row])?.text).toBe('')
-
-  // The commit frame then trims the live copy.
-  const committed = commit(streamed.streams)
-  expect(committed.streams[sessionId]?.text).toBe('')
-
-  // A step streamed after a commit is fresh, even when it repeats the committed words (#625).
+  snapshot = applyStreamEvent({
+    streams: snapshot.streams ?? {},
+    messages: {},
+    channel: 'lark',
+    event: { type: 'replay_end', sessionId, runId: 'r-attach' },
+  })
   const fresh = applyStreamEvent({
-    streams: committed.streams,
+    streams: snapshot.streams ?? {},
     messages: {},
     channel: 'lark',
     event: {
       type: 'text_delta',
       sessionId,
-      runId: 'r-race',
-      delta: 'Group answer after cancel.',
+      runId: 'r-attach',
+      delta: 'Status:',
     },
   })
-  expect(visibleStream(fresh.streams, sessionId, [row])?.text).toBe(
-    'Group answer after cancel.',
-  )
-
-  // A different run's identical row says nothing about this step.
-  const otherRun = applyStreamEvent({
-    streams: {},
-    messages: {},
-    channel: 'lark',
-    event: {
-      type: 'text_delta',
-      sessionId,
-      runId: 'r-next',
-      delta: 'Group answer after cancel.',
-    },
-  })
-  expect(visibleStream(otherRun.streams, sessionId, [row])?.text).toBe(
-    'Group answer after cancel.',
+  expect(visibleStream(fresh.streams, sessionId, [earlier])?.text).toBe(
+    'Status:',
   )
 })

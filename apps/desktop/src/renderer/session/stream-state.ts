@@ -24,12 +24,6 @@ export type LiveStreamState = {
    * nothing here applies, so a later step that repeats the same words is never touched.
    */
   replayed?: string
-  /**
-   * Assistant steps this run already committed in this window. A Lark reply can reach the group's
-   * history before its own commit frame arrives, so a live copy that matches a committed row of
-   * the same run is that step until a commit is seen for it; after one, new text is a fresh step.
-   */
-  committedSteps?: number
 }
 
 /** Every persisted client token on a message, including batched input IDs. */
@@ -449,7 +443,6 @@ export function applyStreamEvent(params: {
                 : cur.text,
               textStepCommitted: event.text ? false : Boolean(cur.text),
               thinkingStepCommitted: Boolean(cur.thinking),
-              committedSteps: (cur.committedSteps ?? 0) + 1,
               // Any assistant commit means the step on screen became a message; what streams
               // next is fresh even when it repeats the replayed words.
               replayed: undefined,
@@ -491,22 +484,6 @@ export function visibleStream(
   const replayed = cur.replayed?.trim()
   if (replayed && text === replayed && committed.includes(replayed))
     return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
-
-  // A Lark reply reaches the group's history before its own commit frame reaches this window: the
-  // history read publishes the committed row, then the commit event trims the live copy. Until this
-  // run has committed a step here, a live step that exactly matches a committed row of the same run
-  // is that step, so drawing it would show the answer twice. Text streamed after a commit is a new
-  // step and stays visible even when it repeats the words (#625).
-  if (!cur.committedSteps) {
-    const sameStep = messages.some(
-      (message) =>
-        message.role === 'assistant' &&
-        message.runId === cur.runId &&
-        message.text.trim() === text,
-    )
-    if (sameStep)
-      return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
-  }
   return cur
 }
 
