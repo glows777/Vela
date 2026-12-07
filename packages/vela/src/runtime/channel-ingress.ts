@@ -422,6 +422,7 @@ export async function ingestChannelMessageInRuntime(params: {
       inlineOnly?: boolean
     }> = []
     const pendingBlobClaims: string[] = []
+    const createdBlobIds: string[] = []
     let inserted = false
     try {
       for (const att of msg.attachments ?? []) {
@@ -456,6 +457,7 @@ export async function ingestChannelMessageInRuntime(params: {
           mimeType: att.mimeType,
           bytes,
         })
+        createdBlobIds.push(blob.id)
         attachments.push({
           blobId: blob.id,
           name: att.name,
@@ -549,7 +551,7 @@ export async function ingestChannelMessageInRuntime(params: {
         if (enqueued.inserted && wake && !passive && eventBus) {
           resolveWaitForInputOnUserReplyInTx(db, eventBus, {
             sessionId: session.id,
-            replyText: msg.text,
+            replyText: msg.rawText ?? msg.text,
             decidedBy: msg.senderName,
           })
         }
@@ -580,9 +582,9 @@ export async function ingestChannelMessageInRuntime(params: {
             reason: 'duplicate',
           }
     } finally {
-      if (!inserted && attachments.length > 0) {
-        for (const att of attachments) {
-          await blobs.deleteBlob(att.blobId).catch(() => {})
+      if (!inserted && createdBlobIds.length > 0) {
+        for (const blobId of createdBlobIds) {
+          await blobs.deleteBlob(blobId).catch(() => {})
         }
       }
     }
