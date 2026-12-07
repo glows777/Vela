@@ -1408,3 +1408,46 @@ test('a message_committed stream frame carries the delta cursor it covers', () =
   )
   expect(delta).toMatchObject({ value: { type: 'text_delta', seq: 7 } })
 })
+
+test('a commit frame that lands before its row leaves the row alone on screen', () => {
+  const sessionId = 'lark-pair'
+  // The pairing Liam asked for: commit frame (with its cursor) → row in `messages` → nothing live.
+  const committed = applyStreamEvent({
+    streams: {
+      [sessionId]: {
+        channel: 'lark',
+        runId: 'r-pair',
+        text: 'Group answer after cancel.',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+        textChunks: [
+          { seq: 4, end: 'Group answer '.length },
+          { seq: 5, end: 'Group answer after cancel.'.length },
+        ],
+      },
+    },
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'message_committed',
+      sessionId,
+      runId: 'r-pair',
+      messageId: 'lk-pair-1',
+      role: 'assistant',
+      text: 'Group answer after cancel.',
+      deltaSeq: 5,
+    },
+  })
+  const row: Message = {
+    id: 'lk-pair-1',
+    sessionId,
+    role: 'assistant',
+    text: 'Group answer after cancel.',
+    createdAt: '2026-12-07T08:20:00.000Z',
+  }
+  expect(visibleStream(committed.streams, sessionId, [row])?.text).toBe('')
+  expect(
+    visibleStream(committed.streams, sessionId, [row])?.tools ?? [],
+  ).toEqual([])
+})

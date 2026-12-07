@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
 import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
 import { RuntimeEventBus } from '../../../src/runtime/event-bus.ts'
-import type { StreamDeltaEvent } from '../../../src/runtime/events.ts'
+import type {
+  RuntimeEvent,
+  StreamDeltaEvent,
+} from '../../../src/runtime/events.ts'
 
 let db: VelaDatabase | undefined
 
@@ -138,6 +141,8 @@ test('a live commit carries the step cursor it covers, and replay never does', (
     delta: ' after cancel.',
   })
 
+  const received: RuntimeEvent[] = []
+  const off = bus.subscribeEvents((event) => received.push(event))
   const committed = bus.append({
     sessionId,
     projectId: null,
@@ -152,6 +157,11 @@ test('a live commit carries the step cursor it covers, and replay never does', (
   expect(committed.type).toBe('message_committed')
   expect(committed.type === 'message_committed' && committed.deltaSeq).toBe(2)
   expect(bus.lastDeltaSeq(sessionId)).toBe(2)
+  // Subscribers — what the daemon forwards and Desktop consumes — must get the stamped event too.
+  const delivered = received.at(-1)
+  expect(delivered?.type).toBe('message_committed')
+  expect(delivered?.type === 'message_committed' && delivered.deltaSeq).toBe(2)
+  off()
 
   // The cursor is live-only: a replay from the database has no deltaSeq, because a persisted
   // number would be another process's cursor.

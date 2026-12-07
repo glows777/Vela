@@ -260,6 +260,26 @@ export function createReconnectableEventCatchUp(options?: {
   }
 }
 
+/**
+ * The stream frame a Lark commit must publish *before* the session refresh that can drive a
+ * history read. The daemon broadcasts a step's deltas before the commit it appends, and the
+ * dispatcher drops the session's queued delta bucket when that durable event arrives, so a
+ * commit-first publish leaves no delta of the committed step that could repaint it afterwards.
+ *
+ * Returns `undefined` for anything else: a Local commit is published with its message, a tool or
+ * user commit names no live step, and an unknown channel cannot be routed to the renderer yet.
+ */
+export function commitFrameBeforeRefresh(
+  event: RuntimeEvent,
+  knownChannel: (sessionId: string) => 'local' | 'lark' | undefined,
+): Event | undefined {
+  if (event.type !== 'message_committed') return undefined
+  if (event.message.role !== 'assistant') return undefined
+  if (knownChannel(event.sessionId) !== 'lark') return undefined
+  const value = mapStreamRuntimeEvent(event)
+  return value ? { type: 'stream', channel: 'lark', value } : undefined
+}
+
 export function mapThreadUpdatedEvent(
   event: Extract<RuntimeEvent, { type: 'thread_updated' }>,
   chatId: string | null,

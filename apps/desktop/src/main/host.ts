@@ -44,6 +44,7 @@ import {
   safeUserDataDir,
 } from './runtime-connection.ts'
 import {
+  commitFrameBeforeRefresh,
   createReconnectableEventCatchUp,
   mapThreadUpdatedEvent,
   publishDesktopRuntimeEvent,
@@ -62,7 +63,6 @@ import {
 import {
   createSessionStreamDispatcher,
   isLarkChannelEnabled as isLarkEnabled,
-  mapStreamRuntimeEvent,
   type SessionStreamDispatcher,
 } from './runtime-stream.ts'
 
@@ -232,18 +232,16 @@ export async function startHost(): Promise<DesktopHostController> {
               // A commit names the step it covers. Publish that frame before the session refresh
               // below: the refresh can make the history read that carries the same reply, and a
               // row drawn first would sit beside its own live copy until this frame trims it.
-              let streamPublished = false
-              if (
-                event.type === 'message_committed' &&
-                event.message.role === 'assistant' &&
-                knownChannel.get(event.sessionId) === 'lark'
-              ) {
-                const frame = mapStreamRuntimeEvent(event)
-                if (frame) {
-                  publish({ type: 'stream', channel: 'lark', value: frame })
-                  streamPublished = true
-                }
-              }
+              //
+              // The daemon broadcasts a step's deltas before it appends the commit, and the
+              // dispatcher drops the session's queued delta bucket when the durable event arrives,
+              // so a commit-first publish leaves no delta of the committed step behind to repaint
+              // it afterwards; a later delta is genuinely a new step.
+              const earlyFrame = commitFrameBeforeRefresh(event, (sessionId) =>
+                knownChannel.get(sessionId),
+              )
+              if (earlyFrame) publish(earlyFrame)
+              const streamPublished = Boolean(earlyFrame)
               if (event.type === 'session_reset') {
                 evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)

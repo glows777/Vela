@@ -46,6 +46,11 @@ export function appendDurableEvent(
   db: VelaDatabase,
   input: EventInput,
   beforePublish?: () => void,
+  /**
+   * Optional live-only decoration applied before the event is published and returned. Used for
+   * values that must reach subscribers but must never be persisted (e.g. a process-local cursor).
+   */
+  decorate?: (event: RuntimeEvent) => RuntimeEvent,
 ): RuntimeEvent {
   const createdAt = new Date().toISOString()
   const payloadJson = JSON.stringify(input.payload)
@@ -71,11 +76,12 @@ export function appendDurableEvent(
     projectId: input.projectId,
     timestamp: createdAt,
   }
+  const published = decorate ? decorate(event) : event
   db.afterCommit(() => {
     beforePublish?.()
     for (const listener of [...(durableListeners.get(db) ?? [])]) {
       try {
-        const maybePromise = listener(event) as unknown
+        const maybePromise = listener(published) as unknown
         if (
           maybePromise &&
           typeof (maybePromise as PromiseLike<unknown>).then === 'function'
@@ -85,7 +91,7 @@ export function appendDurableEvent(
       } catch {}
     }
   })
-  return event
+  return published
 }
 
 /**
@@ -108,24 +114,31 @@ export class RuntimeEventBus {
   constructor(private readonly db: VelaDatabase) {}
 
   append(input: EventInput): RuntimeEvent {
-    const event = appendDurableEvent(this.db, input, () => {
-      if (
-        input.payload.type === 'message_committed' ||
-        input.payload.type === 'tool_finished'
-      ) {
-        this.activeDeltaBuffer.delete(input.sessionId)
-      }
-    })
-    if (event.type === 'message_committed') {
-      const deltaSeq = this.lastDeltaSeq(input.sessionId)
-      if (deltaSeq > 0) {
-        // Live-only stamp on the published object: `appendDurableEvent` already serialized the
-        // payload, so this never reaches `events.payload_json`. A replayed commit carries no
-        // cursor because a persisted delta `seq` would belong to a different process.
-        return { ...event, deltaSeq }
-      }
-    }
-    return event
+    // Read synchronously, before appending: the stamp must be the last delta the step emitted, and
+    // it has to be applied to the object subscribers receive, not only to this call's return value.
+    const deltaSeq =
+      input.payload.type === 'message_committed'
+        ? this.lastDeltaSeq(input.sessionId)
+        : 0
+    return appendDurableEvent(
+      this.db,
+      input,
+      () => {
+        if (
+          input.payload.type === 'message_committed' ||
+          input.payload.type === 'tool_finished'
+        ) {
+          this.activeDeltaBuffer.delete(input.sessionId)
+        }
+      },
+      // Live-only stamp: `appendDurableEvent` serialized the payload before this runs, so it never
+      // reaches `events.payload_json`. A replayed commit carries no cursor because a persisted
+      // delta `seq` would belong to a different process.
+      deltaSeq > 0
+        ? (event) =>
+            event.type === 'message_committed' ? { ...event, deltaSeq } : event
+        : undefined,
+    )
   }
 
   /** Highest in-memory delta cursor emitted for a session in this daemon process (0 if none). */
