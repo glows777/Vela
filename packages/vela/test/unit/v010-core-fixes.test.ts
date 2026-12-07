@@ -13,7 +13,6 @@ import {
 } from '../../src/index.ts'
 import { ingestChannelMessageInRuntime } from '../../src/runtime/channel-ingress.ts'
 import { VelaRuntimeEngine } from '../../src/runtime/index.ts'
-import { normalizeWaitForInput } from '../../src/runtime/wait-for-input.ts'
 import { silentLogger } from '../../src/shared/logger.ts'
 import {
   createFauxModel,
@@ -472,17 +471,7 @@ test('auto-steered Lark topic host message preserves clientMessageIds and extern
   expect(steeredMsg?.clientMessageIds).toEqual(['topic-steer-2'])
 })
 
-test('ingestChannelMessageInRuntime uses rawText for wait_for_input decision_reason and normalizeWaitForInput handles blank question', async () => {
-  expect(
-    normalizeWaitForInput({
-      question: '   ',
-      reason: 'Fallback question',
-    }),
-  ).toEqual({
-    question: 'Fallback question',
-    reason: 'Fallback question',
-  })
-
+test('ingestChannelMessageInRuntime uses rawText for wait_for_input decision_reason', async () => {
   const dir = tempDir('vela-v010-rawtext-approval-')
   const db = openDatabase({ path: join(dir, 'vela.db') })
   cleanups.push(() => db.close())

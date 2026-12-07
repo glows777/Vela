@@ -23,7 +23,7 @@ export const waitForInputSchema = z
 export type WaitForInput = z.infer<typeof waitForInputSchema>
 
 export function normalizeWaitForInput(input: WaitForInput) {
-  const question = input.question?.trim() || input.reason?.trim()
+  const question = (input.question ?? input.reason)?.trim()
   if (!question || question.length > 2000) {
     throw new Error('Supply a question (or reason) of 1 to 2000 characters')
   }
