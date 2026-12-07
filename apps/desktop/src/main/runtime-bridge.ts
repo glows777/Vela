@@ -540,6 +540,7 @@ export async function submitDesktopMessage(
     const res = await runtime.prompt(session.id, {
       text,
       attachments,
+      ...(msg.clientMessageId ? { clientMessageId: msg.clientMessageId } : {}),
       dedupeKey: msg.clientMessageId,
       source: 'user',
       metadata: resolvedProjectId ? { projectId: resolvedProjectId } : {},
@@ -561,6 +562,9 @@ export async function submitDesktopMessage(
       chatId: input.chatId,
       text: input.text,
       author: larkAuthor,
+      ...(input.clientMessageId
+        ? { clientMessageId: input.clientMessageId }
+        : {}),
       ...('newTopic' in input
         ? { newTopic: input.newTopic }
         : { sessionId: input.sessionId }),

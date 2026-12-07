@@ -3198,6 +3198,37 @@ const m3Pr1Journey = async (page: Page) => {
   assert.equal(trayAfter.waitingCount, 0)
   assert.equal(trayAfter.status, trayAfter.errorCount > 0 ? 'error' : 'idle')
 
+  // Verify durable clientMessageId survives full renderer reload with zero duplication.
+  const quickSessionId = await page.evaluate(async () => {
+    const quickSessions = await window.vela.sessions('local', 'quick')
+    const found = quickSessions.find(
+      (item) => item.task === 'Check database choice' || item.hasActivity,
+    )
+    return found?.sessionId
+  })
+  assert.ok(quickSessionId, 'Quick chat session exists for reload check')
+  await page.reload()
+  await sidebar.getByRole('button', { name: 'Quick chat', exact: true }).click()
+  await page
+    .getByText('Confirmed Postgres for the schema.', { exact: true })
+    .waitFor({ timeout: 30_000 })
+  assert.equal(
+    await page.getByText('Check database choice', { exact: true }).count(),
+    1,
+    'Reloaded Quick chat renders user message once',
+  )
+  const persistedCidCount = await page.evaluate(async (sid) => {
+    const res = await window.vela.messages({ sessionId: sid, limit: 20 })
+    const userMsg = res.messages.find(
+      (msg) => msg.role === 'user' && msg.text === 'Check database choice',
+    )
+    return userMsg?.clientMessageIds?.length ?? 0
+  }, quickSessionId!)
+  assert.ok(
+    persistedCidCount >= 1,
+    'User message preserves durable clientMessageIds after reload',
+  )
+
   await page.getByRole('button', { name: 'Delete session' }).click()
   await clickThatCloses(
     page
@@ -3794,6 +3825,24 @@ async function larkJourneys() {
         { text: 'The unopened topic received its answer.' },
         // A Local question in the same window.
         { text: 'Local answer in the same window.' },
+        // Bidirectional Desktop <-> Lark decision card sync (patchCard).
+        {
+          toolCalls: [
+            {
+              name: 'wait_for_input',
+              input: {
+                question: 'Ready to ship the release build?',
+                reason: 'Needs owner sign-off across Lark & Desktop.',
+                options: [
+                  { id: 'ship', label: 'Ship now', recommended: true },
+                  { id: 'hold', label: 'Hold' },
+                ],
+              },
+            },
+          ],
+        },
+        { text: 'Ready to ship the release build?' },
+        { text: 'Shipping the release build now.' },
       ],
       generate: Array.from({ length: 20 }, () => ({
         text: 'Compacted history',
@@ -4729,6 +4778,79 @@ async function larkJourneys() {
     await themes(page, 'lark-journey-switch')
     checks.push(
       'Moving between a Lark project, a Local project and their sessions works in one running app, with Lark still on.',
+    )
+
+    // Verify Desktop ApprovalCard resolution triggers real Lark patchCard with decidedBy="Vela app".
+    const waitForCardEntry = async (
+      predicate: (entry: { op: string; card: unknown }) => boolean,
+    ) => {
+      const deadline = Date.now() + 15_000
+      while (Date.now() < deadline) {
+        const raw = await readFile(
+          resolve(larkDir, 'cards.jsonl'),
+          'utf8',
+        ).catch(() => '')
+        const lines = raw.split('\n').filter((line) => line.trim() !== '')
+        for (const line of lines) {
+          const parsed = JSON.parse(line) as { op: string; card: unknown }
+          if (predicate(parsed)) return parsed
+        }
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      throw new Error('Timed out waiting for matching fake Lark card log entry')
+    }
+
+    await page.getByRole('button', { name: 'Home', exact: true }).click()
+    await pick(
+      page,
+      page.getByRole('combobox', { name: 'Project', exact: true }),
+      'Vela dev · Lark',
+    )
+    await sendIn(page, 'Message Vela', 'Release sign-off check')
+    await page.getByRole('heading', { name: 'Vela dev', exact: true }).waitFor()
+    const showSessions = page.getByRole('button', {
+      name: 'Show sessions',
+      exact: true,
+    })
+    if (await showSessions.isVisible()) {
+      await showSessions.click()
+    }
+    await panel.waitFor()
+    const signoffTopic = panel.getByRole('button', {
+      name: /Release sign-off check/,
+    })
+    await signoffTopic.waitFor({ timeout: 30_000 })
+    await signoffTopic.click()
+    const larkCard = page.getByRole('region', { name: 'Question from Vela' })
+    await larkCard.waitFor({ timeout: 30_000 })
+    await page
+      .getByText('Ready to ship the release build?', { exact: true })
+      .waitFor()
+    await larkCard.getByRole('button', { name: /Ship now/ }).waitFor()
+    await waitForCardEntry(
+      (entry) =>
+        entry.op === 'sendCard' &&
+        JSON.stringify(entry.card).includes('Ship now'),
+    )
+    const larkTrayWaiting = await page.evaluate(() => window.vela.trayState())
+    assert.equal(larkTrayWaiting.status, 'waiting')
+    assert.equal(larkTrayWaiting.larkEnabled, true)
+    assert.ok(larkTrayWaiting.waitingCount >= 1)
+
+    await larkCard.getByRole('button', { name: /Ship now/ }).click()
+    await page
+      .getByText('Shipping the release build now.', { exact: true })
+      .waitFor({ timeout: 30_000 })
+    await larkCard.waitFor({ state: 'detached' })
+    const larkTrayCleared = await page.evaluate(() => window.vela.trayState())
+    assert.equal(larkTrayCleared.waitingCount, 0)
+    await waitForCardEntry((entry) => {
+      if (entry.op !== 'patchCard') return false
+      const serialized = JSON.stringify(entry.card)
+      return serialized.includes('Vela app') && serialized.includes('Ship now')
+    })
+    checks.push(
+      'Resolving a structured wait_for_input card in Desktop patches the corresponding Lark interactive card (patchCard) with Vela app.',
     )
   } finally {
     await lark.close()
