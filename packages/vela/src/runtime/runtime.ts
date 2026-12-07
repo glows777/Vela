@@ -156,6 +156,7 @@ export class VelaRuntimeEngine {
           chatId: info.externalChatId,
           ...(info.threadId ? { sessionId: info.sessionId } : {}),
         }),
+      this.logger,
     )
     this.timers = new TimerScheduler(
       this.db,
@@ -267,7 +268,6 @@ export class VelaRuntimeEngine {
       void this.wakeDeferredAndFlushOutbox()
     }
   }
-
   listChannelChats(channel: string): Promise<ChannelChatInfo[]> {
     if (!this.isChannelEnabled(channel)) return Promise.resolve([])
     return this.readyChannel(channel)?.listChats?.() ?? Promise.resolve([])

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
+import type { VelaLogger } from '../shared/logger.ts'
 import type { ChannelAdapter, ChannelOutboundMessage } from './channels.ts'
 import { isOwnerLive, PROCESS_OWNER_PREFIX } from './driver.ts'
 import { recordDeliveryOnAssistantMessageInTx } from './messages.ts'
@@ -297,6 +298,7 @@ export class OutboxDispatcher {
       sessionId: string
       threadId?: string | null
     }) => void,
+    private readonly logger?: VelaLogger,
   ) {}
 
   recoverStaleSending(excludeChannels?: ReadonlySet<string>): number {
@@ -560,6 +562,7 @@ export class OutboxDispatcher {
             )
           }
           const sentAt = new Date().toISOString()
+          let receiptFailure: { messageId: string; reason: string } | undefined
           const applied = this.db.transaction(() => {
             const leaseRow = this.db.get<{ value_json: string }>(
               'SELECT value_json FROM kv_meta WHERE key = ?',
@@ -592,7 +595,7 @@ export class OutboxDispatcher {
               row.runId &&
               result.externalMessageId
             ) {
-              recordDeliveryOnAssistantMessageInTx(this.db, {
+              const recorded = recordDeliveryOnAssistantMessageInTx(this.db, {
                 sessionId: row.sessionId,
                 runId: row.runId,
                 delivery: {
@@ -603,6 +606,16 @@ export class OutboxDispatcher {
                   sentAt,
                 },
               })
+              if (
+                !recorded.persisted &&
+                recorded.messageId &&
+                recorded.reason
+              ) {
+                receiptFailure = {
+                  messageId: recorded.messageId,
+                  reason: recorded.reason,
+                }
+              }
             }
             if (
               updated.changes === 1 &&
@@ -621,6 +634,13 @@ export class OutboxDispatcher {
             return updated.changes === 1
           })
           if (applied) {
+            if (receiptFailure) {
+              // The delivery already happened; log after commit rather than throwing, which would
+              // retry a reply that reached the channel and duplicate the external post.
+              this.logger?.error(
+                `[outbox] delivery receipt for assistant message ${receiptFailure.messageId} was not persisted (session ${row.sessionId}, run ${row.runId ?? 'none'}, external ${result.externalMessageId ?? 'none'}): ${receiptFailure.reason}`,
+              )
+            }
             delivered++
             adapter.onDeliverySettled?.({
               outboxId: row.id,
