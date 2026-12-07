@@ -100,6 +100,7 @@ export function toDesktopSession(
     ...(ownership.channel === 'local' && session.kind === 'hub'
       ? { isHub: true }
       : {}),
+    ...(session.archived ? { archived: true } : {}),
     ...(session.location ? { location: session.location } : {}),
     task: session.name?.trim() || fallbackTask || '',
     state: mapSessionState(session, status, lastRunStatus),
@@ -283,6 +284,82 @@ export async function renameDesktopSession(
   )
 }
 
+export async function setDesktopSessionArchived(
+  runtime: VelaRuntime,
+  input: { sessionId: string; archived: boolean },
+): Promise<Session | undefined> {
+  const checked = await requireLocalSession(runtime, input.sessionId)
+  if (checked.kind === 'hub') {
+    throw new Error('Cannot archive a project Main session')
+  }
+  const updated = await runtime.sessions.setArchived(checked.id, input.archived)
+  const ownership: SessionOwnership = updated.projectId
+    ? {
+        channel: 'local',
+        chatId: updated.projectId,
+        chatKind: 'direct',
+        projectId: updated.projectId,
+      }
+    : {
+        channel: 'local',
+        chatId: null,
+        chatKind: 'quick',
+        projectId: null,
+      }
+  const status = await runtime.sessions
+    .status(updated.id)
+    .catch(() => undefined)
+  const waitingApproval =
+    updated.state === 'waiting_human'
+      ? (await runtime.approvals.list(updated.id).catch(() => []))[0]
+      : undefined
+  const waitingRunId = !status?.activeRunId ? waitingApproval?.runId : undefined
+  const active = Boolean(status?.activeRunId || updated.state === 'running')
+  const summary = active
+    ? { status: 'running' }
+    : await fetchLastRunSummary(runtime, updated, { active: false })
+  return toDesktopSession(
+    updated,
+    ownership,
+    status,
+    undefined,
+    summary,
+    waitingRunId,
+    waitingApproval?.summary,
+  )
+}
+
+export async function ensureLocalProjectHub(
+  runtime: VelaRuntime,
+  input: { projectId: string },
+): Promise<LocalProject | undefined> {
+  const bindings = await runtime.bindings.list({ channel: 'lark' })
+  const project = await runtime.projects.get(input.projectId)
+  if (
+    !project ||
+    project.archived ||
+    getLarkProjectIds(bindings).has(project.id)
+  ) {
+    return undefined
+  }
+  const ensured = (await runtime.projects.ensureHub(project.id)) ?? project
+  const effectiveLocation =
+    ensured.defaultLocation ??
+    (ensured.cwd ? { environment: 'local', cwd: ensured.cwd } : undefined)
+  const effectiveCwd = effectiveLocation?.cwd ?? ensured.cwd ?? ''
+  return {
+    id: ensured.id,
+    channel: 'local' as const,
+    cwd: effectiveCwd,
+    ...(effectiveLocation ? { location: effectiveLocation } : {}),
+    ...((effectiveLocation?.environment ?? 'local') === 'local'
+      ? { checks: probeLocalProjectChecks(effectiveCwd) }
+      : {}),
+    ...(ensured.hubSessionId ? { hubSessionId: ensured.hubSessionId } : {}),
+    name: ensured.name,
+  }
+}
+
 export async function deleteDesktopSession(
   runtime: VelaRuntime,
   input: { sessionId: string },
@@ -335,17 +412,8 @@ export async function submitDesktopMessage(
         msg.sessionId,
         msg.projectId,
       )
-      if (checked.kind === 'hub') {
-        resolvedProjectId = checked.projectId ?? null
-        session = await runtime.sessions.create({
-          projectId: resolvedProjectId,
-          kind: 'work',
-          name: text.slice(0, 60),
-        })
-      } else {
-        session = checked
-        resolvedProjectId = session.projectId ?? null
-      }
+      session = checked
+      resolvedProjectId = session.projectId ?? null
     } else if (resolvedProjectId) {
       const bindings = await runtime.bindings.list({ channel: 'lark' })
       const project = await runtime.projects.get(resolvedProjectId)
@@ -356,16 +424,26 @@ export async function submitDesktopMessage(
       ) {
         throw new Error(`Unknown project ${resolvedProjectId}`)
       }
-      const existingSessions = await runtime.sessions.list({
-        projectId: project.id,
-        includeArchived: false,
-      })
-      session =
-        existingSessions.find((s) => s.kind !== 'hub') ??
-        (await runtime.sessions.create({
+      const ensured = project.hubSessionId
+        ? project
+        : ((await runtime.projects.ensureHub(project.id)) ?? project)
+      const hub = ensured.hubSessionId
+        ? await runtime.sessions.get(ensured.hubSessionId)
+        : undefined
+      if (hub && !hub.archived) {
+        session = hub
+      } else {
+        const existingSessions = await runtime.sessions.list({
           projectId: project.id,
-          kind: 'work',
-        }))
+          includeArchived: false,
+        })
+        session =
+          existingSessions.find((s) => s.kind !== 'hub') ??
+          (await runtime.sessions.create({
+            projectId: project.id,
+            kind: 'work',
+          }))
+      }
     } else {
       session = await runtime.sessions.create({
         projectId: null,
@@ -620,13 +698,17 @@ export async function openLocalDesktopProject(
     )
     const trimmedName = input.name?.trim()
     if (existing && existing.config?.cliImplicit !== true) {
-      const existingCwd = existing.cwd ?? canonicalCwd
+      const ensured = existing.hubSessionId
+        ? existing
+        : ((await runtime.projects.ensureHub(existing.id)) ?? existing)
+      const existingCwd = ensured.cwd ?? canonicalCwd
       return {
-        id: existing.id,
+        id: ensured.id,
         channel: 'local' as const,
         cwd: existingCwd,
         checks: probeLocalProjectChecks(existingCwd),
-        name: existing.name,
+        ...(ensured.hubSessionId ? { hubSessionId: ensured.hubSessionId } : {}),
+        name: ensured.name,
       }
     }
     const name =
@@ -634,7 +716,6 @@ export async function openLocalDesktopProject(
     const created = await runtime.projects.create({
       name,
       cwd: canonicalCwd,
-      hubSessionId: false,
     })
     const createdCwd = created.cwd ?? canonicalCwd
     return {
@@ -642,6 +723,7 @@ export async function openLocalDesktopProject(
       channel: 'local' as const,
       cwd: createdCwd,
       checks: probeLocalProjectChecks(createdCwd),
+      ...(created.hubSessionId ? { hubSessionId: created.hubSessionId } : {}),
       name: created.name,
     }
   })()

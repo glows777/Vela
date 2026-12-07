@@ -140,15 +140,60 @@ export function groupSessions(sessions: Session[]) {
   ].filter((group) => group.sessions.length > 0)
 }
 
+export function groupThreads(threads: readonly Session[]) {
+  const active = threads
+    .filter((session) => !session.archived)
+    .sort(newestFirst)
+  const resolved = threads
+    .filter((session) => session.archived === true)
+    .sort(newestFirst)
+  const activeGroups = [
+    {
+      label: 'Waiting on you',
+      sessions: active.filter((session) => session.state === 'waiting'),
+    },
+    {
+      label: 'Working',
+      sessions: active.filter(
+        (session) => session.state === 'running' || session.state === 'queued',
+      ),
+    },
+    {
+      label: 'Ready for review',
+      sessions: active.filter(
+        (session) => session.state === 'done' || session.state === 'stopped',
+      ),
+    },
+  ].filter((group) => group.sessions.length > 0)
+  return {
+    activeCount: active.length,
+    activeGroups,
+    resolved,
+  }
+}
+
 export function needsYou(snapshot: Snapshot): Session[] {
   return Object.values(snapshot.sessions)
-    .filter((session) => started(session) && session.state === 'waiting')
+    .filter(
+      (session) =>
+        started(session) && !session.archived && session.state === 'waiting',
+    )
     .sort(newestFirst)
 }
 
 export function recentSessions(snapshot: Snapshot): Session[] {
   return Object.values(snapshot.sessions)
-    .filter((session) => started(session) && session.state !== 'waiting')
+    .filter(
+      (session) =>
+        started(session) &&
+        !session.archived &&
+        session.state !== 'waiting' &&
+        !(
+          session.isHub &&
+          !session.task &&
+          (snapshot.messages[session.sessionId]?.length ?? 0) === 0
+        ),
+    )
     .sort(newestFirst)
 }
 

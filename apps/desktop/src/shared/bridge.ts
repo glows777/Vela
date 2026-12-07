@@ -24,6 +24,8 @@ export type Session = {
   isHub?: boolean
   /** Execution environment and working directory when present on the session. */
   location?: { environment: string; cwd: string }
+  /** Archived/resolved flag on Local Project child threads. */
+  archived?: boolean
   task: string
   state: 'running' | 'queued' | 'waiting' | 'done' | 'stopped'
   requester: { id: string; name: string }
@@ -48,6 +50,7 @@ export type LocalProject = {
   cwd: string
   location?: { environment: string; cwd: string }
   checks?: LocalProjectChecks
+  hubSessionId?: string
   name: string
 }
 
@@ -348,6 +351,7 @@ type LocalEvent = {
 } & (
   | { type: 'message'; data: Message }
   | { type: 'session'; data: Session }
+  | { type: 'session_deleted'; data: { sessionId: string } }
   | {
       type: 'reset'
       data: { reason: 'connected'; reload: ('sessions' | 'messages')[] }
@@ -394,6 +398,13 @@ export interface DesktopBridge {
     name: string
   }): Promise<Session | undefined>
   deleteSession(input: { sessionId: string }): Promise<boolean>
+  setSessionArchived(input: {
+    sessionId: string
+    archived: boolean
+  }): Promise<Session | undefined>
+  ensureProjectHub(input: {
+    projectId: string
+  }): Promise<LocalProject | undefined>
   connection(channel: string): Promise<Connection>
   submit(
     channel: string,
@@ -462,6 +473,11 @@ export type Request =
     }
   | { method: 'renameSession'; input: { sessionId: string; name: string } }
   | { method: 'deleteSession'; input: { sessionId: string } }
+  | {
+      method: 'setSessionArchived'
+      input: { sessionId: string; archived: boolean }
+    }
+  | { method: 'ensureProjectHub'; input: { projectId: string } }
   | { method: 'connection'; channel: string }
   | {
       method: 'submit'

@@ -10,15 +10,29 @@ import styles from './session-card.module.css'
  */
 export function SessionCard({
   session,
+  kind = 'topic',
+  active = false,
   onOpen,
 }: {
   session: Session
+  kind?: 'topic' | 'thread'
+  active?: boolean
   onOpen: () => void
 }) {
   const waiting = session.state === 'waiting' && session.waitingReason
   const when = formatShortTime(session.updatedAt)
+  const fallbackTitle = kind === 'thread' ? 'New thread' : 'New session'
+  const noun = kind === 'thread' ? 'Thread' : 'Session'
+  const actionLabel =
+    kind === 'thread'
+      ? waiting
+        ? 'Answer in thread'
+        : 'Open thread'
+      : waiting
+        ? 'Answer in the topic'
+        : 'Open topic'
   const name = [
-    'Session',
+    noun,
     session.task,
     stateWord[session.state],
     waiting ? session.waitingReason : undefined,
@@ -28,13 +42,20 @@ export function SessionCard({
   return (
     <button
       type="button"
-      className={[styles.card, waiting ? styles.waiting : ''].join(' ')}
+      className={[
+        styles.card,
+        waiting ? styles.waiting : '',
+        active ? styles.active : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      aria-current={active ? 'true' : undefined}
       aria-label={name}
       onClick={onOpen}
     >
       <span className={styles.head}>
         <StateMark state={session.state} />
-        <span className={styles.title}>{session.task || 'New session'}</span>
+        <span className={styles.title}>{session.task || fallbackTitle}</span>
         <span className={styles.pill} data-state={session.state}>
           {stateWord[session.state]}
         </span>
@@ -44,7 +65,7 @@ export function SessionCard({
       ) : null}
       <span className={styles.foot}>
         <span className={styles.action}>
-          {waiting ? 'Answer in the topic' : 'Open topic'}
+          {actionLabel}
           <ArrowRight size={13} aria-hidden="true" />
         </span>
         {when ? <span className={styles.time}>{when}</span> : null}

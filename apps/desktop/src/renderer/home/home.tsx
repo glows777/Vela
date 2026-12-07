@@ -144,7 +144,9 @@ export function Home({
                                     snapshot.settings?.homeDir,
                                   ),
                               owner ? projectTag(owner) : undefined,
-                              session.task || 'New session',
+                              session.isHub
+                                ? 'Main session'
+                                : session.task || 'New session',
                             ]
                               .filter(Boolean)
                               .join(' · ')}
@@ -203,7 +205,9 @@ export function Home({
                         <span className={styles.rowBody}>
                           <span className={styles.rowTop}>
                             <span className={styles.rowTitle}>
-                              {session.task || 'New session'}
+                              {session.isHub
+                                ? 'Main session'
+                                : session.task || 'New session'}
                             </span>
                             {when ? (
                               <span className={styles.time}>{when}</span>

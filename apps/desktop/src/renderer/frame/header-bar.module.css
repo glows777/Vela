@@ -22,6 +22,15 @@
   -webkit-app-region: no-drag;
 }
 
+.breadcrumb {
+  flex: none;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
 .tag {
   flex: none;
   display: inline-flex;

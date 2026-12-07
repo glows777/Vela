@@ -100,7 +100,7 @@ export function RoutineDialog({
               target: { chatId: project.id },
             }
             const children = sessions.flatMap((session): Place[] => {
-              if (session.isHub) return []
+              if (session.isHub || session.archived) return []
               if (project.channel === 'lark') {
                 return session.topic
                   ? [

@@ -20,7 +20,6 @@ import {
   loadSession,
   openLarkChat,
   renameSession,
-  sendInNewLocalSession,
   sendInSession,
   stop,
 } from '../store.ts'
@@ -44,8 +43,13 @@ export function SessionView({
   project,
   hint,
   emptyCopy,
+  emptyState,
+  afterMessages,
+  compact = false,
+  hideTitle = false,
+  backLabel = 'Back to group chat',
+  composerLabel,
   onBack,
-  onSessionCreated,
   onDeleted,
   onUpdateKey,
 }: {
@@ -55,8 +59,13 @@ export function SessionView({
   project?: Project
   hint?: ReactNode
   emptyCopy?: string
+  emptyState?: ReactNode
+  afterMessages?: ReactNode
+  compact?: boolean
+  hideTitle?: boolean
+  backLabel?: string
+  composerLabel?: string
   onBack?: () => void
-  onSessionCreated?: (sessionId: string) => void
   onDeleted?: () => void
   onUpdateKey?: () => void
 }) {
@@ -158,13 +167,13 @@ export function SessionView({
   }
 
   return (
-    <div className={styles.wrap}>
+    <div className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap}>
       <div className={styles.topbar}>
         <div className={styles.left}>
           {onBack ? (
             <button type="button" className={styles.back} onClick={onBack}>
               <ArrowLeft size={14} aria-hidden="true" />
-              Back to group chat
+              {backLabel}
             </button>
           ) : null}
           {renaming ? (
@@ -197,9 +206,11 @@ export function SessionView({
                 Save
               </Button>
             </form>
-          ) : (
-            <h3 className={styles.title}>{session.task || 'New session'}</h3>
-          )}
+          ) : !hideTitle ? (
+            <h3 className={styles.title}>
+              {session.isHub ? 'Main session' : session.task || 'New session'}
+            </h3>
+          ) : null}
           <p
             className={styles.state}
             data-state={session.state}
@@ -227,7 +238,7 @@ export function SessionView({
               Open the group in Lark
             </Button>
           ) : null}
-          {!lark && !renaming ? (
+          {!lark && !session.isHub && !renaming ? (
             <>
               <Button
                 type="button"
@@ -271,16 +282,24 @@ export function SessionView({
         place={`session:${session.sessionId}`}
         centered
       >
-        {messages.length === 0 && !activeFailure && !stream ? (
-          <p className={styles.empty}>
-            {emptyCopy ??
-              'Ask Vela anything here. Your conversation stays in this session.'}
-          </p>
+        {messages.length === 0 &&
+        !activeFailure &&
+        !stream &&
+        !afterMessages ? (
+          emptyState ? (
+            emptyState
+          ) : (
+            <p className={styles.empty}>
+              {emptyCopy ??
+                'Ask Vela anything here. Your conversation stays in this session.'}
+            </p>
+          )
         ) : (
           messages.map((message) => (
             <MessageView key={message.id} message={message} group={lark} />
           ))
         )}
+        {afterMessages}
         <LiveStreamTurn
           stream={stream}
           sessionId={session.sessionId}
@@ -294,7 +313,7 @@ export function SessionView({
             retrying={retrying}
             onUpdateKey={onUpdateKey}
             onRetry={
-              !running && !lark && !session.isHub && retryText
+              !running && !lark && retryText
                 ? () => {
                     if (retrying) return
                     const currentRunKey = retryRunKey
@@ -323,11 +342,12 @@ export function SessionView({
         <Composer
           key={session.sessionId}
           label={
-            lark
+            composerLabel ??
+            (lark
               ? 'Message Vela in this topic'
               : session.isHub
-                ? 'Message Vela in a new session'
-                : 'Message Vela'
+                ? 'Message Vela in this project'
+                : 'Message Vela')
           }
           draftKey={`session:${session.sessionId}`}
           running={running}
@@ -339,14 +359,6 @@ export function SessionView({
           }
           onSend={(text) => {
             setNotice('')
-            if (session.isHub && !lark) {
-              return sendInNewLocalSession(
-                session.projectId,
-                text,
-                (sessionId) => onSessionCreated?.(sessionId),
-                setNotice,
-              )
-            }
             return sendInSession(project, session, text, setNotice)
           }}
         />
