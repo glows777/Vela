@@ -467,3 +467,205 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
   hydDispatcher.dispose()
   orderDispatcher.dispose()
 })
+
+test('hydrateSession drops captured live frames at or below the buffered delta cursor', async () => {
+  const events: Event[] = []
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => events.push(event),
+  })
+
+  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const hydrating = dispatcher.hydrateSession(
+    's-cursor',
+    'r-cursor',
+    () =>
+      new Promise<StreamDeltaEvent[]>((resolve) => {
+        resolveBuffered = resolve
+      }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 5))
+
+  // Live frames overlap the buffer (seq 3) and continue past it (seq 4, 5).
+  dispatcher.enqueueDelta({
+    seq: 3,
+    type: 'text_delta',
+    sessionId: 's-cursor',
+    runId: 'r-cursor',
+    contentIndex: 0,
+    delta: 'lo',
+  })
+  dispatcher.enqueueDelta({
+    seq: 4,
+    type: 'text_delta',
+    sessionId: 's-cursor',
+    runId: 'r-cursor',
+    contentIndex: 0,
+    delta: ' world',
+  })
+  dispatcher.enqueueDelta({
+    seq: 5,
+    type: 'text_delta',
+    sessionId: 's-cursor',
+    runId: 'r-cursor',
+    contentIndex: 0,
+    delta: '!',
+  })
+  resolveBuffered([
+    {
+      seq: 1,
+      type: 'text_delta',
+      sessionId: 's-cursor',
+      runId: 'r-cursor',
+      contentIndex: 0,
+      delta: 'Hel',
+    },
+    {
+      seq: 2,
+      type: 'text_delta',
+      sessionId: 's-cursor',
+      runId: 'r-cursor',
+      contentIndex: 0,
+      delta: 'lo',
+    },
+    {
+      seq: 3,
+      type: 'text_delta',
+      sessionId: 's-cursor',
+      runId: 'r-cursor',
+      contentIndex: 0,
+      delta: ' buffer',
+    },
+  ])
+  await hydrating
+
+  const deltas = events.filter(
+    (event): event is Extract<Event, { type: 'stream' }> =>
+      event.type === 'stream' && event.value.type === 'text_delta',
+  )
+  expect(deltas.map((event) => event.value.delta)).toEqual([
+    'Hel',
+    'lo',
+    ' buffer',
+    ' world',
+    '!',
+  ])
+  const text = deltas
+    .map((event) => (event.value as { delta: string }).delta)
+    .join('')
+  expect(text).toBe('Hello buffer world!')
+  expect(
+    events
+      .filter((event) => event.type === 'stream')
+      .map((event) => {
+        return event.type === 'stream' ? event.value.type : undefined
+      }),
+  ).toEqual([
+    'run_started',
+    'text_delta',
+    'text_delta',
+    'text_delta',
+    'text_delta',
+    'text_delta',
+    'replay_end',
+  ])
+  dispatcher.dispose()
+})
+
+test('a reconnect binds a fresh dispatcher, so a restarted daemon’s low cursor is not filtered by the old one', async () => {
+  const oldEvents: Event[] = []
+  const oldDispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => oldEvents.push(event),
+  })
+  await oldDispatcher.hydrateSession('s-restart', 'r-old', async () => [
+    {
+      seq: 40,
+      type: 'text_delta',
+      sessionId: 's-restart',
+      runId: 'r-old',
+      contentIndex: 0,
+      delta: 'old instance',
+    },
+    {
+      seq: 41,
+      type: 'text_delta',
+      sessionId: 's-restart',
+      runId: 'r-old',
+      contentIndex: 0,
+      delta: ' still old',
+    },
+  ])
+  expect(
+    oldEvents.filter(
+      (event) => event.type === 'stream' && event.value.type === 'text_delta',
+    ),
+  ).toHaveLength(2)
+  oldDispatcher.dispose()
+
+  // Reconnecting to a new daemon instance creates a new runtime and a new dispatcher. The new
+  // process restarts its in-memory delta cursor at 1; no stale watermark may drop those frames.
+  const newEvents: Event[] = []
+  const newDispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => newEvents.push(event),
+  })
+  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const hydrating = newDispatcher.hydrateSession(
+    's-restart',
+    'r-new',
+    () =>
+      new Promise<StreamDeltaEvent[]>((resolve) => {
+        resolveBuffered = resolve
+      }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  for (const [seq, delta] of [
+    [1, 'new '],
+    [2, 'instance '],
+    [3, 'text'],
+  ] as const) {
+    newDispatcher.enqueueDelta({
+      seq,
+      type: 'text_delta',
+      sessionId: 's-restart',
+      runId: 'r-new',
+      contentIndex: 0,
+      delta,
+    })
+  }
+  resolveBuffered([
+    {
+      seq: 1,
+      type: 'text_delta',
+      sessionId: 's-restart',
+      runId: 'r-new',
+      contentIndex: 0,
+      delta: 'new ',
+    },
+    {
+      seq: 2,
+      type: 'text_delta',
+      sessionId: 's-restart',
+      runId: 'r-new',
+      contentIndex: 0,
+      delta: 'instance ',
+    },
+  ])
+  await hydrating
+
+  const deltas = newEvents
+    .filter(
+      (event): event is Extract<Event, { type: 'stream' }> =>
+        event.type === 'stream' && event.value.type === 'text_delta',
+    )
+    .map((event) => (event.value as { delta: string }).delta)
+  expect(deltas).toEqual(['new ', 'instance ', 'text'])
+  newDispatcher.dispose()
+})

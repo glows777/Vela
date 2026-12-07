@@ -786,3 +786,419 @@ test('LarkChannelAdapter supports listChats, listMessages, submitFromHost, lark_
     'slow run finished/stopped cleanly',
   )
 })
+
+test('channels.submit uploads image and file blobs and persists the submit clientMessageId', async () => {
+  const dir = makeTempDir()
+  const fake = createFakeTransport()
+  const prompts: string[] = []
+  const model = createFauxModel({
+    responses: [
+      (ctx) => {
+        prompts.push(JSON.stringify(ctx.prompt))
+        return fauxText('Attachment received')
+      },
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(() => runtime.dispose())
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+    defaultLocation: { environment: 'local', cwd: dir },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+  const sessionId = project.hubSessionId!
+
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const image = await runtime.blobs.storeInbound({
+    sessionId,
+    filename: 'pixel.png',
+    mimeType: 'image/png',
+    bytes: png,
+  })
+  const file = await runtime.blobs.storeInbound({
+    sessionId,
+    filename: 'notes.txt',
+    mimeType: 'text/plain',
+    bytes: Buffer.from('release checklist\n'),
+  })
+
+  const submitted = await runtime.channels.submit('lark', {
+    chatId: 'oc_group',
+    sessionId,
+    author: { id: 'liam', name: 'Liam' },
+    text: 'Look at these',
+    clientMessageId: 'host-submit-1',
+    attachments: [
+      { blobId: image.id, name: 'pixel.png', mimeType: 'image/png' },
+      { blobId: file.id, name: 'notes.txt', mimeType: 'text/plain' },
+    ],
+  })
+  expect(submitted.outcome).toBe('posted')
+  expect(submitted.messageId).toBe('sent_1')
+  expect(fake.sentFiles).toHaveLength(2)
+  expect(fake.sentFiles[0]).toMatchObject({
+    chatId: 'oc_group',
+    kind: 'image',
+    name: 'pixel.png',
+    replyToId: 'sent_1',
+  })
+  expect(fake.sentFiles[1]).toMatchObject({
+    chatId: 'oc_group',
+    kind: 'file',
+    name: 'notes.txt',
+    replyToId: 'sent_1',
+  })
+
+  await waitFor(() => prompts.length > 0, 'attachment turn')
+  expect(prompts[0]).toContain('"mediaType":"image/png"')
+  expect(prompts[0]).toContain('[file: notes.txt, saved at ')
+  await runtime.waitForIdle()
+
+  fake.searchResults.push({
+    message_id: 'sent_1',
+    create_time: String(Date.now()),
+    msg_type: 'text',
+    body: { content: JSON.stringify({ text: 'Liam: Look at these' }) },
+    sender: { id: 'ou_bot', sender_type: 'app' },
+  })
+  const page = await runtime.sessions.messages({ sessionId })
+  const hostMessage = page.messages.find((message) => message.id === 'sent_1')
+  expect(hostMessage?.role).toBe('user')
+  expect(hostMessage?.text).toBe('Look at these')
+  expect(hostMessage?.clientMessageIds).toEqual(['host-submit-1'])
+})
+
+test('connected Lark history carries persisted thinking, tool records, and the reply delivery ID', async () => {
+  const dir = makeTempDir()
+  const fake = createFakeTransport()
+  const model = createFauxModel({
+    responses: [
+      fauxToolCall(
+        'bash',
+        { command: 'printf ok' },
+        { reasoning: 'Checking the workspace.' },
+      ),
+      fauxText('All checks passed.', {
+        reasoning: 'The command succeeded.',
+      }),
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(() => runtime.dispose())
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+    defaultLocation: { environment: 'local', cwd: dir },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+
+  fake.deliver(larkMsg({ message_id: 'om_structured' }))
+  await waitFor(
+    () => fake.sent.some((message) => message.text === 'All checks passed.'),
+    'structured reply',
+  )
+  const replyId = 'reply_om_structured'
+  fake.searchResults.push({
+    message_id: replyId,
+    create_time: String(Date.now()),
+    msg_type: 'text',
+    body: { content: JSON.stringify({ text: 'All checks passed.' }) },
+    sender: { id: 'ou_bot', sender_type: 'app' },
+  })
+  const sessionId = project.hubSessionId!
+  let assistant:
+    | Awaited<ReturnType<typeof runtime.sessions.messages>>['messages'][number]
+    | undefined
+  await waitFor(async () => {
+    const page = await runtime.sessions.messages({ sessionId })
+    assistant = page.messages.find((message) => message.id === replyId)
+    return assistant?.delivery?.externalMessageId === replyId
+  }, 'structured history delivery')
+
+  expect(assistant?.role).toBe('assistant')
+  expect(assistant?.text).toBe('All checks passed.')
+  expect(assistant?.runId).toBeTruthy()
+  expect(assistant?.delivery).toMatchObject({
+    channel: 'lark',
+    externalMessageId: replyId,
+  })
+  const parts = assistant?.content
+  expect(Array.isArray(parts)).toBe(true)
+  const typed = parts as Array<{
+    type: string
+    text?: string
+    toolName?: string
+  }>
+  expect(
+    typed.some(
+      (part) =>
+        part.type === 'thinking' &&
+        part.text?.includes('Checking the workspace.'),
+    ),
+  ).toBe(true)
+  expect(
+    typed.some((part) => part.type === 'tool_call' && part.toolName === 'bash'),
+  ).toBe(true)
+  expect(typed.some((part) => part.type === 'tool_result')).toBe(true)
+})
+
+test('channels.submit rejects attachments owned by another session before posting or uploading', async () => {
+  const dir = makeTempDir()
+  const fake = createFakeTransport()
+  const prompts: string[] = []
+  const model = createFauxModel({
+    responses: [
+      () => {
+        prompts.push('unexpected turn')
+        return fauxText('should not run')
+      },
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(() => runtime.dispose())
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+    defaultLocation: { environment: 'local', cwd: dir },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+  const destination = project.hubSessionId!
+  const other = await runtime.sessions.create({
+    projectId: project.id,
+    kind: 'work',
+    name: 'other thread',
+  })
+
+  const unbound = await runtime.blobs.storeInbound({
+    filename: 'unbound.txt',
+    mimeType: 'text/plain',
+    bytes: Buffer.from('not sent\n'),
+  })
+  const foreign = await runtime.blobs.storeInbound({
+    sessionId: other.id,
+    filename: 'foreign.png',
+    mimeType: 'image/png',
+    bytes: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  })
+
+  // Mixed list: the valid unbound attachment must not be claimed when another one fails.
+  const rejected = await runtime.channels.submit('lark', {
+    chatId: 'oc_group',
+    sessionId: destination,
+    author: { id: 'liam', name: 'Liam' },
+    text: 'Do not send this',
+    clientMessageId: 'auth-rejected',
+    attachments: [
+      { blobId: unbound.id, name: 'unbound.txt', mimeType: 'text/plain' },
+      { blobId: foreign.id, name: 'foreign.png', mimeType: 'image/png' },
+    ],
+  })
+  expect(rejected.outcome).toBe('not-sent')
+  expect(rejected.error).toContain(other.id)
+  expect(fake.sent).toHaveLength(0)
+  expect(fake.sentFiles).toHaveLength(0)
+  expect(fake.topics).toHaveLength(0)
+  expect(prompts).toHaveLength(0)
+  expect(
+    (await runtime.sessions.messages({ sessionId: destination })).messages,
+  ).toEqual([])
+  expect((await runtime.blobs.get(unbound.id))?.sessionId).toBeNull()
+  expect((await runtime.blobs.get(foreign.id))?.sessionId).toBe(other.id)
+
+  // A new topic has no destination yet, so it accepts only unbound attachments.
+  const newTopicRejected = await runtime.channels.submit('lark', {
+    chatId: 'oc_group',
+    author: { id: 'liam', name: 'Liam' },
+    text: 'Topic with a foreign attachment',
+    newTopic: { title: 'Rejected topic' },
+    attachments: [{ blobId: foreign.id, name: 'foreign.png' }],
+  })
+  expect(newTopicRejected.outcome).toBe('not-sent')
+  expect(newTopicRejected.error).toContain(other.id)
+  expect(fake.sent).toHaveLength(0)
+  expect(fake.topics).toHaveLength(0)
+  expect(fake.sentFiles).toHaveLength(0)
+  expect((await runtime.blobs.get(foreign.id))?.sessionId).toBe(other.id)
+})
+
+test('channels.submit claims unbound attachments for an existing destination and for a new topic', async () => {
+  const dir = makeTempDir()
+  const fake = createFakeTransport()
+  const prompts: string[] = []
+  const model = createFauxModel({
+    responses: [
+      (ctx) => {
+        prompts.push(JSON.stringify(ctx.prompt))
+        return fauxText('Existing destination received the file')
+      },
+      (ctx) => {
+        prompts.push(JSON.stringify(ctx.prompt))
+        return fauxText('New topic received the file')
+      },
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(() => runtime.dispose())
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+    defaultLocation: { environment: 'local', cwd: dir },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+  const destination = project.hubSessionId!
+
+  // An unbound blob is authorized for a known destination and claimed before the turn is admitted.
+  const existingBlob = await runtime.blobs.storeInbound({
+    filename: 'existing.txt',
+    mimeType: 'text/plain',
+    bytes: Buffer.from('existing destination\n'),
+  })
+  expect(existingBlob.sessionId).toBeNull()
+  const existing = await runtime.channels.submit('lark', {
+    chatId: 'oc_group',
+    sessionId: destination,
+    author: { id: 'liam', name: 'Liam' },
+    text: 'Existing destination',
+    attachments: [
+      { blobId: existingBlob.id, name: 'existing.txt', mimeType: 'text/plain' },
+    ],
+  })
+  expect(existing.outcome).toBe('posted')
+  expect(fake.sentFiles).toHaveLength(1)
+  expect(fake.sentFiles[0]).toMatchObject({
+    chatId: 'oc_group',
+    kind: 'file',
+    name: 'existing.txt',
+    replyToId: existing.messageId,
+  })
+  expect((await runtime.blobs.get(existingBlob.id))?.sessionId).toBe(
+    destination,
+  )
+  await runtime.waitForIdle()
+  expect(prompts[0]).toContain('[file: existing.txt, saved at ')
+
+  // A new topic has no destination yet: it accepts the unbound blob and the ingest that creates
+  // the topic session claims it there.
+  const topicBlob = await runtime.blobs.storeInbound({
+    filename: 'topic.txt',
+    mimeType: 'text/plain',
+    bytes: Buffer.from('new topic\n'),
+  })
+  expect(topicBlob.sessionId).toBeNull()
+  const topic = await runtime.channels.submit('lark', {
+    chatId: 'oc_group',
+    author: { id: 'liam', name: 'Liam' },
+    text: 'New topic',
+    newTopic: { title: 'Ownership topic' },
+    attachments: [
+      { blobId: topicBlob.id, name: 'topic.txt', mimeType: 'text/plain' },
+    ],
+  })
+  expect(topic.outcome).toBe('posted')
+  expect(topic.sessionId).toBeTruthy()
+  expect(fake.topics).toHaveLength(1)
+  expect(fake.sentFiles).toHaveLength(2)
+  expect(fake.sentFiles[1]).toMatchObject({
+    chatId: 'oc_group',
+    kind: 'file',
+    name: 'topic.txt',
+    replyToId: topic.messageId,
+    replyInThread: true,
+  })
+  expect((await runtime.blobs.get(topicBlob.id))?.sessionId).toBe(
+    topic.sessionId,
+  )
+  await runtime.waitForIdle()
+  expect(prompts[1]).toContain('[file: topic.txt, saved at ')
+})

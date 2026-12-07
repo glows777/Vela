@@ -567,7 +567,27 @@ export async function prepareRuntimeTurnMessages(options: {
   const lines: string[] = []
   const humanLines: string[] = []
   const imageParts: ImageContent[] = []
+  const clientMessageIds: string[] = []
+  const externalMessageIds: string[] = []
   for (const item of usableInputs) {
+    const clientMessageId = item.payload.clientMessageId
+    if (
+      typeof clientMessageId === 'string' &&
+      clientMessageId.length >= 1 &&
+      clientMessageId.length <= 200 &&
+      !clientMessageIds.includes(clientMessageId)
+    ) {
+      clientMessageIds.push(clientMessageId)
+    }
+    const externalMessageId =
+      typeof item.payload.externalMessageId === 'string'
+        ? item.payload.externalMessageId
+        : typeof item.payload.messageId === 'string'
+          ? item.payload.messageId
+          : undefined
+    if (externalMessageId && !externalMessageIds.includes(externalMessageId)) {
+      externalMessageIds.push(externalMessageId)
+    }
     const formatted = await formatInboxItemText(item, {
       skills,
       promptTemplates,
@@ -656,6 +676,8 @@ export async function prepareRuntimeTurnMessages(options: {
       details: {
         ...(dreamHumanText ? { dreamHumanText } : {}),
         inboxEventIds: usableInputs.map((i) => i.id),
+        ...(clientMessageIds.length > 0 ? { clientMessageIds } : {}),
+        ...(externalMessageIds.length > 0 ? { externalMessageIds } : {}),
       },
     })
     userEntryId = entry.id

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentErrorKind } from '../shared/provider-types.ts'
-import type { RuntimeEventPayload, StreamDeltaEvent } from './events.ts'
+import type { RuntimeEventPayload, StreamDeltaFrame } from './events.ts'
 
 export type RunTrigger =
   | 'user'
@@ -102,6 +102,8 @@ export interface DriverTerminalOutcome {
   status: 'completed'
   replyText?: string
   silent?: boolean
+  /** Persisted assistant message the terminal reply text belongs to, bound when the outbox row is created. */
+  assistantMessageId?: string
 }
 
 export interface DriverTurnRequest {
@@ -114,7 +116,7 @@ export interface DriverTurnRequest {
   recoverPending: boolean
   allowWaitingHuman: boolean
   abortSignal: AbortSignal
-  onDelta: (delta: StreamDeltaEvent) => void
+  onDelta: (delta: StreamDeltaFrame) => void
   onEvent: (payload: RuntimeEventPayload) => void
   wakeSession?: (sessionId: string) => void
   flushOutbox?: () => void
@@ -130,6 +132,8 @@ export interface DriverTurnResult {
   status: 'completed' | 'waiting_human' | 'stopped' | 'failed' | 'interrupted'
   replyText?: string
   silent?: boolean
+  /** Persisted assistant message `replyText` was committed as, bound when the outbox row is created. */
+  assistantMessageId?: string
   error?: string
   errorKind?: AgentErrorKind
   errorHint?: string

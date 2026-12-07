@@ -105,6 +105,8 @@ export type Message = {
   /** True when the bot posted a prompt from this desktop app into Lark. */
   postedByApp?: boolean
   clientMessageId?: string
+  /** Every persisted client token merged into this user message, in input order. */
+  clientMessageIds?: string[]
   /** Persisted reasoning summary for assistant turns when recorded. */
   thinking?: string
   /** Persisted tool invocations rendered as collapsible rows. */
@@ -294,8 +296,21 @@ export type StreamEvent =
    * committed, which text alone cannot distinguish from a fresh step that repeats those words.
    */
   | { type: 'replay_end'; sessionId: string; runId: string }
-  | { type: 'text_delta'; sessionId: string; runId: string; delta: string }
-  | { type: 'thinking_delta'; sessionId: string; runId: string; delta: string }
+  | {
+      type: 'text_delta'
+      sessionId: string
+      runId: string
+      delta: string
+      /** Per-session stream cursor of this frame. */
+      seq?: number
+    }
+  | {
+      type: 'thinking_delta'
+      sessionId: string
+      runId: string
+      delta: string
+      seq?: number
+    }
   | {
       type: 'tool_started'
       sessionId: string

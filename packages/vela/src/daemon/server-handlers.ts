@@ -290,7 +290,8 @@ export function createDaemonHandlers(deps: {
     'blobs.read': (p) => runtime.blobs.read(p.id),
     'blobs.storeInbound': (p) => runtime.blobs.storeInbound(p),
     'events.list': (p) => runtime.events.list(p),
-    'events.bufferedDeltas': (p) => runtime.events.bufferedDeltas(p.sessionId),
+    'events.bufferedDeltas': (p) =>
+      runtime.events.bufferedDeltas(p.sessionId, p.afterSeq),
     'events.subscribe': (_p, c) => {
       c.subEvents = true
       return true

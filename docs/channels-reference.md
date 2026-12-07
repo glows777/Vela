@@ -27,6 +27,27 @@ off()
 await runtime.dispose()
 ```
 
+`submit` also accepts `clientMessageId` (1–200 characters) and `attachments`. The ID is persisted on the committed user message and returned by `runtime.sessions.messages(...)` as `clientMessageIds`, so a host can reconcile an optimistic send by ID rather than by text. Attachments reference blobs already stored through `runtime.blobs.storeInbound(...)`. Lark uploads them with the submitted message and the Runtime binds them to the session that runs the turn.
+
+Attachments are authorized against the destination **before anything is posted or uploaded**. A blob must be unbound, or already owned by the target session; a blob owned by another session rejects the whole submission with `not-sent`, and no post, upload or turn happens. A `newTopic` submission has no destination yet, so it accepts only unbound blobs, and the ingest claims them for the session it creates. Adapters implement this pre-flight through `ctx.resolveHostSubmitAttachments(attachments, { sessionId? })`; the partial-delivery result (`posted` plus an error) is reserved for an actual transport failure after the text was posted.
+
+```ts
+const blob = await runtime.blobs.storeInbound({
+  sessionId,
+  filename: 'diagram.png',
+  mimeType: 'image/png',
+  bytes,
+})
+await runtime.channels.submit('lark', {
+  chatId: 'oc_group',
+  sessionId,
+  text: 'Please review this diagram',
+  author: { id: 'desktop-alex', name: 'Alex' },
+  clientMessageId: 'composer-42',
+  attachments: [{ blobId: blob.id, name: blob.filename, mimeType: 'image/png' }],
+})
+```
+
 `runtime.channels` provides JSON-serializable host operations (`list`, `setEnabled`, `chats`, `submit`), while `runtime.timers`, `runtime.subscriptions`, `runtime.bindings`, `runtime.sessions`, and `runtime.events` manage scheduling, event subscriptions, channel bindings, sessions, and live delta/status streams uniformly across CLI, daemon, and desktop hosts.
 
 ### Connection state
@@ -36,6 +57,8 @@ await runtime.dispose()
 ### Lark groups and visible history
 
 With `createLarkChannelAdapter(options)` registered on `LocalVelaRuntime` via `await runtime.registerChannel(adapter)` (or hosted by `vela daemon`), hosts query configured groups via `runtime.channels.chats('lark')`, inspect channel-backed sessions via `runtime.sessions.list()`, read history via `runtime.sessions.messages(...)`, and post messages via `runtime.channels.submit('lark', ...)` (returning the session/message receipt). Live updates stream over `runtime.events.subscribe(...)` and `runtime.events.subscribeDeltas(...)`.
+
+While the adapter is connected, history rows are matched to the persisted transcript: an assistant reply carries the run's structured `thinking` and tool-call/result content plus its `delivery` receipt (`channel`, `externalMessageId`, `outboxId`, `sentAt`), and a host-posted user row carries the `clientMessageIds` from its submit. Older rows and messages the adapter cannot match keep the channel's own text and identity.
 
 ## Writing a channel
 

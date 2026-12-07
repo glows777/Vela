@@ -137,6 +137,7 @@
     recordHostPostAuthor?: ((externalMessageId: string, authorName: string) => void) | undefined
     reportStatus?: ((status: ChannelConnectionState) => void) | undefined
     resolveApproval?: ((sessionId: string, input: ResolveApprovalInput) => ApprovalRecord) | undefined
+    resolveHostSubmitAttachments?: ((attachments: readonly ChannelHostSubmitAttachment[], options: { sessionId?: string; }) => Promise<ChannelHostSubmitAttachmentUpload[]>) | undefined
     steerInboxEvent?: ((sessionId: string, inboxEventId: string, text: string, expectedRunId?: string) => Promise<boolean>) | undefined
     steerSession?: ((sessionId: string, text: string) => Promise<void>) | undefined
     stopSession?: ((sessionId: string, reason?: string, expectedRunId?: string) => Promise<boolean>) | undefined
@@ -171,9 +172,20 @@
     externalMessageId?: string | undefined
     rootId?: string | undefined
     threadId?: string | undefined
+  interface ChannelHostSubmitAttachment
+    blobId: string
+    inlineOnly?: boolean | undefined
+    mimeType?: string | undefined
+    name: string
+  interface ChannelHostSubmitAttachmentUpload
+    bytes: Uint8Array<ArrayBufferLike>
+    mimeType?: string | undefined
+    name: string
   interface ChannelHostSubmitInput
+    attachments?: ChannelHostSubmitAttachment[] | undefined
     author: { id: string; name: string; }
     chatId: string
+    clientMessageId?: string | undefined
     newTopic?: { title: string; } | undefined
     sessionId?: string | undefined
     text: string
@@ -184,6 +196,7 @@
     sessionId?: string | undefined
     topic?: { rootId: string; threadId: string; } | undefined
   interface ChannelInboundAttachment
+    blobId?: string | undefined
     inlineOnly?: boolean | undefined
     mimeType?: string | undefined
     name: string
@@ -191,8 +204,10 @@
   interface ChannelInboundMessage
     attachments?: ChannelInboundAttachment[] | undefined
     channel: string
+    clientMessageId?: string | undefined
     dedupeKey: string
     externalChatId: string
+    externalMessageId?: string | undefined
     kind: ChannelBindingKind
     mentionRecipient?: boolean | undefined
     mentioned?: boolean | undefined
@@ -436,6 +451,7 @@
     source: string
     wake: boolean
   interface DriverTerminalOutcome
+    assistantMessageId?: string | undefined
     replyText?: string | undefined
     silent?: boolean | undefined
     status: "completed"
@@ -444,7 +460,7 @@
     allowWaitingHuman: boolean
     flushOutbox?: (() => void) | undefined
     inputs: DriverInboxItem[]
-    onDelta: (delta: StreamDeltaEvent) => void
+    onDelta: (delta: StreamDeltaFrame) => void
     onEvent: (payload: RuntimeEventPayload) => void
     onTerminalCommitInTx?: ((outcome: DriverTerminalOutcome) => void) | undefined
     ownerToken: string
@@ -455,6 +471,7 @@
     trigger: RunTrigger
     wakeSession?: ((sessionId: string) => void) | undefined
   interface DriverTurnResult
+    assistantMessageId?: string | undefined
     committedInTx?: boolean | undefined
     error?: string | undefined
     errorHint?: string | undefined
@@ -676,7 +693,7 @@
     readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
     readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
-    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
+    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
     readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
     readonly memory: { list(projectId?: string | null): Promise<MemoryEntry[]>; get(filename: string, projectId?: string | null): Promise<MemoryEntry | null>; save(entry: Pick<MemoryEntry, "name" | "type" | "description" | "content" | "sources">, options?: { projectId?: string | null; targetFilename?: string; }): Promise<string>; delete(filename: string, projectId?: string | null): Promise<boolean>; lint(projectId?: string | null): Promise<MemoryReport[]>; }
     readonly oauthRegistrations: { get(provider: string): Promise<OAuthRegistration | undefined>; set(provider: string, registration: OAuthRegistration): Promise<void>; delete(provider: string): Promise<boolean>; }
@@ -1050,13 +1067,21 @@
   type RuntimeLarkSetupInput = | { appId: string; appSecret?: string }
       | { removeChat: string }
       | { enabled: boolean }
+  interface RuntimeMessageDelivery
+    channel: string
+    externalChatId: string
+    externalMessageId: string
+    outboxId: string
+    sentAt: string
   interface RuntimeMessagePage
     messages: RuntimeMessageRecord[]
     nextCursor?: string | undefined
   interface RuntimeMessageRecord
+    clientMessageIds?: string[] | undefined
     content: unknown
     createdAt: string
     customType?: string | undefined
+    delivery?: RuntimeMessageDelivery | undefined
     details?: unknown
     display?: boolean | undefined
     id: string
@@ -1078,6 +1103,7 @@
     thinkingLevel?: ThinkingLevel | undefined
   interface RuntimePromptInput
     attachments?: { blobId: string; name: string; mimeType?: string; inlineOnly?: boolean; }[] | undefined
+    clientMessageId?: string | undefined
     dedupeKey?: string | undefined
     metadata?: Record<string, unknown> | undefined
     passive?: boolean | undefined
@@ -1305,7 +1331,8 @@
     inputTokens: number
     outputTokens: number
   function stopDaemon: (options?: DaemonLifecycleOptions) => Promise<boolean>
-  type StreamDeltaEvent = | {
+  type StreamDeltaEvent = StreamDeltaFrame & { seq: number }
+  type StreamDeltaFrame = | {
       type: 'text_delta'
       sessionId: string
       runId: string
@@ -1492,7 +1519,7 @@
     readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
     readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
-    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
+    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
     readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
     readonly memory: { list(projectId?: string | null): Promise<MemoryEntry[]>; get(filename: string, projectId?: string | null): Promise<MemoryEntry | null>; save(entry: Pick<MemoryEntry, "name" | "type" | "description" | "content" | "sources">, options?: { projectId?: string | null; targetFilename?: string; }): Promise<string>; delete(filename: string, projectId?: string | null): Promise<boolean>; lint(projectId?: string | null): Promise<MemoryReport[]>; }
     readonly oauthRegistrations: { get(provider: string): Promise<OAuthRegistration | undefined>; set(provider: string, registration: OAuthRegistration): Promise<void>; delete(provider: string): Promise<boolean>; }

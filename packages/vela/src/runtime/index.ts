@@ -15,6 +15,8 @@ export type {
   ChannelChatInfo,
   ChannelConnectionState,
   ChannelDeliveryResult,
+  ChannelHostSubmitAttachment,
+  ChannelHostSubmitAttachmentUpload,
   ChannelHostSubmitInput,
   ChannelHostSubmitResult,
   ChannelInboundAttachment,
@@ -62,9 +64,11 @@ export type {
   RuntimeEvent,
   RuntimeEventPayload,
   StreamDeltaEvent,
+  StreamDeltaFrame,
 } from './events.ts'
 export * from './memory/index.ts'
 export type {
+  RuntimeMessageDelivery,
   RuntimeMessagePage,
   RuntimeMessageRecord,
 } from './messages.ts'

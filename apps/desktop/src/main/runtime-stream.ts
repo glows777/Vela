@@ -238,6 +238,7 @@ export function mapStreamDeltaEvent(
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,
+          ...(typeof delta.seq === 'number' ? { seq: delta.seq } : {}),
         },
       }
     case 'thinking_delta':
@@ -249,6 +250,7 @@ export function mapStreamDeltaEvent(
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,
+          ...(typeof delta.seq === 'number' ? { seq: delta.seq } : {}),
         },
       }
     case 'tool_output_delta': {
@@ -421,6 +423,19 @@ function sameStreamDelta(a: StreamDeltaEvent, b: StreamDeltaEvent): boolean {
   return false
 }
 
+function hasDeltaSeq(delta: StreamDeltaEvent): boolean {
+  return typeof (delta as { seq?: unknown }).seq === 'number'
+}
+
+function lastDeltaSeq(deltas: readonly StreamDeltaEvent[]): number {
+  let last = -1
+  for (const delta of deltas) {
+    const seq = (delta as { seq?: unknown }).seq
+    if (typeof seq === 'number' && seq > last) last = seq
+  }
+  return last
+}
+
 function findDeltaOverlap(
   snapshot: readonly StreamDeltaEvent[],
   live: readonly StreamDeltaEvent[],
@@ -445,6 +460,10 @@ function findDeltaOverlap(
  * Uses ingress durable barriers so in-flight lookups never allow later deltas to overtake durable
  * lifecycle events, cancels later barriers when catch-up replays earlier events, deduplicates
  * live deltas against buffered snapshots, and verifies fresh ownership on every batch.
+ *
+ * Delta cursor state belongs to one dispatcher. A reconnect creates a new runtime and a new
+ * dispatcher (`host.ts`), so a restarted daemon's low `seq` values are applied instead of being
+ * filtered against a cursor from the previous instance.
  */
 export function createSessionStreamDispatcher(deps: {
   isActive: () => boolean
@@ -644,7 +663,14 @@ export function createSessionStreamDispatcher(deps: {
         const stillChannel = await resolveAuthorizedChannel(sessionId)
         if (stillChannel !== channel || !canRun()) return
 
-        const overlap = findDeltaOverlap(deltas, captured)
+        // Buffered frames and live frames share one per-session cursor. Drop the captured prefix
+        // the snapshot already covers; the text-overlap fallback only serves frames without one.
+        const useSeq = deltas.every(hasDeltaSeq) && captured.every(hasDeltaSeq)
+        const overlap = useSeq ? 0 : findDeltaOverlap(deltas, captured)
+        const bufferedSeq = useSeq ? lastDeltaSeq(deltas) : -1
+        const liveTail = useSeq
+          ? captured.filter((item) => item.seq > bufferedSeq)
+          : captured.slice(overlap)
         const targetPublish = publishTo?.target ?? deps.publish
         if (runId) {
           targetPublish({
@@ -657,7 +683,7 @@ export function createSessionStreamDispatcher(deps: {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }
-        for (const item of captured.slice(overlap)) {
+        for (const item of liveTail) {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }
