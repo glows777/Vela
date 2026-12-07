@@ -30,7 +30,10 @@ function directory() {
   return dir
 }
 async function open(agentDir: string, mode: string): Promise<VelaRuntime> {
-  const hostEnv = { DISPOSABLE_VAR: 'fixture-value-only' }
+  const hostEnv = {
+    DISPOSABLE_VAR: 'fixture-value-only',
+    MCP_URL: 'https://fixture.invalid/private-owner-endpoint',
+  }
   if (mode === 'SDK') {
     const runtime = createRuntime({ agentDir, hostEnv, offline: true })
     cleanups.push(() => runtime.dispose())
@@ -194,6 +197,10 @@ for (const mode of ['SDK', 'daemon']) {
         },
         mcpServers: {
           demo: { command: 'unused-fixture', args: ['private-arg'] },
+          remote: {
+            url: `\${MCP_URL}`,
+            headers: { Authorization: '$DISPOSABLE_VAR' },
+          },
         },
       }),
     )
@@ -212,9 +219,10 @@ for (const mode of ['SDK', 'daemon']) {
     })
     expect(catalog.prompts).toContainEqual({ name: 'check' })
     expect(catalog.mcp).toContainEqual({ name: 'demo', transport: 'stdio' })
+    expect(catalog.mcp).toContainEqual({ name: 'remote', transport: 'http' })
     expect(catalog.builtinTools.some((tool) => tool.name === 'read')).toBe(true)
     expect(JSON.stringify(catalog)).not.toMatch(
-      /private prompt body|private skill body|private-arg|unused-fixture/,
+      /private prompt body|private skill body|private-arg|unused-fixture|private-owner-endpoint|Authorization|fixture-value-only/,
     )
     const list = await runtime.environments.list()
     expect(list.find((entry) => entry.name === 'owned')?.credentials).toEqual([
@@ -301,5 +309,18 @@ for (const mode of ['SDK', 'daemon']) {
       ),
     ).toBe(false)
     expect(existsSync(configPath)).toBe(true)
+    for (const url of ['$ABSENT_OWNER_ENDPOINT', 'private-invalid-endpoint']) {
+      const config = JSON.parse(readFileSync(configPath, 'utf8'))
+      config.mcpServers.remote.url = url
+      writeFileSync(configPath, JSON.stringify(config))
+      const failure = await runtime.environments.catalog().then(
+        () => '',
+        (err: Error) => err.message,
+      )
+      expect(failure).toMatch(/owner MCP.+remote/i)
+      expect(failure).not.toMatch(
+        /private-invalid-endpoint|private-arg|Authorization|fixture-value-only/,
+      )
+    }
   })
 }

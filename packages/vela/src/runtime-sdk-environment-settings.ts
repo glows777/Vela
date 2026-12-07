@@ -5,7 +5,7 @@ import { readRawConfigFile, updateConfigFile } from './config/index.ts'
 import type { VelaDatabase } from './db/index.ts'
 import { createRuntimeSessionToolRegistry } from './driver/runtime-tools.ts'
 import { SkillLoader } from './driver/skills/loader.ts'
-import { parseServers } from './mcp/config.ts'
+import { loadMcpServers, parseServers } from './mcp/config.ts'
 import { restrictedAllow } from './runtime/docker/adapter.ts'
 import {
   describeDockerCredentials,
@@ -326,10 +326,26 @@ export function createEnvironmentSettings(
       })
     },
     catalog: async () => {
-      const raw = options.ephemeral ? {} : readRawConfigFile(agentDir)
-      const mcp = isPlainObject(raw.mcpServers)
-        ? parseServers(raw.mcpServers).entries
-        : []
+      const loaded = loadMcpServers({
+        agentDir,
+        projectDir: agentDir,
+        trusted: false,
+        env: hostEnv,
+        skipUserConfig: options.ephemeral,
+      })
+      const mcp = parseServers(loaded.servers, loaded.sources)
+      const failures = [...loaded.errors, ...mcp.errors]
+      if (failures.length) {
+        // Validation details may contain owner configuration. Return only server names.
+        const names = new Set<string>()
+        for (const failure of failures) {
+          const name = /^MCP server "([A-Za-z0-9_-]+)"/.exec(failure)?.[1]
+          if (name) names.add(name)
+        }
+        throw Error(
+          `Invalid owner MCP configuration${names.size ? ` for ${[...names].join(', ')}` : ''}. Check the mcpServers definitions in config.json and their host variable references.`,
+        )
+      }
       const store = memory.global(agentDir)
       const tools = createRuntimeSessionToolRegistry({
         cwd: agentDir,
@@ -358,7 +374,7 @@ export function createEnvironmentSettings(
             .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
             .map((entry) => ({ name: entry.name.slice(0, -3) }))
         ).map(({ name }) => ({ name })),
-        mcp: mcp.map(({ name, config }) => ({
+        mcp: mcp.entries.map(({ name, config }) => ({
           name,
           transport: 'command' in config ? 'stdio' : 'http',
         })),
