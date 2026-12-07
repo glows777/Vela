@@ -16,9 +16,11 @@ import {
 } from '../src/main/runtime-owner.ts'
 import { workspaceDisplayName } from '../src/renderer/frame/workspace-groups.ts'
 import {
+  collectSettledMemoryScopes,
   filterMemoryNotes,
   flattenMemoryLintIssues,
   memoryNoteKey,
+  shouldSyncMemoryDraft,
 } from '../src/renderer/memory/memory-model.ts'
 import type { MemoryNote } from '../src/shared/bridge.ts'
 
@@ -213,4 +215,32 @@ test('memory-model filters notes by scope, category, and query and flattens lint
       message: 'Missing foo.ts',
     },
   ])
+
+  const combined = collectSettledMemoryScopes(
+    [
+      {
+        scopeLabel: 'Global',
+        result: { status: 'fulfilled', value: [notes[0]!] },
+      },
+      {
+        scopeLabel: 'Broken project',
+        result: { status: 'rejected', reason: new Error('Daemon offline') },
+      },
+    ],
+    (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  )
+  expect(combined.items).toEqual([notes[0]!])
+  expect(combined.errors).toEqual(['Broken project: Daemon offline'])
+
+  expect(shouldSyncMemoryDraft(notes[0], 'global:a.md', false, true)).toBe(
+    false,
+  )
+  expect(shouldSyncMemoryDraft(notes[0], 'global:a.md', false, false)).toBe(
+    true,
+  )
+  expect(shouldSyncMemoryDraft(notes[1], 'global:a.md', false, true)).toBe(true)
+  expect(shouldSyncMemoryDraft(undefined, 'global:a.md', false, true)).toBe(
+    false,
+  )
+  expect(shouldSyncMemoryDraft(notes[0], undefined, true, false)).toBe(false)
 })

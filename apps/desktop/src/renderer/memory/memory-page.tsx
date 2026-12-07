@@ -18,12 +18,14 @@ import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import {
+  collectSettledMemoryScopes,
   filterMemoryNotes,
   flattenMemoryLintIssues,
   formatMemoryScopeLabel,
   type MemoryCategoryFilter,
   type MemoryScopeFilter,
   memoryNoteKey,
+  shouldSyncMemoryDraft,
 } from './memory-model.ts'
 import styles from './memory-page.module.css'
 
@@ -80,6 +82,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
+  const dirtyRef = useRef(false)
+  const draftKeyRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
     return () => {
@@ -114,12 +118,30 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
           null,
           ...projects.map((p) => p.id),
         ]
-        const [noteLists, lintLists] = await Promise.all([
-          Promise.all(targets.map((id) => listMemoryNotes(id).catch(() => []))),
-          Promise.all(targets.map((id) => lintMemoryNotes(id).catch(() => []))),
+        const [noteResults, lintResults] = await Promise.all([
+          Promise.allSettled(targets.map((id) => listMemoryNotes(id))),
+          Promise.allSettled(targets.map((id) => lintMemoryNotes(id))),
         ])
-        setNotes(noteLists.flat())
-        setLintReports(lintLists.flat())
+        const combinedNotes = collectSettledMemoryScopes(
+          targets.map((id, idx) => ({
+            scopeLabel: formatMemoryScopeLabel(id, projects),
+            result: noteResults[idx]!,
+          })),
+          errorMessage,
+        )
+        const combinedLint = collectSettledMemoryScopes(
+          targets.map((id, idx) => ({
+            scopeLabel: `${formatMemoryScopeLabel(id, projects)} lint`,
+            result: lintResults[idx]!,
+          })),
+          errorMessage,
+        )
+        setNotes(combinedNotes.items)
+        setLintReports(combinedLint.items)
+        const scopeErrors = [...combinedNotes.errors, ...combinedLint.errors]
+        if (scopeErrors.length > 0) {
+          setError(`Failed to load memory: ${scopeErrors.join('; ')}`)
+        }
       } catch (cause) {
         setError(errorMessage(cause))
       } finally {
@@ -148,11 +170,24 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   }, [creatingNew, filtered, selectedKey])
 
   useEffect(() => {
-    if (creatingNew) return
+    if (
+      !shouldSyncMemoryDraft(
+        selectedNote,
+        draftKeyRef.current,
+        creatingNew,
+        dirtyRef.current,
+      )
+    ) {
+      return
+    }
     if (!selectedNote) {
+      draftKeyRef.current = undefined
+      dirtyRef.current = false
       setDraft(undefined)
       return
     }
+    draftKeyRef.current = memoryNoteKey(selectedNote)
+    dirtyRef.current = false
     setDraft({
       targetFilename: selectedNote.filename,
       projectId: selectedNote.projectId,
@@ -168,6 +203,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     setError('')
     const defaultProjectId =
       scope === 'all' || scope === 'global' ? null : scope
+    draftKeyRef.current = undefined
+    dirtyRef.current = false
     setCreatingNew(true)
     setSelectedKey(undefined)
     setDraft({
@@ -202,6 +239,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
         projectId: draft.projectId,
         filename: savedFilename,
       })
+      draftKeyRef.current = nextKey
+      dirtyRef.current = false
       await loadScope(scope)
       setCreatingNew(false)
       setSelectedKey(nextKey)
@@ -222,6 +261,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     setError('')
     try {
       await deleteMemoryNote(note.filename, note.projectId)
+      draftKeyRef.current = undefined
+      dirtyRef.current = false
       setSelectedKey(undefined)
       setDraft(undefined)
       await loadScope(scope)
@@ -273,6 +314,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
               value={scope}
               options={scopeOptions}
               onChange={(next) => {
+                draftKeyRef.current = undefined
+                dirtyRef.current = false
                 setCreatingNew(false)
                 setSelectedKey(undefined)
                 setDraft(undefined)
@@ -364,6 +407,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                         aria-current={active ? 'true' : undefined}
                         onClick={() => {
                           setSavedFlash(false)
+                          draftKeyRef.current = key
+                          dirtyRef.current = false
                           setCreatingNew(false)
                           setSelectedKey(key)
                           setDraft({
@@ -465,6 +510,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                     value={draft.name}
                     onChange={(event) => {
                       setSavedFlash(false)
+                      dirtyRef.current = true
                       setDraft((cur) =>
                         cur ? { ...cur, name: event.target.value } : undefined,
                       )
@@ -477,6 +523,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                     options={NOTE_TYPE_OPTIONS}
                     onChange={(type) => {
                       setSavedFlash(false)
+                      dirtyRef.current = true
                       setDraft((cur) => (cur ? { ...cur, type } : undefined))
                     }}
                   />
@@ -489,6 +536,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                         options={targetScopeOptions}
                         onChange={(value) => {
                           setSavedFlash(false)
+                          dirtyRef.current = true
                           setDraft((cur) =>
                             cur
                               ? {
@@ -510,6 +558,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                     value={draft.description}
                     onChange={(event) => {
                       setSavedFlash(false)
+                      dirtyRef.current = true
                       setDraft((cur) =>
                         cur
                           ? { ...cur, description: event.target.value }
@@ -526,6 +575,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
                   value={draft.content}
                   onChange={(event) => {
                     setSavedFlash(false)
+                    dirtyRef.current = true
                     setDraft((cur) =>
                       cur ? { ...cur, content: event.target.value } : undefined,
                     )

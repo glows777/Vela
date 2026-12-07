@@ -80,3 +80,34 @@ export function flattenMemoryLintIssues(
   }
   return out
 }
+
+export function collectSettledMemoryScopes<T>(
+  entries: ReadonlyArray<{
+    scopeLabel: string
+    result: PromiseSettledResult<T[]>
+  }>,
+  formatError: (cause: unknown) => string,
+): { items: T[]; errors: string[] } {
+  const items: T[] = []
+  const errors: string[] = []
+  for (const entry of entries) {
+    if (entry.result.status === 'fulfilled') {
+      items.push(...entry.result.value)
+    } else {
+      errors.push(`${entry.scopeLabel}: ${formatError(entry.result.reason)}`)
+    }
+  }
+  return { items, errors }
+}
+
+export function shouldSyncMemoryDraft(
+  selectedNote: MemoryNote | undefined,
+  currentDraftKey: string | undefined,
+  creatingNew: boolean,
+  isDirty: boolean,
+): boolean {
+  if (creatingNew) return false
+  if (!selectedNote) return !isDirty
+  if (isDirty && currentDraftKey === memoryNoteKey(selectedNote)) return false
+  return true
+}
