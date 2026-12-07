@@ -453,11 +453,6 @@ export async function startHost(): Promise<DesktopHostController> {
               : wsDefaults.model
                 ? { model: wsDefaults.model }
                 : {}),
-            ...(request.input.environment
-              ? {}
-              : wsDefaults.environment
-                ? { environment: wsDefaults.environment }
-                : {}),
           })
         }
         case 'renameSession':

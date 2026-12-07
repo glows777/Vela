@@ -35,6 +35,11 @@
   min-width: 170px;
 }
 
+.staticValue {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
+}
+
 .error {
   margin: 0;
   color: var(--vela-accent-ink);

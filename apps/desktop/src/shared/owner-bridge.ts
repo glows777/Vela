@@ -112,5 +112,4 @@ export type SessionInspectionSummary = {
 export type WorkspacePreference = {
   name?: string
   defaultModel?: string
-  environment?: string
 }

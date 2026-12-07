@@ -96,7 +96,6 @@ export function normalizeWorkspacePreferences(
     const candidate = rawPref as {
       name?: unknown
       defaultModel?: unknown
-      environment?: unknown
     }
     const clean: WorkspacePreference = {}
     if (typeof candidate.name === 'string' && candidate.name.trim()) {
@@ -107,12 +106,6 @@ export function normalizeWorkspacePreferences(
       candidate.defaultModel.trim()
     ) {
       clean.defaultModel = candidate.defaultModel.trim()
-    }
-    if (
-      typeof candidate.environment === 'string' &&
-      candidate.environment.trim()
-    ) {
-      clean.environment = candidate.environment.trim()
     }
     if (Object.keys(clean).length > 0) {
       out[key] = clean

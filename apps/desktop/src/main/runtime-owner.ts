@@ -176,7 +176,7 @@ async function resolveAllowedRevealPath(
 export function resolveWorkspaceSessionDefaults(
   userDataDir: string,
   cwd: string | undefined,
-): { model?: string; environment?: string } {
+): { model?: string } {
   if (!cwd?.trim()) return {}
   const prefs = loadPreferences(userDataDir).workspacePreferences
   if (!prefs) return {}
@@ -187,7 +187,6 @@ export function resolveWorkspaceSessionDefaults(
     ...(match.defaultModel && match.defaultModel !== 'default'
       ? { model: match.defaultModel }
       : {}),
-    ...(match.environment ? { environment: match.environment } : {}),
   }
 }
 

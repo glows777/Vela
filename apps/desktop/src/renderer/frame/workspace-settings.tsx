@@ -1,16 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import type {
-  OwnerEnvironment,
-  SettingsState,
-  WorkspacePreference,
-} from '../../shared/bridge.ts'
+import type { SettingsState, WorkspacePreference } from '../../shared/bridge.ts'
 import { Input } from '../components/field.tsx'
 import { shortHomePath } from '../format.ts'
-import {
-  listOwnerEnvironments,
-  revealDesktopPath,
-  updateWorkspacePreference,
-} from '../owner-api.ts'
+import { revealDesktopPath, updateWorkspacePreference } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
@@ -23,7 +15,7 @@ import styles from './workspace-settings.module.css'
 
 const GLOBAL_DEFAULT_MODEL = '__default__'
 
-/** Compact 520px warm modal for editing a Workspace's display name, default model, and sandbox. */
+/** Compact 520px warm modal for editing a Workspace's display name and default model. */
 export function WorkspaceSettingsDialog({
   open,
   cwd,
@@ -44,8 +36,6 @@ export function WorkspaceSettingsDialog({
   const defaultFolderName = cwd ? workspaceDisplayName(cwd) : ''
   const [displayName, setDisplayName] = useState('')
   const [defaultModel, setDefaultModel] = useState(GLOBAL_DEFAULT_MODEL)
-  const [environment, setEnvironment] = useState('local')
-  const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
@@ -53,18 +43,8 @@ export function WorkspaceSettingsDialog({
     if (!open || !cwd) return
     setDisplayName(savedPref?.name ?? defaultFolderName)
     setDefaultModel(savedPref?.defaultModel ?? GLOBAL_DEFAULT_MODEL)
-    setEnvironment(savedPref?.environment ?? 'local')
     setError('')
     setPending(false)
-    let cancelled = false
-    void listOwnerEnvironments()
-      .then((list) => {
-        if (!cancelled) setEnvironments(list)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
   }, [open, cwd, savedPref, defaultFolderName])
 
   const modelOptions = useMemo(() => {
@@ -97,25 +77,6 @@ export function WorkspaceSettingsDialog({
     return opts
   }, [settings.model, settings.providers, defaultModel])
 
-  const envOptions = useMemo(() => {
-    const opts: Array<{ value: string; label: string }> = [
-      { value: 'local', label: 'Local (Host machine)' },
-    ]
-    const seen = new Set<string>(['local'])
-    for (const env of environments) {
-      if (seen.has(env.name)) continue
-      seen.add(env.name)
-      opts.push({
-        value: env.name,
-        label: `Docker · environments.${env.name}`,
-      })
-    }
-    if (!seen.has(environment)) {
-      opts.push({ value: environment, label: environment })
-    }
-    return opts
-  }, [environments, environment])
-
   if (!cwd) return null
 
   const titleName = savedPref?.name ?? defaultFolderName
@@ -132,9 +93,6 @@ export function WorkspaceSettingsDialog({
       }
       if (defaultModel !== GLOBAL_DEFAULT_MODEL) {
         nextPref.defaultModel = defaultModel
-      }
-      if (environment !== 'local') {
-        nextPref.environment = environment
       }
       await updateWorkspacePreference(
         key,
@@ -196,17 +154,7 @@ export function WorkspaceSettingsDialog({
             </div>
             <div className={styles.row}>
               <span className={styles.label}>Execution environment</span>
-              <div className={styles.control}>
-                <Select
-                  id="ws-environment"
-                  label="Execution environment"
-                  compact
-                  value={environment}
-                  disabled={pending}
-                  options={envOptions}
-                  onChange={setEnvironment}
-                />
-              </div>
+              <span className={styles.staticValue}>Local (Host machine)</span>
             </div>
           </div>
 

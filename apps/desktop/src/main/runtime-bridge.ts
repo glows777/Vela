@@ -241,10 +241,20 @@ export async function createDesktopSession(
   const created = await runtime.sessions.create({
     projectId: null,
     kind: 'work',
-    location: {
-      environment,
-      cwd: resolveWorkspaceCwd(input.cwd),
-    },
+    location:
+      environment === 'local'
+        ? {
+            environment: 'local',
+            cwd: resolveWorkspaceCwd(input.cwd),
+          }
+        : (() => {
+            if (input.cwd?.trim() && input.cwd.trim() !== '/workspace') {
+              throw new Error(
+                'Docker environments run in /workspace and cannot mount a local workspace folder.',
+              )
+            }
+            return { environment, cwd: '/workspace' }
+          })(),
     ...(model ? { model } : {}),
     ...(name ? { name } : {}),
   })

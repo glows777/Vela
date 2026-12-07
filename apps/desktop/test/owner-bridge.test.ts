@@ -9,6 +9,7 @@ import {
   normalizeWorkspacePreferences,
   savePreferences,
 } from '../src/main/preferences.ts'
+import { createDesktopSession } from '../src/main/runtime-bridge.ts'
 import {
   handleDesktopOwnerRequest,
   isAllowedRevealPath,
@@ -22,6 +23,7 @@ import {
   memoryNoteKey,
   shouldSyncMemoryDraft,
 } from '../src/renderer/memory/memory-model.ts'
+import { buildEnvironmentDefinition } from '../src/renderer/settings/environment-model.ts'
 import type { MemoryNote } from '../src/shared/bridge.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -48,7 +50,6 @@ test('normalizeWorkspacePreferences and preferences persistence preserve valid w
     [`${wsDir}/`]: {
       name: '  Website  ',
       defaultModel: 'openai/gpt-5',
-      environment: 'dev',
     },
     '': { name: 'Ignored' },
   })
@@ -56,7 +57,6 @@ test('normalizeWorkspacePreferences and preferences persistence preserve valid w
     [canonical]: {
       name: 'Website',
       defaultModel: 'openai/gpt-5',
-      environment: 'dev',
     },
   })
 
@@ -65,7 +65,6 @@ test('normalizeWorkspacePreferences and preferences persistence preserve valid w
   expect(loaded.workspacePreferences).toEqual(normalized)
   expect(resolveWorkspaceSessionDefaults(userDataDir, wsDir)).toEqual({
     model: 'openai/gpt-5',
-    environment: 'dev',
   })
   expect(workspaceDisplayName(canonical, loaded.workspacePreferences)).toBe(
     'Website',
@@ -243,4 +242,50 @@ test('memory-model filters notes by scope, category, and query and flattens lint
     false,
   )
   expect(shouldSyncMemoryDraft(notes[0], undefined, true, false)).toBe(false)
+})
+
+test('buildEnvironmentDefinition omits allowlist when network is not restricted and createDesktopSession rejects host path in Docker', async () => {
+  const onDef = buildEnvironmentDefinition({
+    editingExisting: true,
+    name: 'dev',
+    image: 'alpine:3.20',
+    network: 'on',
+    allowText: 'api.github.com',
+    envText: 'NODE_ENV=dev',
+    skills: [],
+    mcp: [],
+    prompts: [],
+  })
+  expect(onDef.allow).toBeUndefined()
+  expect(onDef.env).toEqual({ NODE_ENV: 'dev' })
+
+  const restrictedDef = buildEnvironmentDefinition({
+    editingExisting: true,
+    name: 'dev',
+    image: 'alpine:3.20',
+    network: 'restricted',
+    allowText: 'api.github.com, registry.npmjs.org',
+    envText: '',
+    skills: [],
+    mcp: [],
+    prompts: [],
+  })
+  expect(restrictedDef.allow).toEqual(['api.github.com', 'registry.npmjs.org'])
+
+  const agentDir = tempDir('vela-docker-ws-')
+  const hostWs = tempDir('vela-host-ws-')
+  const rt = await createRuntime({
+    agentDir,
+    defaultModel: createFauxModel(),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  await expect(
+    createDesktopSession(rt, {
+      projectId: null,
+      cwd: hostWs,
+      environment: 'dev',
+    }),
+  ).rejects.toThrow(/\/workspace/)
 })
