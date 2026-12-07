@@ -29,6 +29,46 @@ async function previewSystem(
   return snap.promptSnapshot!.systemPrompt
 }
 
+test.each(['topic', 'work'] as const)(
+  'a %s child keeps its structured decision guidance across a wait and its resolution',
+  async (kind) => {
+    const question = 'Which region should host the preview?'
+    const option = { id: 'eu-west', label: 'Western Europe' }
+    const t = createTestVela({
+      responses: [
+        fauxToolCall('wait_for_input', { question, options: [option] }),
+        fauxText(question),
+        fauxText('Region selected'),
+      ],
+    })
+    await t.ready()
+    const project = await t.runtime.projects.getByCwd(t.cwd)
+    const { id } = await t.runtime.sessions.create({
+      projectId: project!.id,
+      kind,
+    })
+    await t.runtime.prompt(id, { text: 'Configure the preview' })
+    await t.runtime.waitForIdle(id)
+    const [pending] = await t.runtime.approvals.list(id)
+    await t.runtime.approvals.resolve({
+      approvalId: pending!.id,
+      decision: 'approved',
+      optionId: option.id,
+    })
+    await t.runtime.waitForIdle(id)
+
+    const [first, waiting, resumed] = t.model.calls
+    expect(first!.system).toContain(
+      'call wait_for_input with the question and include options when there are meaningful choices. Ask one clear question in your reply and end the run.',
+    )
+    expect(waiting!.system).toBe(first!.system)
+    expect(resumed!.system).toBe(first!.system)
+    expect(resumed!.system).not.toContain(question)
+    expect(resumed!.system).not.toContain(option.id)
+    expect(resumed!.lastUserText).toContain(option.id)
+  },
+)
+
 test('the prompt lists exactly the tools the session can call, and no rule names another', async () => {
   const t = createTestVela({
     session: { tools: ['read', 'bash'] },
