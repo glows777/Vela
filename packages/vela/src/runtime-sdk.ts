@@ -686,7 +686,8 @@ export function createRuntime(
       },
       events: {
         list: async (opts) => engine.listEvents(opts),
-        bufferedDeltas: async (sessionId) => engine.bufferedDeltas(sessionId),
+        bufferedDeltas: async (sessionId, afterSeq) =>
+          engine.bufferedDeltas(sessionId, afterSeq),
         subscribe: (listener) => engine.subscribeEvents(listener),
         subscribeDeltas: (listener) => engine.subscribeDeltas(listener),
       },

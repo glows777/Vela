@@ -164,8 +164,8 @@ export type RuntimeEvent = RuntimeEventPayload & {
   timestamp: string
 }
 
-/** High-frequency in-memory streaming frames (never written to SQLite `events`). */
-export type StreamDeltaEvent =
+/** A high-frequency in-memory streaming frame before the event bus stamps its cursor. */
+export type StreamDeltaFrame =
   | {
       type: 'text_delta'
       sessionId: string
@@ -202,6 +202,16 @@ export type StreamDeltaEvent =
       bashId?: string
       delta: string
     }
+
+/**
+ * High-frequency in-memory streaming frames (never written to SQLite `events`).
+ *
+ * `seq` is a per-session monotonic cursor assigned by the Runtime event bus, matching the order
+ * of `events.bufferedDeltas`. A reconnecting client subscribes to live deltas first, reads the
+ * buffer, then drops every captured frame whose `seq` is at or below the buffer's last `seq`:
+ * replay and live frames can never overlap, even when their text is identical.
+ */
+export type StreamDeltaEvent = StreamDeltaFrame & { seq: number }
 
 /** In-memory channel lifecycle & external history notifications (never persisted to SQLite `events`). */
 export type ChannelRuntimeEvent =

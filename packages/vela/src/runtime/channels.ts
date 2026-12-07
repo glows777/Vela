@@ -33,6 +33,11 @@ export interface ChannelInboundAttachment {
   mimeType?: string
   /** Opaque channel-specific handle used to fetch bytes lazily. */
   ref: string
+  /**
+   * Already-stored Runtime blob, used by host submissions that persisted bytes through
+   * `runtime.blobs.storeInbound` instead of handing the adapter a lazy channel reference.
+   */
+  blobId?: string
   /** Keep image inline-only without materializing an attachment file inside the workspace. */
   inlineOnly?: boolean
 }
@@ -49,6 +54,10 @@ export interface ChannelInboundMessage {
   senderId: string
   senderName: string
   text: string
+  /** Client correlation token for optimistic sends; not an idempotency key. */
+  clientMessageId?: string
+  /** External message ID a history read uses for this input when it differs from the reply anchor. */
+  externalMessageId?: string
   mentioned?: boolean
   mentionRecipient?: boolean
   passive?: boolean
@@ -114,12 +123,31 @@ export interface ChannelChatInfo {
   name?: string
 }
 
+export interface ChannelHostSubmitAttachment {
+  /** Runtime blob previously stored with `runtime.blobs.storeInbound`. */
+  blobId: string
+  name: string
+  mimeType?: string
+  /** Keep images inline-only instead of materializing an attachment file in the workspace. */
+  inlineOnly?: boolean
+}
+
+/** Bytes of an authorized host-submission attachment, ready for the adapter to upload. */
+export interface ChannelHostSubmitAttachmentUpload {
+  name: string
+  mimeType?: string
+  bytes: Uint8Array
+}
+
 export interface ChannelHostSubmitInput {
   chatId: string
   text: string
   author: { id: string; name: string }
   sessionId?: string
   newTopic?: { title: string }
+  /** Client correlation token persisted on the committed user message; not an idempotency key. */
+  clientMessageId?: string
+  attachments?: ChannelHostSubmitAttachment[]
 }
 
 export interface ChannelHostSubmitResult {
@@ -213,6 +241,19 @@ export interface ChannelAdapterContext {
   recordHostPostAuthor?(externalMessageId: string, authorName: string): void
   getHostPostAuthor?(externalMessageId: string): string | undefined
   reportStatus?(status: ChannelConnectionState): void
+  /**
+   * Authorizes every attachment of a host submission against its destination before the adapter
+   * posts anything, then returns the bytes to upload.
+   *
+   * A blob is accepted when it is unbound or already owned by `sessionId`. Unbound blobs are
+   * claimed for that session. Without `sessionId` (a submission that creates its destination, such
+   * as a new topic) only unbound blobs are accepted and the ingest claims them. Any other owner
+   * fails the whole submission, so an adapter must call this before posting text or uploading.
+   */
+  resolveHostSubmitAttachments?(
+    attachments: readonly ChannelHostSubmitAttachment[],
+    options: { sessionId?: string },
+  ): Promise<ChannelHostSubmitAttachmentUpload[]>
 }
 
 /** First-class external messaging adapter hosted by `Runtime`. */

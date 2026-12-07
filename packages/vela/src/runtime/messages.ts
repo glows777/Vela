@@ -1,5 +1,14 @@
 import type { VelaDatabase } from '../db/index.ts'
 
+/** Receipt for the outbound delivery an assistant message became on its channel. */
+export interface RuntimeMessageDelivery {
+  channel: string
+  externalChatId: string
+  externalMessageId: string
+  outboxId: string
+  sentAt: string
+}
+
 export interface RuntimeMessageRecord {
   id: string
   sessionId: string
@@ -16,6 +25,10 @@ export interface RuntimeMessageRecord {
   stopReason?: string
   producedBy?: string
   details?: unknown
+  /** Client correlation tokens of the inputs merged into this user message, in input order. */
+  clientMessageIds?: string[]
+  /** Channel delivery receipt for an assistant message that was delivered after its run. */
+  delivery?: RuntimeMessageDelivery
   createdAt: string
 }
 
@@ -36,6 +49,39 @@ type RawMessageRow = {
   produced_by: string | null
   details_json: string | null
   created_at: string
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseClientMessageIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const ids = value.filter(
+    (item): item is string => typeof item === 'string' && item.length > 0,
+  )
+  return ids.length > 0 ? ids : undefined
+}
+
+function parseDelivery(value: unknown): RuntimeMessageDelivery | undefined {
+  if (!isRecord(value)) return undefined
+  const { channel, externalChatId, externalMessageId, outboxId, sentAt } = value
+  if (
+    typeof channel !== 'string' ||
+    typeof externalChatId !== 'string' ||
+    typeof externalMessageId !== 'string' ||
+    typeof outboxId !== 'string' ||
+    typeof sentAt !== 'string'
+  ) {
+    return undefined
+  }
+  return {
+    channel,
+    externalChatId,
+    externalMessageId,
+    outboxId,
+    sentAt,
+  }
 }
 
 function extractText(content: unknown): string {
@@ -76,6 +122,12 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
     row.details_json !== null
       ? (JSON.parse(row.details_json) as unknown)
       : undefined
+  const clientMessageIds = isRecord(details)
+    ? parseClientMessageIds(details.clientMessageIds)
+    : undefined
+  const delivery = isRecord(details)
+    ? parseDelivery(details.delivery)
+    : undefined
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -90,6 +142,8 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
     ...(row.stop_reason ? { stopReason: row.stop_reason } : {}),
     ...(row.produced_by ? { producedBy: row.produced_by } : {}),
     ...(details !== undefined ? { details } : {}),
+    ...(clientMessageIds ? { clientMessageIds } : {}),
+    ...(delivery ? { delivery } : {}),
     createdAt: row.created_at,
   }
 }
@@ -163,4 +217,343 @@ export function listRuntimeSessionMessages(
       ? { nextCursor: String(messages.at(-1)!.seq) }
       : {}),
   }
+}
+
+/** Result of persisting a delivery receipt on the assistant message a reply became. */
+export interface DeliveryReceiptPersistence {
+  persisted: boolean
+  /** Assistant message the receipt belongs to, when one was found. */
+  messageId?: string
+  /** Why the receipt was not persisted; the row is left untouched when this is set. */
+  reason?: string
+}
+
+/**
+ * Persists the outbound delivery receipt on the assistant message a reply became.
+ * Called inside the outbox success transaction so `sessions.messages` can expose the delivery ID
+ * after a reconnect without depending on the outbox row still being present.
+ *
+ * Malformed `details_json` is never rewritten: the caller must surface the returned `reason` after
+ * the delivery transaction commits instead of silently replacing persisted metadata.
+ */
+export function recordDeliveryOnAssistantMessageInTx(
+  db: VelaDatabase,
+  input: {
+    sessionId: string
+    runId: string
+    /**
+     * Assistant message the reply was committed as, bound when the outbox row was created.
+     * A resumed run keeps the same `runId`, so the run-level fallback alone can pick up a later
+     * message; an exact id always wins when present.
+     */
+    assistantMessageId?: string
+    delivery: RuntimeMessageDelivery
+  },
+): DeliveryReceiptPersistence {
+  const row = input.assistantMessageId
+    ? db.get<{ id: string; details_json: string | null }>(
+        `SELECT id, details_json FROM vela_messages
+         WHERE session_id = ? AND id = ? AND kind = 'message' AND role = 'assistant'`,
+        input.sessionId,
+        input.assistantMessageId,
+      )
+    : db.get<{ id: string; details_json: string | null }>(
+        `SELECT id, details_json FROM vela_messages
+         WHERE session_id = ? AND run_id = ? AND kind = 'message' AND role = 'assistant'
+         ORDER BY seq DESC LIMIT 1`,
+        input.sessionId,
+        input.runId,
+      )
+  if (!row) {
+    return input.assistantMessageId
+      ? {
+          persisted: false,
+          messageId: input.assistantMessageId,
+          reason: `assistant message ${input.assistantMessageId} not found`,
+        }
+      : { persisted: false }
+  }
+  let details: Record<string, unknown> = {}
+  if (row.details_json) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(row.details_json) as unknown
+    } catch {
+      return {
+        persisted: false,
+        messageId: row.id,
+        reason: 'details_json is not valid JSON',
+      }
+    }
+    if (!isRecord(parsed)) {
+      return {
+        persisted: false,
+        messageId: row.id,
+        reason: 'details_json is not a JSON object',
+      }
+    }
+    details = { ...parsed }
+  }
+  details.delivery = input.delivery
+  db.run(
+    'UPDATE vela_messages SET details_json = ? WHERE session_id = ? AND id = ?',
+    JSON.stringify(details),
+    input.sessionId,
+    row.id,
+  )
+  return { persisted: true, messageId: row.id }
+}
+
+interface ChannelHistoryLink {
+  message: RuntimeMessageRecord
+  /** Run messages up to the delivered assistant record, used for structured content. */
+  runMessages?: RuntimeMessageRecord[]
+}
+
+/**
+ * Links external channel history rows to the persisted transcript.
+ *
+ * - User rows match `vela_messages.details_json.externalMessageIds` (host submissions).
+ * - Assistant rows first match the receipt persisted on the exact assistant message a reply became;
+ *   runs delivered before receipts were persisted fall back to a bounded one-to-one mapping.
+ */
+function listChannelHistoryLinks(
+  db: VelaDatabase,
+  sessionId: string,
+  externalIds: readonly string[],
+): Map<string, ChannelHistoryLink> {
+  const ids = [...new Set(externalIds.filter((id) => id.length > 0))]
+  const links = new Map<string, ChannelHistoryLink>()
+  if (ids.length === 0) return links
+  const placeholders = ids.map(() => '?').join(',')
+
+  const userRows = db.all<RawMessageRow & { external_message_id: string }>(
+    `SELECT m.*, j.value AS external_message_id
+     FROM vela_messages m
+     JOIN json_each(
+       CASE WHEN json_valid(m.details_json)
+         THEN json_extract(m.details_json, '$.externalMessageIds')
+         ELSE '[]'
+       END
+     ) j
+     WHERE m.session_id = ?
+       AND m.kind = 'message'
+       AND m.role = 'user'
+       AND j.value IN (${placeholders})`,
+    sessionId,
+    ...ids,
+  )
+  for (const row of userRows) {
+    if (!links.has(row.external_message_id)) {
+      links.set(row.external_message_id, { message: rowToRuntimeMessage(row) })
+    }
+  }
+
+  const sentReplies = db.all<{
+    id: string
+    session_id: string
+    run_id: string | null
+    channel: string
+    external_chat_id: string
+    external_message_id: string
+    sent_at: string | null
+    created_at: string
+  }>(
+    `SELECT id, session_id, run_id, channel, external_chat_id, external_message_id,
+            sent_at, created_at
+     FROM outbox
+     WHERE session_id = ?
+       AND kind = 'reply'
+       AND status = 'sent'
+       AND external_message_id IN (${placeholders})
+     ORDER BY sent_at ASC, id ASC`,
+    sessionId,
+    ...ids,
+  )
+  if (sentReplies.length === 0) return links
+
+  const runIds = [
+    ...new Set(
+      sentReplies
+        .map((reply) => reply.run_id)
+        .filter((runId): runId is string => typeof runId === 'string'),
+    ),
+  ]
+  const runRows =
+    runIds.length > 0
+      ? db.all<RawMessageRow>(
+          `SELECT * FROM vela_messages
+           WHERE session_id = ? AND run_id IN (${runIds.map(() => '?').join(',')})
+           ORDER BY seq ASC`,
+          sessionId,
+          ...runIds,
+        )
+      : []
+  const rowsByRun = new Map<string, RuntimeMessageRecord[]>()
+  for (const row of runRows) {
+    if (!row.run_id) continue
+    const list = rowsByRun.get(row.run_id) ?? []
+    list.push(rowToRuntimeMessage(row))
+    rowsByRun.set(row.run_id, list)
+  }
+
+  const linkFor = (
+    message: RuntimeMessageRecord,
+    reply: (typeof sentReplies)[number],
+    boundRows: readonly RuntimeMessageRecord[] | undefined,
+  ): ChannelHistoryLink => {
+    const delivery =
+      message.delivery ??
+      ({
+        channel: reply.channel,
+        externalChatId: reply.external_chat_id,
+        externalMessageId: reply.external_message_id,
+        outboxId: reply.id,
+        sentAt: reply.sent_at ?? reply.created_at,
+      } satisfies RuntimeMessageDelivery)
+    return {
+      message: { ...message, delivery },
+      ...(boundRows
+        ? {
+            runMessages: boundRows.filter(
+              (candidate) =>
+                typeof candidate.seq === 'number' &&
+                candidate.seq <= message.seq,
+            ),
+          }
+        : {}),
+    }
+  }
+
+  const unmatched: Array<(typeof sentReplies)[number]> = []
+  for (const reply of sentReplies) {
+    if (!reply.run_id) {
+      unmatched.push(reply)
+      continue
+    }
+    const rows = rowsByRun.get(reply.run_id) ?? []
+    // Exact receipts persisted with the reply always win: each assistant message records the
+    // external ID it became, even when one run sends more than one reply (approval resume).
+    const exact = rows.find(
+      (message) =>
+        message.role === 'assistant' &&
+        message.kind === 'message' &&
+        message.delivery?.externalMessageId === reply.external_message_id,
+    )
+    if (exact) {
+      links.set(reply.external_message_id, linkFor(exact, reply, rows))
+    } else {
+      unmatched.push(reply)
+    }
+  }
+
+  // Legacy rows delivered before receipts were persisted: keep the bounded fallback, but never
+  // assign one assistant message to two replies and never attach content from a later reply.
+  const unmatchedByRun = new Map<string, Array<(typeof sentReplies)[number]>>()
+  for (const reply of unmatched) {
+    if (!reply.run_id) continue
+    const list = unmatchedByRun.get(reply.run_id) ?? []
+    list.push(reply)
+    unmatchedByRun.set(reply.run_id, list)
+  }
+  for (const [runId, replies] of unmatchedByRun) {
+    const rows = rowsByRun.get(runId) ?? []
+    const assistants = rows.filter(
+      (message) =>
+        message.role === 'assistant' &&
+        message.kind === 'message' &&
+        !message.delivery,
+    )
+    if (assistants.length === 0) continue
+    if (replies.length === 1) {
+      const latest = assistants.at(-1)!
+      links.set(
+        replies[0]!.external_message_id,
+        linkFor(latest, replies[0]!, rows),
+      )
+      continue
+    }
+    if (assistants.length !== replies.length) continue
+    for (let index = 0; index < replies.length; index++) {
+      links.set(
+        replies[index]!.external_message_id,
+        linkFor(assistants[index]!, replies[index]!, rows),
+      )
+    }
+  }
+  return links
+}
+
+/** Joins one run's assistant steps and tool results into the structured content a client renders. */
+function structuredRunContent(
+  runMessages: readonly RuntimeMessageRecord[] | undefined,
+): unknown {
+  if (!runMessages?.length) return undefined
+  const assistants = runMessages.filter(
+    (message) => message.role === 'assistant' && message.kind === 'message',
+  )
+  const tools = runMessages.filter((message) => message.role === 'tool')
+  const final = assistants.at(-1)
+  if (!final) return undefined
+  if (assistants.length <= 1 && tools.length === 0) return final.content
+
+  const parts: unknown[] = []
+  for (const message of assistants.slice(0, -1)) {
+    if (!Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (
+        isRecord(part) &&
+        (part.type === 'thinking' || part.type === 'tool_call')
+      ) {
+        parts.push(part)
+      }
+    }
+  }
+  if (Array.isArray(final.content)) {
+    parts.push(...final.content)
+  } else if (typeof final.content === 'string' && final.content) {
+    parts.push({ type: 'text', text: final.content })
+  }
+  for (const message of tools) {
+    if (!Array.isArray(message.content)) continue
+    for (const part of message.content) {
+      if (isRecord(part) && part.type === 'tool_result') parts.push(part)
+    }
+  }
+  return parts
+}
+
+/**
+ * Overlays persisted thinking/tool records and delivery IDs onto a connected channel page.
+ * External rows stay the source of identity and order; unmatched rows are returned unchanged.
+ */
+export function enrichChannelHistoryPage(
+  db: VelaDatabase,
+  sessionId: string,
+  page: RuntimeMessagePage,
+): RuntimeMessagePage {
+  if (page.messages.length === 0) return page
+  const links = listChannelHistoryLinks(
+    db,
+    sessionId,
+    page.messages.map((message) => message.id),
+  )
+  if (links.size === 0) return page
+  const messages = page.messages.map((message) => {
+    const link = links.get(message.id)
+    if (!link) return message
+    const persisted = link.message
+    const next: RuntimeMessageRecord = { ...message }
+    if (persisted.role === 'assistant') {
+      const content = structuredRunContent(link.runMessages ?? [persisted])
+      if (content !== undefined) next.content = content
+      next.runId = persisted.runId
+    }
+    if (persisted.clientMessageIds) {
+      next.clientMessageIds = persisted.clientMessageIds
+    }
+    if (persisted.delivery) next.delivery = persisted.delivery
+    return next
+  })
+  return { ...page, messages }
 }

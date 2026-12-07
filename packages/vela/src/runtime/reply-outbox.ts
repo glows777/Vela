@@ -11,7 +11,12 @@ export function enqueueTurnReplies(
   sessionId: string,
   runId: string,
   status: RunEndStatus,
-  result: { silent?: boolean; replyText?: string },
+  result: {
+    silent?: boolean
+    replyText?: string
+    /** Persisted assistant message this reply was committed as, bound when its row is created. */
+    assistantMessageId?: string
+  },
   target?: Omit<EnqueueOutboxInput, 'sessionId' | 'text'>,
 ): boolean {
   if (
@@ -43,12 +48,21 @@ export function enqueueTurnReplies(
           id,
           approvalCard,
           text: result.replyText || summary,
+          ...(result.assistantMessageId
+            ? { assistantMessageId: result.assistantMessageId }
+            : {}),
         })
       }
     }
     if (hasCards) return true
   }
   if (!result.replyText) return false
-  enqueueOutboxInTx(db, { ...base, text: result.replyText })
+  enqueueOutboxInTx(db, {
+    ...base,
+    text: result.replyText,
+    ...(result.assistantMessageId
+      ? { assistantMessageId: result.assistantMessageId }
+      : {}),
+  })
   return true
 }

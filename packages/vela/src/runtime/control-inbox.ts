@@ -63,6 +63,8 @@ export function clearPendingUserInbox(
 export interface SubmitRuntimePromptInput {
   sessionId: string
   text: string
+  /** Client correlation token persisted on the committed user message; not an idempotency key. */
+  clientMessageId?: string
   dedupeKey?: string
   source?: 'user' | 'handoff' | 'session'
   wake?: boolean
@@ -86,6 +88,17 @@ export function submitPromptInRuntime(params: {
 }): { event: InboxEventRecord; inserted: boolean } {
   const { disposed, db, sessions, eventBus, scheduleSession, input } = params
   if (disposed) throw new Error('Runtime has been disposed')
+  if (input.clientMessageId !== undefined) {
+    if (
+      typeof input.clientMessageId !== 'string' ||
+      input.clientMessageId.length < 1 ||
+      input.clientMessageId.length > 200
+    ) {
+      throw new Error(
+        'clientMessageId must be a string from 1 to 200 characters',
+      )
+    }
+  }
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
   const passive = input.passive === true
@@ -102,6 +115,9 @@ export function submitPromptInRuntime(params: {
       payload: {
         type: source,
         text: input.text,
+        ...(input.clientMessageId
+          ? { clientMessageId: input.clientMessageId }
+          : {}),
         ...(input.attachments?.length
           ? { attachments: input.attachments }
           : {}),

@@ -549,8 +549,8 @@ function createSocketRuntimeClient(
     },
     events: {
       list: (opts) => rpc('events.list', opts),
-      bufferedDeltas: (sessionId) =>
-        rpc('events.bufferedDeltas', { sessionId }),
+      bufferedDeltas: (sessionId, afterSeq) =>
+        rpc('events.bufferedDeltas', { sessionId, afterSeq }),
       subscribe: (listener) => {
         const wasEmpty = eventListeners.size === 0
         eventListeners.add(listener)

@@ -213,6 +213,7 @@ export function createVelaAgentDriver(
     let store: SessionStore | undefined
     let prepared: PreparedSessionEnv | undefined
     let lastAssistant: AssistantModelMessage | undefined
+    let lastAssistantEntryId: string | undefined
     let committedInTx = false
     let isSilent = false
     let systemPromptOverride: string | undefined
@@ -615,6 +616,7 @@ export function createVelaAgentDriver(
             pendingCommitSteering,
           }),
         onMessageCommittedInTx: (messageId, message) => {
+          if (message.role === 'assistant') lastAssistantEntryId = messageId
           commitSteeredInboxInTx({
             db: options.db,
             message,
@@ -630,11 +632,12 @@ export function createVelaAgentDriver(
           })
         },
         onTerminalCommitInTx: request.onTerminalCommitInTx
-          ? ({ assistant }) => {
+          ? ({ assistantEntryId, assistant }) => {
               const live = state.activeSteering.get(request.sessionId)
               if (live?.length) deferredSteering.push(...live)
               state.activeSteering.delete(request.sessionId)
               lastAssistant = assistant
+              lastAssistantEntryId = assistantEntryId
               if (prepared!.memoryActive && !isSilent && !state.disposed) {
                 recordRuntimeDreamTurn({
                   db: options.db,
@@ -651,6 +654,9 @@ export function createVelaAgentDriver(
                 status: 'completed',
                 replyText: assistantText(assistant),
                 silent: isSilent,
+                ...(lastAssistantEntryId
+                  ? { assistantMessageId: lastAssistantEntryId }
+                  : {}),
               })
             }
           : undefined,
@@ -670,6 +676,9 @@ export function createVelaAgentDriver(
           replyText: assistantText(lastAssistant),
           silent: isSilent,
           committedInTx,
+          ...(lastAssistantEntryId
+            ? { assistantMessageId: lastAssistantEntryId }
+            : {}),
         }
       }
       await flushSteering(!controller.signal.aborted)
@@ -716,6 +725,9 @@ export function createVelaAgentDriver(
         replyText: assistantText(lastAssistant),
         silent: isSilent,
         committedInTx,
+        ...(lastAssistantEntryId
+          ? { assistantMessageId: lastAssistantEntryId }
+          : {}),
       }
     } catch (error) {
       if (committedInTx) {
@@ -724,6 +736,9 @@ export function createVelaAgentDriver(
           replyText: assistantText(lastAssistant),
           silent: isSilent,
           committedInTx: true,
+          ...(lastAssistantEntryId
+            ? { assistantMessageId: lastAssistantEntryId }
+            : {}),
         }
       }
       if (controller.signal.aborted) {

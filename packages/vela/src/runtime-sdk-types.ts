@@ -144,6 +144,8 @@ export interface HostAssetCatalog {
 
 export interface RuntimePromptInput {
   text: string
+  /** Client correlation token persisted on the committed user message; not an idempotency key. */
+  clientMessageId?: string
   dedupeKey?: string
   source?: 'user' | 'handoff' | 'session'
   wake?: boolean
@@ -465,7 +467,10 @@ export interface VelaRuntime {
       afterSeq?: number
       limit?: number
     }): Promise<RuntimeEvent[]>
-    bufferedDeltas(sessionId: string): Promise<StreamDeltaEvent[]>
+    bufferedDeltas(
+      sessionId: string,
+      afterSeq?: number,
+    ): Promise<StreamDeltaEvent[]>
     subscribe(listener: RuntimeEventListener): () => void
     subscribeDeltas(listener: StreamDeltaListener): () => void
   }

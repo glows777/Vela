@@ -26,6 +26,14 @@ export type LiveStreamState = {
   replayed?: string
 }
 
+/** Every persisted client token on a message, including batched input IDs. */
+export function clientMessageIdsOf(message: Message): string[] {
+  const ids = message.clientMessageIds ?? []
+  return message.clientMessageId && !ids.includes(message.clientMessageId)
+    ? [...ids, message.clientMessageId]
+    : ids
+}
+
 export type LiveMessagesPatch = Record<string, Message[]>
 export type FinishedRunsPatch = Record<string, string[]>
 

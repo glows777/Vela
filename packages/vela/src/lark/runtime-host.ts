@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import type {
   ChannelAdapterContext,
   ChannelBindingKind,
+  ChannelHostSubmitAttachmentUpload,
   ChannelHostSubmitInput,
   ChannelHostSubmitResult,
 } from '../runtime/channels.ts'
@@ -11,6 +12,7 @@ import type {
 } from '../runtime/messages.ts'
 import { errorMessage } from './log.ts'
 import { messageText } from './messages.ts'
+import { sendLarkFile } from './send-file.ts'
 import type {
   LarkHistoryMessage,
   LarkMessageEvent,
@@ -223,6 +225,18 @@ export async function submitLarkRuntimeHostMessage(params: {
   const name = input.author.name.trim()
   const id = input.author.id.trim()
   const text = input.text.trim()
+  if (input.clientMessageId !== undefined) {
+    if (
+      typeof input.clientMessageId !== 'string' ||
+      input.clientMessageId.length < 1 ||
+      input.clientMessageId.length > 200
+    ) {
+      return {
+        outcome: 'not-sent',
+        error: 'Lark submit clientMessageId must be 1 to 200 characters',
+      }
+    }
+  }
 
   if (!isChatEnabled(chatId)) {
     return { outcome: 'not-sent', error: 'Lark group is not enabled' }
@@ -295,6 +309,28 @@ export async function submitLarkRuntimeHostMessage(params: {
     return { outcome: 'not-sent', error: 'Lark is not connected' }
   }
 
+  let attachmentUploads: ChannelHostSubmitAttachmentUpload[] = []
+  if (input.attachments?.length) {
+    if (!ctx.resolveHostSubmitAttachments) {
+      return {
+        outcome: 'not-sent',
+        error:
+          'This Runtime does not authorize host attachments for channel submission',
+      }
+    }
+    try {
+      // Every attachment is authorized against the destination before any external side effect.
+      // A new topic has no destination yet, so it accepts only unbound blobs and the ingest claims
+      // them for the session it creates.
+      attachmentUploads = await ctx.resolveHostSubmitAttachments(
+        input.attachments,
+        input.newTopic ? {} : { sessionId: input.sessionId! },
+      )
+    } catch (error) {
+      return { outcome: 'not-sent', error: errorMessage(error) }
+    }
+  }
+
   const signed = `${name}: ${text}`
   let posted: LarkSentMessage & { topic?: { rootId: string; threadId: string } }
   try {
@@ -341,6 +377,25 @@ export async function submitLarkRuntimeHostMessage(params: {
       anchor = opened.messageId
     }
 
+    for (const attachment of attachmentUploads) {
+      try {
+        await sendLarkFile(transport, {
+          chatId,
+          name: attachment.name,
+          bytes: attachment.bytes,
+          ...(topic
+            ? { replyToId: topic.rootId, replyInThread: true }
+            : { replyToId: posted.messageId }),
+        })
+      } catch (error) {
+        return {
+          outcome: 'posted',
+          messageId: posted.messageId,
+          error: `Lark message ${posted.messageId} was posted, but attachment "${attachment.name}" failed: ${errorMessage(error)}`,
+        }
+      }
+    }
+
     const dedupeId = input.newTopic ? posted.messageId : anchor
     const threadId = topic?.threadId ?? targetThreadId
     const rawEvent: LarkMessageEvent = {
@@ -375,6 +430,24 @@ export async function submitLarkRuntimeHostMessage(params: {
       passive: false,
       wake: true,
       timestamp: new Date().toISOString(),
+      ...(input.clientMessageId
+        ? { clientMessageId: input.clientMessageId }
+        : {}),
+      externalMessageId: dedupeId,
+      ...(input.attachments?.length
+        ? {
+            attachments: input.attachments.map((attachment) => ({
+              name: attachment.name,
+              ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
+              ref: attachment.blobId,
+              blobId: attachment.blobId,
+              ...(attachment.inlineOnly ||
+              attachment.mimeType?.startsWith('image/')
+                ? { inlineOnly: true }
+                : {}),
+            })),
+          }
+        : {}),
       raw: rawEvent,
     }
     let receipt:
