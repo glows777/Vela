@@ -110,6 +110,7 @@ export function ProjectSettingsDialog({
   const [usage, setUsage] = useState<ProjectUsage | undefined>()
   const [usageError, setUsageError] = useState('')
   const [instructionsSaving, setInstructionsSaving] = useState(false)
+  const [instructionsCanSave, setInstructionsCanSave] = useState(false)
   const [instructionsFlash, setInstructionsFlash] = useState(false)
   const [addRoutineSeq, setAddRoutineSeq] = useState(0)
   const [confirmRemove, setConfirmRemove] = useState<HTMLButtonElement>()
@@ -154,6 +155,7 @@ export function ProjectSettingsDialog({
     setGeneralError('')
     setSavedFlash(false)
     setCopiedId(false)
+    setInstructionsCanSave(false)
     setInstructionsFlash(false)
     setConfirmRemove(undefined)
   }, [open, projectId, initialTab, tabSeq])
@@ -371,7 +373,7 @@ export function ProjectSettingsDialog({
                           type="button"
                           variant="primary"
                           size="sm"
-                          disabled={instructionsSaving}
+                          disabled={instructionsSaving || !instructionsCanSave}
                           onClick={() => void instructionsRef.current?.save()}
                         >
                           {instructionsFlash ? '✓ Saved' : `Save ${mod}`}
@@ -687,6 +689,7 @@ export function ProjectSettingsDialog({
                           ref={instructionsRef}
                           projectId={project.id}
                           onSavingChange={setInstructionsSaving}
+                          onCanSaveChange={setInstructionsCanSave}
                           onSavedFlash={() => triggerSavedFlash('instructions')}
                         />
                       ) : tab === 'environment' ? (

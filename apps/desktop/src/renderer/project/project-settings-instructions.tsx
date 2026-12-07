@@ -11,6 +11,7 @@ import {
   saveProjectInstructions,
 } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
+import { Button } from '../ui/button.tsx'
 import styles from './project-settings.module.css'
 
 export type InstructionsHandle = {
@@ -22,15 +23,17 @@ export const ProjectSettingsInstructions = forwardRef<
   {
     projectId: string
     onSavingChange: (saving: boolean) => void
+    onCanSaveChange: (canSave: boolean) => void
     onSavedFlash: () => void
   }
 >(function ProjectSettingsInstructions(
-  { projectId, onSavingChange, onSavedFlash },
+  { projectId, onSavingChange, onCanSaveChange, onSavedFlash },
   ref,
 ) {
   const [path, setPath] = useState('')
   const [content, setContent] = useState('')
   const [loading, setLoading] = useState(true)
+  const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const reqSeqRef = useRef(0)
   const contentRef = useRef('')
@@ -38,10 +41,11 @@ export const ProjectSettingsInstructions = forwardRef<
   const editRevRef = useRef(0)
   activeProjectRef.current = projectId
 
-  useEffect(() => {
+  const loadInstructions = useCallback(() => {
     const seq = ++reqSeqRef.current
     editRevRef.current += 1
     setLoading(true)
+    setLoaded(false)
     setError('')
     void getProjectInstructions(projectId)
       .then((res) => {
@@ -54,6 +58,7 @@ export const ProjectSettingsInstructions = forwardRef<
         setPath(res.path)
         setContent(res.content)
         contentRef.current = res.content
+        setLoaded(true)
       })
       .catch((cause) => {
         if (
@@ -62,6 +67,7 @@ export const ProjectSettingsInstructions = forwardRef<
         ) {
           return
         }
+        setLoaded(false)
         setError(errorMessage(cause))
       })
       .finally(() => {
@@ -74,8 +80,16 @@ export const ProjectSettingsInstructions = forwardRef<
       })
   }, [projectId])
 
+  useEffect(() => {
+    loadInstructions()
+  }, [loadInstructions])
+
+  useEffect(() => {
+    onCanSaveChange(!loading && loaded)
+  }, [loaded, loading, onCanSaveChange])
+
   const save = useCallback(async () => {
-    if (loading) return
+    if (loading || !loaded) return
     const submittedProject = activeProjectRef.current
     const submittedRev = editRevRef.current
     const submittedContent = contentRef.current
@@ -100,16 +114,28 @@ export const ProjectSettingsInstructions = forwardRef<
     } finally {
       onSavingChange(false)
     }
-  }, [loading, onSavedFlash, onSavingChange])
+  }, [loaded, loading, onSavedFlash, onSavingChange])
 
   useImperativeHandle(ref, () => ({ save }), [save])
 
   return (
     <div className={styles.tabBody}>
       {error ? (
-        <p className={styles.errorBanner} role="alert">
-          {error}
-        </p>
+        <div className={styles.errorBanner} role="alert">
+          <div>{error}</div>
+          {!loaded && !loading ? (
+            <div style={{ marginTop: 8 }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={loadInstructions}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
+        </div>
       ) : null}
       <div>
         <div className={styles.groupHeadRow}>
@@ -129,9 +155,11 @@ export const ProjectSettingsInstructions = forwardRef<
             placeholder={
               loading
                 ? 'Loading AGENTS.md…'
-                : 'Shared project instructions inherited by Main session and every Thread…'
+                : !loaded
+                  ? 'AGENTS.md could not be loaded.'
+                  : 'Shared project instructions inherited by Main session and every Thread…'
             }
-            disabled={loading}
+            disabled={loading || !loaded}
             value={content}
             onChange={(event) => {
               const next = event.target.value

@@ -9,6 +9,8 @@ import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { vela } from '../vela.ts'
 import styles from './project-settings.module.css'
 
+const EMPTY_TARGETS: Project[] = []
+
 export function ProjectSettingsRoutines({
   project,
   addTriggerSeq,
@@ -21,12 +23,18 @@ export function ProjectSettingsRoutines({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [editing, setEditing] = useState<Routine | undefined>()
+  const [dialogTarget, setDialogTarget] = useState<{
+    targets: Project[]
+    editing?: { project: Project; routine: Routine }
+  }>()
   const [confirmDelete, setConfirmDelete] = useState<{
     routine: Routine
     trigger: HTMLButtonElement
   }>()
   const reqSeqRef = useRef(0)
+  const projectRef = useRef(project)
+  const lastAddSeqRef = useRef(addTriggerSeq)
+  projectRef.current = project
 
   const refresh = useCallback(async () => {
     const seq = ++reqSeqRef.current
@@ -50,8 +58,9 @@ export function ProjectSettingsRoutines({
   }, [refresh])
 
   useEffect(() => {
-    if (addTriggerSeq > 0) {
-      setEditing(undefined)
+    if (addTriggerSeq > 0 && addTriggerSeq !== lastAddSeqRef.current) {
+      lastAddSeqRef.current = addTriggerSeq
+      setDialogTarget({ targets: [projectRef.current] })
       setDialogOpen(true)
     }
   }, [addTriggerSeq])
@@ -107,7 +116,10 @@ export function ProjectSettingsRoutines({
                     variant="secondary"
                     size="sm"
                     onClick={() => {
-                      setEditing(routine)
+                      setDialogTarget({
+                        targets: [project],
+                        editing: { project, routine },
+                      })
                       setDialogOpen(true)
                     }}
                   >
@@ -136,12 +148,15 @@ export function ProjectSettingsRoutines({
 
       <RoutineDialog
         open={dialogOpen}
-        targets={[project]}
-        editing={editing ? { project, routine: editing } : undefined}
-        onOpenChange={setDialogOpen}
+        targets={dialogTarget?.targets ?? EMPTY_TARGETS}
+        editing={dialogTarget?.editing}
+        onOpenChange={(next) => {
+          setDialogOpen(next)
+          if (!next) setDialogTarget(undefined)
+        }}
         onSaved={() => {
           setDialogOpen(false)
-          setEditing(undefined)
+          setDialogTarget(undefined)
           void refresh()
         }}
       />
