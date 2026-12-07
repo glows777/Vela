@@ -1,5 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import {
+  Bookmark,
   Clock,
   Folder,
   House,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -48,6 +50,8 @@ function itemIcon(kind: CommandPaletteIconKind) {
       return <House size={15} aria-hidden="true" />
     case 'routines':
       return <Clock size={15} aria-hidden="true" />
+    case 'memory':
+      return <Bookmark size={15} aria-hidden="true" />
     case 'settings':
       return <SlidersHorizontal size={15} aria-hidden="true" />
     case 'new':
@@ -80,8 +84,18 @@ export function CommandPalette({
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const composingRef = useRef(false)
+  const wasOpenRef = useRef(false)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const actionSelectedRef = useRef(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+
+  if (open && !wasOpenRef.current) {
+    const active = document.activeElement
+    previousFocusRef.current = active instanceof HTMLElement ? active : null
+    actionSelectedRef.current = false
+  }
+  wasOpenRef.current = open
 
   const filtered = useMemo(
     () => filterPaletteItems(items, query),
@@ -114,17 +128,33 @@ export function CommandPalette({
   const safeActiveIndex =
     flatItems.length === 0 ? 0 : Math.min(activeIndex, flatItems.length - 1)
 
+  const restorePreviousFocus = useCallback(() => {
+    const target = previousFocusRef.current
+    previousFocusRef.current = null
+    if (actionSelectedRef.current) {
+      actionSelectedRef.current = false
+      return
+    }
+    if (target?.isConnected) {
+      target.focus()
+    }
+  }, [])
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      restorePreviousFocus()
+      return
+    }
     composingRef.current = false
     setQuery('')
     setActiveIndex(0)
-  }, [open])
+  }, [open, restorePreviousFocus])
 
   const close = () => onOpenChange(false)
 
   const choose = (entry: { item: CommandPaletteItem } | undefined) => {
     if (!entry) return
+    actionSelectedRef.current = true
     close()
     entry.item.onSelect()
   }
@@ -195,6 +225,10 @@ export function CommandPalette({
             event.preventDefault()
             inputRef.current?.focus()
           }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            restorePreviousFocus()
+          }}
           onEscapeKeyDown={(event) => {
             if (composingRef.current) event.preventDefault()
           }}
@@ -204,7 +238,7 @@ export function CommandPalette({
             Command palette
           </DialogPrimitive.Title>
           <DialogPrimitive.Description className={styles.srOnly}>
-            Search projects, sessions, and commands.
+            Search projects, workspaces, sessions, and commands.
           </DialogPrimitive.Description>
           <div className={styles.head}>
             <Search
@@ -225,7 +259,7 @@ export function CommandPalette({
               }
               aria-label="Command palette search"
               className={styles.input}
-              placeholder="Jump to project, session, or command…"
+              placeholder="Jump to project, workspace, session, or command…"
               value={query}
               onCompositionStart={() => {
                 composingRef.current = true
@@ -244,7 +278,9 @@ export function CommandPalette({
           </div>
           <div id={listId} role="listbox" className={styles.list}>
             {orderedSections.length === 0 ? (
-              <p className={styles.empty}>No matching projects or commands.</p>
+              <p className={styles.empty}>
+                No matching projects, workspaces, sessions, or commands.
+              </p>
             ) : (
               orderedSections.map((section) => (
                 <section key={section.group} aria-label={section.group}>

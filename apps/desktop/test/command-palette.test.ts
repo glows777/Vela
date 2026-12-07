@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
-import { filterPaletteItems } from '../src/renderer/frame/command-palette-model.ts'
+import {
+  filterPaletteItems,
+  shouldToggleCommandPalette,
+} from '../src/renderer/frame/command-palette-model.ts'
 
 test('filterPaletteItems caps empty-query sessions, matches multi-token AND queries, and ranks prefix hits first', () => {
   const sessions = Array.from({ length: 16 }, (_, idx) => ({
@@ -59,4 +62,12 @@ test('filterPaletteItems caps empty-query sessions, matches multi-token AND quer
   expect(multiHits).toEqual([])
   const keywordHits = filterPaletteItems(items, 'lark pref')
   expect(keywordHits.map((i) => i.id)).toEqual(['c-1'])
+})
+
+test('shouldToggleCommandPalette toggles closed even while its own dialog is open (#696)', () => {
+  expect(shouldToggleCommandPalette('k', false, false)).toBe(true)
+  expect(shouldToggleCommandPalette('k', false, true)).toBe(false)
+  expect(shouldToggleCommandPalette('k', true, true)).toBe(true)
+  expect(shouldToggleCommandPalette('K', true, true)).toBe(true)
+  expect(shouldToggleCommandPalette('n', true, true)).toBe(false)
 })

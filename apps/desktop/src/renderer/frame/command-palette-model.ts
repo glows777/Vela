@@ -11,6 +11,7 @@ export type CommandPaletteIconKind =
   | 'home'
   | 'quick'
   | 'routines'
+  | 'memory'
   | 'settings'
   | 'new'
   | 'panel'
@@ -30,6 +31,16 @@ export interface CommandPaletteItem {
 
 const EMPTY_QUERY_SESSION_LIMIT = 12
 const MAX_RESULTS_PER_GROUP = 20
+
+/** Returns true when pressing ⌘K / Ctrl+K should toggle the command palette open or closed (#696). */
+export function shouldToggleCommandPalette(
+  key: string,
+  paletteOpen: boolean,
+  hasOpenDialog: boolean,
+): boolean {
+  if (key.toLowerCase() !== 'k') return false
+  return paletteOpen || !hasOpenDialog
+}
 
 /**
  * Filters command palette entries across label, detail, and keywords using whitespace-delimited

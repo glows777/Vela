@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -17,6 +18,7 @@ import type {
   LocalProject,
   Project,
   Session,
+  WorkspacePreference,
 } from '../../shared/bridge.ts'
 import {
   projectName,
@@ -30,6 +32,7 @@ import styles from './sidebar.module.css'
 import { Wordmark } from './wordmark.tsx'
 import {
   groupStandaloneSessions,
+  isQuickChatNavCurrent,
   normalizeWorkspacePath,
   type WorkspaceGroup,
 } from './workspace-groups.ts'
@@ -106,6 +109,7 @@ export function Sidebar({
   sessions,
   connections,
   pinnedWorkspaces = [],
+  workspacePreferences,
   homeDir,
   activeWorkspaceCwd,
   activeSessionId,
@@ -114,11 +118,13 @@ export function Sidebar({
   onHome,
   onQuick,
   onRoutines,
+  onMemory,
   onProject,
   onOpenWorkspace,
   onNewWorkspaceSession,
   onOpenQuickChatsGroup,
   onOpenStandaloneSession,
+  onOpenWorkspaceSettings,
   onAddWorkspace,
   onUnpinWorkspace,
   onSettings,
@@ -135,6 +141,7 @@ export function Sidebar({
   sessions: Record<string, Session>
   connections: Record<string, Connection>
   pinnedWorkspaces?: readonly string[]
+  workspacePreferences?: Record<string, WorkspacePreference>
   homeDir?: string
   activeWorkspaceCwd?: string
   activeSessionId?: string
@@ -143,11 +150,13 @@ export function Sidebar({
   onHome: () => void
   onQuick: () => void
   onRoutines: () => void
+  onMemory: () => void
   onProject: (projectId: string) => void
   onOpenWorkspace: (cwd: string) => void
   onNewWorkspaceSession: (cwd: string) => void
   onOpenQuickChatsGroup?: () => void
   onOpenStandaloneSession: (session: Session) => void
+  onOpenWorkspaceSettings?: (cwd: string) => void
   onAddWorkspace: () => void
   onUnpinWorkspace: (cwd: string) => void
   onSettings: () => void
@@ -166,6 +175,7 @@ export function Sidebar({
     sessions,
     pinnedWorkspaces,
     homeDir,
+    workspacePreferences,
   )
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [confirmRemove, setConfirmRemove] = useState<{
@@ -184,6 +194,9 @@ export function Sidebar({
   const handleWorkspaceContextMenu = async (ws: WorkspaceGroup) => {
     const action = await vela.showContextMenu([
       { id: 'new', label: 'New session' },
+      ...(onOpenWorkspaceSettings
+        ? [{ id: 'settings', label: 'Workspace Settings…' }]
+        : []),
       { id: 'copy-path', label: 'Copy folder path' },
       ...(ws.pinned
         ? [
@@ -193,6 +206,7 @@ export function Sidebar({
         : []),
     ])
     if (action === 'new') onNewWorkspaceSession(ws.cwd)
+    else if (action === 'settings') onOpenWorkspaceSettings?.(ws.cwd)
     else if (action === 'copy-path') void vela.copyMessageCode(ws.cwd)
     else if (action === 'unpin') onUnpinWorkspace(ws.cwd)
   }
@@ -242,7 +256,10 @@ export function Sidebar({
           type="button"
           className={styles.searchTrigger}
           aria-label="Search commands"
-          onClick={onOpenPalette}
+          onClick={(event) => {
+            event.currentTarget.focus()
+            onOpenPalette()
+          }}
         >
           <Search size={13} aria-hidden="true" />
           <span className={styles.searchLabel}>Search…</span>
@@ -272,7 +289,7 @@ export function Sidebar({
           <Row
             icon={<MessageCircle size={15} />}
             label="Quick chat"
-            current={current === 'quick'}
+            current={isQuickChatNavCurrent(current, normalizedActiveWorkspace)}
             onClick={onQuick}
           />
           <Row
@@ -280,6 +297,12 @@ export function Sidebar({
             label="Routines"
             current={current === 'routines'}
             onClick={onRoutines}
+          />
+          <Row
+            icon={<Bookmark size={15} />}
+            label="Memory"
+            current={current === 'memory'}
+            onClick={onMemory}
           />
         </nav>
         <section className={styles.projects} aria-label="Projects">

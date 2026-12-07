@@ -1,0 +1,82 @@
+import type {
+  HostAssetCatalog,
+  MemoryLintReport,
+  MemoryNote,
+  MemoryNoteInput,
+  OwnerEnvironment,
+  OwnerEnvironmentInput,
+  WorkspacePreference,
+} from '../shared/bridge.ts'
+import { savePreferences } from './store.ts'
+import { vela } from './vela.ts'
+
+export function listMemoryNotes(
+  projectId?: string | null,
+): Promise<MemoryNote[]> {
+  return vela.listMemory(projectId)
+}
+
+export function saveMemoryNote(
+  entry: MemoryNoteInput,
+  options?: { projectId?: string | null; targetFilename?: string },
+): Promise<string> {
+  return vela.saveMemory(entry, options)
+}
+
+export function deleteMemoryNote(
+  filename: string,
+  projectId?: string | null,
+): Promise<boolean> {
+  return vela.deleteMemory(filename, projectId)
+}
+
+export function lintMemoryNotes(
+  projectId?: string | null,
+): Promise<MemoryLintReport[]> {
+  return vela.lintMemory(projectId)
+}
+
+export function listOwnerEnvironments(): Promise<OwnerEnvironment[]> {
+  return vela.listEnvironments()
+}
+
+export function saveOwnerEnvironment(
+  name: string,
+  definition: OwnerEnvironmentInput,
+  options?: { force?: boolean },
+): Promise<void> {
+  return vela.saveEnvironment(name, definition, options)
+}
+
+export function deleteOwnerEnvironment(name: string): Promise<void> {
+  return vela.deleteEnvironment(name)
+}
+
+export function restartOwnerEnvironment(
+  name: string,
+  options?: { force?: boolean },
+): Promise<void> {
+  return vela.restartEnvironment(name, options)
+}
+
+export function fetchHostAssetCatalog(): Promise<HostAssetCatalog> {
+  return vela.hostCatalog()
+}
+
+export function revealDesktopPath(path: string): Promise<void> {
+  return vela.revealPath(path)
+}
+
+export async function updateWorkspacePreference(
+  cwd: string,
+  currentMap: Record<string, WorkspacePreference>,
+  patch: WorkspacePreference | null,
+): Promise<void> {
+  const next = { ...currentMap }
+  if (patch === null) {
+    delete next[cwd]
+  } else {
+    next[cwd] = patch
+  }
+  await savePreferences({ workspacePreferences: next })
+}
