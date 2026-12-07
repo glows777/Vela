@@ -872,6 +872,39 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   )
   expect(suffixPreserved['lark-g']?.text).toBe('passed')
 
+  // A history read that finds the committed reply behind an earlier step strips only that tail,
+  // so the answer does not render twice while the earlier text keeps its own commit.
+  const trailingStrip = stripCommittedStreamTurn(
+    {
+      'lark-t': {
+        channel: 'lark',
+        runId: 'r-t',
+        text: 'Which colour should I use?\n\nBlue it is.',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    'lark-t',
+    [
+      {
+        id: 'm-u2',
+        sessionId: 'lark-t',
+        role: 'user',
+        text: 'Blue',
+        createdAt: '2026-11-29T10:00:02.000Z',
+      },
+      {
+        id: 'm-a2',
+        sessionId: 'lark-t',
+        role: 'assistant',
+        text: 'Blue it is.',
+        createdAt: '2026-11-29T10:00:03.000Z',
+      },
+    ],
+  )
+  expect(trailingStrip['lark-t']?.text).toBe('Which colour should I use?')
+
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
     [
@@ -997,6 +1030,34 @@ test('a Lark commit trims its step so a fresh identical chunk is visible and the
     },
   })
   expect(tailCommit.streams['lark-2']?.text).toBe('Fresh answer')
+
+  // A buffer that still holds an earlier step in front of the committed one trims the committed
+  // tail, so the answer is not drawn both live and as its message.
+  const suffixCommit = applyStreamEvent({
+    streams: {
+      'lark-suffix': {
+        channel: 'lark',
+        runId: 'r-suffix',
+        text: 'Which colour should I use?\n\nBlue it is.',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'message_committed',
+      sessionId: 'lark-suffix',
+      runId: 'r-suffix',
+      messageId: 'lk-suffix',
+      role: 'assistant',
+      text: 'Blue it is.',
+    },
+  })
+  expect(suffixCommit.streams['lark-suffix']?.text).toBe(
+    'Which colour should I use?',
+  )
 
   // A Local run never consults committed messages: its buffer only ever holds uncommitted text.
   expect(

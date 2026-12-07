@@ -487,7 +487,13 @@ export function visibleStream(
   return cur
 }
 
-/** Removes the block a Lark commit covers, leaving text streamed after it untouched. */
+/**
+ * Removes the block a Lark commit covers, leaving text streamed after it untouched.
+ *
+ * The commit names the step that just streamed, so that step is the tail of the buffer. It is
+ * usually the whole buffer, but an earlier step can still sit in front of it when the window
+ * attached mid-run or a replayed buffer outlived its own commit; that is a suffix, not a prefix.
+ */
 function trimCommittedBlock(live: string, committed: string): string {
   const trimmedLive = live.trim()
   const trimmedCommitted = committed.trim()
@@ -495,6 +501,9 @@ function trimCommittedBlock(live: string, committed: string): string {
   if (trimmedLive === trimmedCommitted) return ''
   if (trimmedLive.startsWith(`${trimmedCommitted}\n`)) {
     return trimmedLive.slice(trimmedCommitted.length).trimStart()
+  }
+  if (trimmedLive.endsWith(`\n${trimmedCommitted}`)) {
+    return trimmedLive.slice(0, -trimmedCommitted.length).trimEnd()
   }
   return live
 }
@@ -531,14 +540,19 @@ export function stripCommittedStreamTurn(
   const trimmedStream = cur.text.trim()
   if (!trimmedStream) return streams
 
+  const latestCommitted = currentTurnCommitted.at(-1)!
   let remainingText = cur.text
   if (
     trimmedStream === combinedCommitted ||
-    trimmedStream === currentTurnCommitted.at(-1)
+    trimmedStream === latestCommitted
   ) {
     remainingText = ''
   } else if (trimmedStream.startsWith(`${combinedCommitted}\n`)) {
     remainingText = trimmedStream.slice(combinedCommitted.length).trimStart()
+  } else if (trimmedStream.endsWith(`\n${latestCommitted}`)) {
+    // A buffer that still holds an earlier step in front of the committed one: the read found the
+    // commit, so the committed block is the tail and the earlier text stays until its own commit.
+    remainingText = trimmedStream.slice(0, -latestCommitted.length).trimEnd()
   } else {
     return streams
   }
