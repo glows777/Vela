@@ -203,12 +203,21 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
       return
     }
     if (!selectedNote) {
+      if (draftKeyRef.current !== undefined) {
+        draftTokenRef.current += 1
+        editRevisionRef.current += 1
+      }
       draftKeyRef.current = undefined
       dirtyRef.current = false
       setDraft(undefined)
       return
     }
-    draftKeyRef.current = memoryNoteKey(selectedNote)
+    const nextNoteKey = memoryNoteKey(selectedNote)
+    if (draftKeyRef.current !== nextNoteKey) {
+      draftTokenRef.current += 1
+      editRevisionRef.current += 1
+    }
+    draftKeyRef.current = nextNoteKey
     dirtyRef.current = false
     setDraft({
       targetFilename: selectedNote.filename,
@@ -245,44 +254,88 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     const submittedToken = draftTokenRef.current
     const submittedRevision = editRevisionRef.current
     const submittedProjectId = draft.projectId
+    const submittedTargetFilename = draft.targetFilename
+    const submittedName = draft.name.trim()
+    const submittedType = draft.type
+    const submittedDescription = draft.description.trim()
+    const submittedContent = draft.content
     const submittedScope = activeScopeRef.current
     setSaving(true)
     setError('')
     try {
       const savedFilename = await saveMemoryNote(
         {
-          name: draft.name.trim(),
-          type: draft.type,
-          description: draft.description.trim(),
-          content: draft.content,
+          name: submittedName,
+          type: submittedType,
+          description: submittedDescription,
+          content: submittedContent,
         },
         {
           projectId: submittedProjectId,
-          ...(draft.targetFilename
-            ? { targetFilename: draft.targetFilename }
+          ...(submittedTargetFilename
+            ? { targetFilename: submittedTargetFilename }
             : {}),
         },
       )
+      const priorKey = submittedTargetFilename
+        ? memoryNoteKey({
+            projectId: submittedProjectId,
+            filename: submittedTargetFilename,
+          })
+        : undefined
       const nextKey = memoryNoteKey({
         projectId: submittedProjectId,
         filename: savedFilename,
       })
+      const affectsActiveScope =
+        activeScopeRef.current === submittedScope ||
+        activeScopeRef.current === 'all' ||
+        activeScopeRef.current === (submittedProjectId ?? 'global')
+      if (affectsActiveScope) {
+        setNotes((cur) => {
+          const existing = cur.find((item) => {
+            const key = memoryNoteKey(item)
+            return (
+              key === nextKey || (priorKey !== undefined && key === priorKey)
+            )
+          })
+          const optimistic: MemoryNote = {
+            ...(existing ?? { filePath: '' }),
+            filename: savedFilename,
+            projectId: submittedProjectId,
+            name: submittedName,
+            type: submittedType,
+            description: submittedDescription,
+            content: submittedContent,
+            lastWriteAt: Date.now(),
+          }
+          return [
+            optimistic,
+            ...cur.filter((item) => {
+              const key = memoryNoteKey(item)
+              return key !== nextKey && key !== priorKey
+            }),
+          ]
+        })
+      }
       const stillSameDraftBeforeLoad = draftTokenRef.current === submittedToken
       const noNewerEditsBeforeLoad =
         stillSameDraftBeforeLoad &&
         editRevisionRef.current === submittedRevision
       if (stillSameDraftBeforeLoad) {
         draftKeyRef.current = nextKey
-        setSelectedKey(nextKey)
         if (noNewerEditsBeforeLoad) {
           dirtyRef.current = false
         }
+        setCreatingNew(false)
+        setSelectedKey(nextKey)
+        setDraft((cur) =>
+          cur && cur.projectId === submittedProjectId
+            ? { ...cur, targetFilename: savedFilename }
+            : cur,
+        )
       }
-      if (
-        activeScopeRef.current === submittedScope ||
-        activeScopeRef.current === 'all' ||
-        activeScopeRef.current === (submittedProjectId ?? 'global')
-      ) {
+      if (affectsActiveScope) {
         await loadScope(activeScopeRef.current)
       }
       const stillSameDraft = draftTokenRef.current === submittedToken
