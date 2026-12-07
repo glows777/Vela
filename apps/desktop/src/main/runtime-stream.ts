@@ -4,6 +4,7 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import type { Event, MessageToolCall, StreamEvent } from '../shared/bridge.ts'
+import { extractMessageText } from './runtime-session-history.ts'
 
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
 
@@ -313,12 +314,15 @@ export function mapStreamRuntimeEvent(
     case 'message_committed': {
       const role = event.message.role
       if (role !== 'assistant' && role !== 'tool') return undefined
+      const text =
+        role === 'assistant' ? extractMessageText(event.message.content) : ''
       return {
         type: 'message_committed',
         sessionId: event.sessionId,
         runId: event.runId,
         messageId: event.messageId,
         role,
+        ...(text ? { text } : {}),
       }
     }
     case 'run_finished':
@@ -419,6 +423,19 @@ function sameStreamDelta(a: StreamDeltaEvent, b: StreamDeltaEvent): boolean {
     )
   }
   return false
+}
+
+function hasDeltaSeq(delta: StreamDeltaEvent): boolean {
+  return typeof (delta as { seq?: unknown }).seq === 'number'
+}
+
+function lastDeltaSeq(deltas: readonly StreamDeltaEvent[]): number {
+  let last = -1
+  for (const delta of deltas) {
+    const seq = (delta as { seq?: unknown }).seq
+    if (typeof seq === 'number' && seq > last) last = seq
+  }
+  return last
 }
 
 function findDeltaOverlap(
@@ -644,7 +661,14 @@ export function createSessionStreamDispatcher(deps: {
         const stillChannel = await resolveAuthorizedChannel(sessionId)
         if (stillChannel !== channel || !canRun()) return
 
-        const overlap = findDeltaOverlap(deltas, captured)
+        // Buffered frames and live frames share one per-session cursor. Drop the captured prefix
+        // the snapshot already covers; the text-overlap fallback only serves frames without one.
+        const useSeq = deltas.every(hasDeltaSeq) && captured.every(hasDeltaSeq)
+        const overlap = useSeq ? 0 : findDeltaOverlap(deltas, captured)
+        const bufferedSeq = useSeq ? lastDeltaSeq(deltas) : -1
+        const liveTail = useSeq
+          ? captured.filter((item) => item.seq > bufferedSeq)
+          : captured.slice(overlap)
         const targetPublish = publishTo?.target ?? deps.publish
         if (runId) {
           targetPublish({
@@ -657,7 +681,7 @@ export function createSessionStreamDispatcher(deps: {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }
-        for (const item of captured.slice(overlap)) {
+        for (const item of liveTail) {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
         }

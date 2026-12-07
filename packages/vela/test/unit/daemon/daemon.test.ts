@@ -236,6 +236,16 @@ test('connectRuntime performs full RPC, event/delta streaming, blobs Uint8Array,
     events.some((e) => e.sessionId === session.id && e.type === 'run_finished'),
   ).toBe(true)
   expect(deltas.some((d) => d.sessionId === session.id)).toBe(true)
+  const sessionDeltas = deltas.filter((delta) => delta.sessionId === session.id)
+  expect(sessionDeltas.every((delta) => typeof delta.seq === 'number')).toBe(
+    true,
+  )
+  expect(sessionDeltas.map((delta) => delta.seq)).toEqual(
+    [...sessionDeltas.map((delta) => delta.seq)].sort((a, b) => a - b),
+  )
+  expect(new Set(sessionDeltas.map((delta) => delta.seq)).size).toBe(
+    sessionDeltas.length,
+  )
 
   unsubEvents()
   unsubDeltas()

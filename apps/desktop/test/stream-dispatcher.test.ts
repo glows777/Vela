@@ -467,3 +467,109 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
   hydDispatcher.dispose()
   orderDispatcher.dispose()
 })
+
+test('hydrateSession drops captured live frames at or below the buffered delta cursor', async () => {
+  const events: Event[] = []
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => events.push(event),
+  })
+
+  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const hydrating = dispatcher.hydrateSession(
+    's-cursor',
+    'r-cursor',
+    () =>
+      new Promise<StreamDeltaEvent[]>((resolve) => {
+        resolveBuffered = resolve
+      }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 5))
+
+  // Live frames overlap the buffer (seq 3) and continue past it (seq 4, 5).
+  dispatcher.enqueueDelta({
+    seq: 3,
+    type: 'text_delta',
+    sessionId: 's-cursor',
+    runId: 'r-cursor',
+    contentIndex: 0,
+    delta: 'lo',
+  })
+  dispatcher.enqueueDelta({
+    seq: 4,
+    type: 'text_delta',
+    sessionId: 's-cursor',
+    runId: 'r-cursor',
+    contentIndex: 0,
+    delta: ' world',
+  })
+  dispatcher.enqueueDelta({
+    seq: 5,
+    type: 'text_delta',
+    sessionId: 's-cursor',
+    runId: 'r-cursor',
+    contentIndex: 0,
+    delta: '!',
+  })
+  resolveBuffered([
+    {
+      seq: 1,
+      type: 'text_delta',
+      sessionId: 's-cursor',
+      runId: 'r-cursor',
+      contentIndex: 0,
+      delta: 'Hel',
+    },
+    {
+      seq: 2,
+      type: 'text_delta',
+      sessionId: 's-cursor',
+      runId: 'r-cursor',
+      contentIndex: 0,
+      delta: 'lo',
+    },
+    {
+      seq: 3,
+      type: 'text_delta',
+      sessionId: 's-cursor',
+      runId: 'r-cursor',
+      contentIndex: 0,
+      delta: ' buffer',
+    },
+  ])
+  await hydrating
+
+  const deltas = events.filter(
+    (event): event is Extract<Event, { type: 'stream' }> =>
+      event.type === 'stream' && event.value.type === 'text_delta',
+  )
+  expect(deltas.map((event) => event.value.delta)).toEqual([
+    'Hel',
+    'lo',
+    ' buffer',
+    ' world',
+    '!',
+  ])
+  const text = deltas
+    .map((event) => (event.value as { delta: string }).delta)
+    .join('')
+  expect(text).toBe('Hello buffer world!')
+  expect(
+    events
+      .filter((event) => event.type === 'stream')
+      .map((event) => {
+        return event.type === 'stream' ? event.value.type : undefined
+      }),
+  ).toEqual([
+    'run_started',
+    'text_delta',
+    'text_delta',
+    'text_delta',
+    'text_delta',
+    'text_delta',
+    'replay_end',
+  ])
+  dispatcher.dispose()
+})

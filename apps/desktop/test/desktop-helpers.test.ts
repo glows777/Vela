@@ -316,6 +316,39 @@ test('reconcileLocalMessages preserves live commits during empty/tie reads and r
   ])
 })
 
+test('a persisted clientMessageIds batch retires every optimistic row without text matching', () => {
+  const pendingOne = {
+    id: 'pending:batch-1',
+    sessionId: 's1',
+    clientMessageId: 'batch-1',
+    role: 'user' as const,
+    text: 'first',
+    createdAt: '2026-11-28T00:01:00.000Z',
+  }
+  const pendingTwo = {
+    id: 'pending:batch-2',
+    sessionId: 's1',
+    clientMessageId: 'batch-2',
+    role: 'user' as const,
+    text: 'second',
+    createdAt: '2026-11-28T00:01:00.100Z',
+  }
+  const committed = {
+    id: 'm-batch',
+    sessionId: 's1',
+    role: 'user' as const,
+    text: 'first\n\nsecond',
+    clientMessageId: 'batch-1',
+    clientMessageIds: ['batch-1', 'batch-2'],
+    createdAt: '2026-11-28T00:01:01.000Z',
+  }
+  const reconciled = reconcileLocalMessages(
+    [pendingOne, pendingTwo],
+    [committed],
+  )
+  expect(reconciled).toEqual([committed])
+})
+
 test('applyChannelEventState resets local and Lark cursors cleanly and refreshes visible views', async () => {
   let snapshot: typeof initialSnapshot = {
     ...initialSnapshot,

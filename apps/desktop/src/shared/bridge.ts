@@ -87,6 +87,8 @@ export type Message = {
   /** True when the bot posted a prompt from this desktop app into Lark. */
   postedByApp?: boolean
   clientMessageId?: string
+  /** Every persisted client token merged into this user message, in input order. */
+  clientMessageIds?: string[]
   /** Persisted reasoning summary for assistant turns when recorded. */
   thinking?: string
   /** Persisted tool invocations rendered as collapsible rows. */
@@ -307,6 +309,8 @@ export type StreamEvent =
       runId: string
       messageId: string
       role: 'user' | 'assistant' | 'tool' | 'system' | null
+      /** Assistant text the commit covers, so the reducer can trim exactly that live step. */
+      text?: string
     }
   | { type: 'run_finished'; sessionId: string; runId: string }
 

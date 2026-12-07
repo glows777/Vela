@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentErrorKind } from '../shared/provider-types.ts'
-import type { RuntimeEventPayload, StreamDeltaEvent } from './events.ts'
+import type { RuntimeEventPayload, StreamDeltaFrame } from './events.ts'
 
 export type RunTrigger =
   | 'user'
@@ -114,7 +114,7 @@ export interface DriverTurnRequest {
   recoverPending: boolean
   allowWaitingHuman: boolean
   abortSignal: AbortSignal
-  onDelta: (delta: StreamDeltaEvent) => void
+  onDelta: (delta: StreamDeltaFrame) => void
   onEvent: (payload: RuntimeEventPayload) => void
   wakeSession?: (sessionId: string) => void
   flushOutbox?: () => void

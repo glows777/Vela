@@ -786,3 +786,204 @@ test('LarkChannelAdapter supports listChats, listMessages, submitFromHost, lark_
     'slow run finished/stopped cleanly',
   )
 })
+
+test('channels.submit uploads image and file blobs and persists the submit clientMessageId', async () => {
+  const dir = makeTempDir()
+  const fake = createFakeTransport()
+  const prompts: string[] = []
+  const model = createFauxModel({
+    responses: [
+      (ctx) => {
+        prompts.push(JSON.stringify(ctx.prompt))
+        return fauxText('Attachment received')
+      },
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(() => runtime.dispose())
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+    defaultLocation: { environment: 'local', cwd: dir },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+  const sessionId = project.hubSessionId!
+
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const image = await runtime.blobs.storeInbound({
+    sessionId,
+    filename: 'pixel.png',
+    mimeType: 'image/png',
+    bytes: png,
+  })
+  const file = await runtime.blobs.storeInbound({
+    sessionId,
+    filename: 'notes.txt',
+    mimeType: 'text/plain',
+    bytes: Buffer.from('release checklist\n'),
+  })
+
+  const submitted = await runtime.channels.submit('lark', {
+    chatId: 'oc_group',
+    sessionId,
+    author: { id: 'liam', name: 'Liam' },
+    text: 'Look at these',
+    clientMessageId: 'host-submit-1',
+    attachments: [
+      { blobId: image.id, name: 'pixel.png', mimeType: 'image/png' },
+      { blobId: file.id, name: 'notes.txt', mimeType: 'text/plain' },
+    ],
+  })
+  expect(submitted.outcome).toBe('posted')
+  expect(submitted.messageId).toBe('sent_1')
+  expect(fake.sentFiles).toHaveLength(2)
+  expect(fake.sentFiles[0]).toMatchObject({
+    chatId: 'oc_group',
+    kind: 'image',
+    name: 'pixel.png',
+    replyToId: 'sent_1',
+  })
+  expect(fake.sentFiles[1]).toMatchObject({
+    chatId: 'oc_group',
+    kind: 'file',
+    name: 'notes.txt',
+    replyToId: 'sent_1',
+  })
+
+  await waitFor(() => prompts.length > 0, 'attachment turn')
+  expect(prompts[0]).toContain('"mediaType":"image/png"')
+  expect(prompts[0]).toContain('[file: notes.txt, saved at ')
+  await runtime.waitForIdle()
+
+  fake.searchResults.push({
+    message_id: 'sent_1',
+    create_time: String(Date.now()),
+    msg_type: 'text',
+    body: { content: JSON.stringify({ text: 'Liam: Look at these' }) },
+    sender: { id: 'ou_bot', sender_type: 'app' },
+  })
+  const page = await runtime.sessions.messages({ sessionId })
+  const hostMessage = page.messages.find((message) => message.id === 'sent_1')
+  expect(hostMessage?.role).toBe('user')
+  expect(hostMessage?.text).toBe('Look at these')
+  expect(hostMessage?.clientMessageIds).toEqual(['host-submit-1'])
+})
+
+test('connected Lark history carries persisted thinking, tool records, and the reply delivery ID', async () => {
+  const dir = makeTempDir()
+  const fake = createFakeTransport()
+  const model = createFauxModel({
+    responses: [
+      fauxToolCall(
+        'bash',
+        { command: 'printf ok' },
+        { reasoning: 'Checking the workspace.' },
+      ),
+      fauxText('All checks passed.', {
+        reasoning: 'The command succeeded.',
+      }),
+    ],
+  })
+  const runtime = createRuntime({
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(() => runtime.dispose())
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+    defaultLocation: { environment: 'local', cwd: dir },
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    enabled: true,
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    owners: ['ou_alice'],
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+
+  fake.deliver(larkMsg({ message_id: 'om_structured' }))
+  await waitFor(
+    () => fake.sent.some((message) => message.text === 'All checks passed.'),
+    'structured reply',
+  )
+  const replyId = 'reply_om_structured'
+  fake.searchResults.push({
+    message_id: replyId,
+    create_time: String(Date.now()),
+    msg_type: 'text',
+    body: { content: JSON.stringify({ text: 'All checks passed.' }) },
+    sender: { id: 'ou_bot', sender_type: 'app' },
+  })
+  const sessionId = project.hubSessionId!
+  let assistant:
+    | Awaited<ReturnType<typeof runtime.sessions.messages>>['messages'][number]
+    | undefined
+  await waitFor(async () => {
+    const page = await runtime.sessions.messages({ sessionId })
+    assistant = page.messages.find((message) => message.id === replyId)
+    return assistant?.delivery?.externalMessageId === replyId
+  }, 'structured history delivery')
+
+  expect(assistant?.role).toBe('assistant')
+  expect(assistant?.text).toBe('All checks passed.')
+  expect(assistant?.runId).toBeTruthy()
+  expect(assistant?.delivery).toMatchObject({
+    channel: 'lark',
+    externalMessageId: replyId,
+  })
+  const parts = assistant?.content
+  expect(Array.isArray(parts)).toBe(true)
+  const typed = parts as Array<{
+    type: string
+    text?: string
+    toolName?: string
+  }>
+  expect(
+    typed.some(
+      (part) =>
+        part.type === 'thinking' &&
+        part.text?.includes('Checking the workspace.'),
+    ),
+  ).toBe(true)
+  expect(
+    typed.some((part) => part.type === 'tool_call' && part.toolName === 'bash'),
+  ).toBe(true)
+  expect(typed.some((part) => part.type === 'tool_result')).toBe(true)
+})

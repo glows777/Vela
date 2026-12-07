@@ -10,6 +10,7 @@ import type {
 } from '../shared/bridge.ts'
 import type { SessionProgress } from './session/progress.ts'
 import {
+  clientMessageIdsOf,
   commitLiveStep,
   type FinishedRunsPatch,
   type LiveStreamState,
@@ -359,11 +360,14 @@ export function mergeSessionMessages(
   const merged = new Map<string, Message>()
   for (const message of existingList) merged.set(message.id, message)
   for (const message of incoming) {
-    if (message.clientMessageId) {
+    const clientIds = clientMessageIdsOf(message)
+    if (clientIds.length > 0) {
       for (const [id, existing] of merged) {
         if (
           id !== message.id &&
-          existing.clientMessageId === message.clientMessageId
+          clientMessageIdsOf(existing).some((clientId) =>
+            clientIds.includes(clientId),
+          )
         ) {
           merged.delete(id)
         }
@@ -384,25 +388,21 @@ export function reconcileLocalMessages(
       (m) => m.id.startsWith('pending:') || liveSinceReadStart?.has(m.id),
     )
   }
-  const incomingClientIds = new Set(
-    incoming
-      .map((m) => m.clientMessageId)
-      .filter((id): id is string => Boolean(id)),
-  )
+  const incomingClientIds = new Set(incoming.flatMap(clientMessageIdsOf))
   const existingNonPendingIds = new Set(
     existingList.filter((m) => !m.id.startsWith('pending:')).map((m) => m.id),
   )
   const newIncomingUsers = incoming.filter(
     (m) =>
       m.role === 'user' &&
-      !m.clientMessageId &&
+      clientMessageIdsOf(m).length === 0 &&
       !existingNonPendingIds.has(m.id),
   )
   const usedUserIndices = new Set<number>()
   const pendingUnmatched: Message[] = []
   for (const m of existingList) {
     if (!m.id.startsWith('pending:')) continue
-    if (m.clientMessageId && incomingClientIds.has(m.clientMessageId)) {
+    if (clientMessageIdsOf(m).some((id) => incomingClientIds.has(id))) {
       continue
     }
     if (m.role === 'user') {

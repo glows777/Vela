@@ -1,0 +1,88 @@
+import { afterEach, expect, test } from 'bun:test'
+import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
+import { RuntimeEventBus } from '../../../src/runtime/event-bus.ts'
+import type { StreamDeltaEvent } from '../../../src/runtime/events.ts'
+
+let db: VelaDatabase | undefined
+
+afterEach(() => {
+  db?.close()
+  db = undefined
+})
+
+function busAndSession() {
+  db = openDatabase({ path: ':memory:' })
+  const now = new Date().toISOString()
+  db.run(
+    `INSERT INTO sessions (id, kind, created_at, updated_at) VALUES (?, 'chat', ?, ?)`,
+    's-deltas',
+    now,
+    now,
+  )
+  const bus = new RuntimeEventBus(db)
+  return { bus, sessionId: 's-deltas' }
+}
+
+test('StreamDeltaEvent carries a per-session monotonic cursor aligned with bufferedDeltas', () => {
+  const { bus, sessionId } = busAndSession()
+  const live: StreamDeltaEvent[] = []
+  const off = bus.subscribeDeltas((delta) => live.push(delta))
+
+  const first = bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r1',
+    contentIndex: 0,
+    delta: 'Hello',
+  })
+  bus.emitDelta({
+    type: 'thinking_delta',
+    sessionId,
+    runId: 'r1',
+    contentIndex: 1,
+    delta: 'thinking',
+  })
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r1',
+    contentIndex: 0,
+    delta: ' world',
+  })
+
+  expect(first.seq).toBe(1)
+  expect(live.map((delta) => delta.seq)).toEqual([1, 2, 3])
+  expect(bus.bufferedDeltas(sessionId).map((delta) => delta.seq)).toEqual([
+    1, 2, 3,
+  ])
+  expect(bus.bufferedDeltas(sessionId, 1).map((delta) => delta.seq)).toEqual([
+    2, 3,
+  ])
+
+  // A commit clears the active step buffer, but the session cursor keeps going up so a
+  // reconnecting client can never mistake the next step's frames for already-seen ones.
+  bus.append({
+    sessionId,
+    projectId: null,
+    runId: 'r1',
+    payload: {
+      type: 'message_committed',
+      runId: 'r1',
+      messageId: 'm1',
+      message: { role: 'assistant', content: 'Hello world' },
+    },
+  })
+  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  const next = bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r1',
+    contentIndex: 0,
+    delta: 'Second step',
+  })
+  expect(next.seq).toBe(4)
+  expect(bus.bufferedDeltas(sessionId, 3).map((delta) => delta.seq)).toEqual([
+    4,
+  ])
+  off()
+})

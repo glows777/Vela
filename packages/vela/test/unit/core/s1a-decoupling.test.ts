@@ -131,6 +131,7 @@ test('RuntimeEvent(seq), StreamDeltaEvent, and ChannelAdapter contracts are stru
     trigger: 'user',
   }
   const delta: StreamDeltaEvent = {
+    seq: 1,
     type: 'thinking_delta',
     sessionId: 's1',
     runId: 'r1',

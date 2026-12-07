@@ -4,6 +4,7 @@ import type {
   RuntimeEvent,
   RuntimeEventPayload,
   StreamDeltaEvent,
+  StreamDeltaFrame,
 } from './events.ts'
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void
@@ -102,6 +103,7 @@ export class RuntimeEventBus {
     string,
     { events: StreamDeltaEvent[]; chars: number }
   >()
+  private readonly deltaSeqBySession = new Map<string, number>()
 
   constructor(private readonly db: VelaDatabase) {}
 
@@ -154,17 +156,20 @@ export class RuntimeEventBus {
     return rows.map(rowToEvent)
   }
 
-  emitDelta(delta: StreamDeltaEvent): void {
+  emitDelta(delta: StreamDeltaFrame): StreamDeltaEvent {
+    const seq = (this.deltaSeqBySession.get(delta.sessionId) ?? 0) + 1
+    this.deltaSeqBySession.set(delta.sessionId, seq)
+    const event: StreamDeltaEvent = { ...delta, seq }
     const deltaChars =
-      'delta' in delta
-        ? delta.delta.length
-        : JSON.stringify(delta.toolCall).length
-    let entry = this.activeDeltaBuffer.get(delta.sessionId)
+      'delta' in event
+        ? event.delta.length
+        : JSON.stringify(event.toolCall).length
+    let entry = this.activeDeltaBuffer.get(event.sessionId)
     if (!entry) {
       entry = { events: [], chars: 0 }
-      this.activeDeltaBuffer.set(delta.sessionId, entry)
+      this.activeDeltaBuffer.set(event.sessionId, entry)
     }
-    entry.events.push(delta)
+    entry.events.push(event)
     entry.chars += deltaChars
     while (
       entry.events.length > MAX_DELTA_BUFFER_EVENTS ||
@@ -178,7 +183,7 @@ export class RuntimeEventBus {
     }
     for (const listener of this.deltaListeners) {
       try {
-        const maybePromise = listener(delta) as unknown
+        const maybePromise = listener(event) as unknown
         if (
           maybePromise &&
           typeof (maybePromise as PromiseLike<unknown>).then === 'function'
@@ -187,10 +192,14 @@ export class RuntimeEventBus {
         }
       } catch {}
     }
+    return event
   }
 
-  bufferedDeltas(sessionId: string): StreamDeltaEvent[] {
-    return [...(this.activeDeltaBuffer.get(sessionId)?.events ?? [])]
+  /** Frames still in the active step buffer, ordered by their monotonic cursor. */
+  bufferedDeltas(sessionId: string, afterSeq?: number): StreamDeltaEvent[] {
+    const events = this.activeDeltaBuffer.get(sessionId)?.events ?? []
+    if (afterSeq === undefined) return [...events]
+    return events.filter((event) => event.seq > afterSeq)
   }
 
   clearDeltas(sessionId: string): void {

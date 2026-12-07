@@ -872,51 +872,6 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   )
   expect(suffixPreserved['lark-g']?.text).toBe('passed')
 
-  // A Lark group is the one place the view still compares against the committed messages: the
-  // commit keeps the step's text until a read strips it, so between the two the answer would draw
-  // twice (PR #619). An exact duplicate is hidden; a fresh step that only opens with those words is
-  // not touched.
-  const larkCommitted = [
-    {
-      id: 'lk-a1',
-      sessionId: 'lark-1',
-      role: 'assistant' as const,
-      text: 'Status:',
-      createdAt: '2026-11-29T10:00:06.000Z',
-    },
-  ]
-  const larkStream = {
-    'lark-1': {
-      channel: 'lark' as const,
-      runId: 'r-lark',
-      text: 'Status:',
-      thinking: '',
-      thinkingActive: false,
-      tools: [],
-    },
-  }
-  expect(visibleStream(larkStream, 'lark-1', larkCommitted)?.text).toBe('')
-  expect(
-    visibleStream(
-      {
-        'lark-1': {
-          ...larkStream['lark-1'],
-          text: 'Status:\nAll checks passed.',
-        },
-      },
-      'lark-1',
-      larkCommitted,
-    )?.text,
-  ).toBe('Status:\nAll checks passed.')
-  // A Local run never consults them: its buffer only ever holds text that has not committed.
-  expect(
-    visibleStream(
-      { 'local-1': { ...larkStream['lark-1'], channel: 'local' as const } },
-      'local-1',
-      larkCommitted.map((m) => ({ ...m, sessionId: 'local-1' })),
-    )?.text,
-  ).toBe('Status:')
-
   // reconcileLocalMessages preserves live running tool state across history reloads.
   const reconciled = reconcileLocalMessages(
     [
@@ -959,4 +914,105 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
     status: 'running',
     output: 'running line\n',
   })
+})
+
+test('a Lark commit trims its step so a fresh identical chunk is visible and the #619 duplicate stays suppressed', () => {
+  // A Lark commit names the step it covers and the reducer trims exactly that block (#625). The
+  // committed answer is no longer left in the live buffer, so the #619 duplicate stays suppressed
+  // without a render-time equality check, and a fresh step repeating the same words is visible on
+  // its first chunk.
+  const larkCommitted = [
+    {
+      id: 'lk-a1',
+      sessionId: 'lark-1',
+      role: 'assistant' as const,
+      text: 'Status:',
+      createdAt: '2026-11-29T10:00:06.000Z',
+    },
+  ]
+  const afterCommit = applyStreamEvent({
+    streams: {
+      'lark-1': {
+        channel: 'lark',
+        runId: 'r-lark',
+        text: 'Status:',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'message_committed',
+      sessionId: 'lark-1',
+      runId: 'r-lark',
+      messageId: 'lk-a1',
+      role: 'assistant',
+      text: 'Status:',
+    },
+  })
+  expect(afterCommit.streams['lark-1']?.text).toBe('')
+  expect(
+    visibleStream(afterCommit.streams, 'lark-1', larkCommitted)?.text,
+  ).toBe('')
+
+  const freshStep = applyStreamEvent({
+    streams: afterCommit.streams,
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'text_delta',
+      sessionId: 'lark-1',
+      runId: 'r-lark',
+      delta: 'Status:',
+    },
+  })
+  expect(freshStep.streams['lark-1']?.text).toBe('Status:')
+  expect(visibleStream(freshStep.streams, 'lark-1', larkCommitted)?.text).toBe(
+    'Status:',
+  )
+
+  // A commit trims only its own block; text streamed after it stays whole.
+  const tailCommit = applyStreamEvent({
+    streams: {
+      'lark-2': {
+        channel: 'lark',
+        runId: 'r-tail',
+        text: 'Status:\n\nFresh answer',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'message_committed',
+      sessionId: 'lark-2',
+      runId: 'r-tail',
+      messageId: 'lk-tail',
+      role: 'assistant',
+      text: 'Status:',
+    },
+  })
+  expect(tailCommit.streams['lark-2']?.text).toBe('Fresh answer')
+
+  // A Local run never consults committed messages: its buffer only ever holds uncommitted text.
+  expect(
+    visibleStream(
+      {
+        'local-1': {
+          channel: 'local',
+          runId: 'r-local',
+          text: 'Status:',
+          thinking: '',
+          thinkingActive: false,
+          tools: [],
+        },
+      },
+      'local-1',
+      larkCommitted.map((m) => ({ ...m, sessionId: 'local-1' })),
+    )?.text,
+  ).toBe('Status:')
 })

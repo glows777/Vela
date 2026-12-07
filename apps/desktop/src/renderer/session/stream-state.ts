@@ -26,6 +26,14 @@ export type LiveStreamState = {
   replayed?: string
 }
 
+/** Every persisted client token on a message, including batched input IDs. */
+export function clientMessageIdsOf(message: Message): string[] {
+  const ids = message.clientMessageIds ?? []
+  return message.clientMessageId && !ids.includes(message.clientMessageId)
+    ? [...ids, message.clientMessageId]
+    : ids
+}
+
 export type LiveMessagesPatch = Record<string, Message[]>
 export type FinishedRunsPatch = Record<string, string[]>
 
@@ -421,14 +429,23 @@ export function applyStreamEvent(params: {
             finishedRuns,
           }
         }
+        // The commit names the step it covers. Trimming exactly that block leaves only text the
+        // model streamed after it, so a fresh step that repeats the committed words is visible on
+        // its first chunk instead of being hidden by a render-time equality check.
         return {
           streams: {
             ...streams,
             [sessionId]: {
               ...cur,
               thinkingActive: false,
-              textStepCommitted: Boolean(cur.text),
+              text: event.text
+                ? trimCommittedBlock(cur.text, event.text)
+                : cur.text,
+              textStepCommitted: event.text ? false : Boolean(cur.text),
               thinkingStepCommitted: Boolean(cur.thinking),
+              // Any assistant commit means the step on screen became a message; what streams
+              // next is fresh even when it repeats the replayed words.
+              replayed: undefined,
             },
           },
           messages,
@@ -441,18 +458,15 @@ export function applyStreamEvent(params: {
 }
 
 /**
- * The live turn to draw, with anything the session already shows as a message taken off.
+ * The live turn to draw, with a replayed duplicate of a committed answer taken off.
  *
- * Each way the same words reach the screen twice is known exactly rather than guessed:
+ * A window that attaches to a running run receives the run's buffered text (`replay_end` marks it).
+ * When the session also has that text as a message — now or once history loads — drawing it live
+ * shows it twice. Only the replayed string is compared, so text the model streams afterwards is
+ * never mistaken for it, even when it repeats the same words (#623 review round 3).
  *
- * - A window that attaches to a running run receives the run's buffered text (`replay_end` marks
- *   it). When the session also has that text as a message — now or once history loads — drawing it
- *   live shows it twice. Only the replayed string is compared, so text the model streams afterwards
- *   is never mistaken for it, even when it repeats the same words (#623 review round 3).
- * - A Lark `message_committed` deliberately keeps the step's text until a history read strips it
- *   (#619), so a Lark live turn equal to the last committed answer is not drawn either.
- * - A Local commit is taken off the live turn in the same publish that lands its message
- *   (`commitLiveStep`, #645), so nothing is left for this to take off.
+ * Lark and Local commits already remove their step from the live turn (`trimCommittedBlock` /
+ * `commitLiveStep`), so this no longer compares fresh text against committed messages (#625).
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
@@ -470,11 +484,19 @@ export function visibleStream(
   const replayed = cur.replayed?.trim()
   if (replayed && text === replayed && committed.includes(replayed))
     return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
+  return cur
+}
 
-  if (cur.channel !== 'lark') return cur
-  const duplicate = text === committed.join('\n\n') || text === committed.at(-1)
-  if (!duplicate) return cur
-  return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
+/** Removes the block a Lark commit covers, leaving text streamed after it untouched. */
+function trimCommittedBlock(live: string, committed: string): string {
+  const trimmedLive = live.trim()
+  const trimmedCommitted = committed.trim()
+  if (!trimmedCommitted) return live
+  if (trimmedLive === trimmedCommitted) return ''
+  if (trimmedLive.startsWith(`${trimmedCommitted}\n`)) {
+    return trimmedLive.slice(trimmedCommitted.length).trimStart()
+  }
+  return live
 }
 
 /** The assistant text committed since the last person's message, oldest first. */
@@ -491,10 +513,10 @@ function committedAnswersFor(messages: readonly Message[]): string[] {
 
 /**
  * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed` has
- * already committed that step into `messages[sessionId]`, preventing duplicate turns. A Lark group
- * keeps a step's text in the buffer until a read commits it, so a read can also find the buffer
- * holding committed text plus the step that follows — hence the prefix rule here, which the render
- * path does not use.
+ * already committed that step into `messages[sessionId]`, preventing duplicate turns. Commits trim
+ * their own block now; this read path also covers buffers replayed from before that marker and the
+ * case where a read finds committed text plus the step that follows — hence the prefix rule here,
+ * which the render path does not use.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,

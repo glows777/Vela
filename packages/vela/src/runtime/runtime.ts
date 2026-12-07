@@ -477,8 +477,8 @@ export class VelaRuntimeEngine {
     return this.eventBus.list(options)
   }
 
-  bufferedDeltas(sessionId: string): StreamDeltaEvent[] {
-    return this.eventBus.bufferedDeltas(sessionId)
+  bufferedDeltas(sessionId: string, afterSeq?: number): StreamDeltaEvent[] {
+    return this.eventBus.bufferedDeltas(sessionId, afterSeq)
   }
 
   isSessionBusy(sessionId: string): boolean {

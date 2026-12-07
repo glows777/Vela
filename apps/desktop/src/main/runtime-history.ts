@@ -27,6 +27,7 @@ export type BridgedMessage = {
   senderName?: string
   senderId?: string
   display?: boolean
+  clientMessageIds?: string[]
   createdAt: string
 }
 
@@ -48,6 +49,14 @@ export function toDesktopMessage(
   ) {
     return undefined
   }
+  const persistedIds = msg.clientMessageIds?.filter(
+    (id): id is string => typeof id === 'string' && id.length > 0,
+  )
+  const [primaryClientId] = persistedIds?.length
+    ? persistedIds
+    : clientMessageId
+      ? [clientMessageId]
+      : []
   return {
     id: msg.id,
     sessionId: msg.sessionId,
@@ -55,7 +64,8 @@ export function toDesktopMessage(
     text: msg.text,
     createdAt: msg.createdAt,
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
-    ...(clientMessageId ? { clientMessageId } : {}),
+    ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),
+    ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
     ...(thinking ? { thinking } : {}),
     ...(tools.length > 0 ? { tools } : {}),
   }

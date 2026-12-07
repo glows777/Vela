@@ -177,6 +177,8 @@ Use `sessions.list({ projectId, includeArchived: true })` for all project thread
 
 Read a session's messages with `await runtime.sessions.messages({ sessionId, limit: 20 })`. Pass the returned `nextCursor` as `cursor` to fetch the next page.
 
+Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)` or a channel host submission. They are persisted with the message, deduplicated in input order, and survive reconnect and restart, so a client can reconcile an optimistic send strictly by ID. Batched inputs merged into one turn keep every token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`).
+
 ### Session tree
 
 Session transcripts form an append-only tree persisted in SQLite (`vela_messages`). Use `runtime.sessions.tree(sessionId)`, `runtime.sessions.navigateTree(sessionId, targetId, options?)`, `runtime.sessions.setLabel(sessionId, entryId, label)`, `runtime.sessions.fork(sessionId, entryId, options?)`, and `runtime.sessions.clone(sessionId, options?)` to branch and summarize without mutating historical entries. See [Sessions](sessions.md#session-tree).
@@ -186,7 +188,9 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 `runtime.events.subscribe(listener)` receives durable state events persisted in SQLite `events(seq)` (`RuntimeEvent`), and `runtime.events.subscribeDeltas(listener)` receives live high-frequency streaming frames (`StreamDeltaEvent`):
 
 - **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`, `thread_updated`.
-- **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`.
+- **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
+
+To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
 A `thread_updated` event belongs to the coordinator (`sessionId`) and identifies the child in `threadSessionId`. Its reason is `created`, `renamed`, `archived`, `reopened`, `deleted` or `state_changed`. Refresh the session projection on these events. On reconnect, replay `events.list({ sessionId: hubId, afterSeq })` or filter by `projectId`, including after a child was deleted.
 

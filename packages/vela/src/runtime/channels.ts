@@ -33,6 +33,11 @@ export interface ChannelInboundAttachment {
   mimeType?: string
   /** Opaque channel-specific handle used to fetch bytes lazily. */
   ref: string
+  /**
+   * Already-stored Runtime blob, used by host submissions that persisted bytes through
+   * `runtime.blobs.storeInbound` instead of handing the adapter a lazy channel reference.
+   */
+  blobId?: string
   /** Keep image inline-only without materializing an attachment file inside the workspace. */
   inlineOnly?: boolean
 }
@@ -49,6 +54,10 @@ export interface ChannelInboundMessage {
   senderId: string
   senderName: string
   text: string
+  /** Client correlation token for optimistic sends; not an idempotency key. */
+  clientMessageId?: string
+  /** External message ID a history read uses for this input when it differs from the reply anchor. */
+  externalMessageId?: string
   mentioned?: boolean
   mentionRecipient?: boolean
   passive?: boolean
@@ -114,12 +123,24 @@ export interface ChannelChatInfo {
   name?: string
 }
 
+export interface ChannelHostSubmitAttachment {
+  /** Runtime blob previously stored with `runtime.blobs.storeInbound`. */
+  blobId: string
+  name: string
+  mimeType?: string
+  /** Keep images inline-only instead of materializing an attachment file in the workspace. */
+  inlineOnly?: boolean
+}
+
 export interface ChannelHostSubmitInput {
   chatId: string
   text: string
   author: { id: string; name: string }
   sessionId?: string
   newTopic?: { title: string }
+  /** Client correlation token persisted on the committed user message; not an idempotency key. */
+  clientMessageId?: string
+  attachments?: ChannelHostSubmitAttachment[]
 }
 
 export interface ChannelHostSubmitResult {
@@ -213,6 +234,12 @@ export interface ChannelAdapterContext {
   recordHostPostAuthor?(externalMessageId: string, authorName: string): void
   getHostPostAuthor?(externalMessageId: string): string | undefined
   reportStatus?(status: ChannelConnectionState): void
+  /** Read bytes of a Runtime-managed blob, e.g. an attachment supplied to `submitFromHost`. */
+  readBlob?(
+    blobId: string,
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array>
 }
 
 /** First-class external messaging adapter hosted by `Runtime`. */

@@ -423,23 +423,44 @@ export async function ingestChannelMessageInRuntime(params: {
     }> = []
     let inserted = false
     try {
-      if (msg.attachments?.length && adapter.fetchAttachment) {
-        for (const att of msg.attachments) {
-          const bytes = await adapter.fetchAttachment(att.ref)
-          const blob = await blobs.storeInbound({
-            sessionId: session.id,
-            projectId: binding.projectId,
-            filename: att.name,
-            mimeType: att.mimeType,
-            bytes,
-          })
+      for (const att of msg.attachments ?? []) {
+        if (att.blobId) {
+          const blob = blobs.get(att.blobId)
+          if (!blob) {
+            throw new Error(`Channel attachment blob ${att.blobId} not found`)
+          }
+          if (blob.sessionId !== null && blob.sessionId !== session.id) {
+            throw new Error(
+              `Channel attachment blob ${att.blobId} belongs to session ${blob.sessionId}, not ${session.id}`,
+            )
+          }
+          if (blob.sessionId === null) blobs.bindSession([blob.id], session.id)
+          const mimeType = att.mimeType ?? blob.mimeType
           attachments.push({
             blobId: blob.id,
-            name: att.name,
-            ...(att.mimeType ? { mimeType: att.mimeType } : {}),
-            ...(att.inlineOnly ? { inlineOnly: true } : {}),
+            name: att.name || blob.filename,
+            ...(mimeType ? { mimeType } : {}),
+            ...(att.inlineOnly || mimeType?.startsWith('image/')
+              ? { inlineOnly: true }
+              : {}),
           })
+          continue
         }
+        if (!adapter.fetchAttachment) continue
+        const bytes = await adapter.fetchAttachment(att.ref)
+        const blob = await blobs.storeInbound({
+          sessionId: session.id,
+          projectId: binding.projectId,
+          filename: att.name,
+          mimeType: att.mimeType,
+          bytes,
+        })
+        attachments.push({
+          blobId: blob.id,
+          name: att.name,
+          ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+          ...(att.inlineOnly ? { inlineOnly: true } : {}),
+        })
       }
 
       const passive = msg.passive === true
@@ -480,6 +501,12 @@ export async function ingestChannelMessageInRuntime(params: {
               ? { mentionRecipient: msg.mentionRecipient }
               : {}),
             timestamp: msg.timestamp,
+            ...(msg.clientMessageId
+              ? { clientMessageId: msg.clientMessageId }
+              : {}),
+            ...(msg.externalMessageId
+              ? { externalMessageId: msg.externalMessageId }
+              : {}),
             ...(attachments.length ? { attachments } : {}),
           },
         })

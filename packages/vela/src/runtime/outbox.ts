@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import type { ChannelAdapter, ChannelOutboundMessage } from './channels.ts'
 import { isOwnerLive, PROCESS_OWNER_PREFIX } from './driver.ts'
+import { recordDeliveryOnAssistantMessageInTx } from './messages.ts'
 
 type OutboxKind = 'reply' | 'topic_start' | 'forward' | 'file'
 type OutboxStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled'
@@ -585,6 +586,24 @@ export class OutboxDispatcher {
               row.id,
               row.attempt,
             )
+            if (
+              updated.changes === 1 &&
+              row.kind === 'reply' &&
+              row.runId &&
+              result.externalMessageId
+            ) {
+              recordDeliveryOnAssistantMessageInTx(this.db, {
+                sessionId: row.sessionId,
+                runId: row.runId,
+                delivery: {
+                  channel: row.channel,
+                  externalChatId: row.externalChatId,
+                  externalMessageId: result.externalMessageId,
+                  outboxId: row.id,
+                  sentAt,
+                },
+              })
+            }
             if (
               updated.changes === 1 &&
               row.kind === 'topic_start' &&

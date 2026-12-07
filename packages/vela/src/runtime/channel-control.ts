@@ -36,6 +36,7 @@ import {
   listSessionsWithPendingWake,
 } from './inbox.ts'
 import {
+  enrichChannelHistoryPage,
   listRuntimeSessionMessages,
   type RuntimeMessagePage,
 } from './messages.ts'
@@ -315,6 +316,10 @@ export function createChannelAdapterContext(params: {
       ),
     getHostPostAuthor: (externalMessageId) =>
       getHostPostAuthorInDb(params.db, params.adapter.name, externalMessageId),
+    readBlob: (blobId, sessionId, signal) =>
+      sessionId
+        ? params.blobs.readOwnedBytes(blobId, sessionId, signal, true)
+        : params.blobs.readBytes(blobId, signal),
     ...(params.reportStatus ? { reportStatus: params.reportStatus } : {}),
   }
   attachChannelAdapterStateStore(ctx, params.db, params.adapter.name)
@@ -660,14 +665,18 @@ export async function listRuntimeOrChannelMessages(
         )
       }
       const rawCursor = decodeChannelCursor(binding, input.cursor)
-      const page = await adapter.listMessages({
-        sessionId: session.id,
-        externalChatId: binding.externalId,
-        threadId: binding.threadId,
-        kind: binding.kind,
-        cursor: rawCursor,
-        limit: input.limit,
-      })
+      const page = enrichChannelHistoryPage(
+        db,
+        session.id,
+        await adapter.listMessages({
+          sessionId: session.id,
+          externalChatId: binding.externalId,
+          threadId: binding.threadId,
+          kind: binding.kind,
+          cursor: rawCursor,
+          limit: input.limit,
+        }),
+      )
       return {
         ...page,
         ...(page.nextCursor
