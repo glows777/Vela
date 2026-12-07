@@ -29,6 +29,7 @@ export function HeaderBar({
   project,
   homeDir,
   title,
+  fullViewTitle,
   waiting = false,
   panelOpen,
   panelKind = 'sessions',
@@ -42,6 +43,8 @@ export function HeaderBar({
   homeDir?: string
   /** The page name when no project is open; Home otherwise. */
   title?: string
+  /** Active thread title when a Local project thread is open in Full view. */
+  fullViewTitle?: string
   waiting?: boolean
   panelOpen?: boolean
   panelKind?: 'threads' | 'sessions'
@@ -84,7 +87,9 @@ export function HeaderBar({
       {project ? (
         <>
           {project.channel === 'local' ? (
-            <span className={styles.breadcrumb}>· Main session</span>
+            <span className={styles.breadcrumb}>
+              · {fullViewTitle ?? 'Main session'}
+            </span>
           ) : null}
           <span
             className={[
@@ -101,41 +106,34 @@ export function HeaderBar({
           ) : null}
         </>
       ) : workspaceSwitcher ? (
-        <>
-          <div className={styles.switcher}>
-            <Select
-              compact
-              label="Workspace directory"
-              value={workspaceSwitcher.activeCwd ?? QUICK_OPTION}
-              options={[
-                ...(workspaceSwitcher.hideQuickOption
-                  ? []
-                  : [{ value: QUICK_OPTION, label: 'Quick chat (no folder)' }]),
-                ...workspaceSwitcher.workspaces.map((ws) => ({
-                  value: ws.cwd,
-                  label: `${ws.name} · ${shortHomePath(ws.cwd, homeDir)}`,
-                })),
-                { value: ADD_WORKSPACE_OPTION, label: 'Add workspace…' },
-              ]}
-              onChange={(value) => {
-                if (value === ADD_WORKSPACE_OPTION) {
-                  workspaceSwitcher.onAddWorkspace()
-                  return
-                }
-                if (value === QUICK_OPTION) {
-                  workspaceSwitcher.onSelectWorkspace(undefined, true)
-                  return
-                }
-                workspaceSwitcher.onSelectWorkspace(value)
-              }}
-            />
-          </div>
-          {detail ? (
-            <span className={styles.path} title={fullDetail}>
-              {detail}
-            </span>
-          ) : null}
-        </>
+        <div className={styles.switcher} title={fullDetail}>
+          <Select
+            compact
+            label="Workspace directory"
+            value={workspaceSwitcher.activeCwd ?? QUICK_OPTION}
+            options={[
+              ...(workspaceSwitcher.hideQuickOption
+                ? []
+                : [{ value: QUICK_OPTION, label: 'Quick chat (no folder)' }]),
+              ...workspaceSwitcher.workspaces.map((ws) => ({
+                value: ws.cwd,
+                label: `${ws.name} · ${shortHomePath(ws.cwd, homeDir)}`,
+              })),
+              { value: ADD_WORKSPACE_OPTION, label: 'Add workspace…' },
+            ]}
+            onChange={(value) => {
+              if (value === ADD_WORKSPACE_OPTION) {
+                workspaceSwitcher.onAddWorkspace()
+                return
+              }
+              if (value === QUICK_OPTION) {
+                workspaceSwitcher.onSelectWorkspace(undefined, true)
+                return
+              }
+              workspaceSwitcher.onSelectWorkspace(value)
+            }}
+          />
+        </div>
       ) : null}
       <div className={styles.right}>
         {waiting ? (

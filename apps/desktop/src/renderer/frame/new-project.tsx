@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Project } from '../../shared/bridge.ts'
+import type { OwnerEnvironment, Project } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
+import { listOwnerEnvironments } from '../owner-api.ts'
 import {
   confirmLarkGroup,
   errorMessage,
@@ -9,6 +10,7 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
+import { Select } from '../ui/select.tsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
 import { vela } from '../vela.ts'
 import styles from './new-project.module.css'
@@ -31,6 +33,8 @@ export function NewProjectDialog({
   const active = useRef(false)
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
+  const [environment, setEnvironment] = useState('local')
+  const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
@@ -40,7 +44,17 @@ export function NewProjectDialog({
     setStep('list')
     setFolder('')
     setName('')
+    setEnvironment('local')
     setError('')
+    let cancelled = false
+    void listOwnerEnvironments()
+      .then((envs) => {
+        if (!cancelled) setEnvironments(envs)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [open])
 
   useEffect(
@@ -118,6 +132,7 @@ export function NewProjectDialog({
       const project = await openProject({
         cwd: folder.trim(),
         ...(name.trim() ? { name: name.trim() } : {}),
+        ...(environment !== 'local' ? { environment } : {}),
       })
       onOpenChange(false)
       onCreated(project)
@@ -194,6 +209,25 @@ export function NewProjectDialog({
                   onChange={(event) => setName(event.target.value)}
                   placeholder="The folder's name"
                   autoComplete="off"
+                />
+              </Field>
+              <Field label="Environment" htmlFor="project-environment">
+                <Select
+                  id="project-environment"
+                  label="Environment"
+                  compact
+                  value={environment}
+                  disabled={pending}
+                  options={[
+                    { value: 'local', label: 'Local (Host machine)' },
+                    ...environments
+                      .filter((env) => env.definition && env.name !== 'local')
+                      .map((env) => ({
+                        value: env.name,
+                        label: `Docker · environments.${env.name}`,
+                      })),
+                  ]}
+                  onChange={setEnvironment}
                 />
               </Field>
               {error ? (

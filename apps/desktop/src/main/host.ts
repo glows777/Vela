@@ -186,6 +186,7 @@ export async function startHost(options?: {
     _targetSender?: WebContents,
   ) => {}
   let refreshTray = async (_rt?: VelaRuntime) => {}
+  let markTrayDisconnected = () => {}
   const conn = await createManagedDaemonClient(
     publish,
     clearTimersAndCache,
@@ -193,6 +194,7 @@ export async function startHost(options?: {
       void hydrateRunningStreams(nextRt).catch(() => {})
       void refreshTray(nextRt).catch(() => {})
     },
+    () => markTrayDisconnected(),
   )
   const userDataDir = safeUserDataDir(conn.agentDir)
 
@@ -463,6 +465,7 @@ export async function startHost(options?: {
       revealAndNavigate,
     })
     refreshTray = (targetRt) => trayHost!.refresh(targetRt)
+    markTrayDisconnected = () => trayHost?.markDisconnected()
 
     const executeRequest = async (
       rt: VelaRuntime,
@@ -726,6 +729,7 @@ export async function startHost(options?: {
       beforeQuit,
     }
   } catch (error) {
+    trayHost?.dispose()
     ipcMain.removeHandler(REQUEST)
     clearTimersAndCache()
     notificationsController.dispose()
