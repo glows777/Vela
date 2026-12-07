@@ -86,6 +86,9 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   const draftKeyRef = useRef<string | undefined>(undefined)
   const draftTokenRef = useRef(0)
   const editRevisionRef = useRef(0)
+  const activeScopeRef = useRef<MemoryScopeFilter>(scope)
+  const loadRequestIdRef = useRef(0)
+  activeScopeRef.current = scope
 
   const markDirty = () => {
     setSavedFlash(false)
@@ -100,24 +103,31 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   }, [])
 
   const loadScope = useCallback(
-    async (activeScope: MemoryScopeFilter) => {
+    async (targetScope: MemoryScopeFilter) => {
+      if (targetScope !== activeScopeRef.current) return
+      const requestId = ++loadRequestIdRef.current
+      const isCurrentLoad = () =>
+        loadRequestIdRef.current === requestId &&
+        activeScopeRef.current === targetScope
       setLoading(true)
       setError('')
       try {
-        if (activeScope === 'global') {
+        if (targetScope === 'global') {
           const [list, lint] = await Promise.all([
             listMemoryNotes(null),
             lintMemoryNotes(null),
           ])
+          if (!isCurrentLoad()) return
           setNotes(list)
           setLintReports(lint)
           return
         }
-        if (activeScope !== 'all') {
+        if (targetScope !== 'all') {
           const [list, lint] = await Promise.all([
-            listMemoryNotes(activeScope),
-            lintMemoryNotes(activeScope),
+            listMemoryNotes(targetScope),
+            lintMemoryNotes(targetScope),
           ])
+          if (!isCurrentLoad()) return
           setNotes(list)
           setLintReports(lint)
           return
@@ -130,6 +140,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
           Promise.allSettled(targets.map((id) => listMemoryNotes(id))),
           Promise.allSettled(targets.map((id) => lintMemoryNotes(id))),
         ])
+        if (!isCurrentLoad()) return
         const combinedNotes = collectSettledMemoryScopes(
           targets.map((id, idx) => ({
             scopeLabel: formatMemoryScopeLabel(id, projects),
@@ -151,9 +162,12 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
           setError(`Failed to load memory: ${scopeErrors.join('; ')}`)
         }
       } catch (cause) {
+        if (!isCurrentLoad()) return
         setError(errorMessage(cause))
       } finally {
-        setLoading(false)
+        if (isCurrentLoad()) {
+          setLoading(false)
+        }
       }
     },
     [projects],
@@ -231,6 +245,7 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     const submittedToken = draftTokenRef.current
     const submittedRevision = editRevisionRef.current
     const submittedProjectId = draft.projectId
+    const submittedScope = activeScopeRef.current
     setSaving(true)
     setError('')
     try {
@@ -263,7 +278,13 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
           dirtyRef.current = false
         }
       }
-      await loadScope(scope)
+      if (
+        activeScopeRef.current === submittedScope ||
+        activeScopeRef.current === 'all' ||
+        activeScopeRef.current === (submittedProjectId ?? 'global')
+      ) {
+        await loadScope(activeScopeRef.current)
+      }
       const stillSameDraft = draftTokenRef.current === submittedToken
       const noNewerEdits =
         stillSameDraft && editRevisionRef.current === submittedRevision
@@ -290,19 +311,37 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
     } finally {
       setSaving(false)
     }
-  }, [draft, loadScope, saving, scope])
+  }, [draft, loadScope, saving])
 
   const removeNote = async (note: MemoryNote) => {
+    const submittedToken = draftTokenRef.current
+    const submittedScope = activeScopeRef.current
+    const deletingKey = memoryNoteKey(note)
     setError('')
     try {
       await deleteMemoryNote(note.filename, note.projectId)
-      draftKeyRef.current = undefined
-      draftTokenRef.current += 1
-      dirtyRef.current = false
-      editRevisionRef.current += 1
-      setSelectedKey(undefined)
-      setDraft(undefined)
-      await loadScope(scope)
+      setNotes((cur) => cur.filter((n) => memoryNoteKey(n) !== deletingKey))
+      setLintReports((cur) =>
+        cur.filter((report) => memoryNoteKey(report.entry) !== deletingKey),
+      )
+      if (
+        draftTokenRef.current === submittedToken &&
+        draftKeyRef.current === deletingKey
+      ) {
+        draftKeyRef.current = undefined
+        draftTokenRef.current += 1
+        dirtyRef.current = false
+        editRevisionRef.current += 1
+        setSelectedKey(undefined)
+        setDraft(undefined)
+      }
+      if (
+        activeScopeRef.current === submittedScope ||
+        activeScopeRef.current === 'all' ||
+        activeScopeRef.current === (note.projectId ?? 'global')
+      ) {
+        await loadScope(activeScopeRef.current)
+      }
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -351,6 +390,8 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
               value={scope}
               options={scopeOptions}
               onChange={(next) => {
+                activeScopeRef.current = next
+                loadRequestIdRef.current += 1
                 draftKeyRef.current = undefined
                 draftTokenRef.current += 1
                 dirtyRef.current = false
