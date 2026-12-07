@@ -3,7 +3,6 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { updateArchivedInDb } from '../../packages/vela/src/driver/session/db-store.ts'
 import { entriesToMessages } from '../../packages/vela/src/driver/session/entries.ts'
 import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
 import type { RuntimeEvent } from '../../packages/vela/src/runtime/events.ts'
@@ -59,6 +58,9 @@ test('two sessions run at the same time with separate history, files, locks and 
 
   await t.runtime.prompt('a', { text: 'ask a' })
   await waitFor(() => t.model.calls.length === 1)
+  expect((await t.runtime.sessions.setArchived('a', true)).state).toBe(
+    'running',
+  )
   expect((await t.runtime.sessions.inspect('a')).isRunning).toBe(true)
   expect((await t.runtime.sessions.inspect('b')).isRunning).toBe(false)
 
@@ -78,6 +80,13 @@ test('two sessions run at the same time with separate history, files, locks and 
   const aTree = await t.runtime.sessions.tree('a')
   expect(entriesToMessages(aTree.branch).map((m) => m.role)).toEqual(['user'])
   expect(aTree.entries.at(-1)).toMatchObject({ stopReason: 'aborted' })
+  const resolved = await t.runtime.sessions.listSummaries({
+    includeArchived: true,
+  })
+  expect(resolved.find((s) => s.id === 'a')).toMatchObject({
+    archived: true,
+    lastMessage: 'ask a',
+  })
 
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
@@ -482,16 +491,7 @@ test('archived sessions leave the list, survive a restart and keep their history
   await openSession(t, 'archived')
   await promptIdle(t, 'archived', 'hide this one')
 
-  const setArchived = (dataDir: string, id: string, archived: boolean) => {
-    const db = openDatabase({ path: join(dataDir, 'vela.db') })
-    try {
-      updateArchivedInDb(db, id, archived, true)
-    } finally {
-      db.close()
-    }
-  }
-
-  setArchived(t.dataDir, 'archived', true)
+  await t.runtime.sessions.setArchived('archived', true)
 
   expect((await t.runtime.sessions.listSummaries()).map((s) => s.id)).toEqual([
     'keep',
@@ -513,7 +513,7 @@ test('archived sessions leave the list, survive a restart and keep their history
     expect(restarted.messages.map((m) => m.role)).toEqual(['user', 'assistant'])
 
     // Unarchiving brings it back
-    setArchived(restarted.dataDir, 'archived', false)
+    await restarted.runtime.sessions.setArchived('archived', false)
     expect(
       (await restarted.runtime.sessions.listSummaries()).map((s) => s.id),
     ).toEqual(['archived', 'keep'])

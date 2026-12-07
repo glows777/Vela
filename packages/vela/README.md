@@ -64,7 +64,7 @@ const runtime = createRuntime({
   hostEnv: process.env,
 })
 await runtime.ready()
-const project = await runtime.projects.create({ name: 'main', cwd: process.cwd(), hubSessionId: true })
+const project = await runtime.projects.create({ name: 'main', cwd: process.cwd() })
 const sessionId = project.hubSessionId!
 
 const off = runtime.events.subscribeDeltas((delta) => {

@@ -397,7 +397,7 @@ export async function ensureDaemonRunning(
       const secondCheck = secondEndpoint.hello
       if (!replaceMismatch) {
         throw new Error(
-          `Daemon version mismatch at ${targetSocketPath}: expected app ${expectedApp} protocol ${expectedProto}, got app ${secondCheck.appVersion} protocol ${secondCheck.protocolVersion}`,
+          `Daemon version mismatch at ${targetSocketPath}: expected app ${expectedApp} protocol ${expectedProto}, got app ${secondCheck.appVersion} protocol ${secondCheck.protocolVersion}. Update your client or restart the daemon with "vela daemon stop" then "vela daemon start".`,
         )
       }
       const pidRecord = readPidRecord(paths.pidPath)

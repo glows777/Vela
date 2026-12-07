@@ -11,6 +11,8 @@
 import type { VelaMessage } from '../shared/messages.ts'
 import type { AgentErrorKind, ProviderUsage } from '../shared/provider-types.ts'
 
+import type { SessionState } from './domain-types.ts'
+
 export type RunEndStatus =
   | 'completed'
   | 'stopped'
@@ -133,6 +135,21 @@ export type RuntimeEventPayload =
       error?: string
       errorKind?: AgentErrorKind
       errorHint?: string
+    }
+  | {
+      type: 'thread_updated'
+      threadSessionId: string
+      reason:
+        | 'created'
+        | 'renamed'
+        | 'archived'
+        | 'reopened'
+        | 'deleted'
+        | 'state_changed'
+      state?: SessionState
+      archived?: boolean
+      name?: string | null
+      waitingReason?: string | null
     }
   | {
       type: 'session_reset'

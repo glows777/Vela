@@ -3,6 +3,7 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
+import { setSessionStateInTx } from './thread-updates.ts'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled'
 
@@ -362,12 +363,9 @@ export function resolveRuntimeApproval(
       )
       closedWaitingRun = updatedRun.changes === 1
       if (closedWaitingRun) {
-        db.run(
-          `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ?
-           WHERE id = ? AND state = 'waiting_human'`,
-          now,
-          row.session_id,
-        )
+        setSessionStateInTx(db, row.session_id, 'idle', null, now, [
+          'waiting_human',
+        ])
         clearRunKvMetaInTx(db, row.run_id)
         if (nextRunStatus === 'stopped') {
           eventBus.append({
@@ -474,12 +472,7 @@ export function resolveWaitForInputOnUserReplyInTx(
     now,
     input.sessionId,
   )
-  db.run(
-    `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ?
-     WHERE id = ? AND state = 'waiting_human'`,
-    now,
-    input.sessionId,
-  )
+  setSessionStateInTx(db, input.sessionId, 'idle', null, now, ['waiting_human'])
   return true
 }
 

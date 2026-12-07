@@ -428,6 +428,7 @@ export function createRuntime(
       projects: {
         list: async (opts) => engine.projects.list(opts),
         get: async (id) => engine.projects.get(id),
+        ensureHub: async (id) => engine.projects.ensureHub(id),
         getByCwd: async (cwd) => engine.projects.getByCwd(cwd),
         create: async (input) => engine.projects.create(input),
         update: async (id, patch) => engine.projects.update(id, patch),
@@ -479,6 +480,8 @@ export function createRuntime(
           }),
         get: async (id) => engine.sessions.get(id),
         create: async (input) => engine.sessions.create(input),
+        setArchived: async (id, archived) =>
+          engine.sessions.setArchived(id, archived),
         rename: async (id, name) => engine.sessions.rename(id, name),
         delete: async (id) => {
           await velaDriver.control.closeSession(id).catch(() => {})

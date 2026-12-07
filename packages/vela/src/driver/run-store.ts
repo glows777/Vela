@@ -7,6 +7,10 @@ import {
   registerLiveOwner,
   unregisterLiveOwner,
 } from '../runtime/driver.ts'
+import {
+  appendThreadUpdateInTx,
+  setSessionStateInTx,
+} from '../runtime/thread-updates.ts'
 import { errorMessageOf } from './agent/step.ts'
 
 export type { RunTrigger }
@@ -23,21 +27,6 @@ export interface DriverRunClaim {
   ownerToken: string
   resumedFromWaitingHuman: boolean
   release: (rollbackStatus?: 'stopped' | 'waiting_human') => void
-}
-
-function setSessionStateInDb(
-  db: VelaDatabase,
-  sessionId: string,
-  state: 'idle' | 'running' | 'waiting_human' | 'stopped',
-  waitingReason: string | null = null,
-): void {
-  db.run(
-    'UPDATE sessions SET state = ?, waiting_reason = ?, updated_at = ? WHERE id = ?',
-    state,
-    waitingReason,
-    new Date().toISOString(),
-    sessionId,
-  )
 }
 
 export function pendingApprovalState(
@@ -103,11 +92,12 @@ export function finishRunInDb(
       ownerToken,
     )
     if (res.changes === 1) {
-      setSessionStateInDb(
+      setSessionStateInTx(
         db,
         sessionId,
         sessionState,
         sessionState === 'waiting_human' ? 'approval' : null,
+        now,
       )
     }
   })
@@ -153,8 +143,8 @@ export function claimRunInDb(options: {
   try {
     options.ensureSessionRow()
     db.transaction(() => {
-      const cur = db.get<{ state: string }>(
-        'SELECT state FROM sessions WHERE id = ?',
+      const cur = db.get<{ state: string; waiting_reason: string | null }>(
+        'SELECT state, waiting_reason FROM sessions WHERE id = ?',
         sessionId,
       )
       const existingState = cur?.state ?? 'unknown'
@@ -194,6 +184,14 @@ export function claimRunInDb(options: {
         throw new Error(
           `Session ${sessionId} cannot ${options.recoverPending ? 'resume' : 'start a new'} run while state is '${existingState}'`,
         )
+      }
+
+      if (existingState !== 'running' || cur?.waiting_reason !== null) {
+        appendThreadUpdateInTx(db, sessionId, {
+          reason: 'state_changed',
+          state: 'running',
+          waitingReason: null,
+        })
       }
 
       const waitingRun = options.recoverPending

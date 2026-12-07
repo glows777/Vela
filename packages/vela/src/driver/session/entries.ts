@@ -403,6 +403,7 @@ export interface SessionSummary {
   updatedAt: string
   messageCount: number
   firstMessage: string
+  lastMessage?: string
   cwd?: string
   channel?: string
   archived?: boolean

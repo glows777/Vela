@@ -177,6 +177,13 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
   const channels1 = await client.channels.list()
   expect(channels1.some((c) => c.name === 'lark' && c.connected)).toBe(true)
 
+  // A CLI session previously used the new channel's workspace.
+  const cliProject = await client.projects.create({
+    name: 'Implicit CLI',
+    cwd: join(agentDir, 'channels', 'lark', 'oc_chat_b', 'workspace'),
+    config: { cliImplicit: true },
+  })
+
   // 2. Hot reload adds chat_b, removes chat_a -> disables old binding
   writeFileSync(
     join(agentDir, 'config.json'),
@@ -188,6 +195,7 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
     }),
   )
   await handle.runtime.reloadConfig()
+  expect(await client.projects.get(cliProject.id)).toEqual(cliProject)
   const updatedBindings = await handle.runtime.bindings.list({
     channel: 'lark',
   })

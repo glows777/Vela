@@ -30,6 +30,37 @@ export interface SessionListFilter {
   excludeChannels?: boolean
 }
 
+// Walk back from the leaf and stop as soon as we find displayable text. A fork
+// may have later rows on another branch, and tool-only replies have no preview.
+function latestMessagePreview(
+  db: VelaDatabase,
+  session: SessionRow,
+): string | undefined {
+  let id = session.leaf_message_id
+  const seen = new Set<string>()
+  while (id !== null && !seen.has(id)) {
+    seen.add(id)
+    const row:
+      | { parent_id: string | null; message: string | null }
+      | undefined = db.get(
+      `SELECT parent_id, CASE WHEN kind = 'message' AND
+         (role = 'user' OR (role = 'assistant' AND COALESCE(stop_reason, '') NOT IN ('aborted', 'error')))
+         THEN content_json END AS message
+       FROM vela_messages WHERE session_id = ? AND id = ?`,
+      session.id,
+      id,
+    )
+    if (!row) break
+    if (row.message) {
+      const message = JSON.parse(row.message) as ModelMessage
+      const text = messageText(message.content).replace(/\s+/g, ' ').trim()
+      if (text) return text.slice(0, 160).replace(/[\uD800-\uDBFF]$/, '')
+    }
+    id = row.parent_id
+  }
+  return undefined
+}
+
 export function listSessionSummariesFromDb(
   db: VelaDatabase,
   includeArchived = false,
@@ -109,12 +140,14 @@ export function listSessionSummariesFromDb(
       }
     }
 
+    const lastMessage = latestMessagePreview(db, session)
     summaries.push({
       id: session.id,
       ...(session.name ? { name: session.name } : {}),
       updatedAt: session.updated_at,
       messageCount,
       firstMessage,
+      ...(lastMessage ? { lastMessage } : {}),
       ...(location?.cwd ? { cwd: location.cwd } : {}),
       ...(channel ? { channel } : {}),
       ...(session.archived ? { archived: true } : {}),
