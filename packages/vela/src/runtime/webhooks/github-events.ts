@@ -39,7 +39,13 @@ export const githubWebhookOptions = z
           .regex(/^[\w.-]+\/[\w.-]+$/),
       )
       .min(1),
-    apps: z.array(z.string().trim().min(1)).default(['github-actions']),
+    apps: z
+      .array(z.string().trim().min(1))
+      .min(
+        1,
+        'Name at least one check-suite app slug, or omit apps to use the github-actions default',
+      )
+      .default(['github-actions']),
     /** Issue feed guard: any-of array or all/any groups. Empty is silent. */
     issueLabels: issueLabelFilter.default([]),
   })
