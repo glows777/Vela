@@ -13,6 +13,7 @@ import {
 import { mapThreadUpdatedEvent } from '../src/main/runtime-events.ts'
 import { listDesktopSessions } from '../src/main/runtime-listing.ts'
 import { groupThreads, recentSessions } from '../src/renderer/format.ts'
+import { shouldShowSessionStatusChip } from '../src/renderer/session/progress.ts'
 import { initialSnapshot } from '../src/renderer/store-state.ts'
 import type { Session } from '../src/shared/bridge.ts'
 
@@ -263,4 +264,54 @@ test('recentSessions skips empty new Main sessions but keeps active unnamed Main
       messages: {},
     }).map((s) => s.sessionId),
   ).toEqual([proj.hubSessionId!])
+})
+
+test('shouldShowSessionStatusChip hides Done chip on unused ready-card Main session and restores it after activity (#702)', () => {
+  expect(
+    shouldShowSessionStatusChip({
+      state: 'done',
+      hasActivity: false,
+      hasMessages: false,
+      hasActiveFailure: false,
+      hasStream: false,
+      hasAfterMessages: false,
+      hasEmptyState: true,
+    }),
+  ).toBe(false)
+
+  expect(
+    shouldShowSessionStatusChip({
+      state: 'done',
+      hasActivity: true,
+      hasMessages: false,
+      hasActiveFailure: false,
+      hasStream: false,
+      hasAfterMessages: false,
+      hasEmptyState: true,
+    }),
+  ).toBe(true)
+
+  expect(
+    shouldShowSessionStatusChip({
+      state: 'done',
+      hasActivity: false,
+      hasMessages: true,
+      hasActiveFailure: false,
+      hasStream: false,
+      hasAfterMessages: false,
+      hasEmptyState: true,
+    }),
+  ).toBe(true)
+
+  expect(
+    shouldShowSessionStatusChip({
+      state: 'running',
+      hasActivity: false,
+      hasMessages: false,
+      hasActiveFailure: false,
+      hasStream: false,
+      hasAfterMessages: false,
+      hasEmptyState: true,
+    }),
+  ).toBe(true)
 })

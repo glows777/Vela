@@ -9,7 +9,10 @@ import {
 } from './format.ts'
 import { AddWorkspaceDialog } from './frame/add-workspace.tsx'
 import { CommandPalette } from './frame/command-palette.tsx'
-import type { CommandPaletteItem } from './frame/command-palette-model.ts'
+import {
+  type CommandPaletteItem,
+  shouldToggleCommandPalette,
+} from './frame/command-palette-model.ts'
 import { HeaderBar } from './frame/header-bar.tsx'
 import { NewProjectDialog } from './frame/new-project.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
@@ -21,7 +24,9 @@ import {
   resolveStandaloneTargetCwd,
   workspaceDisplayName,
 } from './frame/workspace-groups.ts'
+import { WorkspaceSettingsDialog } from './frame/workspace-settings.tsx'
 import { Home } from './home/home.tsx'
+import { MemoryPage } from './memory/memory-page.tsx'
 import type { Panel } from './panel.ts'
 import { ProjectPage } from './project/project-page.tsx'
 import { QuickChatPage } from './quick/quick-page.tsx'
@@ -49,6 +54,7 @@ type View =
   | { name: 'home' }
   | { name: 'quick'; workspaceCwd?: string }
   | { name: 'routines' }
+  | { name: 'memory' }
   | { name: 'settings' }
   | { name: 'project'; projectId: string }
 
@@ -76,6 +82,9 @@ export function App() {
   const [view, setView] = useState<View>({ name: 'home' })
   const [creating, setCreating] = useState(false)
   const [addingWorkspace, setAddingWorkspace] = useState(false)
+  const [editingWorkspaceCwd, setEditingWorkspaceCwd] = useState<
+    string | undefined
+  >()
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
@@ -88,14 +97,24 @@ export function App() {
     () => snapshot.settings?.pinnedWorkspaces ?? [],
     [snapshot.settings?.pinnedWorkspaces],
   )
+  const workspacePreferences = useMemo(
+    () => snapshot.settings?.workspacePreferences ?? {},
+    [snapshot.settings?.workspacePreferences],
+  )
   const homeDir = snapshot.settings?.homeDir
   const pinnedHomeCwd = useMemo(
     () => findPinnedHomeWorkspace(pinnedWorkspaces, homeDir),
     [pinnedWorkspaces, homeDir],
   )
   const { workspaces, quickChats } = useMemo(
-    () => groupStandaloneSessions(snapshot.sessions, pinnedWorkspaces, homeDir),
-    [snapshot.sessions, pinnedWorkspaces, homeDir],
+    () =>
+      groupStandaloneSessions(
+        snapshot.sessions,
+        pinnedWorkspaces,
+        homeDir,
+        workspacePreferences,
+      ),
+    [snapshot.sessions, pinnedWorkspaces, homeDir, workspacePreferences],
   )
 
   useEffect(() => {
@@ -295,18 +314,20 @@ export function App() {
         event.altKey ||
         event.shiftKey ||
         event.metaKey !== isMac ||
-        event.ctrlKey === isMac ||
-        document.querySelector('[role="dialog"][data-state="open"]')
+        event.ctrlKey === isMac
       ) {
         return
       }
       const key = event.key.toLowerCase()
-      if (key === 'k') {
+      const hasOpenDialog = Boolean(
+        document.querySelector('[role="dialog"][data-state="open"]'),
+      )
+      if (shouldToggleCommandPalette(key, paletteOpen, hasOpenDialog)) {
         event.preventDefault()
         setPaletteOpen((open) => !open)
         return
       }
-      if (paletteOpen) return
+      if (paletteOpen || hasOpenDialog) return
       if (event.key === ',') {
         event.preventDefault()
         openGeneralSettings()
@@ -381,7 +402,10 @@ export function App() {
           detail: owner
             ? projectName(owner)
             : wsTarget?.workspaceCwd
-              ? workspaceDisplayName(wsTarget.workspaceCwd)
+              ? workspaceDisplayName(
+                  wsTarget.workspaceCwd,
+                  workspacePreferences,
+                )
               : 'Quick chat',
           iconKind: 'session',
           tone: sessionTone(item.state),
@@ -440,6 +464,14 @@ export function App() {
         keywords: 'schedules timers',
         onSelect: () => navigate({ name: 'routines' }),
       },
+      {
+        id: 'cmd:memory',
+        group: 'Commands',
+        label: 'Open Memory',
+        iconKind: 'memory',
+        keywords: 'notes memory knowledge',
+        onSelect: () => navigate({ name: 'memory' }),
+      },
       ...(hasSessionsRail
         ? [
             {
@@ -460,6 +492,18 @@ export function App() {
             },
           ]
         : []),
+      ...(view.name === 'quick' && view.workspaceCwd
+        ? [
+            {
+              id: 'cmd:workspace-settings',
+              group: 'Commands' as const,
+              label: `Workspace Settings · ${workspaceDisplayName(view.workspaceCwd, workspacePreferences)}`,
+              iconKind: 'settings' as const,
+              keywords: 'workspace settings model environment rename',
+              onSelect: () => setEditingWorkspaceCwd(view.workspaceCwd),
+            },
+          ]
+        : []),
       {
         id: 'cmd:settings',
         group: 'Commands',
@@ -468,6 +512,22 @@ export function App() {
         iconKind: 'settings',
         keywords: 'preferences lark models',
         onSelect: openGeneralSettings,
+      },
+      {
+        id: 'cmd:settings-environments',
+        group: 'Commands',
+        label: 'Settings: Environments',
+        iconKind: 'settings',
+        keywords: 'docker sandbox catalog skills mcp',
+        onSelect: () => openSettingsSection('environments'),
+      },
+      {
+        id: 'cmd:settings-logs',
+        group: 'Commands',
+        label: 'Settings: Logs & Data',
+        iconKind: 'settings',
+        keywords: 'daemon log folder config auth',
+        onSelect: () => openSettingsSection('logs'),
       },
       {
         id: 'cmd:theme-light',
@@ -515,9 +575,12 @@ export function App() {
     openProjectPage,
     openQuickChat,
     openSession,
+    openSettingsSection,
     openWorkspace,
     project?.channel,
     standaloneWorkspaceFor,
+    view,
+    workspacePreferences,
   ])
 
   const allNeeds = needsYou(snapshot)
@@ -567,6 +630,7 @@ export function App() {
         sessions={snapshot.sessions}
         connections={snapshot.connections}
         pinnedWorkspaces={pinnedWorkspaces}
+        workspacePreferences={workspacePreferences}
         homeDir={homeDir}
         activeWorkspaceCwd={
           view.name === 'quick' ? view.workspaceCwd : undefined
@@ -577,11 +641,13 @@ export function App() {
         onHome={() => navigate({ name: 'home' })}
         onQuick={() => openQuickChat()}
         onRoutines={() => navigate({ name: 'routines' })}
+        onMemory={() => navigate({ name: 'memory' })}
         onProject={openProjectPage}
         onOpenWorkspace={(cwd) => openWorkspace(cwd)}
         onNewWorkspaceSession={newWorkspaceSession}
         onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
         onOpenStandaloneSession={openStandaloneSession}
+        onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
         onAddWorkspace={() => setAddingWorkspace(true)}
         onUnpinWorkspace={unpinWorkspace}
         onSettings={openGeneralSettings}
@@ -613,9 +679,11 @@ export function App() {
               ? 'Quick chat'
               : view.name === 'routines'
                 ? 'Routines'
-                : view.name === 'settings'
-                  ? 'Settings'
-                  : undefined
+                : view.name === 'memory'
+                  ? 'Memory'
+                  : view.name === 'settings'
+                    ? 'Settings'
+                    : undefined
           }
           waiting={waiting}
           panelOpen={hasSessionsRail ? panel.open : undefined}
@@ -627,9 +695,11 @@ export function App() {
                   hideQuickOption:
                     Boolean(pinnedHomeCwd) && quickChats.length === 0,
                   workspaces,
+                  workspacePreferences,
                   onSelectWorkspace: (cwd, preserveNoWorkspace) =>
                     openWorkspace(cwd, preserveNoWorkspace),
                   onAddWorkspace: () => setAddingWorkspace(true),
+                  onOpenWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
                 }
               : undefined
           }
@@ -642,6 +712,8 @@ export function App() {
         <main className={styles.content}>
           {view.name === 'routines' ? (
             <RoutinesPage snapshot={snapshot} />
+          ) : view.name === 'memory' ? (
+            <MemoryPage projects={snapshot.projects} />
           ) : view.name === 'settings' ? (
             <SettingsPage
               settings={snapshot.settings}
@@ -688,6 +760,24 @@ export function App() {
         open={addingWorkspace}
         onOpenChange={setAddingWorkspace}
         onAdded={(cwd) => openWorkspace(cwd)}
+      />
+      <WorkspaceSettingsDialog
+        open={Boolean(editingWorkspaceCwd)}
+        cwd={editingWorkspaceCwd}
+        pinned={
+          editingWorkspaceCwd
+            ? pinnedWorkspaces.some(
+                (item) =>
+                  normalizeWorkspacePath(item) ===
+                  normalizeWorkspacePath(editingWorkspaceCwd),
+              )
+            : false
+        }
+        settings={snapshot.settings}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setEditingWorkspaceCwd(undefined)
+        }}
+        onUnpin={unpinWorkspace}
       />
     </div>
   )

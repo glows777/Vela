@@ -6,6 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- **Desktop global Memory page, Environments & Logs Settings, and Workspace Settings modal.** Added the warm-canvas `Memory` page (project/global scope filter, search, category tabs, lint banner, and flush `⌘S` editor wired to `memory.*`), `Settings › Environments` (sandbox CRUD, host catalog, read-only credential metadata, and force-restart confirmation) and `Settings › Logs & Data` (`logPath`, `VELA_DIR`, `config.json`, and `auth.json` with safe reveal/copy), and the `520px` `Workspace Settings` modal (display name, default model, and execution environment overrides persisted in `desktop-preferences.json`). ([#689](https://github.com/glows777/Vela/issues/689))
 - Feishu/Lark sends structured questions and extension approvals as durable interactive replies. Answers from a card, topic reply or authenticated client update the original card. Queue, Steer and Stop controls survive daemon restart while their run and input remain active. ([#686](https://github.com/glows777/Vela/issues/686))
 
 - SDK and daemon clients can edit project or global memory, read and save workspace instructions, inspect project usage and the daemon log path, and manage named environments with scoped restart and read-only credential metadata. ([#685](https://github.com/glows777/Vela/issues/685))
@@ -14,6 +15,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - **Workspace-grouped standalone `Sessions`, pinned Workspaces, inline directory switcher, and composer scroll fade.** Added collapsible Workspace groups and a `520px` `Add workspace` modal under sidebar `Sessions` with instant zero-modal blank session creation (`+` / `⌘N` inside a Workspace), persisted `pinnedWorkspaces`, an inline titlebar Workspace directory switcher, Workspace tags on Home, and a soft composer top scroll fade. ([#688](https://github.com/glows777/Vela/issues/688))
 - **Desktop command palette, global shortcuts, native context menus, resizable sessions drawer, and v0.10 sidebar chrome.** Added a full-keyboard `⌘K`/`Ctrl+K` command palette across projects, sessions, commands, and themes, global shortcuts (`⌘,`, `⌘I`, `⌘N`), main-process `Menu.buildFromTemplate` context menus, a responsive draggable right sessions drawer (`464px`/`380px`, `340–620px` persisted width), and the updated left sidebar chrome (`Search… ⌘K` trigger, `+` quick-new action, and compact `Lark · on/off` footer linking to `Settings › Lark`). ([#688](https://github.com/glows777/Vela/issues/688))
 - Explicit Local Projects get a coordinator. Open an existing project with `projects.ensureHub`, resolve or reopen its threads with `sessions.setArchived`, and replay `thread_updated` events on the coordinator. Thread summaries include an active-branch message preview. ([#685](https://github.com/glows777/Vela/issues/685))
+
+### Fixed
+
+- **Desktop command palette toggle/focus, Workspace nav state, and empty Main session status chip.** Pressing `⌘K` / `Ctrl+K` while open now closes the command palette, dismissing the palette restores keyboard focus to the prior control and names projects, workspaces, sessions, and commands in its empty state ([#696](https://github.com/glows777/Vela/issues/696)), opening a Workspace folder no longer keeps `Quick chat` highlighted ([#699](https://github.com/glows777/Vela/issues/699)), and an unused Local Project Main session ready card omits the premature `Done` chip ([#702](https://github.com/glows777/Vela/issues/702)).
 
 ### Breaking Changes
 

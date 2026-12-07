@@ -20,3 +20,27 @@ export function currentStage(
   if (progress.stage === 'retry') return 'Retrying'
   return undefined
 }
+
+/** Hides the completed-work "Done" chip when an unused Main session shows its empty ready card (#702). */
+export function shouldShowSessionStatusChip(input: {
+  state: 'running' | 'queued' | 'waiting' | 'done' | 'stopped'
+  hasActivity?: boolean
+  hasMessages: boolean
+  hasActiveFailure: boolean
+  hasStream: boolean
+  hasAfterMessages: boolean
+  hasEmptyState: boolean
+}): boolean {
+  if (
+    !input.hasMessages &&
+    !input.hasActiveFailure &&
+    !input.hasStream &&
+    !input.hasAfterMessages &&
+    input.hasEmptyState &&
+    input.state === 'done' &&
+    !input.hasActivity
+  ) {
+    return false
+  }
+  return true
+}

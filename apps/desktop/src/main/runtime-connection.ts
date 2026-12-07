@@ -33,6 +33,14 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'createRoutine',
   'editRoutine',
   'cancelRoutine',
+  'saveMemory',
+  'deleteMemory',
+  'saveEnvironment',
+  'deleteEnvironment',
+  'restartEnvironment',
+  'saveProjectInstructions',
+  'updateProject',
+  'compactSession',
 ])
 
 function resolveDaemonEntry(): string {

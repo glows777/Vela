@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
+  isQuickChatNavCurrent,
   normalizeWorkspacePath,
   resolveStandaloneTargetCwd,
   workspaceDisplayName,
@@ -137,4 +138,11 @@ test('resolveStandaloneTargetCwd routes Quick chat to pinned home workspace when
   )
   expect(groupedWithHomePinned.workspaces[0]?.sessions).toEqual([homeSession])
   expect(groupedWithHomePinned.quickChats).toEqual([])
+})
+
+test('isQuickChatNavCurrent only marks Quick chat current when no workspace folder is open (#699)', () => {
+  expect(isQuickChatNavCurrent('quick', undefined)).toBe(true)
+  expect(isQuickChatNavCurrent('quick', '')).toBe(true)
+  expect(isQuickChatNavCurrent('quick', '/Users/liam/code/alpha')).toBe(false)
+  expect(isQuickChatNavCurrent('home', undefined)).toBe(false)
 })

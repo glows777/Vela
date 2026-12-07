@@ -1,0 +1,56 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-4);
+}
+
+.card {
+  overflow: hidden;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-white);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-3);
+  padding: 11px 14px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--vela-rule-list);
+}
+
+.label {
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.control {
+  flex: 0 1 240px;
+  min-width: 170px;
+}
+
+.error {
+  margin: 0;
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  flex-wrap: wrap;
+}
+
+.actionGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-2);
+}

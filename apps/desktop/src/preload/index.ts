@@ -47,6 +47,30 @@ const api: DesktopBridge = {
     ask({ method: 'editRoutine', channel, chatId, id, input }),
   cancelRoutine: (channel, chatId, id) =>
     ask({ method: 'cancelRoutine', channel, chatId, id }),
+  listMemory: (projectId) => ask({ method: 'listMemory', projectId }),
+  getMemory: (filename, projectId) =>
+    ask({ method: 'getMemory', filename, projectId }),
+  saveMemory: (entry, options) => ask({ method: 'saveMemory', entry, options }),
+  deleteMemory: (filename, projectId) =>
+    ask({ method: 'deleteMemory', filename, projectId }),
+  lintMemory: (projectId) => ask({ method: 'lintMemory', projectId }),
+  listEnvironments: () => ask({ method: 'listEnvironments' }),
+  saveEnvironment: (name, definition, options) =>
+    ask({ method: 'saveEnvironment', name, definition, options }),
+  deleteEnvironment: (name) => ask({ method: 'deleteEnvironment', name }),
+  restartEnvironment: (name, options) =>
+    ask({ method: 'restartEnvironment', name, options }),
+  hostCatalog: () => ask({ method: 'hostCatalog' }),
+  getProjectInstructions: (projectId) =>
+    ask({ method: 'getProjectInstructions', projectId }),
+  saveProjectInstructions: (projectId, content) =>
+    ask({ method: 'saveProjectInstructions', projectId, content }),
+  getProjectUsage: (projectId) => ask({ method: 'getProjectUsage', projectId }),
+  updateProject: (projectId, patch) =>
+    ask({ method: 'updateProject', projectId, patch }),
+  inspectSession: (sessionId) => ask({ method: 'inspectSession', sessionId }),
+  compactSession: (sessionId) => ask({ method: 'compactSession', sessionId }),
+  revealPath: (path) => ask({ method: 'revealPath', path }),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)

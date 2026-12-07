@@ -1,0 +1,216 @@
+import { afterEach, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRuntime } from '@glows777/vela'
+import { createFauxModel } from '@glows777/vela/testing'
+import {
+  loadPreferences,
+  normalizeWorkspacePreferences,
+  savePreferences,
+} from '../src/main/preferences.ts'
+import {
+  handleDesktopOwnerRequest,
+  isAllowedRevealPath,
+  resolveWorkspaceSessionDefaults,
+} from '../src/main/runtime-owner.ts'
+import { workspaceDisplayName } from '../src/renderer/frame/workspace-groups.ts'
+import {
+  filterMemoryNotes,
+  flattenMemoryLintIssues,
+  memoryNoteKey,
+} from '../src/renderer/memory/memory-model.ts'
+import type { MemoryNote } from '../src/shared/bridge.ts'
+
+const cleanups: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) {
+    await fn()
+  }
+})
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('normalizeWorkspacePreferences and preferences persistence preserve valid workspace overrides', () => {
+  const userDataDir = tempDir('vela-owner-prefs-')
+  const wsDir = join(userDataDir, 'my-repo')
+  mkdirSync(wsDir)
+  const canonical = realpathSync(wsDir)
+
+  const normalized = normalizeWorkspacePreferences({
+    [`${wsDir}/`]: {
+      name: '  Website  ',
+      defaultModel: 'openai/gpt-5',
+      environment: 'dev',
+    },
+    '': { name: 'Ignored' },
+  })
+  expect(normalized).toEqual({
+    [canonical]: {
+      name: 'Website',
+      defaultModel: 'openai/gpt-5',
+      environment: 'dev',
+    },
+  })
+
+  savePreferences({ workspacePreferences: normalized }, userDataDir)
+  const loaded = loadPreferences(userDataDir)
+  expect(loaded.workspacePreferences).toEqual(normalized)
+  expect(resolveWorkspaceSessionDefaults(userDataDir, wsDir)).toEqual({
+    model: 'openai/gpt-5',
+    environment: 'dev',
+  })
+  expect(workspaceDisplayName(canonical, loaded.workspacePreferences)).toBe(
+    'Website',
+  )
+})
+
+test('isAllowedRevealPath permits descendants of allowed roots and rejects outside paths', () => {
+  const root = tempDir('vela-reveal-root-')
+  const sub = join(root, 'nested', 'file.log')
+  const outside = tempDir('vela-reveal-outside-')
+
+  expect(isAllowedRevealPath(root, [root])).toBe(true)
+  expect(isAllowedRevealPath(sub, [root])).toBe(true)
+  expect(isAllowedRevealPath(join(outside, 'secret.txt'), [root])).toBe(false)
+  expect(isAllowedRevealPath('relative/path.txt', [root])).toBe(false)
+  expect(isAllowedRevealPath(`${root}-sibling/file.txt`, [root])).toBe(false)
+})
+
+test('handleDesktopOwnerRequest reads and mutates memory, environments, catalog, and revealPath via VelaRuntime', async () => {
+  const agentDir = tempDir('vela-owner-agent-')
+  const userDataDir = tempDir('vela-owner-userdata-')
+  const rt = await createRuntime({
+    agentDir,
+    defaultModel: createFauxModel(),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  const filename = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'saveMemory',
+      entry: {
+        name: 'Build command',
+        type: 'project',
+        description: 'Run bun test',
+        content: 'Always run bun test before opening PRs.',
+      },
+      options: { projectId: null },
+    },
+    () => {},
+  )) as string
+  expect(filename).toBeTruthy()
+
+  const notes = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'listMemory', projectId: null },
+    () => {},
+  )) as MemoryNote[]
+  expect(notes.map((n) => n.name)).toEqual(['Build command'])
+  expect(notes[0]?.filename).toBe(filename)
+
+  const envs = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'listEnvironments' },
+    () => {},
+  )) as Array<{ name: string }>
+  expect(envs.some((e) => e.name === 'local')).toBe(true)
+
+  const catalog = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'hostCatalog' },
+    () => {},
+  )) as { builtinTools: Array<{ name: string }> }
+  expect(catalog.builtinTools.length).toBeGreaterThan(0)
+
+  const revealed: string[] = []
+  await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'revealPath', path: join(agentDir, 'config.json') },
+    (resolved) => revealed.push(resolved),
+  )
+  expect(revealed).toEqual([join(realpathSync(agentDir), 'config.json')])
+
+  await expect(
+    handleDesktopOwnerRequest(
+      rt,
+      userDataDir,
+      { method: 'revealPath', path: '/etc/passwd' },
+      () => {},
+    ),
+  ).rejects.toThrow(/outside Vela/i)
+
+  const deleted = await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    { method: 'deleteMemory', filename, projectId: null },
+    () => {},
+  )
+  expect(deleted).toBe(true)
+})
+
+test('memory-model filters notes by scope, category, and query and flattens lint issues', () => {
+  const notes: MemoryNote[] = [
+    {
+      filename: 'a.md',
+      name: 'Alpha rule',
+      description: 'Use strict types',
+      type: 'feedback',
+      content: 'Prefer strict types.',
+      filePath: '/tmp/a.md',
+      projectId: null,
+      lastWriteAt: 100,
+    },
+    {
+      filename: 'b.md',
+      name: 'Beta note',
+      description: 'Project setup',
+      type: 'project',
+      content: 'Runs on port 3000.',
+      filePath: '/tmp/b.md',
+      projectId: 'proj-1',
+      lastWriteAt: 200,
+    },
+  ]
+
+  expect(
+    filterMemoryNotes(notes, { scope: 'all', category: 'all', query: '' }).map(
+      memoryNoteKey,
+    ),
+  ).toEqual(['proj-1:b.md', 'global:a.md'])
+
+  expect(
+    filterMemoryNotes(notes, {
+      scope: 'global',
+      category: 'feedback',
+      query: 'strict',
+    }).map((n) => n.filename),
+  ).toEqual(['a.md'])
+
+  expect(
+    flattenMemoryLintIssues([
+      {
+        entry: notes[0]!,
+        issues: [{ kind: 'stale_path', message: 'Missing foo.ts' }],
+      },
+    ]),
+  ).toEqual([
+    {
+      key: 'global:a.md:stale_path:Missing foo.ts',
+      name: 'Alpha rule',
+      message: 'Missing foo.ts',
+    },
+  ])
+})

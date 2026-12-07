@@ -206,10 +206,18 @@ function resolveWorkspaceCwd(raw?: string): string {
 
 export async function createDesktopSession(
   runtime: VelaRuntime,
-  input: { projectId?: string | null; name?: string; cwd?: string },
+  input: {
+    projectId?: string | null
+    name?: string
+    cwd?: string
+    model?: string
+    environment?: string
+  },
 ): Promise<Session> {
   const projectId = input.projectId ?? null
   const name = input.name?.trim() || undefined
+  const model = input.model?.trim() || undefined
+  const environment = input.environment?.trim() || 'local'
   if (projectId) {
     const bindings = await runtime.bindings.list({ channel: 'lark' })
     const larkProjectIds = getLarkProjectIds(bindings)
@@ -234,9 +242,10 @@ export async function createDesktopSession(
     projectId: null,
     kind: 'work',
     location: {
-      environment: 'local',
+      environment,
       cwd: resolveWorkspaceCwd(input.cwd),
     },
+    ...(model ? { model } : {}),
     ...(name ? { name } : {}),
   })
   return toDesktopSession(created, {

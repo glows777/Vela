@@ -1,0 +1,357 @@
+import { existsSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import type { VelaRuntime } from '@glows777/vela'
+import type {
+  LocalProject,
+  MemoryLintReport,
+  MemoryNote,
+  Request,
+} from '../shared/bridge.ts'
+import { loadPreferences, normalizeWorkspacePathKey } from './preferences.ts'
+import { getLarkProjectIds, probeLocalProjectChecks } from './runtime-bridge.ts'
+import { requireLocalSession } from './runtime-session-scope.ts'
+
+type RuntimeMemoryEntry = Awaited<
+  ReturnType<VelaRuntime['memory']['list']>
+>[number]
+
+export type OwnerRequest = Extract<
+  Request,
+  {
+    method:
+      | 'listMemory'
+      | 'getMemory'
+      | 'saveMemory'
+      | 'deleteMemory'
+      | 'lintMemory'
+      | 'listEnvironments'
+      | 'saveEnvironment'
+      | 'deleteEnvironment'
+      | 'restartEnvironment'
+      | 'hostCatalog'
+      | 'getProjectInstructions'
+      | 'saveProjectInstructions'
+      | 'getProjectUsage'
+      | 'updateProject'
+      | 'inspectSession'
+      | 'compactSession'
+      | 'revealPath'
+  }
+>
+
+export function isOwnerRequestMethod(method: Request['method']): boolean {
+  switch (method) {
+    case 'listMemory':
+    case 'getMemory':
+    case 'saveMemory':
+    case 'deleteMemory':
+    case 'lintMemory':
+    case 'listEnvironments':
+    case 'saveEnvironment':
+    case 'deleteEnvironment':
+    case 'restartEnvironment':
+    case 'hostCatalog':
+    case 'getProjectInstructions':
+    case 'saveProjectInstructions':
+    case 'getProjectUsage':
+    case 'updateProject':
+    case 'inspectSession':
+    case 'compactSession':
+    case 'revealPath':
+      return true
+    default:
+      return false
+  }
+}
+
+function toMemoryNote(
+  entry: RuntimeMemoryEntry,
+  projectId: string | null = null,
+): MemoryNote {
+  return {
+    filename: basename(entry.filePath),
+    name: entry.name,
+    description: entry.description,
+    type: entry.type,
+    content: entry.content,
+    filePath: entry.filePath,
+    projectId,
+    ...(entry.lastWriteAt !== undefined
+      ? { lastWriteAt: entry.lastWriteAt }
+      : {}),
+    ...(entry.lastReadAt !== undefined ? { lastReadAt: entry.lastReadAt } : {}),
+    ...(entry.sources ? { sources: entry.sources } : {}),
+  }
+}
+
+function canonicalizeExistingOrResolve(rawPath: string): string {
+  const abs = resolve(rawPath)
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs)
+    } catch {
+      return abs
+    }
+  }
+  const tail: string[] = []
+  let cur = abs
+  while (true) {
+    const parent = dirname(cur)
+    if (parent === cur) return abs
+    tail.unshift(basename(cur))
+    cur = parent
+    if (existsSync(cur)) {
+      try {
+        return resolve(realpathSync(cur), ...tail)
+      } catch {
+        return abs
+      }
+    }
+  }
+}
+
+export function isAllowedRevealPath(
+  targetPath: string,
+  allowedRoots: readonly string[],
+): boolean {
+  const trimmed = targetPath.trim()
+  if (!trimmed || !isAbsolute(trimmed)) return false
+  const resolvedTarget = canonicalizeExistingOrResolve(trimmed)
+  for (const rawRoot of allowedRoots) {
+    const rootTrimmed = rawRoot.trim()
+    if (!rootTrimmed || !isAbsolute(rootTrimmed)) continue
+    const resolvedRoot = canonicalizeExistingOrResolve(rootTrimmed)
+    if (resolvedRoot === '/') return true
+    if (
+      resolvedTarget === resolvedRoot ||
+      resolvedTarget.startsWith(`${resolvedRoot}${sep}`)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+async function resolveAllowedRevealPath(
+  rt: VelaRuntime,
+  userDataDir: string,
+  targetPath: string,
+): Promise<string> {
+  const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
+  if (!trimmed || !isAbsolute(trimmed)) {
+    throw new Error(
+      'Only absolute Vela, project, or workspace paths can be revealed',
+    )
+  }
+  const [settings, projects, sessions, bindings] = await Promise.all([
+    rt.settings.get(),
+    rt.projects.list({ includeArchived: false }),
+    rt.sessions.list({ includeArchived: false }),
+    rt.bindings.list({ channel: 'lark' }),
+  ])
+  const larkIds = getLarkProjectIds(bindings)
+  const prefs = loadPreferences(userDataDir)
+  const allowedRoots: string[] = [
+    settings.folder,
+    ...(prefs.pinnedWorkspaces ?? []),
+  ]
+  for (const project of projects) {
+    if (larkIds.has(project.id)) continue
+    const cwd = project.defaultLocation?.cwd ?? project.cwd
+    if (cwd) allowedRoots.push(cwd)
+  }
+  for (const session of sessions) {
+    if (session.projectId === null && session.location?.cwd) {
+      allowedRoots.push(session.location.cwd)
+    }
+  }
+  if (!isAllowedRevealPath(trimmed, allowedRoots)) {
+    throw new Error(
+      'Cannot reveal a path outside Vela, project, or workspace folders',
+    )
+  }
+  return canonicalizeExistingOrResolve(trimmed)
+}
+
+export function resolveWorkspaceSessionDefaults(
+  userDataDir: string,
+  cwd: string | undefined,
+): { model?: string; environment?: string } {
+  if (!cwd?.trim()) return {}
+  const prefs = loadPreferences(userDataDir).workspacePreferences
+  if (!prefs) return {}
+  const key = normalizeWorkspacePathKey(cwd)
+  const match = (key ? prefs[key] : undefined) ?? prefs[cwd.trim()]
+  if (!match) return {}
+  return {
+    ...(match.defaultModel && match.defaultModel !== 'default'
+      ? { model: match.defaultModel }
+      : {}),
+    ...(match.environment ? { environment: match.environment } : {}),
+  }
+}
+
+async function requireLocalProject(rt: VelaRuntime, projectId: string) {
+  const [project, bindings] = await Promise.all([
+    rt.projects.get(projectId),
+    rt.bindings.list({ channel: 'lark' }),
+  ])
+  const larkIds = getLarkProjectIds(bindings)
+  if (!project || project.archived || larkIds.has(project.id)) {
+    throw new Error(`Unknown project ${projectId}`)
+  }
+  return project
+}
+
+function toLocalProject(
+  project: Awaited<ReturnType<typeof requireLocalProject>>,
+): LocalProject {
+  const location =
+    project.defaultLocation ??
+    (project.cwd ? { environment: 'local', cwd: project.cwd } : undefined)
+  const cwd = location?.cwd ?? project.cwd ?? ''
+  return {
+    id: project.id,
+    channel: 'local',
+    cwd,
+    ...(location ? { location } : {}),
+    ...((location?.environment ?? 'local') === 'local' && cwd
+      ? { checks: probeLocalProjectChecks(cwd) }
+      : {}),
+    ...(project.hubSessionId ? { hubSessionId: project.hubSessionId } : {}),
+    name: project.name,
+  }
+}
+
+export async function handleDesktopOwnerRequest(
+  rt: VelaRuntime,
+  userDataDir: string,
+  request: OwnerRequest,
+  revealFile: (resolvedPath: string) => void,
+): Promise<unknown> {
+  switch (request.method) {
+    case 'listMemory': {
+      const pid = request.projectId ?? null
+      const list = await rt.memory.list(pid)
+      return list.map((entry) => toMemoryNote(entry, pid))
+    }
+    case 'getMemory': {
+      const pid = request.projectId ?? null
+      const entry = await rt.memory.get(request.filename, pid)
+      return entry ? toMemoryNote(entry, pid) : null
+    }
+    case 'saveMemory':
+      return rt.memory.save(request.entry, request.options)
+    case 'deleteMemory':
+      return rt.memory.delete(request.filename, request.projectId ?? null)
+    case 'lintMemory': {
+      const pid = request.projectId ?? null
+      const reports = await rt.memory.lint(pid)
+      return reports.map(
+        (report): MemoryLintReport => ({
+          entry: toMemoryNote(report.entry, pid),
+          issues: report.issues,
+        }),
+      )
+    }
+    case 'listEnvironments':
+      return rt.environments.list()
+    case 'saveEnvironment':
+      await rt.environments.save(
+        request.name,
+        request.definition,
+        request.options,
+      )
+      return
+    case 'deleteEnvironment':
+      await rt.environments.delete(request.name)
+      return
+    case 'restartEnvironment':
+      await rt.environments.restart(request.name, request.options)
+      return
+    case 'hostCatalog':
+      return rt.environments.catalog()
+    case 'getProjectInstructions':
+      await requireLocalProject(rt, request.projectId)
+      return rt.projects.getInstructions(request.projectId)
+    case 'saveProjectInstructions':
+      await requireLocalProject(rt, request.projectId)
+      return rt.projects.saveInstructions(request.projectId, request.content)
+    case 'getProjectUsage':
+      await requireLocalProject(rt, request.projectId)
+      return rt.projects.usage(request.projectId)
+    case 'updateProject': {
+      const project = await requireLocalProject(rt, request.projectId)
+      const patch = request.patch
+      const locationCwd = project.defaultLocation?.cwd ?? project.cwd
+      const updated = await rt.projects.update(project.id, {
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.defaultModel !== undefined
+          ? { defaultModel: patch.defaultModel }
+          : {}),
+        ...(patch.defaultThinkingLevel !== undefined
+          ? { defaultThinkingLevel: patch.defaultThinkingLevel }
+          : {}),
+        ...(patch.defaultEnvironment !== undefined && locationCwd
+          ? {
+              defaultLocation: {
+                environment: patch.defaultEnvironment?.trim() || 'local',
+                cwd: locationCwd,
+              },
+            }
+          : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      })
+      return toLocalProject(updated)
+    }
+    case 'inspectSession': {
+      await requireLocalSession(rt, request.sessionId)
+      const info = await rt.sessions.inspect(request.sessionId, {
+        previewPrompt: false,
+        includeEntries: false,
+      })
+      return {
+        sessionId: info.sessionId,
+        cwd: info.cwd,
+        ...(info.modelInfo
+          ? {
+              modelLabel: `${info.modelInfo.provider}/${info.modelInfo.id}`,
+            }
+          : {}),
+        thinkingLevel: info.thinkingLevel,
+        availableThinkingLevels: info.availableThinkingLevels,
+        usage: {
+          tokens: info.usage.tokens,
+          contextWindow: info.usage.contextWindow,
+          percent: info.usage.percent,
+          costTotal: info.usage.totals.cost ?? 0,
+        },
+        activeTools: info.activeTools,
+        skills: info.resources.skills.map((s) => ({
+          name: s.name,
+          description: s.description,
+        })),
+        runningJobs: info.runningJobs.map((job) => ({
+          id: job.snapshot.id,
+          command: job.snapshot.command,
+          startedAt: new Date(job.startedAt).toISOString(),
+        })),
+        trusted: info.resources.trusted,
+      }
+    }
+    case 'compactSession': {
+      await requireLocalSession(rt, request.sessionId)
+      const result = await rt.sessions.compact(request.sessionId)
+      return Boolean(result)
+    }
+    case 'revealPath': {
+      const resolved = await resolveAllowedRevealPath(
+        rt,
+        userDataDir,
+        request.path,
+      )
+      revealFile(resolved)
+      return
+    }
+  }
+}

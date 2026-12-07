@@ -34,10 +34,12 @@ export function QuickChatPage({
   onUpdateKey?: () => void
 }) {
   const homeDir = snapshot.settings?.homeDir
+  const workspacePreferences = snapshot.settings?.workspacePreferences
   const { workspaces, quickChats } = groupStandaloneSessions(
     snapshot.sessions,
     snapshot.settings?.pinnedWorkspaces ?? [],
     homeDir,
+    workspacePreferences,
   )
   const normalizedTarget = workspaceCwd
     ? normalizeWorkspacePath(workspaceCwd)
@@ -67,8 +69,11 @@ export function QuickChatPage({
   ) : (
     'Quick chat runs without linking a project folder.'
   )
+  const activeWorkspaceName = workspaceCwd
+    ? workspaceDisplayName(workspaceCwd, workspacePreferences)
+    : ''
   const label = workspaceCwd
-    ? `Message Vela in ${workspaceDisplayName(workspaceCwd)}`
+    ? `Message Vela in ${activeWorkspaceName}`
     : 'Quick chat'
 
   return (
@@ -82,7 +87,7 @@ export function QuickChatPage({
           hint={hint}
           emptyCopy={
             workspaceCwd
-              ? `Start a conversation in ${workspaceDisplayName(workspaceCwd)}.`
+              ? `Start a conversation in ${activeWorkspaceName}.`
               : 'Start a quick conversation with Vela.'
           }
           onDeleted={() => onPanel({ open: panel.open })}
@@ -93,7 +98,7 @@ export function QuickChatPage({
           <Conversation label={label} place="quick" centered>
             <p className={styles.empty}>
               {workspaceCwd
-                ? `Start a direct session in ${workspaceDisplayName(workspaceCwd)} — no Project wrapper required.`
+                ? `Start a direct session in ${activeWorkspaceName} — no Project wrapper required.`
                 : 'Ask Vela anything right away — no project folder required.'}
             </p>
           </Conversation>

@@ -1,0 +1,116 @@
+/** Shared serializable owner configuration, memory, environment, and inspection types. */
+
+export type MemoryNoteType = 'user' | 'feedback' | 'project' | 'reference'
+
+export type MemoryNote = {
+  filename: string
+  name: string
+  description: string
+  type: MemoryNoteType
+  content: string
+  filePath: string
+  projectId: string | null
+  lastWriteAt?: number
+  lastReadAt?: number
+  sources?: string[]
+}
+
+export type MemoryNoteInput = {
+  name: string
+  type: MemoryNoteType
+  description: string
+  content: string
+  sources?: string[]
+}
+
+type MemoryLintIssue = {
+  kind: 'stale_path' | 'duplicate_name'
+  message: string
+}
+
+export type MemoryLintReport = {
+  entry: MemoryNote
+  issues: MemoryLintIssue[]
+}
+
+export type OwnerEnvironmentInput = {
+  image: string
+  type?: 'docker'
+  network?: 'on' | 'off' | 'restricted'
+  allow?: string[]
+  env?: Record<string, string>
+  skills?: string[]
+  mcp?: string[]
+  prompts?: string[]
+}
+
+type OwnerEnvironmentCredential = {
+  name: string
+  reference: string
+  origins: string[]
+  present: boolean
+}
+
+export type OwnerEnvironment = {
+  name: string
+  definition: OwnerEnvironmentInput | null
+  credentials: OwnerEnvironmentCredential[]
+}
+
+export type HostAssetCatalog = {
+  skills: { name: string; description: string }[]
+  prompts: { name: string }[]
+  mcp: { name: string; transport: 'http' | 'stdio' }[]
+  builtinTools: { name: string }[]
+}
+
+export type ProjectInstructions = {
+  path: string
+  content: string
+  exists: boolean
+  trusted: boolean
+  environment: string
+}
+
+export type ProjectUsage = {
+  runs: number
+  records: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  knownCostUsd: number | null
+  unknownCostRecords: number
+}
+
+export type ProjectUpdatePatch = {
+  name?: string
+  defaultModel?: string | null
+  defaultThinkingLevel?: string | null
+  defaultEnvironment?: string | null
+  archived?: boolean
+}
+
+export type SessionInspectionSummary = {
+  sessionId: string
+  cwd: string
+  modelLabel?: string
+  thinkingLevel: string
+  availableThinkingLevels: string[]
+  usage: {
+    tokens: number
+    contextWindow: number
+    percent: number
+    costTotal: number
+  }
+  activeTools: string[]
+  skills: { name: string; description: string }[]
+  runningJobs: { id: string; command: string; startedAt: string }[]
+  trusted: boolean
+}
+
+export type WorkspacePreference = {
+  name?: string
+  defaultModel?: string
+  environment?: string
+}

@@ -14,6 +14,7 @@ import {
   THEME_PREFERENCES,
   type ThemePreference,
   type WindowBounds,
+  type WorkspacePreference,
 } from '../shared/bridge.ts'
 import { isValidWindowBounds } from './window-bounds.ts'
 
@@ -48,25 +49,74 @@ function normalizeBounds(value: unknown): WindowBounds | undefined {
   }
 }
 
+export function normalizeWorkspacePathKey(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  let normalized = trimmed
+  try {
+    if (existsSync(trimmed) && statSync(trimmed).isDirectory()) {
+      normalized = realpathSync(trimmed)
+    }
+  } catch {
+    normalized = trimmed
+  }
+  if (normalized === '/') return '/'
+  return normalized.replace(/[/\\]+$/, '') || normalized
+}
+
 function normalizePinnedWorkspaces(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
   const out: string[] = []
   for (const item of value) {
     if (typeof item !== 'string') continue
-    const trimmed = item.trim()
-    if (!trimmed) continue
-    let normalized = trimmed
-    try {
-      if (existsSync(trimmed) && statSync(trimmed).isDirectory()) {
-        normalized = realpathSync(trimmed)
-      }
-    } catch {
-      normalized = trimmed
-    }
-    if (seen.has(normalized)) continue
+    const normalized = normalizeWorkspacePathKey(item)
+    if (!normalized || seen.has(normalized)) continue
     seen.add(normalized)
     out.push(normalized)
+  }
+  return out
+}
+
+export function normalizeWorkspacePreferences(
+  value: unknown,
+): Record<string, WorkspacePreference> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const out: Record<string, WorkspacePreference> = {}
+  for (const [rawKey, rawPref] of Object.entries(value)) {
+    const key = normalizeWorkspacePathKey(rawKey)
+    if (
+      !key ||
+      !rawPref ||
+      typeof rawPref !== 'object' ||
+      Array.isArray(rawPref)
+    ) {
+      continue
+    }
+    const candidate = rawPref as {
+      name?: unknown
+      defaultModel?: unknown
+      environment?: unknown
+    }
+    const clean: WorkspacePreference = {}
+    if (typeof candidate.name === 'string' && candidate.name.trim()) {
+      clean.name = candidate.name.trim()
+    }
+    if (
+      typeof candidate.defaultModel === 'string' &&
+      candidate.defaultModel.trim()
+    ) {
+      clean.defaultModel = candidate.defaultModel.trim()
+    }
+    if (
+      typeof candidate.environment === 'string' &&
+      candidate.environment.trim()
+    ) {
+      clean.environment = candidate.environment.trim()
+    }
+    if (Object.keys(clean).length > 0) {
+      out[key] = clean
+    }
   }
   return out
 }
@@ -80,9 +130,13 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       theme?: unknown
       windowBounds?: unknown
       pinnedWorkspaces?: unknown
+      workspacePreferences?: unknown
     }
     const windowBounds = normalizeBounds(parsed?.windowBounds)
     const pinnedWorkspaces = normalizePinnedWorkspaces(parsed?.pinnedWorkspaces)
+    const workspacePreferences = normalizeWorkspacePreferences(
+      parsed?.workspacePreferences,
+    )
     return {
       stopDaemonOnQuit: parsed?.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed?.theme)
@@ -90,6 +144,9 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
         : DEFAULT_PREFERENCES.theme,
       ...(windowBounds ? { windowBounds } : {}),
       ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
+      ...(Object.keys(workspacePreferences).length > 0
+        ? { workspacePreferences }
+        : {}),
     }
   } catch {
     return { ...DEFAULT_PREFERENCES }
@@ -109,6 +166,10 @@ export function savePreferences(
     patch.pinnedWorkspaces !== undefined
       ? normalizePinnedWorkspaces(patch.pinnedWorkspaces)
       : (current.pinnedWorkspaces ?? [])
+  const workspacePreferences =
+    patch.workspacePreferences !== undefined
+      ? normalizeWorkspacePreferences(patch.workspacePreferences)
+      : (current.workspacePreferences ?? {})
   const next: DesktopPreferences = {
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
@@ -117,6 +178,9 @@ export function savePreferences(
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
     ...(patchedBounds ? { windowBounds: patchedBounds } : {}),
     ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
+    ...(Object.keys(workspacePreferences).length > 0
+      ? { workspacePreferences }
+      : {}),
   }
   const filePath = resolvePreferencesPath(userDataDir)
   mkdirSync(dirname(filePath), { recursive: true })
