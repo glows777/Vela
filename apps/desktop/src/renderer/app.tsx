@@ -156,7 +156,7 @@ export function App() {
     (projectId: string, sessionId?: string) => {
       const target = snapshot.projects.find((item) => item.id === projectId)
       const hubId =
-        target?.channel === 'local' ? target.hubSessionId : undefined
+        target?.channel === 'local' ? target.hubSessionId : target?.sessionId
       const isHubSession =
         sessionId !== undefined &&
         (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
