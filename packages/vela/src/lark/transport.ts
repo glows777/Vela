@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { extname } from 'node:path'
 import type { Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import type * as LarkSdk from '@larksuiteoapi/node-sdk'
 import type { ChannelConnectionState as ChannelConnection } from '../runtime/channels.ts'
 import type { LarkCard, LarkCardAction, LarkCardResponse } from './cards.ts'
@@ -77,7 +78,13 @@ export interface LarkTransport {
     file: { kind: 'image' | 'file'; name: string; bytes: Uint8Array },
     options?: { replyToId?: string; replyInThread?: boolean; uuid?: string },
   ): Promise<LarkSentMessage>
-  sendCard(chatId: string, card: LarkCard, replyToId?: string): Promise<string>
+  sendCard(
+    chatId: string,
+    card: LarkCard,
+    replyToId?: string,
+    uuid?: string,
+    replyInThread?: boolean,
+  ): Promise<string>
   patchCard(messageId: string, card: LarkCard): Promise<void>
   addReaction(
     messageId: string,
@@ -170,7 +177,23 @@ export function larkTransport(
       const dispatcher = new sdk.EventDispatcher({})
       dispatcher.register({
         'im.message.receive_v1': (data) => onMessage(data as LarkMessageEvent),
-        'card.action.trigger': (data: LarkCardAction) => onAction(data),
+        'card.action.trigger': async (data: LarkCardAction) => {
+          const operator = data.operator
+          if (
+            operator?.open_id &&
+            (data.action?.value as { action?: string } | undefined)?.action ===
+              'approval'
+          ) {
+            // The callback deadline includes this optional contact lookup.
+            const name = await Promise.race([
+              this.getSenderName(operator.open_id).catch(() => undefined),
+              delay(400, undefined, { ref: false }),
+            ])
+            if (name)
+              return onAction({ ...data, operator: { ...operator, name } })
+          }
+          return onAction(data)
+        },
       })
       wsClient = new sdk.WSClient({
         appId,
@@ -274,14 +297,21 @@ export function larkTransport(
       return { messageId: data.message_id, createTime: data.create_time }
     },
     sendFile: larkFileSender(getClient),
-    async sendCard(chatId, card, replyToId) {
+    async sendCard(chatId, card, replyToId, uuid, replyInThread) {
       const client = await getClient()
-      const data = { msg_type: 'interactive', content: JSON.stringify(card) }
+      const data = {
+        msg_type: 'interactive',
+        content: JSON.stringify(card),
+        ...(uuid ? { uuid } : {}),
+      }
       const response = checked(
         replyToId
           ? await client.im.message.reply({
               path: { message_id: replyToId },
-              data,
+              data: {
+                ...data,
+                ...(replyInThread ? { reply_in_thread: true } : {}),
+              },
             })
           : await client.im.message.create({
               params: { receive_id_type: 'chat_id' },

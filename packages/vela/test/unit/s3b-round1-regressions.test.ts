@@ -121,7 +121,15 @@ test('R1 P0: approval continuation delivers reply to originating chat B (never c
     await runtime.waitForIdle('shared-s')
     const approvals = runtime.listPendingApprovals('shared-s')
     expect(approvals).toHaveLength(1)
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]).toMatchObject({
+      externalChatId: 'chat-B',
+      approvalCard: {
+        approvalId: approvals[0]!.id,
+        cardKind: 'tool',
+        toolName: 'danger_op',
+      },
+    })
 
     runtime.resolveApproval({
       approvalId: approvals[0]!.id,
@@ -129,9 +137,10 @@ test('R1 P0: approval continuation delivers reply to originating chat B (never c
     })
     await runtime.waitForIdle('shared-s')
 
-    expect(delivered).toHaveLength(1)
-    expect(delivered[0]!.externalChatId).toBe('chat-B')
-    expect(delivered[0]!.text).toContain('Done for chat B only')
+    expect(delivered).toHaveLength(2)
+    expect(delivered[1]!.externalChatId).toBe('chat-B')
+    expect(delivered[1]!.text).toContain('Done for chat B only')
+    expect(delivered[1]!.approvalCard).toBeUndefined()
   } finally {
     await runtime.dispose()
     db.close()

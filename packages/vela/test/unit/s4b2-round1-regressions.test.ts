@@ -72,8 +72,12 @@ function createProbeTransport(opts?: {
     threadId: string
     uuid?: string
   }> = []
-  const cards: Array<{ chatId: string; replyToId?: string; card: LarkCard }> =
-    []
+  const cards: Array<{
+    id: string
+    chatId: string
+    replyToId?: string
+    card: LarkCard
+  }> = []
   const patches: Array<{ messageId: string; card: LarkCard }> = []
   const reactions: Array<{
     messageId: string
@@ -135,8 +139,9 @@ function createProbeTransport(opts?: {
       }
     },
     sendCard: async (chatId, card, replyToId) => {
-      cards.push({ chatId, replyToId, card })
-      return `card_${cards.length}`
+      const id = `card_${cards.length + 1}`
+      cards.push({ id, chatId, replyToId, card })
+      return id
     },
     patchCard: async (messageId, card) => {
       patches.push({ messageId, card })
@@ -637,7 +642,7 @@ test('R1 #9,#10,#11,#12,#13,#15,#24: per-route ordering, passive/explicit partit
     )!
   const steerRes = fake.action({
     operator: { open_id: 'ou_alice' },
-    context: { open_chat_id: 'oc_group' },
+    context: { open_chat_id: 'oc_group', open_message_id: ctrlCard.id },
     action: { value: steerBtn.value },
   })
   expect(steerRes?.toast?.content).toBe(

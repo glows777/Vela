@@ -211,6 +211,35 @@ export function listRuntimePendingApprovals(
   return rows.map(rowToApproval)
 }
 
+/** The option ID lives in the committed event, including for rows created before channel cards. */
+export function getSessionApproval(
+  db: VelaDatabase,
+  sessionId: string,
+  approvalId: string,
+) {
+  const row = db.get<ApprovalRow>(
+    'SELECT * FROM approvals WHERE session_id = ? AND id = ?',
+    sessionId,
+    approvalId,
+  )
+  if (!row) return undefined
+  const resolution =
+    row.status === 'pending'
+      ? undefined
+      : db.get<{ option_id: string | null }>(
+          `SELECT json_extract(payload_json, '$.optionId') AS option_id FROM events
+     WHERE session_id = ? AND run_id = ? AND type = 'approval_resolved'
+       AND json_extract(payload_json, '$.approvalId') = ? ORDER BY seq DESC LIMIT 1`,
+          sessionId,
+          row.run_id,
+          approvalId,
+        )
+  return {
+    ...rowToApproval(row),
+    ...(resolution?.option_id ? { optionId: resolution.option_id } : {}),
+  }
+}
+
 export interface ResolveApprovalInput {
   approvalId: string
   decision: 'approved' | 'denied' | 'cancelled'
