@@ -263,74 +263,109 @@ test('an existing reason-only pending row still accepts an ordinary numeric repl
   }
 })
 
-test('the channel approval bridge scopes list, lookup and resolution to the enabled session and reads the committed choice', async () => {
-  const dir = tempDir('vela-channel-approval-scope-')
-  const runtime = createRuntime({
-    agentDir: dir.path,
-    hostEnv: {},
-    mcp: false,
-    defaultModel: createFauxModel({
-      responses: [
-        fauxToolCall('wait_for_input', { question, options }),
-        fauxText(question),
-        fauxText('Saved'),
-      ],
-    }),
-  })
-  try {
-    let ctx!: ChannelAdapterContext
-    await runtime.registerChannel({
-      name: 'fixture',
-      start: async (context) => {
-        ctx = context
-      },
-      stop: async () => {},
-      deliver: async () => ({}),
+test.each(['session', 'project hub'] as const)(
+  'the approval bridge checks every binding for its adapter on a %s and reads the committed choice',
+  async (kind) => {
+    const dir = tempDir('vela-channel-approval-scope-')
+    const runtime = createRuntime({
+      agentDir: dir.path,
+      hostEnv: {},
+      mcp: false,
+      toolApprovalCheck: (name) =>
+        name === 'read' ? { requireApproval: true } : undefined,
+      defaultModel: createFauxModel({
+        responses:
+          kind === 'project hub'
+            ? [fauxToolCall('read', { path: 'fixture.txt' }), fauxText('Saved')]
+            : [
+                fauxToolCall('wait_for_input', { question, options }),
+                fauxText(question),
+                fauxText('Saved'),
+              ],
+      }),
     })
-    const create = () =>
-      runtime.sessions.create({
-        location: { environment: 'local', cwd: dir.path },
+    try {
+      await Bun.write(join(dir.path, 'fixture.txt'), 'Fixture')
+      let ctx!: ChannelAdapterContext
+      await runtime.registerChannel({
+        name: 'fixture',
+        start: async (context) => {
+          ctx = context
+        },
+        stop: async () => {},
+        deliver: async () => ({}),
       })
-    const local = await create()
-    const bound = await create()
-    const binding = await runtime.bindings.upsert({
-      channel: 'fixture',
-      kind: 'direct',
-      externalId: 'dm',
-      sessionId: bound.id,
-    })
-    await runtime.prompt(bound.id, { text: 'Ask' })
-    await runtime.waitForIdle(bound.id)
-    const [record] = ctx.listApprovals!(bound.id)
-    const decision = {
-      approvalId: record!.id,
-      decision: 'approved',
-      optionId: 'fri',
-      reason: 'A different reason',
-      decidedBy: 'Fixture member',
-    } as const
-    for (const sid of ['', local.id]) {
-      expect(ctx.listApprovals!(sid)).toEqual([])
-      expect(ctx.getApproval!(sid, record!.id)).toBeUndefined()
-      expect(() => ctx.resolveApproval!(sid, decision)).toThrow('unavailable')
+      const create = () =>
+        runtime.sessions.create({
+          location: { environment: 'local', cwd: dir.path },
+        })
+      const local = await create()
+      const project =
+        kind === 'project hub'
+          ? await runtime.projects.create({ name: 'Scope', cwd: dir.path })
+          : undefined
+      const boundId = project ? project.hubSessionId! : (await create()).id
+      await runtime.bindings.upsert({
+        channel: 'older-adapter',
+        kind: 'direct',
+        externalId: 'first',
+        sessionId: boundId,
+      })
+      // A still-enabled topic under a disabled root is ineligible too.
+      await runtime.bindings.upsert({
+        channel: 'fixture',
+        kind: 'group',
+        externalId: 'disabled-root',
+        enabled: false,
+      })
+      await runtime.bindings.upsert({
+        channel: 'fixture',
+        kind: 'group',
+        externalId: 'disabled-root',
+        threadId: 'old-topic',
+        sessionId: boundId,
+      })
+      const binding = await runtime.bindings.upsert({
+        channel: 'fixture',
+        kind: project ? 'group' : 'direct',
+        externalId: 'active',
+        ...(project ? { projectId: project.id } : { sessionId: boundId }),
+      })
+      await runtime.prompt(boundId, { text: 'Ask' })
+      await runtime.waitForIdle(boundId)
+      const pending = ctx.listApprovals!(boundId)
+      expect(pending).toHaveLength(1)
+      const [record] = pending
+      const decision = {
+        approvalId: record!.id,
+        decision: 'approved',
+        ...(project ? {} : { optionId: 'fri' }),
+        reason: 'A different reason',
+        decidedBy: 'Fixture member',
+      } as const
+      for (const sid of ['', local.id]) {
+        expect(ctx.listApprovals!(sid)).toEqual([])
+        expect(ctx.getApproval!(sid, record!.id)).toBeUndefined()
+        expect(() => ctx.resolveApproval!(sid, decision)).toThrow('unavailable')
+      }
+      await runtime.bindings.setEnabled(binding.id, false)
+      expect(ctx.listApprovals!(boundId)).toEqual([])
+      expect(() => ctx.resolveApproval!(boundId, decision)).toThrow(
+        'unavailable',
+      )
+      await runtime.bindings.setEnabled(binding.id, true)
+      ctx.resolveApproval!(boundId, decision)
+      await runtime.waitForIdle(boundId)
+      expect(ctx.listApprovals!(boundId)).toEqual([])
+      expect(ctx.getApproval!(boundId, record!.id)).toMatchObject({
+        status: 'approved',
+        ...(project ? {} : { optionId: 'fri' }),
+        decisionReason: 'A different reason',
+        decidedBy: 'Fixture member',
+      })
+    } finally {
+      await runtime.dispose()
+      dir.cleanup()
     }
-    await runtime.bindings.setEnabled(binding.id, false)
-    expect(ctx.listApprovals!(bound.id)).toEqual([])
-    expect(() => ctx.resolveApproval!(bound.id, decision)).toThrow(
-      'unavailable',
-    )
-    await runtime.bindings.setEnabled(binding.id, true)
-    ctx.resolveApproval!(bound.id, decision)
-    await runtime.waitForIdle(bound.id)
-    expect(ctx.listApprovals!(bound.id)).toEqual([])
-    expect(ctx.getApproval!(bound.id, record!.id)).toMatchObject({
-      status: 'approved',
-      optionId: 'fri',
-      decisionReason: 'A different reason',
-      decidedBy: 'Fixture member',
-    })
-  } finally {
-    await runtime.dispose()
-    dir.cleanup()
-  }
-})
+  },
+)

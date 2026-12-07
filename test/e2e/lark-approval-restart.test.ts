@@ -207,6 +207,12 @@ test('a shared session sends and resolves the card only in the originating chat'
   try {
     const rpc = await f.start([ask, fauxText(question), fauxText(final)])
     const session = await rpc.sessions.create({ kind: 'chat' })
+    await rpc.bindings.upsert({
+      channel: 'other',
+      kind: 'direct',
+      externalId: 'oldest',
+      sessionId: session.id,
+    })
     for (const externalId of ['oc_other', 'oc_dm']) {
       await rpc.bindings.upsert({
         channel: 'lark',
@@ -237,6 +243,11 @@ test('a shared session sends and resolves the card only in the originating chat'
     )
     if (answer.replyToId) expect(answer.replyToId).toBe(messageId)
     else expect(answer.chatId).toBe('oc_dm')
+    const patch = await until(
+      () => f.wire().find((r) => r.type === 'patch' && r.id === visible.id),
+      'winning choice on the original shared-session card',
+    )
+    expect(JSON.stringify(patch.card)).toContain('Friday')
     expect(f.wire().filter((r) => r.type === 'card' && r.uuid)).toHaveLength(1)
     expect(f.wire().filter((r) => r.type === 'text')).toHaveLength(1)
   } finally {

@@ -274,15 +274,10 @@ export function createChannelAdapterContext(params: {
   const hasSession = (id: string) => {
     const session = params.sessions.get(id)
     if (!session || session.archived) return false
-    const binding = resolveSessionChannelBinding(
-      params.db,
-      params.bindings,
-      session,
-    )
-    return (
-      binding?.channel === params.adapter.name &&
-      isBindingActive(params.db, params.bindings, binding)
-    )
+    const { db, bindings, adapter } = params
+    const active = (binding: ChannelBinding) =>
+      binding.channel === adapter.name && isBindingActive(db, bindings, binding)
+    return Boolean(resolveSessionChannelBinding(db, bindings, session, active))
   }
   const ctx: ChannelAdapterContext = {
     ...channelApprovalContext(params.db, hasSession, params.resolveApproval),
@@ -606,6 +601,7 @@ function resolveSessionChannelBinding(
   db: VelaDatabase,
   bindings: ChannelBindingStore,
   session: SessionRecord,
+  matches: (binding: ChannelBinding) => boolean = () => true,
 ): ChannelBinding | undefined {
   const directRows = db.all<{ id: string }>(
     `SELECT id FROM channel_bindings
@@ -615,7 +611,7 @@ function resolveSessionChannelBinding(
   )
   for (const row of directRows) {
     const binding = bindings.get(row.id)
-    if (binding) return binding
+    if (binding && matches(binding)) return binding
   }
   if (session.projectId) {
     const project = db.get<{ hub_session_id: string | null }>(
@@ -634,7 +630,7 @@ function resolveSessionChannelBinding(
       )
       for (const row of rootRows) {
         const binding = bindings.get(row.id)
-        if (binding) return binding
+        if (binding && matches(binding)) return binding
       }
     }
   }
