@@ -14,7 +14,11 @@ export function enqueueTurnReplies(
   result: { silent?: boolean; replyText?: string },
   target?: Omit<EnqueueOutboxInput, 'sessionId' | 'text'>,
 ): boolean {
-  if (!target || (status !== 'completed' && status !== 'waiting_human'))
+  if (
+    !target ||
+    result.silent ||
+    (status !== 'completed' && status !== 'waiting_human')
+  )
     return false
   const base = { ...target, sessionId, runId }
   if (status === 'waiting_human' && target.channel === 'lark') {
@@ -44,7 +48,7 @@ export function enqueueTurnReplies(
     }
     if (hasCards) return true
   }
-  if (result.silent || !result.replyText) return false
+  if (!result.replyText) return false
   enqueueOutboxInTx(db, { ...base, text: result.replyText })
   return true
 }

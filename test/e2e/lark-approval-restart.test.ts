@@ -644,6 +644,50 @@ test('an expired unclicked card exhausts bounded patch retries across restart wh
   }
 }, 30_000)
 
+test.each(['decision', 'tool'] as const)(
+  'skip_reply keeps a pending %s available to the owner without posting a reply',
+  async (kind) => {
+    const f = fixture(kind === 'tool')
+    try {
+      const wait =
+        kind === 'tool'
+          ? [fauxToolCall('read', { path: join(f.agentDir, 'fixture.txt') })]
+          : [ask, fauxText(question)]
+      const rpc = await f.start([fauxToolCall('skip_reply', {}), ...wait])
+      await f.inbound('topic', 'Consider this')
+      const db = f.db()
+      try {
+        const run = await until(
+          () =>
+            db.get<{ session_id: string }>(
+              "SELECT session_id FROM runs WHERE status = 'waiting_human'",
+            ),
+          'committed silent wait',
+        )
+        await rpc.waitForIdle(run.session_id)
+        expect(await rpc.approvals.list(run.session_id)).toHaveLength(1)
+        expect(rows(db)).toHaveLength(0)
+        expect(
+          f
+            .wire()
+            .filter((r) => r.type === 'text' || (r.type === 'card' && r.uuid)),
+        ).toHaveLength(0)
+        const events = await rpc.events.list({ sessionId: run.session_id })
+        const finished = events.find((e) => e.type === 'run_finished')
+        expect(finished).toMatchObject({
+          status: 'waiting_human',
+          silent: true,
+        })
+        expect(finished).not.toHaveProperty('replyPending')
+      } finally {
+        db.close()
+      }
+    } finally {
+      await f.close()
+    }
+  },
+)
+
 test('a textless extension wait survives SIGKILL and a member approves the original card once', async () => {
   const f = fixture(true)
   try {
