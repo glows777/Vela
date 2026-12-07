@@ -886,6 +886,11 @@ const longPathHeader = async (page: Page) => {
     .getByText('No AGENTS.md yet (add one to guide Vela)', { exact: true })
     .waitFor()
   assert.equal(
+    await page.locator('main').getByText('Done', { exact: true }).count(),
+    0,
+    'Unused empty Local Project Main session ready card does not show Done chip (#702)',
+  )
+  assert.equal(
     await page
       .getByRole('banner')
       .getByRole('button', { name: /Remove project/i })
@@ -2847,6 +2852,9 @@ async function development() {
     console.log('Desktop verification: starting journey 5')
     await journeyFive(page)
     console.log('Desktop verification: journey 5 passed')
+    console.log('Desktop verification: starting M2 PR1 journey')
+    await m2Pr1Journey(page)
+    console.log('Desktop verification: M2 PR1 journey passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})
@@ -2859,6 +2867,123 @@ async function development() {
   await larkJourneys()
   await larkOffJourney()
   await groupDiscoveryJourney()
+}
+
+const m2Pr1Journey = async (page: Page) => {
+  const sidebar = page.getByLabel('Sidebar')
+  const shortcut = process.platform === 'darwin' ? 'Meta+k' : 'Control+k'
+
+  // #696: ⌘K / Ctrl+K closes an open palette and Escape restores focus + empty copy names sessions.
+  await sidebar.getByRole('button', { name: 'Home' }).click()
+  const composer = page.getByRole('textbox', {
+    name: 'Message Vela',
+  })
+  await composer.click()
+  await page.keyboard.press(shortcut)
+  const palette = page.getByRole('dialog')
+  await palette.waitFor()
+  await page.keyboard.press(shortcut)
+  await palette.waitFor({ state: 'hidden' })
+
+  await composer.click()
+  await page.keyboard.press(shortcut)
+  await palette.waitFor()
+  const paletteInput = palette.getByRole('combobox', {
+    name: 'Command palette search',
+  })
+  await paletteInput.fill('zzzzzxq')
+  await palette
+    .getByText('No matching projects, workspaces, sessions, or commands.', {
+      exact: true,
+    })
+    .waitFor()
+  await page.keyboard.press('Escape')
+  await palette.waitFor({ state: 'hidden' })
+  await page.keyboard.type('hi')
+  assert.equal(
+    await composer.inputValue(),
+    'hi',
+    'Closing command palette with Escape restores focus to composer (#696)',
+  )
+  await composer.fill('')
+
+  const searchBtn = sidebar.getByRole('button', { name: 'Search commands' })
+  await searchBtn.click()
+  await palette.waitFor()
+  await page.keyboard.press('Escape')
+  await palette.waitFor({ state: 'hidden' })
+  assert.equal(
+    await page.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') ?? '',
+    ),
+    'Search commands',
+    'Closing command palette restores focus to Search button when opened from sidebar (#696)',
+  )
+
+  // Global Memory page (warm-canvas + real runtime.memory.* CRUD).
+  await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
+  await page
+    .getByRole('banner')
+    .getByRole('heading', { name: 'Memory', exact: true })
+    .waitFor()
+  await page.getByRole('button', { name: 'New note' }).click()
+  await page.getByLabel('Note name').fill('M2 verification note')
+  await page.getByLabel('Note description').fill('Created during verify.ts')
+  await page
+    .getByLabel('Note content')
+    .fill('Verify Memory page creates, saves, and deletes notes via daemon.')
+  await page.getByRole('button', { name: /Save/i }).click()
+  await page.getByText('✓ Saved', { exact: true }).waitFor()
+  await page
+    .getByRole('list', { name: 'Memory notes' })
+    .getByRole('button', { name: /M2 verification note/ })
+    .waitFor()
+  await themes(page, 'm2-memory-page')
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  const confirmDel = page.getByRole('dialog')
+  await confirmDel.getByRole('button', { name: 'Delete memory note' }).click()
+  await confirmDel.waitFor({ state: 'hidden' })
+
+  // #699 & Workspace Settings (520px warm modal).
+  const wsFolder = resolve(scratch, 'm2-workspace')
+  await mkdir(wsFolder, { recursive: true })
+  await sidebar.getByRole('button', { name: 'Add workspace' }).click()
+  const addDlg = page.getByRole('dialog')
+  await addDlg.getByLabel('Folder path').fill(wsFolder)
+  await addDlg.getByRole('button', { name: 'Add workspace' }).click()
+  await addDlg.waitFor({ state: 'hidden' })
+  await page
+    .getByRole('banner')
+    .getByRole('heading', { name: 'm2-workspace', exact: true })
+    .waitFor()
+  assert.equal(
+    await sidebar
+      .getByRole('button', { name: 'Quick chat', exact: true })
+      .getAttribute('aria-current'),
+    null,
+    'Quick chat nav item is not current while a Workspace folder is open (#699)',
+  )
+
+  await page.getByRole('button', { name: 'Workspace Settings' }).click()
+  const wsDlg = page.getByRole('dialog')
+  await wsDlg.getByLabel('Display name').fill('Marketing Site')
+  await themes(page, 'm2-workspace-settings')
+  await wsDlg.getByRole('button', { name: 'Save', exact: true }).click()
+  await wsDlg.waitFor({ state: 'hidden' })
+  await page
+    .getByRole('banner')
+    .getByRole('heading', { name: 'Marketing Site', exact: true })
+    .waitFor()
+
+  // Unpin workspace to leave clean state before subsequent journeys.
+  await page.getByRole('button', { name: 'Workspace Settings' }).click()
+  const unpinDlg = page.getByRole('dialog')
+  await unpinDlg.getByRole('button', { name: 'Unpin', exact: true }).click()
+  await unpinDlg.waitFor({ state: 'hidden' })
+
+  checks.push(
+    'Command palette toggle/focus restore (#696), Memory page CRUD, Workspace nav state (#699), and Workspace Settings modal work end to end.',
+  )
 }
 
 /**
@@ -3072,6 +3197,25 @@ async function firstRunJourney() {
       'Settings › Models shows the saved model and key source, without a thinking level nothing recorded, and the file each row writes.',
     )
     await themes(page, 'journey-6-settings')
+
+    await sections.getByRole('button', { name: 'Environments' }).click()
+    await page
+      .getByRole('heading', { name: 'Environments', exact: true })
+      .waitFor()
+    await page.getByText('local', { exact: true }).waitFor()
+    await page.getByText(/Host skills, MCP servers, and prompts/).waitFor()
+    await themes(page, 'journey-6-settings-environments')
+
+    await sections.getByRole('button', { name: 'Logs & Data' }).click()
+    await page
+      .getByRole('heading', { name: 'Logs & Data', exact: true })
+      .waitFor()
+    await page.getByText('Daemon log', { exact: true }).waitFor()
+    await page.getByText(dir).first().waitFor()
+    await themes(page, 'journey-6-settings-logs')
+
+    await sections.getByRole('button', { name: 'Models' }).click()
+    await page.getByRole('heading', { name: 'Models', exact: true }).waitFor()
 
     await page.getByRole('button', { name: 'Change model' }).click()
     const dialog = page.getByRole('dialog')

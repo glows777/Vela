@@ -1,4 +1,20 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
+import type {
+  HostAssetCatalog,
+  MemoryLintReport,
+  MemoryNote,
+  MemoryNoteInput,
+  OwnerEnvironment,
+  OwnerEnvironmentInput,
+  ProjectInstructions,
+  ProjectUpdatePatch,
+  ProjectUsage,
+  SessionInspectionSummary,
+  WorkspacePreference,
+} from './owner-bridge.ts'
+
+export * from './owner-bridge.ts'
+
 export type Connection = { connected: boolean; error?: string }
 
 export type SessionFailure = {
@@ -157,10 +173,13 @@ export type DesktopPreferences = {
   theme: ThemePreference
   windowBounds?: WindowBounds
   pinnedWorkspaces?: string[]
+  workspacePreferences?: Record<string, WorkspacePreference>
 }
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
 export type SettingsState = {
+  /** Daemon log file path exposed by Core settings. */
+  logPath?: string
   /** The user directory (VELA_DIR). */
   folder: string
   /** The files a model choice writes. */
@@ -178,6 +197,7 @@ export type SettingsState = {
   stopDaemonOnQuit: boolean
   theme: ThemePreference
   pinnedWorkspaces: string[]
+  workspacePreferences: Record<string, WorkspacePreference>
   /** Verified home directory for formatting local paths in the renderer. */
   homeDir?: string
   lark: {
@@ -394,6 +414,8 @@ export interface DesktopBridge {
     projectId?: string | null
     name?: string
     cwd?: string
+    model?: string
+    environment?: string
   }): Promise<Session>
   renameSession(input: {
     sessionId: string
@@ -454,6 +476,39 @@ export interface DesktopBridge {
     input: { message?: string; schedule?: RoutineSchedule },
   ): Promise<Routine | undefined>
   cancelRoutine(channel: string, chatId: string, id: string): Promise<boolean>
+  listMemory(projectId?: string | null): Promise<MemoryNote[]>
+  getMemory(
+    filename: string,
+    projectId?: string | null,
+  ): Promise<MemoryNote | null>
+  saveMemory(
+    entry: MemoryNoteInput,
+    options?: { projectId?: string | null; targetFilename?: string },
+  ): Promise<string>
+  deleteMemory(filename: string, projectId?: string | null): Promise<boolean>
+  lintMemory(projectId?: string | null): Promise<MemoryLintReport[]>
+  listEnvironments(): Promise<OwnerEnvironment[]>
+  saveEnvironment(
+    name: string,
+    definition: OwnerEnvironmentInput,
+    options?: { force?: boolean },
+  ): Promise<void>
+  deleteEnvironment(name: string): Promise<void>
+  restartEnvironment(name: string, options?: { force?: boolean }): Promise<void>
+  hostCatalog(): Promise<HostAssetCatalog>
+  getProjectInstructions(projectId: string): Promise<ProjectInstructions>
+  saveProjectInstructions(
+    projectId: string,
+    content: string,
+  ): Promise<ProjectInstructions>
+  getProjectUsage(projectId: string): Promise<ProjectUsage>
+  updateProject(
+    projectId: string,
+    patch: ProjectUpdatePatch,
+  ): Promise<LocalProject>
+  inspectSession(sessionId: string): Promise<SessionInspectionSummary>
+  compactSession(sessionId: string): Promise<boolean>
+  revealPath(path: string): Promise<void>
   onEvent(listener: (event: Event) => void): () => void
 }
 
@@ -471,7 +526,13 @@ export type Request =
   | { method: 'sessions'; channel: string; chatId?: string }
   | {
       method: 'createSession'
-      input: { projectId?: string | null; name?: string; cwd?: string }
+      input: {
+        projectId?: string | null
+        name?: string
+        cwd?: string
+        model?: string
+        environment?: string
+      }
     }
   | { method: 'renameSession'; input: { sessionId: string; name: string } }
   | { method: 'deleteSession'; input: { sessionId: string } }
@@ -525,3 +586,33 @@ export type Request =
       input: { message?: string; schedule?: RoutineSchedule }
     }
   | { method: 'cancelRoutine'; channel: string; chatId: string; id: string }
+  | { method: 'listMemory'; projectId?: string | null }
+  | { method: 'getMemory'; filename: string; projectId?: string | null }
+  | {
+      method: 'saveMemory'
+      entry: MemoryNoteInput
+      options?: { projectId?: string | null; targetFilename?: string }
+    }
+  | { method: 'deleteMemory'; filename: string; projectId?: string | null }
+  | { method: 'lintMemory'; projectId?: string | null }
+  | { method: 'listEnvironments' }
+  | {
+      method: 'saveEnvironment'
+      name: string
+      definition: OwnerEnvironmentInput
+      options?: { force?: boolean }
+    }
+  | { method: 'deleteEnvironment'; name: string }
+  | {
+      method: 'restartEnvironment'
+      name: string
+      options?: { force?: boolean }
+    }
+  | { method: 'hostCatalog' }
+  | { method: 'getProjectInstructions'; projectId: string }
+  | { method: 'saveProjectInstructions'; projectId: string; content: string }
+  | { method: 'getProjectUsage'; projectId: string }
+  | { method: 'updateProject'; projectId: string; patch: ProjectUpdatePatch }
+  | { method: 'inspectSession'; sessionId: string }
+  | { method: 'compactSession'; sessionId: string }
+  | { method: 'revealPath'; path: string }

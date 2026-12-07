@@ -1,4 +1,4 @@
-import type { Session } from '../../shared/bridge.ts'
+import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
 import { fileName, sessionProjectId } from '../format.ts'
 
 export type WorkspaceGroup = {
@@ -15,10 +15,24 @@ export function normalizeWorkspacePath(path: string): string {
   return stripped || (trimmed.startsWith('/') ? '/' : '')
 }
 
-export function workspaceDisplayName(cwd: string): string {
+export function workspaceDisplayName(
+  cwd: string,
+  workspacePreferences?: Record<string, WorkspacePreference>,
+): string {
   const normalized = normalizeWorkspacePath(cwd)
+  const custom = normalized
+    ? workspacePreferences?.[normalized]?.name?.trim()
+    : ''
+  if (custom) return custom
   if (!normalized || normalized === '/') return '/'
   return fileName(normalized) || normalized
+}
+
+export function isQuickChatNavCurrent(
+  current: string,
+  activeWorkspaceCwd?: string,
+): boolean {
+  return current === 'quick' && !activeWorkspaceCwd?.trim()
 }
 
 export function findPinnedHomeWorkspace(
@@ -53,6 +67,7 @@ export function groupStandaloneSessions(
   sessions: Record<string, Session> | readonly Session[],
   pinnedWorkspaces: readonly string[] = [],
   homeDir?: string,
+  workspacePreferences?: Record<string, WorkspacePreference>,
 ): { workspaces: WorkspaceGroup[]; quickChats: Session[] } {
   const sessionList = Array.isArray(sessions)
     ? sessions
@@ -66,7 +81,7 @@ export function groupStandaloneSessions(
     if (!key || pinnedMap.has(key)) continue
     pinnedMap.set(key, {
       cwd: rawCwd.trim(),
-      name: workspaceDisplayName(rawCwd),
+      name: workspaceDisplayName(rawCwd, workspacePreferences),
       pinned: true,
       sessions: [],
     })
@@ -88,7 +103,7 @@ export function groupStandaloneSessions(
       if (!group) {
         group = {
           cwd: rawCwd,
-          name: workspaceDisplayName(rawCwd),
+          name: workspaceDisplayName(rawCwd, workspacePreferences),
           pinned: false,
           sessions: [],
         }
