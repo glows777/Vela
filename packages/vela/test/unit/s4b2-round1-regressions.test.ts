@@ -9,6 +9,7 @@ import {
   DaemonAlreadyRunningError,
 } from '../../src/daemon/owner-lock.ts'
 import { startDaemonServer } from '../../src/daemon/server.ts'
+import { openDatabase } from '../../src/db/sqlite.ts'
 import {
   createLarkChannelAdapter,
   type LarkCard,
@@ -338,6 +339,224 @@ test('R1 #1,#2,#14: topic rootId persists across restart, thread replies & host 
     threadId: 'omt_restart',
     uuid: 'ob-fwd-1:fwd',
   })
+})
+
+test('R1 #697: a webhook-triggered session_forward without a source message ID posts its text into the Lark topic', async () => {
+  const dir = makeTempDir()
+  const db = openDatabase({ path: join(dir, 'vela.db') })
+  const fake = createProbeTransport()
+  let childId: string | undefined
+  const model = createFauxModel({
+    responses: [
+      (req) => {
+        if (!req.system.includes('You are the hub session')) {
+          return fauxText('Child processed the forwarded finding')
+        }
+        return fauxToolCall('session_forward', {
+          session_id: childId!,
+          text: 'Forwarded review finding',
+        })
+      },
+      () => fauxText('Forwarded the review finding'),
+      () => fauxText('Child processed the forwarded finding'),
+    ],
+  })
+  const runtime = createRuntime({
+    db,
+    agentDir: dir,
+    defaultModel: model,
+    logger: silentLogger,
+  })
+  cleanups.push(async () => {
+    await runtime.dispose()
+    db.close()
+  })
+
+  const project = await runtime.projects.create({
+    name: 'oc_group',
+    cwd: dir,
+    hubSessionId: true,
+  })
+  const hub = (await runtime.sessions.get(project.hubSessionId!))!
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: null,
+    kind: 'group',
+    projectId: project.id,
+    sessionId: hub.id,
+    enabled: true,
+  })
+  const child = await runtime.sessions.create({
+    projectId: project.id,
+    kind: 'topic',
+    parentSessionId: hub.id,
+    name: 'Review findings',
+    location: { environment: 'local', cwd: dir },
+  })
+  childId = child.id
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: 'thread_om_root',
+    kind: 'group',
+    projectId: project.id,
+    sessionId: child.id,
+    enabled: true,
+    config: { rootId: 'om_root' },
+  })
+  await runtime.registerChannel(
+    createLarkChannelAdapter({
+      appId: 'ou_bot',
+      owners: ['ou_alice'],
+      chats: ['oc_group'],
+      transport: fake.transport,
+      logger: silentLogger,
+    }),
+  )
+
+  // A GitHub webhook wakes the hub without any Lark source message ID.
+  await runtime.subscriptions.create({
+    source: 'github',
+    eventKey: 'github:glows777/Vela#pr/697',
+    projectId: project.id,
+    sessionId: hub.id,
+  })
+  const dispatch = await runtime.ingestWebhookEvent({
+    source: 'github',
+    key: 'github:glows777/Vela#pr/697',
+    deliveryId: 'review-697',
+    summary: 'Review approved',
+  })
+  expect(dispatch.matchedSessionIds).toEqual([hub.id])
+  await runtime.waitForIdle()
+
+  // The forwarded text woke the child session through inbox_events.
+  const inboxRows = db.all<{
+    status: string
+    source: string
+    payload_json: string
+  }>(
+    'SELECT status, source, payload_json FROM inbox_events WHERE session_id = ? ORDER BY created_at ASC',
+    child.id,
+  )
+  const forwarded = inboxRows.find(
+    (row) => JSON.parse(row.payload_json).type === 'session_forward',
+  )
+  expect(forwarded?.source).toBe('channel')
+  expect(forwarded?.status).toBe('done')
+  expect(JSON.parse(forwarded!.payload_json)).toMatchObject({
+    type: 'session_forward',
+    text: 'Forwarded review finding',
+    threadId: 'thread_om_root',
+  })
+
+  // The outbox forward item settled as sent into the bound topic thread.
+  const outbox = db.get<{
+    status: string
+    kind: string
+    thread_id: string
+    external_message_id: string | null
+    last_error: string | null
+  }>(
+    "SELECT status, kind, thread_id, external_message_id, last_error FROM outbox WHERE session_id = ? AND kind = 'forward'",
+    child.id,
+  )
+  expect(outbox).toMatchObject({
+    status: 'sent',
+    kind: 'forward',
+    thread_id: 'thread_om_root',
+    last_error: null,
+  })
+  expect(outbox?.external_message_id).toBeTruthy()
+  const topicPost = fake.topicStarts.find(
+    (item) => item.title === 'Forwarded review finding',
+  )
+  expect(topicPost).toMatchObject({ messageId: 'om_root' })
+  expect(topicPost?.uuid?.endsWith(':fwd')).toBe(true)
+  expect(fake.forwards).toHaveLength(0)
+})
+
+test('R1 #697: forward delivery keeps native forwarding and rejects missing routes deterministically', async () => {
+  const dir = makeTempDir()
+  const db = openDatabase({ path: join(dir, 'vela.db') })
+  const fake = createProbeTransport()
+  const runtime = createRuntime({
+    db,
+    agentDir: dir,
+    defaultModel: createFauxModel({ responses: [] }),
+    logger: silentLogger,
+  })
+  cleanups.push(async () => {
+    await runtime.dispose()
+    db.close()
+  })
+  await runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'oc_group',
+    threadId: 'omt_topic',
+    kind: 'group',
+    config: { rootId: 'om_root' },
+  })
+  const adapter = createLarkChannelAdapter({
+    appId: 'ou_bot',
+    chats: ['oc_group'],
+    transport: fake.transport,
+    logger: silentLogger,
+  })
+  await runtime.registerChannel(adapter)
+
+  // A source Lark message ID keeps native forwarding, and replyToMessageId is accepted as the source.
+  await expect(
+    adapter.deliver({
+      outboxId: 'ob-native',
+      kind: 'forward',
+      channel: 'lark',
+      externalChatId: 'oc_group',
+      threadId: 'omt_topic',
+      replyToMessageId: 'om_src',
+      text: '',
+    }),
+  ).resolves.toEqual({ externalMessageId: 'fwd_1', threadId: 'omt_topic' })
+  expect(fake.forwards).toEqual([
+    { messageId: 'om_src', threadId: 'omt_topic', uuid: 'ob-native:fwd' },
+  ])
+  expect(fake.topicStarts).toHaveLength(0)
+
+  await expect(
+    adapter.deliver({
+      outboxId: 'ob-no-thread',
+      kind: 'forward',
+      channel: 'lark',
+      externalChatId: 'oc_group',
+      forwardMessageId: 'om_src',
+      text: '',
+    }),
+  ).rejects.toThrow('Lark forward delivery requires threadId')
+
+  await expect(
+    adapter.deliver({
+      outboxId: 'ob-unknown-root',
+      kind: 'forward',
+      channel: 'lark',
+      externalChatId: 'oc_group',
+      threadId: 'omt_unknown',
+      text: 'unroutable',
+    }),
+  ).rejects.toThrow(
+    'Cannot deliver forward to Lark topic omt_unknown: unknown root message ID',
+  )
+
+  await expect(
+    adapter.deliver({
+      outboxId: 'ob-empty',
+      kind: 'forward',
+      channel: 'lark',
+      externalChatId: 'oc_group',
+      threadId: 'omt_topic',
+      text: '   ',
+    }),
+  ).rejects.toThrow('missing forward message ID and text')
 })
 
 test('R1 #3,#4,#5,#6,#8,#32: reload preserves DB disable & SDK bindings, enforces chat.tools, reconciles session env/model, surfaces malformed lark, validates timezone', async () => {
