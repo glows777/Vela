@@ -99,6 +99,7 @@ export type LarkSubmit =
 export type LocalSubmit = {
   projectId?: string | null
   sessionId?: string
+  cwd?: string
   text: string
   images?: { type: 'image'; data: string; mimeType: string }[]
   clientMessageId?: string
@@ -150,6 +151,7 @@ export type DesktopPreferences = {
   stopDaemonOnQuit: boolean
   theme: ThemePreference
   windowBounds?: WindowBounds
+  pinnedWorkspaces?: string[]
 }
 
 /** What the pages show of Vela's configuration. Keys never cross this boundary. */
@@ -170,6 +172,7 @@ export type SettingsState = {
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
   theme: ThemePreference
+  pinnedWorkspaces: string[]
   /** Verified home directory for formatting local paths in the renderer. */
   homeDir?: string
   lark: {
@@ -379,10 +382,12 @@ export interface DesktopBridge {
   saveModel(input: ModelSetup): Promise<SettingsState>
   saveLark(input: LarkSetup): Promise<SettingsState>
   savePreferences(input: Partial<DesktopPreferences>): Promise<SettingsState>
+  pinWorkspace(cwd: string): Promise<{ cwd: string; settings: SettingsState }>
   sessions(channel: string, chatId?: string): Promise<Session[]>
   createSession(input: {
     projectId?: string | null
     name?: string
+    cwd?: string
   }): Promise<Session>
   renameSession(input: {
     sessionId: string
@@ -449,10 +454,11 @@ export type Request =
   | { method: 'saveLark'; input: LarkSetup }
   | { method: 'saveModel'; input: ModelSetup }
   | { method: 'savePreferences'; input: Partial<DesktopPreferences> }
+  | { method: 'pinWorkspace'; cwd: string }
   | { method: 'sessions'; channel: string; chatId?: string }
   | {
       method: 'createSession'
-      input: { projectId?: string | null; name?: string }
+      input: { projectId?: string | null; name?: string; cwd?: string }
     }
   | { method: 'renameSession'; input: { sessionId: string; name: string } }
   | { method: 'deleteSession'; input: { sessionId: string } }

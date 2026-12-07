@@ -1,5 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import type { Session } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
 import { PageError } from '../components/page-error.tsx'
 import {
@@ -16,10 +17,30 @@ import {
   shortHomePath,
   stateWord,
 } from '../format.ts'
+import {
+  normalizeWorkspacePath,
+  workspaceDisplayName,
+} from '../frame/workspace-groups.ts'
 import type { Snapshot } from '../store.ts'
 import { startSession } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import styles from './home.module.css'
+
+function standaloneSessionLabel(
+  session: Session,
+  pinnedWorkspaces: readonly string[],
+  homeDir?: string,
+): string {
+  const cwd = session.location?.cwd?.trim()
+  if (!cwd) return 'Quick chat'
+  const norm = normalizeWorkspacePath(cwd)
+  const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
+  const isPinned = pinnedWorkspaces.some(
+    (item) => normalizeWorkspacePath(item) === norm,
+  )
+  if (!isPinned && normHome && norm === normHome) return 'Quick chat'
+  return `${workspaceDisplayName(cwd)} · Workspace`
+}
 
 function homeHeadline(projectCount: number, needsCount: number): string {
   if (projectCount === 0) return 'Give Vela a task.'
@@ -115,7 +136,13 @@ export function Home({
                           <span className={styles.attentionMeta}>
                             {[
                               'Waiting for you',
-                              owner ? projectName(owner) : 'Quick chat',
+                              owner
+                                ? projectName(owner)
+                                : standaloneSessionLabel(
+                                    session,
+                                    snapshot.settings?.pinnedWorkspaces ?? [],
+                                    snapshot.settings?.homeDir,
+                                  ),
                               owner ? projectTag(owner) : undefined,
                               session.task || 'New session',
                             ]
@@ -186,7 +213,11 @@ export function Home({
                             <span className={styles.meta}>
                               {owner
                                 ? `${projectName(owner)} · ${projectTag(owner)}`
-                                : 'Quick chat'}
+                                : standaloneSessionLabel(
+                                    session,
+                                    snapshot.settings?.pinnedWorkspaces ?? [],
+                                    snapshot.settings?.homeDir,
+                                  )}
                             </span>
                             <span className={styles.word}>
                               {stateWord[session.state]}

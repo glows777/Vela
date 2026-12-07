@@ -109,12 +109,6 @@ export function projectSessions(
     .sort(newestFirst)
 }
 
-export function quickSessions(snapshot: Snapshot): Session[] {
-  return Object.values(snapshot.sessions)
-    .filter((session) => session.chatKind === 'quick')
-    .sort(newestFirst)
-}
-
 /** A session's messages without the replies the failure card already states. */
 export function visibleMessages(
   snapshot: Snapshot,

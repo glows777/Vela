@@ -1,11 +1,27 @@
 import { PanelRight } from 'lucide-react'
 import type { Project } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
+import { Select } from '../ui/select.tsx'
 import styles from './header-bar.module.css'
+import {
+  type WorkspaceGroup,
+  workspaceDisplayName,
+} from './workspace-groups.ts'
+
+export type WorkspaceSwitcher = {
+  activeCwd?: string
+  hideQuickOption?: boolean
+  workspaces: readonly WorkspaceGroup[]
+  onSelectWorkspace: (cwd?: string, preserveNoWorkspace?: boolean) => void
+  onAddWorkspace: () => void
+}
+
+const QUICK_OPTION = '__quick__'
+const ADD_WORKSPACE_OPTION = '__add_workspace__'
 
 /**
- * 44px conversation bar: page name, source and folder or Lark chat ID, a waiting
- * indicator, and the right-side sessions toggle.
+ * 48px conversation bar: page name, source and folder or Lark chat ID, a waiting
+ * indicator, optional standalone Workspace switcher, and the right-side sessions toggle.
  */
 export function HeaderBar({
   project,
@@ -13,6 +29,7 @@ export function HeaderBar({
   title,
   waiting = false,
   panelOpen,
+  workspaceSwitcher,
   onTogglePanel,
 }: {
   project?: Project
@@ -21,6 +38,7 @@ export function HeaderBar({
   title?: string
   waiting?: boolean
   panelOpen?: boolean
+  workspaceSwitcher?: WorkspaceSwitcher
   onTogglePanel?: () => void
 }) {
   const fullDetail =
@@ -28,9 +46,9 @@ export function HeaderBar({
       ? project.name
         ? project.id
         : undefined
-      : project?.cwd
-  const detail =
-    project?.channel === 'local'
+      : (project?.cwd ?? workspaceSwitcher?.activeCwd)
+  const detail = project
+    ? project.channel === 'local'
       ? shortHomePath(
           project.cwd,
           (project.location?.environment ?? 'local') === 'local'
@@ -38,11 +56,18 @@ export function HeaderBar({
             : undefined,
         )
       : fullDetail
+    : workspaceSwitcher?.activeCwd
+      ? shortHomePath(workspaceSwitcher.activeCwd, homeDir)
+      : undefined
+  const heading = project
+    ? projectName(project)
+    : workspaceSwitcher?.activeCwd
+      ? workspaceDisplayName(workspaceSwitcher.activeCwd)
+      : (title ?? 'Home')
+
   return (
     <header className={styles.bar}>
-      <h2 className={styles.title}>
-        {project ? projectName(project) : (title ?? 'Home')}
-      </h2>
+      <h2 className={styles.title}>{heading}</h2>
       {project ? (
         <>
           <span
@@ -53,6 +78,42 @@ export function HeaderBar({
           >
             {projectTag(project)}
           </span>
+          {detail ? (
+            <span className={styles.path} title={fullDetail}>
+              {detail}
+            </span>
+          ) : null}
+        </>
+      ) : workspaceSwitcher ? (
+        <>
+          <div className={styles.switcher}>
+            <Select
+              compact
+              label="Workspace directory"
+              value={workspaceSwitcher.activeCwd ?? QUICK_OPTION}
+              options={[
+                ...(workspaceSwitcher.hideQuickOption
+                  ? []
+                  : [{ value: QUICK_OPTION, label: 'Quick chat (no folder)' }]),
+                ...workspaceSwitcher.workspaces.map((ws) => ({
+                  value: ws.cwd,
+                  label: `${ws.name} · ${shortHomePath(ws.cwd, homeDir)}`,
+                })),
+                { value: ADD_WORKSPACE_OPTION, label: 'Add workspace…' },
+              ]}
+              onChange={(value) => {
+                if (value === ADD_WORKSPACE_OPTION) {
+                  workspaceSwitcher.onAddWorkspace()
+                  return
+                }
+                if (value === QUICK_OPTION) {
+                  workspaceSwitcher.onSelectWorkspace(undefined, true)
+                  return
+                }
+                workspaceSwitcher.onSelectWorkspace(value)
+              }}
+            />
+          </div>
           {detail ? (
             <span className={styles.path} title={fullDetail}>
               {detail}

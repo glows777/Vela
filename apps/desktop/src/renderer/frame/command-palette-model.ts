@@ -1,4 +1,8 @@
-export type CommandPaletteGroup = 'Projects' | 'Sessions' | 'Commands'
+export type CommandPaletteGroup =
+  | 'Projects'
+  | 'Workspaces'
+  | 'Sessions'
+  | 'Commands'
 
 export type CommandPaletteIconKind =
   | 'local'
