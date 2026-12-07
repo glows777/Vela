@@ -1,0 +1,504 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--vela-scrim);
+}
+
+.dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 51;
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  width: min(860px, calc(100vw - 32px));
+  height: min(600px, calc(100dvh - 48px));
+  overflow: hidden;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-dialog);
+  background: var(--vela-paper);
+  color: var(--vela-ink);
+  box-shadow: var(--vela-dialog-shadow);
+  translate: -50% -50%;
+}
+
+.dialog:focus {
+  outline: none;
+}
+
+.navPane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-3);
+  padding: var(--vela-space-4) var(--vela-space-3);
+  border-right: 1px solid var(--vela-line);
+  background: var(--vela-sidebar);
+  overflow-y: auto;
+}
+
+.projectIdent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 10px;
+  border-bottom: 1px solid var(--vela-line);
+  min-width: 0;
+}
+
+.identIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--vela-radius-control);
+  background: var(--vela-white);
+  border: 1px solid var(--vela-paper-edge);
+  color: var(--vela-teal);
+}
+
+.identText {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.identName {
+  overflow: hidden;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.identSub {
+  color: var(--vela-muted);
+  font-size: 11px;
+}
+
+.navList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navBtn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--vela-radius-control);
+  background: transparent;
+  color: var(--vela-muted);
+  font: inherit;
+  font-size: var(--vela-text-sm);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color var(--vela-duration-fast) var(--vela-ease-out),
+    color var(--vela-duration-fast) var(--vela-ease-out);
+}
+
+.navBtn:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
+}
+
+.navBtn[aria-current="page"] {
+  background: var(--vela-surface-active);
+  color: var(--vela-ink);
+  font-weight: 600;
+}
+
+.mainPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--vela-paper);
+}
+
+.paneHeader {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-3);
+  height: var(--vela-header-height);
+  padding: 0 var(--vela-space-4) 0 var(--vela-space-5);
+  border-bottom: 1px solid var(--vela-line);
+}
+
+.paneTitle {
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-base);
+  font-weight: 700;
+}
+
+.paneHeaderRight {
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
+.closeBtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--vela-control-xs);
+  height: var(--vela-control-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-control);
+  background: transparent;
+  color: var(--vela-muted);
+}
+
+.closeBtn:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
+}
+
+.paneScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--vela-space-5);
+}
+
+.tabBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-4);
+}
+
+.groupHeadRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  padding: 0 2px 6px;
+}
+
+.groupLabel {
+  padding: 0 2px 6px;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
+}
+
+.groupHeadRow .groupLabel {
+  padding: 0;
+}
+
+.fileBadge {
+  overflow: hidden;
+  max-width: 320px;
+  color: var(--vela-subtle);
+  font-family: var(--vela-family-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card {
+  overflow: hidden;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-white);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-3);
+  padding: 11px 14px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--vela-rule-list);
+}
+
+.rowText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rowTitle {
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 600;
+}
+
+.rowSub {
+  overflow: hidden;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: var(--vela-family-mono);
+}
+
+.rowControl {
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-2);
+  flex: none;
+}
+
+.nameInput {
+  width: 210px;
+}
+
+.selectBox {
+  width: 220px;
+}
+
+.activeBadge {
+  padding: 3px 9px;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-mint);
+  color: var(--vela-teal);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.statusBadge {
+  color: var(--vela-teal);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
+}
+
+.errorBanner {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-control);
+  background: var(--vela-accent-soft);
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+}
+
+.usageGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-white);
+  overflow: hidden;
+}
+
+.usageCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 14px;
+}
+
+.usageCell + .usageCell {
+  border-left: 1px solid var(--vela-rule-list);
+}
+
+.usageNum {
+  color: var(--vela-ink);
+  font-family: var(--vela-family-mono);
+  font-size: var(--vela-text-md);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.usageLabel {
+  color: var(--vela-muted);
+  font-size: 11.5px;
+}
+
+.editorFlush {
+  display: block;
+  width: 100%;
+  min-height: 430px;
+  padding: 14px;
+  border: 0;
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  font-family: var(--vela-family-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.editorFlush:focus {
+  outline: none;
+}
+
+.cardBody {
+  padding: 12px 14px;
+}
+
+.checkGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.memoryGrid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: var(--vela-space-3);
+  align-items: start;
+}
+
+.noteList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.noteRowBtn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--vela-ink);
+  text-align: left;
+  transition: background-color var(--vela-duration-fast) var(--vela-ease-out);
+}
+
+.noteRowBtn:hover {
+  background: var(--vela-menu-hover);
+}
+
+.noteRowBtn[aria-current="true"] {
+  background: var(--vela-surface-active);
+}
+
+.noteRowWrap + .noteRowWrap {
+  border-top: 1px solid var(--vela-rule-list);
+}
+
+.noteTitle {
+  overflow: hidden;
+  font-family: var(--vela-family-mono);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.noteSub {
+  overflow: hidden;
+  color: var(--vela-muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.memEditorCard {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-white);
+}
+
+.memEditorHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--vela-rule-list);
+}
+
+.memMetaGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 124px;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--vela-rule-list);
+}
+
+.memMetaFull {
+  grid-column: 1 / -1;
+}
+
+.memInput {
+  width: 100%;
+  height: var(--vela-control-xs);
+  padding: 0 9px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-control);
+  background: var(--vela-paper);
+  color: var(--vela-ink);
+  font-size: var(--vela-text-xs);
+}
+
+.memTextarea {
+  width: 100%;
+  min-height: 290px;
+  padding: 12px;
+  border: 0;
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  font-family: var(--vela-family-sans);
+  font-size: var(--vela-text-sm);
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.memTextarea:focus {
+  outline: none;
+}
+
+.emptyCopy {
+  margin: 0;
+  padding: 14px;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
+}
+
+@media (max-width: 720px) {
+  .dialog {
+    grid-template-columns: minmax(0, 1fr);
+    height: min(680px, calc(100dvh - 32px));
+  }
+
+  .navPane {
+    border-right: 0;
+    border-bottom: 1px solid var(--vela-line);
+  }
+
+  .navList {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .memoryGrid,
+  .checkGrid,
+  .usageGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .usageCell + .usageCell {
+    border-left: 0;
+    border-top: 1px solid var(--vela-rule-list);
+  }
+}

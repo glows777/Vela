@@ -1,4 +1,4 @@
-import { PanelRight, Settings } from 'lucide-react'
+import { Info, PanelRight, Settings } from 'lucide-react'
 import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { Select } from '../ui/select.tsx'
@@ -32,8 +32,11 @@ export function HeaderBar({
   waiting = false,
   panelOpen,
   panelKind = 'sessions',
+  inspectorOpen,
   workspaceSwitcher,
   onTogglePanel,
+  onToggleInspector,
+  onOpenProjectSettings,
 }: {
   project?: Project
   homeDir?: string
@@ -42,8 +45,11 @@ export function HeaderBar({
   waiting?: boolean
   panelOpen?: boolean
   panelKind?: 'threads' | 'sessions'
+  inspectorOpen?: boolean
   workspaceSwitcher?: WorkspaceSwitcher
   onTogglePanel?: () => void
+  onToggleInspector?: () => void
+  onOpenProjectSettings?: (projectId: string) => void
 }) {
   const fullDetail =
     project?.channel === 'lark'
@@ -152,6 +158,29 @@ export function HeaderBar({
             }
           >
             <Settings size={15} aria-hidden="true" />
+          </button>
+        ) : null}
+        {project && onOpenProjectSettings ? (
+          <button
+            type="button"
+            className={styles.toggle}
+            aria-label="Project Settings"
+            title="Project Settings"
+            onClick={() => onOpenProjectSettings(project.id)}
+          >
+            <Settings size={15} aria-hidden="true" />
+          </button>
+        ) : null}
+        {onToggleInspector ? (
+          <button
+            type="button"
+            className={styles.toggle}
+            aria-label="Toggle Inspector"
+            title="Inspector"
+            aria-pressed={inspectorOpen}
+            onClick={onToggleInspector}
+          >
+            <Info size={15} aria-hidden="true" />
           </button>
         ) : null}
         {onTogglePanel ? (

@@ -62,8 +62,16 @@ type DraftNote = {
 const isMac = navigator.platform.startsWith('Mac')
 
 /** Warm-canvas Memory browser & flush editor wired to `runtime.memory.*`. */
-export function MemoryPage({ projects }: { projects: readonly Project[] }) {
-  const [scope, setScope] = useState<MemoryScopeFilter>('all')
+export function MemoryPage({
+  projects,
+  requestedScope,
+}: {
+  projects: readonly Project[]
+  requestedScope?: { scope: MemoryScopeFilter; seq: number }
+}) {
+  const [scope, setScope] = useState<MemoryScopeFilter>(
+    () => requestedScope?.scope ?? 'all',
+  )
   const [category, setCategory] = useState<MemoryCategoryFilter>('all')
   const [query, setQuery] = useState('')
   const [notes, setNotes] = useState<MemoryNote[]>([])
@@ -88,7 +96,26 @@ export function MemoryPage({ projects }: { projects: readonly Project[] }) {
   const editRevisionRef = useRef(0)
   const activeScopeRef = useRef<MemoryScopeFilter>(scope)
   const loadRequestIdRef = useRef(0)
+  const appliedScopeSeqRef = useRef(requestedScope?.seq ?? 0)
   activeScopeRef.current = scope
+
+  useEffect(() => {
+    if (!requestedScope || requestedScope.seq === appliedScopeSeqRef.current) {
+      return
+    }
+    appliedScopeSeqRef.current = requestedScope.seq
+    const next = requestedScope.scope
+    activeScopeRef.current = next
+    loadRequestIdRef.current += 1
+    draftKeyRef.current = undefined
+    draftTokenRef.current += 1
+    dirtyRef.current = false
+    editRevisionRef.current += 1
+    setCreatingNew(false)
+    setSelectedKey(undefined)
+    setDraft(undefined)
+    setScope(next)
+  }, [requestedScope])
 
   const markDirty = () => {
     setSavedFlash(false)

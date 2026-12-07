@@ -69,6 +69,8 @@ export type LocalProject = {
   location?: { environment: string; cwd: string }
   checks?: LocalProjectChecks
   hubSessionId?: string
+  defaultModel?: string | null
+  defaultThinkingLevel?: string | null
   name: string
 }
 

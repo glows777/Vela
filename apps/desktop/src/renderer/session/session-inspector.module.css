@@ -1,0 +1,185 @@
+.inspector {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  min-height: 0;
+  border-left: 1px solid var(--vela-line);
+  background: var(--vela-paper);
+  color: var(--vela-ink);
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  height: var(--vela-header-height);
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--vela-line);
+}
+
+.title {
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 650;
+}
+
+.closeBtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--vela-control-xs);
+  height: var(--vela-control-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-control);
+  background: transparent;
+  color: var(--vela-muted);
+}
+
+.closeBtn:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
+}
+
+.scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--vela-space-4);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--vela-space-4);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-2);
+}
+
+.secHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+}
+
+.secTitle {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
+}
+
+.secMetric {
+  color: var(--vela-ink);
+  font-family: var(--vela-family-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.barTrack {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-progress-track);
+}
+
+.barFill {
+  height: 100%;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-teal);
+  transition: width var(--vela-duration-quick) var(--vela-ease-out);
+}
+
+.card {
+  overflow: hidden;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-white);
+}
+
+.kvRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-3);
+  padding: 8px 10px;
+}
+
+.kvRow + .kvRow {
+  border-top: 1px solid var(--vela-rule-list);
+}
+
+.k {
+  flex: none;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+
+.v {
+  overflow: hidden;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: var(--vela-family-mono);
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+}
+
+.notice {
+  color: var(--vela-teal);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
+}
+
+.error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-control);
+  background: var(--vela-accent-soft);
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+}
+
+.actionList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 980px) {
+  .inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 22;
+    box-shadow: var(--vela-dialog-shadow);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .barFill {
+    transition: none;
+  }
+}

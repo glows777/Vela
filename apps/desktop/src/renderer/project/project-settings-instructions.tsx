@@ -1,0 +1,184 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
+import {
+  getProjectInstructions,
+  saveProjectInstructions,
+} from '../owner-api.ts'
+import { errorMessage } from '../store.ts'
+import { Button } from '../ui/button.tsx'
+import styles from './project-settings.module.css'
+
+export type InstructionsHandle = {
+  save: () => Promise<void>
+}
+
+export const ProjectSettingsInstructions = forwardRef<
+  InstructionsHandle,
+  {
+    projectId: string
+    onSavingChange: (saving: boolean) => void
+    onCanSaveChange: (canSave: boolean) => void
+    onSavedFlash: () => void
+  }
+>(function ProjectSettingsInstructions(
+  { projectId, onSavingChange, onCanSaveChange, onSavedFlash },
+  ref,
+) {
+  const [path, setPath] = useState('')
+  const [content, setContent] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [loaded, setLoaded] = useState(false)
+  const [error, setError] = useState('')
+  const reqSeqRef = useRef(0)
+  const contentRef = useRef('')
+  const activeProjectRef = useRef(projectId)
+  const editRevRef = useRef(0)
+  activeProjectRef.current = projectId
+
+  const loadInstructions = useCallback(() => {
+    const seq = ++reqSeqRef.current
+    editRevRef.current += 1
+    setLoading(true)
+    setLoaded(false)
+    setError('')
+    void getProjectInstructions(projectId)
+      .then((res) => {
+        if (
+          reqSeqRef.current !== seq ||
+          activeProjectRef.current !== projectId
+        ) {
+          return
+        }
+        setPath(res.path)
+        setContent(res.content)
+        contentRef.current = res.content
+        setLoaded(true)
+      })
+      .catch((cause) => {
+        if (
+          reqSeqRef.current !== seq ||
+          activeProjectRef.current !== projectId
+        ) {
+          return
+        }
+        setLoaded(false)
+        setError(errorMessage(cause))
+      })
+      .finally(() => {
+        if (
+          reqSeqRef.current === seq &&
+          activeProjectRef.current === projectId
+        ) {
+          setLoading(false)
+        }
+      })
+  }, [projectId])
+
+  useEffect(() => {
+    loadInstructions()
+  }, [loadInstructions])
+
+  useEffect(() => {
+    onCanSaveChange(!loading && loaded)
+  }, [loaded, loading, onCanSaveChange])
+
+  const save = useCallback(async () => {
+    if (loading || !loaded) return
+    const submittedProject = activeProjectRef.current
+    const submittedRev = editRevRef.current
+    const submittedContent = contentRef.current
+    onSavingChange(true)
+    setError('')
+    try {
+      const updated = await saveProjectInstructions(
+        submittedProject,
+        submittedContent,
+      )
+      if (activeProjectRef.current !== submittedProject) return
+      setPath(updated.path)
+      if (editRevRef.current === submittedRev) {
+        setContent(updated.content)
+        contentRef.current = updated.content
+        onSavedFlash()
+      }
+    } catch (cause) {
+      if (activeProjectRef.current === submittedProject) {
+        setError(errorMessage(cause))
+      }
+    } finally {
+      onSavingChange(false)
+    }
+  }, [loaded, loading, onSavedFlash, onSavingChange])
+
+  useImperativeHandle(ref, () => ({ save }), [save])
+
+  return (
+    <div className={styles.tabBody}>
+      {error ? (
+        <div className={styles.errorBanner} role="alert">
+          <div>{error}</div>
+          {!loaded && !loading ? (
+            <div style={{ marginTop: 8 }}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={loadInstructions}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <div>
+        <div className={styles.groupHeadRow}>
+          <span className={styles.groupLabel}>
+            Project AGENTS.md · inherited by Main session &amp; Threads
+          </span>
+          {path ? (
+            <span className={styles.fileBadge} title={path}>
+              {path}
+            </span>
+          ) : null}
+        </div>
+        <div className={styles.card}>
+          <textarea
+            aria-label="Project AGENTS.md instructions"
+            className={`${styles.editorFlush} selectable`}
+            placeholder={
+              loading
+                ? 'Loading AGENTS.md…'
+                : !loaded
+                  ? 'AGENTS.md could not be loaded.'
+                  : 'Shared project instructions inherited by Main session and every Thread…'
+            }
+            disabled={loading || !loaded}
+            value={content}
+            onChange={(event) => {
+              const next = event.target.value
+              editRevRef.current += 1
+              contentRef.current = next
+              setContent(next)
+            }}
+            onKeyDown={(event) => {
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                event.key.toLowerCase() === 's'
+              ) {
+                event.preventDefault()
+                void save()
+              }
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  )
+})

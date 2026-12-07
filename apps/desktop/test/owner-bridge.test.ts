@@ -10,6 +10,7 @@ import {
   savePreferences,
 } from '../src/main/preferences.ts'
 import { createDesktopSession } from '../src/main/runtime-bridge.ts'
+import { listDesktopProjects } from '../src/main/runtime-listing.ts'
 import {
   handleDesktopOwnerRequest,
   isAllowedRevealPath,
@@ -24,7 +25,7 @@ import {
   shouldSyncMemoryDraft,
 } from '../src/renderer/memory/memory-model.ts'
 import { buildEnvironmentDefinition } from '../src/renderer/settings/environment-model.ts'
-import type { MemoryNote } from '../src/shared/bridge.ts'
+import type { LocalProject, MemoryNote } from '../src/shared/bridge.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -397,4 +398,103 @@ test('handleDesktopOwnerRequest resolves Lark root externalId bindings for memor
       () => {},
     ),
   ).rejects.toThrow(/Unknown project/)
+})
+
+test('updateProject switches defaultEnvironment cleanly, persists model/thinking defaults, and validates inputs', async () => {
+  const agentDir = tempDir('vela-proj-upd-agent-')
+  const userDataDir = tempDir('vela-proj-upd-userdata-')
+  const hostWs = tempDir('vela-proj-upd-ws-')
+  const rt = await createRuntime({
+    agentDir,
+    defaultModel: createFauxModel(),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  const proj = await rt.projects.create({ name: 'Alpha', cwd: hostWs })
+  await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'saveEnvironment',
+      name: 'dev',
+      definition: {
+        image: 'alpine:3.20',
+        network: 'restricted',
+        allow: ['api.github.com'],
+      },
+    },
+    () => {},
+  )
+
+  await expect(
+    handleDesktopOwnerRequest(
+      rt,
+      userDataDir,
+      { method: 'updateProject', projectId: proj.id, patch: { name: '   ' } },
+      () => {},
+    ),
+  ).rejects.toThrow(/cannot be empty/)
+
+  await expect(
+    handleDesktopOwnerRequest(
+      rt,
+      userDataDir,
+      {
+        method: 'updateProject',
+        projectId: proj.id,
+        patch: { defaultEnvironment: 'missing-env' },
+      },
+      () => {},
+    ),
+  ).rejects.toThrow(/Unknown environment/)
+
+  const updatedDocker = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'updateProject',
+      projectId: proj.id,
+      patch: {
+        name: 'Alpha Updated',
+        defaultModel: 'openai/gpt-5',
+        defaultThinkingLevel: 'high',
+        defaultEnvironment: 'dev',
+      },
+    },
+    () => {},
+  )) as LocalProject
+
+  expect(updatedDocker.name).toBe('Alpha Updated')
+  expect(updatedDocker.defaultModel).toBe('openai/gpt-5')
+  expect(updatedDocker.defaultThinkingLevel).toBe('high')
+  expect(updatedDocker.location).toEqual({
+    environment: 'dev',
+    cwd: '/workspace',
+  })
+  expect(updatedDocker.cwd).toBe('/workspace')
+
+  const listed = await listDesktopProjects(rt)
+  const listedAlpha = listed.find((p) => p.id === proj.id) as
+    | LocalProject
+    | undefined
+  expect(listedAlpha?.defaultModel).toBe('openai/gpt-5')
+  expect(listedAlpha?.defaultThinkingLevel).toBe('high')
+  expect(listedAlpha?.location).toEqual({
+    environment: 'dev',
+    cwd: '/workspace',
+  })
+
+  const restoredLocal = (await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'updateProject',
+      projectId: proj.id,
+      patch: { defaultEnvironment: 'local' },
+    },
+    () => {},
+  )) as LocalProject
+  expect(restoredLocal.location).toEqual({ environment: 'local', cwd: hostWs })
+  expect(restoredLocal.cwd).toBe(hostWs)
 })
