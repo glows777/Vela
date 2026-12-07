@@ -108,7 +108,7 @@ export class RuntimeEventBus {
   constructor(private readonly db: VelaDatabase) {}
 
   append(input: EventInput): RuntimeEvent {
-    return appendDurableEvent(this.db, input, () => {
+    const event = appendDurableEvent(this.db, input, () => {
       if (
         input.payload.type === 'message_committed' ||
         input.payload.type === 'tool_finished'
@@ -116,6 +116,21 @@ export class RuntimeEventBus {
         this.activeDeltaBuffer.delete(input.sessionId)
       }
     })
+    if (event.type === 'message_committed') {
+      const deltaSeq = this.lastDeltaSeq(input.sessionId)
+      if (deltaSeq > 0) {
+        // Live-only stamp on the published object: `appendDurableEvent` already serialized the
+        // payload, so this never reaches `events.payload_json`. A replayed commit carries no
+        // cursor because a persisted delta `seq` would belong to a different process.
+        return { ...event, deltaSeq }
+      }
+    }
+    return event
+  }
+
+  /** Highest in-memory delta cursor emitted for a session in this daemon process (0 if none). */
+  lastDeltaSeq(sessionId: string): number {
+    return this.deltaSeqBySession.get(sessionId) ?? 0
   }
 
   list(

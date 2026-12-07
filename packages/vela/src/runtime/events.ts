@@ -43,6 +43,12 @@ export type RuntimeEventPayload =
       usage?: ProviderUsage
       customType?: string
       display?: boolean
+      /**
+       * Last per-session stream-delta `seq` this commit covers, stamped when the event is published
+       * in this daemon process. Live-only: it is never persisted, because a stored value would be
+       * another process's cursor. It is **not** the durable `events.seq`.
+       */
+      deltaSeq?: number
     }
   | {
       type: 'tool_started'

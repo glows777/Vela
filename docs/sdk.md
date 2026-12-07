@@ -194,6 +194,8 @@ The delta cursor is in-memory and process-local. It survives a completed run cle
 
 To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
+A live `message_committed` also carries `deltaSeq`: the last cursor of the step it commits, stamped when the event is published. It is live-only and never persisted (`events.list` replay omits it, because a stored value would be another process's cursor), and it is not the durable `events.seq`. A client that renders the committed row can retire every live frame at or below `deltaSeq` and drop later frames that still carry one, which removes the brief overlap when a channel's history read returns a reply before its commit frame.
+
 A `thread_updated` event belongs to the coordinator (`sessionId`) and identifies the child in `threadSessionId`. Its reason is `created`, `renamed`, `archived`, `reopened`, `deleted` or `state_changed`. Refresh the session projection on these events. On reconnect, replay `events.list({ sessionId: hubId, afterSeq })` or filter by `projectId`, including after a child was deleted.
 
 See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md).

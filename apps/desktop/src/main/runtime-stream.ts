@@ -239,6 +239,7 @@ export function mapStreamDeltaEvent(
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,
+          ...(typeof delta.seq === 'number' ? { seq: delta.seq } : {}),
         },
       }
     case 'thinking_delta':
@@ -250,6 +251,7 @@ export function mapStreamDeltaEvent(
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,
+          ...(typeof delta.seq === 'number' ? { seq: delta.seq } : {}),
         },
       }
     case 'tool_output_delta': {
@@ -323,6 +325,9 @@ export function mapStreamRuntimeEvent(
         messageId: event.messageId,
         role,
         ...(text ? { text } : {}),
+        ...(typeof event.deltaSeq === 'number'
+          ? { deltaSeq: event.deltaSeq }
+          : {}),
       }
     }
     case 'run_finished':

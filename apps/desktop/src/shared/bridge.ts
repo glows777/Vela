@@ -274,8 +274,21 @@ export type StreamEvent =
    * committed, which text alone cannot distinguish from a fresh step that repeats those words.
    */
   | { type: 'replay_end'; sessionId: string; runId: string }
-  | { type: 'text_delta'; sessionId: string; runId: string; delta: string }
-  | { type: 'thinking_delta'; sessionId: string; runId: string; delta: string }
+  | {
+      type: 'text_delta'
+      sessionId: string
+      runId: string
+      delta: string
+      /** Per-session stream cursor of this frame, for retiring frames a commit already covers. */
+      seq?: number
+    }
+  | {
+      type: 'thinking_delta'
+      sessionId: string
+      runId: string
+      delta: string
+      seq?: number
+    }
   | {
       type: 'tool_started'
       sessionId: string
@@ -311,6 +324,11 @@ export type StreamEvent =
       role: 'user' | 'assistant' | 'tool' | 'system' | null
       /** Assistant text the commit covers, so the reducer can trim exactly that live step. */
       text?: string
+      /**
+       * Last per-session delta `seq` this commit covers. Present only for a live commit from the
+       * current daemon process, never for a replayed one, and unrelated to the durable event `seq`.
+       */
+      deltaSeq?: number
     }
   | { type: 'run_finished'; sessionId: string; runId: string }
 

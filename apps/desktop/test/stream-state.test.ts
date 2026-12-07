@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   extractToolCalls,
   mapStreamDeltaEvent,
+  mapStreamRuntimeEvent,
 } from '../src/main/runtime-stream.ts'
 import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import {
@@ -1207,4 +1208,203 @@ test('a window that attaches mid-run still streams a fresh repeat of an earlier 
   expect(visibleStream(fresh.streams, sessionId, [earlier])?.text).toBe(
     'Status:',
   )
+})
+
+test('a commit retires exactly the delta frames it covers, by cursor rather than text (#625)', () => {
+  const sessionId = 'lark-watermark'
+  const apply = (
+    streams: Record<string, LiveStreamState>,
+    event: Extract<Event, { type: 'stream' }>['value'],
+  ) =>
+    applyStreamEvent({ streams, messages: {}, channel: 'lark', event }).streams[
+      sessionId
+    ]
+
+  const delta = (seq: number, text: string) => ({
+    type: 'text_delta' as const,
+    sessionId,
+    runId: 'r-watermark',
+    delta: text,
+    seq,
+  })
+
+  // Observed group ordering after the host fix: the commit boundary arrives first, then the row,
+  // then a late delta of the step the commit already retired. It must not repaint.
+  let streams: Record<string, LiveStreamState> = {}
+  const start = apply(streams, {
+    type: 'run_started',
+    sessionId,
+    runId: 'r-watermark',
+    reset: true,
+  })
+  streams = { [sessionId]: start! }
+  streams = {
+    [sessionId]: apply(streams, delta(4, 'Group answer '))!,
+  }
+  streams = { [sessionId]: apply(streams, delta(5, 'after cancel.'))! }
+  streams = {
+    [sessionId]: apply(streams, {
+      type: 'message_committed',
+      sessionId,
+      runId: 'r-watermark',
+      messageId: 'lk-wm-1',
+      role: 'assistant',
+      text: 'Group answer after cancel.',
+      deltaSeq: 5,
+    })!,
+  }
+  expect(streams[sessionId]?.text).toBe('')
+  streams = { [sessionId]: apply(streams, delta(5, 'after cancel.'))! }
+  expect(streams[sessionId]?.text).toBe('')
+  const row: Message = {
+    id: 'lk-wm-1',
+    sessionId,
+    role: 'assistant',
+    text: 'Group answer after cancel.',
+    createdAt: '2026-12-07T08:00:00.000Z',
+  }
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe('')
+
+  // A genuinely new step after that commit has a higher cursor and is drawn, even when it repeats
+  // the committed words verbatim.
+  streams = { [sessionId]: apply(streams, delta(6, 'after cancel.'))! }
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe('after cancel.')
+
+  // A replayed commit carries no cursor (another process's frames are not comparable). The buffer
+  // it names is trimmed by text, and deltas after it are fresh.
+  const replay = apply(
+    {
+      [sessionId]: {
+        channel: 'lark',
+        runId: 'r-restart',
+        text: 'Status:',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    {
+      type: 'message_committed',
+      sessionId,
+      runId: 'r-restart',
+      messageId: 'lk-wm-2',
+      role: 'assistant',
+      text: 'Status:',
+    },
+  )
+  expect(replay?.text).toBe('')
+  const restarted = apply(
+    { [sessionId]: replay! },
+    {
+      type: 'text_delta',
+      sessionId,
+      runId: 'r-restart',
+      delta: 'Status:',
+      seq: 1,
+    },
+  )
+  expect(restarted?.text).toBe('Status:')
+})
+
+test('the observed row-then-delta-then-commit ordering converges on one drawn reply', () => {
+  const sessionId = 'lark-observed'
+  let streams: Record<string, LiveStreamState> = {}
+  const row: Message = {
+    id: 'om-observed',
+    sessionId,
+    role: 'assistant',
+    text: 'Group answer after cancel.',
+    createdAt: '2026-12-07T08:10:00.000Z',
+  }
+  const apply = (value: Extract<Event, { type: 'stream' }>['value']) => {
+    streams = applyStreamEvent({
+      streams,
+      messages: {},
+      channel: 'lark',
+      event: value,
+    }).streams
+  }
+
+  apply({ type: 'run_started', sessionId, runId: 'r-obs', reset: true })
+  // The history read returns the committed row first; the live turn is empty, so only the row shows.
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe('')
+  // Then the step's delta arrives late and briefly paints the same words live.
+  apply({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-obs',
+    delta: 'Group answer after cancel.',
+    seq: 5,
+  })
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe(
+    'Group answer after cancel.',
+  )
+  // The commit frame names the same cursor, so the live copy is retired...
+  apply({
+    type: 'message_committed',
+    sessionId,
+    runId: 'r-obs',
+    messageId: 'om-observed',
+    role: 'assistant',
+    text: 'Group answer after cancel.',
+    deltaSeq: 5,
+  })
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe('')
+  // ...and a second copy of that frame can no longer repaint it.
+  apply({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-obs',
+    delta: 'Group answer after cancel.',
+    seq: 5,
+  })
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe('')
+  expect(streams[sessionId]?.committedThroughSeq).toBe(5)
+
+  // A new step of the same run continues above the watermark and is streamed whole.
+  apply({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-obs',
+    delta: 'Group answer after cancel.',
+    seq: 6,
+  })
+  expect(visibleStream(streams, sessionId, [row])?.text).toBe(
+    'Group answer after cancel.',
+  )
+})
+
+test('a message_committed stream frame carries the delta cursor it covers', () => {
+  const frame = mapStreamRuntimeEvent({
+    type: 'message_committed',
+    seq: 42,
+    sessionId: 's-frame',
+    projectId: null,
+    timestamp: '2026-12-07T08:10:00.000Z',
+    runId: 'r-frame',
+    messageId: 'm-frame',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Hello' }],
+    },
+    deltaSeq: 7,
+  } as never)
+  expect(frame).toMatchObject({
+    type: 'message_committed',
+    text: 'Hello',
+    deltaSeq: 7,
+  })
+
+  const delta = mapStreamDeltaEvent(
+    {
+      type: 'text_delta',
+      seq: 7,
+      sessionId: 's-frame',
+      runId: 'r-frame',
+      contentIndex: 0,
+      delta: 'Hello',
+    },
+    'lark',
+  )
+  expect(delta).toMatchObject({ value: { type: 'text_delta', seq: 7 } })
 })

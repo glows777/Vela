@@ -120,3 +120,62 @@ test('a new daemon instance starts its in-memory delta cursor at 1 on the same d
   })
   expect(first.seq).toBe(1)
 })
+
+test('a live commit carries the step cursor it covers, and replay never does', () => {
+  const { bus, sessionId } = busAndSession()
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-step',
+    contentIndex: 0,
+    delta: 'Group answer',
+  })
+  bus.emitDelta({
+    type: 'text_delta',
+    sessionId,
+    runId: 'r-step',
+    contentIndex: 0,
+    delta: ' after cancel.',
+  })
+
+  const committed = bus.append({
+    sessionId,
+    projectId: null,
+    runId: 'r-step',
+    payload: {
+      type: 'message_committed',
+      runId: 'r-step',
+      messageId: 'm-step',
+      message: { role: 'assistant', content: 'Group answer after cancel.' },
+    },
+  })
+  expect(committed.type).toBe('message_committed')
+  expect(committed.type === 'message_committed' && committed.deltaSeq).toBe(2)
+  expect(bus.lastDeltaSeq(sessionId)).toBe(2)
+
+  // The cursor is live-only: a replay from the database has no deltaSeq, because a persisted
+  // number would be another process's cursor.
+  const replayed = bus.list({ sessionId }).at(-1)!
+  expect(replayed.type).toBe('message_committed')
+  expect(
+    replayed.type === 'message_committed' && replayed.deltaSeq,
+  ).toBeUndefined()
+
+  // A restarted daemon starts with no cursor at all.
+  const restarted = new RuntimeEventBus(db!)
+  expect(restarted.lastDeltaSeq(sessionId)).toBe(0)
+  const freshCommit = restarted.append({
+    sessionId,
+    projectId: null,
+    runId: 'r-next',
+    payload: {
+      type: 'message_committed',
+      runId: 'r-next',
+      messageId: 'm-next',
+      message: { role: 'assistant', content: 'no deltas yet' },
+    },
+  })
+  expect(
+    freshCommit.type === 'message_committed' && freshCommit.deltaSeq,
+  ).toBeUndefined()
+})
