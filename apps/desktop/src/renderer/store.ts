@@ -392,6 +392,15 @@ export async function openProject(input: { cwd: string; name?: string }) {
   return project
 }
 
+export async function refreshProjects(): Promise<void> {
+  try {
+    const projects = await vela.projects()
+    publish({ projects })
+  } catch (cause) {
+    pageError()(errorMessage(cause))
+  }
+}
+
 export async function updateProjectSettings(
   projectId: string,
   patch: ProjectUpdatePatch,

@@ -498,3 +498,39 @@ test('updateProject switches defaultEnvironment cleanly, persists model/thinking
   expect(restoredLocal.location).toEqual({ environment: 'local', cwd: hostWs })
   expect(restoredLocal.cwd).toBe(hostWs)
 })
+
+test('listDesktopProjects reflects checks.hasAgentsMd after saveProjectInstructions', async () => {
+  const agentDir = tempDir('vela-agents-check-agent-')
+  const userDataDir = tempDir('vela-agents-check-user-')
+  const hostWs = tempDir('vela-agents-check-ws-')
+
+  const rt = await createRuntime({
+    agentDir,
+    models: [{ id: 'anthropic/claude-sonnet-4', apiKey: 'test-key' }],
+    streamFn: createFauxModel([{ text: 'ok' }]),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+
+  const proj = await rt.projects.create({ name: 'Fresh Local', cwd: hostWs })
+  const before = (await listDesktopProjects(rt)).find(
+    (p): p is LocalProject => p.id === proj.id && p.channel === 'local',
+  )
+  expect(before?.checks?.hasAgentsMd).toBe(false)
+
+  await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'saveProjectInstructions',
+      projectId: proj.id,
+      content: 'Always run tests before replying.',
+    },
+    () => {},
+  )
+
+  const after = (await listDesktopProjects(rt)).find(
+    (p): p is LocalProject => p.id === proj.id && p.channel === 'local',
+  )
+  expect(after?.checks?.hasAgentsMd).toBe(true)
+})
