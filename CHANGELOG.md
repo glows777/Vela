@@ -19,6 +19,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Fixed
 
 - **Desktop command palette toggle/focus, Workspace nav state, and empty Main session status chip.** Pressing `⌘K` / `Ctrl+K` while open now closes the command palette, dismissing the palette restores keyboard focus to the prior control and names projects, workspaces, sessions, and commands in its empty state ([#696](https://github.com/glows777/Vela/issues/696)), opening a Workspace folder no longer keeps `Quick chat` highlighted ([#699](https://github.com/glows777/Vela/issues/699)), and an unused Local Project Main session ready card omits the premature `Done` chip ([#702](https://github.com/glows777/Vela/issues/702)).
+- **An empty `webhooks.github.apps` array is rejected instead of silently dropping every GitHub `check_suite` delivery.** Name at least one check-suite app slug, or omit `apps` to keep the `github-actions` default. ([#692](https://github.com/glows777/Vela/issues/692))
 
 ### Breaking Changes
 

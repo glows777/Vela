@@ -137,7 +137,7 @@ For the operator setup command, see [GitHub webhook setup](channels.md#github-we
 }
 ```
 
-When using an embedded SDK Runtime, wire `new RuntimeWebhookReceiver(options, (event) => runtime.ingestWebhookEvent(event), logger)` directly. Repository names must be explicit `owner/repo` values; no wildcard. `apps` defaults to `github-actions`; an explicit list replaces it. The port defaults to 8787 (`0` selects an ephemeral local port for fixture/embedded use). The host is fixed to **127.0.0.1** and has no override.
+When using an embedded SDK Runtime, wire `new RuntimeWebhookReceiver(options, (event) => runtime.ingestWebhookEvent(event), logger)` directly. Repository names must be explicit `owner/repo` values; no wildcard. `apps` defaults to `github-actions`; an explicit list replaces it and must name at least one check-suite app slug. An empty `apps` array fails validation with `Invalid webhooks` instead of silently dropping every `check_suite` delivery. The port defaults to 8787 (`0` selects an ephemeral local port for fixture/embedded use). The host is fixed to **127.0.0.1** and has no override.
 
 `issueLabels` filters the repository Issue feed, not PR subscriptions. The existing array matches any listed label. For example, use `{ "all": ["to:vela", "status:ready"] }` to require both labels. In the object form every label in `all` is required, and at least one in `any` is also required when `any` is nonempty. Both lists are optional; if neither names a label, including the default `[]` and `{}`, the feed stays silent. Labels are trimmed and must not be empty; the object accepts only `all` and `any`.
 
