@@ -41,6 +41,7 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'saveProjectInstructions',
   'updateProject',
   'compactSession',
+  'resolveApproval',
 ])
 
 function resolveDaemonEntry(): string {

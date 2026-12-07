@@ -14,9 +14,11 @@ import type {
   LocalProject,
   LocalProjectChecks,
   LocalSubmit,
+  PendingApproval,
   Request,
   Session,
 } from '../shared/bridge.ts'
+import { toPendingApproval } from './runtime-approvals.ts'
 import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
@@ -71,6 +73,7 @@ export function toDesktopSession(
   waitingRunId?: string | null,
   waitingSummary?: string | null,
   hasActivity?: boolean,
+  pendingApproval?: PendingApproval,
 ): Session {
   const lastRunStatus =
     typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
@@ -121,6 +124,7 @@ export function toDesktopSession(
       ? { waitingReason: effectiveWaitingReason }
       : {}),
     ...(effectiveWaitingRunId ? { waitingRunId: effectiveWaitingRunId } : {}),
+    ...(pendingApproval ? { pendingApproval } : {}),
     ...(status?.activeRunId ? { runId: status.activeRunId } : {}),
     ...(lastFailure ? { lastFailure } : {}),
   }
@@ -308,6 +312,8 @@ export async function renameDesktopSession(
     summary,
     waitingRunId,
     waitingApproval?.summary,
+    undefined,
+    waitingApproval ? toPendingApproval(waitingApproval) : undefined,
   )
 }
 
@@ -353,6 +359,8 @@ export async function setDesktopSessionArchived(
     summary,
     waitingRunId,
     waitingApproval?.summary,
+    undefined,
+    waitingApproval ? toPendingApproval(waitingApproval) : undefined,
   )
 }
 

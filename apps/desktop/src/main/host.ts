@@ -19,6 +19,7 @@ import {
   type ThemePreference,
 } from '../shared/bridge.ts'
 import { showNativeContextMenu } from './context-menu.ts'
+import { createDesktopNotificationController } from './notifications.ts'
 import {
   loadPreferences,
   pinWorkspacePreference,
@@ -50,6 +51,7 @@ import {
 } from './runtime-events.ts'
 import {
   buildDesktopSession,
+  fetchDesktopTraySnapshot,
   listDesktopProjects,
   listDesktopSessions,
   resolveSessionOwnershipFresh,
@@ -70,6 +72,11 @@ import {
   isLarkChannelEnabled as isLarkEnabled,
   type SessionStreamDispatcher,
 } from './runtime-stream.ts'
+import {
+  type DesktopTrayHost,
+  startDesktopTrayHost,
+  TRAY_REFRESH_METHODS,
+} from './tray-host.ts'
 
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
@@ -91,11 +98,14 @@ function resolveCanvasColor(theme: ThemePreference): string {
 export interface DesktopHostController {
   readonly userDataDir: string
   initialTheme(): ThemePreference
+  notifyWindowVisibilityChanged(): void
   dispose(): Promise<void>
   beforeQuit(): Promise<boolean>
 }
 
-export async function startHost(): Promise<DesktopHostController> {
+export async function startHost(options?: {
+  onShowWindow?: () => BrowserWindow | undefined
+}): Promise<DesktopHostController> {
   const clientIdTracker = new DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
@@ -103,6 +113,7 @@ export async function startHost(): Promise<DesktopHostController> {
   let activeDispatcherRt: VelaRuntime | undefined
   let hydratedSenders = new WeakSet<WebContents>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
+  let trayHost: DesktopTrayHost | undefined
   let disposed = false
 
   const publish = (event: Event) => {
@@ -111,6 +122,52 @@ export async function startHost(): Promise<DesktopHostController> {
       if (!window.isDestroyed()) window.webContents.send(EVENT, event)
     }
   }
+
+  const isAnyWindowVisible = () =>
+    BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())
+  const isAnyWindowFocused = () =>
+    BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused())
+
+  const revealAndPublish = (postEvent?: Event) => {
+    if (disposed) return
+    const targetWindow =
+      options?.onShowWindow?.() ??
+      (() => {
+        const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+        if (!win) return undefined
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+        return win
+      })()
+    trayHost?.refreshMenu()
+    if (!postEvent) return
+    if (targetWindow?.webContents.isLoadingMainFrame()) {
+      targetWindow.webContents.once('did-finish-load', () => {
+        publish(postEvent)
+      })
+      return
+    }
+    publish(postEvent)
+  }
+
+  const revealAndNavigate = (sessionId?: string, channel?: string) => {
+    revealAndPublish(
+      sessionId
+        ? {
+            type: 'navigate_session',
+            sessionId,
+            ...(channel ? { channel } : {}),
+          }
+        : undefined,
+    )
+  }
+
+  const notificationsController = createDesktopNotificationController({
+    onNavigateSession: (sessionId, channel) => {
+      revealAndNavigate(sessionId, channel)
+    },
+  })
 
   const clearTimersAndCache = () => {
     if (activeDispatcherRt) evictSessionEventHistory(activeDispatcherRt)
@@ -128,11 +185,13 @@ export async function startHost(): Promise<DesktopHostController> {
     _rt: VelaRuntime,
     _targetSender?: WebContents,
   ) => {}
+  let refreshTray = async (_rt?: VelaRuntime) => {}
   const conn = await createManagedDaemonClient(
     publish,
     clearTimersAndCache,
     (nextRt) => {
       void hydrateRunningStreams(nextRt).catch(() => {})
+      void refreshTray(nextRt).catch(() => {})
     },
   )
   const userDataDir = safeUserDataDir(conn.agentDir)
@@ -279,6 +338,21 @@ export async function startHost(): Promise<DesktopHostController> {
                 isDisposed: () => disposed,
                 publish,
               })
+              notificationsController.notifyRuntimeEvent({
+                event,
+                session: info.session,
+                windowFocused: isAnyWindowFocused(),
+              })
+              if (
+                event.type === 'run_started' ||
+                event.type === 'run_finished' ||
+                event.type === 'approval_requested' ||
+                event.type === 'approval_resolved' ||
+                event.type === 'session_reset' ||
+                event.type === 'thread_updated'
+              ) {
+                void refreshTray(rt).catch(() => {})
+              }
             }),
           () => !disposed && conn.runtime() === rt,
           {
@@ -312,6 +386,9 @@ export async function startHost(): Promise<DesktopHostController> {
                 ...(event.reset ? { reset: true } : {}),
               },
             })
+            if (event.channel === 'lark') {
+              void refreshTray(rt).catch(() => {})
+            }
             return
           }
           if (event.type === 'channel_history_changed') {
@@ -374,6 +451,18 @@ export async function startHost(): Promise<DesktopHostController> {
       }
       throw new Error(`Unknown channel: ${channel}`)
     }
+
+    trayHost = await startDesktopTrayHost({
+      getRuntime: () => conn.runtime(),
+      isDisposed: () => disposed,
+      isDisconnected: () => conn.disconnected,
+      isWindowVisible: isAnyWindowVisible,
+      withPreferences,
+      publish,
+      revealAndPublish,
+      revealAndNavigate,
+    })
+    refreshTray = (targetRt) => trayHost!.refresh(targetRt)
 
     const executeRequest = async (
       rt: VelaRuntime,
@@ -541,6 +630,8 @@ export async function startHost(): Promise<DesktopHostController> {
           await shell.openExternal(larkChatLink(request.chatId))
           return
         }
+        case 'trayState':
+          return fetchDesktopTraySnapshot(rt)
         case 'listRoutines':
         case 'createRoutine':
         case 'editRoutine':
@@ -559,6 +650,18 @@ export async function startHost(): Promise<DesktopHostController> {
       }
     }
 
+    const executeAndRefreshTray = async (
+      rt: VelaRuntime,
+      request: Request,
+      sender?: WebContents,
+    ) => {
+      const result = await executeRequest(rt, request, sender)
+      if (TRAY_REFRESH_METHODS.has(request.method)) {
+        void refreshTray(rt).catch(() => {})
+      }
+      return result
+    }
+
     const handle = async (request: Request, sender?: WebContents) => {
       if (request.method === 'showContextMenu') {
         return showNativeContextMenu(sender, request.items)
@@ -575,7 +678,7 @@ export async function startHost(): Promise<DesktopHostController> {
       }
 
       try {
-        return await executeRequest(conn.runtime(), request, sender)
+        return await executeAndRefreshTray(conn.runtime(), request, sender)
       } catch (error) {
         if (!isDisconnectError(error) || disposed) throw error
         if (mutating) {
@@ -583,7 +686,7 @@ export async function startHost(): Promise<DesktopHostController> {
           throw error
         }
         const recovered = await conn.reconnect({ force: true })
-        return executeRequest(recovered, request, sender)
+        return executeAndRefreshTray(recovered, request, sender)
       }
     }
 
@@ -591,12 +694,18 @@ export async function startHost(): Promise<DesktopHostController> {
       handle(request, event.sender),
     )
 
-    const dispose = async () => {
-      if (disposed) return
+    const cleanupHostResources = async () => {
       disposed = true
+      trayHost?.dispose()
+      notificationsController.dispose()
       ipcMain.removeHandler(REQUEST)
       clearTimersAndCache()
       await eventCatchUp.drain().catch(() => {})
+    }
+
+    const dispose = async () => {
+      if (disposed) return
+      await cleanupHostResources()
       await conn.dispose()
     }
 
@@ -604,10 +713,7 @@ export async function startHost(): Promise<DesktopHostController> {
       const prefs = loadPreferences(userDataDir)
       const quitOk = await conn.confirmAndStopBeforeQuit(prefs.stopDaemonOnQuit)
       if (quitOk) {
-        disposed = true
-        ipcMain.removeHandler(REQUEST)
-        clearTimersAndCache()
-        await eventCatchUp.drain().catch(() => {})
+        await cleanupHostResources()
       }
       return quitOk
     }
@@ -615,12 +721,14 @@ export async function startHost(): Promise<DesktopHostController> {
     return {
       userDataDir,
       initialTheme: () => loadPreferences(userDataDir).theme,
+      notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
       dispose,
       beforeQuit,
     }
   } catch (error) {
     ipcMain.removeHandler(REQUEST)
     clearTimersAndCache()
+    notificationsController.dispose()
     await conn.dispose()
     throw error
   }

@@ -71,6 +71,9 @@ const api: DesktopBridge = {
   inspectSession: (sessionId) => ask({ method: 'inspectSession', sessionId }),
   compactSession: (sessionId) => ask({ method: 'compactSession', sessionId }),
   revealPath: (path) => ask({ method: 'revealPath', path }),
+  listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
+  resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
+  trayState: () => ask({ method: 'trayState' }),
   onEvent: (listener) => {
     const wrapped = (_event: Electron.IpcRendererEvent, value: Event) => {
       listener(value)

@@ -2,6 +2,7 @@ import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import { useEffect, useState } from 'react'
 import type { Project } from '../../shared/bridge.ts'
+import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
@@ -14,6 +15,7 @@ import {
   projectTimeline,
   shortHomePath,
 } from '../format.ts'
+import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionPanel } from '../session/session-panel.tsx'
@@ -411,12 +413,34 @@ export function ProjectPage({
   const timeline = projectTimeline(snapshot, project)
   const earlier = snapshot.earlier[project.sessionId] === true
   const groupSession = snapshot.sessions[project.sessionId]
+  const groupMessages = snapshot.messages[project.sessionId] ?? []
   const groupStream = visibleStream(
     snapshot.streams,
     project.sessionId,
-    snapshot.messages[project.sessionId] ?? [],
+    groupMessages,
   )
   const groupRunning = groupSession?.state === 'running'
+  const groupApproval =
+    groupSession?.state === 'waiting' && !groupRunning
+      ? groupSession.pendingApproval
+      : undefined
+  const groupApprovalPrompt = (
+    groupApproval?.question ||
+    groupApproval?.summary ||
+    ''
+  ).trim()
+  const duplicateGroupPrompt = Boolean(
+    groupApproval?.kind === 'question' &&
+      groupApprovalPrompt &&
+      groupMessages.some(
+        (m) => m.role === 'assistant' && m.text.trim() === groupApprovalPrompt,
+      ),
+  )
+  const groupStopRunId = groupRunning
+    ? groupSession?.runId
+    : groupSession?.state === 'waiting'
+      ? groupSession.waitingRunId
+      : undefined
   return (
     <div className={styles.page}>
       <div className={styles.chat}>
@@ -435,7 +459,7 @@ export function ProjectPage({
               Show earlier messages
             </Button>
           ) : null}
-          {timeline.length === 0 && !groupStream ? (
+          {timeline.length === 0 && !groupStream && !groupApproval ? (
             <p className={styles.empty}>
               Ask Vela a short question here. It posts in the group as the bot;
               bigger work opens a topic.
@@ -467,6 +491,15 @@ export function ProjectPage({
             sessionId={project.sessionId}
             group
           />
+          {groupApproval ? (
+            <ApprovalCard
+              key={groupApproval.id}
+              approval={groupApproval}
+              disabled={groupRunning}
+              duplicatePromptInMessages={duplicateGroupPrompt}
+              onResolve={resolveDesktopApproval}
+            />
+          ) : null}
         </Conversation>
         <div className={styles.composerDock}>
           <Composer
@@ -475,9 +508,7 @@ export function ProjectPage({
             draftKey={`project:${project.id}`}
             running={groupRunning}
             hint={larkGroupComposer}
-            onStop={
-              groupSession?.runId ? () => void stop(groupSession) : undefined
-            }
+            onStop={groupStopRunId ? () => void stop(groupSession!) : undefined}
             onSend={(text) => sendInProject(project, text)}
           />
           {snapshot.error ? (

@@ -6,10 +6,13 @@ import type {
   MemoryNoteInput,
   OwnerEnvironment,
   OwnerEnvironmentInput,
+  PendingApproval,
   ProjectInstructions,
   ProjectUpdatePatch,
   ProjectUsage,
+  ResolveApprovalInput,
   SessionInspectionSummary,
+  TraySnapshot,
   WorkspacePreference,
 } from './owner-bridge.ts'
 
@@ -50,6 +53,7 @@ export type Session = {
   updatedAt: string
   waitingReason?: string
   waitingRunId?: string
+  pendingApproval?: PendingApproval
   runId?: string
   lastFailure?: SessionFailure
 }
@@ -378,6 +382,8 @@ export type Event =
   | { type: 'local'; channel: 'local'; value: LocalEvent }
   | { type: 'stream'; channel: string; value: StreamEvent }
   | { type: 'system_theme_changed' }
+  | { type: 'settings'; value: SettingsState }
+  | { type: 'navigate_session'; sessionId: string; channel?: string }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
 
 type LocalEvent = {
@@ -526,6 +532,9 @@ export interface DesktopBridge {
   inspectSession(sessionId: string): Promise<SessionInspectionSummary>
   compactSession(sessionId: string): Promise<boolean>
   revealPath(path: string): Promise<void>
+  listApprovals(sessionId?: string): Promise<PendingApproval[]>
+  resolveApproval(input: ResolveApprovalInput): Promise<boolean>
+  trayState(): Promise<TraySnapshot>
   onEvent(listener: (event: Event) => void): () => void
 }
 
@@ -633,3 +642,6 @@ export type Request =
   | { method: 'inspectSession'; sessionId: string }
   | { method: 'compactSession'; sessionId: string }
   | { method: 'revealPath'; path: string }
+  | { method: 'listApprovals'; sessionId?: string }
+  | { method: 'resolveApproval'; input: ResolveApprovalInput }
+  | { method: 'trayState' }

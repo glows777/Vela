@@ -240,6 +240,31 @@ await Bun.write(
           (_, index) => `Paragraph ${index + 1} of a long answer from Vela.`,
         ).join('\n\n'),
       },
+      {
+        toolCalls: [
+          {
+            name: 'wait_for_input',
+            input: {
+              question: 'Which database should we use?',
+              reason: 'Needed before generating the schema.',
+              options: [
+                {
+                  id: 'pg',
+                  label: 'Use Postgres',
+                  description: 'Recommended for production',
+                  recommended: true,
+                },
+                {
+                  id: 'sqlite',
+                  label: 'Use SQLite',
+                  description: 'Simpler local file',
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { text: 'Confirmed Postgres for the schema.' },
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -255,6 +280,7 @@ const env = {
   VELA_MODEL: `faux:${scenario}`,
   VELA_DESKTOP_SHELL_MARKER: shellMarker,
   VELA_DESKTOP_TRACE: '1',
+  VELA_DESKTOP_DISABLE_NOTIFICATIONS: '1',
   LARK_APP_ID: '',
   LARK_APP_SECRET: '',
   LARK_OWNERS: '',
@@ -2858,6 +2884,9 @@ async function development() {
     console.log('Desktop verification: starting M2 PR2 journey')
     await m2Pr2Journey(page)
     console.log('Desktop verification: M2 PR2 journey passed')
+    console.log('Desktop verification: starting M3 PR1 journey')
+    await m3Pr1Journey(page)
+    console.log('Desktop verification: M3 PR1 journey passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})
@@ -3107,6 +3136,78 @@ const m2Pr2Journey = async (page: Page) => {
 
   checks.push(
     'Project Settings modal (5 real-RPC tabs) and on-demand Session Inspector work end to end.',
+  )
+}
+
+const m3Pr1Journey = async (page: Page) => {
+  const sidebar = page.getByLabel('Sidebar')
+  const panel = page.getByRole('complementary', { name: 'Sessions' })
+
+  await sidebar.getByRole('button', { name: 'Quick chat', exact: true }).click()
+  await page.getByRole('heading', { name: 'Quick chat', exact: true }).waitFor()
+  if (!(await panel.isVisible())) {
+    await page.getByRole('button', { name: 'Sessions' }).click()
+    await panel.waitFor()
+  }
+  await panel.getByRole('button', { name: 'New session in list' }).click()
+  await sendIn(page, 'Message Vela', 'Check database choice')
+
+  const card = page.getByRole('region', { name: 'Question from Vela' })
+  await card.waitFor({ timeout: 30_000 })
+  await card
+    .getByText('Which database should we use?', { exact: true })
+    .waitFor()
+  await card.getByText('Recommended', { exact: true }).waitFor()
+  await card.getByRole('button', { name: /Use Postgres/ }).waitFor()
+  await card.getByRole('button', { name: /Use SQLite/ }).waitFor()
+
+  const trayWaiting = await page.evaluate(() => window.vela.trayState())
+  assert.equal(trayWaiting.status, 'waiting')
+  assert.ok(trayWaiting.waitingCount >= 1)
+  assert.ok(
+    trayWaiting.waitingItems.some((item) =>
+      item.subtitle.includes('Which database should we use?'),
+    ),
+  )
+
+  const pendingApprovals = await page.evaluate(() =>
+    window.vela.listApprovals(),
+  )
+  assert.ok(
+    pendingApprovals.some(
+      (item) =>
+        item.kind === 'question' &&
+        item.question === 'Which database should we use?' &&
+        item.options?.length === 2,
+    ),
+  )
+
+  await themes(page, 'm3-approval-card')
+
+  await card.getByRole('button', { name: /Use Postgres/ }).click()
+  await page
+    .getByText('Confirmed Postgres for the schema.', { exact: true })
+    .waitFor({ timeout: 30_000 })
+  await card.waitFor({ state: 'detached' })
+
+  const clearedApprovals = await page.evaluate(() =>
+    window.vela.listApprovals(),
+  )
+  assert.equal(clearedApprovals.length, 0)
+  const trayAfter = await page.evaluate(() => window.vela.trayState())
+  assert.equal(trayAfter.waitingCount, 0)
+  assert.equal(trayAfter.status, trayAfter.errorCount > 0 ? 'error' : 'idle')
+
+  await page.getByRole('button', { name: 'Delete session' }).click()
+  await clickThatCloses(
+    page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Delete session', exact: true }),
+    'Delete session',
+  )
+
+  checks.push(
+    'Desktop ApprovalCard, listApprovals/resolveApproval IPC, and trayState waiting-to-idle round-trip work end to end.',
   )
 }
 
