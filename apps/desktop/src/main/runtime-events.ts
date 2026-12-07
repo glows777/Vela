@@ -260,6 +260,37 @@ export function createReconnectableEventCatchUp(options?: {
   }
 }
 
+export function mapThreadUpdatedEvent(
+  event: Extract<RuntimeEvent, { type: 'thread_updated' }>,
+  chatId: string | null,
+  threadSession?: Session,
+): Event | undefined {
+  const base = {
+    version: 1 as const,
+    id: `evt-${event.seq}-thread`,
+    time: event.timestamp,
+    ...(chatId ? { projectId: chatId } : {}),
+    sessionId: event.threadSessionId,
+  }
+  if (event.reason === 'deleted') {
+    return {
+      type: 'local',
+      channel: 'local',
+      value: {
+        ...base,
+        type: 'session_deleted',
+        data: { sessionId: event.threadSessionId },
+      },
+    }
+  }
+  if (!threadSession) return undefined
+  return {
+    type: 'local',
+    channel: 'local',
+    value: { ...base, type: 'session', data: threadSession },
+  }
+}
+
 export function publishDesktopRuntimeEvent(params: {
   event: RuntimeEvent
   info: {

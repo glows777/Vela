@@ -1,5 +1,5 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
@@ -17,6 +17,7 @@ import type { Panel } from '../panel.ts'
 import { SessionPanel } from '../session/session-panel.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { visibleStream } from '../session/stream-state.ts'
+import { ThreadsDrawer } from '../session/threads-drawer.tsx'
 import type { Snapshot } from '../store.ts'
 import {
   createSession,
@@ -24,6 +25,8 @@ import {
   reportPageError,
   sendInNewLocalSession,
   sendInProject,
+  sendInSession,
+  setSessionArchived,
   stop,
   watchLarkProject,
 } from '../store.ts'
@@ -47,8 +50,8 @@ const STARTER_ASKS = [
 ] as const
 
 /**
- * Local projects open directly into the active full-width session with a right session list;
- * Lark groups show the group timeline by default and open Topics full-width with Back.
+ * Local projects open into the project's Main session coordinator with inline Thread cards
+ * and a right Threads drawer; Lark groups show the group timeline and open Topics full-width.
  */
 export function ProjectPage({
   snapshot,
@@ -65,32 +68,53 @@ export function ProjectPage({
 }) {
   useEffect(() => watchLarkProject(project), [project])
 
+  const [fullViewState, setFullViewState] = useState<{
+    projectId: string
+    sessionId: string
+  }>()
+  const fullViewSessionId =
+    fullViewState?.projectId === project.id
+      ? fullViewState.sessionId
+      : undefined
+  const setFullViewSessionId = (
+    next:
+      | string
+      | undefined
+      | ((cur: string | undefined) => string | undefined),
+  ) => {
+    setFullViewState((prev) => {
+      const current =
+        prev?.projectId === project.id ? prev.sessionId : undefined
+      const resolved = typeof next === 'function' ? next(current) : next
+      return resolved
+        ? { projectId: project.id, sessionId: resolved }
+        : undefined
+    })
+  }
+
   const localSessions =
     project.channel === 'local' ? projectSessions(snapshot, project) : []
-  const workSessions = localSessions.filter((s) => !s.isHub)
-  // A pinned session is the one the page shows. Falling back to whichever session sorts first
-  // would silently put an open rename (or a message) on another conversation when a refresh has
-  // not listed the pinned one yet (#631).
-  const active =
+  const hubSession =
     project.channel === 'local'
-      ? panel.sessionId
-        ? localSessions.find((s) => s.sessionId === panel.sessionId)
-        : workSessions[0]
+      ? (localSessions.find((s) => s.sessionId === project.hubSessionId) ??
+        localSessions.find((s) => s.isHub))
       : undefined
-
-  useEffect(() => {
-    if (project.channel === 'local' && !panel.sessionId && active) {
-      onPanel({ open: panel.open, sessionId: active.sessionId })
-    }
-  }, [project.channel, panel.open, panel.sessionId, active, onPanel])
+  const threads = localSessions.filter(
+    (s) => s.sessionId !== hubSession?.sessionId && !s.isHub,
+  )
+  const activeThreads = threads.filter((s) => !s.archived)
+  const fullViewThread = fullViewSessionId
+    ? threads.find(
+        (s) =>
+          s.sessionId === fullViewSessionId && s.sessionId === panel.sessionId,
+      )
+    : undefined
 
   if (project.channel === 'local') {
-    const sessions = localSessions
     const projectLoc = project.location ?? {
       environment: 'local',
       cwd: project.cwd,
     }
-    const activeLoc = active?.location ?? projectLoc
     const homeDir = snapshot.settings?.homeDir
     const formatLoc = (loc: { environment: string; cwd: string }) =>
       loc.environment === 'local' ? (
@@ -103,37 +127,139 @@ export function ProjectPage({
           Runs in <code>{loc.cwd}</code> ({loc.environment}).
         </>
       )
+    const sendToCoordinator = (text: string) =>
+      hubSession
+        ? sendInSession(project, hubSession, text, (msg) =>
+            reportPageError(`project:${project.id}`, msg),
+          )
+        : sendInNewLocalSession(project.id, text, (sessionId) =>
+            onPanel({ open: true, sessionId }),
+          )
+    const readyCard = (
+      <section className={styles.readyCard}>
+        <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
+        <p className={styles.empty}>
+          Start in{' '}
+          <code>
+            {shortHomePath(
+              projectLoc.cwd,
+              projectLoc.environment === 'local' ? homeDir : undefined,
+            )}
+          </code>
+          . Ask a short question or try one below.
+        </p>
+        {project.checks ? (
+          <ul className={styles.checks} aria-label="Folder checklist">
+            {[
+              {
+                ok: project.checks.folderExists,
+                label: project.checks.folderExists
+                  ? 'Folder is ready on disk'
+                  : 'Folder could not be reached on disk',
+              },
+              {
+                ok: project.checks.hasGit,
+                label: project.checks.hasGit
+                  ? 'Git repository detected'
+                  : 'No git repository detected yet',
+              },
+              {
+                ok: project.checks.hasAgentsMd,
+                label: project.checks.hasAgentsMd
+                  ? 'AGENTS.md found'
+                  : 'No AGENTS.md yet (add one to guide Vela)',
+              },
+            ].map((check) => (
+              <li
+                key={check.label}
+                className={styles.checkRow}
+                data-check-ok={check.ok ? 'true' : 'false'}
+              >
+                <span
+                  className={check.ok ? styles.checkOk : styles.checkWarn}
+                  aria-hidden="true"
+                >
+                  {check.ok ? <Check size={13} /> : <AlertCircle size={13} />}
+                </span>
+                <span>{check.label}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <div className={styles.trySection}>
+          <p className={styles.tryLabel}>Try one</p>
+          <div className={styles.chips}>
+            {STARTER_ASKS.map((item) => (
+              <button
+                key={item.prompt}
+                type="button"
+                className={styles.chip}
+                onClick={() => {
+                  void sendToCoordinator(item.prompt).catch((cause) =>
+                    reportPageError(`project:${project.id}`, cause),
+                  )
+                }}
+              >
+                <span className={styles.chipText}>{item.prompt}</span>
+                <span className={styles.chipKind}>
+                  {item.kind}
+                  <ArrowRight size={13} aria-hidden="true" />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+    )
+    const inlineThreadCards =
+      activeThreads.length > 0 ? (
+        <section className={styles.threadCards} aria-label="Project threads">
+          {activeThreads.map((thread) => (
+            <SessionCard
+              key={thread.sessionId}
+              session={thread}
+              kind="thread"
+              active={thread.sessionId === panel.sessionId}
+              onOpen={() => {
+                setFullViewSessionId(undefined)
+                onPanel({ open: true, sessionId: thread.sessionId })
+              }}
+            />
+          ))}
+        </section>
+      ) : undefined
+
     return (
       <div className={styles.page}>
-        {active ? (
+        {fullViewThread ? (
           <SessionView
-            key={active.sessionId}
+            key={fullViewThread.sessionId}
             snapshot={snapshot}
             place={`project:${project.id}`}
-            session={active}
+            session={fullViewThread}
             project={project}
-            hint={
-              active.isHub ? (
-                <>
-                  Legacy project hub history. Sending starts a new work session
-                  in{' '}
-                  <code>
-                    {shortHomePath(
-                      projectLoc.cwd,
-                      projectLoc.environment === 'local' ? homeDir : undefined,
-                    )}
-                  </code>
-                  .
-                </>
-              ) : (
-                formatLoc(activeLoc)
-              )
-            }
-            emptyCopy="Ask Vela about this folder. Replies appear right here."
-            onSessionCreated={(sessionId) =>
-              onPanel({ open: panel.open, sessionId })
-            }
-            onDeleted={() => onPanel({ open: panel.open })}
+            hint={formatLoc(fullViewThread.location ?? projectLoc)}
+            emptyCopy="Ask Vela in this thread. Progress updates sync live."
+            backLabel="Main session"
+            onBack={() => setFullViewSessionId(undefined)}
+            onDeleted={() => {
+              setFullViewSessionId(undefined)
+              onPanel({ open: panel.open })
+            }}
+            onUpdateKey={onUpdateKey}
+          />
+        ) : hubSession ? (
+          <SessionView
+            key={hubSession.sessionId}
+            snapshot={snapshot}
+            place={`project:${project.id}`}
+            session={hubSession}
+            project={project}
+            hint={formatLoc(hubSession.location ?? projectLoc)}
+            composerLabel="Message Vela in this project"
+            hideTitle
+            emptyState={activeThreads.length === 0 ? readyCard : undefined}
+            afterMessages={inlineThreadCards}
             onUpdateKey={onUpdateKey}
           />
         ) : (
@@ -143,95 +269,7 @@ export function ProjectPage({
               place={`project:${project.id}`}
               centered
             >
-              <section className={styles.readyCard}>
-                <p className={styles.readyTitle}>
-                  {projectName(project)} is ready.
-                </p>
-                <p className={styles.empty}>
-                  Start a session in{' '}
-                  <code>
-                    {shortHomePath(
-                      projectLoc.cwd,
-                      projectLoc.environment === 'local' ? homeDir : undefined,
-                    )}
-                  </code>
-                  . Ask a short question or try one below.
-                </p>
-                {project.checks ? (
-                  <ul className={styles.checks} aria-label="Folder checklist">
-                    {[
-                      {
-                        ok: project.checks.folderExists,
-                        label: project.checks.folderExists
-                          ? 'Folder is ready on disk'
-                          : 'Folder could not be reached on disk',
-                      },
-                      {
-                        ok: project.checks.hasGit,
-                        label: project.checks.hasGit
-                          ? 'Git repository detected'
-                          : 'No git repository detected yet',
-                      },
-                      {
-                        ok: project.checks.hasAgentsMd,
-                        label: project.checks.hasAgentsMd
-                          ? 'AGENTS.md found'
-                          : 'No AGENTS.md yet (add one to guide Vela)',
-                      },
-                    ].map((check) => (
-                      <li
-                        key={check.label}
-                        className={styles.checkRow}
-                        data-check-ok={check.ok ? 'true' : 'false'}
-                      >
-                        <span
-                          className={
-                            check.ok ? styles.checkOk : styles.checkWarn
-                          }
-                          aria-hidden="true"
-                        >
-                          {check.ok ? (
-                            <Check size={13} />
-                          ) : (
-                            <AlertCircle size={13} />
-                          )}
-                        </span>
-                        <span>{check.label}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                <div className={styles.trySection}>
-                  <p className={styles.tryLabel}>Try one</p>
-                  <div className={styles.chips}>
-                    {STARTER_ASKS.map((item) => (
-                      <button
-                        key={item.prompt}
-                        type="button"
-                        className={styles.chip}
-                        onClick={() =>
-                          void sendInNewLocalSession(
-                            project.id,
-                            item.prompt,
-                            (sessionId) =>
-                              onPanel({ open: panel.open, sessionId }),
-                            (msg) =>
-                              reportPageError(`project:${project.id}`, msg),
-                          ).catch((cause) =>
-                            reportPageError(`project:${project.id}`, cause),
-                          )
-                        }
-                      >
-                        <span className={styles.chipText}>{item.prompt}</span>
-                        <span className={styles.chipKind}>
-                          {item.kind}
-                          <ArrowRight size={13} aria-hidden="true" />
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </section>
+              {activeThreads.length === 0 ? readyCard : inlineThreadCards}
             </Conversation>
             <div className={styles.composerDock}>
               <Composer
@@ -241,7 +279,7 @@ export function ProjectPage({
                 hint={formatLoc(projectLoc)}
                 onSend={(text) =>
                   sendInNewLocalSession(project.id, text, (sessionId) =>
-                    onPanel({ open: panel.open, sessionId }),
+                    onPanel({ open: true, sessionId }),
                   )
                 }
               />
@@ -251,21 +289,45 @@ export function ProjectPage({
             </div>
           </div>
         )}
-        <SessionPanel
-          sessions={sessions}
+        <ThreadsDrawer
+          snapshot={snapshot}
+          project={project}
+          threads={threads}
           open={panel.open}
-          activeSessionId={active?.sessionId}
-          subtitle="Each one runs in this folder."
-          emptyCopy="No sessions yet. Start one below or click +."
-          onNewSession={() => {
+          activeThreadId={panel.sessionId}
+          fullView={Boolean(fullViewThread)}
+          hint={formatLoc(projectLoc)}
+          onSelectThread={(sessionId) => {
+            setFullViewSessionId(undefined)
+            onPanel({ open: true, sessionId })
+          }}
+          onBackToList={() => {
+            setFullViewSessionId(undefined)
+            onPanel({ open: panel.open })
+          }}
+          onNewThread={() => {
             void createSession(project.id)
-              .then((created) =>
-                onPanel({ open: panel.open, sessionId: created.sessionId }),
-              )
+              .then((created) => {
+                setFullViewSessionId(undefined)
+                onPanel({ open: true, sessionId: created.sessionId })
+              })
               .catch((cause) => reportPageError(`project:${project.id}`, cause))
           }}
-          onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
-          onClose={() => onPanel({ open: false, sessionId: active?.sessionId })}
+          onToggleArchive={(sessionId, archived) => {
+            void setSessionArchived(sessionId, archived).catch((cause) =>
+              reportPageError(`project:${project.id}`, cause),
+            )
+          }}
+          onToggleFullView={(sessionId) => {
+            setFullViewSessionId((cur) =>
+              cur === sessionId ? undefined : sessionId,
+            )
+          }}
+          onClose={() => {
+            setFullViewSessionId(undefined)
+            onPanel({ open: false, sessionId: panel.sessionId })
+          }}
+          onUpdateKey={onUpdateKey}
         />
       </div>
     )

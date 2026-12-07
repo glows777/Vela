@@ -17,6 +17,20 @@ import {
 } from './session/stream-state.ts'
 
 type Progress = SessionProgress
+type VisibleTopic = {
+  projectId: string
+  session: Session
+  report: (notice: string) => void
+}
+type ChannelReloadCallbacks = {
+  loadLocal: (place: string, sessionId: string) => Promise<unknown>
+  loadGroupPage: (
+    project: Extract<Project, { channel: 'lark' }>,
+  ) => Promise<string | undefined>
+  loadTopicMessages: (sessionId: string) => Promise<string | undefined>
+  pageError: (view?: string) => (notice: string) => void
+  isCurrentGroup: (id: string) => boolean
+}
 
 export type LiveFailure = {
   message: string
@@ -268,24 +282,15 @@ export async function submitLarkFlow(params: {
   }
 }
 
-function reloadAfterChannelReset(params: {
-  snapshot: Snapshot
-  visibleLocal?: { place: string; sessionId: string }
-  visibleGroup?: Extract<Project, { channel: 'lark' }>
-  visibleTopic?: {
-    projectId: string
-    session: Session
-    report: (notice: string) => void
-  }
-  loadLocal: (place: string, sessionId: string) => Promise<unknown>
-  loadGroupPage: (
-    project: Extract<Project, { channel: 'lark' }>,
-  ) => Promise<string | undefined>
-  loadTopicMessages: (sessionId: string) => Promise<string | undefined>
-  pageError: (view?: string) => (notice: string) => void
-  isCurrentGroup: (id: string) => boolean
-  isCurrentTopic: () => boolean
-}): void {
+function reloadAfterChannelReset(
+  params: ChannelReloadCallbacks & {
+    snapshot: Snapshot
+    visibleLocal?: { place: string; sessionId: string }
+    visibleGroup?: Extract<Project, { channel: 'lark' }>
+    visibleTopic?: VisibleTopic
+    isCurrentTopic: () => boolean
+  },
+): void {
   const { visibleLocal, visibleGroup, visibleTopic, snapshot } = params
   if (visibleLocal && snapshot.sessions[visibleLocal.sessionId]) {
     void params.loadLocal(visibleLocal.place, visibleLocal.sessionId)
@@ -478,6 +483,11 @@ export function applyLocalEventState(params: {
     mergeSessions([value.data])
     return
   }
+  if (value.type === 'session_deleted') {
+    onSessionReset?.(value.data.sessionId)
+    publish(deleteSessionSnapshotState(snapshot, value.data.sessionId))
+    return
+  }
   if (value.type === 'session_reset' && sessionId) {
     attempts.delete(sessionId)
     onSessionReset?.(sessionId)
@@ -626,27 +636,15 @@ export async function submitLocalFlow(params: {
   }
 }
 
-export function syncVisibleLarkState(params: {
-  visibleGroup?: Extract<Project, { channel: 'lark' }>
-  visibleTopic?: {
-    projectId: string
-    session: Session
-    report: (notice: string) => void
-  }
-  fetchLarkSessions: (chatId: string) => Promise<Session[]>
-  loadGroupPage: (
-    project: Extract<Project, { channel: 'lark' }>,
-  ) => Promise<string | undefined>
-  loadTopicMessages: (sessionId: string) => Promise<string | undefined>
-  mergeSessions: (sessions: Session[]) => void
-  pageError: (view?: string) => (notice: string) => void
-  isCurrentGroup: (id: string) => boolean
-  isCurrentTopic: (topic: {
-    projectId: string
-    session: Session
-    report: (notice: string) => void
-  }) => boolean
-}): void {
+export function syncVisibleLarkState(
+  params: Omit<ChannelReloadCallbacks, 'loadLocal'> & {
+    visibleGroup?: Extract<Project, { channel: 'lark' }>
+    visibleTopic?: VisibleTopic
+    fetchLarkSessions: (chatId: string) => Promise<Session[]>
+    mergeSessions: (sessions: Session[]) => void
+    isCurrentTopic: (topic: VisibleTopic) => boolean
+  },
+): void {
   const { visibleGroup, visibleTopic } = params
   if (visibleGroup) {
     const report = params.pageError(`project:${visibleGroup.id}`)
@@ -669,36 +667,23 @@ export function syncVisibleLarkState(params: {
   }
 }
 
-export function applyChannelEventState(params: {
-  channel: string
-  value: Extract<Event, { type: 'channel' }>['value']
-  getSnapshot: () => Snapshot
-  publish: (change: Partial<Snapshot>) => void
-  invalidateAllLocalHistory: () => void
-  clearLarkCursors: () => void
-  refresh: () => Promise<void>
-  visibleLocal?: { place: string; sessionId: string }
-  visibleGroup?: Extract<Project, { channel: 'lark' }>
-  visibleTopic?: {
-    projectId: string
-    session: Session
-    report: (notice: string) => void
-  }
-  loadLocal: (place: string, sessionId: string) => Promise<unknown>
-  loadGroupPage: (
-    project: Extract<Project, { channel: 'lark' }>,
-  ) => Promise<string | undefined>
-  loadTopicMessages: (sessionId: string) => Promise<string | undefined>
-  fetchLarkSessions: (chatId: string) => Promise<Session[]>
-  mergeSessions: (sessions: Session[]) => void
-  pageError: (view?: string) => (notice: string) => void
-  isCurrentGroup: (id: string) => boolean
-  isCurrentTopic: (topic: {
-    projectId: string
-    session: Session
-    report: (notice: string) => void
-  }) => boolean
-}): void {
+export function applyChannelEventState(
+  params: ChannelReloadCallbacks & {
+    channel: string
+    value: Extract<Event, { type: 'channel' }>['value']
+    getSnapshot: () => Snapshot
+    publish: (change: Partial<Snapshot>) => void
+    invalidateAllLocalHistory: () => void
+    clearLarkCursors: () => void
+    refresh: () => Promise<void>
+    visibleLocal?: { place: string; sessionId: string }
+    visibleGroup?: Extract<Project, { channel: 'lark' }>
+    visibleTopic?: VisibleTopic
+    fetchLarkSessions: (chatId: string) => Promise<Session[]>
+    mergeSessions: (sessions: Session[]) => void
+    isCurrentTopic: (topic: VisibleTopic) => boolean
+  },
+): void {
   const { channel, value } = params
   const snapshot = params.getSnapshot()
   const prevLocalConnected = snapshot.connections.local?.connected

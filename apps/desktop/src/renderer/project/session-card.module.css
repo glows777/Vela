@@ -21,6 +21,11 @@
   background: var(--vela-paper);
 }
 
+.active {
+  border-left: 3px solid var(--vela-accent);
+  background: var(--vela-menu-hover);
+}
+
 .head {
   display: flex;
   align-items: center;

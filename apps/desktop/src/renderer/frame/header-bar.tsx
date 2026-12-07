@@ -29,6 +29,7 @@ export function HeaderBar({
   title,
   waiting = false,
   panelOpen,
+  panelKind = 'sessions',
   workspaceSwitcher,
   onTogglePanel,
 }: {
@@ -38,6 +39,7 @@ export function HeaderBar({
   title?: string
   waiting?: boolean
   panelOpen?: boolean
+  panelKind?: 'threads' | 'sessions'
   workspaceSwitcher?: WorkspaceSwitcher
   onTogglePanel?: () => void
 }) {
@@ -70,6 +72,9 @@ export function HeaderBar({
       <h2 className={styles.title}>{heading}</h2>
       {project ? (
         <>
+          {project.channel === 'local' ? (
+            <span className={styles.breadcrumb}>· Main session</span>
+          ) : null}
           <span
             className={[
               styles.tag,
@@ -132,7 +137,15 @@ export function HeaderBar({
           <button
             type="button"
             className={styles.toggle}
-            aria-label={panelOpen ? 'Hide sessions' : 'Show sessions'}
+            aria-label={
+              panelKind === 'threads'
+                ? panelOpen
+                  ? 'Hide threads'
+                  : 'Show threads'
+                : panelOpen
+                  ? 'Hide sessions'
+                  : 'Show sessions'
+            }
             aria-pressed={panelOpen}
             onClick={onTogglePanel}
           >
