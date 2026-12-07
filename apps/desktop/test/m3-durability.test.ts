@@ -10,7 +10,7 @@ import {
   fetchDesktopMessages,
   submitDesktopMessage,
 } from '../src/main/runtime-bridge.ts'
-import { createSessionStreamDispatcher } from '../src/main/runtime-stream.ts'
+import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
 import { reconcileLocalMessages } from '../src/renderer/store-state.ts'
 import type { Event } from '../src/shared/bridge.ts'
 

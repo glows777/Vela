@@ -25,6 +25,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- **Desktop Local reattach no longer hides a fresh step that repeats a committed answer.** Hydration now treats the newest buffered snapshot as the active step: a snapshot covered by a delivered commit is not replayed, and a snapshot that a commit or clear superseded while the read was in flight is replaced by the newer one, so the first chunk stays visible even when its text equals an earlier answer. Commit boundaries are captured per durable event, so a later step's cursor cannot widen an earlier commit. ([#625](https://github.com/glows777/Vela/issues/625))
+
 - **Desktop Local Project ready-card `AGENTS.md` checklist refresh after saving instructions.** Saving `AGENTS.md` in `Project Settings › Instructions` now refreshes the renderer project snapshot (`refreshProjects`), so an unused Main session ready-card checklist updates immediately from `No AGENTS.md yet` to `AGENTS.md found` without restarting or switching views. ([#709](https://github.com/glows777/Vela/issues/709))
 
 - **Desktop command palette toggle/focus, Workspace nav state, and empty Main session status chip.** Pressing `⌘K` / `Ctrl+K` while open now closes the command palette, dismissing the palette restores keyboard focus to the prior control and names projects, workspaces, sessions, and commands in its empty state ([#696](https://github.com/glows777/Vela/issues/696)), opening a Workspace folder no longer keeps `Quick chat` highlighted ([#699](https://github.com/glows777/Vela/issues/699)), and an unused Local Project Main session ready card omits the premature `Done` chip ([#702](https://github.com/glows777/Vela/issues/702)).

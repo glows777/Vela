@@ -1,0 +1,533 @@
+import type { StreamDeltaEvent } from '@glows777/vela'
+import type { Event } from '../shared/bridge.ts'
+import { mapStreamDeltaEvent } from './runtime-stream.ts'
+
+type HydrationTargets = {
+  target: (event: Event) => void
+  others?: (event: Event) => void
+}
+
+export type SessionStreamDispatcher = {
+  reserveDurable: (sessionId: string, seq: number) => void
+  releaseDurable: (sessionId: string, seq: number) => void
+  clearBarriers: () => void
+  /**
+   * Captures the per-session delta cursor a `message_committed` durable event covers. Ingress and
+   * delivery both call it for the same event; the first call fixes that event's boundary, so a
+   * later step's deltas cannot widen an earlier commit.
+   */
+  noteCommit: (sessionId: string, runId: string, eventSeq: number) => void
+  /** The boundary captured for the commit event most recently noted on this run. */
+  commitDeltaSeq: (sessionId: string, runId: string) => number | undefined
+  /**
+   * Marks a commit's boundary as delivered to the page. Hydration only discards snapshots covered
+   * by delivered commits, so a commit still queued cannot hide the step it belongs to.
+   */
+  noteCommitDelivered: (
+    sessionId: string,
+    runId: string,
+    eventSeq: number,
+  ) => void
+  enqueueDurable: (
+    sessionId: string,
+    seq: number,
+    fn: () => Promise<void>,
+  ) => Promise<void>
+  /** Appends a non-durable task to the session's serialized tail. */
+  enqueueTask: (sessionId: string, fn: () => Promise<void>) => Promise<void>
+  /** Resolves once everything currently queued for the session has run. */
+  settle: (sessionId: string) => Promise<void>
+  enqueueDelta: (delta: StreamDeltaEvent) => void
+  hydrateSession: (
+    sessionId: string,
+    runId: string,
+    fetchBuffered: () => Promise<readonly StreamDeltaEvent[]>,
+    publishTo?: HydrationTargets,
+  ) => Promise<void>
+  invalidateSession: (sessionId: string) => void
+  dispose: () => void
+}
+
+const MAX_BUFFERED_DELTA_BATCH = 512
+
+type DurableBarrier = {
+  sessionId: string
+  seq: number
+  deliver: (fn: () => Promise<void>) => Promise<void>
+  cancel: () => void
+}
+
+function sameStreamDelta(a: StreamDeltaEvent, b: StreamDeltaEvent): boolean {
+  if (a.type !== b.type || a.sessionId !== b.sessionId || a.runId !== b.runId) {
+    return false
+  }
+  // Frames that both carry a cursor are the same frame only when the cursor matches: a fresh step
+  // can repeat an earlier step's payload exactly, and text alone would call them equal (#625).
+  const aSeq = (a as { seq?: unknown }).seq
+  const bSeq = (b as { seq?: unknown }).seq
+  if (typeof aSeq === 'number' && typeof bSeq === 'number' && aSeq !== bSeq) {
+    return false
+  }
+  if ('delta' in a && 'delta' in b) {
+    if (a.delta !== b.delta) return false
+    if (a.type === 'tool_output_delta' && b.type === 'tool_output_delta') {
+      return a.toolCallId === b.toolCallId && a.toolName === b.toolName
+    }
+    if ('contentIndex' in a && 'contentIndex' in b) {
+      return a.contentIndex === b.contentIndex
+    }
+    if ('bashId' in a && 'bashId' in b) {
+      return a.bashId === b.bashId
+    }
+    return true
+  }
+  if (a.type === 'toolcall_end' && b.type === 'toolcall_end') {
+    return (
+      a.contentIndex === b.contentIndex &&
+      a.toolCall.toolCallId === b.toolCall.toolCallId &&
+      a.toolCall.toolName === b.toolCall.toolName
+    )
+  }
+  return false
+}
+
+function hasDeltaSeq(delta: StreamDeltaEvent): boolean {
+  return typeof (delta as { seq?: unknown }).seq === 'number'
+}
+
+function lastDeltaSeq(deltas: readonly StreamDeltaEvent[]): number {
+  let last = -1
+  for (const delta of deltas) {
+    const seq = (delta as { seq?: unknown }).seq
+    if (typeof seq === 'number' && seq > last) last = seq
+  }
+  return last
+}
+
+function findDeltaOverlap(
+  snapshot: readonly StreamDeltaEvent[],
+  live: readonly StreamDeltaEvent[],
+): number {
+  const maxK = Math.min(snapshot.length, live.length)
+  for (let k = maxK; k >= 1; k--) {
+    let allMatch = true
+    const offset = snapshot.length - k
+    for (let i = 0; i < k; i++) {
+      if (!sameStreamDelta(snapshot[offset + i]!, live[i]!)) {
+        allMatch = false
+        break
+      }
+    }
+    if (allMatch) return k
+  }
+  return 0
+}
+
+/**
+ * Subscription-scoped per-session serialized stream dispatcher.
+ * Uses ingress durable barriers so in-flight lookups never allow later deltas to overtake durable
+ * lifecycle events, cancels later barriers when catch-up replays earlier events, deduplicates
+ * live deltas against buffered snapshots, and verifies fresh ownership on every batch.
+ *
+ * Delta cursor state belongs to one dispatcher. A reconnect creates a new runtime and a new
+ * dispatcher (`host.ts`), so a restarted daemon's low `seq` values are applied instead of being
+ * filtered against a cursor from the previous instance.
+ */
+export function createSessionStreamDispatcher(deps: {
+  isActive: () => boolean
+  resolveChannel: (sessionId: string) => Promise<'local' | 'lark' | undefined>
+  isLarkAuthorized: (sessionId: string) => Promise<boolean>
+  publish: (event: Event) => void
+}): SessionStreamDispatcher {
+  let disposed = false
+  const tails = new Map<string, Promise<void>>()
+  const activeBuckets = new Map<string, StreamDeltaEvent[]>()
+  const hydratingLive = new Map<string, StreamDeltaEvent[]>()
+  const lastSeenSeq = new Map<string, number>()
+  const commitSeqByEvent = new Map<string, number>()
+  const lastCommitEventByRun = new Map<string, number>()
+  const deliveredCommitSeqByRun = new Map<string, number>()
+  const hydratedThroughSeq = new Map<string, number>()
+  const barriers = new Map<string, DurableBarrier>()
+
+  const canRun = () => !disposed && deps.isActive()
+  const keyOf = (sessionId: string, seq: number) => `${sessionId}#${seq}`
+  const runKeyOf = (sessionId: string, runId: string) =>
+    `${sessionId}\u0000${runId}`
+
+  const schedule = (sessionId: string, step: () => Promise<void>) => {
+    const prev = tails.get(sessionId) ?? Promise.resolve()
+    const run = prev.then(() => {
+      if (!canRun()) return
+      return step()
+    })
+    const safe = run
+      .catch(() => {})
+      .finally(() => {
+        if (tails.get(sessionId) === safe) tails.delete(sessionId)
+      })
+    tails.set(sessionId, safe)
+    return run
+  }
+
+  const dropHydratedFrames = (
+    sessionId: string,
+    frames: readonly StreamDeltaEvent[],
+  ): readonly StreamDeltaEvent[] => {
+    const through = hydratedThroughSeq.get(sessionId)
+    if (through === undefined) return frames
+    return frames.filter((item) => {
+      const seq = (item as { seq?: unknown }).seq
+      return typeof seq !== 'number' || seq > through
+    })
+  }
+
+  const resolveAuthorizedChannel = async (
+    sessionId: string,
+  ): Promise<'local' | 'lark' | undefined> => {
+    const channel = await deps.resolveChannel(sessionId).catch(() => undefined)
+    if (!channel || !canRun()) return undefined
+    if (channel === 'lark') {
+      const ok = await deps.isLarkAuthorized(sessionId).catch(() => false)
+      if (!ok || !canRun()) return undefined
+    }
+    return channel
+  }
+
+  const authorizeAndEmit = async (
+    sessionId: string,
+    items: readonly StreamDeltaEvent[],
+  ) => {
+    if (!canRun() || items.length === 0) return
+    const channel = await resolveAuthorizedChannel(sessionId)
+    if (!channel || !canRun()) return
+    for (const item of items) {
+      const mapped = mapStreamDeltaEvent(item, channel)
+      if (mapped) deps.publish(mapped)
+    }
+  }
+
+  const coalesceIntoBucket = (
+    bucket: StreamDeltaEvent[],
+    delta: StreamDeltaEvent,
+  ): boolean => {
+    const last = bucket.at(-1)
+    if (
+      last &&
+      last.runId === delta.runId &&
+      ((last.type === 'text_delta' && delta.type === 'text_delta') ||
+        (last.type === 'thinking_delta' && delta.type === 'thinking_delta'))
+    ) {
+      const seq =
+        typeof last.seq === 'number' && typeof delta.seq === 'number'
+          ? Math.max(last.seq, delta.seq)
+          : (delta.seq ?? last.seq)
+      bucket[bucket.length - 1] = {
+        ...last,
+        delta: last.delta + delta.delta,
+        seq,
+      }
+      return true
+    }
+    if (bucket.length < MAX_BUFFERED_DELTA_BATCH) {
+      bucket.push(delta)
+      return true
+    }
+    return false
+  }
+
+  const clearLaterBarriers = (sessionId: string, seq: number) => {
+    for (const entry of [...barriers.values()]) {
+      if (entry.sessionId === sessionId && entry.seq > seq) {
+        entry.cancel()
+      }
+    }
+  }
+
+  return {
+    reserveDurable: (sessionId, seq) => {
+      if (!canRun()) return
+      hydratingLive.delete(sessionId)
+      const key = keyOf(sessionId, seq)
+      if (barriers.has(key)) return
+      activeBuckets.delete(sessionId)
+
+      let settleReady!: (fn: (() => Promise<void>) | undefined) => void
+      const ready = new Promise<(() => Promise<void>) | undefined>(
+        (resolve) => {
+          settleReady = resolve
+        },
+      )
+      let resolveResult!: () => void
+      let rejectResult!: (err: unknown) => void
+      const result = new Promise<void>((resolve, reject) => {
+        resolveResult = resolve
+        rejectResult = reject
+      })
+      let delivered = false
+
+      const barrier: DurableBarrier = {
+        sessionId,
+        seq,
+        deliver: (fn) => {
+          if (delivered) return schedule(sessionId, fn)
+          delivered = true
+          barriers.delete(key)
+          settleReady(fn)
+          return result
+        },
+        cancel: () => {
+          if (delivered) return
+          delivered = true
+          barriers.delete(key)
+          settleReady(undefined)
+          resolveResult()
+        },
+      }
+      barriers.set(key, barrier)
+      void schedule(sessionId, async () => {
+        const fn = await ready
+        barriers.delete(key)
+        if (!fn || !canRun()) {
+          resolveResult()
+          return
+        }
+        try {
+          await fn()
+          resolveResult()
+        } catch (err) {
+          rejectResult(err)
+        }
+      })
+    },
+    releaseDurable: (sessionId, seq) => {
+      barriers.get(keyOf(sessionId, seq))?.cancel()
+    },
+    clearBarriers: () => {
+      for (const barrier of [...barriers.values()]) barrier.cancel()
+      barriers.clear()
+    },
+    noteCommit: (sessionId, runId, eventSeq) => {
+      if (!canRun()) return
+      const key = keyOf(sessionId, eventSeq)
+      if (!commitSeqByEvent.has(key)) {
+        // The first observation (normally ingress, before a later step's deltas arrive) fixes this
+        // event's boundary. Delivery must not widen it to a newer step's cursor.
+        commitSeqByEvent.set(key, lastSeenSeq.get(sessionId) ?? 0)
+      }
+      lastCommitEventByRun.set(runKeyOf(sessionId, runId), eventSeq)
+    },
+    commitDeltaSeq: (sessionId, runId) => {
+      const eventSeq = lastCommitEventByRun.get(runKeyOf(sessionId, runId))
+      if (eventSeq === undefined) return undefined
+      return commitSeqByEvent.get(keyOf(sessionId, eventSeq))
+    },
+    noteCommitDelivered: (sessionId, runId, eventSeq) => {
+      const watermark = commitSeqByEvent.get(keyOf(sessionId, eventSeq))
+      if (watermark === undefined) return
+      const key = runKeyOf(sessionId, runId)
+      const prev = deliveredCommitSeqByRun.get(key)
+      deliveredCommitSeqByRun.set(
+        key,
+        prev === undefined ? watermark : Math.max(prev, watermark),
+      )
+    },
+    enqueueDurable: (sessionId, seq, fn) => {
+      if (!canRun()) return Promise.resolve()
+      hydratingLive.delete(sessionId)
+      const key = keyOf(sessionId, seq)
+      const barrier = barriers.get(key)
+      if (barrier) return barrier.deliver(fn)
+      // Replay/catch-up events must not sit behind barriers reserved for later seq numbers.
+      clearLaterBarriers(sessionId, seq)
+      activeBuckets.delete(sessionId)
+      return schedule(sessionId, fn)
+    },
+    enqueueTask: (sessionId, fn) => {
+      if (!canRun()) return Promise.resolve()
+      return schedule(sessionId, fn)
+    },
+    settle: (sessionId) => tails.get(sessionId) ?? Promise.resolve(),
+    enqueueDelta: (delta) => {
+      if (!canRun()) return
+      const seq = (delta as { seq?: unknown }).seq
+      if (typeof seq === 'number') {
+        const watermark = lastSeenSeq.get(delta.sessionId) ?? -1
+        if (seq <= watermark) return
+        lastSeenSeq.set(delta.sessionId, seq)
+      }
+      const captured = hydratingLive.get(delta.sessionId)
+      if (captured) {
+        captured.push(delta)
+        return
+      }
+      const existing = activeBuckets.get(delta.sessionId)
+      if (existing && coalesceIntoBucket(existing, delta)) return
+      if (existing) activeBuckets.delete(delta.sessionId)
+      const bucket = [delta]
+      activeBuckets.set(delta.sessionId, bucket)
+      void schedule(delta.sessionId, async () => {
+        if (activeBuckets.get(delta.sessionId) === bucket) {
+          activeBuckets.delete(delta.sessionId)
+        }
+        await authorizeAndEmit(
+          delta.sessionId,
+          dropHydratedFrames(delta.sessionId, bucket),
+        )
+      })
+    },
+    hydrateSession: (sessionId, runId, fetchBuffered, publishTo) => {
+      if (!canRun()) return Promise.resolve()
+      return schedule(sessionId, async () => {
+        if (!canRun()) return
+        const channel = await resolveAuthorizedChannel(sessionId)
+        if (!channel || !canRun()) return
+        const captured: StreamDeltaEvent[] = []
+        // Frames already queued on the tail were never published; keep them with the live frames
+        // captured during hydration so each window receives them exactly once.
+        const pending = activeBuckets.get(sessionId)
+        if (pending?.length) {
+          activeBuckets.delete(sessionId)
+          captured.push(...pending)
+        }
+        hydratingLive.set(sessionId, captured)
+        let deltas: readonly StreamDeltaEvent[] = []
+        let cleared = false
+        try {
+          deltas = await fetchBuffered().catch(() => [])
+          if (deltas.length > 0 && canRun()) {
+            // The first read can be superseded while it is in flight: a step commits, the runtime
+            // clears the buffer, and the next step is already buffered. Ask once more and treat
+            // the newest snapshot as the active step rather than dropping the first and hoping a
+            // delta follows (#625).
+            const fresh = await fetchBuffered().catch(() => undefined)
+            if (fresh !== undefined) {
+              const firstLast = deltas.at(-1)!
+              if (!fresh.some((item) => sameStreamDelta(item, firstLast))) {
+                cleared = fresh.length === 0
+                deltas = fresh
+              } else if (lastDeltaSeq(fresh) > lastDeltaSeq(deltas)) {
+                deltas = fresh
+              }
+            }
+          }
+        } finally {
+          if (hydratingLive.get(sessionId) === captured) {
+            hydratingLive.delete(sessionId)
+          }
+        }
+        if (!canRun()) return
+        const stillChannel = await resolveAuthorizedChannel(sessionId)
+        if (stillChannel !== channel || !canRun()) return
+
+        // Buffered frames and live frames share one per-session cursor. Drop the captured prefix
+        // the snapshot already covers; the text-overlap fallback only serves frames without one.
+        const useSeq = deltas.every(hasDeltaSeq) && captured.every(hasDeltaSeq)
+        const overlap = useSeq ? 0 : findDeltaOverlap(deltas, captured)
+        const bufferedSeq = useSeq ? lastDeltaSeq(deltas) : -1
+        const commitSeq = runId
+          ? deliveredCommitSeqByRun.get(runKeyOf(sessionId, runId))
+          : undefined
+        const replay = cleared
+          ? []
+          : deltas.filter(
+              (item) =>
+                commitSeq === undefined ||
+                typeof (item as { seq?: unknown }).seq !== 'number' ||
+                (item as { seq: number }).seq > commitSeq,
+            )
+        const liveTail = useSeq
+          ? captured.filter(
+              (item) => item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
+            )
+          : captured.slice(overlap)
+        const maxHydratedSeq = Math.max(
+          lastSeenSeq.get(sessionId) ?? -1,
+          bufferedSeq,
+          lastDeltaSeq(replay),
+          lastDeltaSeq(liveTail),
+        )
+        if (maxHydratedSeq >= 0) {
+          lastSeenSeq.set(sessionId, maxHydratedSeq)
+        }
+        const targetPublish = publishTo?.target ?? deps.publish
+        if (runId) {
+          targetPublish({
+            type: 'stream',
+            channel,
+            value: { type: 'run_started', sessionId, runId, reset: true },
+          })
+        }
+        for (const item of replay) {
+          const mapped = mapStreamDeltaEvent(item, channel)
+          if (mapped) targetPublish(mapped)
+        }
+        for (const item of liveTail) {
+          const mapped = mapStreamDeltaEvent(item, channel)
+          if (mapped) targetPublish(mapped)
+        }
+        // Only here is the replay over: the deltas captured while fetching are the tail of the same
+        // text the buffer held, so marking the boundary before them made the renderer treat the
+        // tail as fresh and stop recognising the replayed answer (#626).
+        if (runId) {
+          targetPublish({
+            type: 'stream',
+            channel,
+            value: { type: 'replay_end', sessionId, runId },
+          })
+        }
+        if (publishTo?.others && captured.length > 0) {
+          for (const item of captured) {
+            const mapped = mapStreamDeltaEvent(item, channel)
+            if (mapped) publishTo.others(mapped)
+          }
+        }
+        // Everything hydrated is now on screen exactly once. A frame queued behind this task must
+        // not repaint it; frames from the next step carry a higher cursor and still pass.
+        const through = Math.max(
+          bufferedSeq,
+          lastDeltaSeq(replay),
+          lastDeltaSeq(liveTail),
+          lastDeltaSeq(captured),
+        )
+        if (through >= 0) {
+          const prev = hydratedThroughSeq.get(sessionId) ?? -1
+          hydratedThroughSeq.set(sessionId, Math.max(prev, through))
+        }
+      })
+    },
+    invalidateSession: (sessionId) => {
+      activeBuckets.delete(sessionId)
+      hydratingLive.delete(sessionId)
+      lastSeenSeq.delete(sessionId)
+      hydratedThroughSeq.delete(sessionId)
+      for (const key of commitSeqByEvent.keys()) {
+        if (key.startsWith(`${sessionId}#`)) commitSeqByEvent.delete(key)
+      }
+      for (const key of lastCommitEventByRun.keys()) {
+        if (key.startsWith(`${sessionId}\u0000`))
+          lastCommitEventByRun.delete(key)
+      }
+      for (const key of deliveredCommitSeqByRun.keys()) {
+        if (key.startsWith(`${sessionId}\u0000`))
+          deliveredCommitSeqByRun.delete(key)
+      }
+      for (const barrier of [...barriers.values()]) {
+        if (barrier.sessionId === sessionId) barrier.cancel()
+      }
+    },
+    dispose: () => {
+      disposed = true
+      activeBuckets.clear()
+      hydratingLive.clear()
+      lastSeenSeq.clear()
+      commitSeqByEvent.clear()
+      lastCommitEventByRun.clear()
+      deliveredCommitSeqByRun.clear()
+      hydratedThroughSeq.clear()
+      for (const barrier of [...barriers.values()]) barrier.cancel()
+      barriers.clear()
+      tails.clear()
+    },
+  }
+}

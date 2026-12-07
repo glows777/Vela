@@ -17,13 +17,6 @@ export type LiveStreamState = {
   tools: LiveToolState[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
-  /**
-   * The text the host replayed verbatim when a window attached to a running run. While the live turn
-   * still holds exactly this string and the session also has it as a message, the page stops drawing
-   * it: the reader already sees that answer. Once the model streams past it the text differs and
-   * nothing here applies, so a later step that repeats the same words is never touched.
-   */
-  replayed?: string
 }
 
 /** Every persisted client token on a message, including batched input IDs. */
@@ -90,9 +83,6 @@ function clearCommittedStep(cur: LiveStreamState): LiveStreamState {
     textStepCommitted: false,
     thinkingStepCommitted: false,
     tools: cur.tools.filter((tool) => tool.status === 'running'),
-    // The replayed text is now the committed message this just cleared, so the marker has done
-    // its job: what streams next is a new step, even if it repeats those words.
-    replayed: undefined,
   }
 }
 
@@ -215,19 +205,10 @@ export function applyStreamEvent(params: {
   }
 
   if (event.type === 'replay_end') {
-    // Remember what was replayed. The session may not have those messages yet (they load on their
-    // own), so the decision to stop drawing it belongs at render time, where the committed messages
-    // are known — and it keys on this exact string, so no fresh text can be mistaken for it.
-    const replayed = streams[sessionId]
-    if (!replayed?.text.trim()) return { streams, messages, finishedRuns }
-    return {
-      streams: {
-        ...streams,
-        [sessionId]: { ...replayed, replayed: replayed.text },
-      },
-      messages,
-      finishedRuns,
-    }
+    // The host's replay boundary stays for orientation, but it decides nothing: the dispatcher
+    // already withholds snapshots that belong to committed steps, so what it replayed is the active
+    // step and must stay drawn even when it repeats an earlier answer (#625).
+    return { streams, messages, finishedRuns }
   }
 
   if (event.type === 'run_finished') {
@@ -449,18 +430,15 @@ export function applyStreamEvent(params: {
 }
 
 /**
- * The live turn to draw, with anything the session already shows as a message taken off.
+ * The live turn to draw.
  *
- * Each way the same words reach the screen twice is known exactly rather than guessed:
+ * A Local commit is taken off the live turn in the same publish that lands its message
+ * (`commitLiveStep`, #645), and the dispatcher withholds a hydrated snapshot that belongs to a
+ * committed step, so Local never compares live text with committed messages (#625).
  *
- * - A window that attaches to a running run receives the run's buffered text (`replay_end` marks
- *   it). When the session also has that text as a message — now or once history loads — drawing it
- *   live shows it twice. Only the replayed string is compared, so text the model streams afterwards
- *   is never mistaken for it, even when it repeats the same words (#623 review round 3).
- * - A Lark `message_committed` deliberately keeps the step's text until a history read strips it
- *   (#619), so a Lark live turn equal to the last committed answer is not drawn either.
- * - A Local commit is taken off the live turn in the same publish that lands its message
- *   (`commitLiveStep`, #645), so nothing is left for this to take off.
+ * A Lark `message_committed` deliberately keeps the step's text until a history read strips it
+ * (#619), so a Lark live turn equal to the last committed answer is not drawn either. That text
+ * fallback stays until the Lark handoff has its own identity; it is not a Local rule.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
@@ -469,17 +447,10 @@ export function visibleStream(
 ): LiveStreamState | undefined {
   const cur = streams[sessionId]
   if (!cur?.text.trim()) return cur
+  if (cur.channel !== 'lark') return cur
   const committed = committedAnswersFor(messages)
   if (committed.length === 0) return cur
   const text = cur.text.trim()
-
-  // Only the whole live text is compared with the replayed string: once the model streams past it,
-  // the step is new output and nothing here may touch it — not even when it repeats the same words.
-  const replayed = cur.replayed?.trim()
-  if (replayed && text === replayed && committed.includes(replayed))
-    return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
-
-  if (cur.channel !== 'lark') return cur
   const duplicate = text === committed.join('\n\n') || text === committed.at(-1)
   if (!duplicate) return cur
   return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
