@@ -521,20 +521,34 @@ function committedAnswersFor(messages: readonly Message[]): string[] {
 }
 
 /**
- * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed` has
- * already committed that step into `messages[sessionId]`, preventing duplicate turns. Commits trim
- * their own block now; this read path also covers buffers replayed from before that marker and the
- * case where a read finds committed text plus the step that follows — hence the prefix rule here,
- * which the render path does not use.
+ * Clears text/thinking from an active Lark `LiveStreamState` once a history read has committed
+ * that step into `messages[sessionId]`, preventing duplicate turns.
+ *
+ * Trimming needs evidence that this read brought a committed step: only answers appended after the
+ * last message already shown count. An unchanged refresh or a "show earlier" backfill says nothing
+ * about the live step, and a fresh step may legitimately repeat the last answer's words (#625), so
+ * matching text alone must not erase it. Commits trim their own block on the event path instead.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
   committedMessages: readonly Message[],
+  previouslyShown: readonly Message[] = [],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
-  const currentTurnCommitted = committedAnswersFor(committedMessages)
+  const shownIds = new Set(previouslyShown.map((message) => message.id))
+  // Only an append is evidence: a backfill of older messages is prepended, and a vanished anchor
+  // means this read did not extend what the window already showed.
+  const anchorId = previouslyShown.at(-1)?.id
+  const anchorIndex = anchorId
+    ? committedMessages.findIndex((message) => message.id === anchorId)
+    : -1
+  if (anchorId !== undefined && anchorIndex < 0) return streams
+  const appended = committedMessages
+    .slice(anchorIndex + 1)
+    .filter((message) => !shownIds.has(message.id))
+  const currentTurnCommitted = committedAnswersFor(appended)
   if (currentTurnCommitted.length === 0) return streams
   const combinedCommitted = currentTurnCommitted.join('\n\n')
   const trimmedStream = cur.text.trim()

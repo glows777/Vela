@@ -8,6 +8,7 @@ import type {
   SettingsState,
   SubmitReceipt,
 } from '../shared/bridge.ts'
+import { withoutKey } from './records.ts'
 import type { SessionProgress } from './session/progress.ts'
 import {
   clientMessageIdsOf,
@@ -89,13 +90,6 @@ export const initialSnapshot: Snapshot = {
   error: '',
 }
 
-const withoutKey = <Value>(record: Record<string, Value>, key?: string) => {
-  if (key === undefined || record[key] === undefined) return record
-  const next = { ...record }
-  delete next[key]
-  return next
-}
-
 export const sessionMap = (sessions: Session[]) =>
   Object.fromEntries(sessions.map((session) => [session.sessionId, session]))
 
@@ -149,7 +143,12 @@ export function reconcileLarkMessagesSnapshot(
 ): Partial<Snapshot> {
   return {
     messages: { ...snapshot.messages, [sessionId]: messages },
-    streams: stripCommittedStreamTurn(snapshot.streams, sessionId, messages),
+    streams: stripCommittedStreamTurn(
+      snapshot.streams,
+      sessionId,
+      messages,
+      snapshot.messages[sessionId] ?? [],
+    ),
     ...(hasEarlier === undefined
       ? {}
       : {

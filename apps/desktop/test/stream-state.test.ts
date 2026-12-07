@@ -23,6 +23,7 @@ import {
   initialSnapshot,
   type LiveFailure,
   mergeSessionMessages,
+  reconcileLarkMessagesSnapshot,
   reconcileLocalMessages,
   type Snapshot,
 } from '../src/renderer/store-state.ts'
@@ -1076,4 +1077,89 @@ test('a Lark commit trims its step so a fresh identical chunk is visible and the
       larkCommitted.map((m) => ({ ...m, sessionId: 'local-1' })),
     )?.text,
   ).toBe('Status:')
+})
+
+test('a Lark history refresh strips a committed tail only when the read brought that message', () => {
+  const sessionId = 'lark-refresh'
+  const previous: Message[] = [
+    {
+      id: 'lr-u1',
+      sessionId,
+      role: 'user',
+      text: 'Blue',
+      createdAt: '2026-12-07T05:00:00.000Z',
+    },
+    {
+      id: 'lr-a1',
+      sessionId,
+      role: 'assistant',
+      text: 'Blue it is.',
+      createdAt: '2026-12-07T05:00:01.000Z',
+    },
+  ]
+  const freshStep: LiveStreamState = {
+    channel: 'lark',
+    runId: 'r-refresh',
+    text: 'I checked the setting.\nBlue it is.',
+    thinking: '',
+    thinkingActive: false,
+    tools: [],
+  }
+  const withStream = {
+    ...initialSnapshot,
+    messages: { [sessionId]: previous },
+    streams: { [sessionId]: freshStep },
+  } satisfies Snapshot
+
+  // An unchanged read says nothing about the live step: a fresh step may repeat the last answer's
+  // words, so its text must survive the refresh (#625).
+  const unchanged = reconcileLarkMessagesSnapshot(
+    withStream,
+    sessionId,
+    previous,
+  )
+  expect(unchanged.streams?.[sessionId]?.text).toBe(
+    'I checked the setting.\nBlue it is.',
+  )
+
+  // The same holds when the fresh step is exactly the older reply.
+  const exactRepeat = reconcileLarkMessagesSnapshot(
+    {
+      ...withStream,
+      streams: { [sessionId]: { ...freshStep, text: 'Blue it is.' } },
+    },
+    sessionId,
+    previous,
+  )
+  expect(exactRepeat.streams?.[sessionId]?.text).toBe('Blue it is.')
+
+  // A "show earlier" backfill prepends old rows; it is not evidence about the live step either.
+  const older: Message = {
+    id: 'lr-a0',
+    sessionId,
+    role: 'assistant',
+    text: 'Blue it is.',
+    createdAt: '2026-12-07T04:59:00.000Z',
+  }
+  const backfilled = reconcileLarkMessagesSnapshot(withStream, sessionId, [
+    older,
+    ...previous,
+  ])
+  expect(backfilled.streams?.[sessionId]?.text).toBe(
+    'I checked the setting.\nBlue it is.',
+  )
+
+  // A read that lands the new committed reply trims exactly that tail, keeping the fresh prefix.
+  const nextReply: Message = {
+    id: 'lr-a2',
+    sessionId,
+    role: 'assistant',
+    text: 'Blue it is.',
+    createdAt: '2026-12-07T05:00:03.000Z',
+  }
+  const arrived = reconcileLarkMessagesSnapshot(withStream, sessionId, [
+    ...previous,
+    nextReply,
+  ])
+  expect(arrived.streams?.[sessionId]?.text).toBe('I checked the setting.')
 })
