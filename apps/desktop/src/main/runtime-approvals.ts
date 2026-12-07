@@ -8,7 +8,6 @@ import {
   getLarkProjectIds,
   resolveSessionOwnership,
 } from './runtime-session-scope.ts'
-import { isLarkChannelEnabled } from './runtime-stream.ts'
 
 const DESKTOP_APPROVAL_DECIDED_BY = 'Vela app'
 
@@ -70,11 +69,12 @@ export function toPendingApproval(record: ApprovalRecord): PendingApproval {
 }
 
 async function createVisibilityChecker(rt: VelaRuntime) {
-  const [larkEnabled, bindings, projects] = await Promise.all([
-    isLarkChannelEnabled(rt).catch(() => false),
-    rt.bindings.list({ channel: 'lark' }).catch(() => []),
-    rt.projects.list({ includeArchived: true }).catch(() => []),
+  const [settings, bindings, projects] = await Promise.all([
+    rt.settings.get(),
+    rt.bindings.list({ channel: 'lark' }),
+    rt.projects.list({ includeArchived: true }),
   ])
+  const larkEnabled = settings.lark.enabled
   const projectsById = new Map(projects.map((p) => [p.id, p]))
   const larkProjectIds = getLarkProjectIds(bindings)
   const cache = new Map<string, boolean>()
@@ -82,7 +82,7 @@ async function createVisibilityChecker(rt: VelaRuntime) {
   return async (sessionId: string): Promise<boolean> => {
     const cached = cache.get(sessionId)
     if (cached !== undefined) return cached
-    const record = await rt.sessions.get(sessionId).catch(() => undefined)
+    const record = await rt.sessions.get(sessionId)
     if (!record || record.archived) {
       cache.set(sessionId, false)
       return false

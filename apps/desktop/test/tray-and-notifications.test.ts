@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
+import type { VelaRuntime } from '@glows777/vela'
 import {
   resolveNotificationPayload,
   shouldSuppressNotifications,
 } from '../src/main/notifications-model.ts'
+import { fetchDesktopTraySnapshot } from '../src/main/runtime-listing.ts'
 import {
   buildTrayMenuEntries,
   buildTraySnapshot,
@@ -153,6 +155,31 @@ describe('tray-model', () => {
       checked: false,
       enabled: true,
     })
+  })
+
+  test('fetchDesktopTraySnapshot rejects on session-listing failures instead of returning empty idle state', async () => {
+    const failingRt = {
+      settings: {
+        get: async () => ({
+          lark: { enabled: false },
+        }),
+      },
+      bindings: {
+        list: async () => [],
+      },
+      projects: {
+        list: async () => [],
+      },
+      sessions: {
+        list: async () => {
+          throw new Error('daemon read timeout')
+        },
+      },
+    } as unknown as VelaRuntime
+
+    await expect(fetchDesktopTraySnapshot(failingRt)).rejects.toThrow(
+      'daemon read timeout',
+    )
   })
 })
 

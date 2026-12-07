@@ -247,13 +247,12 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
 export async function fetchDesktopTraySnapshot(
   rt: VelaRuntime,
 ): Promise<TraySnapshot> {
-  const larkEnabled = await isLarkEnabled(rt).catch(() => false)
+  const settings = await rt.settings.get()
+  const larkEnabled = settings.lark.enabled
   const [localSessions, larkSessions, statuses] = await Promise.all([
-    listDesktopSessions(rt, 'local').catch(() => []),
-    larkEnabled
-      ? listDesktopSessions(rt, 'lark').catch(() => [])
-      : Promise.resolve([]),
-    larkEnabled ? rt.channels.list().catch(() => []) : Promise.resolve([]),
+    listDesktopSessions(rt, 'local'),
+    larkEnabled ? listDesktopSessions(rt, 'lark') : Promise.resolve([]),
+    larkEnabled ? rt.channels.list() : Promise.resolve([]),
   ])
   const larkStatus = statuses.find((s) => s.name === 'lark')
   return buildTraySnapshot({

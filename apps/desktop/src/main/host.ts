@@ -1,7 +1,6 @@
 import { homedir } from 'node:os'
 import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import {
-  app,
   BrowserWindow,
   clipboard,
   dialog,
@@ -73,21 +72,14 @@ import {
   isLarkChannelEnabled as isLarkEnabled,
   type SessionStreamDispatcher,
 } from './runtime-stream.ts'
-import { createDesktopTray, type DesktopTrayController } from './tray.ts'
-import { buildTraySnapshot } from './tray-model.ts'
+import {
+  type DesktopTrayHost,
+  startDesktopTrayHost,
+  TRAY_REFRESH_METHODS,
+} from './tray-host.ts'
 
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
-
-const TRAY_REFRESH_METHODS = new Set<Request['method']>([
-  'saveLark',
-  'resolveApproval',
-  'deleteSession',
-  'removeProject',
-  'setSessionArchived',
-  'renameSession',
-  'createSession',
-])
 
 const canvasColors = tokens.tokens['vela-white']
 
@@ -121,8 +113,7 @@ export async function startHost(options?: {
   let activeDispatcherRt: VelaRuntime | undefined
   let hydratedSenders = new WeakSet<WebContents>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
-  let trayController: DesktopTrayController | undefined
-  let trayRefreshSeq = 0
+  let trayHost: DesktopTrayHost | undefined
   let disposed = false
 
   const publish = (event: Event) => {
@@ -149,7 +140,7 @@ export async function startHost(options?: {
         win.focus()
         return win
       })()
-    trayController?.refreshMenu()
+    trayHost?.refreshMenu()
     if (!postEvent) return
     if (targetWindow?.webContents.isLoadingMainFrame()) {
       targetWindow.webContents.once('did-finish-load', () => {
@@ -461,67 +452,17 @@ export async function startHost(options?: {
       throw new Error(`Unknown channel: ${channel}`)
     }
 
-    refreshTray = async (targetRt?: VelaRuntime) => {
-      if (disposed || conn.disconnected) return
-      const rt = targetRt ?? conn.runtime()
-      const seq = ++trayRefreshSeq
-      const snapshot = await fetchDesktopTraySnapshot(rt).catch(() => undefined)
-      if (!snapshot || disposed || seq !== trayRefreshSeq) return
-      trayController?.update(snapshot)
-    }
-
-    if (app.isReady() && process.env.VELA_DESKTOP_DISABLE_TRAY !== '1') {
-      const initialSnapshot = await fetchDesktopTraySnapshot(
-        conn.runtime(),
-      ).catch(() =>
-        buildTraySnapshot({
-          sessions: [],
-          larkEnabled: false,
-          larkConnected: false,
-        }),
-      )
-      trayController = createDesktopTray({
-        initialSnapshot,
-        isWindowVisible: isAnyWindowVisible,
-        onShowOrHideWindow: () => {
-          if (isAnyWindowVisible()) {
-            for (const win of BrowserWindow.getAllWindows()) {
-              if (!win.isDestroyed() && win.isVisible()) {
-                win.hide()
-              }
-            }
-            trayController?.refreshMenu()
-            return
-          }
-          revealAndNavigate()
-        },
-        onNavigateSession: (sessionId, channel) => {
-          revealAndNavigate(sessionId, channel)
-        },
-        onToggleLark: (nextEnabled) => {
-          const rt = conn.runtime()
-          void rt.settings
-            .saveLark({ enabled: nextEnabled })
-            .then((nextState) => {
-              publish({ type: 'settings', value: withPreferences(nextState) })
-              return refreshTray(rt)
-            })
-            .catch((cause) => {
-              void refreshTray(rt).catch(() => {})
-              revealAndPublish({
-                type: 'error',
-                channel: 'lark',
-                value: {
-                  code: 'lark_toggle_failed',
-                  message:
-                    cause instanceof Error ? cause.message : String(cause),
-                },
-              })
-            })
-        },
-        onQuit: () => app.quit(),
-      })
-    }
+    trayHost = await startDesktopTrayHost({
+      getRuntime: () => conn.runtime(),
+      isDisposed: () => disposed,
+      isDisconnected: () => conn.disconnected,
+      isWindowVisible: isAnyWindowVisible,
+      withPreferences,
+      publish,
+      revealAndPublish,
+      revealAndNavigate,
+    })
+    refreshTray = (targetRt) => trayHost!.refresh(targetRt)
 
     const executeRequest = async (
       rt: VelaRuntime,
@@ -755,7 +696,7 @@ export async function startHost(options?: {
 
     const cleanupHostResources = async () => {
       disposed = true
-      trayController?.dispose()
+      trayHost?.dispose()
       notificationsController.dispose()
       ipcMain.removeHandler(REQUEST)
       clearTimersAndCache()
@@ -780,7 +721,7 @@ export async function startHost(options?: {
     return {
       userDataDir,
       initialTheme: () => loadPreferences(userDataDir).theme,
-      notifyWindowVisibilityChanged: () => trayController?.refreshMenu(),
+      notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),
       dispose,
       beforeQuit,
     }
