@@ -58,6 +58,11 @@
   -webkit-app-region: no-drag;
 }
 
+.switcher {
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+
 .right {
   display: flex;
   flex: none;

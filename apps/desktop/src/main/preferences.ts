@@ -2,8 +2,10 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -46,6 +48,29 @@ function normalizeBounds(value: unknown): WindowBounds | undefined {
   }
 }
 
+function normalizePinnedWorkspaces(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    let normalized = trimmed
+    try {
+      if (existsSync(trimmed) && statSync(trimmed).isDirectory()) {
+        normalized = realpathSync(trimmed)
+      }
+    } catch {
+      normalized = trimmed
+    }
+    if (seen.has(normalized)) continue
+    seen.add(normalized)
+    out.push(normalized)
+  }
+  return out
+}
+
 export function loadPreferences(userDataDir?: string): DesktopPreferences {
   const filePath = resolvePreferencesPath(userDataDir)
   if (!existsSync(filePath)) return { ...DEFAULT_PREFERENCES }
@@ -54,14 +79,17 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       stopDaemonOnQuit?: unknown
       theme?: unknown
       windowBounds?: unknown
+      pinnedWorkspaces?: unknown
     }
     const windowBounds = normalizeBounds(parsed?.windowBounds)
+    const pinnedWorkspaces = normalizePinnedWorkspaces(parsed?.pinnedWorkspaces)
     return {
       stopDaemonOnQuit: parsed?.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed?.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
       ...(windowBounds ? { windowBounds } : {}),
+      ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
     }
   } catch {
     return { ...DEFAULT_PREFERENCES }
@@ -77,6 +105,10 @@ export function savePreferences(
     patch.windowBounds !== undefined
       ? normalizeBounds(patch.windowBounds)
       : current.windowBounds
+  const pinnedWorkspaces =
+    patch.pinnedWorkspaces !== undefined
+      ? normalizePinnedWorkspaces(patch.pinnedWorkspaces)
+      : (current.pinnedWorkspaces ?? [])
   const next: DesktopPreferences = {
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
@@ -84,6 +116,7 @@ export function savePreferences(
         : current.stopDaemonOnQuit,
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
     ...(patchedBounds ? { windowBounds: patchedBounds } : {}),
+    ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
   }
   const filePath = resolvePreferencesPath(userDataDir)
   mkdirSync(dirname(filePath), { recursive: true })
@@ -96,4 +129,29 @@ export function savePreferences(
     throw error
   }
   return next
+}
+
+export function pinWorkspacePreference(
+  rawCwd: string,
+  userDataDir?: string,
+): { cwd: string; preferences: DesktopPreferences } {
+  const trimmed = typeof rawCwd === 'string' ? rawCwd.trim() : ''
+  if (!trimmed) throw new Error('Workspace folder path is required')
+  let canonicalCwd: string
+  try {
+    canonicalCwd = realpathSync(trimmed)
+    if (!statSync(canonicalCwd).isDirectory()) {
+      throw new Error('Workspace must be an existing directory')
+    }
+  } catch {
+    throw new Error('Workspace must be an existing directory')
+  }
+  const current = loadPreferences(userDataDir).pinnedWorkspaces ?? []
+  const next = current.includes(canonicalCwd)
+    ? current
+    : [...current, canonicalCwd]
+  return {
+    cwd: canonicalCwd,
+    preferences: savePreferences({ pinnedWorkspaces: next }, userDataDir),
+  }
 }

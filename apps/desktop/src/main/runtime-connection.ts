@@ -24,6 +24,7 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'deleteSession',
   'openProject',
   'removeProject',
+  'pinWorkspace',
   'saveModel',
   'saveLark',
   'confirmLarkGroup',

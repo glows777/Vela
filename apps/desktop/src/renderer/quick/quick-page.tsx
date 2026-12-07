@@ -2,7 +2,12 @@ import { useEffect } from 'react'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { PageError } from '../components/page-error.tsx'
-import { quickSessions } from '../format.ts'
+import { shortHomePath } from '../format.ts'
+import {
+  groupStandaloneSessions,
+  normalizeWorkspacePath,
+  workspaceDisplayName,
+} from '../frame/workspace-groups.ts'
 import type { Panel } from '../panel.ts'
 import styles from '../project/project-page.module.css'
 import { SessionPanel } from '../session/session-panel.tsx'
@@ -14,19 +19,35 @@ import {
   sendInNewLocalSession,
 } from '../store.ts'
 
-/** Projectless Quick chat canvas + session switcher. */
+/** Standalone direct-session canvas (Quick chat or a Workspace folder) + session switcher. */
 export function QuickChatPage({
   snapshot,
+  workspaceCwd,
   panel,
   onPanel,
   onUpdateKey,
 }: {
   snapshot: Snapshot
+  workspaceCwd?: string
   panel: Panel
   onPanel: (panel: Panel) => void
   onUpdateKey?: () => void
 }) {
-  const sessions = quickSessions(snapshot)
+  const homeDir = snapshot.settings?.homeDir
+  const { workspaces, quickChats } = groupStandaloneSessions(
+    snapshot.sessions,
+    snapshot.settings?.pinnedWorkspaces ?? [],
+    homeDir,
+  )
+  const normalizedTarget = workspaceCwd
+    ? normalizeWorkspacePath(workspaceCwd)
+    : undefined
+  const sessions = normalizedTarget
+    ? (workspaces.find(
+        (ws) => normalizeWorkspacePath(ws.cwd) === normalizedTarget,
+      )?.sessions ?? [])
+    : quickChats
+
   // A pinned session is the one the page shows; see the project page for why (#631).
   const active = panel.sessionId
     ? sessions.find((s) => s.sessionId === panel.sessionId)
@@ -38,6 +59,18 @@ export function QuickChatPage({
     }
   }, [panel.open, panel.sessionId, active, onPanel])
 
+  const hint = workspaceCwd ? (
+    <>
+      Runs in <code>{shortHomePath(workspaceCwd, homeDir)}</code> on this
+      computer.
+    </>
+  ) : (
+    'Quick chat runs without linking a project folder.'
+  )
+  const label = workspaceCwd
+    ? `Message Vela in ${workspaceDisplayName(workspaceCwd)}`
+    : 'Quick chat'
+
   return (
     <div className={styles.page}>
       {active ? (
@@ -46,8 +79,12 @@ export function QuickChatPage({
           snapshot={snapshot}
           place="quick"
           session={active}
-          hint="Quick chat runs without linking a project folder."
-          emptyCopy="Start a quick conversation with Vela."
+          hint={hint}
+          emptyCopy={
+            workspaceCwd
+              ? `Start a conversation in ${workspaceDisplayName(workspaceCwd)}.`
+              : 'Start a quick conversation with Vela.'
+          }
           onSessionCreated={(sessionId) =>
             onPanel({ open: panel.open, sessionId })
           }
@@ -56,20 +93,28 @@ export function QuickChatPage({
         />
       ) : (
         <div className={styles.chat}>
-          <Conversation label="Quick chat" place="quick" centered>
+          <Conversation label={label} place="quick" centered>
             <p className={styles.empty}>
-              Ask Vela anything right away — no project folder required.
+              {workspaceCwd
+                ? `Start a direct session in ${workspaceDisplayName(workspaceCwd)} — no Project wrapper required.`
+                : 'Ask Vela anything right away — no project folder required.'}
             </p>
           </Conversation>
           <div className={styles.composerDock}>
             <Composer
-              key="quick-empty"
-              label="Quick chat"
-              draftKey="quick:empty"
-              hint="Quick chat runs without linking a project folder."
+              key={workspaceCwd ? `ws:${normalizedTarget}` : 'quick-empty'}
+              label={label}
+              draftKey={
+                workspaceCwd ? `quick:ws:${normalizedTarget}` : 'quick:empty'
+              }
+              hint={hint}
               onSend={(text) =>
-                sendInNewLocalSession(null, text, (sessionId) =>
-                  onPanel({ open: panel.open, sessionId }),
+                sendInNewLocalSession(
+                  null,
+                  text,
+                  (sessionId) => onPanel({ open: panel.open, sessionId }),
+                  undefined,
+                  workspaceCwd,
                 )
               }
             />
@@ -83,10 +128,18 @@ export function QuickChatPage({
         sessions={sessions}
         open={panel.open}
         activeSessionId={active?.sessionId}
-        subtitle="Chats without a linked folder."
-        emptyCopy="No quick chats yet. Start one below or click +."
+        subtitle={
+          workspaceCwd
+            ? shortHomePath(workspaceCwd, homeDir)
+            : 'Chats without a linked folder.'
+        }
+        emptyCopy={
+          workspaceCwd
+            ? 'No sessions in this workspace yet. Start one below or click +.'
+            : 'No quick chats yet. Start one below or click +.'
+        }
         onNewSession={() => {
-          void createSession(null)
+          void createSession(null, workspaceCwd ? { cwd: workspaceCwd } : {})
             .then((created) =>
               onPanel({ open: panel.open, sessionId: created.sessionId }),
             )

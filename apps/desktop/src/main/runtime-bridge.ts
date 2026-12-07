@@ -180,9 +180,24 @@ const openProjectLocksByRuntime = new WeakMap<
   Map<string, Promise<LocalProject>>
 >()
 
+function resolveWorkspaceCwd(raw?: string): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (!trimmed) return process.env.VELA_DESKTOP_HOME || homedir()
+  let canonical: string
+  try {
+    canonical = realpathSync(trimmed)
+    if (!statSync(canonical).isDirectory()) {
+      throw new Error('Workspace must be an existing directory')
+    }
+  } catch {
+    throw new Error('Workspace must be an existing directory')
+  }
+  return canonical
+}
+
 export async function createDesktopSession(
   runtime: VelaRuntime,
-  input: { projectId?: string | null; name?: string },
+  input: { projectId?: string | null; name?: string; cwd?: string },
 ): Promise<Session> {
   const projectId = input.projectId ?? null
   const name = input.name?.trim() || undefined
@@ -211,7 +226,7 @@ export async function createDesktopSession(
     kind: 'work',
     location: {
       environment: 'local',
-      cwd: process.env.VELA_DESKTOP_HOME || homedir(),
+      cwd: resolveWorkspaceCwd(input.cwd),
     },
     ...(name ? { name } : {}),
   })
@@ -357,7 +372,7 @@ export async function submitDesktopMessage(
         kind: 'work',
         location: {
           environment: 'local',
-          cwd: process.env.VELA_DESKTOP_HOME || homedir(),
+          cwd: resolveWorkspaceCwd(msg.cwd),
         },
       })
     }

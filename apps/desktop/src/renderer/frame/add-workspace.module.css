@@ -1,0 +1,30 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vela-space-4);
+}
+
+.folderRow {
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
+.folderRow > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.error {
+  margin: 0;
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+  line-height: 1.45;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--vela-space-2);
+}

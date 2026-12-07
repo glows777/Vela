@@ -135,12 +135,24 @@
 }
 
 .composerDock {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
   gap: 6px;
   width: 100%;
   padding: 10px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 18px;
+}
+
+.composerDock::before {
+  content: "";
+  position: absolute;
+  top: -24px;
+  right: 0;
+  left: 0;
+  height: 24px;
+  background: linear-gradient(to bottom, transparent, var(--vela-white));
+  pointer-events: none;
 }
 
 .empty {

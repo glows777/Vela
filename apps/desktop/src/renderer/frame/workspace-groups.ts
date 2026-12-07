@@ -1,0 +1,120 @@
+import type { Session } from '../../shared/bridge.ts'
+import { fileName, sessionProjectId } from '../format.ts'
+
+export type WorkspaceGroup = {
+  cwd: string
+  name: string
+  pinned: boolean
+  sessions: Session[]
+}
+
+export function normalizeWorkspacePath(path: string): string {
+  const trimmed = path.trim()
+  if (trimmed === '/') return '/'
+  const stripped = trimmed.replace(/[/\\]+$/, '')
+  return stripped || (trimmed.startsWith('/') ? '/' : '')
+}
+
+export function workspaceDisplayName(cwd: string): string {
+  const normalized = normalizeWorkspacePath(cwd)
+  if (!normalized || normalized === '/') return '/'
+  return fileName(normalized) || normalized
+}
+
+export function findPinnedHomeWorkspace(
+  pinnedWorkspaces: readonly string[] = [],
+  homeDir?: string,
+): string | undefined {
+  if (!homeDir) return undefined
+  const normHome = normalizeWorkspacePath(homeDir)
+  if (!normHome) return undefined
+  return pinnedWorkspaces.find(
+    (item) => normalizeWorkspacePath(item) === normHome,
+  )
+}
+
+export function resolveStandaloneTargetCwd(
+  workspaceCwd: string | undefined,
+  pinnedWorkspaces: readonly string[] = [],
+  homeDir?: string,
+  preserveNoWorkspace = false,
+): string | undefined {
+  if (workspaceCwd !== undefined) return workspaceCwd
+  return preserveNoWorkspace
+    ? undefined
+    : findPinnedHomeWorkspace(pinnedWorkspaces, homeDir)
+}
+
+/**
+ * Groups standalone Local sessions (`projectId === null`) under pinned or session-discovered
+ * Workspace folders, keeping home-directory or unlocated direct chats under `quickChats`.
+ */
+export function groupStandaloneSessions(
+  sessions: Record<string, Session> | readonly Session[],
+  pinnedWorkspaces: readonly string[] = [],
+  homeDir?: string,
+): { workspaces: WorkspaceGroup[]; quickChats: Session[] } {
+  const sessionList = Array.isArray(sessions)
+    ? sessions
+    : Object.values(sessions)
+  const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
+  const pinnedMap = new Map<string, WorkspaceGroup>()
+  const discoveredMap = new Map<string, WorkspaceGroup>()
+
+  for (const rawCwd of pinnedWorkspaces) {
+    const key = normalizeWorkspacePath(rawCwd)
+    if (!key || pinnedMap.has(key)) continue
+    pinnedMap.set(key, {
+      cwd: rawCwd.trim(),
+      name: workspaceDisplayName(rawCwd),
+      pinned: true,
+      sessions: [],
+    })
+  }
+
+  const quickChats: Session[] = []
+  for (const session of sessionList) {
+    if (session.channel !== 'local' || sessionProjectId(session) !== null) {
+      continue
+    }
+    const rawCwd = session.location?.cwd?.trim()
+    const key = rawCwd ? normalizeWorkspacePath(rawCwd) : ''
+    if (key && pinnedMap.has(key)) {
+      pinnedMap.get(key)?.sessions.push(session)
+      continue
+    }
+    if (rawCwd && key && key !== normHome) {
+      let group = discoveredMap.get(key)
+      if (!group) {
+        group = {
+          cwd: rawCwd,
+          name: workspaceDisplayName(rawCwd),
+          pinned: false,
+          sessions: [],
+        }
+        discoveredMap.set(key, group)
+      }
+      group.sessions.push(session)
+      continue
+    }
+    quickChats.push(session)
+  }
+
+  const byNewest = (a: Session, b: Session) =>
+    b.updatedAt.localeCompare(a.updatedAt)
+
+  for (const group of pinnedMap.values()) group.sessions.sort(byNewest)
+  const discovered = [...discoveredMap.values()]
+  for (const group of discovered) group.sessions.sort(byNewest)
+  discovered.sort((a, b) =>
+    (b.sessions[0]?.updatedAt ?? '').localeCompare(
+      a.sessions[0]?.updatedAt ?? '',
+    ),
+  )
+  quickChats.sort(byNewest)
+
+  return {
+    workspaces: [...pinnedMap.values(), ...discovered],
+    quickChats,
+  }
+}

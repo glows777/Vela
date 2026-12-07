@@ -16,6 +16,7 @@ const api: DesktopBridge = {
   saveModel: (input) => ask({ method: 'saveModel', input }),
   saveLark: (input) => ask({ method: 'saveLark', input }),
   savePreferences: (input) => ask({ method: 'savePreferences', input }),
+  pinWorkspace: (cwd) => ask({ method: 'pinWorkspace', cwd }),
   sessions: (channel, chatId) => ask({ method: 'sessions', channel, chatId }),
   createSession: (input) => ask({ method: 'createSession', input }),
   renameSession: (input) => ask({ method: 'renameSession', input }),
