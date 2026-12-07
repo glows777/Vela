@@ -3034,6 +3034,10 @@ const m2Pr2Journey = async (page: Page) => {
     .getByRole('banner')
     .getByRole('heading', { name: 'M2 Project', exact: true })
     .waitFor()
+  const folderChecklist = page.getByRole('list', { name: 'Folder checklist' })
+  await folderChecklist
+    .getByText('No AGENTS.md yet (add one to guide Vela)', { exact: true })
+    .waitFor()
 
   // Project Settings (860×600 warm modal): General, Instructions, Environment, Memory, Routines.
   await page.getByRole('button', { name: 'Project Settings' }).click()
@@ -3110,6 +3114,19 @@ const m2Pr2Journey = async (page: Page) => {
   await routinesDlg.getByRole('button', { name: 'Close dialog' }).click()
   await routinesDlg.waitFor({ state: 'hidden' })
 
+  const refreshedChecklist = page.getByRole('list', {
+    name: 'Folder checklist',
+  })
+  await refreshedChecklist
+    .getByText('AGENTS.md found', { exact: true })
+    .waitFor()
+  assert.equal(
+    await page
+      .getByText('No AGENTS.md yet (add one to guide Vela)', { exact: true })
+      .count(),
+    0,
+  )
+
   await page.getByRole('button', { name: 'Toggle Inspector' }).click()
   const inspector = page.getByRole('complementary', { name: 'Inspector' })
   await inspector.waitFor()
@@ -3120,6 +3137,15 @@ const m2Pr2Journey = async (page: Page) => {
     .getByText(/✓ Compacted|Nothing to compact|no split point/i)
     .waitFor()
   await themes(page, 'm2-inspector')
+  await refreshedChecklist
+    .getByText('AGENTS.md found', { exact: true })
+    .waitFor()
+  assert.equal(
+    await page
+      .getByText('No AGENTS.md yet (add one to guide Vela)', { exact: true })
+      .count(),
+    0,
+  )
   await inspector.getByRole('button', { name: 'Close inspector' }).click()
   await inspector.waitFor({ state: 'detached' })
 
