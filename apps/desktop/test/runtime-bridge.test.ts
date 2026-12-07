@@ -694,7 +694,7 @@ test('submitDesktopMessage forwards images when steering an active Local run', a
   expect(seenImagesCount).toBeGreaterThan(0)
 })
 
-test('stopDesktopTarget rejects Lark DM/cross-project target and submitDesktopMessage redirects hub input + preserves non-local location', async () => {
+test('stopDesktopTarget rejects Lark DM/cross-project target and submitDesktopMessage prompts Local hub directly + preserves non-local location', async () => {
   const rt = createRuntime({
     ephemeral: true,
     defaultModel: createFauxModel(),
@@ -775,7 +775,7 @@ test('stopDesktopTarget rejects Lark DM/cross-project target and submitDesktopMe
     }),
   ).resolves.toBe(false)
 
-  // Explicit Local hub submission redirects into a new work session instead of prompting the hub.
+  // Explicit Local hub submission prompts the Coordinator hub directly without losing non-local location.
   const receipt = await submitDesktopMessage(
     rt,
     false,
@@ -786,16 +786,15 @@ test('stopDesktopTarget rejects Lark DM/cross-project target and submitDesktopMe
       message: {
         projectId: proj.id,
         sessionId: hub.id,
-        text: 'work prompt',
+        text: 'coordinator prompt',
       },
     },
   )
   expect(receipt.outcome).toBe('posted')
-  expect(receipt.sessionId).toBeDefined()
-  expect(receipt.sessionId).not.toBe(hub.id)
-  const createdWork = await rt.sessions.get(receipt.sessionId!)
-  expect(createdWork?.kind).toBe('work')
-  expect(createdWork?.location).toEqual({
+  expect(receipt.sessionId).toBe(hub.id)
+  const promptedHub = await rt.sessions.get(receipt.sessionId!)
+  expect(promptedHub?.kind).toBe('hub')
+  expect(promptedHub?.location).toEqual({
     environment: 'build',
     cwd: '/worktree',
   })

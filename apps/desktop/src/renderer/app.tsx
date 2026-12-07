@@ -127,13 +127,21 @@ export function App() {
 
   const openProjectPage = useCallback(
     (projectId: string, sessionId?: string) => {
+      const target = snapshot.projects.find((item) => item.id === projectId)
+      const hubId =
+        target?.channel === 'local' ? target.hubSessionId : undefined
+      const isHubSession =
+        sessionId !== undefined &&
+        (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
       navigate({ name: 'project', projectId })
       setPanel((cur) =>
-        sessionId ? { open: true, sessionId } : { open: cur.open },
+        sessionId && !isHubSession
+          ? { open: true, sessionId }
+          : { open: cur.open },
       )
       void loadProject(projectId)
     },
-    [navigate],
+    [navigate, snapshot.projects, snapshot.sessions],
   )
 
   const openQuickChat = useCallback(
@@ -356,7 +364,11 @@ export function App() {
     }))
 
     const sessionItems: CommandPaletteItem[] = Object.values(snapshot.sessions)
-      .filter((item) => item.channel === 'local' || item.topic !== undefined)
+      .filter(
+        (item) =>
+          !item.archived &&
+          (item.channel === 'local' || item.topic !== undefined),
+      )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((item) => {
         const pid = sessionProjectId(item)
@@ -365,7 +377,7 @@ export function App() {
         return {
           id: `session:${item.sessionId}`,
           group: 'Sessions',
-          label: item.task || 'New session',
+          label: item.isHub ? 'Main session' : item.task || 'New session',
           detail: owner
             ? projectName(owner)
             : wsTarget?.workspaceCwd
@@ -433,12 +445,17 @@ export function App() {
             {
               id: 'cmd:toggle-panel',
               group: 'Commands' as const,
-              label: panel.open
-                ? 'Hide Sessions drawer'
-                : 'Show Sessions drawer',
+              label:
+                project?.channel === 'local'
+                  ? panel.open
+                    ? 'Hide Threads drawer'
+                    : 'Show Threads drawer'
+                  : panel.open
+                    ? 'Hide Sessions drawer'
+                    : 'Show Sessions drawer',
               shortcut: `${mod}I`,
               iconKind: 'panel' as const,
-              keywords: 'rail sidebar panel',
+              keywords: 'rail sidebar panel threads',
               onSelect: () => setPanel((cur) => ({ ...cur, open: !cur.open })),
             },
           ]
@@ -499,6 +516,7 @@ export function App() {
     openQuickChat,
     openSession,
     openWorkspace,
+    project?.channel,
     standaloneWorkspaceFor,
   ])
 
@@ -601,6 +619,7 @@ export function App() {
           }
           waiting={waiting}
           panelOpen={hasSessionsRail ? panel.open : undefined}
+          panelKind={project?.channel === 'local' ? 'threads' : 'sessions'}
           workspaceSwitcher={
             view.name === 'quick'
               ? {

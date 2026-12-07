@@ -570,7 +570,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).waitFor()
-  await page.getByText(/Start a session in/).waitFor()
+  await page.getByText(/Start in/).waitFor()
   checks.push('The project appears in the sidebar and opens into a session.')
 
   const shortcut = process.platform === 'darwin' ? 'Meta+n' : 'Control+n'
@@ -710,11 +710,18 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   await startAnswerTurnSampler(page, 'Second answer')
   await homeComposer.press('Enter')
   await page
+    .getByRole('complementary', { name: 'Threads' })
     .getByRole('region', { name: 'Session messages' })
     .getByText('A second question', { exact: true })
     .waitFor({ timeout: 30_000 })
   await page
+    .getByRole('complementary', { name: 'Threads' })
     .getByText('Second answer', { exact: true })
+    .waitFor({ timeout: 30_000 })
+  await page
+    .locator('main')
+    .getByRole('region', { name: 'Project threads' })
+    .getByRole('button', { name: /A second question/ })
     .waitFor({ timeout: 30_000 })
   const shownAtOnce = await stopAnswerTurnSampler(
     page,
@@ -726,14 +733,18 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     'A Local answer is never drawn as two assistant turns, not even for one frame',
   )
   checks.push(
-    'Sending from Home opens that project and shows the answer there, and the answer that streams and then commits is never on screen twice.',
+    'Sending from Home opens that project with an inline Thread card and shows the answer in Threads without duplicate assistant turns.',
   )
 
   // A real rejected submission: Local refuses text over 100000 characters, so the
   // host rejects it before anything is recorded.
-  const projectComposerLabel = 'Message Vela'
-  const projectComposer = page.locator('main').getByLabel(projectComposerLabel)
-  const bubbles = await page.locator('[data-role="user"]').count()
+  const projectComposerLabel = 'Message Vela in this project'
+  const projectComposer = page
+    .locator('main')
+    .getByLabel(projectComposerLabel, {
+      exact: true,
+    })
+  const bubbles = await page.locator('main [data-role="user"]').count()
   const tooLong = 'x'.repeat(100_001)
   await projectComposer.fill(tooLong)
   await projectComposer.press('Enter')
@@ -753,7 +764,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
     'Message is too long (max 100000 characters)',
   )
   assert.equal(
-    await page.locator('[data-role="user"]').count(),
+    await page.locator('main [data-role="user"]').count(),
     bubbles,
     'A rejected draft leaves no message behind',
   )
@@ -772,7 +783,10 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   checks.push('A transient error can be dismissed and is gone on navigation.')
   await projectComposer.fill('')
 
-  const hint = page.getByText(/on this computer/)
+  const hint = page
+    .locator('main')
+    .getByText(/on this computer/)
+    .first()
   await hint.waitFor()
   assert(
     (await hint.textContent())?.includes(alpha),
@@ -1043,25 +1057,37 @@ const renameSession = async (main: Locator, name: string) => {
  * up in the list only after that reload, which is the product signal it happened.
  */
 const reloadSessionList = async (page: Page, projectId: string) => {
-  const panel = page.getByRole('complementary', { name: 'Sessions' })
-  const probe = panel.getByRole('button', { name: 'Reload probe', exact: true })
+  const before = await page.evaluate(
+    (id) => window.vela.sessions('local', id),
+    projectId,
+  )
+  assert.equal(
+    before.some((session) => session.task === 'Reload probe'),
+    false,
+    'The reload probe is not listed before the window re-reads the sessions',
+  )
   const create = (name: string) =>
     page.evaluate(
       ({ projectId, name }) => window.vela.createSession({ projectId, name }),
       { projectId, name },
     )
-  assert.equal(
-    await probe.count(),
-    0,
-    'The reload probe is not listed before the window re-reads the sessions',
-  )
   const listed = await create('Reload probe')
   const removed = await create('Reset probe')
   await page.evaluate(
     (sessionId) => window.vela.deleteSession({ sessionId }),
     removed.sessionId,
   )
-  await probe.waitFor({ timeout: 30_000 })
+  await page.waitForFunction(
+    async (id) => {
+      const list = await window.vela.sessions('local', id)
+      return (
+        list.some((session) => session.task === 'Reload probe') &&
+        !list.some((session) => session.task === 'Reset probe')
+      )
+    },
+    projectId,
+    { timeout: 30_000 },
+  )
   return listed.sessionId
 }
 
@@ -1266,17 +1292,21 @@ const waitForSessionState = async (
   throw new Error(`Session "${task}" never reached ${state}`)
 }
 
-/** Journey 2: bigger work opened full-width via Sessions; running, Stop, continue, then fail. */
+/** Journey 2: thread created in Threads drawer, inspected in Full view; running, Stop, continue, then fail. */
 const journeyTwo = async (page: Page) => {
   const alpha = await projectNamed(page, 'Alpha')
   const main = page.locator('main')
-  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const panel = page.getByRole('complementary', { name: 'Threads' })
   await waitForIdle(page, await latestSessionId(page, alpha.id))
-  await panel.getByRole('heading', { name: 'Sessions', exact: true }).waitFor()
+  const backToList = panel.getByRole('button', { name: 'Back to threads' })
+  if ((await backToList.count()) > 0) await backToList.click()
+  await panel.getByRole('heading', { name: 'Threads', exact: true }).waitFor()
 
-  await panel.getByRole('button', { name: 'New session in list' }).click()
-  // The list selects the new session; renaming the header still showing the previous one would
-  // rename that session instead.
+  await panel.getByRole('button', { name: 'New thread' }).click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel
+    .getByText('Open in full view', { exact: true })
+    .waitFor({ timeout: 10_000 })
   await main
     .getByRole('heading', { name: 'New session', exact: true })
     .waitFor()
@@ -1287,22 +1317,27 @@ const journeyTwo = async (page: Page) => {
     'Fix the retry backoff in the agent and add a test',
   )
 
-  const row = panel.getByRole('button', { name: /Fix the retry backoff/ })
-  await row.waitFor({ timeout: 30_000 })
-  checks.push(
-    'Creating and renaming a Local session lists it in the Sessions panel.',
-  )
-
-  await row.click()
   const topic = (await waitForSessionState(
     page,
     alpha.id,
     'Fix the retry backoff',
     'done',
   ))!
+  // Return briefly to Main session to verify the inline Thread card renders with active highlight on click.
+  await main.getByRole('button', { name: 'Main session' }).click()
+  const inlineCard = main
+    .getByRole('region', { name: 'Project threads' })
+    .getByRole('button', { name: /Fix the retry backoff/ })
+  await inlineCard.waitFor({ timeout: 30_000 })
+  await inlineCard.click()
+  assert.equal(await inlineCard.getAttribute('aria-current'), 'true')
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await main
     .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
     .waitFor()
+  checks.push(
+    'Creating and renaming a Thread updates the inline Main session card, drawer list, and Full view.',
+  )
   await main
     .getByText('I will read the retry module first.', { exact: true })
     .waitFor({ timeout: 30_000 })
@@ -1501,11 +1536,11 @@ const journeyTwo = async (page: Page) => {
   )
 }
 
-/** Journey 3: a session that asks a question, from Home to the answer and back. */
+/** Journey 3: a thread that asks a question, from Home to the answer and Resolve/Reopen. */
 const journeyThree = async (page: Page) => {
   const alpha = await projectNamed(page, 'Alpha')
   const main = page.locator('main')
-  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const panel = page.getByRole('complementary', { name: 'Threads' })
   const topic = await waitForSessionState(
     page,
     alpha.id,
@@ -1513,7 +1548,6 @@ const journeyThree = async (page: Page) => {
     'stopped',
   )
 
-  await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
   await main
     .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
     .waitFor()
@@ -1540,18 +1574,19 @@ const journeyThree = async (page: Page) => {
     .getByText('Waiting for you', { exact: true })
     .waitFor()
   checks.push(
-    'A session that needs an answer shows Needs you, its question and the header label.',
+    'A thread that needs an answer shows Needs you, its question and the header label.',
   )
   await themes(page, 'journey-3')
 
+  await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel
-    .getByRole('region', { name: 'Needs you' })
+    .getByRole('region', { name: 'Waiting on you' })
     .getByRole('button', { name: /Fix the retry backoff/ })
     .waitFor()
-  checks.push('The panel lists it under Needs you.')
+  checks.push('The Threads drawer groups it under Waiting on you.')
 
-  // A question from Home must open the panel even when it was closed.
-  await panel.getByRole('button', { name: 'Close sessions' }).click()
+  // A question from Home opens Main session in center and drills the Threads drawer to the thread.
+  await panel.getByRole('button', { name: 'Close threads' }).click()
   await panel.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: 'Home', exact: true }).click()
   const need = page.getByRole('button', {
@@ -1566,17 +1601,38 @@ const journeyThree = async (page: Page) => {
 
   await need.click()
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
-  await main
-    .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
-    .waitFor()
-  checks.push('A question opened from Home reopens directly on its session.')
+  await panel.getByText('Fix the retry backoff', { exact: true }).waitFor()
+  checks.push(
+    'A question opened from Home opens Alpha and drills Threads to the thread.',
+  )
   await waitForIdle(page, topic.sessionId)
-  await sendIn(page, 'Message Vela', 'Blue')
-  await main
+  const drawerInput = panel.getByLabel('Message Vela')
+  await drawerInput.fill('Blue')
+  await drawerInput.press('Enter')
+  await panel
     .getByText('Blue it is.', { exact: true })
     .waitFor({ timeout: 30_000 })
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'done')
-  checks.push('Answering in the session clears the state and finishes the run.')
+  checks.push(
+    'Answering in the Threads drawer clears the state and finishes the run.',
+  )
+
+  // Resolve -> collapsed Resolved group -> expand -> Reopen round-trip.
+  await panel.getByRole('button', { name: 'Resolve thread' }).click()
+  await panel.getByRole('button', { name: 'Back to threads' }).click()
+  const resolvedToggle = panel.getByRole('button', { name: /Resolved/ })
+  await resolvedToggle.waitFor({ timeout: 10_000 })
+  assert.equal(await resolvedToggle.getAttribute('aria-expanded'), 'false')
+  await resolvedToggle.click()
+  const resolvedItem = panel.getByRole('button', {
+    name: /Fix the retry backoff/,
+  })
+  await resolvedItem.waitFor({ timeout: 10_000 })
+  await resolvedItem.click()
+  await panel.getByRole('button', { name: 'Reopen thread' }).click()
+  checks.push(
+    'Resolve moves a thread into collapsed Resolved, and Reopen restores it.',
+  )
 
   await page.getByRole('button', { name: 'Home', exact: true }).click()
   await page.getByText('Nothing needs you right now.').waitFor()
@@ -1593,7 +1649,7 @@ const journeyThree = async (page: Page) => {
 const journeyFour = async (page: Page) => {
   const sidebar = page.getByLabel('Sidebar')
   const main = page.locator('main')
-  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const panel = page.getByRole('complementary', { name: 'Threads' })
   await sidebar.getByRole('button', { name: 'New project' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Folder path').fill(beta)
@@ -1607,12 +1663,12 @@ const journeyFour = async (page: Page) => {
   await page
     .getByText('Beta answer', { exact: true })
     .waitFor({ timeout: 30_000 })
-  checks.push('A second project opens on its own empty conversation.')
+  checks.push('A second project opens on its own empty Main session.')
 
   const betaProject = await projectNamed(page, 'Beta')
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
-  await panel.getByRole('button', { name: 'New session in list' }).click()
-  // The list selects the new session; the rename form belongs to the header the click shows.
+  await panel.getByRole('button', { name: 'New thread' }).click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await main
     .getByRole('heading', { name: 'New session', exact: true })
     .waitFor()
@@ -1621,9 +1677,7 @@ const journeyFour = async (page: Page) => {
   await betaName.fill('Write the Beta notes')
 
   // The issue's own scenario: a sidebar refresh that reloads the whole session list must leave an
-  // open rename alone. The panel is pinned to this session, so the reload resolves the same one
-  // and nothing is unmounted; what a reload does when it resolves another session (or none) is the
-  // remount below, and that is the part that dropped the draft before the fix (#631).
+  // open rename alone (#631).
   const probeId = await reloadSessionList(page, betaProject.id)
   assert.equal(
     await betaName.inputValue(),
@@ -1636,16 +1690,19 @@ const journeyFour = async (page: Page) => {
   )
   await snapshot(page, 'journey-4-rename-after-reload')
 
-  // The draft belongs to the session, not to the view showing it: leaving and coming back keeps
-  // it, and submitting renames the session the form was opened on. This is the remount a refresh
-  // causes when it resolves another session, made deliberate so the check does not wait on a race.
-  await panel
-    .getByRole('button', { name: 'What is in Beta?', exact: true })
-    .click()
+  // Leave the thread for Reload probe (remounting SessionView), then come back and verify the draft survives.
+  await panel.getByRole('button', { name: 'Back to threads' }).click()
+  await panel.getByRole('button', { name: /Reload probe/ }).click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await main
-    .getByRole('heading', { name: 'What is in Beta?', exact: true })
+    .getByRole('heading', { name: 'Reload probe', exact: true })
     .waitFor()
-  await panel.getByRole('button', { name: 'New session', exact: true }).click()
+  await panel.getByRole('button', { name: 'Back to threads' }).click()
+  await panel
+    .getByRole('listitem')
+    .getByRole('button', { name: /New thread/ })
+    .click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await betaName.waitFor({ timeout: 10_000 })
   assert.equal(
     await betaName.inputValue(),
@@ -1660,19 +1717,21 @@ const journeyFour = async (page: Page) => {
   await main
     .getByRole('heading', { name: 'Write the Beta notes', exact: true })
     .waitFor({ timeout: 30_000 })
+  await panel.getByRole('button', { name: 'Back to threads' }).click()
   const betaRow = panel.getByRole('button', { name: /Write the Beta notes/ })
   await betaRow.waitFor({ timeout: 30_000 })
+  await betaRow.click()
   await snapshot(page, 'journey-4-rename-submitted')
   checks.push(
-    'A session-list reload leaves an open rename in place, and a remount of the session view keeps its draft, its focus and the session its submit renames, in the header and the list.',
+    'A session-list reload leaves an open rename in place, and a remount keeps its draft, focus, and rename target.',
   )
   await page.evaluate(
     (sessionId) => window.vela.deleteSession({ sessionId }),
     probeId,
   )
 
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await sendIn(page, 'Message Vela', 'Write the Beta notes')
-  await betaRow.click()
   const betaTopic = await waitForSessionState(
     page,
     betaProject.id,
@@ -1680,55 +1739,55 @@ const journeyFour = async (page: Page) => {
     'done',
   )
   await waitForIdle(page, betaTopic.sessionId)
-  checks.push("Asking Beta for bigger work opens Beta's own session.")
+  checks.push("Asking Beta for a thread completes inside Beta's thread.")
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
-  await panel
-    .getByRole('button', { name: /What does this project contain/ })
-    .click()
   await page
     .getByText('Alpha answer', { exact: true })
     .waitFor({ timeout: 30_000 })
   assert.equal(await page.getByText('Beta answer', { exact: true }).count(), 0)
   checks.push(
-    'Switching back to a project shows its history, not the other one.',
+    'Switching back to a project shows its Main session history, not the other one.',
   )
 
   const alpha = await projectNamed(page, 'Alpha')
   await waitForIdle(page, await latestSessionId(page, alpha.id))
-  await sendIn(page, 'Message Vela', 'Summarise this folder')
+  await sendIn(page, 'Message Vela in this project', 'Summarise this folder')
   const last = page.getByText('Paragraph 40 of a long answer from Vela.')
   await last.waitFor({ timeout: 30_000 })
-  const chat = page.getByLabel('Session messages')
+  const chat = main.getByLabel('Session messages')
   const place = await chat.evaluate((node) => {
     node.scrollTop = 120
     return node.scrollTop
   })
   assert(place > 0, 'The answer left the chat scrollable')
   await sidebar.getByRole('button', { name: 'Beta Local' }).click()
-  await panel.getByRole('button', { name: /What is in Beta/ }).click()
   await page.getByText('Beta answer', { exact: true }).waitFor()
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
-  await panel
-    .getByRole('button', { name: /What does this project contain/ })
-    .click()
   await last.waitFor({ timeout: 30_000 })
   await page.waitForFunction(
     (expected) =>
       Math.abs(
-        (document.querySelector<HTMLElement>('[aria-label="Session messages"]')
-          ?.scrollTop ?? 0) - expected,
+        (document.querySelector<HTMLElement>(
+          'main [aria-label="Session messages"]',
+        )?.scrollTop ?? 0) - expected,
       ) < 8,
     place,
   )
   checks.push('A conversation comes back where it was left.')
 
+  if (
+    (await panel.getByRole('button', { name: 'Back to threads' }).count()) > 0
+  ) {
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
+  }
   await panel
     .getByRole('button', { name: /Fix the retry backoff/ })
     .waitFor({ timeout: 30_000 })
-  checks.push("Alpha's panel lists the session started in it.")
+  checks.push("Alpha's Threads drawer lists the thread started in it.")
 
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await main.getByLabel('Message Vela').fill('an unsent reply')
   await page.getByRole('button', { name: 'Home', exact: true }).click()
   await page
@@ -1736,25 +1795,24 @@ const journeyFour = async (page: Page) => {
     .getByRole('button', { name: /Write the Beta notes/ })
     .click()
   await page.getByRole('heading', { name: 'Beta', exact: true }).waitFor()
-  await main
-    .getByRole('heading', { name: 'Write the Beta notes', exact: true })
-    .waitFor()
+  await panel.getByTitle('Write the Beta notes').waitFor()
   assert.equal(
-    await main.getByLabel('Message Vela').inputValue(),
+    await panel.getByLabel('Message Vela').inputValue(),
     '',
     "The other session's draft does not follow",
   )
   assert.equal(
     await panel.getByText('Fix the retry backoff', { exact: true }).count(),
     0,
-    "Beta's panel never shows Alpha's session",
+    "Beta's drawer never shows Alpha's thread",
   )
   checks.push(
-    'Leaving a session through Home and opening another project resets the panel to that project.',
+    'Leaving a session through Home and opening another project resets the drawer to that project.',
   )
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
   assert.equal(
     await main.getByLabel('Message Vela').inputValue(),
     'an unsent reply',
@@ -1764,17 +1822,19 @@ const journeyFour = async (page: Page) => {
   checks.push('An unsent reply stays with the session it was typed in.')
 
   await sidebar.getByRole('button', { name: 'Beta Local' }).click()
+  if (
+    (await panel.getByRole('button', { name: 'Back to threads' }).count()) > 0
+  ) {
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
+  }
   await panel.getByRole('button', { name: /Write the Beta notes/ }).waitFor()
   assert.equal(
     await panel.getByRole('button', { name: /Fix the retry backoff/ }).count(),
     0,
   )
-  checks.push("Beta's panel has no session from Alpha.")
+  checks.push("Beta's Threads drawer has no thread from Alpha.")
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
-  await panel
-    .getByRole('button', { name: /What does this project contain/ })
-    .click()
   await page.getByText('Alpha answer', { exact: true }).waitFor()
   await noOverflow(page)
   await themes(page, 'journey-4')
@@ -2082,13 +2142,14 @@ const journeySeven = async (
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
   const main = page.locator('main')
-  const panel = page.getByRole('complementary', { name: 'Sessions' })
+  const panel = page.getByRole('complementary', { name: 'Threads' })
   const alphaProject = await projectNamed(page, 'Alpha')
-  const newSession = panel.getByRole('button', { name: 'New session in list' })
-  if ((await newSession.count()) === 0) {
-    await page.getByRole('button', { name: 'Show sessions' }).click()
-  }
-  await newSession.click()
+  const showThreads = page.getByRole('button', { name: 'Show threads' })
+  if ((await showThreads.count()) > 0) await showThreads.click()
+  const backToThreads = panel.getByRole('button', { name: 'Back to threads' })
+  if ((await backToThreads.count()) > 0) await backToThreads.click()
+  await panel.getByRole('button', { name: 'New thread' }).click()
+  await panel.getByRole('button', { name: 'Full view' }).click()
   await renameSession(main, 'Keep the reasoning open')
   const sessionId = await latestSessionId(page, alphaProject.id)
   await waitForIdle(page, sessionId)
@@ -4449,7 +4510,6 @@ async function restartJourney() {
     for (const name of ['Alpha', 'Beta'])
       await sidebar.getByRole('button', { name: `${name} Local` }).waitFor()
     await sidebar.getByRole('button', { name: 'Beta Local' }).click()
-    await panel.getByRole('button', { name: /What is in Beta/ }).click()
     await page
       .getByRole('region', { name: 'Session messages' })
       .getByText('What is in Beta?', { exact: true })

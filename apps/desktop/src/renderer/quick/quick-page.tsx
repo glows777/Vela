@@ -85,9 +85,6 @@ export function QuickChatPage({
               ? `Start a conversation in ${workspaceDisplayName(workspaceCwd)}.`
               : 'Start a quick conversation with Vela.'
           }
-          onSessionCreated={(sessionId) =>
-            onPanel({ open: panel.open, sessionId })
-          }
           onDeleted={() => onPanel({ open: panel.open })}
           onUpdateKey={onUpdateKey}
         />

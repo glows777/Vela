@@ -6,6 +6,12 @@
   min-width: 0;
 }
 
+.threadCards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .chat {
   display: flex;
   flex: 1;

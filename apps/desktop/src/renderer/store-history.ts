@@ -7,11 +7,11 @@ const larkCursors = new Map<string, string>()
 const exhaustedLarkSessions = new Set<string>()
 const localHistoryGen = new Map<string, number>()
 
-export function getLocalHistoryGeneration(sessionId: string): number {
+function getLocalHistoryGeneration(sessionId: string): number {
   return localHistoryGen.get(sessionId) ?? 0
 }
 
-export function bumpLocalHistoryGeneration(sessionId: string): number {
+function bumpLocalHistoryGeneration(sessionId: string): number {
   const next = getLocalHistoryGeneration(sessionId) + 1
   localHistoryGen.set(sessionId, next)
   return next
@@ -170,7 +170,96 @@ export async function readLarkTopicHistory(params: {
   }
 }
 
-export async function readLocalHistoryPages(
+export function createLocalHistoryController(deps: {
+  hasMessages: (sessionId: string) => boolean
+  onMerge: (sessionId: string, incoming: Message[]) => void
+  onReplace: (
+    sessionId: string,
+    incoming: Message[],
+    liveSinceReadStart?: ReadonlySet<string>,
+  ) => void
+  report: (place: string, message: string) => void
+}) {
+  const complete = new Set<string>()
+  const loading = new Map<string, Promise<boolean>>()
+  const activeReadLiveIds = new Map<string, Set<string>>()
+
+  const readLocalHistory = async (
+    place: string,
+    sessionId: string,
+    firstOnly: boolean,
+  ) => {
+    const generation = getLocalHistoryGeneration(sessionId)
+    const readLive = firstOnly ? undefined : new Set<string>()
+    if (readLive) activeReadLiveIds.set(sessionId, readLive)
+    try {
+      const incoming = await readLocalHistoryPages(sessionId, firstOnly)
+      if (getLocalHistoryGeneration(sessionId) !== generation) return false
+      if (firstOnly) deps.onMerge(sessionId, incoming)
+      else deps.onReplace(sessionId, incoming, readLive)
+      return true
+    } catch (cause) {
+      deps.report(place, errorMessage(cause))
+      return false
+    } finally {
+      if (readLive && activeReadLiveIds.get(sessionId) === readLive) {
+        activeReadLiveIds.delete(sessionId)
+      }
+    }
+  }
+
+  return {
+    noteLive(sessionId: string, incoming: Message[]) {
+      const liveSet = activeReadLiveIds.get(sessionId)
+      if (!liveSet) return
+      for (const message of incoming) {
+        if (!message.id.startsWith('pending:')) liveSet.add(message.id)
+      }
+    },
+    markComplete(sessionId: string) {
+      complete.add(sessionId)
+    },
+    deleteComplete(sessionId: string) {
+      complete.delete(sessionId)
+    },
+    clearSession(sessionId: string) {
+      bumpLocalHistoryGeneration(sessionId)
+      complete.delete(sessionId)
+      loading.delete(sessionId)
+    },
+    invalidateAll(extraIds: readonly string[]) {
+      const ids = new Set<string>([...extraIds, ...complete, ...loading.keys()])
+      for (const sessionId of ids) bumpLocalHistoryGeneration(sessionId)
+      complete.clear()
+      loading.clear()
+    },
+    async load(place: string, sessionId: string, firstOnly = false) {
+      const key = sessionId
+      const ready = () =>
+        firstOnly ? deps.hasMessages(sessionId) : complete.has(key)
+      while (!ready()) {
+        const pending = loading.get(key)
+        if (pending) {
+          if (firstOnly) return
+          await pending
+          continue
+        }
+        const read = readLocalHistory(place, sessionId, firstOnly)
+          .then((done) => {
+            if (done && !firstOnly) complete.add(key)
+            return done
+          })
+          .finally(() => {
+            if (loading.get(key) === read) loading.delete(key)
+          })
+        loading.set(key, read)
+        if (!(await read) || firstOnly) return
+      }
+    },
+  }
+}
+
+async function readLocalHistoryPages(
   sessionId: string,
   firstOnly: boolean,
 ): Promise<Message[]> {

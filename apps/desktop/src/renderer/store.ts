@@ -13,12 +13,10 @@ import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
 import { applyStreamEvent } from './session/stream-state.ts'
 import {
-  bumpLocalHistoryGeneration,
   clearLarkCursors,
-  getLocalHistoryGeneration,
+  createLocalHistoryController,
   readLarkGroupHistory,
   readLarkTopicHistory,
-  readLocalHistoryPages,
 } from './store-history.ts'
 import {
   applyChannelEventState,
@@ -49,8 +47,6 @@ let snapshot = initialSnapshot
 const listeners = new Set<() => void>()
 let starting: Promise<void> | undefined
 const attempts = new Map<string, LiveFailure>()
-const complete = new Set<string>()
-const loading = new Map<string, Promise<boolean>>()
 
 const publish = (change: Partial<Snapshot>) => {
   if (change.settings) applyTheme(change.settings.theme)
@@ -96,19 +92,12 @@ const subscribe = (listener: () => void) => {
 export const useStore = () => useSyncExternalStore(subscribe, current)
 export { errorMessage } from './errors.ts'
 
-const activeReadLiveIds = new Map<string, Set<string>>()
-
 function mergeMessages(
   sessionId: string,
   incoming: Message[],
   handedOver?: Snapshot['streams'],
 ) {
-  const liveSet = activeReadLiveIds.get(sessionId)
-  if (liveSet) {
-    for (const message of incoming) {
-      if (!message.id.startsWith('pending:')) liveSet.add(message.id)
-    }
-  }
+  localHistory.noteLive(sessionId, incoming)
   const existingList = snapshot.messages[sessionId] ?? []
   if (incoming.length === 0) {
     if (snapshot.messages[sessionId] === undefined) {
@@ -154,83 +143,29 @@ function mergeSessions(sessions: Session[]) {
   })
 }
 
+const localHistory = createLocalHistoryController({
+  hasMessages: (sessionId) => (snapshot.messages[sessionId] ?? []).length > 0,
+  onMerge: (sessionId, incoming) => mergeMessages(sessionId, incoming),
+  onReplace: replaceMessages,
+  report: (place, message) => pageError(place)(message),
+})
+
 const clearLocalSessionState = (sessionId: string) => {
-  bumpLocalHistoryGeneration(sessionId)
-  complete.delete(sessionId)
-  loading.delete(sessionId)
+  localHistory.clearSession(sessionId)
 }
 
 const invalidateAllLocalHistory = () => {
-  const ids = new Set<string>([
+  localHistory.invalidateAll([
     ...Object.keys(snapshot.messages),
-    ...complete,
-    ...loading.keys(),
     ...(visibleLocalSession ? [visibleLocalSession.sessionId] : []),
   ])
-  for (const sessionId of ids) {
-    bumpLocalHistoryGeneration(sessionId)
-  }
-  complete.clear()
-  loading.clear()
 }
 
-/** One forward page walk for Local/Quick Chat history. */
-async function readLocalHistory(
-  place: string,
-  sessionId: string,
-  firstOnly: boolean,
-) {
-  const report = pageError(place)
-  const generation = getLocalHistoryGeneration(sessionId)
-  const readLive = firstOnly ? undefined : new Set<string>()
-  if (readLive) activeReadLiveIds.set(sessionId, readLive)
-  try {
-    const incoming = await readLocalHistoryPages(sessionId, firstOnly)
-    if (getLocalHistoryGeneration(sessionId) !== generation) {
-      return false
-    }
-    if (firstOnly) mergeMessages(sessionId, incoming)
-    else replaceMessages(sessionId, incoming, readLive)
-    return true
-  } catch (cause) {
-    report(errorMessage(cause))
-    return false
-  } finally {
-    if (readLive && activeReadLiveIds.get(sessionId) === readLive) {
-      activeReadLiveIds.delete(sessionId)
-    }
-  }
-}
-
-async function loadLocalMessages(
+const loadLocalMessages = (
   place: string,
   sessionId: string,
   firstOnly = false,
-) {
-  const key = sessionId
-  const ready = () =>
-    firstOnly
-      ? (snapshot.messages[sessionId] ?? []).length > 0
-      : complete.has(key)
-  while (!ready()) {
-    const pending = loading.get(key)
-    if (pending) {
-      if (firstOnly) return
-      await pending
-      continue
-    }
-    const read = readLocalHistory(place, sessionId, firstOnly)
-      .then((done) => {
-        if (done && !firstOnly) complete.add(key)
-        return done
-      })
-      .finally(() => {
-        if (loading.get(key) === read) loading.delete(key)
-      })
-    loading.set(key, read)
-    if (!(await read) || firstOnly) return
-  }
-}
+) => localHistory.load(place, sessionId, firstOnly)
 
 const reconcileLark = (
   sessionId: string,
@@ -315,10 +250,10 @@ export async function loadQuickChats() {
   }
 }
 
-/** Reads a project's sessions and initial history. */
+/** Reads a project's sessions, ensures a Local hub session exists, and loads initial history. */
 export async function loadProject(projectId: string) {
   const report = pageError(`project:${projectId}`)
-  const project = snapshot.projects.find((item) => item.id === projectId)
+  let project = snapshot.projects.find((item) => item.id === projectId)
   if (!project) return
   if (project.channel === 'lark') {
     if (snapshot.connections.lark?.connected !== true) return
@@ -333,14 +268,25 @@ export async function loadProject(projectId: string) {
     return
   }
   try {
+    if (!project.hubSessionId) {
+      const ensured = await vela.ensureProjectHub({ projectId })
+      if (ensured) {
+        project = ensured
+        publish({
+          projects: snapshot.projects.map((p) =>
+            p.id === projectId ? ensured : p,
+          ),
+        })
+      }
+    }
     const sessions = await vela.sessions('local', projectId)
     mergeSessions(sessions)
-    const latest = [...sessions].sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt),
-    )[0]
-    if (latest) {
+    const hubId =
+      project.hubSessionId ?? sessions.find((s) => s.isHub)?.sessionId
+    if (hubId) await loadLocalMessages(`project:${projectId}`, hubId)
+    const latest = sessions.find((s) => !s.isHub && !s.archived)
+    if (latest)
       await loadLocalMessages(`project:${projectId}`, latest.sessionId)
-    }
   } catch (cause) {
     report(errorMessage(cause))
   }
@@ -457,7 +403,7 @@ export async function createSession(
       ? { projectId, name: opts }
       : { projectId, ...opts }
   const created = await vela.createSession(input)
-  complete.add(created.sessionId)
+  localHistory.markComplete(created.sessionId)
   publish({
     sessions: { ...snapshot.sessions, [created.sessionId]: created },
     messages: {
@@ -475,6 +421,15 @@ export async function renameSession(
   const renamed = await vela.renameSession({ sessionId, name })
   if (renamed) mergeSessions([renamed])
   return renamed
+}
+
+export async function setSessionArchived(
+  sessionId: string,
+  archived: boolean,
+): Promise<Session | undefined> {
+  const updated = await vela.setSessionArchived({ sessionId, archived })
+  if (updated) mergeSessions([updated])
+  return updated
 }
 
 export async function deleteSession(
@@ -509,7 +464,7 @@ function sendLocal(
     getSnapshot: () => snapshot,
     publish,
     mergeMessages,
-    onUnknown: (sid) => complete.delete(sid),
+    onUnknown: (sid) => localHistory.deleteComplete(sid),
     submit: vela.submit,
     report,
     formatError: errorMessage,
