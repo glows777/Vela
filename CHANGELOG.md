@@ -17,10 +17,6 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - **Desktop command palette, global shortcuts, native context menus, resizable sessions drawer, and v0.10 sidebar chrome.** Added a full-keyboard `⌘K`/`Ctrl+K` command palette across projects, sessions, commands, and themes, global shortcuts (`⌘,`, `⌘I`, `⌘N`), main-process `Menu.buildFromTemplate` context menus, a responsive draggable right sessions drawer (`464px`/`380px`, `340–620px` persisted width), and the updated left sidebar chrome (`Search… ⌘K` trigger, `+` quick-new action, and compact `Lark · on/off` footer linking to `Settings › Lark`). ([#688](https://github.com/glows777/Vela/issues/688))
 - Explicit Local Projects get a coordinator. Open an existing project with `projects.ensureHub`, resolve or reopen its threads with `sessions.setArchived`, and replay `thread_updated` events on the coordinator. Thread summaries include an active-branch message preview. ([#685](https://github.com/glows777/Vela/issues/685))
 
-### Fixed
-
-- **A fresh Lark step that repeats a committed answer is visible on its first chunk.** `message_committed` frames now name the assistant text they commit, and the desktop reducer trims exactly that block from the live buffer. The previous render-time text-equality rule is gone, so a new step is never hidden while the committed duplicate remains suppressed. ([#625](https://github.com/glows777/Vela/issues/625), [#687](https://github.com/glows777/Vela/issues/687))
-
 ### Breaking Changes
 
 - Daemon clients and servers now use protocol v5. Normal startup replaces a v4 daemon at the same socket. For a manually managed daemon, update the client and daemon together, then run `vela daemon stop` and `vela daemon start` with the same agent directory. Existing v0.9 databases remain on schema version 1.

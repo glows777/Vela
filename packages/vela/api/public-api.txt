@@ -949,7 +949,6 @@
       usage?: ProviderUsage
       customType?: string
       display?: boolean
-      deltaSeq?: number
       }
       | {
       type: 'tool_started'

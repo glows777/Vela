@@ -246,25 +246,6 @@ test('connectRuntime performs full RPC, event/delta streaming, blobs Uint8Array,
   expect(new Set(sessionDeltas.map((delta) => delta.seq)).size).toBe(
     sessionDeltas.length,
   )
-  // The daemon forwards the published event, so a subscriber must see the live-only step cursor
-  // that Desktop's watermark relies on.
-  const committedEvent = events.find(
-    (event) =>
-      event.sessionId === session.id &&
-      event.type === 'message_committed' &&
-      event.message.role === 'assistant',
-  )
-  expect(committedEvent?.type).toBe('message_committed')
-  expect(
-    committedEvent?.type === 'message_committed' && committedEvent.deltaSeq,
-  ).toBeGreaterThan(0)
-  expect(
-    sessionDeltas.some(
-      (delta) =>
-        committedEvent?.type === 'message_committed' &&
-        delta.seq === committedEvent.deltaSeq,
-    ),
-  ).toBe(true)
 
   unsubEvents()
   unsubDeltas()
