@@ -63,6 +63,7 @@ export function toDesktopMessage(
     role: msg.role,
     text: msg.text,
     createdAt: msg.createdAt,
+    ...(msg.runId ? { runId: msg.runId } : {}),
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),
     ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),

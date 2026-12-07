@@ -1163,3 +1163,81 @@ test('a Lark history refresh strips a committed tail only when the read brought 
   ])
   expect(arrived.streams?.[sessionId]?.text).toBe('I checked the setting.')
 })
+
+test('a Lark row that lands before its commit frame is not drawn live twice', () => {
+  const sessionId = 'lark-race'
+  const row: Message = {
+    id: 'lk-race-1',
+    sessionId,
+    role: 'assistant',
+    runId: 'r-race',
+    text: 'Group answer after cancel.',
+    createdAt: '2026-12-07T06:13:51.449Z',
+  }
+  const commit = (streams: Record<string, LiveStreamState>) =>
+    applyStreamEvent({
+      streams,
+      messages: {},
+      channel: 'lark',
+      event: {
+        type: 'message_committed',
+        sessionId,
+        runId: 'r-race',
+        messageId: 'lk-race-1',
+        role: 'assistant',
+        text: 'Group answer after cancel.',
+      },
+    })
+
+  // The group's history read lands the committed row before the commit frame reaches the window.
+  // The live copy is that same step, so the page must draw the row alone.
+  const streamed = applyStreamEvent({
+    streams: {},
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'text_delta',
+      sessionId,
+      runId: 'r-race',
+      delta: 'Group answer after cancel.',
+    },
+  })
+  expect(streamed.streams[sessionId]?.text).toBe('Group answer after cancel.')
+  expect(visibleStream(streamed.streams, sessionId, [row])?.text).toBe('')
+
+  // The commit frame then trims the live copy.
+  const committed = commit(streamed.streams)
+  expect(committed.streams[sessionId]?.text).toBe('')
+
+  // A step streamed after a commit is fresh, even when it repeats the committed words (#625).
+  const fresh = applyStreamEvent({
+    streams: committed.streams,
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'text_delta',
+      sessionId,
+      runId: 'r-race',
+      delta: 'Group answer after cancel.',
+    },
+  })
+  expect(visibleStream(fresh.streams, sessionId, [row])?.text).toBe(
+    'Group answer after cancel.',
+  )
+
+  // A different run's identical row says nothing about this step.
+  const otherRun = applyStreamEvent({
+    streams: {},
+    messages: {},
+    channel: 'lark',
+    event: {
+      type: 'text_delta',
+      sessionId,
+      runId: 'r-next',
+      delta: 'Group answer after cancel.',
+    },
+  })
+  expect(visibleStream(otherRun.streams, sessionId, [row])?.text).toBe(
+    'Group answer after cancel.',
+  )
+})

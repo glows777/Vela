@@ -82,6 +82,8 @@ export type Message = {
   role: 'user' | 'assistant' | 'system'
   text: string
   createdAt: string
+  /** Runtime run that produced this row, when the host recorded one. */
+  runId?: string
   /** Who wrote it in a Lark group; absent in a Local session. */
   senderName?: string
   /** True when the bot posted a prompt from this desktop app into Lark. */
