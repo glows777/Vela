@@ -58,13 +58,6 @@ export function wireRuntimeToolInterception(params: {
         }
         nextInput = extDecision.input
         if (extDecision.approval) {
-          if (prepared.boundChannel && !toolApprovalCheck) {
-            return {
-              input: nextInput,
-              block: true,
-              reason: `Tool approval required (${extDecision.approval.summary}), which is unavailable in ${prepared.boundChannel} sessions`,
-            }
-          }
           approval = {
             required: true,
             summary: extDecision.approval.summary,

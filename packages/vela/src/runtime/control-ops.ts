@@ -15,6 +15,7 @@ import {
 import type { RuntimeEventBus } from './event-bus.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
+import { normalizeWaitForInput, type WaitForInput } from './wait-for-input.ts'
 import { resolveOutboxTargetInDb } from './worker.ts'
 
 const MAX_HANDOFF_DEPTH = 3
@@ -607,10 +608,9 @@ export function sendProjectSessionMessage(
 
 export function recordWaitForInput(
   ctx: Pick<ControlOpsContext, 'db' | 'eventBus'>,
-  input: { sessionId: string; runId: string; reason: string },
+  input: WaitForInput & { sessionId: string; runId: string },
 ): { approvalId: string; reason: string; instruction: string } {
-  const reason = input.reason.trim()
-  if (!reason) throw new Error('reason must not be empty')
+  const normalized = normalizeWaitForInput(input)
   const session = new SessionStoreControl(ctx.db).get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
   const approval = createApprovalRequest(ctx.db, ctx.eventBus, {
@@ -620,12 +620,12 @@ export function recordWaitForInput(
     toolCallRowId: null,
     toolCallId: null,
     toolName: 'wait_for_input',
-    summary: reason,
-    input: { reason },
+    summary: normalized.question,
+    input: normalized,
   })
   return {
     approvalId: approval.id,
-    reason,
+    reason: normalized.question,
     instruction: 'Ask the question and end the run.',
   }
 }

@@ -103,7 +103,7 @@ Key `VelaRuntime` namespaces and methods:
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
 | Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
 | Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
-| Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.{list,resolve}` |
+| Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
@@ -121,6 +121,24 @@ Key `VelaRuntime` namespaces and methods:
 One Runtime can run many sessions concurrently (`projects.create` + `sessions.create`). A session's queue accepts `steer(sessionId, text)` while running, or `prompt(sessionId, input)` to queue model input into `inbox_events` (`prompt()` resolves once queued—`await runtime.waitForIdle(sessionId)` before reading completed messages). To execute a built-in command (`/memory`, `/dream`, `/tasks`, `/bashes`, `/cache`) or extension command, call `await runtime.sessions.runCommand(sessionId, '/dream')` rather than `prompt()`.
 
 See [03-multi-session.ts](../examples/sdk/03-multi-session.ts) and [daemon-client.ts](../examples/daemon-client.ts).
+
+### Answering a pending question
+
+A `wait_for_input` approval has `toolName === 'wait_for_input'` and `toolCallRowId === null`. Its summary contains the question. New records also expose `input.question` and the same text in `input.reason` for older callers. Existing reason-only records still accept replies.
+
+When supplied, `input.options` contains one or more choices with distinct, nonblank string IDs and labels. Each choice can include a description and a display-only `recommended` flag. To select one, pass its stable ID from the displayed approval:
+
+```ts
+await runtime.approvals.resolve({
+  approvalId: pending.id,
+  decision: 'approved',
+  optionId: 'staging',
+})
+```
+
+The resolver saves the selected label (or your supplied, trimmed reason) as `decisionReason`. The durable `approval_resolved` event and approval wake carry both `optionId` and the answer. An unknown ID or a selection on a tool approval, denial, or cancellation fails before changing the record. Once a client resolves an approval, another selection for that approval fails.
+
+To answer in your own words, call `runtime.prompt(sessionId, { text })`. Ordinary replies resolve a pending human question and leave extension tool approvals pending. Channel-bound extensions can request tool approval through the same resolver. Execution waits for an explicit approval, and an extension can still block the tool directly.
 
 ### Local project coordinators
 

@@ -75,6 +75,7 @@ export type RuntimeEventPayload =
       runId?: string
       approvalId: string
       decision: 'approved' | 'denied' | 'cancelled'
+      optionId?: string
       reason?: string
       decidedBy?: string
     }

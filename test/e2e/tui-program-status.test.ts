@@ -8,6 +8,7 @@ import {
 } from 'bun:test'
 import { join, resolve } from 'node:path'
 import {
+  connectRuntime,
   getDaemonStatus,
   startDaemonServer,
   stopDaemon,
@@ -519,6 +520,271 @@ test.skipIf(process.platform === 'win32')(
       expect(await pane.exited).toBe(0)
     } finally {
       if (!closed) await daemon.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'CLI binds a numbered draft to its displayed question, accepts free text and open-ended numbers',
+  async () => {
+    const options = [
+      { id: 'first', label: 'Early', recommended: true },
+      { id: 'last', label: 'Late' },
+    ]
+    const model = createFauxModel({
+      responses: [
+        fauxToolCall('wait_for_input', { question: 'First slot?', options }),
+        fauxText('First slot?'),
+        fauxToolCall('wait_for_input', { question: 'Second slot?', options }),
+        fauxText('Second slot?'),
+        fauxToolCall('wait_for_input', { question: 'Third slot?', options }),
+        fauxText('Third slot?'),
+        fauxToolCall('wait_for_input', { reason: 'How many?' }),
+        fauxText('How many?'),
+        fauxText('Slots saved'),
+      ],
+    })
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
+      registerSignalHandlers: false,
+      defaultModel: model,
+      enableLark: false,
+      enableWebhooks: false,
+    })
+    try {
+      const id = 'slot-picker'
+      await daemon.runtime.sessions.create({
+        id,
+        location: { environment: 'local', cwd: sandbox.path },
+      })
+      const pane = await openPane(id)
+      pane.write('Pick slots\r')
+      await pane.waitFor('1. Early (Recommended)')
+      await pane.waitFor('2. Late')
+      pane.write('9\r')
+      await pane.waitFor('Enter a number from 1 to 2')
+      const [first] = await daemon.runtime.approvals.list(id)
+      expect(first?.summary).toBe('First slot?')
+      const draftAt = pane.output().length
+      pane.write('1')
+      await pane.waitFor('1', draftAt)
+      await daemon.runtime.approvals.resolve({
+        approvalId: first!.id,
+        decision: 'approved',
+        optionId: 'last',
+        reason: '  Late afternoon  ',
+      })
+      await pane.waitFor('[Waiting for input] Second slot?')
+      pane.write('\r')
+      await pane.waitFor('already approved')
+      const [second] = await daemon.runtime.approvals.list(id)
+      expect(second?.summary).toBe('Second slot?')
+      pane.write('2\r')
+      await pane.waitFor('[Waiting for input] Third slot?')
+      pane.write('After lunch\r')
+      await pane.waitFor('[Waiting for input] How many?')
+      const [open] = await daemon.runtime.approvals.list(id)
+      await expect(
+        daemon.runtime.approvals.resolve({
+          approvalId: open!.id,
+          decision: 'approved',
+          optionId: 'first',
+        }),
+      ).rejects.toThrow(/option/i)
+      pane.write('17\r')
+      await pane.waitFor('Slots saved')
+      await daemon.runtime.waitForIdle(id)
+      const decisions = (
+        await daemon.runtime.events.list({ sessionId: id })
+      ).filter((e) => e.type === 'approval_resolved')
+      expect(decisions.map((e) => [e.reason, e.optionId])).toEqual([
+        ['Late afternoon', 'last'],
+        ['Late', 'last'],
+        ['After lunch', undefined],
+        ['17', undefined],
+      ])
+    } finally {
+      await daemon.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a resumed CLI menu and another daemon client racing to answer produce one continuation',
+  async () => {
+    const agentDir = join(sandbox.path, '.vela')
+    const model = createFauxModel({
+      responses: [
+        fauxToolCall('wait_for_input', {
+          question: 'Pick a route?',
+          options: [
+            { id: 'n', label: 'North' },
+            { id: 's', label: 'South' },
+          ],
+        }),
+        fauxText('Pick a route?'),
+        fauxText('Route saved'),
+      ],
+    })
+    const daemon = await startDaemonServer({
+      agentDir,
+      hostEnv: {},
+      defaultModel: model,
+      registerSignalHandlers: false,
+      enableLark: false,
+      enableWebhooks: false,
+    })
+    const client = await connectRuntime({
+      agentDir,
+      hostEnv: {},
+      autoStart: false,
+    })
+    try {
+      const { id } = await client.sessions.create({
+        location: { environment: 'local', cwd: sandbox.path },
+      })
+      await client.prompt(id, { text: 'Choose' })
+      await client.waitForIdle(id)
+      const [wait] = await client.approvals.list(id)
+      const pane = launch(['--session', id], '')
+      await pane.waitFor('1. North')
+      await pane.waitFor('2. South')
+      const draftAt = pane.output().length
+      pane.write('1')
+      await pane.waitFor('1', draftAt)
+      pane.write('\r')
+      const [rpc] = await Promise.allSettled([
+        client.approvals.resolve({
+          approvalId: wait!.id,
+          decision: 'approved',
+          optionId: 's',
+        }),
+      ])
+      await pane.waitFor(
+        rpc!.status === 'fulfilled' ? 'already approved' : 'Selected: North',
+      )
+      await pane.waitFor('Route saved')
+      await client.waitForIdle(id)
+      const events = await client.events.list({ sessionId: id })
+      const decisions = events.filter((e) => e.type === 'approval_resolved')
+      expect(decisions).toHaveLength(1)
+      expect(decisions[0]?.optionId).toBe(
+        rpc!.status === 'fulfilled' ? 's' : 'n',
+      )
+      expect(events.filter((e) => e.type === 'run_started')).toHaveLength(2)
+      expect(model.calls).toHaveLength(3)
+    } finally {
+      await client.dispose()
+      await daemon.close()
+    }
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a number drafted before a menu remains an ordinary reply',
+  async () => {
+    const question = 'Which route?'
+    const ask = fauxToolCall('wait_for_input', {
+      question,
+      options: [{ id: 'north', label: 'North' }],
+    })
+    const model = createFauxModel({
+      responses: [ask, fauxText(question), fauxText('Numeric prompt received')],
+    })
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stream = model.doStream.bind(model)
+    model.doStream = async (request) => {
+      entered.resolve()
+      await release.promise
+      return stream(request)
+    }
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: {},
+      defaultModel: model,
+      registerSignalHandlers: false,
+      enableLark: false,
+      enableWebhooks: false,
+    })
+    try {
+      const id = 'numeric-draft'
+      const pane = await openPane(id)
+      pane.write('Ask me\r')
+      await entered.promise
+      const from = pane.output().length
+      pane.write('1')
+      await pane.waitFor('1', from)
+      release.resolve()
+      await pane.waitFor('1. North')
+      pane.write('\r')
+      await pane.waitFor('Numeric prompt received')
+      const events = await daemon.runtime.events.list({ sessionId: id })
+      expect(
+        events
+          .filter((e) => e.type === 'approval_resolved')
+          .map((e) => [e.reason, e.optionId]),
+      ).toEqual([['1', undefined]])
+      expect(await daemon.runtime.approvals.list(id)).toEqual([])
+    } finally {
+      release.resolve()
+      await daemon.close()
+    }
+  },
+)
+
+test
+  .skipIf(process.platform === 'win32')
+  .each(['Esc', 'another client'] as const)(
+  'a new numeric prompt is ordinary text after %s closes the menu',
+  async (closer) => {
+    const question = 'Which route?'
+    const model = createFauxModel({
+      responses: [
+        fauxToolCall('wait_for_input', {
+          question,
+          options: [{ id: 'north', label: 'North' }],
+        }),
+        fauxText(question),
+        ...(closer === 'another client'
+          ? [fauxText('External decision received')]
+          : []),
+        fauxText('New numeric prompt received'),
+      ],
+    })
+    const daemon = await startDaemonServer({
+      agentDir: join(sandbox.path, '.vela'),
+      hostEnv: {},
+      defaultModel: model,
+      registerSignalHandlers: false,
+      enableLark: false,
+      enableWebhooks: false,
+    })
+    try {
+      const id = 'closed-menu'
+      const pane = await openPane(id)
+      pane.write('Ask me\r')
+      await pane.waitFor('1. North')
+      if (closer === 'Esc') {
+        pane.write('\x1b')
+        await pane.waitFor('Interrupted')
+      } else {
+        const [wait] = await daemon.runtime.approvals.list(id)
+        await daemon.runtime.approvals.resolve({
+          approvalId: wait!.id,
+          decision: 'approved',
+          optionId: 'north',
+        })
+        await pane.waitFor('External decision received')
+      }
+      const text = closer === 'Esc' ? '99' : '1'
+      pane.write(`${text}\r`)
+      await pane.waitFor('New numeric prompt received')
+      expect(model.calls.at(-1)?.lastUserText).toBe(text)
+      expect(await daemon.runtime.approvals.list(id)).toEqual([])
+    } finally {
+      await daemon.close()
     }
   },
 )

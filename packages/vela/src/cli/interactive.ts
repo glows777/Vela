@@ -200,20 +200,22 @@ export class InteractiveMode {
       },
       onRunFinished: (event) => {
         if (!this.session || this.shuttingDown) return
-        const sid = this.session.id
+        const session = this.session
         this.waitingRunId =
           event.status === 'waiting_human' ? event.runId : undefined
         void this.session
           .refresh()
           .then(async () => {
-            if (this.shuttingDown || this.session?.id !== sid) return
+            if (this.shuttingDown || this.session !== session) return
             this.updatePending()
             if (event.status === 'waiting_human') {
               await notifyWaitingHumanInTui(
-                this.runtime,
-                sid,
+                session,
                 event.runId,
-                () => !this.shuttingDown && this.session?.id === sid,
+                () =>
+                  !this.shuttingDown &&
+                  this.session === session &&
+                  this.waitingRunId === event.runId,
                 this.addNotice.bind(this),
               )
             }
@@ -400,8 +402,7 @@ export class InteractiveMode {
         'dim',
       )
       this.waitingRunId = await notifyResumedApprovalsInTui(
-        this.runtime,
-        session.id,
+        session,
         () => !this.shuttingDown && this.session?.id === session.id,
         this.addNotice.bind(this),
       )

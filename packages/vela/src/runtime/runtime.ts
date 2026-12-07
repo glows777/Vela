@@ -8,6 +8,7 @@ import {
   type ApprovalRecord,
   createApprovalRequest,
   listRuntimePendingApprovals,
+  type ResolveApprovalInput,
   resolveRuntimeApproval,
 } from './approvals.ts'
 import { BackgroundJobManager } from './background-jobs.ts'
@@ -367,12 +368,10 @@ export class VelaRuntimeEngine {
     return listRuntimePendingApprovals(this.db, sessionId)
   }
 
-  resolveApproval(input: {
-    approvalId: string
-    decision: 'approved' | 'denied' | 'cancelled'
-    reason?: string
-    decidedBy?: string
-  }): { approval: ApprovalRecord; shouldWake: boolean } {
+  resolveApproval(input: ResolveApprovalInput): {
+    approval: ApprovalRecord
+    shouldWake: boolean
+  } {
     const result = resolveRuntimeApproval(this.db, this.eventBus, input)
     if (result.shouldWake && !this.disposed) {
       this.scheduleSession(result.approval.sessionId)

@@ -4,6 +4,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
 import { setSessionStateInTx } from './thread-updates.ts'
+import { storedQuestionOptions } from './wait-for-input.ts'
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled'
 
@@ -210,16 +211,18 @@ export function listRuntimePendingApprovals(
   return rows.map(rowToApproval)
 }
 
+export interface ResolveApprovalInput {
+  approvalId: string
+  decision: 'approved' | 'denied' | 'cancelled'
+  reason?: string
+  decidedBy?: string
+  optionId?: string
+}
+
 export function resolveRuntimeApproval(
   db: VelaDatabase,
   eventBus: RuntimeEventBus,
-  input: {
-    approvalId: string
-    decision: 'approved' | 'denied' | 'cancelled'
-    reason?: string
-    decidedBy?: string
-    enqueueWake?: boolean
-  },
+  input: ResolveApprovalInput & { enqueueWake?: boolean },
 ): { approval: ApprovalRecord; shouldWake: boolean } {
   const now = new Date().toISOString()
   return db.transaction(() => {
@@ -232,6 +235,29 @@ export function resolveRuntimeApproval(
       throw new Error(
         `Approval ${input.approvalId} is already ${row.status} and cannot be resolved again`,
       )
+    }
+    const isWaitForInput =
+      row.tool_name === 'wait_for_input' && row.tool_call_row_id === null
+    let reason = input.reason
+    let optionId: string | undefined
+    if (input.optionId !== undefined) {
+      if (!isWaitForInput || input.decision !== 'approved') {
+        throw new Error(
+          'optionId is only valid when answering a wait_for_input question with an approved decision',
+        )
+      }
+      if (typeof input.optionId !== 'string' || !input.optionId.trim()) {
+        throw new Error('optionId must be a non-empty string')
+      }
+      optionId = input.optionId.trim()
+      const matched = storedQuestionOptions(rowToApproval(row).input)?.find(
+        (option) => option.id === optionId,
+      )
+      if (!matched)
+        throw new Error(
+          'Unknown optionId for this question. Choose a listed option or reply with text.',
+        )
+      reason = input.reason?.trim() || matched.label
     }
     const runRow = db.get<{ status: string }>(
       'SELECT status FROM runs WHERE id = ?',
@@ -253,7 +279,7 @@ export function resolveRuntimeApproval(
        SET status = ?, decision_reason = ?, decided_by = ?, resolved_at = ?
        WHERE id = ?`,
       input.decision,
-      input.reason ?? null,
+      reason ?? null,
       input.decidedBy ?? null,
       now,
       row.id,
@@ -266,7 +292,7 @@ export function resolveRuntimeApproval(
       toolCallId: row.tool_call_id,
       toolName: row.tool_name,
       decision: input.decision,
-      reason: input.reason,
+      reason,
       now,
     })
 
@@ -283,7 +309,8 @@ export function resolveRuntimeApproval(
         runId: row.run_id,
         approvalId: row.id,
         decision: input.decision,
-        ...(input.reason ? { reason: input.reason } : {}),
+        ...(reason ? { reason } : {}),
+        ...(optionId ? { optionId } : {}),
         ...(input.decidedBy ? { decidedBy: input.decidedBy } : {}),
       },
     })
@@ -292,8 +319,6 @@ export function resolveRuntimeApproval(
       `SELECT id FROM approvals WHERE run_id = ? AND status = 'pending' LIMIT 1`,
       row.run_id,
     )
-    const isWaitForInput =
-      row.tool_name === 'wait_for_input' && row.tool_call_row_id === null
     const hasPendingToolCalls = Boolean(
       db.get<{ id: string }>(
         `SELECT id FROM vela_tool_calls
@@ -403,7 +428,8 @@ export function resolveRuntimeApproval(
           toolName: row.tool_name,
           waitForInput: isWaitForInput,
           decision: input.decision,
-          ...(input.reason ? { reason: input.reason } : {}),
+          ...(reason ? { reason } : {}),
+          ...(optionId ? { optionId } : {}),
           ...(input.decidedBy ? { decidedBy: input.decidedBy } : {}),
           ...(originTarget ?? {}),
         },
