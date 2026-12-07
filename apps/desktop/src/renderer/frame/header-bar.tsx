@@ -1,5 +1,5 @@
-import { PanelRight } from 'lucide-react'
-import type { Project } from '../../shared/bridge.ts'
+import { PanelRight, Settings } from 'lucide-react'
+import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { Select } from '../ui/select.tsx'
 import styles from './header-bar.module.css'
@@ -12,8 +12,10 @@ export type WorkspaceSwitcher = {
   activeCwd?: string
   hideQuickOption?: boolean
   workspaces: readonly WorkspaceGroup[]
+  workspacePreferences?: Record<string, WorkspacePreference>
   onSelectWorkspace: (cwd?: string, preserveNoWorkspace?: boolean) => void
   onAddWorkspace: () => void
+  onOpenWorkspaceSettings?: (cwd: string) => void
 }
 
 const QUICK_OPTION = '__quick__'
@@ -64,7 +66,10 @@ export function HeaderBar({
   const heading = project
     ? projectName(project)
     : workspaceSwitcher?.activeCwd
-      ? workspaceDisplayName(workspaceSwitcher.activeCwd)
+      ? workspaceDisplayName(
+          workspaceSwitcher.activeCwd,
+          workspaceSwitcher.workspacePreferences,
+        )
       : (title ?? 'Home')
 
   return (
@@ -132,6 +137,22 @@ export function HeaderBar({
             <span className={styles.dot} aria-hidden="true" />
             Waiting for you
           </p>
+        ) : null}
+        {workspaceSwitcher?.activeCwd &&
+        workspaceSwitcher.onOpenWorkspaceSettings ? (
+          <button
+            type="button"
+            className={styles.toggle}
+            aria-label="Workspace Settings"
+            title="Workspace Settings"
+            onClick={() =>
+              workspaceSwitcher.onOpenWorkspaceSettings?.(
+                workspaceSwitcher.activeCwd!,
+              )
+            }
+          >
+            <Settings size={15} aria-hidden="true" />
+          </button>
         ) : null}
         {onTogglePanel ? (
           <button

@@ -1,18 +1,28 @@
 import { useEffect, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
+import { Environments } from './environments.tsx'
 import { General } from './general.tsx'
 import { Lark } from './lark.tsx'
+import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
 import styles from './settings-page.module.css'
 
-export type SettingsSection = 'general' | 'models' | 'lark'
+export type SettingsSection =
+  | 'general'
+  | 'models'
+  | 'lark'
+  | 'environments'
+  | 'logs'
+
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'models', label: 'Models' },
   { id: 'lark', label: 'Lark' },
+  { id: 'environments', label: 'Environments' },
+  { id: 'logs', label: 'Logs & Data' },
 ]
 
-/** Settings: one left nav, and only the pages this issue needs. */
+/** Settings: one left nav with warm v10 sections including Environments and Logs & Data. */
 export function SettingsPage({
   settings,
   requestedSection,
@@ -53,6 +63,10 @@ export function SettingsPage({
               <Lark settings={settings.lark} />
             ) : section === 'models' ? (
               <Models settings={settings} />
+            ) : section === 'environments' ? (
+              <Environments />
+            ) : section === 'logs' ? (
+              <LogsData settings={settings} />
             ) : (
               <General settings={settings} />
             )}

@@ -54,6 +54,12 @@ import {
   listDesktopSessions,
   resolveSessionOwnershipFresh,
 } from './runtime-listing.ts'
+import {
+  handleDesktopOwnerRequest,
+  isOwnerRequestMethod,
+  type OwnerRequest,
+  resolveWorkspaceSessionDefaults,
+} from './runtime-owner.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
@@ -138,6 +144,7 @@ export async function startHost(): Promise<DesktopHostController> {
       stopDaemonOnQuit: prefs.stopDaemonOnQuit,
       theme: prefs.theme,
       pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
+      workspacePreferences: prefs.workspacePreferences ?? {},
       homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
     }
   }
@@ -434,8 +441,20 @@ export async function startHost(): Promise<DesktopHostController> {
           return rt.settings.cancelLarkSetup()
         case 'sessions':
           return listDesktopSessions(rt, request.channel, request.chatId)
-        case 'createSession':
-          return createDesktopSession(rt, request.input)
+        case 'createSession': {
+          const wsDefaults =
+            !request.input.projectId && request.input.cwd
+              ? resolveWorkspaceSessionDefaults(userDataDir, request.input.cwd)
+              : {}
+          return createDesktopSession(rt, {
+            ...request.input,
+            ...(request.input.model
+              ? {}
+              : wsDefaults.model
+                ? { model: wsDefaults.model }
+                : {}),
+          })
+        }
         case 'renameSession':
           return renameDesktopSession(rt, request.input)
         case 'setSessionArchived':
@@ -528,6 +547,14 @@ export async function startHost(): Promise<DesktopHostController> {
         case 'cancelRoutine':
           return handleDesktopRoutineRequest(rt, undefined, request)
         default:
+          if (isOwnerRequestMethod(request.method)) {
+            return handleDesktopOwnerRequest(
+              rt,
+              userDataDir,
+              request as OwnerRequest,
+              (resolvedPath) => shell.showItemInFolder(resolvedPath),
+            )
+          }
           throw new Error('Unknown desktop request')
       }
     }

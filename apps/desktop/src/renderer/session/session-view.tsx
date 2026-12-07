@@ -25,7 +25,7 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import { currentStage } from './progress.ts'
+import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
 import {
   editRenameDraft,
   openRenameDraft,
@@ -166,6 +166,16 @@ export function SessionView({
     }
   }
 
+  const showStatusChip = shouldShowSessionStatusChip({
+    state: session.state,
+    hasActivity: session.hasActivity,
+    hasMessages: messages.length > 0,
+    hasActiveFailure: Boolean(activeFailure),
+    hasStream: Boolean(stream),
+    hasAfterMessages: Boolean(afterMessages),
+    hasEmptyState: Boolean(emptyState),
+  })
+
   return (
     <div className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap}>
       <div className={styles.topbar}>
@@ -211,20 +221,22 @@ export function SessionView({
               {session.isHub ? 'Main session' : session.task || 'New session'}
             </h3>
           ) : null}
-          <p
-            className={styles.state}
-            data-state={session.state}
-            data-failed={activeFailure ? 'true' : undefined}
-          >
-            <StateMark state={session.state} />
-            <span>{stateWord[session.state]}</span>
-            {stage ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className={styles.progress}>{stage}</span>
-              </>
-            ) : null}
-          </p>
+          {showStatusChip ? (
+            <p
+              className={styles.state}
+              data-state={session.state}
+              data-failed={activeFailure ? 'true' : undefined}
+            >
+              <StateMark state={session.state} />
+              <span>{stateWord[session.state]}</span>
+              {stage ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className={styles.progress}>{stage}</span>
+                </>
+              ) : null}
+            </p>
+          ) : null}
         </div>
         <div className={styles.right}>
           {lark && project ? (
