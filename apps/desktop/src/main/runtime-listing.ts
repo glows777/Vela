@@ -205,6 +205,10 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
         ? { checks: probeLocalProjectChecks(effectiveCwd) }
         : {}),
       ...(p.hubSessionId ? { hubSessionId: p.hubSessionId } : {}),
+      ...(p.defaultModel ? { defaultModel: p.defaultModel } : {}),
+      ...(p.defaultThinkingLevel
+        ? { defaultThinkingLevel: p.defaultThinkingLevel }
+        : {}),
       name: p.name,
     })
   }

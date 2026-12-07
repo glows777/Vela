@@ -5,6 +5,9 @@ import type {
   MemoryNoteInput,
   OwnerEnvironment,
   OwnerEnvironmentInput,
+  ProjectInstructions,
+  ProjectUsage,
+  SessionInspectionSummary,
   WorkspacePreference,
 } from '../shared/bridge.ts'
 import { savePreferences } from './store.ts'
@@ -65,6 +68,33 @@ export function fetchHostAssetCatalog(): Promise<HostAssetCatalog> {
 
 export function revealDesktopPath(path: string): Promise<void> {
   return vela.revealPath(path)
+}
+
+export function getProjectInstructions(
+  projectId: string,
+): Promise<ProjectInstructions> {
+  return vela.getProjectInstructions(projectId)
+}
+
+export function saveProjectInstructions(
+  projectId: string,
+  content: string,
+): Promise<ProjectInstructions> {
+  return vela.saveProjectInstructions(projectId, content)
+}
+
+export function getProjectUsage(projectId: string): Promise<ProjectUsage> {
+  return vela.getProjectUsage(projectId)
+}
+
+export function inspectDesktopSession(
+  sessionId: string,
+): Promise<SessionInspectionSummary> {
+  return vela.inspectSession(sessionId)
+}
+
+export function compactDesktopSession(sessionId: string): Promise<boolean> {
+  return vela.compactSession(sessionId)
 }
 
 export async function updateWorkspacePreference(

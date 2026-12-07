@@ -1,6 +1,8 @@
 import { AlertCircle, Check, ChevronRight, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { TodoCard } from './todo-card.tsx'
+import { parseTodoItems } from './todo-model.ts'
 import styles from './tool-card.module.css'
 
 type ToolData = MessageToolCall & { startedAt?: number }
@@ -179,6 +181,13 @@ export function ToolCard({ tool }: { tool: ToolData }) {
 
   if (tool.name === 'bash' && tool.status === 'running') {
     return <RunningBashCard tool={tool} />
+  }
+
+  if (tool.name === 'todo' && !tool.isError && tool.status !== 'error') {
+    const todoItems = parseTodoItems(tool.input)
+    if (todoItems !== null) {
+      return <TodoCard items={todoItems} />
+    }
   }
 
   const arg = summarizeToolArg(tool.name, tool.input)

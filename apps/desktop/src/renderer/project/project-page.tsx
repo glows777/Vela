@@ -1,4 +1,5 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
+import { AnimatePresence } from 'motion/react'
 import { useEffect, useState } from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
@@ -14,6 +15,7 @@ import {
   shortHomePath,
 } from '../format.ts'
 import type { Panel } from '../panel.ts'
+import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionPanel } from '../session/session-panel.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { visibleStream } from '../session/stream-state.ts'
@@ -57,32 +59,50 @@ export function ProjectPage({
   snapshot,
   project,
   panel,
+  fullViewSessionId: controlledFullViewId,
+  inspectorOpen = false,
+  onFullViewSessionChange,
+  onCloseInspector,
+  onOpenProjectSettings,
   onPanel,
   onUpdateKey,
 }: {
   snapshot: Snapshot
   project: Project
   panel: Panel
+  fullViewSessionId?: string
+  inspectorOpen?: boolean
+  onFullViewSessionChange?: (sessionId?: string) => void
+  onCloseInspector?: () => void
+  onOpenProjectSettings?: (projectId: string) => void
   onPanel: (panel: Panel) => void
   onUpdateKey?: () => void
 }) {
   useEffect(() => watchLarkProject(project), [project])
 
-  const [fullViewState, setFullViewState] = useState<{
+  const [uncontrolledFullViewState, setUncontrolledFullViewState] = useState<{
     projectId: string
     sessionId: string
   }>()
   const fullViewSessionId =
-    fullViewState?.projectId === project.id
-      ? fullViewState.sessionId
-      : undefined
+    onFullViewSessionChange !== undefined
+      ? controlledFullViewId
+      : uncontrolledFullViewState?.projectId === project.id
+        ? uncontrolledFullViewState.sessionId
+        : undefined
   const setFullViewSessionId = (
     next:
       | string
       | undefined
       | ((cur: string | undefined) => string | undefined),
   ) => {
-    setFullViewState((prev) => {
+    if (onFullViewSessionChange) {
+      const resolved =
+        typeof next === 'function' ? next(controlledFullViewId) : next
+      onFullViewSessionChange(resolved)
+      return
+    }
+    setUncontrolledFullViewState((prev) => {
       const current =
         prev?.projectId === project.id ? prev.sessionId : undefined
       const resolved = typeof next === 'function' ? next(current) : next
@@ -289,46 +309,63 @@ export function ProjectPage({
             </div>
           </div>
         )}
-        <ThreadsDrawer
-          snapshot={snapshot}
-          project={project}
-          threads={threads}
-          open={panel.open}
-          activeThreadId={panel.sessionId}
-          fullView={Boolean(fullViewThread)}
-          hint={formatLoc(projectLoc)}
-          onSelectThread={(sessionId) => {
-            setFullViewSessionId(undefined)
-            onPanel({ open: true, sessionId })
-          }}
-          onBackToList={() => {
-            setFullViewSessionId(undefined)
-            onPanel({ open: panel.open })
-          }}
-          onNewThread={() => {
-            void createSession(project.id)
-              .then((created) => {
-                setFullViewSessionId(undefined)
-                onPanel({ open: true, sessionId: created.sessionId })
-              })
-              .catch((cause) => reportPageError(`project:${project.id}`, cause))
-          }}
-          onToggleArchive={(sessionId, archived) => {
-            void setSessionArchived(sessionId, archived).catch((cause) =>
-              reportPageError(`project:${project.id}`, cause),
-            )
-          }}
-          onToggleFullView={(sessionId) => {
-            setFullViewSessionId((cur) =>
-              cur === sessionId ? undefined : sessionId,
-            )
-          }}
-          onClose={() => {
-            setFullViewSessionId(undefined)
-            onPanel({ open: false, sessionId: panel.sessionId })
-          }}
-          onUpdateKey={onUpdateKey}
-        />
+        {inspectorOpen && (fullViewThread ?? hubSession) && onCloseInspector ? (
+          <AnimatePresence>
+            <SessionInspector
+              key={(fullViewThread ?? hubSession)!.sessionId}
+              snapshot={snapshot}
+              session={(fullViewThread ?? hubSession)!}
+              project={project}
+              inFullViewThread={Boolean(fullViewThread)}
+              onClose={onCloseInspector}
+              onOpenProjectSettings={onOpenProjectSettings}
+              onBackToMain={() => setFullViewSessionId(undefined)}
+            />
+          </AnimatePresence>
+        ) : (
+          <ThreadsDrawer
+            snapshot={snapshot}
+            project={project}
+            threads={threads}
+            open={panel.open}
+            activeThreadId={panel.sessionId}
+            fullView={Boolean(fullViewThread)}
+            hint={formatLoc(projectLoc)}
+            onSelectThread={(sessionId) => {
+              setFullViewSessionId(undefined)
+              onPanel({ open: true, sessionId })
+            }}
+            onBackToList={() => {
+              setFullViewSessionId(undefined)
+              onPanel({ open: panel.open })
+            }}
+            onNewThread={() => {
+              void createSession(project.id)
+                .then((created) => {
+                  setFullViewSessionId(undefined)
+                  onPanel({ open: true, sessionId: created.sessionId })
+                })
+                .catch((cause) =>
+                  reportPageError(`project:${project.id}`, cause),
+                )
+            }}
+            onToggleArchive={(sessionId, archived) => {
+              void setSessionArchived(sessionId, archived).catch((cause) =>
+                reportPageError(`project:${project.id}`, cause),
+              )
+            }}
+            onToggleFullView={(sessionId) => {
+              setFullViewSessionId((cur) =>
+                cur === sessionId ? undefined : sessionId,
+              )
+            }}
+            onClose={() => {
+              setFullViewSessionId(undefined)
+              onPanel({ open: false, sessionId: panel.sessionId })
+            }}
+            onUpdateKey={onUpdateKey}
+          />
+        )}
       </div>
     )
   }

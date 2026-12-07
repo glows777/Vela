@@ -129,6 +129,7 @@ export function Sidebar({
   onUnpinWorkspace,
   onSettings,
   onLarkSettings,
+  onOpenProjectSettings,
   onRemoveProject,
   newSessionShortcut,
   paletteShortcut,
@@ -161,6 +162,7 @@ export function Sidebar({
   onUnpinWorkspace: (cwd: string) => void
   onSettings: () => void
   onLarkSettings: () => void
+  onOpenProjectSettings?: (projectId: string) => void
   onRemoveProject?: (projectId: string) => void
   newSessionShortcut: string
   paletteShortcut: string
@@ -228,21 +230,29 @@ export function Sidebar({
     if (project.channel === 'local') {
       const action = await vela.showContextMenu([
         { id: 'open', label: 'Open project' },
+        ...(onOpenProjectSettings
+          ? [{ id: 'settings', label: 'Project Settings…' }]
+          : []),
         { type: 'separator' },
         { id: 'copy-path', label: 'Copy folder path' },
         ...(onRemoveProject ? [{ id: 'remove', label: 'Remove project' }] : []),
       ])
       if (action === 'open') onProject(project.id)
+      else if (action === 'settings') onOpenProjectSettings?.(project.id)
       else if (action === 'copy-path') void vela.copyMessageCode(project.cwd)
       else if (action === 'remove') setConfirmRemove({ project, trigger })
       return
     }
     const action = await vela.showContextMenu([
       { id: 'open', label: 'Open group' },
+      ...(onOpenProjectSettings
+        ? [{ id: 'settings', label: 'Project Settings…' }]
+        : []),
       { type: 'separator' },
       { id: 'open-lark', label: 'Open in Lark' },
     ])
     if (action === 'open') onProject(project.id)
+    else if (action === 'settings') onOpenProjectSettings?.(project.id)
     else if (action === 'open-lark') void vela.openLarkChat(project.id)
   }
 
