@@ -692,7 +692,7 @@ test('a delta queued behind the commit is delivered once to the target and once 
     contentIndex: 0,
     delta: 'Step A',
   })
-  dispatcher.noteCommit(sessionId, runId, 10)
+  dispatcher.noteCommitIngress(sessionId, runId, 10)
   await dispatcher.enqueueDurable(sessionId, 10, async () => {
     dispatcher.noteCommitDelivered(sessionId, runId, 10)
   })
@@ -797,7 +797,7 @@ test('hydration only discards snapshots covered by a delivered commit', async ()
       delta: 'Step A',
     })
     // Captured at ingress but not delivered: the step is still the active one on screen.
-    dispatcher.noteCommit(sessionId, runId, 10)
+    dispatcher.noteCommitIngress(sessionId, runId, 10)
     await dispatcher.hydrateSession(sessionId, runId, snapshot)
     expect(
       events.some(

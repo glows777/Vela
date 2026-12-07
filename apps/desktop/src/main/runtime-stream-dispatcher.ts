@@ -12,12 +12,17 @@ export type SessionStreamDispatcher = {
   releaseDurable: (sessionId: string, seq: number) => void
   clearBarriers: () => void
   /**
-   * Captures the per-session delta cursor a `message_committed` durable event covers. Ingress and
-   * delivery both call it for the same event; the first call fixes that event's boundary, so a
-   * later step's deltas cannot widen an earlier commit.
+   * Captures the per-session delta cursor a `message_committed` covers, from the live ingress path
+   * only (`onIngress`). A commit listed during reconnect catch-up never reaches live ingress and
+   * therefore has no boundary: delivery must not infer one from the cursor it happens to see, or a
+   * later live step's delta would be treated as already committed (#625).
    */
-  noteCommit: (sessionId: string, runId: string, eventSeq: number) => void
-  /** The boundary captured for the commit event most recently noted on this run. */
+  noteCommitIngress: (
+    sessionId: string,
+    runId: string,
+    eventSeq: number,
+  ) => void
+  /** The boundary captured at live ingress for the commit observed last on this run. */
   commitDeltaSeq: (sessionId: string, runId: string) => number | undefined
   /**
    * Marks a commit's boundary as delivered to the page. Hydration only discards snapshots covered
@@ -322,12 +327,12 @@ export function createSessionStreamDispatcher(deps: {
       for (const barrier of [...barriers.values()]) barrier.cancel()
       barriers.clear()
     },
-    noteCommit: (sessionId, runId, eventSeq) => {
+    noteCommitIngress: (sessionId, runId, eventSeq) => {
       if (!canRun()) return
       const key = keyOf(sessionId, eventSeq)
       if (!commitSeqByEvent.has(key)) {
-        // The first observation (normally ingress, before a later step's deltas arrive) fixes this
-        // event's boundary. Delivery must not widen it to a newer step's cursor.
+        // Live ingress sees the commit before a later step's deltas arrive, so this is the cursor it
+        // actually covers. It is never reconstructed at delivery time.
         commitSeqByEvent.set(key, lastSeenSeq.get(sessionId) ?? 0)
       }
       lastCommitEventByRun.set(runKeyOf(sessionId, runId), eventSeq)

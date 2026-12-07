@@ -290,11 +290,6 @@ export async function startHost(options?: {
           (event) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
-              if (event.type === 'message_committed') {
-                // Pin this event's boundary to the cursor captured at ingress before any later
-                // step can raise it, and remember the event the delivery watermark comes from.
-                dispatcher.noteCommit(event.sessionId, event.runId, event.seq)
-              }
               if (event.type === 'session_reset') {
                 evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
@@ -371,7 +366,11 @@ export async function startHost(options?: {
           {
             onIngress: (event) => {
               if (event.type === 'message_committed') {
-                dispatcher.noteCommit(event.sessionId, event.runId, event.seq)
+                dispatcher.noteCommitIngress(
+                  event.sessionId,
+                  event.runId,
+                  event.seq,
+                )
               }
               dispatcher.reserveDurable(event.sessionId, event.seq)
             },

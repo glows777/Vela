@@ -87,7 +87,7 @@ test('a commit crossing hydration does not clear the fresh buffered step in eith
     { target: newWindow.receive, others: oldWindow.receive },
   )
   await firstBegan
-  d.noteCommit(sessionId, runId, 10)
+  d.noteCommitIngress(sessionId, runId, 10)
   d.reserveDurable(sessionId, 10)
   const commit = d.enqueueDurable(sessionId, 10, async () => {
     publish({

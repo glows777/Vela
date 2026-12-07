@@ -97,7 +97,7 @@ async function deliverCommit(
   eventSeq: number,
 ): Promise<void> {
   await harness.dispatcher.enqueueDurable(sessionId, eventSeq, async () => {
-    harness.dispatcher.noteCommit(sessionId, runId, eventSeq)
+    harness.dispatcher.noteCommitIngress(sessionId, runId, eventSeq)
     const mapped = mapStreamRuntimeEvent({
       seq: eventSeq,
       sessionId,
@@ -121,7 +121,7 @@ test('(e) Local: a snapshot above the commit boundary is replayed even when it r
   try {
     // The run already committed a step whose last delta was seq 4.
     harness.dispatcher.enqueueDelta(frame(sessionId, runId, 4, answer))
-    harness.dispatcher.noteCommit(sessionId, runId, 9)
+    harness.dispatcher.noteCommitIngress(sessionId, runId, 9)
     await deliverCommit(harness, sessionId, runId, 9)
     harness.resetPublished()
 
@@ -148,7 +148,7 @@ test('(e) Local: a commit delivered while the first read is in flight keeps the 
 
     // A's boundary is captured at ingress (cursor 4). A commits while hydration waits on its first
     // read, and the runtime is already buffering the next step B at cursor 6.
-    harness.dispatcher.noteCommit(sessionId, runId, 10)
+    harness.dispatcher.noteCommitIngress(sessionId, runId, 10)
     let reads = 0
     await harness.dispatcher.hydrateSession(sessionId, runId, async () => {
       reads += 1
@@ -177,7 +177,7 @@ test('(f) Local: a snapshot covered by a delivered commit is not replayed twice'
   const harness = localHarness(sessionId, committed)
   try {
     harness.dispatcher.enqueueDelta(frame(sessionId, runId, 4, answer))
-    harness.dispatcher.noteCommit(sessionId, runId, 9)
+    harness.dispatcher.noteCommitIngress(sessionId, runId, 9)
     await deliverCommit(harness, sessionId, runId, 9)
     harness.resetPublished()
 

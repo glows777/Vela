@@ -53,10 +53,10 @@ test('queued commits keep separate boundaries when the same run produces two ste
   const held = d.enqueueTask(sessionId, async () => gate)
   const watermarks: (number | undefined)[] = []
   const commit = (id: number) => {
-    d.noteCommit(sessionId, runId, id)
+    d.noteCommitIngress(sessionId, runId, id)
     d.reserveDurable(sessionId, id)
     return d.enqueueDurable(sessionId, id, async () => {
-      d.noteCommit(sessionId, runId, id)
+      d.noteCommitIngress(sessionId, runId, id)
       watermarks.push(d.commitDeltaSeq(sessionId, runId))
     })
   }
