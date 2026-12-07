@@ -367,6 +367,7 @@ export type Event =
   | { type: 'local'; channel: 'local'; value: LocalEvent }
   | { type: 'stream'; channel: string; value: StreamEvent }
   | { type: 'system_theme_changed' }
+  | { type: 'settings'; value: SettingsState }
   | { type: 'navigate_session'; sessionId: string; channel?: string }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
 

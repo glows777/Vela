@@ -18,7 +18,6 @@ import {
   type Request,
   type SettingsState,
   type ThemePreference,
-  type TraySnapshot,
 } from '../shared/bridge.ts'
 import { showNativeContextMenu } from './context-menu.ts'
 import { createDesktopNotificationController } from './notifications.ts'
@@ -53,6 +52,7 @@ import {
 } from './runtime-events.ts'
 import {
   buildDesktopSession,
+  fetchDesktopTraySnapshot,
   listDesktopProjects,
   listDesktopSessions,
   resolveSessionOwnershipFresh,
@@ -137,7 +137,7 @@ export async function startHost(options?: {
   const isAnyWindowFocused = () =>
     BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused())
 
-  const revealAndNavigate = (sessionId?: string, channel?: string) => {
+  const revealAndPublish = (postEvent?: Event) => {
     if (disposed) return
     const targetWindow =
       options?.onShowWindow?.() ??
@@ -150,19 +150,26 @@ export async function startHost(options?: {
         return win
       })()
     trayController?.refreshMenu()
-    if (!sessionId) return
-    const event: Event = {
-      type: 'navigate_session',
-      sessionId,
-      ...(channel ? { channel } : {}),
-    }
+    if (!postEvent) return
     if (targetWindow?.webContents.isLoadingMainFrame()) {
       targetWindow.webContents.once('did-finish-load', () => {
-        publish(event)
+        publish(postEvent)
       })
       return
     }
-    publish(event)
+    publish(postEvent)
+  }
+
+  const revealAndNavigate = (sessionId?: string, channel?: string) => {
+    revealAndPublish(
+      sessionId
+        ? {
+            type: 'navigate_session',
+            sessionId,
+            ...(channel ? { channel } : {}),
+          }
+        : undefined,
+    )
   }
 
   const notificationsController = createDesktopNotificationController({
@@ -454,43 +461,24 @@ export async function startHost(options?: {
       throw new Error(`Unknown channel: ${channel}`)
     }
 
-    const computeTraySnapshot = async (
-      rt: VelaRuntime,
-    ): Promise<TraySnapshot> => {
-      const larkEnabled = await isLarkEnabled(rt).catch(() => false)
-      const [localSessions, larkSessions, larkConn] = await Promise.all([
-        listDesktopSessions(rt, 'local').catch(() => []),
-        larkEnabled
-          ? listDesktopSessions(rt, 'lark').catch(() => [])
-          : Promise.resolve([]),
-        larkEnabled
-          ? connectionState(rt, 'lark').catch(() => ({ connected: false }))
-          : Promise.resolve({ connected: false }),
-      ])
-      return buildTraySnapshot({
-        sessions: [...localSessions, ...larkSessions],
-        larkEnabled,
-        larkConnected: Boolean(larkConn.connected),
-      })
-    }
-
     refreshTray = async (targetRt?: VelaRuntime) => {
       if (disposed || conn.disconnected) return
       const rt = targetRt ?? conn.runtime()
       const seq = ++trayRefreshSeq
-      const snapshot = await computeTraySnapshot(rt).catch(() => undefined)
+      const snapshot = await fetchDesktopTraySnapshot(rt).catch(() => undefined)
       if (!snapshot || disposed || seq !== trayRefreshSeq) return
       trayController?.update(snapshot)
     }
 
     if (app.isReady() && process.env.VELA_DESKTOP_DISABLE_TRAY !== '1') {
-      const initialSnapshot = await computeTraySnapshot(conn.runtime()).catch(
-        () =>
-          buildTraySnapshot({
-            sessions: [],
-            larkEnabled: false,
-            larkConnected: false,
-          }),
+      const initialSnapshot = await fetchDesktopTraySnapshot(
+        conn.runtime(),
+      ).catch(() =>
+        buildTraySnapshot({
+          sessions: [],
+          larkEnabled: false,
+          larkConnected: false,
+        }),
       )
       trayController = createDesktopTray({
         initialSnapshot,
@@ -514,9 +502,21 @@ export async function startHost(options?: {
           const rt = conn.runtime()
           void rt.settings
             .saveLark({ enabled: nextEnabled })
-            .then(() => refreshTray(rt))
-            .catch(() => {
-              revealAndNavigate()
+            .then((nextState) => {
+              publish({ type: 'settings', value: withPreferences(nextState) })
+              return refreshTray(rt)
+            })
+            .catch((cause) => {
+              void refreshTray(rt).catch(() => {})
+              revealAndPublish({
+                type: 'error',
+                channel: 'lark',
+                value: {
+                  code: 'lark_toggle_failed',
+                  message:
+                    cause instanceof Error ? cause.message : String(cause),
+                },
+              })
             })
         },
         onQuit: () => app.quit(),
@@ -690,7 +690,7 @@ export async function startHost(options?: {
           return
         }
         case 'trayState':
-          return computeTraySnapshot(rt)
+          return fetchDesktopTraySnapshot(rt)
         case 'listRoutines':
         case 'createRoutine':
         case 'editRoutine':

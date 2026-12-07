@@ -759,10 +759,15 @@ export async function start() {
         }
       } else if (event.type === 'channel') {
         applyChannel(event.channel, event.value)
+      } else if (event.type === 'settings') {
+        publish({ settings: event.value })
+        void refresh()
       } else if (event.type === 'navigate_session') {
         for (const listener of navigationListeners) {
           listener(event.sessionId, event.channel)
         }
+      } else if (event.type === 'error') {
+        publish({ error: event.value.message })
       }
     })
     await reload()

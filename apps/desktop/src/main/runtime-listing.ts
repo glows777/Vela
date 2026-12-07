@@ -1,5 +1,10 @@
 import type { ProjectRecord, SessionRecord, VelaRuntime } from '@glows777/vela'
-import type { LocalProject, Project, Session } from '../shared/bridge.ts'
+import type {
+  LocalProject,
+  Project,
+  Session,
+  TraySnapshot,
+} from '../shared/bridge.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
   getLarkProjectIds,
@@ -9,6 +14,7 @@ import {
 } from './runtime-bridge.ts'
 import { fetchLastRunSummary } from './runtime-session-history.ts'
 import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
+import { buildTraySnapshot } from './tray-model.ts'
 
 async function getLarkContext(rt: VelaRuntime) {
   const [bindings, allProjects] = await Promise.all([
@@ -235,4 +241,24 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
     }
   }
   return [...localProjects, ...larkProjects]
+}
+
+/** Computes the current desktop TraySnapshot from visible sessions and live Lark status. */
+export async function fetchDesktopTraySnapshot(
+  rt: VelaRuntime,
+): Promise<TraySnapshot> {
+  const larkEnabled = await isLarkEnabled(rt).catch(() => false)
+  const [localSessions, larkSessions, statuses] = await Promise.all([
+    listDesktopSessions(rt, 'local').catch(() => []),
+    larkEnabled
+      ? listDesktopSessions(rt, 'lark').catch(() => [])
+      : Promise.resolve([]),
+    larkEnabled ? rt.channels.list().catch(() => []) : Promise.resolve([]),
+  ])
+  const larkStatus = statuses.find((s) => s.name === 'lark')
+  return buildTraySnapshot({
+    sessions: [...localSessions, ...larkSessions],
+    larkEnabled,
+    larkConnected: Boolean(larkEnabled && larkStatus?.connected),
+  })
 }
