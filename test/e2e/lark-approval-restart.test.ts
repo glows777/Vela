@@ -133,13 +133,17 @@ function fixture(approvalForRead = false) {
     daemon!.send(command)
     return (await response)[0] as LarkCardResponse
   }
-  async function inbound(kind: 'group' | 'direct' | 'topic', text: string) {
+  async function inbound(
+    kind: 'group' | 'direct' | 'topic',
+    text: string,
+    messageId = crypto.randomUUID(),
+  ) {
     const direct = kind === 'direct'
     return send({
       message: {
         sender: { sender_id: { open_id: 'ou_owner' }, sender_type: 'user' },
         message: {
-          message_id: crypto.randomUUID(),
+          message_id: messageId,
           chat_id: direct ? 'oc_dm' : 'oc_group',
           chat_type: direct ? 'p2p' : 'group',
           message_type: 'text',
@@ -211,7 +215,8 @@ test('a shared session sends and resolves the card only in the originating chat'
         sessionId: session.id,
       })
     }
-    await f.inbound('direct', 'Ask')
+    const messageId = crypto.randomUUID()
+    await f.inbound('direct', 'Ask', messageId)
     const visible = await until(
       () => f.wire().find((r) => r.type === 'card' && r.uuid),
       'card for original chat',
@@ -230,7 +235,7 @@ test('a shared session sends and resolves the card only in the originating chat'
       () => f.wire().find((r) => r.type === 'text' && r.text?.includes(final)),
       'reply to original chat',
     )
-    if (answer.replyToId) expect(answer.replyToId).toBe(visible.replyToId)
+    if (answer.replyToId) expect(answer.replyToId).toBe(messageId)
     else expect(answer.chatId).toBe('oc_dm')
     expect(f.wire().filter((r) => r.type === 'card' && r.uuid)).toHaveLength(1)
     expect(f.wire().filter((r) => r.type === 'text')).toHaveLength(1)
