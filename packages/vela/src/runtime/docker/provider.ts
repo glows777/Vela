@@ -1,6 +1,6 @@
 import { dirname } from 'node:path'
 import { type ExecutionEnv, envInstanceId } from '../../shared/execution.ts'
-import type { SandboxProvider } from '../sandbox-provider.ts'
+import type { SandboxOwner, SandboxProvider } from '../sandbox-provider.ts'
 import { openDockerEnvironment } from './adapter.ts'
 import {
   createDockerRunner,
@@ -8,7 +8,7 @@ import {
   dockerSkillsMount,
 } from './container.ts'
 import { ownerDockerCredentials, ownerDockerEnv } from './credentials.ts'
-import { removeOwnerContainer } from './lifecycle.ts'
+import { findOwnerContainer, removeOwnerContainer } from './lifecycle.ts'
 import { withDockerCwd } from './operations.ts'
 import { publishDockerSkills } from './skills.ts'
 
@@ -24,14 +24,13 @@ export function createDockerProvider(
 ): SandboxProvider {
   return {
     ...(!options.openDocker && {
-      remove: (
-        ctx: {
-          name: string
-          dataDir: string
-          hostEnv: Record<string, string | undefined>
-        },
-        expectedId?: string,
-      ) =>
+      findExisting: (ctx: SandboxOwner) =>
+        findOwnerContainer(
+          ctx.dataDir,
+          ctx.name,
+          createDockerRunner(options.dockerHost, ctx.hostEnv),
+        ),
+      remove: (ctx: SandboxOwner, expectedId?: string) =>
         removeOwnerContainer(
           ctx.dataDir,
           ctx.name,

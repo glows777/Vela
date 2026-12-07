@@ -2,6 +2,7 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { readRawConfigFile, updateConfigFile } from './config/index.ts'
+import type { VelaDatabase } from './db/index.ts'
 import { createRuntimeSessionToolRegistry } from './driver/runtime-tools.ts'
 import { SkillLoader } from './driver/skills/loader.ts'
 import { parseServers } from './mcp/config.ts'
@@ -43,6 +44,67 @@ function catalogSkills(root: string) {
 
 function definitions(raw: Record<string, unknown>) {
   return isPlainObject(raw.environments) ? raw.environments : {}
+}
+
+// The owner connection must refuse new references while Docker is removing an
+// immutable instance. TEMP triggers cover store writes, inherited locations and
+// wake-driven unarchiving without locking unrelated environments or changing the
+// database on disk. They exist only while a container deletion is in flight.
+function protectEnvironmentReferences(db: VelaDatabase, name: string) {
+  const sessionEnvironment =
+    "(SELECT json_extract(location_json, '$.environment') FROM sessions WHERE id = NEW.session_id)"
+  const references = [
+    [
+      'projects',
+      'default_location_json',
+      "json_extract(NEW.default_location_json, '$.environment')",
+    ],
+    [
+      'sessions',
+      'location_json, archived',
+      "CASE WHEN NEW.archived = 0 THEN json_extract(NEW.location_json, '$.environment') END",
+    ],
+    [
+      'runs',
+      'session_id, status',
+      `CASE WHEN NEW.status IN ('queued','running') THEN ${sessionEnvironment} END`,
+    ],
+    [
+      'background_jobs',
+      'session_id, location_json, status',
+      `CASE WHEN NEW.status = 'running' THEN COALESCE(json_extract(NEW.location_json, '$.environment'), ${sessionEnvironment}) END`,
+    ],
+  ] as const
+  const triggers = references.flatMap(([table, columns, location]) =>
+    [
+      ['insert', 'INSERT'],
+      ['update', `UPDATE OF ${columns}`],
+    ].map(([event, sql]) => ({
+      name: `vela_deleting_${table}_${event}`,
+      table,
+      sql,
+      location,
+    })),
+  )
+  db.transaction(() => {
+    db.exec(
+      'CREATE TEMP TABLE IF NOT EXISTS deleting_environments(name TEXT PRIMARY KEY)',
+    )
+    for (const trigger of triggers) {
+      db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${trigger.name} BEFORE ${trigger.sql} ON main.${trigger.table}
+        WHEN ${trigger.location} IN (SELECT name FROM deleting_environments)
+        BEGIN SELECT RAISE(ABORT, 'Environment is being deleted; retry after deletion completes'); END`)
+    }
+    db.run('INSERT INTO temp.deleting_environments(name) VALUES (?)', name)
+  })
+  return () =>
+    db.transaction(() => {
+      db.run('DELETE FROM temp.deleting_environments WHERE name = ?', name)
+      if (db.get('SELECT 1 FROM temp.deleting_environments LIMIT 1')) return
+      for (const trigger of triggers)
+        db.exec(`DROP TRIGGER temp.${trigger.name}`)
+      db.exec('DROP TABLE temp.deleting_environments')
+    })
 }
 
 export function createEnvironmentSettings(
@@ -219,13 +281,13 @@ export function createEnvironmentSettings(
         credentials,
       )
       ownerDockerEnv(policy, hostEnv)
-      return engine.admission.withEnvironmentPaused(name, async () => {
-        if (environments.needsOwnerRestart(name, next))
-          await guard(name, opts?.force)
-        await environments.applyOwnerChange(name, 'save', next, () =>
-          publish(name, previous, next),
-        )
-      })
+      return engine.admission.withEnvironmentPaused(name, () =>
+        environments.applyOwnerChange(name, 'save', {
+          next,
+          publish: () => publish(name, previous, next),
+          beforeReplace: () => guard(name, opts?.force),
+        }),
+      )
     },
     delete: async (name) => {
       assertNamed(name)
@@ -240,9 +302,18 @@ export function createEnvironmentSettings(
         )
       return engine.admission.withEnvironmentPaused(name, async () => {
         assertUnreferenced(name)
-        await environments.applyOwnerChange(name, 'delete', undefined, () =>
-          publish(name, previous),
-        )
+        let release: (() => void) | undefined
+        try {
+          await environments.applyOwnerChange(name, 'delete', {
+            checkReferences: () => {
+              assertUnreferenced(name)
+              release ??= protectEnvironmentReferences(db, name)
+            },
+            publish: () => publish(name, previous),
+          })
+        } finally {
+          release?.()
+        }
       })
     },
     restart: async (name, opts) => {

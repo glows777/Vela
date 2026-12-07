@@ -44,6 +44,13 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
   let failRemoval = false
   const removing = Promise.withResolvers<void>()
   const proceed = Promise.withResolvers<void>()
+  let inspecting:
+    | {
+        entered: ReturnType<typeof Promise.withResolvers<void>>
+        proceed: ReturnType<typeof Promise.withResolvers<void>>
+      }
+    | undefined
+  let removingOther: typeof inspecting
   const inspectAdmission = mode === 'daemon'
   const docker = createDockerRunner()
   async function instance(name: string) {
@@ -63,8 +70,8 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
   }
   const close: (() => void | Promise<void>)[] = []
   try {
-    let host: LocalVelaRuntime
-    let rpc: VelaRuntime
+    let host!: LocalVelaRuntime
+    let rpc!: VelaRuntime
     const opts = {
       agentDir,
       hostEnv: {},
@@ -73,57 +80,83 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
       }),
     }
     let generation = 0
-    const environments = realDocker
-      ? undefined
-      : createEnvironmentRegistryForTest({
-          dataDir: agentDir,
-          environments: definitions,
-          provider: {
-            async open(_spec, { name, cwd }) {
-              const id = String(++generation)
-              ids.set(name, id)
-              const env = Object.assign(createLocalExecutionEnv({ cwd }), {
-                [envInstanceId]: id,
-              })
-              return {
-                env,
-                instanceId: id,
-                scopeToCwd: () => env,
-                status: async () => 'running' as const,
-                cleanup: async () => {},
-              }
+    const registry = () =>
+      realDocker
+        ? undefined
+        : createEnvironmentRegistryForTest({
+            dataDir: agentDir,
+            environments: JSON.parse(readFileSync(configPath, 'utf8'))
+              .environments,
+            provider: {
+              async findExisting({ name }) {
+                if (name === other && inspecting) {
+                  inspecting.entered.resolve()
+                  await inspecting.proceed.promise
+                }
+                return ids.get(name)
+              },
+              async open(_spec, { name, cwd }) {
+                const id = String(++generation)
+                ids.set(name, id)
+                const env = Object.assign(createLocalExecutionEnv({ cwd }), {
+                  [envInstanceId]: id,
+                })
+                return {
+                  env,
+                  instanceId: id,
+                  scopeToCwd: () => env,
+                  status: async () => 'running' as const,
+                  cleanup: async () => {},
+                }
+              },
+              async remove({ name }) {
+                if (name === other && removingOther) {
+                  removingOther.entered.resolve()
+                  await removingOther.proceed.promise
+                }
+                if (inspectAdmission && name === selected) {
+                  removing.resolve()
+                  await proceed.promise
+                }
+                if (failRemoval) {
+                  failRemoval = false
+                  throw Error('Fixture removal failed')
+                }
+                ids.delete(name)
+              },
             },
-            async remove({ name }) {
-              if (inspectAdmission && name === selected) {
-                removing.resolve()
-                await proceed.promise
-              }
-              if (failRemoval) {
-                failRemoval = false
-                throw Error('Fixture removal failed')
-              }
-              ids.delete(name)
-            },
-          },
-        })
+          })
     if (realDocker)
       await buildDockerGuest(
         join(import.meta.dir, '../../packages/vela/dist/docker'),
       )
-    if (mode !== 'sdk') {
+    let closeDaemon: (() => Promise<void>) | undefined
+    async function openDaemon() {
       const server = await startDaemonServer({
         ...opts,
-        environments,
+        environments: registry(),
         enableLark: false,
         enableWebhooks: false,
         registerSignalHandlers: false,
       })
-      close.push(() => server.close())
+      closeDaemon = () => server.close()
       host = server.runtime
-      rpc = await connectRuntime({ agentDir, hostEnv: {}, autoStart: false })
-      close.push(() => rpc.dispose())
+      const client = await connectRuntime({
+        agentDir,
+        hostEnv: {},
+        autoStart: false,
+      })
+      rpc = client
+      closeDaemon = async () => {
+        await client.dispose()
+        await server.close()
+      }
+    }
+    if (mode !== 'sdk') {
+      close.push(() => closeDaemon?.())
+      await openDaemon()
     } else {
-      host = createRuntime({ ...opts, environments })
+      host = createRuntime({ ...opts, environments: registry() })
       rpc = host
       close.push(() => host.dispose())
     }
@@ -302,6 +335,86 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
       expect(await instance(selected)).not.toBe(beforeRetry)
     }
     await rpc.stop(other)
+    if (mode !== 'sdk') {
+      await rpc.projects.remove(`project-${other}`, { deleteSessions: true })
+      await rpc.sessions.delete(other)
+      const oldId = await instance(selected)
+      await closeDaemon!()
+      await openDaemon()
+      expect(await instance(selected)).toBe(oldId)
+      expect(await instance(other)).toBe(otherId)
+      jobs.recordStart({
+        id: 'cold-save',
+        sessionId: selected,
+        command: 'fixture',
+        commandHead: 'fixture',
+        location: { environment: selected, cwd: '/workspace' },
+      })
+      await expect(rpc.environments.save(selected, definition)).rejects.toThrow(
+        /background jobs/,
+      )
+      expect(await instance(selected)).toBe(oldId)
+      await rpc.environments.save(selected, definition, { force: true })
+      expect(jobs.get('cold-save')?.status).toBe('interrupted')
+      expect(await instance(selected)).toBeTruthy()
+      expect(await instance(selected)).not.toBe(oldId)
+      expect(
+        (await rpc.projects.getInstructions(`project-${selected}`)).content,
+      ).toBe(selected)
+      if (inspectAdmission) {
+        inspecting = {
+          entered: Promise.withResolvers<void>(),
+          proceed: Promise.withResolvers<void>(),
+        }
+        const deletion = rpc.environments.delete(other)
+        await inspecting.entered.promise
+        try {
+          await rpc.projects.create({
+            id: 'concurrent-reference',
+            name: 'Concurrent reference',
+            hubSessionId: false,
+            defaultLocation: { environment: other, cwd: '/workspace' },
+          })
+        } finally {
+          inspecting.proceed.resolve()
+        }
+        await expect(deletion).rejects.toThrow(/rebind project/i)
+        expect(await instance(other)).toBe(otherId)
+        await rpc.projects.remove('concurrent-reference')
+        inspecting = undefined
+      }
+      if (inspectAdmission) {
+        removingOther = {
+          entered: Promise.withResolvers<void>(),
+          proceed: Promise.withResolvers<void>(),
+        }
+        const deletion = rpc.environments.delete(other)
+        await removingOther.entered.promise
+        try {
+          const location = { environment: other, cwd: '/workspace' }
+          await expect(
+            rpc.projects.create({
+              name: 'Late reference',
+              defaultLocation: location,
+            }),
+          ).rejects.toThrow(/being deleted/)
+          await expect(rpc.sessions.create({ location })).rejects.toThrow(
+            /being deleted/,
+          )
+          await rpc.projects.create({
+            name: 'Other work continues',
+            defaultLocation: { ...location, environment: selected },
+          })
+        } finally {
+          removingOther.proceed.resolve()
+        }
+        await deletion
+      } else await rpc.environments.delete(other)
+      expect(await instance(other)).toBeUndefined()
+      expect(
+        (await rpc.environments.list()).some(({ name }) => name === other),
+      ).toBe(false)
+    }
   } finally {
     proceed.resolve()
     try {

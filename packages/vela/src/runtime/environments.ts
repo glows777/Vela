@@ -146,14 +146,6 @@ export class EnvironmentRegistry {
     return structuredClone(this.definitions)
   }
 
-  /** @internal Include an open queued behind the per-name handle lock. */
-  needsOwnerRestart(name: string, next: unknown) {
-    return (
-      (this.opened.has(name) || this.locks.has(name)) &&
-      this.specChanged(name, next)
-    )
-  }
-
   private specChanged(name: string, next: unknown) {
     return (
       !Object.hasOwn(this.definitions, name) ||
@@ -165,30 +157,47 @@ export class EnvironmentRegistry {
   }
 
   /** @internal Serialize config publication and sandbox lifetime with ordinary resolves. */
-  applyOwnerChange(
+  async applyOwnerChange(
     name: string,
     action: 'save' | 'delete' | 'restart',
-    next?: unknown,
-    publish?: () => void,
-  ) {
-    return this.serialized(name, async () => {
+    options: {
+      next?: unknown
+      publish?: () => void
+      beforeReplace?: () => Promise<void>
+      checkReferences?: () => void
+    } = {},
+  ): Promise<void> {
+    const { next, publish, beforeReplace, checkReferences } = options
+    const drain = await this.serialized(name, async () => {
       if (this.disposed) throw Error('EnvironmentRegistry has been disposed')
       const handle = await this.opened.get(name)
-      const changed =
-        action === 'save' && Boolean(handle) && this.specChanged(name, next)
+      const changed = action === 'save' && this.specChanged(name, next)
       const ctx = { name, dataDir: this.dataDir, hostEnv: this.hostEnv }
-      if ((handle && (action !== 'save' || changed)) || action === 'restart') {
-        await handle?.cleanup()
-        this.opened.delete(name)
-        await this.provider.remove?.(ctx, handle?.instanceId)
+      const instanceId =
+        handle?.instanceId ??
+        (changed || action === 'delete'
+          ? await this.provider.findExisting?.(ctx)
+          : undefined)
+      if (changed && instanceId && beforeReplace) return beforeReplace
+      if (
+        (instanceId && (action !== 'save' || changed)) ||
+        action === 'restart'
+      ) {
+        checkReferences?.()
+        if (handle) {
+          await handle.cleanup()
+          this.opened.delete(name)
+          checkReferences?.()
+        }
+        await this.provider.remove?.(ctx, instanceId)
       }
       if (action === 'restart') return
       let replacement: SandboxHandle | undefined
-      if (action === 'save' && handle && changed) {
+      if (changed && instanceId) {
         const spec = parseEnvironmentSpec(name, next)
         replacement = await this.provider.open(spec, {
           ...ctx,
-          cwd: handle.env.cwd,
+          cwd: handle?.env.cwd ?? '/workspace',
           agentDir: this.skillAgentDir,
         })
       }
@@ -209,6 +218,12 @@ export class EnvironmentRegistry {
         }
       if (replacement) this.opened.set(name, Promise.resolve(replacement))
     })
+    if (drain) {
+      // A stopping worker can itself be waiting on resolve(). Drain it outside
+      // the per-name lock, while the caller still holds the admission barrier.
+      await drain()
+      await this.applyOwnerChange(name, action, { next, publish })
+    }
   }
 
   hasDockerEnvironments(): boolean {

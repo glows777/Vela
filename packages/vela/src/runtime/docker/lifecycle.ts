@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
@@ -86,15 +87,35 @@ function ownedContainerLookup(owner: string) {
   ]
 }
 
-/** Resolve by both owner label and exact name, then remove only the immutable instance ID. */
+/** A previously prepared workspace can still have a container after daemon shutdown. */
+export async function findOwnerContainer(
+  dataDir: string,
+  name: string,
+  run: (args: string[]) => Promise<string>,
+) {
+  const data = await realpath(dataDir)
+  const owner = hash([data, name])
+  // prepareDocker creates this directory before creating a container. Unused definitions
+  // remain editable on hosts without a Docker engine.
+  if (!lstatSync(join(data, 'environments', owner), { throwIfNoEntry: false }))
+    return
+  const id = await run(ownedContainerLookup(owner))
+  if (!id) return
+  if (!/^[a-f0-9]{64}$/u.test(id))
+    throw Error('Ambiguous Docker container identity')
+  return id
+}
+
+/** Verify the selected immutable instance before removal. */
 export async function removeOwnerContainer(
   dataDir: string,
   name: string,
   run: (args: string[]) => Promise<string>,
   expectedId?: string,
 ) {
-  const owner = hash([await realpath(dataDir), name])
-  const id = await run(ownedContainerLookup(owner))
+  const id = expectedId
+    ? await run(ownedContainerLookup(hash([await realpath(dataDir), name])))
+    : await findOwnerContainer(dataDir, name, run)
   if (!id) return
   if (!/^[a-f0-9]{64}$/u.test(id) || (expectedId && expectedId !== id))
     throw Error('Selected Docker instance changed; retry the owner restart')
