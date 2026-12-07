@@ -101,8 +101,8 @@ Key `VelaRuntime` namespaces and methods:
 | Area | Members |
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
-| Projects & Trust | `projects.{list,get,getByCwd,create,update,remove}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
-| Sessions | `sessions.{list,listSummaries,get,create,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
+| Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
+| Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.{list,resolve}` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |

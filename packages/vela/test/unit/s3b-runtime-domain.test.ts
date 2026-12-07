@@ -451,6 +451,36 @@ test('inbox acceptance, archive transition and hub notification commit together 
   }
 })
 
+test('a durable listener registered during dispatch starts with the next event', async () => {
+  const db = openDatabase({ path: ':memory:' })
+  const runtime = new VelaRuntimeEngine({
+    db,
+    agentDir: tempRoot('vela-events-'),
+  })
+  try {
+    const project = runtime.projects.create({ name: 'Local' })
+    const received: string[] = []
+    runtime.subscribeEvents((event) => {
+      if (event.type === 'thread_updated' && event.reason === 'created') {
+        runtime.subscribeEvents((next) => {
+          if (next.type === 'thread_updated') received.push(next.reason)
+        })
+      }
+    })
+    db.transaction(() => {
+      const child = runtime.sessions.create({
+        projectId: project.id,
+        kind: 'work',
+      })
+      runtime.sessions.rename(child.id, 'Renamed')
+    })
+    expect(received).toEqual(['renamed'])
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
 test('failed hub creation rolls back promotion, and an archived legacy hub retains its row', () => {
   const db = openDatabase({ path: ':memory:' })
   const projects = new ProjectStore(db)

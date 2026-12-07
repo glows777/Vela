@@ -10,7 +10,7 @@ Every session has an id (`sessions.id`). Ids use letters, digits, `.`, `_` and `
 
 - The CLI starts a new session on every launch with an id made from the local time and four random characters, such as `20261008-081441-da14`.
 - Channel sessions get `<channel>-<conversationId>`, one shared session per chat (hashed when the ids have other characters). See [Channels](channels.md).
-- In the SDK you create sessions via `await runtime.sessions.create({ id, name })` (or a default hub session via `runtime.projects.create({ ..., hubSessionId: true })`).
+- In the SDK, use `await runtime.sessions.create({ id, name })` to create a session. Creating a local project with `await runtime.projects.create({ name, cwd })` also creates its default hub session.
 
 In the CLI, Vela persists active sessions in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`), while spilled long tool outputs for a session live under `<dataDir>/sessions/<id>/tool-results/` inside the [project data directory](settings.md#data-directory). Opening and closing an empty session leaves no rows in `vela.db`; `--no-session` (`ephemeralSessions: true`) uses an in-memory SQLite database (`:memory:`) and a temporary spill directory removed when the session closes. Memory is unchanged.
 

@@ -72,7 +72,7 @@ export function appendDurableEvent(
   }
   db.afterCommit(() => {
     beforePublish?.()
-    for (const listener of durableListeners.get(db) ?? []) {
+    for (const listener of [...(durableListeners.get(db) ?? [])]) {
       try {
         const maybePromise = listener(event) as unknown
         if (
