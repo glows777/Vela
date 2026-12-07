@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { appendThreadUpdateInTx } from '../runtime/thread-updates.ts'
 import type { ThinkingLevel } from '../shared/provider-types.ts'
 import type { ContextManager } from './context/manager.ts'
 import { resolveRequestSnapshot } from './context/request.ts'
@@ -150,41 +151,48 @@ export function createTreeControl(deps: TreeControlDeps) {
           },
         )
         const childKind = row.project_id ? 'work' : 'chat'
-        const existingTarget = state.db.get<{ id: string }>(
-          'SELECT id FROM sessions WHERE id = ?',
-          targetId,
-        )
-        if (!existingTarget) {
-          const now = new Date().toISOString()
-          state.db.run(
-            `INSERT INTO sessions (
+        state.db.transaction(() => {
+          const existingTarget = state.db.get<{ id: string }>(
+            'SELECT id FROM sessions WHERE id = ?',
+            targetId,
+          )
+          if (!existingTarget) {
+            const now = new Date().toISOString()
+            state.db.run(
+              `INSERT INTO sessions (
                id, project_id, kind, driver, parent_session_id, model, thinking_level, location_json, state, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`,
-            targetId,
-            row.project_id,
-            childKind,
-            row.driver,
-            sessionId,
-            forkModel,
-            forkThinking,
-            JSON.stringify(prepared.location),
-            now,
-            now,
-          )
-        } else {
-          state.db.run(
-            `UPDATE sessions
+              targetId,
+              row.project_id,
+              childKind,
+              row.driver,
+              sessionId,
+              forkModel,
+              forkThinking,
+              JSON.stringify(prepared.location),
+              now,
+              now,
+            )
+          } else {
+            state.db.run(
+              `UPDATE sessions
              SET project_id = ?, kind = ?, driver = ?, parent_session_id = ?, model = COALESCE(?, model), thinking_level = COALESCE(?, thinking_level)
              WHERE id = ?`,
-            row.project_id,
-            childKind,
-            row.driver,
-            sessionId,
-            forkModel,
-            forkThinking,
-            targetId,
-          )
-        }
+              row.project_id,
+              childKind,
+              row.driver,
+              sessionId,
+              forkModel,
+              forkThinking,
+              targetId,
+            )
+          }
+          appendThreadUpdateInTx(state.db, targetId, {
+            reason: 'created',
+            state: 'idle',
+            archived: false,
+          })
+        })
         await targetStore.flush()
         return {
           cancelled: false,

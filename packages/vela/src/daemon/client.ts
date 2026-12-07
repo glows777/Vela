@@ -111,7 +111,7 @@ export async function connectRuntime(
     }
     if (hello.protocolVersion !== expectedProto) {
       throw new Error(
-        `Daemon protocol version mismatch at ${paths.socketPath}: expected ${expectedProto}, got ${hello.protocolVersion}`,
+        `Daemon protocol version mismatch at ${paths.socketPath}: expected ${expectedProto}, got ${hello.protocolVersion}. Update your client or restart the daemon with "vela daemon stop" then "vela daemon start".`,
       )
     }
     if (
@@ -119,7 +119,7 @@ export async function connectRuntime(
       hello.appVersion !== options.appVersion
     ) {
       throw new Error(
-        `Daemon app version mismatch at ${paths.socketPath}: expected ${options.appVersion}, got ${hello.appVersion}`,
+        `Daemon app version mismatch at ${paths.socketPath}: expected ${options.appVersion}, got ${hello.appVersion}. Update your client or restart the daemon with "vela daemon stop" then "vela daemon start".`,
       )
     }
     daemonInstances.set(runtime, hello.instanceId)
@@ -355,6 +355,7 @@ function createSocketRuntimeClient(
     projects: {
       list: (opts) => rpc('projects.list', opts),
       get: (id) => rpc('projects.get', { id }),
+      ensureHub: (id) => rpc('projects.ensureHub', { id }),
       getByCwd: (cwd) => rpc('projects.getByCwd', { cwd }),
       create: (input) => rpc('projects.create', input),
       update: (id, patch) => rpc('projects.update', { id, patch }),
@@ -376,6 +377,8 @@ function createSocketRuntimeClient(
       listSummaries: (opts) => rpc('sessions.listSummaries', opts),
       get: (id) => rpc('sessions.get', { id }),
       create: (input) => rpc('sessions.create', input),
+      setArchived: (id, archived) =>
+        rpc('sessions.setArchived', { id, archived }),
       rename: (id, name) => rpc('sessions.rename', { id, name }),
       delete: (id) => rpc('sessions.delete', { id }),
       reset: (id) => rpc('sessions.reset', { id }),

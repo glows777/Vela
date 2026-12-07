@@ -318,7 +318,12 @@ export function forwardToProjectSession(
     throw new Error('Cannot forward a session to itself')
   }
   const target = sessions.get(input.targetSessionId)
-  if (!target || target.projectId !== project.id || target.archived) {
+  if (
+    !target ||
+    target.projectId !== project.id ||
+    (target.archived &&
+      (caller.id !== project.hubSessionId || target.kind === 'hub'))
+  ) {
     throw new Error(
       `Session ${input.targetSessionId} is not an active session in this project`,
     )
@@ -431,6 +436,7 @@ export function listProjectSessions(
   state: SessionRecord['state']
   waitingReason: string | null
   updatedAt: string
+  archived?: boolean
 }> {
   const { sessions, project } = requireProjectSession(
     db,
@@ -446,6 +452,7 @@ export function listProjectSessions(
       state: session.state,
       waitingReason: session.waitingReason,
       updatedAt: session.updatedAt,
+      ...(input.includeArchived ? { archived: session.archived } : {}),
     }))
 }
 

@@ -12,6 +12,8 @@ import { openDatabase } from '../../src/db/sqlite.ts'
 import { projectDataDir } from '../../src/driver/config/paths.ts'
 import { createVelaAgentDriver } from '../../src/driver/runtime-adapter.ts'
 import { exportSavedSession } from '../../src/driver/session/export.ts'
+import { ProjectStore, SessionStoreControl } from '../../src/runtime/domain.ts'
+import { enqueueInboxEvent } from '../../src/runtime/inbox.ts'
 import {
   type ChannelAdapter,
   type ChannelAdapterContext,
@@ -377,6 +379,113 @@ test('!stop / !restart / !status / !timers shortcuts bypass inbox_events while !
     expect(runtime.sessions.get(sessionId)?.leafMessageId).toBeNull()
   } finally {
     await runtime.dispose()
+    db.close()
+  }
+})
+
+test('inbox acceptance, archive transition and hub notification commit together for every wake source', async () => {
+  const agentDir = tempRoot('vela-thread-wake-')
+  const db = openDatabase({ path: ':memory:' })
+  const runtime = new VelaRuntimeEngine({ db, agentDir })
+  try {
+    const project = runtime.projects.create({ name: 'Local' })
+    const { id: sessionId } = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'work',
+    })
+    const events = () =>
+      runtime.eventBus.list({ sessionId: project.hubSessionId! })
+    for (const source of [
+      'user',
+      'channel',
+      'timer',
+      'webhook',
+      'job',
+      'approval',
+      'session',
+      'handoff',
+    ]) {
+      runtime.sessions.setArchived(sessionId, true)
+      const input = { sessionId, source, id: source, payload: {} }
+      expect(enqueueInboxEvent(db, input).inserted).toBe(true)
+      expect(runtime.sessions.get(sessionId)?.archived).toBe(false)
+      expect(events().at(-1)).toMatchObject({
+        type: 'thread_updated',
+        reason: 'reopened',
+      })
+      runtime.sessions.setArchived(sessionId, true)
+      expect(enqueueInboxEvent(db, input).inserted).toBe(false)
+      expect(runtime.sessions.get(sessionId)?.archived).toBe(true)
+    }
+    enqueueInboxEvent(db, {
+      sessionId,
+      source: 'channel',
+      passive: true,
+      wake: true,
+      payload: {},
+    })
+    expect(runtime.sessions.get(sessionId)?.archived).toBe(true)
+    const before = events()
+    const live: unknown[] = []
+    runtime.eventBus.subscribeEvents((e) => live.push(e))
+    expect(() =>
+      db.transaction(() => {
+        enqueueInboxEvent(db, {
+          id: 'rollback',
+          sessionId,
+          source: 'timer',
+          payload: {},
+        })
+        throw new Error('rollback')
+      }),
+    ).toThrow('rollback')
+    expect(
+      db.get("SELECT id FROM inbox_events WHERE id = 'rollback'"),
+    ).toBeUndefined()
+    expect(runtime.sessions.get(sessionId)?.archived).toBe(true)
+    expect(events()).toEqual(before)
+    expect(live).toEqual([])
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test('failed hub creation rolls back promotion, and an archived legacy hub retains its row', () => {
+  const db = openDatabase({ path: ':memory:' })
+  const projects = new ProjectStore(db)
+  const sessions = new SessionStoreControl(db)
+  try {
+    const input = {
+      name: 'CLI',
+      cwd: '/fixture',
+      config: { cliImplicit: true },
+    }
+    const cli = projects.create(input)
+    const child = sessions.create({ projectId: cli.id, kind: 'work' })
+    db.exec(
+      "CREATE TEMP TRIGGER reject_hub BEFORE INSERT ON sessions WHEN NEW.kind = 'hub' BEGIN SELECT RAISE(ABORT, 'hub unavailable'); END",
+    )
+    expect(() => projects.create({ name: 'Promoted', cwd: input.cwd })).toThrow(
+      'hub unavailable',
+    )
+    expect(projects.list()).toEqual([cli])
+    expect(sessions.list({ projectId: cli.id })).toEqual([child])
+    db.exec('DROP TRIGGER reject_hub')
+    const promoted = projects.create({ name: 'Promoted', cwd: input.cwd })
+    expect(promoted.id).toBe(cli.id)
+    const oldHub = promoted.hubSessionId!
+    db.run('UPDATE sessions SET archived = 1 WHERE id = ?', oldHub)
+    const replacement = projects.ensureHub(cli.id)!.hubSessionId!
+    expect(replacement).not.toBe(oldHub)
+    expect(sessions.get(oldHub)?.archived).toBe(true)
+    expect(sessions.get(replacement)).toMatchObject({
+      projectId: cli.id,
+      kind: 'hub',
+      archived: false,
+    })
+    expect(projects.ensureHub(cli.id)?.hubSessionId).toBe(replacement)
+  } finally {
     db.close()
   }
 })

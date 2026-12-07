@@ -31,6 +31,62 @@ function rowToEvent(row: EventRow): RuntimeEvent {
   }
 }
 
+interface EventInput {
+  sessionId: string
+  projectId: string | null
+  runId?: string | null
+  payload: RuntimeEventPayload
+}
+
+// Stores and ingress handlers write through the same connection as the event bus.
+const durableListeners = new WeakMap<VelaDatabase, Set<RuntimeEventListener>>()
+
+export function appendDurableEvent(
+  db: VelaDatabase,
+  input: EventInput,
+  beforePublish?: () => void,
+): RuntimeEvent {
+  const createdAt = new Date().toISOString()
+  const payloadJson = JSON.stringify(input.payload)
+  const runId =
+    input.runId ??
+    ('runId' in input.payload && typeof input.payload.runId === 'string'
+      ? input.payload.runId
+      : null)
+  const res = db.run(
+    `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    input.sessionId,
+    input.projectId,
+    runId,
+    input.payload.type,
+    payloadJson,
+    createdAt,
+  )
+  const event: RuntimeEvent = {
+    ...input.payload,
+    seq: Number(res.lastInsertRowid),
+    sessionId: input.sessionId,
+    projectId: input.projectId,
+    timestamp: createdAt,
+  }
+  db.afterCommit(() => {
+    beforePublish?.()
+    for (const listener of durableListeners.get(db) ?? []) {
+      try {
+        const maybePromise = listener(event) as unknown
+        if (
+          maybePromise &&
+          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+        ) {
+          Promise.resolve(maybePromise).catch(() => {})
+        }
+      } catch {}
+    }
+  })
+  return event
+}
+
 /**
  * Dual-track Runtime event bus:
  * - Structural state transitions are persisted to SQLite `events(seq)` with post-commit delivery.
@@ -40,7 +96,6 @@ const MAX_DELTA_BUFFER_EVENTS = 2000
 const MAX_DELTA_BUFFER_CHARS = 512 * 1024
 
 export class RuntimeEventBus {
-  private readonly eventListeners = new Set<RuntimeEventListener>()
   private readonly deltaListeners = new Set<StreamDeltaListener>()
   private readonly channelListeners = new Set<ChannelRuntimeEventListener>()
   private readonly activeDeltaBuffer = new Map<
@@ -50,56 +105,15 @@ export class RuntimeEventBus {
 
   constructor(private readonly db: VelaDatabase) {}
 
-  append(input: {
-    sessionId: string
-    projectId: string | null
-    runId?: string | null
-    payload: RuntimeEventPayload
-  }): RuntimeEvent {
-    const createdAt = new Date().toISOString()
-    const payloadJson = JSON.stringify(input.payload)
-    const runId =
-      input.runId ??
-      ('runId' in input.payload && typeof input.payload.runId === 'string'
-        ? input.payload.runId
-        : null)
-    const res = this.db.run(
-      `INSERT INTO events (session_id, project_id, run_id, type, payload_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      input.sessionId,
-      input.projectId,
-      runId,
-      input.payload.type,
-      payloadJson,
-      createdAt,
-    )
-    const event: RuntimeEvent = {
-      ...input.payload,
-      seq: Number(res.lastInsertRowid),
-      sessionId: input.sessionId,
-      projectId: input.projectId,
-      timestamp: createdAt,
-    }
-    this.db.afterCommit(() => {
+  append(input: EventInput): RuntimeEvent {
+    return appendDurableEvent(this.db, input, () => {
       if (
         input.payload.type === 'message_committed' ||
         input.payload.type === 'tool_finished'
       ) {
         this.activeDeltaBuffer.delete(input.sessionId)
       }
-      for (const listener of this.eventListeners) {
-        try {
-          const maybePromise = listener(event) as unknown
-          if (
-            maybePromise &&
-            typeof (maybePromise as PromiseLike<unknown>).then === 'function'
-          ) {
-            Promise.resolve(maybePromise).catch(() => {})
-          }
-        } catch {}
-      }
     })
-    return event
   }
 
   list(
@@ -184,8 +198,13 @@ export class RuntimeEventBus {
   }
 
   subscribeEvents(listener: RuntimeEventListener): () => void {
-    this.eventListeners.add(listener)
-    return () => this.eventListeners.delete(listener)
+    let listeners = durableListeners.get(this.db)
+    if (!listeners) {
+      listeners = new Set()
+      durableListeners.set(this.db, listeners)
+    }
+    listeners.add(listener)
+    return () => listeners.delete(listener)
   }
 
   subscribeDeltas(listener: StreamDeltaListener): () => void {

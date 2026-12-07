@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -234,6 +235,8 @@ export class DaemonLarkHost {
 
       if (!projectId) {
         const created = await this.runtime.projects.create({
+          // A managed channel owns a distinct project even if the CLI has used this cwd.
+          id: randomUUID(),
           name: chat.id,
           cwd,
           hubSessionId: true,

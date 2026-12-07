@@ -92,6 +92,7 @@ export function createDaemonHandlers(deps: {
     'runtime.reloadConfig': () => runtime.reloadConfig(),
     'projects.list': (p) => runtime.projects.list(p),
     'projects.get': (p) => runtime.projects.get(p.id),
+    'projects.ensureHub': (p) => runtime.projects.ensureHub(p.id),
     'projects.getByCwd': (p) => runtime.projects.getByCwd(p.cwd),
     'projects.create': (p) => runtime.projects.create(p),
     'projects.update': (p) => runtime.projects.update(p.id, p.patch),
@@ -107,6 +108,8 @@ export function createDaemonHandlers(deps: {
     'sessions.listSummaries': (p) => runtime.sessions.listSummaries(p),
     'sessions.get': (p) => runtime.sessions.get(p.id),
     'sessions.create': (p) => runtime.sessions.create(p),
+    'sessions.setArchived': (p) =>
+      runtime.sessions.setArchived(p.id, p.archived),
     'sessions.rename': (p) => runtime.sessions.rename(p.id, p.name),
     'sessions.delete': (p) =>
       serializeSessionConfigure(p.id, async () => {

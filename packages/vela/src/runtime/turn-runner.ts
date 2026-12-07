@@ -11,6 +11,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import type { RunEndStatus } from './events.ts'
 import { requeueProcessingForRunInTx } from './inbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
+import { setSessionStateInTx } from './thread-updates.ts'
 import {
   type ClaimedTurn,
   commitCompletedTurnInTx,
@@ -99,11 +100,7 @@ export async function executeRuntimeClaimedTurn(params: {
           claimed.runId,
           claimed.ownerToken,
         )
-        db.run(
-          `UPDATE sessions SET state = 'idle', waiting_reason = NULL, updated_at = ? WHERE id = ?`,
-          now,
-          claimed.session.id,
-        )
+        setSessionStateInTx(db, claimed.session.id, 'idle', null, now)
         requeueProcessingForRunInTx(db, claimed.runId)
         clearRunKvMetaInTx(db, claimed.runId)
       })

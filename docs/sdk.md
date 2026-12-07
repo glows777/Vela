@@ -17,7 +17,6 @@ try {
   const project = await runtime.projects.create({
     name: 'main',
     cwd: process.cwd(),
-    hubSessionId: true,
   })
   const sessionId = project.hubSessionId!
   const off = runtime.events.subscribeDeltas((delta) => {
@@ -123,9 +122,19 @@ One Runtime can run many sessions concurrently (`projects.create` + `sessions.cr
 
 See [03-multi-session.ts](../examples/sdk/03-multi-session.ts) and [daemon-client.ts](../examples/daemon-client.ts).
 
+### Local project coordinators
+
+`projects.create({ name, cwd })` creates a coordinator hub. If the CLI already created an implicit project for that directory, explicit creation promotes it and keeps its sessions. Pass `hubSessionId: false` or `null` to keep the project hubless. Updating `hubSessionId` to `null` also persists that choice.
+
+Use `await runtime.projects.ensureHub(id)` when opening a project. It returns the project (or `undefined` for an unknown ID) and links a coordinator for an eligible legacy Local Project. Archived, channel-bound, implicit CLI and opted-out projects retain their current configuration. The `list`, `get` and `getByCwd` reads never create a hub.
+
 ## Sessions
 
 Use `runtime.sessions.*` to create, inspect, list, rename, delete, reset, pause/resume (`waitForIdle`), configure (`model`, `thinkingLevel`, `tools`, `cwd`), and export sessions backed by `vela.db`.
+
+Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history and active runs. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its coordinator. To archive a whole project, use `projects.update(projectId, { archived: true })`.
+
+Use `sessions.list({ projectId, includeArchived: true })` for all project threads. `sessions.listSummaries` accepts the same options and returns sessions with saved messages. Its optional `lastMessage` previews up to 160 characters of the latest visible user or assistant text on the active branch.
 
 Read a session's messages with `await runtime.sessions.messages({ sessionId, limit: 20 })`. Pass the returned `nextCursor` as `cursor` to fetch the next page.
 
@@ -137,8 +146,10 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 
 `runtime.events.subscribe(listener)` receives durable state events persisted in SQLite `events(seq)` (`RuntimeEvent`), and `runtime.events.subscribeDeltas(listener)` receives live high-frequency streaming frames (`StreamDeltaEvent`):
 
-- **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`.
+- **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`, `thread_updated`.
 - **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`.
+
+A `thread_updated` event belongs to the coordinator (`sessionId`) and identifies the child in `threadSessionId`. Its reason is `created`, `renamed`, `archived`, `reopened`, `deleted` or `state_changed`. Refresh the session projection on these events. On reconnect, replay `events.list({ sessionId: hubId, afterSeq })` or filter by `projectId`, including after a child was deleted.
 
 See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md).
 

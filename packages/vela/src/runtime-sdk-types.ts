@@ -127,6 +127,7 @@ export interface VelaRuntime {
   readonly projects: {
     list(options?: { includeArchived?: boolean }): Promise<ProjectRecord[]>
     get(id: string): Promise<ProjectRecord | undefined>
+    ensureHub(id: string): Promise<ProjectRecord | undefined>
     getByCwd(cwd: string): Promise<ProjectRecord | undefined>
     create(input: CreateProjectInput): Promise<ProjectRecord>
     update(id: string, patch: UpdateProjectInput): Promise<ProjectRecord>
@@ -154,6 +155,7 @@ export interface VelaRuntime {
     ): Promise<RuntimeSummary[]>
     get(id: string): Promise<SessionRecord | undefined>
     create(input?: CreateSessionInput): Promise<SessionRecord>
+    setArchived(id: string, archived: boolean): Promise<SessionRecord>
     rename(id: string, name: string | null): Promise<SessionRecord>
     delete(id: string): Promise<boolean>
     reset(id: string): Promise<SessionRecord>
