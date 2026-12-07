@@ -120,4 +120,3 @@ test('a new daemon instance starts its in-memory delta cursor at 1 on the same d
   })
   expect(first.seq).toBe(1)
 })
-
