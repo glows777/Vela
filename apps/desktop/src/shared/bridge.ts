@@ -279,7 +279,7 @@ export type StreamEvent =
       sessionId: string
       runId: string
       delta: string
-      /** Per-session stream cursor of this frame, for retiring frames a commit already covers. */
+      /** Per-session stream cursor of this frame. */
       seq?: number
     }
   | {
@@ -322,13 +322,6 @@ export type StreamEvent =
       runId: string
       messageId: string
       role: 'user' | 'assistant' | 'tool' | 'system' | null
-      /** Assistant text the commit covers, so the reducer can trim exactly that live step. */
-      text?: string
-      /**
-       * Last per-session delta `seq` this commit covers. Present only for a live commit from the
-       * current daemon process, never for a replayed one, and unrelated to the durable event `seq`.
-       */
-      deltaSeq?: number
     }
   | { type: 'run_finished'; sessionId: string; runId: string }
 

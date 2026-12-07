@@ -24,17 +24,6 @@ export type LiveStreamState = {
    * nothing here applies, so a later step that repeats the same words is never touched.
    */
   replayed?: string
-  /**
-   * Highest per-session delta `seq` a commit has already retired for this run. Deltas at or below
-   * it belong to the committed step, so a frame that arrives after its own commit is dropped
-   * instead of repainting text the reader already has.
-   */
-  committedThroughSeq?: number
-  /**
-   * End offset in `text` of each streamed chunk, with its delta `seq`, so a commit can retire
-   * exactly the frames it covers and keep text streamed after it.
-   */
-  textChunks?: { seq: number; end: number }[]
 }
 
 /** Every persisted client token on a message, including batched input IDs. */
@@ -263,15 +252,7 @@ export function applyStreamEvent(params: {
   const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
 
   switch (event.type) {
-    case 'thinking_delta': {
-      const seq = 'seq' in event ? event.seq : undefined
-      if (
-        typeof seq === 'number' &&
-        active.committedThroughSeq !== undefined &&
-        seq <= active.committedThroughSeq
-      ) {
-        return { streams, messages, finishedRuns }
-      }
+    case 'thinking_delta':
       return {
         streams: {
           ...streams,
@@ -289,44 +270,24 @@ export function applyStreamEvent(params: {
         messages,
         finishedRuns,
       }
-    }
-    case 'text_delta': {
-      const seq = 'seq' in event ? event.seq : undefined
-      if (
-        typeof seq === 'number' &&
-        active.committedThroughSeq !== undefined &&
-        seq <= active.committedThroughSeq
-      ) {
-        // This frame belongs to a step a commit already retired. Appending it would repaint the
-        // answer the reader has as a message, so it is dropped before it touches the buffer.
-        return { streams, messages, finishedRuns }
-      }
-      const text = appendStepBlock(
-        active.text,
-        event.delta,
-        active.textStepCommitted,
-      )
-      const textChunks =
-        typeof seq === 'number'
-          ? [...(active.textChunks ?? []), { seq, end: text.length }].slice(
-              -500,
-            )
-          : active.textChunks
+    case 'text_delta':
       return {
         streams: {
           ...streams,
           [sessionId]: {
             ...active,
             thinkingActive: false,
-            text,
+            text: appendStepBlock(
+              active.text,
+              event.delta,
+              active.textStepCommitted,
+            ),
             textStepCommitted: false,
-            ...(textChunks ? { textChunks } : {}),
           },
         },
         messages,
         finishedRuns,
       }
-    }
     case 'tool_started': {
       if (
         channel === 'local' &&
@@ -460,103 +421,46 @@ export function applyStreamEvent(params: {
       return { streams: nextStreams, messages, finishedRuns }
     }
     case 'message_committed': {
-      if (event.role !== 'assistant') return { streams, messages, finishedRuns }
-      const deltaSeq = 'deltaSeq' in event ? event.deltaSeq : undefined
-      if (channel === 'local') {
-        if (!cur) return { streams, messages, finishedRuns }
-        return {
-          streams: { ...streams, [sessionId]: clearCommittedStep(cur) },
-          messages,
-          finishedRuns,
-        }
-      }
-      if (typeof deltaSeq === 'number') {
-        // The commit carries the last delta `seq` of the step it covers. That is the boundary the
-        // reader needs: frames at or below it belong to the answer now on screen as a message, so
-        // retire them and drop any that arrive late (#625, group-history handoff).
-        const watermark = Math.max(cur?.committedThroughSeq ?? 0, deltaSeq)
-        if (!cur) {
-          // The row landed before the frame and the live buffer is already gone. Keep a contentless
-          // placeholder so a delta from the retired step cannot repaint it; `run_finished` drops it.
+      if (event.role === 'assistant' && cur) {
+        if (channel === 'local') {
           return {
-            streams: {
-              ...streams,
-              [sessionId]: {
-                ...emptyStream(event.runId ?? '', 'lark'),
-                committedThroughSeq: watermark,
-              },
-            },
+            streams: { ...streams, [sessionId]: clearCommittedStep(cur) },
             messages,
             finishedRuns,
           }
         }
-        const covered = (cur.textChunks ?? []).filter(
-          (chunk) => chunk.seq <= watermark,
-        )
-        const coveredEnd = covered.at(-1)?.end ?? 0
         return {
           streams: {
             ...streams,
             [sessionId]: {
               ...cur,
               thinkingActive: false,
-              text:
-                coveredEnd > 0
-                  ? cur.text.slice(coveredEnd)
-                  : event.text
-                    ? trimCommittedBlock(cur.text, event.text)
-                    : cur.text,
-              textStepCommitted: false,
+              textStepCommitted: Boolean(cur.text),
               thinkingStepCommitted: Boolean(cur.thinking),
-              committedThroughSeq: watermark,
-              textChunks: (cur.textChunks ?? []).filter(
-                (chunk) => chunk.seq > watermark,
-              ),
-              // Any assistant commit means the step on screen became a message; what streams
-              // next is fresh even when it repeats the replayed words.
-              replayed: undefined,
             },
           },
           messages,
           finishedRuns,
         }
       }
-      if (!cur) return { streams, messages, finishedRuns }
-      // A commit without a cursor (a replayed frame, or a driver that predates it) still names the
-      // step it covers, so trim exactly that block and leave text streamed after it.
-      return {
-        streams: {
-          ...streams,
-          [sessionId]: {
-            ...cur,
-            thinkingActive: false,
-            text: event.text
-              ? trimCommittedBlock(cur.text, event.text)
-              : cur.text,
-            textStepCommitted: event.text ? false : Boolean(cur.text),
-            thinkingStepCommitted: Boolean(cur.thinking),
-            // Any assistant commit means the step on screen became a message; what streams
-            // next is fresh even when it repeats the replayed words.
-            replayed: undefined,
-          },
-        },
-        messages,
-        finishedRuns,
-      }
+      return { streams, messages, finishedRuns }
     }
   }
 }
 
 /**
- * The live turn to draw, with a replayed duplicate of a committed answer taken off.
+ * The live turn to draw, with anything the session already shows as a message taken off.
  *
- * A window that attaches to a running run receives the run's buffered text (`replay_end` marks it).
- * When the session also has that text as a message — now or once history loads — drawing it live
- * shows it twice. Only the replayed string is compared, so text the model streams afterwards is
- * never mistaken for it, even when it repeats the same words (#623 review round 3).
+ * Each way the same words reach the screen twice is known exactly rather than guessed:
  *
- * Lark and Local commits already remove their step from the live turn (`trimCommittedBlock` /
- * `commitLiveStep`), so this no longer compares fresh text against committed messages (#625).
+ * - A window that attaches to a running run receives the run's buffered text (`replay_end` marks
+ *   it). When the session also has that text as a message — now or once history loads — drawing it
+ *   live shows it twice. Only the replayed string is compared, so text the model streams afterwards
+ *   is never mistaken for it, even when it repeats the same words (#623 review round 3).
+ * - A Lark `message_committed` deliberately keeps the step's text until a history read strips it
+ *   (#619), so a Lark live turn equal to the last committed answer is not drawn either.
+ * - A Local commit is taken off the live turn in the same publish that lands its message
+ *   (`commitLiveStep`, #645), so nothing is left for this to take off.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
@@ -574,28 +478,11 @@ export function visibleStream(
   const replayed = cur.replayed?.trim()
   if (replayed && text === replayed && committed.includes(replayed))
     return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
-  return cur
-}
 
-/**
- * Removes the block a Lark commit covers, leaving text streamed after it untouched.
- *
- * The commit names the step that just streamed, so that step is the tail of the buffer. It is
- * usually the whole buffer, but an earlier step can still sit in front of it when the window
- * attached mid-run or a replayed buffer outlived its own commit; that is a suffix, not a prefix.
- */
-function trimCommittedBlock(live: string, committed: string): string {
-  const trimmedLive = live.trim()
-  const trimmedCommitted = committed.trim()
-  if (!trimmedCommitted) return live
-  if (trimmedLive === trimmedCommitted) return ''
-  if (trimmedLive.startsWith(`${trimmedCommitted}\n`)) {
-    return trimmedLive.slice(trimmedCommitted.length).trimStart()
-  }
-  if (trimmedLive.endsWith(`\n${trimmedCommitted}`)) {
-    return trimmedLive.slice(0, -trimmedCommitted.length).trimEnd()
-  }
-  return live
+  if (cur.channel !== 'lark') return cur
+  const duplicate = text === committed.join('\n\n') || text === committed.at(-1)
+  if (!duplicate) return cur
+  return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
 }
 
 /** The assistant text committed since the last person's message, oldest first. */
@@ -611,52 +498,33 @@ function committedAnswersFor(messages: readonly Message[]): string[] {
 }
 
 /**
- * Clears text/thinking from an active Lark `LiveStreamState` once a history read has committed
- * that step into `messages[sessionId]`, preventing duplicate turns.
- *
- * Trimming needs evidence that this read brought a committed step: only answers appended after the
- * last message already shown count. An unchanged refresh or a "show earlier" backfill says nothing
- * about the live step, and a fresh step may legitimately repeat the last answer's words (#625), so
- * matching text alone must not erase it. Commits trim their own block on the event path instead.
+ * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed` has
+ * already committed that step into `messages[sessionId]`, preventing duplicate turns. A Lark group
+ * keeps a step's text in the buffer until a read commits it, so a read can also find the buffer
+ * holding committed text plus the step that follows — hence the prefix rule here, which the render
+ * path does not use.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
   committedMessages: readonly Message[],
-  previouslyShown: readonly Message[] = [],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
-  const shownIds = new Set(previouslyShown.map((message) => message.id))
-  // Only an append is evidence: a backfill of older messages is prepended, and a vanished anchor
-  // means this read did not extend what the window already showed.
-  const anchorId = previouslyShown.at(-1)?.id
-  const anchorIndex = anchorId
-    ? committedMessages.findIndex((message) => message.id === anchorId)
-    : -1
-  if (anchorId !== undefined && anchorIndex < 0) return streams
-  const appended = committedMessages
-    .slice(anchorIndex + 1)
-    .filter((message) => !shownIds.has(message.id))
-  const currentTurnCommitted = committedAnswersFor(appended)
+  const currentTurnCommitted = committedAnswersFor(committedMessages)
   if (currentTurnCommitted.length === 0) return streams
   const combinedCommitted = currentTurnCommitted.join('\n\n')
   const trimmedStream = cur.text.trim()
   if (!trimmedStream) return streams
 
-  const latestCommitted = currentTurnCommitted.at(-1)!
   let remainingText = cur.text
   if (
     trimmedStream === combinedCommitted ||
-    trimmedStream === latestCommitted
+    trimmedStream === currentTurnCommitted.at(-1)
   ) {
     remainingText = ''
   } else if (trimmedStream.startsWith(`${combinedCommitted}\n`)) {
     remainingText = trimmedStream.slice(combinedCommitted.length).trimStart()
-  } else if (trimmedStream.endsWith(`\n${latestCommitted}`)) {
-    // A buffer that still holds an earlier step in front of the committed one: the read found the
-    // commit, so the committed block is the tail and the earlier text stays until its own commit.
-    remainingText = trimmedStream.slice(0, -latestCommitted.length).trimEnd()
   } else {
     return streams
   }

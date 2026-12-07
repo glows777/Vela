@@ -4,7 +4,6 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import type { Event, MessageToolCall, StreamEvent } from '../shared/bridge.ts'
-import { extractMessageText } from './runtime-session-history.ts'
 
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
 
@@ -316,18 +315,12 @@ export function mapStreamRuntimeEvent(
     case 'message_committed': {
       const role = event.message.role
       if (role !== 'assistant' && role !== 'tool') return undefined
-      const text =
-        role === 'assistant' ? extractMessageText(event.message.content) : ''
       return {
         type: 'message_committed',
         sessionId: event.sessionId,
         runId: event.runId,
         messageId: event.messageId,
         role,
-        ...(text ? { text } : {}),
-        ...(typeof event.deltaSeq === 'number'
-          ? { deltaSeq: event.deltaSeq }
-          : {}),
       }
     }
     case 'run_finished':

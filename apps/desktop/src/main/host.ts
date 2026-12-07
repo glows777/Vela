@@ -44,7 +44,6 @@ import {
   safeUserDataDir,
 } from './runtime-connection.ts'
 import {
-  commitFrameBeforeRefresh,
   createReconnectableEventCatchUp,
   mapThreadUpdatedEvent,
   publishDesktopRuntimeEvent,
@@ -200,14 +199,10 @@ export async function startHost(): Promise<DesktopHostController> {
   try {
     const bindSubscriptions = (rt: VelaRuntime): (() => void) => {
       activeDispatcher?.dispose()
-      // Last channel each session resolved to, so a commit frame never waits on a session read
-      // just to name the channel it belongs to. Delta authorization refreshes it constantly.
-      const knownChannel = new Map<string, 'local' | 'lark'>()
       const dispatcher = createSessionStreamDispatcher({
         isActive: () => !disposed && conn.runtime() === rt,
         resolveChannel: async (sessionId) => {
           const ownership = await resolveSessionOwnershipFresh(rt, sessionId)
-          if (ownership?.channel) knownChannel.set(sessionId, ownership.channel)
           return ownership?.channel
         },
         isLarkAuthorized: async (sessionId) => {
@@ -229,19 +224,6 @@ export async function startHost(): Promise<DesktopHostController> {
           (event) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
-              // A commit names the step it covers. Publish that frame before the session refresh
-              // below: the refresh can make the history read that carries the same reply, and a
-              // row drawn first would sit beside its own live copy until this frame trims it.
-              //
-              // The daemon broadcasts a step's deltas before it appends the commit, and the
-              // dispatcher drops the session's queued delta bucket when the durable event arrives,
-              // so a commit-first publish leaves no delta of the committed step behind to repaint
-              // it afterwards; a later delta is genuinely a new step.
-              const earlyFrame = commitFrameBeforeRefresh(event, (sessionId) =>
-                knownChannel.get(sessionId),
-              )
-              if (earlyFrame) publish(earlyFrame)
-              const streamPublished = Boolean(earlyFrame)
               if (event.type === 'session_reset') {
                 evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
@@ -289,7 +271,6 @@ export async function startHost(): Promise<DesktopHostController> {
                 retryTimersBySession,
                 isDisposed: () => disposed,
                 publish,
-                ...(streamPublished ? { streamPublished: true } : {}),
               })
             }),
           () => !disposed && conn.runtime() === rt,
