@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import type {
   ChannelAdapterContext,
   ChannelBindingKind,
+  ChannelHostSubmitAttachmentUpload,
   ChannelHostSubmitInput,
   ChannelHostSubmitResult,
 } from '../runtime/channels.ts'
@@ -308,37 +309,25 @@ export async function submitLarkRuntimeHostMessage(params: {
     return { outcome: 'not-sent', error: 'Lark is not connected' }
   }
 
-  const attachmentUploads: Array<{
-    name: string
-    mimeType?: string
-    bytes: Uint8Array
-  }> = []
+  let attachmentUploads: ChannelHostSubmitAttachmentUpload[] = []
   if (input.attachments?.length) {
-    if (!ctx.readBlob) {
+    if (!ctx.resolveHostSubmitAttachments) {
       return {
         outcome: 'not-sent',
-        error: 'This Runtime does not expose blob storage for host attachments',
+        error:
+          'This Runtime does not authorize host attachments for channel submission',
       }
     }
-    for (const attachment of input.attachments) {
-      if (!attachment.name || !attachment.blobId) {
-        return {
-          outcome: 'not-sent',
-          error: 'Lark submit attachments require a name and blobId',
-        }
-      }
-      try {
-        attachmentUploads.push({
-          name: attachment.name,
-          ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
-          bytes: await ctx.readBlob(attachment.blobId, input.sessionId ?? ''),
-        })
-      } catch (error) {
-        return {
-          outcome: 'not-sent',
-          error: `Lark attachment "${attachment.name}" could not be read: ${errorMessage(error)}`,
-        }
-      }
+    try {
+      // Every attachment is authorized against the destination before any external side effect.
+      // A new topic has no destination yet, so it accepts only unbound blobs and the ingest claims
+      // them for the session it creates.
+      attachmentUploads = await ctx.resolveHostSubmitAttachments(
+        input.attachments,
+        input.newTopic ? {} : { sessionId: input.sessionId! },
+      )
+    } catch (error) {
+      return { outcome: 'not-sent', error: errorMessage(error) }
     }
   }
 

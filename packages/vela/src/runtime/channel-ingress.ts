@@ -421,6 +421,7 @@ export async function ingestChannelMessageInRuntime(params: {
       mimeType?: string
       inlineOnly?: boolean
     }> = []
+    const pendingBlobClaims: string[] = []
     let inserted = false
     try {
       for (const att of msg.attachments ?? []) {
@@ -434,7 +435,7 @@ export async function ingestChannelMessageInRuntime(params: {
               `Channel attachment blob ${att.blobId} belongs to session ${blob.sessionId}, not ${session.id}`,
             )
           }
-          if (blob.sessionId === null) blobs.bindSession([blob.id], session.id)
+          if (blob.sessionId === null) pendingBlobClaims.push(blob.id)
           const mimeType = att.mimeType ?? blob.mimeType
           attachments.push({
             blobId: blob.id,
@@ -510,6 +511,25 @@ export async function ingestChannelMessageInRuntime(params: {
             ...(attachments.length ? { attachments } : {}),
           },
         })
+        if (enqueued.inserted) {
+          for (const blobId of pendingBlobClaims) {
+            const claimed = db.run(
+              'UPDATE blobs SET session_id = ? WHERE id = ? AND session_id IS NULL',
+              session.id,
+              blobId,
+            )
+            if (claimed.changes !== 0) continue
+            const owner = db.get<{ session_id: string | null }>(
+              'SELECT session_id FROM blobs WHERE id = ?',
+              blobId,
+            )
+            if (owner?.session_id !== session.id) {
+              throw new Error(
+                `Channel attachment blob ${blobId} was claimed by another session during admission`,
+              )
+            }
+          }
+        }
         const hostMessageId =
           (msg.raw as { message?: { message_id?: string } } | undefined)
             ?.message?.message_id ?? msg.messageId

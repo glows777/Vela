@@ -203,6 +203,29 @@ export class BlobStore {
     return readCanonicalHostBytes(blob.storagePath, signal)
   }
 
+  /**
+   * Reads bytes of a blob supplied by a host submission.
+   *
+   * A blob owned by another session is rejected; when `sessionId` is absent, only an unbound blob
+   * is readable (a submission that creates its destination, e.g. a new topic, claims it later).
+   */
+  async readHostAttachmentBytes(
+    blobId: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const blob = this.get(blobId)
+    if (!blob) throw new Error(`Blob ${blobId} not found`)
+    if (blob.sessionId !== null && blob.sessionId !== sessionId) {
+      throw new Error(
+        sessionId
+          ? `Blob ${blobId} belongs to session ${blob.sessionId}, not ${sessionId}`
+          : `Blob ${blobId} is already bound to session ${blob.sessionId}`,
+      )
+    }
+    return readCanonicalHostBytes(blob.storagePath, signal)
+  }
+
   async materializeIntoEnv(
     blobOrId: BlobRecord | string,
     env: ExecutionEnv,

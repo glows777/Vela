@@ -132,6 +132,13 @@ export interface ChannelHostSubmitAttachment {
   inlineOnly?: boolean
 }
 
+/** Bytes of an authorized host-submission attachment, ready for the adapter to upload. */
+export interface ChannelHostSubmitAttachmentUpload {
+  name: string
+  mimeType?: string
+  bytes: Uint8Array
+}
+
 export interface ChannelHostSubmitInput {
   chatId: string
   text: string
@@ -234,12 +241,19 @@ export interface ChannelAdapterContext {
   recordHostPostAuthor?(externalMessageId: string, authorName: string): void
   getHostPostAuthor?(externalMessageId: string): string | undefined
   reportStatus?(status: ChannelConnectionState): void
-  /** Read bytes of a Runtime-managed blob, e.g. an attachment supplied to `submitFromHost`. */
-  readBlob?(
-    blobId: string,
-    sessionId: string,
-    signal?: AbortSignal,
-  ): Promise<Uint8Array>
+  /**
+   * Authorizes every attachment of a host submission against its destination before the adapter
+   * posts anything, then returns the bytes to upload.
+   *
+   * A blob is accepted when it is unbound or already owned by `sessionId`. Unbound blobs are
+   * claimed for that session. Without `sessionId` (a submission that creates its destination, such
+   * as a new topic) only unbound blobs are accepted and the ingest claims them. Any other owner
+   * fails the whole submission, so an adapter must call this before posting text or uploading.
+   */
+  resolveHostSubmitAttachments?(
+    attachments: readonly ChannelHostSubmitAttachment[],
+    options: { sessionId?: string },
+  ): Promise<ChannelHostSubmitAttachmentUpload[]>
 }
 
 /** First-class external messaging adapter hosted by `Runtime`. */
