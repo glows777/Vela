@@ -13,7 +13,9 @@ import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
 import { applyStreamEvent } from './session/stream-state.ts'
 import {
+  bumpLocalHistoryGeneration,
   clearLarkCursors,
+  getLocalHistoryGeneration,
   readLarkGroupHistory,
   readLarkTopicHistory,
   readLocalHistoryPages,
@@ -152,16 +154,8 @@ function mergeSessions(sessions: Session[]) {
   })
 }
 
-const historyGeneration = new Map<string, number>()
-
-const bumpHistoryGeneration = (sessionId: string): number => {
-  const next = (historyGeneration.get(sessionId) ?? 0) + 1
-  historyGeneration.set(sessionId, next)
-  return next
-}
-
 const clearLocalSessionState = (sessionId: string) => {
-  bumpHistoryGeneration(sessionId)
+  bumpLocalHistoryGeneration(sessionId)
   complete.delete(sessionId)
   loading.delete(sessionId)
 }
@@ -174,7 +168,7 @@ const invalidateAllLocalHistory = () => {
     ...(visibleLocalSession ? [visibleLocalSession.sessionId] : []),
   ])
   for (const sessionId of ids) {
-    bumpHistoryGeneration(sessionId)
+    bumpLocalHistoryGeneration(sessionId)
   }
   complete.clear()
   loading.clear()
@@ -187,12 +181,12 @@ async function readLocalHistory(
   firstOnly: boolean,
 ) {
   const report = pageError(place)
-  const generation = historyGeneration.get(sessionId) ?? 0
+  const generation = getLocalHistoryGeneration(sessionId)
   const readLive = firstOnly ? undefined : new Set<string>()
   if (readLive) activeReadLiveIds.set(sessionId, readLive)
   try {
     const incoming = await readLocalHistoryPages(sessionId, firstOnly)
-    if ((historyGeneration.get(sessionId) ?? 0) !== generation) {
+    if (getLocalHistoryGeneration(sessionId) !== generation) {
       return false
     }
     if (firstOnly) mergeMessages(sessionId, incoming)
@@ -238,6 +232,15 @@ async function loadLocalMessages(
   }
 }
 
+const reconcileLark = (
+  sessionId: string,
+  messages: Message[],
+  hasEarlier?: boolean,
+) =>
+  publish(
+    reconcileLarkMessagesSnapshot(snapshot, sessionId, messages, hasEarlier),
+  )
+
 function loadLarkGroupPage(
   project: Extract<Project, { channel: 'lark' }>,
   older = false,
@@ -246,16 +249,7 @@ function loadLarkGroupPage(
     project,
     older,
     shown: (sessionId) => snapshot.messages[sessionId] ?? [],
-    onPage: (sessionId, messages, hasEarlier) => {
-      publish(
-        reconcileLarkMessagesSnapshot(
-          snapshot,
-          sessionId,
-          messages,
-          hasEarlier,
-        ),
-      )
-    },
+    onPage: reconcileLark,
   })
 }
 
@@ -263,9 +257,7 @@ function loadLarkTopicMessages(sessionId: string): Promise<string | undefined> {
   return readLarkTopicHistory({
     sessionId,
     shown: (sessionId) => snapshot.messages[sessionId] ?? [],
-    onMessages: (sessionId, messages) => {
-      publish(reconcileLarkMessagesSnapshot(snapshot, sessionId, messages))
-    },
+    onMessages: reconcileLark,
   })
 }
 
@@ -407,13 +399,17 @@ export async function saveModel(input: ModelSetup): Promise<SettingsState> {
   publish({ settings })
   return settings
 }
-
 export async function savePreferences(
   input: Partial<DesktopPreferences>,
 ): Promise<SettingsState> {
   const settings = await vela.savePreferences(input)
   publish({ settings })
   return settings
+}
+export async function pinWorkspace(cwd: string): Promise<string> {
+  const res = await vela.pinWorkspace(cwd)
+  publish({ settings: res.settings })
+  return res.cwd
 }
 
 export async function confirmLarkGroup(chatId: string) {
@@ -454,9 +450,13 @@ export async function removeProject(projectId: string): Promise<boolean> {
 
 export async function createSession(
   projectId: string | null,
-  name?: string,
+  opts?: string | { name?: string; cwd?: string },
 ): Promise<Session> {
-  const created = await vela.createSession({ projectId, name })
+  const input =
+    typeof opts === 'string'
+      ? { projectId, name: opts }
+      : { projectId, ...opts }
+  const created = await vela.createSession(input)
   complete.add(created.sessionId)
   publish({
     sessions: { ...snapshot.sessions, [created.sessionId]: created },
@@ -516,15 +516,12 @@ function sendLocal(
   })
 }
 
-async function submitLark(
+function submitLark(
   input: LarkSubmit,
-  {
-    onAccepted,
-    report = pageError(),
-  }: {
+  opts?: {
     onAccepted?: (notice: string) => void
     report?: (notice: string) => void
-  } = {},
+  },
 ): Promise<boolean> {
   return submitLarkFlow({
     input,
@@ -535,8 +532,8 @@ async function submitLark(
     loadGroupPage: loadLarkGroupPage,
     loadTopicMessages: loadLarkTopicMessages,
     mergeSessions,
-    onAccepted,
-    report,
+    onAccepted: opts?.onAccepted,
+    report: opts?.report ?? pageError(),
     formatError: errorMessage,
   })
 }
@@ -624,12 +621,13 @@ export async function sendInSession(
   return outcome !== 'rejected'
 }
 
-/** Starts a new Local session in an existing project when there is no active session yet. */
+/** Starts a new Local session when there is no active session yet. */
 export async function sendInNewLocalSession(
   projectId: string | null,
   text: string,
   onCreated: (sessionId: string) => void,
   report = pageError(),
+  cwd?: string,
 ) {
   const body = text.trim()
   if (!body) return false
@@ -639,7 +637,7 @@ export async function sendInNewLocalSession(
   }
   let created: Session
   try {
-    created = await createSession(projectId, body.slice(0, 60))
+    created = await createSession(projectId, { name: body.slice(0, 60), cwd })
   } catch (cause) {
     report(errorMessage(cause))
     return false

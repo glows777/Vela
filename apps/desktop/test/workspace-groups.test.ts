@@ -1,0 +1,140 @@
+import { expect, test } from 'bun:test'
+import {
+  findPinnedHomeWorkspace,
+  groupStandaloneSessions,
+  normalizeWorkspacePath,
+  resolveStandaloneTargetCwd,
+  workspaceDisplayName,
+} from '../src/renderer/frame/workspace-groups.ts'
+import type { Session } from '../src/shared/bridge.ts'
+
+function makeSession(id: string, overrides: Partial<Session> = {}): Session {
+  return {
+    channel: 'local',
+    sessionId: id,
+    chatId: null,
+    chatKind: 'quick',
+    projectId: null,
+    task: id,
+    state: 'done',
+    requester: { id: 'local-user', name: 'You' },
+    updatedAt: '2026-12-07T10:00:00.000Z',
+    ...overrides,
+  }
+}
+
+test('normalizeWorkspacePath and workspaceDisplayName trim trailing slashes cleanly', () => {
+  expect(normalizeWorkspacePath('/Users/liam/code/vela///')).toBe(
+    '/Users/liam/code/vela',
+  )
+  expect(normalizeWorkspacePath('/')).toBe('/')
+  expect(workspaceDisplayName('/Users/liam/code/vela/')).toBe('vela')
+  expect(workspaceDisplayName('/')).toBe('/')
+})
+
+test('groupStandaloneSessions separates pinned/discovered Workspaces from homeDir quick chats and ignores project sessions', () => {
+  const home = '/Users/liam'
+  const sessions: Session[] = [
+    makeSession('s-home', {
+      location: { environment: 'local', cwd: '/Users/liam' },
+      updatedAt: '2026-12-07T09:00:00.000Z',
+    }),
+    makeSession('s-unlocated', {
+      updatedAt: '2026-12-07T10:00:00.000Z',
+    }),
+    makeSession('s-alpha-old', {
+      location: { environment: 'local', cwd: '/Users/liam/code/alpha' },
+      updatedAt: '2026-12-07T08:00:00.000Z',
+    }),
+    makeSession('s-alpha-new', {
+      location: { environment: 'local', cwd: '/Users/liam/code/alpha/' },
+      updatedAt: '2026-12-07T11:00:00.000Z',
+    }),
+    makeSession('s-beta', {
+      location: { environment: 'local', cwd: '/Users/liam/code/beta' },
+      updatedAt: '2026-12-07T12:00:00.000Z',
+    }),
+    makeSession('s-project', {
+      chatId: 'proj-1',
+      chatKind: 'direct',
+      projectId: 'proj-1',
+      location: { environment: 'local', cwd: '/Users/liam/code/alpha' },
+    }),
+  ]
+
+  const grouped = groupStandaloneSessions(
+    sessions,
+    ['/Users/liam/code/empty-pinned', '/Users/liam/code/alpha'],
+    home,
+  )
+
+  expect(grouped.workspaces.map((ws) => ws.name)).toEqual([
+    'empty-pinned',
+    'alpha',
+    'beta',
+  ])
+  expect(grouped.workspaces[0]).toMatchObject({
+    cwd: '/Users/liam/code/empty-pinned',
+    pinned: true,
+    sessions: [],
+  })
+  expect(grouped.workspaces[1]?.sessions.map((s) => s.sessionId)).toEqual([
+    's-alpha-new',
+    's-alpha-old',
+  ])
+  expect(grouped.workspaces[2]).toMatchObject({
+    cwd: '/Users/liam/code/beta',
+    pinned: false,
+  })
+  expect(grouped.quickChats.map((s) => s.sessionId)).toEqual([
+    's-unlocated',
+    's-home',
+  ])
+})
+
+test('resolveStandaloneTargetCwd routes Quick chat to pinned home workspace when homeDir is pinned', () => {
+  const home = '/Users/liam'
+  expect(
+    findPinnedHomeWorkspace(['/Users/liam/code/alpha', `${home}/`], home),
+  ).toBe(`${home}/`)
+  expect(
+    findPinnedHomeWorkspace(['/Users/liam/code/alpha'], home),
+  ).toBeUndefined()
+
+  expect(
+    resolveStandaloneTargetCwd(undefined, ['/Users/liam/code/alpha'], home),
+  ).toBeUndefined()
+  expect(
+    resolveStandaloneTargetCwd(
+      undefined,
+      ['/Users/liam/code/alpha', home],
+      home,
+    ),
+  ).toBe(home)
+  expect(
+    resolveStandaloneTargetCwd(
+      '/Users/liam/code/alpha',
+      ['/Users/liam/code/alpha', home],
+      home,
+    ),
+  ).toBe('/Users/liam/code/alpha')
+  expect(
+    resolveStandaloneTargetCwd(
+      undefined,
+      ['/Users/liam/code/alpha', home],
+      home,
+      true,
+    ),
+  ).toBeUndefined()
+
+  const homeSession = makeSession('s-home', {
+    location: { environment: 'local', cwd: home },
+  })
+  const groupedWithHomePinned = groupStandaloneSessions(
+    [homeSession],
+    [home],
+    home,
+  )
+  expect(groupedWithHomePinned.workspaces[0]?.sessions).toEqual([homeSession])
+  expect(groupedWithHomePinned.quickChats).toEqual([])
+})

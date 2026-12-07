@@ -1,5 +1,8 @@
 import {
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Folder,
   House,
   MessageCircle,
   Plus,
@@ -25,6 +28,11 @@ import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { vela } from '../vela.ts'
 import styles from './sidebar.module.css'
 import { Wordmark } from './wordmark.tsx'
+import {
+  groupStandaloneSessions,
+  normalizeWorkspacePath,
+  type WorkspaceGroup,
+} from './workspace-groups.ts'
 
 function Row({
   icon,
@@ -86,17 +94,33 @@ function projectTone(
   return tone
 }
 
-/** v10 left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, projects, and compact footer. */
+function sessionDotClass(state: Session['state']): string {
+  if (state === 'waiting') return styles.dot_waiting
+  if (state === 'running' || state === 'queued') return styles.dot_running
+  return styles.dot_idle
+}
+
+/** v10 left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, projects, workspace-grouped sessions, and compact footer. */
 export function Sidebar({
   projects,
   sessions,
   connections,
+  pinnedWorkspaces = [],
+  homeDir,
+  activeWorkspaceCwd,
+  activeSessionId,
   needsCount = 0,
   current,
   onHome,
   onQuick,
   onRoutines,
   onProject,
+  onOpenWorkspace,
+  onNewWorkspaceSession,
+  onOpenQuickChatsGroup,
+  onOpenStandaloneSession,
+  onAddWorkspace,
+  onUnpinWorkspace,
   onSettings,
   onLarkSettings,
   onRemoveProject,
@@ -110,12 +134,22 @@ export function Sidebar({
   projects: Project[]
   sessions: Record<string, Session>
   connections: Record<string, Connection>
+  pinnedWorkspaces?: readonly string[]
+  homeDir?: string
+  activeWorkspaceCwd?: string
+  activeSessionId?: string
   needsCount?: number
   current: string
   onHome: () => void
   onQuick: () => void
   onRoutines: () => void
   onProject: (projectId: string) => void
+  onOpenWorkspace: (cwd: string) => void
+  onNewWorkspaceSession: (cwd: string) => void
+  onOpenQuickChatsGroup?: () => void
+  onOpenStandaloneSession: (session: Session) => void
+  onAddWorkspace: () => void
+  onUnpinWorkspace: (cwd: string) => void
   onSettings: () => void
   onLarkSettings: () => void
   onRemoveProject?: (projectId: string) => void
@@ -128,10 +162,50 @@ export function Sidebar({
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
+  const { workspaces, quickChats } = groupStandaloneSessions(
+    sessions,
+    pinnedWorkspaces,
+    homeDir,
+  )
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [confirmRemove, setConfirmRemove] = useState<{
     project: LocalProject
     trigger: HTMLButtonElement
   }>()
+
+  const normalizedActiveWorkspace = activeWorkspaceCwd
+    ? normalizeWorkspacePath(activeWorkspaceCwd)
+    : undefined
+
+  const isExpanded = (key: string) => collapsed[key] !== true
+  const toggleGroup = (key: string) =>
+    setCollapsed((prev) => ({ ...prev, [key]: prev[key] !== true }))
+
+  const handleWorkspaceContextMenu = async (ws: WorkspaceGroup) => {
+    const action = await vela.showContextMenu([
+      { id: 'new', label: 'New session' },
+      { id: 'copy-path', label: 'Copy folder path' },
+      ...(ws.pinned
+        ? [
+            { type: 'separator' as const },
+            { id: 'unpin', label: 'Unpin workspace' },
+          ]
+        : []),
+    ])
+    if (action === 'new') onNewWorkspaceSession(ws.cwd)
+    else if (action === 'copy-path') void vela.copyMessageCode(ws.cwd)
+    else if (action === 'unpin') onUnpinWorkspace(ws.cwd)
+  }
+
+  const handleSessionContextMenu = async (session: Session) => {
+    const title = session.task || 'New session'
+    const action = await vela.showContextMenu([
+      { id: 'open', label: 'Open session' },
+      { id: 'copy-title', label: 'Copy title' },
+    ])
+    if (action === 'open') onOpenStandaloneSession(session)
+    else if (action === 'copy-title') void vela.copyMessageCode(title)
+  }
 
   const handleProjectContextMenu = async (
     project: Project,
@@ -292,6 +366,200 @@ export function Sidebar({
                 )
               })}
             </ul>
+          )}
+        </section>
+        <section className={styles.projects} aria-label="Sessions">
+          <div className={styles.sectionHead}>
+            <h2 className={styles.label}>Sessions</h2>
+            <button
+              type="button"
+              className={styles.add}
+              aria-label="Add workspace"
+              title="Add workspace"
+              onClick={onAddWorkspace}
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          </div>
+          {workspaces.length === 0 && quickChats.length === 0 ? (
+            <p className={styles.empty}>No workspaces yet.</p>
+          ) : (
+            <div className={styles.workspaceList}>
+              {workspaces.map((ws) => {
+                const wsKey = normalizeWorkspacePath(ws.cwd)
+                const expanded = isExpanded(wsKey)
+                const wsCurrent =
+                  current === 'quick' && normalizedActiveWorkspace === wsKey
+                return (
+                  <div key={wsKey} className={styles.workspaceGroup}>
+                    <div
+                      className={styles.workspaceRow}
+                      data-current={wsCurrent ? 'true' : undefined}
+                    >
+                      <button
+                        type="button"
+                        className={styles.chevronBtn}
+                        aria-label={
+                          expanded ? `Collapse ${ws.name}` : `Expand ${ws.name}`
+                        }
+                        aria-expanded={expanded}
+                        onClick={() => toggleGroup(wsKey)}
+                      >
+                        {expanded ? (
+                          <ChevronDown size={12} aria-hidden="true" />
+                        ) : (
+                          <ChevronRight size={12} aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.workspaceOpen}
+                        title={ws.cwd}
+                        onClick={() => onOpenWorkspace(ws.cwd)}
+                        onContextMenu={(event) => {
+                          event.preventDefault()
+                          void handleWorkspaceContextMenu(ws)
+                        }}
+                      >
+                        <Folder
+                          size={13}
+                          className={styles.workspaceIcon}
+                          aria-hidden="true"
+                        />
+                        <span className={styles.rowLabel}>{ws.name}</span>
+                        {ws.sessions.length > 0 ? (
+                          <span className={styles.workspaceCount}>
+                            {ws.sessions.length}
+                          </span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.workspaceAdd}
+                        aria-label={`New session in ${ws.name}`}
+                        title={`New session in ${ws.name}`}
+                        onClick={() => onNewWorkspaceSession(ws.cwd)}
+                      >
+                        <Plus size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                    {expanded && ws.sessions.length > 0 ? (
+                      <ul className={styles.treeList}>
+                        {ws.sessions.map((session) => {
+                          const isCurrent =
+                            current === 'quick' &&
+                            activeSessionId === session.sessionId
+                          return (
+                            <li key={session.sessionId}>
+                              <button
+                                type="button"
+                                className={styles.treeRow}
+                                aria-current={isCurrent ? 'page' : undefined}
+                                onClick={() => onOpenStandaloneSession(session)}
+                                onContextMenu={(event) => {
+                                  event.preventDefault()
+                                  void handleSessionContextMenu(session)
+                                }}
+                              >
+                                <span
+                                  className={[
+                                    styles.dot,
+                                    sessionDotClass(session.state),
+                                  ].join(' ')}
+                                  aria-hidden="true"
+                                />
+                                <span className={styles.rowLabel}>
+                                  {session.task || 'New session'}
+                                </span>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : null}
+                  </div>
+                )
+              })}
+              {quickChats.length > 0 ? (
+                <div className={styles.workspaceGroup}>
+                  <div
+                    className={styles.workspaceRow}
+                    data-current={
+                      current === 'quick' && !normalizedActiveWorkspace
+                        ? 'true'
+                        : undefined
+                    }
+                  >
+                    <button
+                      type="button"
+                      className={styles.chevronBtn}
+                      aria-label={
+                        isExpanded('__quick__')
+                          ? 'Collapse Quick chats'
+                          : 'Expand Quick chats'
+                      }
+                      aria-expanded={isExpanded('__quick__')}
+                      onClick={() => toggleGroup('__quick__')}
+                    >
+                      {isExpanded('__quick__') ? (
+                        <ChevronDown size={12} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={12} aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.workspaceOpen}
+                      onClick={onOpenQuickChatsGroup ?? onQuick}
+                    >
+                      <MessageCircle
+                        size={13}
+                        className={styles.workspaceIcon}
+                        aria-hidden="true"
+                      />
+                      <span className={styles.rowLabel}>Quick chats</span>
+                      <span className={styles.workspaceCount}>
+                        {quickChats.length}
+                      </span>
+                    </button>
+                  </div>
+                  {isExpanded('__quick__') ? (
+                    <ul className={styles.treeList}>
+                      {quickChats.map((session) => {
+                        const isCurrent =
+                          current === 'quick' &&
+                          activeSessionId === session.sessionId
+                        return (
+                          <li key={session.sessionId}>
+                            <button
+                              type="button"
+                              className={styles.treeRow}
+                              aria-current={isCurrent ? 'page' : undefined}
+                              onClick={() => onOpenStandaloneSession(session)}
+                              onContextMenu={(event) => {
+                                event.preventDefault()
+                                void handleSessionContextMenu(session)
+                              }}
+                            >
+                              <span
+                                className={[
+                                  styles.dot,
+                                  sessionDotClass(session.state),
+                                ].join(' ')}
+                                aria-hidden="true"
+                              />
+                              <span className={styles.rowLabel}>
+                                {session.task || 'New session'}
+                              </span>
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           )}
         </section>
       </div>

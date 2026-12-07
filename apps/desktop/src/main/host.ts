@@ -26,7 +26,11 @@ import {
   type ThemePreference,
 } from '../shared/bridge.ts'
 import { showNativeContextMenu } from './context-menu.ts'
-import { loadPreferences, savePreferences } from './preferences.ts'
+import {
+  loadPreferences,
+  pinWorkspacePreference,
+  savePreferences,
+} from './preferences.ts'
 import {
   createDesktopSession,
   DesktopClientIdTracker,
@@ -136,6 +140,7 @@ export async function startHost(): Promise<DesktopHostController> {
       ...state,
       stopDaemonOnQuit: prefs.stopDaemonOnQuit,
       theme: prefs.theme,
+      pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
       homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
     }
   }
@@ -596,6 +601,10 @@ export async function startHost(): Promise<DesktopHostController> {
             if (!win.isDestroyed()) win.setBackgroundColor(bg)
           }
           return withPreferences(await rt.settings.get())
+        }
+        case 'pinWorkspace': {
+          const { cwd } = pinWorkspacePreference(request.cwd, userDataDir)
+          return { cwd, settings: withPreferences(await rt.settings.get()) }
         }
         case 'discoverLarkGroup': {
           const found = await rt.settings.discoverLarkGroup()

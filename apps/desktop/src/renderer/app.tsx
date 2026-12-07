@@ -1,12 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
-import { needsYou, projectName, sessionProjectId } from './format.ts'
+import {
+  needsYou,
+  projectName,
+  sessionProjectId,
+  shortHomePath,
+} from './format.ts'
+import { AddWorkspaceDialog } from './frame/add-workspace.tsx'
 import { CommandPalette } from './frame/command-palette.tsx'
 import type { CommandPaletteItem } from './frame/command-palette-model.ts'
 import { HeaderBar } from './frame/header-bar.tsx'
 import { NewProjectDialog } from './frame/new-project.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
 import { Wordmark } from './frame/wordmark.tsx'
+import {
+  findPinnedHomeWorkspace,
+  groupStandaloneSessions,
+  normalizeWorkspacePath,
+  resolveStandaloneTargetCwd,
+  workspaceDisplayName,
+} from './frame/workspace-groups.ts'
 import { Home } from './home/home.tsx'
 import type { Panel } from './panel.ts'
 import { ProjectPage } from './project/project-page.tsx'
@@ -18,9 +32,11 @@ import {
 } from './settings/settings-page.tsx'
 import { FirstRun } from './setup/first-run.tsx'
 import {
+  createSession,
   loadProject,
   loadQuickChats,
   removeProject,
+  reportPageError,
   savePreferences,
   setErrorView,
   start,
@@ -31,7 +47,7 @@ const isMac = navigator.platform.startsWith('Mac')
 
 type View =
   | { name: 'home' }
-  | { name: 'quick' }
+  | { name: 'quick'; workspaceCwd?: string }
   | { name: 'routines' }
   | { name: 'settings' }
   | { name: 'project'; projectId: string }
@@ -59,6 +75,7 @@ export function App() {
   const snapshot = useStore()
   const [view, setView] = useState<View>({ name: 'home' })
   const [creating, setCreating] = useState(false)
+  const [addingWorkspace, setAddingWorkspace] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
@@ -66,6 +83,20 @@ export function App() {
     section: SettingsSection
     seq: number
   }>({ section: 'general', seq: 0 })
+
+  const pinnedWorkspaces = useMemo(
+    () => snapshot.settings?.pinnedWorkspaces ?? [],
+    [snapshot.settings?.pinnedWorkspaces],
+  )
+  const homeDir = snapshot.settings?.homeDir
+  const pinnedHomeCwd = useMemo(
+    () => findPinnedHomeWorkspace(pinnedWorkspaces, homeDir),
+    [pinnedWorkspaces, homeDir],
+  )
+  const { workspaces, quickChats } = useMemo(
+    () => groupStandaloneSessions(snapshot.sessions, pinnedWorkspaces, homeDir),
+    [snapshot.sessions, pinnedWorkspaces, homeDir],
+  )
 
   useEffect(() => {
     void start()
@@ -106,25 +137,118 @@ export function App() {
   )
 
   const openQuickChat = useCallback(
-    (sessionId?: string) => {
-      navigate({ name: 'quick' })
+    (
+      sessionId?: string,
+      workspaceCwd?: string,
+      preserveNoWorkspace = false,
+    ) => {
+      const targetCwd = resolveStandaloneTargetCwd(
+        workspaceCwd,
+        pinnedWorkspaces,
+        homeDir,
+        preserveNoWorkspace,
+      )
+      navigate({
+        name: 'quick',
+        ...(targetCwd ? { workspaceCwd: targetCwd } : {}),
+      })
       setPanel((cur) =>
         sessionId ? { open: true, sessionId } : { open: cur.open },
       )
       void loadQuickChats()
     },
-    [navigate],
+    [navigate, pinnedWorkspaces, homeDir],
+  )
+
+  const openWorkspace = useCallback(
+    (cwd?: string, preserveNoWorkspace = false) => {
+      openQuickChat(undefined, cwd, preserveNoWorkspace)
+    },
+    [openQuickChat],
+  )
+
+  const newWorkspaceSession = useCallback(
+    (cwd: string) => {
+      void createSession(null, { cwd })
+        .then((created) => openQuickChat(created.sessionId, cwd))
+        .catch((cause) => reportPageError('quick', cause))
+    },
+    [openQuickChat],
+  )
+
+  const standaloneWorkspaceFor = useCallback(
+    (
+      session: Session,
+    ): { workspaceCwd?: string; preserveNoWorkspace: boolean } => {
+      const rawCwd = session.location?.cwd?.trim()
+      if (!rawCwd) return { preserveNoWorkspace: true }
+      const norm = normalizeWorkspacePath(rawCwd)
+      const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
+      const pinned = pinnedWorkspaces.some(
+        (item) => normalizeWorkspacePath(item) === norm,
+      )
+      if (!pinned && normHome && norm === normHome) {
+        return { preserveNoWorkspace: true }
+      }
+      return { workspaceCwd: rawCwd, preserveNoWorkspace: false }
+    },
+    [homeDir, pinnedWorkspaces],
+  )
+
+  const openStandaloneSession = useCallback(
+    (session: Session) => {
+      const target = standaloneWorkspaceFor(session)
+      openQuickChat(
+        session.sessionId,
+        target.workspaceCwd,
+        target.preserveNoWorkspace,
+      )
+    },
+    [openQuickChat, standaloneWorkspaceFor],
+  )
+
+  const unpinWorkspace = useCallback(
+    (cwd: string) => {
+      const target = normalizeWorkspacePath(cwd)
+      const next = pinnedWorkspaces.filter(
+        (item) => normalizeWorkspacePath(item) !== target,
+      )
+      void savePreferences({ pinnedWorkspaces: next }).then(() => {
+        if (
+          view.name === 'quick' &&
+          view.workspaceCwd &&
+          normalizeWorkspacePath(view.workspaceCwd) === target
+        ) {
+          const fallbackCwd = findPinnedHomeWorkspace(next, homeDir)
+          navigate({
+            name: 'quick',
+            ...(fallbackCwd ? { workspaceCwd: fallbackCwd } : {}),
+          })
+          setPanel((cur) => ({ open: cur.open }))
+          void loadQuickChats()
+        }
+      })
+    },
+    [pinnedWorkspaces, homeDir, view, navigate],
   )
 
   const openSession = useCallback(
     (projectId: string | null, sessionId: string) => {
       if (!projectId) {
-        openQuickChat(sessionId)
+        const session = snapshot.sessions[sessionId]
+        const target = session
+          ? standaloneWorkspaceFor(session)
+          : { preserveNoWorkspace: false }
+        openQuickChat(
+          sessionId,
+          target.workspaceCwd,
+          target.preserveNoWorkspace,
+        )
         return
       }
       openProjectPage(projectId, sessionId)
     },
-    [openProjectPage, openQuickChat],
+    [snapshot.sessions, standaloneWorkspaceFor, openProjectPage, openQuickChat],
   )
 
   const openSettingsSection = useCallback(
@@ -187,12 +311,24 @@ export function App() {
       }
       if (key === 'n') {
         event.preventDefault()
-        newSession()
+        if (view.name === 'quick' && view.workspaceCwd) {
+          newWorkspaceSession(view.workspaceCwd)
+        } else {
+          newSession()
+        }
       }
     }
     window.addEventListener('keydown', onShortcut)
     return () => window.removeEventListener('keydown', onShortcut)
-  }, [ready, paletteOpen, hasSessionsRail, newSession, openGeneralSettings])
+  }, [
+    ready,
+    paletteOpen,
+    hasSessionsRail,
+    view,
+    newSession,
+    newWorkspaceSession,
+    openGeneralSettings,
+  ])
 
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     const mod = isMac ? '⌘' : 'Ctrl+'
@@ -209,17 +345,32 @@ export function App() {
       }),
     )
 
+    const workspaceItems: CommandPaletteItem[] = workspaces.map((ws) => ({
+      id: `workspace:${normalizeWorkspacePath(ws.cwd)}`,
+      group: 'Workspaces',
+      label: ws.name,
+      detail: shortHomePath(ws.cwd, homeDir),
+      iconKind: 'local',
+      keywords: `workspace folder sessions ${ws.cwd}`,
+      onSelect: () => openWorkspace(ws.cwd),
+    }))
+
     const sessionItems: CommandPaletteItem[] = Object.values(snapshot.sessions)
       .filter((item) => item.channel === 'local' || item.topic !== undefined)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((item) => {
         const pid = sessionProjectId(item)
         const owner = pid ? projectMap.get(pid) : undefined
+        const wsTarget = pid ? undefined : standaloneWorkspaceFor(item)
         return {
           id: `session:${item.sessionId}`,
           group: 'Sessions',
           label: item.task || 'New session',
-          detail: owner ? projectName(owner) : 'Quick chat',
+          detail: owner
+            ? projectName(owner)
+            : wsTarget?.workspaceCwd
+              ? workspaceDisplayName(wsTarget.workspaceCwd)
+              : 'Quick chat',
           iconKind: 'session',
           tone: sessionTone(item.state),
           keywords: item.channel,
@@ -244,6 +395,14 @@ export function App() {
         iconKind: 'local',
         keywords: 'folder lark group add',
         onSelect: () => setCreating(true),
+      },
+      {
+        id: 'cmd:add-workspace',
+        group: 'Commands',
+        label: 'Add workspace…',
+        iconKind: 'local',
+        keywords: 'folder sessions pin workspace',
+        onSelect: () => setAddingWorkspace(true),
       },
       {
         id: 'cmd:home',
@@ -325,10 +484,12 @@ export function App() {
       },
     ]
 
-    return [...projectItems, ...sessionItems, ...commands]
+    return [...projectItems, ...workspaceItems, ...sessionItems, ...commands]
   }, [
     snapshot.projects,
     snapshot.sessions,
+    workspaces,
+    homeDir,
     hasSessionsRail,
     panel.open,
     navigate,
@@ -337,6 +498,8 @@ export function App() {
     openProjectPage,
     openQuickChat,
     openSession,
+    openWorkspace,
+    standaloneWorkspaceFor,
   ])
 
   const allNeeds = needsYou(snapshot)
@@ -347,7 +510,18 @@ export function App() {
           session.channel === project.channel,
       )
     : view.name === 'quick'
-      ? allNeeds.some((session) => session.chatKind === 'quick')
+      ? allNeeds.some((session) => {
+          if (session.chatKind !== 'quick') return false
+          const sessionWs = standaloneWorkspaceFor(session).workspaceCwd
+          if (view.workspaceCwd) {
+            return (
+              sessionWs !== undefined &&
+              normalizeWorkspacePath(sessionWs) ===
+                normalizeWorkspacePath(view.workspaceCwd)
+            )
+          }
+          return sessionWs === undefined
+        })
       : false
 
   if (!snapshot.settings)
@@ -374,12 +548,24 @@ export function App() {
         projects={snapshot.projects}
         sessions={snapshot.sessions}
         connections={snapshot.connections}
+        pinnedWorkspaces={pinnedWorkspaces}
+        homeDir={homeDir}
+        activeWorkspaceCwd={
+          view.name === 'quick' ? view.workspaceCwd : undefined
+        }
+        activeSessionId={panel.sessionId}
         needsCount={allNeeds.length}
         current={view.name === 'project' ? view.projectId : view.name}
         onHome={() => navigate({ name: 'home' })}
         onQuick={() => openQuickChat()}
         onRoutines={() => navigate({ name: 'routines' })}
         onProject={openProjectPage}
+        onOpenWorkspace={(cwd) => openWorkspace(cwd)}
+        onNewWorkspaceSession={newWorkspaceSession}
+        onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
+        onOpenStandaloneSession={openStandaloneSession}
+        onAddWorkspace={() => setAddingWorkspace(true)}
+        onUnpinWorkspace={unpinWorkspace}
         onSettings={openGeneralSettings}
         onLarkSettings={openLarkSettings}
         onRemoveProject={(projectId) => {
@@ -403,7 +589,7 @@ export function App() {
       <div className={styles.main}>
         <HeaderBar
           project={project}
-          homeDir={snapshot.settings?.homeDir}
+          homeDir={homeDir}
           title={
             view.name === 'quick'
               ? 'Quick chat'
@@ -415,6 +601,19 @@ export function App() {
           }
           waiting={waiting}
           panelOpen={hasSessionsRail ? panel.open : undefined}
+          workspaceSwitcher={
+            view.name === 'quick'
+              ? {
+                  activeCwd: view.workspaceCwd,
+                  hideQuickOption:
+                    Boolean(pinnedHomeCwd) && quickChats.length === 0,
+                  workspaces,
+                  onSelectWorkspace: (cwd, preserveNoWorkspace) =>
+                    openWorkspace(cwd, preserveNoWorkspace),
+                  onAddWorkspace: () => setAddingWorkspace(true),
+                }
+              : undefined
+          }
           onTogglePanel={
             hasSessionsRail
               ? () => setPanel((cur) => ({ ...cur, open: !cur.open }))
@@ -432,6 +631,7 @@ export function App() {
           ) : view.name === 'quick' ? (
             <QuickChatPage
               snapshot={snapshot}
+              workspaceCwd={view.workspaceCwd}
               panel={panel}
               onPanel={setPanel}
               onUpdateKey={openModelsSettings}
@@ -464,6 +664,11 @@ export function App() {
         open={creating}
         onOpenChange={setCreating}
         onCreated={(created) => openProjectPage(created.id)}
+      />
+      <AddWorkspaceDialog
+        open={addingWorkspace}
+        onOpenChange={setAddingWorkspace}
+        onAdded={(cwd) => openWorkspace(cwd)}
       />
     </div>
   )

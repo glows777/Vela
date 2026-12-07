@@ -5,6 +5,17 @@ import { vela } from './vela.ts'
 const LARK_PAGE_LIMIT = 50
 const larkCursors = new Map<string, string>()
 const exhaustedLarkSessions = new Set<string>()
+const localHistoryGen = new Map<string, number>()
+
+export function getLocalHistoryGeneration(sessionId: string): number {
+  return localHistoryGen.get(sessionId) ?? 0
+}
+
+export function bumpLocalHistoryGeneration(sessionId: string): number {
+  const next = getLocalHistoryGeneration(sessionId) + 1
+  localHistoryGen.set(sessionId, next)
+  return next
+}
 
 export function clearLarkCursors(): void {
   larkCursors.clear()

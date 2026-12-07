@@ -30,6 +30,7 @@ import {
 
 const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Projects',
+  'Workspaces',
   'Sessions',
   'Commands',
 ]
