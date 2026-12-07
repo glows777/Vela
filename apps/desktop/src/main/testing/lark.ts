@@ -449,13 +449,31 @@ export function fakeLark(dir: string): FakeTransport {
         createTime: stored.row.create_time!,
       }
     },
-    async sendCard(chatId) {
+    async sendCard(chatId, card, replyToId) {
       // A card is not text history; the visible-message mapping drops it.
-      const stored = add(chatId, '', { id: botId, app: true })
+      const source = replyToId ? byId.get(replyToId) : undefined
+      const stored = add(
+        chatId,
+        '',
+        { id: botId, app: true },
+        source?.threadId && source.rootId
+          ? { rootId: source.rootId, threadId: source.threadId }
+          : undefined,
+      )
       stored.row.msg_type = 'interactive'
-      return stored.row.message_id!
+      const messageId = stored.row.message_id!
+      await appendFile(
+        join(dir, 'cards.jsonl'),
+        `${JSON.stringify({ op: 'sendCard', chatId, messageId, card })}\n`,
+      )
+      return messageId
     },
-    async patchCard() {},
+    async patchCard(messageId, card) {
+      await appendFile(
+        join(dir, 'cards.jsonl'),
+        `${JSON.stringify({ op: 'patchCard', messageId, card })}\n`,
+      )
+    },
     async addReaction() {
       return 'reaction'
     },

@@ -331,6 +331,20 @@ export function publishDesktopRuntimeEvent(params: {
         rawRole === 'system'
           ? rawRole
           : null
+      const msgMeta =
+        typeof event.message === 'object' && event.message !== null
+          ? (event.message as {
+              clientMessageIds?: unknown
+              details?: { clientMessageIds?: unknown }
+            })
+          : undefined
+      const rawPersistedIds =
+        msgMeta?.clientMessageIds ?? msgMeta?.details?.clientMessageIds
+      const persistedIds = Array.isArray(rawPersistedIds)
+        ? rawPersistedIds.filter(
+            (id): id is string => typeof id === 'string' && id.length > 0,
+          )
+        : []
       const visiblePreview = toDesktopMessage({
         id: event.messageId,
         sessionId: event.sessionId,
@@ -340,6 +354,7 @@ export function publishDesktopRuntimeEvent(params: {
         text: msgText,
         content: event.message.content,
         display: event.display,
+        ...(persistedIds.length > 0 ? { clientMessageIds: persistedIds } : {}),
         createdAt: event.timestamp,
       })
       if (visiblePreview) {
@@ -352,11 +367,19 @@ export function publishDesktopRuntimeEvent(params: {
                 event.messageId,
               )
             : []
-        const [firstId, ...restIds] = consumed
-        extraClientIds = restIds
-        mappedMsg = firstId
-          ? { ...visiblePreview, clientMessageId: firstId }
-          : visiblePreview
+        if (persistedIds.length > 0) {
+          mappedMsg = visiblePreview
+        } else {
+          const [firstId, ...restIds] = consumed
+          extraClientIds = restIds
+          mappedMsg = firstId
+            ? {
+                ...visiblePreview,
+                clientMessageId: firstId,
+                clientMessageIds: consumed,
+              }
+            : visiblePreview
+        }
       }
     }
     if (
