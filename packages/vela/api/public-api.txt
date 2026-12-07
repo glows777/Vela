@@ -661,7 +661,7 @@
     models: (options?: { all?: boolean; channel?: string; env?: Record<string, string | undefined>; }) => Promise<ModelInfo[]>
     prompt: (sessionId: string, input: RuntimePromptInput) => Promise<{ eventId: string; inserted: boolean; }>
     readonly agentDir: string
-    readonly approvals: { list(sessionId?: string): Promise<ApprovalRecord[]>; resolve(input: { approvalId: string; decision: "approved" | "denied" | "cancelled"; reason?: string; decidedBy?: string; }): Promise<{ approval: ApprovalRecord; shouldWake: boolean; }>; }
+    readonly approvals: { list(sessionId?: string): Promise<ApprovalRecord[]>; resolve(input: { approvalId: string; decision: "approved" | "denied" | "cancelled"; optionId?: string; reason?: string; decidedBy?: string; }): Promise<{ approval: ApprovalRecord; shouldWake: boolean; }>; }
     readonly bindings: { list(filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }): Promise<ChannelBinding[]>; get(id: string): Promise<ChannelBinding | undefined>; upsert(input: UpsertChannelBindingInput): Promise<ChannelBinding>; setEnabled(id: string, enabled: boolean): Promise<ChannelBinding | undefined>; remove(id: string): Promise<boolean>; }
     readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
@@ -924,6 +924,7 @@
       runId?: string
       approvalId: string
       decision: 'approved' | 'denied' | 'cancelled'
+      optionId?: string
       reason?: string
       decidedBy?: string
       }
@@ -1445,7 +1446,7 @@
     models: (options?: { all?: boolean; channel?: string; env?: Record<string, string | undefined>; }) => Promise<ModelInfo[]>
     prompt: (sessionId: string, input: RuntimePromptInput) => Promise<{ eventId: string; inserted: boolean; }>
     readonly agentDir: string
-    readonly approvals: { list(sessionId?: string): Promise<ApprovalRecord[]>; resolve(input: { approvalId: string; decision: "approved" | "denied" | "cancelled"; reason?: string; decidedBy?: string; }): Promise<{ approval: ApprovalRecord; shouldWake: boolean; }>; }
+    readonly approvals: { list(sessionId?: string): Promise<ApprovalRecord[]>; resolve(input: { approvalId: string; decision: "approved" | "denied" | "cancelled"; optionId?: string; reason?: string; decidedBy?: string; }): Promise<{ approval: ApprovalRecord; shouldWake: boolean; }>; }
     readonly bindings: { list(filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }): Promise<ChannelBinding[]>; get(id: string): Promise<ChannelBinding | undefined>; upsert(input: UpsertChannelBindingInput): Promise<ChannelBinding>; setEnabled(id: string, enabled: boolean): Promise<ChannelBinding | undefined>; remove(id: string): Promise<boolean>; }
     readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }

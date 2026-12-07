@@ -57,7 +57,7 @@ export function buildRuntimePromptSections(options: {
       const parts = [CHILD_BASE]
       if (has('wait_for_input')) {
         parts.push(
-          'When you need a decision from the user, call wait_for_input with the reason, then ask one clear question and end the run.',
+          'When you need a decision from the user, call wait_for_input with the question and include options when there are meaningful choices. Ask one clear question in your reply and end the run.',
         )
       }
       const coordTools = [
