@@ -304,7 +304,11 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
 
   try {
     // 1. Project removal sets inbox_events.project_id NULL (FK ON DELETE SET NULL)
-    const proj = runtime.projects.create({ name: 'P', cwd: root })
+    const proj = runtime.projects.create({
+      name: 'P',
+      cwd: root,
+      hubSessionId: false,
+    })
     const sess = runtime.sessions.create({
       id: 's-main',
       projectId: proj.id,
