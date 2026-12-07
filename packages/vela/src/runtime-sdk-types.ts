@@ -259,6 +259,7 @@ export interface VelaRuntime {
     resolve(input: {
       approvalId: string
       decision: 'approved' | 'denied' | 'cancelled'
+      optionId?: string
       reason?: string
       decidedBy?: string
     }): Promise<{ approval: ApprovalRecord; shouldWake: boolean }>

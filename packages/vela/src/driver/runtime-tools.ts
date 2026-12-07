@@ -19,6 +19,10 @@ import type {
 import type { MemoryStore } from '../runtime/memory/index.ts'
 import type { SubscriptionManager } from '../runtime/subscriptions.ts'
 import type { TimerScheduler } from '../runtime/timers.ts'
+import {
+  type WaitForInput,
+  waitForInputSchema,
+} from '../runtime/wait-for-input.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import { localRoutineInstant, routineTimezone } from '../shared/routine-time.ts'
 import { createBackgroundTools } from './extensions/background/tool.ts'
@@ -487,15 +491,13 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       name: 'wait_for_input',
       executionMode: 'sequential',
       description:
-        'Mark this session as waiting for required human input. Supply the reason, then ask one clear question and end the run.',
-      inputSchema: z
-        .object({ reason: z.string().trim().min(1).max(2000) })
-        .strict(),
-      execute: async ({ reason }: { reason: string }, ctx) => {
+        'Mark this session as waiting for required human input. Supply the question and, when useful, meaningful choices with distinct IDs and readable labels. Ask one clear question in your reply and end the run.',
+      inputSchema: waitForInputSchema,
+      execute: async (input: WaitForInput, ctx) => {
         const run = requireRun(deps, ctx)
         return recordWaitForInput(
           { db: deps.db, eventBus: deps.eventBus },
-          { sessionId: run.sessionId, runId: run.runId, reason },
+          { ...input, sessionId: run.sessionId, runId: run.runId },
         )
       },
     },

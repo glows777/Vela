@@ -49,7 +49,12 @@ export function wireInteractiveKeys(
   const { editor } = host
   editor.onSubmit = submit
   let bashMode = false
+  let editing = false
   editor.onChange = (text) => {
+    const session = host.getSession()
+    if (!editing && text && session)
+      session.draftQuestion = session.displayedQuestion ?? null
+    editing = Boolean(text)
     editor.pauseSubmission(!!host.submissionPaused?.(), text)
     const next = text.trimStart().startsWith('!')
     if (next === bashMode) return

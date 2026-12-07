@@ -19,6 +19,11 @@ import type {
 import type { VelaLogger } from '../shared/logger.ts'
 import type { CliArgs } from './setup.ts'
 
+interface NumberedQuestion {
+  approvalId: string
+  optionIds: string[]
+}
+
 export interface SubmissionDraft {
   text: string
   imageCount: number
@@ -173,6 +178,9 @@ export class CliSessionClient {
   >()
   disconnected = false
   trackSubmissions = false
+  displayedQuestion?: NumberedQuestion
+  // null pins a draft that began before any menu was visible.
+  draftQuestion?: NumberedQuestion | null
 
   constructor(
     public runtime: VelaRuntime,
@@ -189,6 +197,12 @@ export class CliSessionClient {
   private subscribeRuns(): () => void {
     return this.runtime.events.subscribe((event: RuntimeEvent) => {
       if (event.sessionId !== this.id) return
+      if (
+        event.type === 'approval_resolved' &&
+        event.approvalId === this.displayedQuestion?.approvalId
+      ) {
+        this.displayedQuestion = undefined
+      }
       if (event.type === 'run_started' || event.type === 'run_finished') {
         this.runRevision++
         this._isRunning = event.type === 'run_started'
@@ -450,6 +464,7 @@ export class CliSessionClient {
   }
 
   markDisconnected(): void {
+    this.displayedQuestion = undefined
     this.unsubEvents()
     this.runRevision++
     this.disconnected = true
