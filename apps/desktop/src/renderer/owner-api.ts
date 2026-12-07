@@ -11,7 +11,7 @@ import type {
   SessionInspectionSummary,
   WorkspacePreference,
 } from '../shared/bridge.ts'
-import { savePreferences } from './store.ts'
+import { refreshProjects, savePreferences } from './store.ts'
 import { vela } from './vela.ts'
 
 export function listMemoryNotes(
@@ -77,11 +77,13 @@ export function getProjectInstructions(
   return vela.getProjectInstructions(projectId)
 }
 
-export function saveProjectInstructions(
+export async function saveProjectInstructions(
   projectId: string,
   content: string,
 ): Promise<ProjectInstructions> {
-  return vela.saveProjectInstructions(projectId, content)
+  const saved = await vela.saveProjectInstructions(projectId, content)
+  await refreshProjects()
+  return saved
 }
 
 export function getProjectUsage(projectId: string): Promise<ProjectUsage> {
