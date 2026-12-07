@@ -25,6 +25,7 @@ import {
   type SettingsState,
   type ThemePreference,
 } from '../shared/bridge.ts'
+import { showNativeContextMenu } from './context-menu.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
 import {
   createDesktopSession,
@@ -710,6 +711,9 @@ export async function startHost(): Promise<DesktopHostController> {
     }
 
     const handle = async (request: Request, sender?: WebContents) => {
+      if (request.method === 'showContextMenu') {
+        return showNativeContextMenu(sender, request.items)
+      }
       const mutating = MUTATING_REQUEST_METHODS.has(request.method)
       if (conn.disconnected) {
         if (mutating) {

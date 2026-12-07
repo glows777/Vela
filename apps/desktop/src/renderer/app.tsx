@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import styles from './app.module.css'
-import { needsYou, sessionProjectId } from './format.ts'
+import { needsYou, projectName, sessionProjectId } from './format.ts'
+import { CommandPalette } from './frame/command-palette.tsx'
+import type { CommandPaletteItem } from './frame/command-palette-model.ts'
 import { HeaderBar } from './frame/header-bar.tsx'
 import { NewProjectDialog } from './frame/new-project.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
@@ -19,6 +21,7 @@ import {
   loadProject,
   loadQuickChats,
   removeProject,
+  savePreferences,
   setErrorView,
   start,
   useStore,
@@ -33,11 +36,30 @@ type View =
   | { name: 'settings' }
   | { name: 'project'; projectId: string }
 
-/** The frame: a fixed sidebar and header bar around Home, Quick chat, or one project. */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return (
+    target.isContentEditable ||
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT'
+  )
+}
+
+function sessionTone(
+  state: 'running' | 'queued' | 'waiting' | 'done' | 'stopped',
+): 'waiting' | 'running' | 'idle' {
+  if (state === 'waiting') return 'waiting'
+  if (state === 'running' || state === 'queued') return 'running'
+  return 'idle'
+}
+
+/** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
 export function App() {
   const snapshot = useStore()
   const [view, setView] = useState<View>({ name: 'home' })
   const [creating, setCreating] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
   const [settingsRequest, setSettingsRequest] = useState<{
@@ -61,29 +83,6 @@ export function App() {
     setFocusSignal((value) => value + 1)
   }, [navigate])
 
-  const ready = snapshot.settings?.setup.required === false
-  useEffect(() => {
-    if (!ready) return
-    const onShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.key.toLowerCase() !== 'n' ||
-        event.altKey ||
-        event.shiftKey ||
-        event.metaKey !== isMac ||
-        event.ctrlKey === isMac ||
-        document.querySelector('[role="dialog"][data-state="open"]')
-      )
-        return
-      event.preventDefault()
-      newSession()
-    }
-    window.addEventListener('keydown', onShortcut)
-    return () => window.removeEventListener('keydown', onShortcut)
-  }, [ready, newSession])
-
   const project =
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
@@ -95,30 +94,250 @@ export function App() {
     }
   }, [snapshot.ready, view.name, project, navigate])
 
-  const openProjectPage = (projectId: string, sessionId?: string) => {
-    navigate({ name: 'project', projectId })
-    setPanel(sessionId ? { open: true, sessionId } : { open: panel.open })
-    void loadProject(projectId)
-  }
+  const openProjectPage = useCallback(
+    (projectId: string, sessionId?: string) => {
+      navigate({ name: 'project', projectId })
+      setPanel((cur) =>
+        sessionId ? { open: true, sessionId } : { open: cur.open },
+      )
+      void loadProject(projectId)
+    },
+    [navigate],
+  )
 
-  const openQuickChat = (sessionId?: string) => {
-    navigate({ name: 'quick' })
-    setPanel(sessionId ? { open: true, sessionId } : { open: panel.open })
-    void loadQuickChats()
-  }
+  const openQuickChat = useCallback(
+    (sessionId?: string) => {
+      navigate({ name: 'quick' })
+      setPanel((cur) =>
+        sessionId ? { open: true, sessionId } : { open: cur.open },
+      )
+      void loadQuickChats()
+    },
+    [navigate],
+  )
 
-  const openSession = (projectId: string | null, sessionId: string) => {
-    if (!projectId) {
-      openQuickChat(sessionId)
-      return
+  const openSession = useCallback(
+    (projectId: string | null, sessionId: string) => {
+      if (!projectId) {
+        openQuickChat(sessionId)
+        return
+      }
+      openProjectPage(projectId, sessionId)
+    },
+    [openProjectPage, openQuickChat],
+  )
+
+  const openSettingsSection = useCallback(
+    (section: SettingsSection) => {
+      setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
+      navigate({ name: 'settings' })
+    },
+    [navigate],
+  )
+
+  const openModelsSettings = useCallback(
+    () => openSettingsSection('models'),
+    [openSettingsSection],
+  )
+
+  const openLarkSettings = useCallback(
+    () => openSettingsSection('lark'),
+    [openSettingsSection],
+  )
+
+  const openGeneralSettings = useCallback(
+    () => openSettingsSection('general'),
+    [openSettingsSection],
+  )
+
+  const hasSessionsRail = Boolean(project) || view.name === 'quick'
+  const ready = snapshot.settings?.setup.required === false
+
+  useEffect(() => {
+    if (!ready) return
+    const onShortcut = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.altKey ||
+        event.shiftKey ||
+        event.metaKey !== isMac ||
+        event.ctrlKey === isMac ||
+        document.querySelector('[role="dialog"][data-state="open"]')
+      ) {
+        return
+      }
+      const key = event.key.toLowerCase()
+      if (key === 'k') {
+        event.preventDefault()
+        setPaletteOpen((open) => !open)
+        return
+      }
+      if (paletteOpen) return
+      if (event.key === ',') {
+        event.preventDefault()
+        openGeneralSettings()
+        return
+      }
+      if (key === 'i' && hasSessionsRail && !isEditableTarget(event.target)) {
+        event.preventDefault()
+        setPanel((cur) => ({ ...cur, open: !cur.open }))
+        return
+      }
+      if (key === 'n') {
+        event.preventDefault()
+        newSession()
+      }
     }
-    openProjectPage(projectId, sessionId)
-  }
+    window.addEventListener('keydown', onShortcut)
+    return () => window.removeEventListener('keydown', onShortcut)
+  }, [ready, paletteOpen, hasSessionsRail, newSession, openGeneralSettings])
 
-  const openModelsSettings = useCallback(() => {
-    setSettingsRequest((prev) => ({ section: 'models', seq: prev.seq + 1 }))
-    navigate({ name: 'settings' })
-  }, [navigate])
+  const paletteItems = useMemo<CommandPaletteItem[]>(() => {
+    const mod = isMac ? '⌘' : 'Ctrl+'
+    const projectMap = new Map(snapshot.projects.map((item) => [item.id, item]))
+    const projectItems: CommandPaletteItem[] = snapshot.projects.map(
+      (item) => ({
+        id: `project:${item.id}`,
+        group: 'Projects',
+        label: projectName(item),
+        detail: item.channel === 'local' ? item.cwd : 'Lark',
+        iconKind: item.channel === 'lark' ? 'lark' : 'local',
+        keywords: item.channel,
+        onSelect: () => openProjectPage(item.id),
+      }),
+    )
+
+    const sessionItems: CommandPaletteItem[] = Object.values(snapshot.sessions)
+      .filter((item) => item.channel === 'local' || item.topic !== undefined)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((item) => {
+        const pid = sessionProjectId(item)
+        const owner = pid ? projectMap.get(pid) : undefined
+        return {
+          id: `session:${item.sessionId}`,
+          group: 'Sessions',
+          label: item.task || 'New session',
+          detail: owner ? projectName(owner) : 'Quick chat',
+          iconKind: 'session',
+          tone: sessionTone(item.state),
+          keywords: item.channel,
+          onSelect: () => openSession(pid, item.sessionId),
+        }
+      })
+
+    const commands: CommandPaletteItem[] = [
+      {
+        id: 'cmd:new-session',
+        group: 'Commands',
+        label: 'New session',
+        shortcut: `${mod}N`,
+        iconKind: 'new',
+        keywords: 'create compose chat',
+        onSelect: newSession,
+      },
+      {
+        id: 'cmd:new-project',
+        group: 'Commands',
+        label: 'New project',
+        iconKind: 'local',
+        keywords: 'folder lark group add',
+        onSelect: () => setCreating(true),
+      },
+      {
+        id: 'cmd:home',
+        group: 'Commands',
+        label: 'Go to Home',
+        iconKind: 'home',
+        keywords: 'overview dashboard',
+        onSelect: () => navigate({ name: 'home' }),
+      },
+      {
+        id: 'cmd:quick',
+        group: 'Commands',
+        label: 'Open Quick chat',
+        iconKind: 'quick',
+        keywords: 'scratch chat',
+        onSelect: () => openQuickChat(),
+      },
+      {
+        id: 'cmd:routines',
+        group: 'Commands',
+        label: 'Open Routines',
+        iconKind: 'routines',
+        keywords: 'schedules timers',
+        onSelect: () => navigate({ name: 'routines' }),
+      },
+      ...(hasSessionsRail
+        ? [
+            {
+              id: 'cmd:toggle-panel',
+              group: 'Commands' as const,
+              label: panel.open
+                ? 'Hide Sessions drawer'
+                : 'Show Sessions drawer',
+              shortcut: `${mod}I`,
+              iconKind: 'panel' as const,
+              keywords: 'rail sidebar panel',
+              onSelect: () => setPanel((cur) => ({ ...cur, open: !cur.open })),
+            },
+          ]
+        : []),
+      {
+        id: 'cmd:settings',
+        group: 'Commands',
+        label: 'Open Settings',
+        shortcut: `${mod},`,
+        iconKind: 'settings',
+        keywords: 'preferences lark models',
+        onSelect: openGeneralSettings,
+      },
+      {
+        id: 'cmd:theme-light',
+        group: 'Commands',
+        label: 'Theme: Light',
+        iconKind: 'theme',
+        keywords: 'appearance warm light',
+        onSelect: () => {
+          void savePreferences({ theme: 'light' })
+        },
+      },
+      {
+        id: 'cmd:theme-dark',
+        group: 'Commands',
+        label: 'Theme: Dark',
+        iconKind: 'theme',
+        keywords: 'appearance dark night',
+        onSelect: () => {
+          void savePreferences({ theme: 'dark' })
+        },
+      },
+      {
+        id: 'cmd:theme-system',
+        group: 'Commands',
+        label: 'Theme: System',
+        iconKind: 'theme',
+        keywords: 'appearance auto system',
+        onSelect: () => {
+          void savePreferences({ theme: 'system' })
+        },
+      },
+    ]
+
+    return [...projectItems, ...sessionItems, ...commands]
+  }, [
+    snapshot.projects,
+    snapshot.sessions,
+    hasSessionsRail,
+    panel.open,
+    navigate,
+    newSession,
+    openGeneralSettings,
+    openProjectPage,
+    openQuickChat,
+    openSession,
+  ])
 
   const allNeeds = needsYou(snapshot)
   const waiting = project
@@ -147,7 +366,7 @@ export function App() {
   if (snapshot.settings.setup.required)
     return <FirstRun settings={snapshot.settings} />
 
-  const hasSessionsRail = Boolean(project) || view.name === 'quick'
+  const mod = isMac ? '⌘' : 'Ctrl+'
 
   return (
     <div className={styles.app}>
@@ -161,10 +380,8 @@ export function App() {
         onQuick={() => openQuickChat()}
         onRoutines={() => navigate({ name: 'routines' })}
         onProject={openProjectPage}
-        onSettings={() => {
-          setSettingsRequest({ section: 'general', seq: 0 })
-          navigate({ name: 'settings' })
-        }}
+        onSettings={openGeneralSettings}
+        onLarkSettings={openLarkSettings}
         onRemoveProject={(projectId) => {
           void removeProject(projectId).then((removed) => {
             if (
@@ -176,8 +393,11 @@ export function App() {
             }
           })
         }}
-        newSessionShortcut={isMac ? '⌘N' : 'Ctrl+N'}
+        newSessionShortcut={`${mod}N`}
+        paletteShortcut={`${mod}K`}
+        settingsShortcut={`${mod},`}
         onNewSession={newSession}
+        onOpenPalette={() => setPaletteOpen(true)}
         onNewProject={() => setCreating(true)}
       />
       <div className={styles.main}>
@@ -235,6 +455,11 @@ export function App() {
           )}
         </main>
       </div>
+      <CommandPalette
+        open={paletteOpen}
+        items={paletteItems}
+        onOpenChange={setPaletteOpen}
+      />
       <NewProjectDialog
         open={creating}
         onOpenChange={setCreating}

@@ -3,6 +3,7 @@ import {
   House,
   MessageCircle,
   Plus,
+  Search,
   SlidersHorizontal,
   SquarePen,
   Trash2,
@@ -21,6 +22,7 @@ import {
   sessionProjectId,
 } from '../format.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { vela } from '../vela.ts'
 import styles from './sidebar.module.css'
 import { Wordmark } from './wordmark.tsx'
 
@@ -30,6 +32,7 @@ function Row({
   current = false,
   disabled = false,
   badge,
+  hint,
   onClick,
 }: {
   icon: ReactNode
@@ -37,6 +40,7 @@ function Row({
   current?: boolean
   disabled?: boolean
   badge?: number
+  hint?: string
   onClick?: () => void
 }) {
   return (
@@ -56,21 +60,12 @@ function Row({
           {badge}
         </span>
       ) : null}
+      {hint ? (
+        <span className={styles.rowHint} aria-hidden="true">
+          {hint}
+        </span>
+      ) : null}
     </button>
-  )
-}
-
-/** The inline Lark connection status beside the wordmark: on, or off with an optional reason below. */
-function LarkState({ connection }: { connection: Connection }) {
-  return (
-    <p
-      className={styles.connectionLine}
-      title={connection.error}
-      data-connected={connection.connected}
-    >
-      <span className={styles.connectionDot} aria-hidden="true" />
-      Lark · {connection.connected ? 'on' : 'off'}
-    </p>
   )
 }
 
@@ -91,7 +86,7 @@ function projectTone(
   return tone
 }
 
-/** Fixed frame: macOS traffic-light top strip, wordmark, primary CTA, nav, projects, and Settings. */
+/** v10 left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, projects, and compact footer. */
 export function Sidebar({
   projects,
   sessions,
@@ -103,9 +98,13 @@ export function Sidebar({
   onRoutines,
   onProject,
   onSettings,
+  onLarkSettings,
   onRemoveProject,
   newSessionShortcut,
+  paletteShortcut,
+  settingsShortcut,
   onNewSession,
+  onOpenPalette,
   onNewProject,
 }: {
   projects: Project[]
@@ -118,59 +117,92 @@ export function Sidebar({
   onRoutines: () => void
   onProject: (projectId: string) => void
   onSettings: () => void
+  onLarkSettings: () => void
   onRemoveProject?: (projectId: string) => void
   newSessionShortcut: string
+  paletteShortcut: string
+  settingsShortcut: string
   onNewSession: () => void
+  onOpenPalette: () => void
   onNewProject: () => void
 }) {
   const lark = connections.lark
+  const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
   const [confirmRemove, setConfirmRemove] = useState<{
     project: LocalProject
     trigger: HTMLButtonElement
   }>()
+
+  const handleProjectContextMenu = async (
+    project: Project,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (project.channel === 'local') {
+      const action = await vela.showContextMenu([
+        { id: 'open', label: 'Open project' },
+        { type: 'separator' },
+        { id: 'copy-path', label: 'Copy folder path' },
+        ...(onRemoveProject ? [{ id: 'remove', label: 'Remove project' }] : []),
+      ])
+      if (action === 'open') onProject(project.id)
+      else if (action === 'copy-path') void vela.copyMessageCode(project.cwd)
+      else if (action === 'remove') setConfirmRemove({ project, trigger })
+      return
+    }
+    const action = await vela.showContextMenu([
+      { id: 'open', label: 'Open group' },
+      { type: 'separator' },
+      { id: 'open-lark', label: 'Open in Lark' },
+    ])
+    if (action === 'open') onProject(project.id)
+    else if (action === 'open-lark') void vela.openLarkChat(project.id)
+  }
+
   return (
     <aside className={styles.sidebar} aria-label="Sidebar">
-      <div className={styles.windowDrag} />
+      <div className={styles.windowDrag}>
+        <Wordmark heading />
+      </div>
+      <div className={styles.controls}>
+        <button
+          type="button"
+          className={styles.searchTrigger}
+          aria-label="Search commands"
+          onClick={onOpenPalette}
+        >
+          <Search size={13} aria-hidden="true" />
+          <span className={styles.searchLabel}>Search…</span>
+          <span className={styles.searchShortcut} aria-hidden="true">
+            {paletteShortcut}
+          </span>
+        </button>
+        <button
+          type="button"
+          className={styles.newIconBtn}
+          aria-label="New session"
+          title={`New session (${newSessionShortcut})`}
+          onClick={onNewSession}
+        >
+          <SquarePen size={14} aria-hidden="true" />
+        </button>
+      </div>
       <div className={styles.inner}>
-        <div className={styles.brandBlock}>
-          <div className={styles.brand}>
-            <Wordmark heading />
-            {lark ? <LarkState connection={lark} /> : null}
-          </div>
-          {lark && !lark.connected && lark.error ? (
-            <p className={styles.connectionError} title={lark.error}>
-              {lark.error}
-            </p>
-          ) : null}
-        </div>
         <nav className={styles.nav} aria-label="Pages">
-          <button
-            type="button"
-            className={styles.newSession}
-            aria-label="New session"
-            onClick={onNewSession}
-          >
-            <span className={styles.newSessionIcon} aria-hidden="true">
-              <SquarePen size={16} />
-            </span>
-            <span className={styles.rowLabel}>New session</span>
-            <kbd className={styles.shortcut}>{newSessionShortcut}</kbd>
-          </button>
           <Row
-            icon={<House size={16} />}
+            icon={<House size={15} />}
             label="Home"
             current={current === 'home'}
             badge={needsCount}
             onClick={onHome}
           />
           <Row
-            icon={<MessageCircle size={16} />}
+            icon={<MessageCircle size={15} />}
             label="Quick chat"
             current={current === 'quick'}
             onClick={onQuick}
           />
           <Row
-            icon={<Clock size={16} />}
+            icon={<Clock size={15} />}
             label="Routines"
             current={current === 'routines'}
             onClick={onRoutines}
@@ -185,7 +217,7 @@ export function Sidebar({
               aria-label="New project"
               onClick={onNewProject}
             >
-              <Plus size={15} aria-hidden="true" />
+              <Plus size={14} aria-hidden="true" />
             </button>
           </div>
           {projects.length === 0 ? (
@@ -205,6 +237,13 @@ export function Sidebar({
                       className={styles.row}
                       aria-current={current === project.id ? 'page' : undefined}
                       onClick={() => onProject(project.id)}
+                      onContextMenu={(event) => {
+                        event.preventDefault()
+                        void handleProjectContextMenu(
+                          project,
+                          event.currentTarget,
+                        )
+                      }}
                     >
                       <span
                         className={[styles.dot, styles[`dot_${tone}`]].join(
@@ -255,14 +294,41 @@ export function Sidebar({
             </ul>
           )}
         </section>
-        <div className={styles.footer}>
-          <Row
-            icon={<SlidersHorizontal size={16} />}
-            label="Settings"
-            current={current === 'settings'}
-            onClick={onSettings}
-          />
-        </div>
+      </div>
+      <div className={styles.footer}>
+        {lark ? (
+          <>
+            <button
+              type="button"
+              className={styles.larkRow}
+              data-connected={lark.connected}
+              title={lark.error || 'Open Lark settings'}
+              onClick={onLarkSettings}
+            >
+              <span className={styles.connectionDot} aria-hidden="true" />
+              <span className={styles.larkText}>
+                Lark · {lark.connected ? 'on' : 'off'}
+              </span>
+              {larkGroupCount > 0 ? (
+                <span className={styles.larkGroups}>
+                  {larkGroupCount} {larkGroupCount === 1 ? 'group' : 'groups'}
+                </span>
+              ) : null}
+            </button>
+            {!lark.connected && lark.error ? (
+              <p className={styles.connectionError} title={lark.error}>
+                {lark.error}
+              </p>
+            ) : null}
+          </>
+        ) : null}
+        <Row
+          icon={<SlidersHorizontal size={15} />}
+          label="Settings"
+          hint={settingsShortcut}
+          current={current === 'settings'}
+          onClick={onSettings}
+        />
       </div>
       {confirmRemove && onRemoveProject ? (
         <ConfirmDialog
