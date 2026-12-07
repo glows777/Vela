@@ -1,11 +1,27 @@
 import { ChevronRight, MessageSquareDashed, Plus, X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useId } from 'react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
 import { formatShortTime, groupSessions, stateWord } from '../format.ts'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { vela } from '../vela.ts'
+import {
+  loadSavedRailWidth,
+  maxRailWidth,
+  RAIL_MIN_WIDTH,
+  RAIL_OVERLAY_BREAKPOINT,
+  resolveRailWidth,
+  saveRailWidth,
+} from './panel-width.ts'
 import styles from './session-panel.module.css'
 
 const groupHeading = (label: string) =>
@@ -17,7 +33,7 @@ const groupTone = (label: string) => {
   return styles.labelDone
 }
 
-/** Full-height docked right Sessions panel for Local projects, Quick chat, and Lark topics. */
+/** Responsive, draggable right Sessions drawer for Local projects, Quick chat, and Lark topics. */
 export function SessionPanel({
   sessions,
   open,
@@ -41,11 +57,103 @@ export function SessionPanel({
   const panelId = useId()
   const groups = groupSessions(sessions)
 
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  )
+  const [initialSaved] = useState(() => loadSavedRailWidth())
+  const [savedWidth, setSavedWidth] = useState<number | null>(
+    initialSaved.width,
+  )
+  const [storageError, setStorageError] = useState<string | null>(
+    initialSaved.error,
+  )
+  const [dragging, setDragging] = useState(false)
+  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  const isOverlay = viewportWidth <= RAIL_OVERLAY_BREAKPOINT
+  const resolvedWidth = resolveRailWidth(savedWidth, viewportWidth)
+  const upperWidth = maxRailWidth(viewportWidth)
+
+  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
+    if (isOverlay || event.button !== 0) return
+    event.preventDefault()
+    dragCleanupRef.current?.()
+    const startX = event.clientX
+    const startWidth = resolvedWidth
+    let latestWidth = startWidth
+    setDragging(true)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = resolveRailWidth(
+        startWidth + (startX - moveEvent.clientX),
+        window.innerWidth,
+      )
+      setSavedWidth(latestWidth)
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      dragCleanupRef.current = undefined
+    }
+
+    const onUp = () => {
+      cleanup()
+      setDragging(false)
+      setStorageError(saveRailWidth(latestWidth))
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    dragCleanupRef.current = cleanup
+  }
+
+  const resetWidth = () => {
+    setSavedWidth(null)
+    setStorageError(saveRailWidth(null))
+  }
+
+  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
+    if (isOverlay) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowLeft' ? 24 : -24
+      const next = resolveRailWidth(resolvedWidth + delta, viewportWidth)
+      setSavedWidth(next)
+      setStorageError(saveRailWidth(next))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      resetWidth()
+    }
+  }
+
+  const handleSessionContextMenu = async (session: Session) => {
+    const title = session.task || 'New session'
+    const action = await vela.showContextMenu([
+      { id: 'open', label: 'Open session' },
+      { id: 'copy-title', label: 'Copy title' },
+    ])
+    if (action === 'open') onSelect(session.sessionId)
+    else if (action === 'copy-title') void vela.copyMessageCode(title)
+  }
+
   return (
     <AnimatePresence>
       {open ? (
         <motion.aside
           className={styles.panel}
+          style={isOverlay ? undefined : { width: resolvedWidth }}
           aria-label="Sessions"
           initial={reduced ? { opacity: 0 } : { opacity: 0, x: 24 }}
           animate={{ opacity: 1, x: 0 }}
@@ -57,15 +165,34 @@ export function SessionPanel({
             reduced
               ? { duration: velaMotion.duration.quick }
               : {
-                  duration: velaMotion.duration.base,
+                  duration: velaMotion.duration.quick,
                   ease: [...velaMotion.ease.out],
                 }
           }
         >
-          <header className={styles.head}>
-            <div>
+          {!isOverlay ? (
+            <hr
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label="Resize sessions panel"
+              aria-valuemin={RAIL_MIN_WIDTH}
+              aria-valuemax={upperWidth}
+              aria-valuenow={resolvedWidth}
+              title="Drag to resize · Double-click to reset"
+              className={
+                dragging
+                  ? `${styles.resizer} ${styles.dragging}`
+                  : styles.resizer
+              }
+              onPointerDown={beginDrag}
+              onDoubleClick={resetWidth}
+              onKeyDown={handleResizerKeyDown}
+            />
+          ) : null}
+          <header className={styles.head} title={subtitle}>
+            <div className={styles.headLeft}>
               <h2 className={styles.title}>Sessions</h2>
-              <p className={styles.subtle}>{subtitle}</p>
+              <span className={styles.count}>{sessions.length}</span>
             </div>
             <div className={styles.actions}>
               {onNewSession ? (
@@ -90,6 +217,19 @@ export function SessionPanel({
               </Button>
             </div>
           </header>
+          {storageError ? (
+            <div role="alert" className={styles.storageError}>
+              <span className={styles.storageErrorText}>{storageError}</span>
+              <button
+                type="button"
+                className={styles.storageErrorDismiss}
+                aria-label="Dismiss drawer width error"
+                onClick={() => setStorageError(null)}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
           <div className={styles.body}>
             {groups.length === 0 ? (
               <div className={styles.emptyState}>
@@ -128,6 +268,10 @@ export function SessionPanel({
                                 : undefined
                             }
                             onClick={() => onSelect(session.sessionId)}
+                            onContextMenu={(event) => {
+                              event.preventDefault()
+                              void handleSessionContextMenu(session)
+                            }}
                           >
                             <span className={styles.rowTop}>
                               <StateMark state={session.state} />

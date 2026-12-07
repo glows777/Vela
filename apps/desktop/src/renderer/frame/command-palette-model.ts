@@ -1,0 +1,78 @@
+export type CommandPaletteGroup = 'Projects' | 'Sessions' | 'Commands'
+
+export type CommandPaletteIconKind =
+  | 'local'
+  | 'lark'
+  | 'session'
+  | 'home'
+  | 'quick'
+  | 'routines'
+  | 'settings'
+  | 'new'
+  | 'panel'
+  | 'theme'
+
+export interface CommandPaletteItem {
+  id: string
+  group: CommandPaletteGroup
+  label: string
+  detail?: string
+  shortcut?: string
+  iconKind: CommandPaletteIconKind
+  tone?: 'waiting' | 'running' | 'idle'
+  keywords?: string
+  onSelect: () => void
+}
+
+const EMPTY_QUERY_SESSION_LIMIT = 12
+const MAX_RESULTS_PER_GROUP = 20
+
+/**
+ * Filters command palette entries across label, detail, and keywords using whitespace-delimited
+ * AND tokens, ranking label prefix matches ahead of substring matches.
+ */
+export function filterPaletteItems<
+  T extends Omit<CommandPaletteItem, 'onSelect'>,
+>(items: readonly T[], rawQuery: string): T[] {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) {
+    let sessionsSeen = 0
+    return items.filter((item) => {
+      if (item.group !== 'Sessions') return true
+      sessionsSeen += 1
+      return sessionsSeen <= EMPTY_QUERY_SESSION_LIMIT
+    })
+  }
+
+  const tokens = query.split(/\s+/).filter(Boolean)
+  const scored: Array<{ item: T; rank: number; index: number }> = []
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!
+    const labelLower = item.label.toLowerCase()
+    const haystack = [item.label, item.detail ?? '', item.keywords ?? '']
+      .join(' ')
+      .toLowerCase()
+
+    if (!tokens.every((token) => haystack.includes(token))) continue
+
+    const rank = labelLower.startsWith(query)
+      ? 0
+      : labelLower.includes(query)
+        ? 1
+        : 2
+    scored.push({ item, rank, index })
+  }
+
+  scored.sort((a, b) => a.rank - b.rank || a.index - b.index)
+
+  const counts = new Map<CommandPaletteGroup, number>()
+  const result: T[] = []
+  for (const entry of scored) {
+    const seen = counts.get(entry.item.group) ?? 0
+    if (seen >= MAX_RESULTS_PER_GROUP) continue
+    counts.set(entry.item.group, seen + 1)
+    result.push(entry.item)
+  }
+  return result
+}

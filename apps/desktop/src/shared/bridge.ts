@@ -367,6 +367,10 @@ type LocalEvent = {
   | { type: 'error'; data: { code: string; message: string; hint?: string } }
 )
 
+export type ContextMenuItem =
+  | { type: 'separator' }
+  | { id: string; label: string; enabled?: boolean; type?: 'normal' }
+
 export interface DesktopBridge {
   channels(): Promise<{ name: string; description: string }[]>
   /** Vela's configuration, without the contents of config.json or auth.json. */
@@ -415,6 +419,7 @@ export interface DesktopBridge {
   openLarkChat(chatId: string): Promise<void>
   openMessageLink(url: string): Promise<void>
   copyMessageCode(text: string): Promise<void>
+  showContextMenu(items: ContextMenuItem[]): Promise<string | null>
   listRoutines(
     channel: string,
     chatId: string,
@@ -480,6 +485,7 @@ export type Request =
   | { method: 'openLarkChat'; chatId: string }
   | { method: 'openMessageLink'; url: string }
   | { method: 'copyMessageCode'; text: string }
+  | { method: 'showContextMenu'; items: ContextMenuItem[] }
   | { method: 'listRoutines'; channel: string; chatId: string }
   | {
       method: 'createRoutine'

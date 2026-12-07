@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, nativeTheme, screen, session } from 'electron'
 import tokens from '../../design/tokens.json'
 import { EVENT, type ThemePreference } from '../shared/bridge.ts'
+import { installDefaultContextMenu } from './context-menu.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
 import { createShutdownController } from './shutdown.ts'
@@ -123,6 +124,7 @@ const createWindow = (
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  installDefaultContextMenu(window.webContents)
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     const entry = process.argv.includes('--vela-specimen')
       ? 'specimen.html'
