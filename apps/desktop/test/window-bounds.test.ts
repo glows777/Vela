@@ -51,6 +51,19 @@ test('resolveWindowBounds returns defaults when saved bounds are absent and clam
     height: 875,
   })
 
+  // When straddling two displays, restores onto the display with the greatest overlap area.
+  expect(
+    resolveWindowBounds({ x: 1350, y: 100, width: 1200, height: 760 }, [
+      primary,
+      secondary,
+    ]),
+  ).toEqual({
+    x: 1440,
+    y: 100,
+    width: 1200,
+    height: 760,
+  })
+
   // Falls back cleanly when an external monitor is unplugged.
   expect(
     resolveWindowBounds({ x: 2000, y: 100, width: 1100, height: 720 }, [

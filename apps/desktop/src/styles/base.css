@@ -84,14 +84,13 @@ textarea {
 }
 
 :focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2.5px var(--vela-focus-ring);
+  outline: 2.5px solid var(--vela-focus-ring);
+  outline-offset: 0;
 }
 
 :root[data-theme="high-contrast"] :focus-visible {
   outline: 2px solid var(--vela-accent);
   outline-offset: 2px;
-  box-shadow: none;
 }
 
 ::selection {

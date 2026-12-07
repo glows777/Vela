@@ -97,12 +97,21 @@ export function resolveWindowBounds(
     )
   }
 
-  const matched = workAreas.find((area) => {
+  let matched: DisplayWorkArea | undefined
+  let bestOverlapArea = 0
+  for (const area of workAreas) {
     const { overlapX, overlapY } = overlapArea(saved, area)
-    return (
-      overlapX >= MIN_VISIBLE_OVERLAP_X && overlapY >= MIN_VISIBLE_OVERLAP_Y
-    )
-  })
+    if (
+      overlapX >= MIN_VISIBLE_OVERLAP_X &&
+      overlapY >= MIN_VISIBLE_OVERLAP_Y
+    ) {
+      const intersection = overlapX * overlapY
+      if (intersection > bestOverlapArea) {
+        bestOverlapArea = intersection
+        matched = area
+      }
+    }
+  }
 
   if (!matched) {
     return clampSizeToWorkArea(
