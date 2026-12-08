@@ -930,6 +930,80 @@ test('(a) Lark: an already-visible older row never clears a fresh preview that r
   }
 })
 
+test('pagination can publish the delivered row before run_started and its queued preview reach the window', async () => {
+  const sessionId = 'lark-gap'
+  const runId = 'run-gap'
+  const reply = 'Noted, the oldest page is still the end.'
+  const earlier = row(sessionId, 'external-earlier', 'Earlier reply')
+  const delivered = {
+    ...row(sessionId, 'external-gap', reply),
+    sourceMessageId: 'internal-gap',
+    sourceRunId: runId,
+  }
+  const harness = larkHarness(sessionId, [earlier])
+  const gate = Promise.withResolvers<void>()
+  const projection = () => ({
+    rows: harness
+      .page()
+      .filter((m) => m.id === delivered.id)
+      .map((m) => m.text),
+    preview: harness.visible() ?? '',
+  })
+  const singleCopy = { rows: [reply], preview: '' }
+  try {
+    const start = harness.dispatcher.enqueueDurable(sessionId, 10, async () => {
+      await gate.promise
+      harness.stream({ type: 'run_started', sessionId, runId })
+    })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 5, reply))
+    let afterQueuedChunk: ReturnType<typeof projection> | undefined
+    const observe = harness.dispatcher.enqueueTask(sessionId, async () => {
+      afterQueuedChunk = projection()
+    })
+    harness.dispatcher.noteCommitIngress(
+      sessionId,
+      runId,
+      11,
+      delivered.sourceMessageId,
+    )
+    harness.dispatcher.reserveDurable(sessionId, 11)
+    const commit = harness.dispatcher.enqueueDurable(
+      sessionId,
+      11,
+      async () => {
+        harness.stream({
+          type: 'message_committed',
+          role: 'assistant',
+          sessionId,
+          runId,
+          messageId: delivered.sourceMessageId,
+          deltaSeq: harness.dispatcher.commitBoundary(sessionId, 11),
+        })
+        harness.dispatcher.noteCommitDelivered(sessionId, runId, 11)
+      },
+    )
+    expect(
+      await readLarkGroupHistory({
+        project: { channel: 'lark', id: 'gap-project', sessionId },
+        shown: harness.page,
+        fetchMessages: async () => ({ messages: [delivered, earlier] }),
+        onPage: (_id, messages) => harness.history(messages),
+      }),
+    ).toBeUndefined()
+    expect(projection()).toEqual(singleCopy)
+    gate.resolve()
+    await Promise.all([start, observe, commit])
+    expect(afterQueuedChunk).toEqual(singleCopy)
+    expect(projection()).toEqual(singleCopy)
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 6, reply))
+    await harness.dispatcher.settle(sessionId)
+    expect(projection()).toEqual({ rows: [reply], preview: reply })
+  } finally {
+    gate.resolve()
+    harness.dispatcher.dispose()
+  }
+})
+
 test('a newly loaded receipt from a different run leaves the current preview visible', async () => {
   const sessionId = 'lark-earlier-run'
   const harness = larkHarness(sessionId)

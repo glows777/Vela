@@ -328,6 +328,8 @@ export type StreamEvent =
       delta: string
       /** Per-session stream cursor of this frame. */
       seq?: number
+      /** Available when this step committed while the frame was queued. */
+      sourceMessageId?: string
     }
   | {
       type: 'thinking_delta'
@@ -335,6 +337,7 @@ export type StreamEvent =
       runId: string
       delta: string
       seq?: number
+      sourceMessageId?: string
     }
   | {
       type: 'tool_started'

@@ -21,6 +21,7 @@ export type SessionStreamDispatcher = {
     sessionId: string,
     runId: string,
     eventSeq: number,
+    assistantMessageId?: string,
   ) => void
   /** The boundary captured at live ingress for the commit observed last on this run. */
   commitDeltaSeq: (sessionId: string, runId: string) => number | undefined
@@ -165,6 +166,9 @@ export function createSessionStreamDispatcher(deps: {
       coveredByCommit?: boolean
     }
   >()
+  // Queued batches keep this reference until publication. Live assistant commit ingress can
+  // identify their step even while an earlier host task is still resolving its session.
+  const openSteps = new Map<string, { runId: string; messageId?: string }>()
   const lastSeenSeq = new Map<string, number>()
   const commitSeqByEvent = new Map<string, number>()
   const lastCommitEventByRun = new Map<string, number>()
@@ -238,12 +242,17 @@ export function createSessionStreamDispatcher(deps: {
   const authorizeAndEmit = async (
     sessionId: string,
     items: readonly StreamDeltaEvent[],
+    step: { runId: string; messageId?: string } | undefined,
   ) => {
     if (!canRun() || items.length === 0) return
     const channel = await resolveAuthorizedChannel(sessionId)
     if (!channel || !canRun()) return
     for (const item of items) {
-      const mapped = mapStreamDeltaEvent(item, channel)
+      const mapped = mapStreamDeltaEvent(
+        item,
+        channel,
+        channel === 'lark' ? step?.messageId : undefined,
+      )
       if (mapped) deps.publish(mapped)
     }
   }
@@ -348,11 +357,16 @@ export function createSessionStreamDispatcher(deps: {
       for (const barrier of [...barriers.values()]) barrier.cancel()
       barriers.clear()
     },
-    noteCommitIngress: (sessionId, runId, eventSeq) => {
+    noteCommitIngress: (sessionId, runId, eventSeq, assistantMessageId) => {
       if (!canRun()) return
       markCommitDuringHydration(sessionId)
       const key = keyOf(sessionId, eventSeq)
       if (!commitSeqByEvent.has(key)) {
+        const step = openSteps.get(sessionId)
+        if (assistantMessageId && step?.runId === runId) {
+          step.messageId = assistantMessageId
+          openSteps.delete(sessionId)
+        }
         // Live ingress sees the commit before a later step's deltas arrive, so this is the cursor it
         // actually covers. It is never reconstructed at delivery time.
         commitSeqByEvent.set(key, lastSeenSeq.get(sessionId) ?? 0)
@@ -406,9 +420,19 @@ export function createSessionStreamDispatcher(deps: {
         return
       }
       const existing = activeBuckets.get(delta.sessionId)
-      if (existing && coalesceIntoBucket(existing, delta)) return
+      if (
+        existing &&
+        existing[0]?.runId === delta.runId &&
+        coalesceIntoBucket(existing, delta)
+      )
+        return
       if (existing) activeBuckets.delete(delta.sessionId)
       const bucket = [delta]
+      let step = openSteps.get(delta.sessionId)
+      if (delta.runId && step?.runId !== delta.runId) {
+        step = { runId: delta.runId }
+        openSteps.set(delta.sessionId, step)
+      }
       activeBuckets.set(delta.sessionId, bucket)
       void schedule(delta.sessionId, async () => {
         if (activeBuckets.get(delta.sessionId) === bucket) {
@@ -417,6 +441,7 @@ export function createSessionStreamDispatcher(deps: {
         await authorizeAndEmit(
           delta.sessionId,
           dropHydratedFrames(delta.sessionId, bucket),
+          step,
         )
       })
     },
@@ -558,6 +583,7 @@ export function createSessionStreamDispatcher(deps: {
     invalidateSession: (sessionId) => {
       activeBuckets.delete(sessionId)
       hydratingLive.delete(sessionId)
+      openSteps.delete(sessionId)
       lastSeenSeq.delete(sessionId)
       hydratedThroughSeq.delete(sessionId)
       for (const key of commitSeqByEvent.keys()) {
@@ -579,6 +605,7 @@ export function createSessionStreamDispatcher(deps: {
       disposed = true
       activeBuckets.clear()
       hydratingLive.clear()
+      openSteps.clear()
       lastSeenSeq.clear()
       commitSeqByEvent.clear()
       lastCommitEventByRun.clear()

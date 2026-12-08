@@ -268,8 +268,12 @@ export function applyStreamEvent(params: {
   }
   const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
   if (
-    active.awaitingCommitId &&
-    (event.type === 'text_delta' || event.type === 'thinking_delta')
+    (event.type === 'text_delta' || event.type === 'thinking_delta') &&
+    (event.sourceMessageId
+      ? messages[sessionId]?.some(
+          (row) => row.sourceMessageId === event.sourceMessageId,
+        )
+      : active.awaitingCommitId)
   ) {
     return { streams, messages, finishedRuns }
   }

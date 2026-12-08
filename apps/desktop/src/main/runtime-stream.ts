@@ -227,6 +227,7 @@ export function foldToolResults(
 export function mapStreamDeltaEvent(
   delta: StreamDeltaEvent,
   channel: 'local' | 'lark',
+  sourceMessageId?: string,
 ): Event | undefined {
   switch (delta.type) {
     case 'text_delta':
@@ -235,6 +236,7 @@ export function mapStreamDeltaEvent(
         channel,
         value: {
           type: 'text_delta',
+          ...(sourceMessageId ? { sourceMessageId } : {}),
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,
@@ -247,6 +249,7 @@ export function mapStreamDeltaEvent(
         channel,
         value: {
           type: 'thinking_delta',
+          ...(sourceMessageId ? { sourceMessageId } : {}),
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,

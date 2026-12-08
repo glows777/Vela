@@ -398,6 +398,9 @@ export async function startHost(options?: {
                   event.sessionId,
                   event.runId,
                   event.seq,
+                  event.message.role === 'assistant'
+                    ? event.messageId
+                    : undefined,
                 )
               }
               dispatcher.reserveDurable(event.sessionId, event.seq)
