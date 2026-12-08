@@ -340,19 +340,40 @@ export async function startHost(options?: {
                 )
                 if (mapped) publish(mapped)
               }
-              const persistedMeta =
+              let persistedMeta:
+                | { details?: unknown; clientMessageIds?: string[] }
+                | undefined
+              if (
                 info.channel === 'local' &&
                 event.type === 'message_committed' &&
                 event.message.role === 'user' &&
                 hasBackgroundNotePrefix(
                   extractMessageText(event.message.content),
                 )
-                  ? await lookupPersistedMessageMeta(
-                      rt,
-                      event.sessionId,
-                      event.messageId,
-                    )
-                  : undefined
+              ) {
+                try {
+                  persistedMeta = await lookupPersistedMessageMeta(
+                    rt,
+                    event.sessionId,
+                    event.messageId,
+                  )
+                } catch (cause) {
+                  if (!disposed && conn.runtime() === rt) {
+                    publish({
+                      type: 'error',
+                      channel: 'local',
+                      value: {
+                        code: 'MESSAGE_PROVENANCE_FAILED',
+                        message:
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause),
+                      },
+                    })
+                  }
+                  throw cause
+                }
+              }
               if (disposed || conn.runtime() !== rt) return
               publishDesktopRuntimeEvent({
                 event,

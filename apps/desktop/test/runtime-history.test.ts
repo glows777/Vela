@@ -1002,32 +1002,45 @@ test('toDesktopMessage uses details.dreamHumanText provenance and preserves lite
   })
   expect(withLiteralProvenance?.text).toBe(literalMulti)
 
-  // Live message_committed lookup resolves persisted details.dreamHumanText across pages.
+  // Live message_committed lookup resolves persisted details.dreamHumanText beyond 20 pages (>2,000 rows).
   const mockRuntime = {
     sessions: {
-      messages: async ({ cursor }: { cursor?: string }) =>
-        cursor
-          ? {
-              messages: [
-                {
-                  id: 'm-live',
-                  sessionId: 'hub-1',
-                  runId: 'run-1',
-                  seq: 2,
-                  kind: 'message',
-                  role: 'user' as const,
-                  text: mergedText,
-                  content: mergedText,
-                  details: { dreamHumanText: cleanPrompt },
-                  clientMessageIds: ['cid-1'],
-                  createdAt: '2026-12-08T00:00:00.000Z',
-                },
-              ],
-            }
-          : {
-              messages: [],
-              nextCursor: 'page-2',
+      messages: async ({ cursor }: { cursor?: string }) => {
+        const pageNum = cursor ? Number(cursor.replace('page-', '')) : 1
+        if (pageNum < 22) {
+          return {
+            messages: Array.from({ length: 100 }, (_, i) => ({
+              id: `m-old-${pageNum}-${i}`,
+              sessionId: 'hub-1',
+              runId: 'run-old',
+              seq: (pageNum - 1) * 100 + i + 1,
+              kind: 'message',
+              role: 'assistant' as const,
+              text: 'old',
+              content: 'old',
+              createdAt: '2026-12-08T00:00:00.000Z',
+            })),
+            nextCursor: `page-${pageNum + 1}`,
+          }
+        }
+        return {
+          messages: [
+            {
+              id: 'm-live',
+              sessionId: 'hub-1',
+              runId: 'run-1',
+              seq: 2101,
+              kind: 'message',
+              role: 'user' as const,
+              text: mergedText,
+              content: mergedText,
+              details: { dreamHumanText: cleanPrompt },
+              clientMessageIds: ['cid-1'],
+              createdAt: '2026-12-08T00:00:00.000Z',
             },
+          ],
+        }
+      },
     },
   } as unknown as Parameters<typeof lookupPersistedMessageMeta>[0]
 
@@ -1049,4 +1062,18 @@ test('toDesktopMessage uses details.dreamHumanText provenance and preserves lite
   })
   expect(liveMapped?.text).toBe(cleanPrompt)
   expect(liveMapped?.clientMessageId).toBe('cid-1')
+
+  // Storage/transport failures propagate with context instead of silently dropping provenance.
+  const failingRuntime = {
+    sessions: {
+      messages: async () => {
+        throw new Error('daemon socket closed')
+      },
+    },
+  } as unknown as Parameters<typeof lookupPersistedMessageMeta>[0]
+  await expect(
+    lookupPersistedMessageMeta(failingRuntime, 'hub-1', 'm-live'),
+  ).rejects.toThrow(
+    /Failed to read persisted message metadata.*daemon socket closed/,
+  )
 })

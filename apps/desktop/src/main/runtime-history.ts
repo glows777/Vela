@@ -13,7 +13,6 @@ import {
 } from './runtime-stream.ts'
 
 const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
-const PERSISTED_META_LOOKUP_MAX_PAGES = 20
 
 /** Returns whether a user message carries a leading or paragraph-level `[Background note] ` block. */
 export function hasBackgroundNotePrefix(text: string): boolean {
@@ -21,21 +20,19 @@ export function hasBackgroundNotePrefix(text: string): boolean {
 }
 
 /**
- * Resolves persisted message metadata (`details`, `clientMessageIds`) from runtime storage so live
- * `message_committed` events can use authoritative `details.dreamHumanText` provenance.
+ * Resolves persisted message metadata (`details`, `clientMessageIds`) across full session history
+ * so live `message_committed` events can use authoritative `details.dreamHumanText` provenance.
+ * Propagates storage/transport failures with actionable context instead of returning stale misses.
  */
 export async function lookupPersistedMessageMeta(
   runtime: Pick<VelaRuntime, 'sessions'>,
   sessionId: string,
   messageId: string,
 ): Promise<{ details?: unknown; clientMessageIds?: string[] } | undefined> {
+  const seenCursors = new Set<string>()
+  let cursor: string | undefined
   try {
-    let cursor: string | undefined
-    for (
-      let pageIndex = 0;
-      pageIndex < PERSISTED_META_LOOKUP_MAX_PAGES;
-      pageIndex++
-    ) {
+    while (true) {
       const page = await runtime.sessions.messages({
         sessionId,
         ...(cursor ? { cursor } : {}),
@@ -52,11 +49,16 @@ export async function lookupPersistedMessageMeta(
             : {}),
         }
       }
-      if (!page.nextCursor) break
+      if (!page.nextCursor || seenCursors.has(page.nextCursor)) break
+      seenCursors.add(page.nextCursor)
       cursor = page.nextCursor
     }
-  } catch {
-    return undefined
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(
+      `Failed to read persisted message metadata for ${sessionId} (${messageId}): ${detail}`,
+      { cause },
+    )
   }
   return undefined
 }
