@@ -63,6 +63,15 @@ describe('app identity metadata and menu model', () => {
       true,
     )
 
+    const fileMenu = prod.find(
+      (item) => 'label' in item && item.label === 'File',
+    )
+    const fileSub =
+      fileMenu && 'submenu' in fileMenu ? (fileMenu.submenu ?? []) : []
+    expect(
+      fileSub.some((item) => 'role' in item && item.role === 'close'),
+    ).toBe(true)
+
     const viewProd = prod.find(
       (item) => 'label' in item && item.label === 'View',
     )

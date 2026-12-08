@@ -1,6 +1,12 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { app, Menu, type MenuItemConstructorOptions, shell } from 'electron'
+import {
+  app,
+  dialog,
+  Menu,
+  type MenuItemConstructorOptions,
+  shell,
+} from 'electron'
 import type { AppInfo } from '../shared/bridge.ts'
 import {
   APP_IDENTITY,
@@ -97,6 +103,17 @@ export function configureAppIdentity(options: {
     app.dock?.setIcon(iconPath)
   }
 
+  const openMenuLink = (url: string) => {
+    void openExternalHttpUrl(url).catch((error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error(`Failed to open ${url}:`, error)
+      dialog.showErrorBox(
+        'Could not open link',
+        `Unable to open ${url}.\n\n${detail}`,
+      )
+    })
+  }
+
   const handleAction = (action: AppMenuAction) => {
     switch (action) {
       case 'open_settings':
@@ -106,10 +123,10 @@ export function configureAppIdentity(options: {
         options.onOpenSettings('about')
         break
       case 'open_website':
-        void openExternalHttpUrl(APP_IDENTITY.homepage).catch(() => {})
+        openMenuLink(APP_IDENTITY.homepage)
         break
       case 'open_repository':
-        void openExternalHttpUrl(APP_IDENTITY.repository).catch(() => {})
+        openMenuLink(APP_IDENTITY.repository)
         break
     }
   }

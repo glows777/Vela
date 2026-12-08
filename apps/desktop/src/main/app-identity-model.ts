@@ -102,39 +102,47 @@ export function buildApplicationMenuDescriptors(
   options: { isDev: boolean },
 ): AppMenuDescriptor[] {
   const isMac = platform === 'darwin'
-  const leadingMenu: AppMenuDescriptor = isMac
-    ? {
-        label: APP_IDENTITY.name,
-        submenu: [
-          { label: `About ${APP_IDENTITY.name}`, role: 'about' },
-          { type: 'separator' },
-          {
-            label: 'Settings…',
-            accelerator: 'CommandOrControl+,',
-            action: 'open_settings',
-          },
-          { type: 'separator' },
-          { label: 'Services', role: 'services' },
-          { type: 'separator' },
-          { label: `Hide ${APP_IDENTITY.name}`, role: 'hide' },
-          { label: 'Hide Others', role: 'hideOthers' },
-          { label: 'Show All', role: 'unhide' },
-          { type: 'separator' },
-          { label: `Quit ${APP_IDENTITY.name}`, role: 'quit' },
-        ],
-      }
-    : {
-        label: 'File',
-        submenu: [
-          {
-            label: 'Settings…',
-            accelerator: 'CommandOrControl+,',
-            action: 'open_settings',
-          },
-          { type: 'separator' },
-          { label: 'Quit', role: 'quit' },
-        ],
-      }
+  const leadingMenus: AppMenuDescriptor[] = isMac
+    ? [
+        {
+          label: APP_IDENTITY.name,
+          submenu: [
+            { label: `About ${APP_IDENTITY.name}`, role: 'about' },
+            { type: 'separator' },
+            {
+              label: 'Settings…',
+              accelerator: 'CommandOrControl+,',
+              action: 'open_settings',
+            },
+            { type: 'separator' },
+            { label: 'Services', role: 'services' },
+            { type: 'separator' },
+            { label: `Hide ${APP_IDENTITY.name}`, role: 'hide' },
+            { label: 'Hide Others', role: 'hideOthers' },
+            { label: 'Show All', role: 'unhide' },
+            { type: 'separator' },
+            { label: `Quit ${APP_IDENTITY.name}`, role: 'quit' },
+          ],
+        },
+        {
+          label: 'File',
+          submenu: [{ role: 'close' }],
+        },
+      ]
+    : [
+        {
+          label: 'File',
+          submenu: [
+            {
+              label: 'Settings…',
+              accelerator: 'CommandOrControl+,',
+              action: 'open_settings',
+            },
+            { type: 'separator' },
+            { label: 'Quit', role: 'quit' },
+          ],
+        },
+      ]
 
   const editMenu: AppMenuDescriptor = {
     label: 'Edit',
@@ -186,7 +194,7 @@ export function buildApplicationMenuDescriptors(
   ]
 
   return [
-    leadingMenu,
+    ...leadingMenus,
     editMenu,
     { label: 'View', submenu: viewSubmenu },
     { label: 'Window', submenu: windowSubmenu },
