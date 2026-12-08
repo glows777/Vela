@@ -311,6 +311,10 @@ export function loadEarlierLark(project: Project) {
   })
 }
 
+export async function refreshLocalSessions(): Promise<void> {
+  mergeSessions(await vela.sessions('local'))
+}
+
 export async function refresh() {
   const report = pageError()
   try {

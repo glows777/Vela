@@ -15,7 +15,7 @@ import {
   setDesktopSessionModel,
   setDesktopSessionThinkingLevel,
 } from '../owner-api.ts'
-import { errorMessage, renameSession } from '../store.ts'
+import { errorMessage, refreshLocalSessions, renameSession } from '../store.ts'
 import { vela } from '../vela.ts'
 import { parseSlashInput } from './slash-commands.ts'
 
@@ -228,6 +228,7 @@ export async function executeDesktopSlashCommand({
         }
         const res = await cloneDesktopSession(session.sessionId)
         if (res.sessionId) {
+          await refreshLocalSessions()
           onOpenSession?.(res.sessionId)
           return { handled: true, notice: 'Cloned branch into a new session.' }
         }
