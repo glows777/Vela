@@ -67,11 +67,11 @@ import {
   evictSessionEventHistory,
   observeSessionHistoryEvent,
 } from './runtime-session-history.ts'
+import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
 import {
   createSessionStreamDispatcher,
-  isLarkChannelEnabled as isLarkEnabled,
   type SessionStreamDispatcher,
-} from './runtime-stream.ts'
+} from './runtime-stream-dispatcher.ts'
 import {
   type DesktopTrayHost,
   startDesktopTrayHost,
@@ -340,6 +340,14 @@ export async function startHost(options?: {
                 isDisposed: () => disposed,
                 publish,
               })
+              if (event.type === 'message_committed') {
+                // Only now is the commit on the page: hydration may discard snapshots it covers.
+                dispatcher.noteCommitDelivered(
+                  event.sessionId,
+                  event.runId,
+                  event.seq,
+                )
+              }
               notificationsController.notifyRuntimeEvent({
                 event,
                 session: info.session,
@@ -358,8 +366,16 @@ export async function startHost(options?: {
             }),
           () => !disposed && conn.runtime() === rt,
           {
-            onIngress: (event) =>
-              dispatcher.reserveDurable(event.sessionId, event.seq),
+            onIngress: (event) => {
+              if (event.type === 'message_committed') {
+                dispatcher.noteCommitIngress(
+                  event.sessionId,
+                  event.runId,
+                  event.seq,
+                )
+              }
+              dispatcher.reserveDurable(event.sessionId, event.seq)
+            },
             onSkipped: (event) =>
               dispatcher.releaseDurable(event.sessionId, event.seq),
             onResetBarriers: () => dispatcher.clearBarriers(),

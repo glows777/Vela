@@ -6,11 +6,11 @@ import type {
 } from '@glows777/vela'
 import { createReconnectableEventCatchUp } from '../src/main/runtime-events.ts'
 import {
-  createSessionStreamDispatcher,
   formatToolOutputPreview,
   mapStreamRuntimeEvent,
   parseToolOutputDelta,
 } from '../src/main/runtime-stream.ts'
+import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
 import { applyStreamEvent } from '../src/renderer/session/stream-state.ts'
 import type { Event, Message } from '../src/shared/bridge.ts'
 
@@ -340,13 +340,13 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
   })
 
   let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const bufferedSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
+    resolveBuffered = resolve
+  })
   const hydPromise = hydDispatcher.hydrateSession(
     's-hyd',
     'r-hyd',
-    () =>
-      new Promise<StreamDeltaEvent[]>((resolve) => {
-        resolveBuffered = resolve
-      }),
+    () => bufferedSnapshot,
     {
       target: (ev) => newWindowEvents.push(ev),
       others: (ev) => otherWindowEvents.push(ev),
@@ -409,13 +409,13 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     publish: (ev) => orderedEvents.push(ev),
   })
   let releaseSnap!: (items: StreamDeltaEvent[]) => void
+  const stepSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
+    releaseSnap = resolve
+  })
   const snapPromise = orderDispatcher.hydrateSession(
     's-step',
     'r-step',
-    () =>
-      new Promise<StreamDeltaEvent[]>((resolve) => {
-        releaseSnap = resolve
-      }),
+    () => stepSnapshot,
   )
   await new Promise((r) => setTimeout(r, 5))
   orderDispatcher.reserveDurable('s-step', 10)
@@ -478,13 +478,13 @@ test('hydrateSession drops captured live frames at or below the buffered delta c
   })
 
   let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const bufferedSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
+    resolveBuffered = resolve
+  })
   const hydrating = dispatcher.hydrateSession(
     's-cursor',
     'r-cursor',
-    () =>
-      new Promise<StreamDeltaEvent[]>((resolve) => {
-        resolveBuffered = resolve
-      }),
+    () => bufferedSnapshot,
   )
   await new Promise((resolve) => setTimeout(resolve, 5))
 
@@ -617,13 +617,13 @@ test('a reconnect binds a fresh dispatcher, so a restarted daemon’s low cursor
     publish: (event) => newEvents.push(event),
   })
   let resolveBuffered!: (items: StreamDeltaEvent[]) => void
+  const bufferedSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
+    resolveBuffered = resolve
+  })
   const hydrating = newDispatcher.hydrateSession(
     's-restart',
     'r-new',
-    () =>
-      new Promise<StreamDeltaEvent[]>((resolve) => {
-        resolveBuffered = resolve
-      }),
+    () => bufferedSnapshot,
   )
   await new Promise((resolve) => setTimeout(resolve, 5))
   for (const [seq, delta] of [
@@ -668,4 +668,152 @@ test('a reconnect binds a fresh dispatcher, so a restarted daemon’s low cursor
     .map((event) => (event.value as { delta: string }).delta)
   expect(deltas).toEqual(['new ', 'instance ', 'text'])
   newDispatcher.dispose()
+})
+
+test('a delta queued behind the commit is delivered once to the target and once to other windows', async () => {
+  const sessionId = 's-queued'
+  const runId = 'r-queued'
+  const targetEvents: Event[] = []
+  const otherEvents: Event[] = []
+  const existingEvents: Event[] = []
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => existingEvents.push(event),
+  })
+
+  // Step A commits at cursor 4; step B (cursor 6) is already buffered when hydration starts.
+  dispatcher.enqueueDelta({
+    seq: 4,
+    type: 'text_delta',
+    sessionId,
+    runId,
+    contentIndex: 0,
+    delta: 'Step A',
+  })
+  dispatcher.noteCommitIngress(sessionId, runId, 10)
+  await dispatcher.enqueueDurable(sessionId, 10, async () => {
+    dispatcher.noteCommitDelivered(sessionId, runId, 10)
+  })
+  existingEvents.length = 0
+
+  let reads = 0
+  const hydration = dispatcher.hydrateSession(
+    sessionId,
+    runId,
+    async () => {
+      reads += 1
+      return reads === 1
+        ? [
+            {
+              seq: 4,
+              type: 'text_delta' as const,
+              sessionId,
+              runId,
+              contentIndex: 0,
+              delta: 'Step A',
+            },
+          ]
+        : [
+            {
+              seq: 6,
+              type: 'text_delta' as const,
+              sessionId,
+              runId,
+              contentIndex: 0,
+              delta: 'Step B',
+            },
+          ]
+    },
+    {
+      target: (event) => targetEvents.push(event),
+      others: (event) => otherEvents.push(event),
+    },
+  )
+  // Queued before the hydration task runs, so the dispatcher must claim it rather than let its
+  // own task publish it again after the replay.
+  dispatcher.enqueueDelta({
+    seq: 6,
+    type: 'text_delta',
+    sessionId,
+    runId,
+    contentIndex: 0,
+    delta: 'Step B',
+  })
+  await hydration
+  await dispatcher.settle(sessionId)
+
+  const deltas = (events: Event[]) =>
+    events.flatMap((event) =>
+      event.type === 'stream' && event.value.type === 'text_delta'
+        ? [event.value.delta]
+        : [],
+    )
+  expect(deltas(targetEvents)).toEqual(['Step B'])
+  expect(deltas(otherEvents)).toEqual(['Step B'])
+  expect(deltas(existingEvents)).toEqual([])
+  // The existing window sees the queued frame exactly once, and no reset.
+  expect(
+    otherEvents.map((event) =>
+      event.type === 'stream' ? event.value.type : '',
+    ),
+  ).toEqual(['text_delta'])
+  expect(
+    targetEvents.map((event) =>
+      event.type === 'stream' ? event.value.type : '',
+    ),
+  ).toEqual(['run_started', 'text_delta', 'replay_end'])
+  dispatcher.dispose()
+})
+
+test('hydration only discards snapshots covered by a delivered commit', async () => {
+  const sessionId = 's-delivered'
+  const runId = 'r-delivered'
+  const events: Event[] = []
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => events.push(event),
+  })
+  const snapshot = async (): Promise<StreamDeltaEvent[]> => [
+    {
+      seq: 4,
+      type: 'text_delta',
+      sessionId,
+      runId,
+      contentIndex: 0,
+      delta: 'Step A',
+    },
+  ]
+  try {
+    dispatcher.enqueueDelta({
+      seq: 4,
+      type: 'text_delta',
+      sessionId,
+      runId,
+      contentIndex: 0,
+      delta: 'Step A',
+    })
+    // Captured at ingress but not delivered: the step is still the active one on screen.
+    dispatcher.noteCommitIngress(sessionId, runId, 10)
+    await dispatcher.hydrateSession(sessionId, runId, snapshot)
+    expect(
+      events.some(
+        (event) => event.type === 'stream' && event.value.type === 'text_delta',
+      ),
+    ).toBe(true)
+
+    events.length = 0
+    dispatcher.noteCommitDelivered(sessionId, runId, 10)
+    await dispatcher.hydrateSession(sessionId, runId, snapshot)
+    expect(
+      events.some(
+        (event) => event.type === 'stream' && event.value.type === 'text_delta',
+      ),
+    ).toBe(false)
+  } finally {
+    dispatcher.dispose()
+  }
 })
