@@ -61,7 +61,13 @@ export function AddWorkspaceDialog({
         title="Add workspace"
         description="Pin a folder under Sessions so direct chats can start right inside it without creating a full Project."
       >
-        <div className={styles.form}>
+        <form
+          className={styles.form}
+          onSubmit={(event) => {
+            event.preventDefault()
+            void add()
+          }}
+        >
           <Field label="Folder path" htmlFor="workspace-folder">
             <div className={styles.folderRow}>
               <Input
@@ -96,15 +102,14 @@ export function AddWorkspaceDialog({
               </Button>
             </DialogClose>
             <Button
-              type="button"
+              type="submit"
               variant="primary"
               disabled={!folder.trim() || pending}
-              onClick={() => void add()}
             >
               {pending ? 'Adding…' : 'Add workspace'}
             </Button>
           </div>
-        </div>
+        </form>
       </DialogContent>
     </Dialog>
   )

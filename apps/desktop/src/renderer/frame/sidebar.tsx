@@ -86,9 +86,9 @@ function projectTone(
 ): 'waiting' | 'running' | 'idle' {
   let tone: 'waiting' | 'running' | 'idle' = 'idle'
   for (const session of Object.values(sessions)) {
+    if (session.archived) continue
     if (session.channel !== project.channel) continue
     if (sessionProjectId(session) !== project.id) continue
-    if (session.channel !== 'local' && session.topic === undefined) continue
     if (session.state === 'waiting') return 'waiting'
     if (session.state === 'running' || session.state === 'queued') {
       tone = 'running'

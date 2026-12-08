@@ -170,7 +170,7 @@ const clearLocalSessionState = (sessionId: string) => {
 const invalidateAllLocalHistory = () => {
   localHistory.invalidateAll([
     ...Object.keys(snapshot.messages),
-    ...(visibleLocalSession ? [visibleLocalSession.sessionId] : []),
+    ...[...visibleLocalSessions].map((item) => item.sessionId),
   ])
 }
 
@@ -209,7 +209,7 @@ function loadLarkTopicMessages(sessionId: string): Promise<string | undefined> {
   })
 }
 
-let visibleLocalSession: { place: string; sessionId: string } | undefined
+const visibleLocalSessions = new Set<{ place: string; sessionId: string }>()
 let visibleLarkGroup: Extract<Project, { channel: 'lark' }> | undefined
 let visibleLarkTopic:
   | { projectId: string; session: Session; report: (notice: string) => void }
@@ -233,10 +233,10 @@ export function loadSession(
   const session = snapshot.sessions[sessionId]
   if (session?.channel !== 'lark') {
     const localTarget = { place, sessionId }
-    visibleLocalSession = localTarget
+    visibleLocalSessions.add(localTarget)
     void loadLocalMessages(place, sessionId)
     return () => {
-      if (visibleLocalSession === localTarget) visibleLocalSession = undefined
+      visibleLocalSessions.delete(localTarget)
     }
   }
   const projectId = sessionProjectId(session) ?? place.replace(/^project:/, '')
@@ -314,7 +314,7 @@ export function loadEarlierLark(project: Project) {
   })
 }
 
-async function refresh() {
+export async function refresh() {
   const report = pageError()
   try {
     const { projects, sessions, connections } = await readDesktopFrame(
@@ -385,7 +385,11 @@ export async function confirmLarkGroup(chatId: string) {
   return project
 }
 
-export async function openProject(input: { cwd: string; name?: string }) {
+export async function openProject(input: {
+  cwd: string
+  name?: string
+  environment?: string
+}) {
   const project = await vela.openProject(input)
   await reload()
   await loadProject(project.id)
@@ -691,7 +695,7 @@ function applyChannel(
     invalidateAllLocalHistory,
     clearLarkCursors,
     refresh,
-    visibleLocal: visibleLocalSession,
+    visibleLocal: [...visibleLocalSessions],
     visibleGroup: visibleLarkGroup,
     visibleTopic: visibleLarkTopic,
     loadLocal: loadLocalMessages,

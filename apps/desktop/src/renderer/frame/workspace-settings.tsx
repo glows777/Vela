@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SettingsState, WorkspacePreference } from '../../shared/bridge.ts'
 import { Input } from '../components/field.tsx'
 import { shortHomePath } from '../format.ts'
@@ -31,9 +31,13 @@ export function WorkspaceSettingsDialog({
   onOpenChange: (open: boolean) => void
   onUnpin: (cwd: string) => void
 }) {
-  const key = cwd ? normalizeWorkspacePath(cwd) : ''
+  const lastCwdRef = useRef<string | undefined>(cwd)
+  if (cwd) lastCwdRef.current = cwd
+  const activeCwd = cwd ?? lastCwdRef.current
+
+  const key = activeCwd ? normalizeWorkspacePath(activeCwd) : ''
   const savedPref = key ? settings.workspacePreferences[key] : undefined
-  const defaultFolderName = cwd ? workspaceDisplayName(cwd) : ''
+  const defaultFolderName = activeCwd ? workspaceDisplayName(activeCwd) : ''
   const [displayName, setDisplayName] = useState('')
   const [defaultModel, setDefaultModel] = useState(GLOBAL_DEFAULT_MODEL)
   const [pending, setPending] = useState(false)
@@ -77,7 +81,7 @@ export function WorkspaceSettingsDialog({
     return opts
   }, [settings.model, settings.providers, defaultModel])
 
-  if (!cwd) return null
+  if (!activeCwd) return null
 
   const titleName = savedPref?.name ?? defaultFolderName
 
@@ -110,7 +114,7 @@ export function WorkspaceSettingsDialog({
   const handleReveal = async () => {
     setError('')
     try {
-      await revealDesktopPath(cwd)
+      await revealDesktopPath(activeCwd)
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -120,9 +124,15 @@ export function WorkspaceSettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title={`${titleName} · Workspace Settings`}
-        description={shortHomePath(cwd, settings.homeDir)}
+        description={shortHomePath(activeCwd, settings.homeDir)}
       >
-        <div className={styles.form}>
+        <form
+          className={styles.form}
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleSave()
+          }}
+        >
           <div className={styles.card}>
             <div className={styles.row}>
               <label className={styles.label} htmlFor="ws-display-name">
@@ -182,7 +192,7 @@ export function WorkspaceSettingsDialog({
                   size="sm"
                   disabled={pending}
                   onClick={() => {
-                    onUnpin(cwd)
+                    onUnpin(activeCwd)
                     onOpenChange(false)
                   }}
                 >
@@ -196,17 +206,12 @@ export function WorkspaceSettingsDialog({
                   Cancel
                 </Button>
               </DialogClose>
-              <Button
-                type="button"
-                variant="primary"
-                disabled={pending}
-                onClick={() => void handleSave()}
-              >
+              <Button type="submit" variant="primary" disabled={pending}>
                 {pending ? 'Saving…' : 'Save'}
               </Button>
             </div>
           </div>
-        </div>
+        </form>
       </DialogContent>
     </Dialog>
   )

@@ -30,6 +30,7 @@ import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { Select } from '../ui/select.tsx'
+import { vela } from '../vela.ts'
 import styles from './project-settings.module.css'
 import { ProjectSettingsEnvironment } from './project-settings-environment.tsx'
 import {
@@ -116,6 +117,9 @@ export function ProjectSettingsDialog({
   const [confirmRemove, setConfirmRemove] = useState<HTMLButtonElement>()
 
   const instructionsRef = useRef<InstructionsHandle>(null)
+  const lastProjectRef = useRef<Project | undefined>(project)
+  if (project) lastProjectRef.current = project
+  const activeProject = project ?? lastProjectRef.current
   const usageReqRef = useRef(0)
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -138,9 +142,23 @@ export function ProjectSettingsDialog({
   }, [])
 
   const projectId = project?.id
+  const displayTitle = activeProject ? projectName(activeProject) : ''
   const currentTitle = project ? projectName(project) : ''
 
   const appliedTabSeqRef = useRef(-1)
+
+  useEffect(() => {
+    if (!open || tab !== 'instructions') return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        void instructionsRef.current?.save()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [open, tab])
 
   useEffect(() => {
     if (!open || !projectId) {
@@ -264,25 +282,33 @@ export function ProjectSettingsDialog({
     }
   }
 
-  if (!project) return null
+  if (!activeProject) return null
 
   const activeNav = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0]!
   const projectEnv =
-    project.channel === 'local'
-      ? (project.location?.environment ?? 'local')
+    activeProject.channel === 'local'
+      ? (activeProject.location?.environment ?? 'local')
       : 'lark'
   const pathDisplay =
-    project.channel === 'lark'
-      ? project.id
+    activeProject.channel === 'lark'
+      ? activeProject.id
       : shortHomePath(
-          project.cwd,
+          activeProject.cwd,
           projectEnv === 'local' ? settings.homeDir : undefined,
         )
 
-  const dialogTransition: Transition = {
-    duration: velaMotion.duration.dialog,
-    ease: [...velaMotion.ease.out],
-  }
+  const dialogTransition: Transition = reduced
+    ? { duration: 0 }
+    : {
+        duration: velaMotion.duration.dialog,
+        ease: [...velaMotion.ease.out],
+      }
+  const overlayTransition: Transition = reduced
+    ? { duration: 0 }
+    : {
+        duration: velaMotion.duration.micro,
+        ease: [...velaMotion.ease.out],
+      }
   const mod = navigator.platform.startsWith('Mac') ? '⌘S' : 'Ctrl+S'
 
   return (
@@ -296,10 +322,7 @@ export function ProjectSettingsDialog({
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{
-                  duration: velaMotion.duration.micro,
-                  ease: [...velaMotion.ease.out],
-                }}
+                transition={overlayTransition}
               />
             </DialogPrimitive.Overlay>
             <DialogPrimitive.Content
@@ -321,7 +344,7 @@ export function ProjectSettingsDialog({
             >
               <motion.div
                 className={styles.dialog}
-                aria-label={`${currentTitle} · Project Settings`}
+                aria-label={`${displayTitle} · Project Settings`}
                 initial={
                   reduced ? { opacity: 0 } : { opacity: 0, scale: 0.965 }
                 }
@@ -335,14 +358,14 @@ export function ProjectSettingsDialog({
                 >
                   <div className={styles.projectIdent}>
                     <span className={styles.identIcon}>
-                      {project.channel === 'lark' ? (
+                      {activeProject.channel === 'lark' ? (
                         <MessageSquare size={14} aria-hidden="true" />
                       ) : (
                         <Folder size={14} aria-hidden="true" />
                       )}
                     </span>
                     <div className={styles.identText}>
-                      <span className={styles.identName}>{currentTitle}</span>
+                      <span className={styles.identName}>{displayTitle}</span>
                       <span className={styles.identSub}>Project Settings</span>
                     </div>
                   </div>
@@ -385,7 +408,7 @@ export function ProjectSettingsDialog({
                           size="sm"
                           onClick={() => {
                             onOpenChange(false)
-                            onOpenMemoryPage(project.id)
+                            onOpenMemoryPage(activeProject.id)
                           }}
                         >
                           Open Memory page
@@ -414,10 +437,14 @@ export function ProjectSettingsDialog({
                       key={tab}
                       initial={reduced ? false : { opacity: 0 }}
                       animate={{ opacity: 1 }}
-                      transition={{
-                        duration: 0.13,
-                        ease: [...velaMotion.ease.out],
-                      }}
+                      transition={
+                        reduced
+                          ? { duration: 0 }
+                          : {
+                              duration: 0.13,
+                              ease: [...velaMotion.ease.out],
+                            }
+                      }
                     >
                       {tab === 'general' ? (
                         <div className={styles.tabBody}>
@@ -476,7 +503,7 @@ export function ProjectSettingsDialog({
                                   </div>
                                 ) : (
                                   <span className={styles.rowSub}>
-                                    {currentTitle}
+                                    {displayTitle}
                                   </span>
                                 )}
                               </div>
@@ -484,7 +511,7 @@ export function ProjectSettingsDialog({
                               <div className={styles.row}>
                                 <div className={styles.rowText}>
                                   <span className={styles.rowTitle}>
-                                    {project.channel === 'lark'
+                                    {activeProject.channel === 'lark'
                                       ? 'Lark group'
                                       : 'Folder'}
                                   </span>
@@ -495,14 +522,14 @@ export function ProjectSettingsDialog({
                                     {pathDisplay}
                                   </span>
                                 </div>
-                                {project.channel === 'lark' ? (
+                                {activeProject.channel === 'lark' ? (
                                   <Button
                                     type="button"
                                     variant="secondary"
                                     size="sm"
                                     onClick={() => {
-                                      void navigator.clipboard
-                                        ?.writeText(project.id)
+                                      void vela
+                                        .copyMessageCode(activeProject.id)
                                         .then(() => {
                                           setCopiedId(true)
                                         })
@@ -513,15 +540,18 @@ export function ProjectSettingsDialog({
                                   >
                                     {copiedId ? '✓ Copied' : 'Copy Group ID'}
                                   </Button>
-                                ) : projectEnv === 'local' && project.cwd ? (
+                                ) : projectEnv === 'local' &&
+                                  activeProject.channel === 'local' &&
+                                  activeProject.cwd ? (
                                   <Button
                                     type="button"
                                     variant="secondary"
                                     size="sm"
                                     onClick={() => {
-                                      void revealDesktopPath(project.cwd).catch(
-                                        (cause) =>
-                                          setGeneralError(errorMessage(cause)),
+                                      void revealDesktopPath(
+                                        activeProject.cwd,
+                                      ).catch((cause) =>
+                                        setGeneralError(errorMessage(cause)),
                                       )
                                     }}
                                   >
@@ -536,7 +566,7 @@ export function ProjectSettingsDialog({
                                     Coordinator
                                   </span>
                                   <span className={styles.rowSub}>
-                                    {project.channel === 'lark'
+                                    {activeProject.channel === 'lark'
                                       ? 'Group timeline with topic threads'
                                       : 'Main session dispatches tasks into Threads drawer'}
                                   </span>
@@ -606,10 +636,11 @@ export function ProjectSettingsDialog({
                                 <div className={styles.row}>
                                   <div className={styles.rowText}>
                                     <span className={styles.rowTitle}>
-                                      Sidebar visibility
+                                      Remove project
                                     </span>
                                     <span className={styles.rowSub}>
-                                      Archive project from active sidebar list
+                                      Remove from Vela and delete its Vela chat
+                                      history (files on disk stay untouched)
                                     </span>
                                   </div>
                                   <Button
@@ -687,18 +718,18 @@ export function ProjectSettingsDialog({
                       ) : tab === 'instructions' ? (
                         <ProjectSettingsInstructions
                           ref={instructionsRef}
-                          projectId={project.id}
+                          projectId={activeProject.id}
                           onSavingChange={setInstructionsSaving}
                           onCanSaveChange={setInstructionsCanSave}
                           onSavedFlash={() => triggerSavedFlash('instructions')}
                         />
                       ) : tab === 'environment' ? (
-                        <ProjectSettingsEnvironment project={project} />
+                        <ProjectSettingsEnvironment project={activeProject} />
                       ) : tab === 'memory' ? (
-                        <ProjectSettingsMemory projectId={project.id} />
+                        <ProjectSettingsMemory projectId={activeProject.id} />
                       ) : (
                         <ProjectSettingsRoutines
-                          project={project}
+                          project={activeProject}
                           addTriggerSeq={addRoutineSeq}
                         />
                       )}
@@ -714,11 +745,11 @@ export function ProjectSettingsDialog({
       {confirmRemove ? (
         <ConfirmDialog
           title="Remove project"
-          description={`Remove “${currentTitle}” from Vela’s sidebar? Files on disk and history stay intact.`}
+          description={`Remove “${displayTitle}” from Vela? Files on disk stay untouched, but its Vela chat history will be permanently deleted.`}
           trigger={confirmRemove}
           onCancel={() => setConfirmRemove(undefined)}
           onConfirm={() => {
-            const id = project.id
+            const id = activeProject.id
             setConfirmRemove(undefined)
             onOpenChange(false)
             void onRemoveProject(id)
