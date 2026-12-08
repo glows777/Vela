@@ -693,3 +693,103 @@ test('(d) Lark: two commits queued at ingress keep their own boundaries', async 
     harness.dispatcher.dispose()
   }
 })
+
+test('(c) Lark: a commit claiming the tail during hydration never paints its step beside its row', async () => {
+  const sessionId = 'lark-c2'
+  const runId = 'run-c2'
+  const rows: Message[] = [
+    {
+      id: 'external-c2',
+      sessionId,
+      role: 'assistant',
+      text: answer,
+      createdAt: '2026-12-07T00:00:01Z',
+      sourceMessageId: 'internal-c2',
+    },
+  ]
+  let state: Snapshot = {
+    ...initialSnapshot,
+    messages: { [sessionId]: rows },
+    streams: {
+      [sessionId]: {
+        channel: 'lark',
+        runId,
+        text: '',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+  }
+  const published: string[] = []
+  const publish = (event: Event) => {
+    if (event.type !== 'stream') return
+    if (event.value.type === 'text_delta') published.push(event.value.delta)
+    state = {
+      ...state,
+      ...applyStreamEvent({
+        streams: state.streams,
+        messages: state.messages,
+        finishedRuns: state.finishedRuns,
+        channel: 'lark',
+        event: event.value,
+      }),
+    }
+  }
+  const dispatcher = createSessionStreamDispatcher({
+    publish,
+    isActive: () => true,
+    resolveChannel: async () => 'lark',
+    isLarkAuthorized: async () => true,
+  })
+  const captured = frame(sessionId, runId, 9, answer)
+  let started!: () => void
+  let finishFirst!: (frames: StreamDeltaEvent[]) => void
+  const began = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const first = new Promise<StreamDeltaEvent[]>((resolve) => {
+    finishFirst = resolve
+  })
+  let reads = 0
+  const hydration = dispatcher.hydrateSession(sessionId, runId, async () => {
+    reads += 1
+    if (reads === 1) {
+      started()
+      return first
+    }
+    return []
+  })
+  await began
+  // The step's live frame is captured, then its commit claims the tail before the read returns.
+  dispatcher.enqueueDelta(captured)
+  dispatcher.noteCommitIngress(sessionId, runId, 30)
+  const commit = dispatcher.enqueueDurable(sessionId, 30, async () => {
+    const frame = mapStreamRuntimeEvent(
+      {
+        seq: 30,
+        sessionId,
+        runId,
+        projectId: null,
+        timestamp: '2026-12-07T00:00:00.000Z',
+        type: 'message_committed',
+        messageId: 'internal-c2',
+        message: { role: 'assistant', content: answer },
+      },
+      { deltaSeq: dispatcher.commitBoundary(sessionId, 30) },
+    )
+    if (frame) publish({ type: 'stream', channel: 'lark', value: frame })
+    dispatcher.noteCommitDelivered(sessionId, runId, 30)
+  })
+  finishFirst([])
+  await Promise.all([hydration, commit])
+  await dispatcher.settle(sessionId)
+  try {
+    // The captured frame belongs to the step the commit closes: it is never published beside the
+    // row that already represents it.
+    expect(published).toEqual([])
+    expect(visibleStream(state.streams, sessionId, rows)?.text ?? '').toBe('')
+  } finally {
+    dispatcher.dispose()
+  }
+})

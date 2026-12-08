@@ -158,7 +158,12 @@ export function createSessionStreamDispatcher(deps: {
   // instead queued behind that event on the session tail.
   const hydratingLive = new Map<
     string,
-    { frames: StreamDeltaEvent[]; queuedFrom?: number }
+    {
+      frames: StreamDeltaEvent[]
+      queuedFrom?: number
+      /** A commit of this run claimed the tail while the read was in flight. */
+      coveredByCommit?: boolean
+    }
   >()
   const lastSeenSeq = new Map<string, number>()
   const commitSeqByEvent = new Map<string, number>()
@@ -206,6 +211,16 @@ export function createSessionStreamDispatcher(deps: {
       capture.queuedFrom ??= (lastSeenSeq.get(sessionId) ?? -1) + 1
       hydratingLive.delete(sessionId)
     }
+  }
+
+  /**
+   * A commit claiming the tail during hydration covers every frame captured so far: they belong to
+   * the step it closes. The commit frame (or its history row) represents that step, so replaying
+   * the frames first would paint it beside the row until the commit clears it (#625).
+   */
+  const markCommitDuringHydration = (sessionId: string) => {
+    const capture = hydratingLive.get(sessionId)
+    if (capture) capture.coveredByCommit = true
   }
 
   const resolveAuthorizedChannel = async (
@@ -335,6 +350,7 @@ export function createSessionStreamDispatcher(deps: {
     },
     noteCommitIngress: (sessionId, runId, eventSeq) => {
       if (!canRun()) return
+      markCommitDuringHydration(sessionId)
       const key = keyOf(sessionId, eventSeq)
       if (!commitSeqByEvent.has(key)) {
         // Live ingress sees the commit before a later step's deltas arrive, so this is the cursor it
@@ -412,9 +428,11 @@ export function createSessionStreamDispatcher(deps: {
         if (!channel || !canRun()) return
         // Frames already queued on the tail were never published; keep them with the live frames
         // captured during hydration so each window receives them exactly once.
-        const capture: { frames: StreamDeltaEvent[]; queuedFrom?: number } = {
-          frames: [],
-        }
+        const capture: {
+          frames: StreamDeltaEvent[]
+          queuedFrom?: number
+          coveredByCommit?: boolean
+        } = { frames: [] }
         const pending = activeBuckets.get(sessionId)
         if (pending?.length) {
           activeBuckets.delete(sessionId)
@@ -463,20 +481,25 @@ export function createSessionStreamDispatcher(deps: {
         // are queued behind it and will be published in that order. Replaying them here would put
         // the next step ahead of the commit that precedes it, and the commit would then clear it.
         const queuedFrom = capture.queuedFrom
-        const replay = cleared
+        const coveredByCommit = capture.coveredByCommit === true
+        const replay =
+          cleared || coveredByCommit
+            ? []
+            : deltas.filter((item) => {
+                const seq = (item as { seq?: unknown }).seq
+                if (typeof seq !== 'number') return true
+                if (commitSeq !== undefined && seq <= commitSeq) return false
+                if (queuedFrom !== undefined && seq >= queuedFrom) return false
+                return true
+              })
+        const liveTail = coveredByCommit
           ? []
-          : deltas.filter((item) => {
-              const seq = (item as { seq?: unknown }).seq
-              if (typeof seq !== 'number') return true
-              if (commitSeq !== undefined && seq <= commitSeq) return false
-              if (queuedFrom !== undefined && seq >= queuedFrom) return false
-              return true
-            })
-        const liveTail = useSeq
-          ? captured.filter(
-              (item) => item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
-            )
-          : captured.slice(overlap)
+          : useSeq
+            ? captured.filter(
+                (item) =>
+                  item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
+              )
+            : captured.slice(overlap)
         const maxHydratedSeq = Math.max(
           lastSeenSeq.get(sessionId) ?? -1,
           bufferedSeq,
