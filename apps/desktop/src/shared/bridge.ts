@@ -371,7 +371,12 @@ export type StreamEvent =
        */
       deltaSeq?: number
     }
-  | { type: 'run_finished'; sessionId: string; runId: string }
+  | {
+      type: 'run_finished'
+      sessionId: string
+      runId: string
+      suspended?: boolean
+    }
 
 export type Event =
   | {

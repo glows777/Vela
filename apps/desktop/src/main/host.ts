@@ -50,6 +50,10 @@ import {
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
 import {
+  hasBackgroundNotePrefix,
+  lookupPersistedMessageMeta,
+} from './runtime-history.ts'
+import {
   buildDesktopSession,
   fetchDesktopTraySnapshot,
   listDesktopProjects,
@@ -62,9 +66,11 @@ import {
   type OwnerRequest,
   resolveWorkspaceSessionDefaults,
 } from './runtime-owner.ts'
+import { createDesktopReveal } from './runtime-reveal.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
+  extractMessageText,
   observeSessionHistoryEvent,
 } from './runtime-session-history.ts'
 import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
@@ -128,40 +134,12 @@ export async function startHost(options?: {
   const isAnyWindowFocused = () =>
     BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused())
 
-  const revealAndPublish = (postEvent?: Event) => {
-    if (disposed) return
-    const targetWindow =
-      options?.onShowWindow?.() ??
-      (() => {
-        const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
-        if (!win) return undefined
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-        return win
-      })()
-    trayHost?.refreshMenu()
-    if (!postEvent) return
-    if (targetWindow?.webContents.isLoadingMainFrame()) {
-      targetWindow.webContents.once('did-finish-load', () => {
-        publish(postEvent)
-      })
-      return
-    }
-    publish(postEvent)
-  }
-
-  const revealAndNavigate = (sessionId?: string, channel?: string) => {
-    revealAndPublish(
-      sessionId
-        ? {
-            type: 'navigate_session',
-            sessionId,
-            ...(channel ? { channel } : {}),
-          }
-        : undefined,
-    )
-  }
+  const { revealAndPublish, revealAndNavigate } = createDesktopReveal({
+    isDisposed: () => disposed,
+    publish,
+    refreshTray: () => trayHost?.refreshMenu(),
+    ...(options ? { options } : {}),
+  })
 
   const notificationsController = createDesktopNotificationController({
     onNavigateSession: (sessionId, channel) => {
@@ -297,7 +275,10 @@ export async function startHost(options?: {
                 dispatcher.invalidateSession(event.sessionId)
               } else {
                 observeSessionHistoryEvent(rt, event)
-                if (event.type === 'run_finished') {
+                if (
+                  event.type === 'run_finished' &&
+                  event.status !== 'waiting_human'
+                ) {
                   clientIdTracker.onRunFinished(event.runId)
                 }
               }
@@ -332,11 +313,47 @@ export async function startHost(options?: {
                 )
                 if (mapped) publish(mapped)
               }
+              let persistedMeta:
+                | { details?: unknown; clientMessageIds?: string[] }
+                | undefined
+              if (
+                info.channel === 'local' &&
+                event.type === 'message_committed' &&
+                event.message.role === 'user' &&
+                hasBackgroundNotePrefix(
+                  extractMessageText(event.message.content),
+                )
+              ) {
+                try {
+                  persistedMeta = await lookupPersistedMessageMeta(
+                    rt,
+                    event.sessionId,
+                    event.messageId,
+                  )
+                } catch (cause) {
+                  if (!disposed && conn.runtime() === rt) {
+                    publish({
+                      type: 'error',
+                      channel: 'local',
+                      value: {
+                        code: 'MESSAGE_PROVENANCE_FAILED',
+                        message:
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause),
+                      },
+                    })
+                  }
+                  throw cause
+                }
+              }
+              if (disposed || conn.runtime() !== rt) return
               publishDesktopRuntimeEvent({
                 event,
                 info,
                 clientIdTracker,
                 retryTimersBySession,
+                persistedMeta,
                 isDisposed: () => disposed,
                 ...(event.type === 'message_committed' &&
                 info.channel === 'lark'

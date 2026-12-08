@@ -300,6 +300,7 @@ export function publishDesktopRuntimeEvent(params: {
   }
   clientIdTracker: DesktopClientIdTracker
   retryTimersBySession: Map<string, ReturnType<typeof setTimeout>>
+  persistedMeta?: { details?: unknown; clientMessageIds?: string[] }
   isDisposed: () => boolean
   /** Delta cursor the dispatcher recorded for this commit, when the event is `message_committed`. */
   commitDeltaSeq?: number
@@ -310,6 +311,7 @@ export function publishDesktopRuntimeEvent(params: {
     info,
     clientIdTracker,
     retryTimersBySession,
+    persistedMeta,
     isDisposed,
     commitDeltaSeq,
     publish,
@@ -338,16 +340,19 @@ export function publishDesktopRuntimeEvent(params: {
         typeof event.message === 'object' && event.message !== null
           ? (event.message as {
               clientMessageIds?: unknown
-              details?: { clientMessageIds?: unknown }
+              details?: { clientMessageIds?: unknown; dreamHumanText?: unknown }
             })
           : undefined
       const rawPersistedIds =
-        msgMeta?.clientMessageIds ?? msgMeta?.details?.clientMessageIds
+        persistedMeta?.clientMessageIds ??
+        msgMeta?.clientMessageIds ??
+        msgMeta?.details?.clientMessageIds
       const persistedIds = Array.isArray(rawPersistedIds)
         ? rawPersistedIds.filter(
             (id): id is string => typeof id === 'string' && id.length > 0,
           )
         : []
+      const details = persistedMeta?.details ?? msgMeta?.details
       const visiblePreview = toDesktopMessage({
         id: event.messageId,
         sessionId: event.sessionId,
@@ -358,6 +363,7 @@ export function publishDesktopRuntimeEvent(params: {
         content: event.message.content,
         display: event.display,
         ...(persistedIds.length > 0 ? { clientMessageIds: persistedIds } : {}),
+        ...(details !== undefined ? { details } : {}),
         createdAt: event.timestamp,
       })
       if (visiblePreview) {
@@ -366,7 +372,7 @@ export function publishDesktopRuntimeEvent(params: {
             ? clientIdTracker.consumeForUserMessage(
                 event.sessionId,
                 event.runId,
-                msgText,
+                visiblePreview.text,
                 event.messageId,
               )
             : []
@@ -424,7 +430,7 @@ export function publishDesktopRuntimeEvent(params: {
         })
       })
     }
-    if (event.type === 'run_finished') {
+    if (event.type === 'run_finished' && event.status !== 'waiting_human') {
       clientIdTracker.onRunFinished(event.runId)
     }
     if (event.type === 'auto_retry_start') {

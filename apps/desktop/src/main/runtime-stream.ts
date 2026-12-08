@@ -333,6 +333,7 @@ export function mapStreamRuntimeEvent(
         type: 'run_finished',
         sessionId: event.sessionId,
         runId: event.runId,
+        ...(event.status === 'waiting_human' ? { suspended: true } : {}),
       }
     case 'auto_retry_start':
       return {
