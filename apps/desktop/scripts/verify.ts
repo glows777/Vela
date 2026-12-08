@@ -5517,6 +5517,18 @@ const packagedSandbox = !(
   process.env.VELA_DESKTOP_CI_NO_SANDBOX === '1'
 )
 
+/** On Linux the packaged process can exit before Playwright closes its browser context. */
+async function closePackagedApp(app: ElectronApplication) {
+  const child = app.process()
+  const exited = new Promise<void>((done, reject) => {
+    child.once('exit', (code, signal) => {
+      if (code === 0) done()
+      else reject(new Error(`Packaged Electron exited with ${signal ?? code}`))
+    })
+  })
+  await Promise.race([app.close(), exited])
+}
+
 async function packagedLarkProject(executablePath: string) {
   const agentDir = resolve(scratch, 'packaged-lark-data')
   const chatId = 'oc_packaged'
@@ -5555,7 +5567,7 @@ async function packagedLarkProject(executablePath: string) {
       'The packaged host lists the configured Lark project with no credentials.',
     )
   } finally {
-    await app.close()
+    await closePackagedApp(app)
     await stopDaemon({ agentDir }).catch(() => {})
   }
 }
@@ -5814,7 +5826,7 @@ async function packaged(appPath: string) {
       'Packaged app launches with scratch home/data/profile, isolated renderer, minimum window, system themes, bundled licenses, and no specimen.',
     )
   } finally {
-    await app.close()
+    await closePackagedApp(app)
     await stopDaemon({ agentDir: data }).catch(() => {})
   }
 }
