@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-08
+
 ### Added
 
 - **Desktop standalone chat & composer UX polish: 2-column layout, collapsible sidebar, merged workspace switcher, sidebar rename/delete, and rich composer toolbar.** Removed the redundant right `Sessions` drawer and inline session rename/delete topbar from standalone Workspace/Quick chat views; added collapsible left sidebar (`⌘\` / `⌘K` / header toggle with macOS traffic-light clearance) that merges the header title into a single clickable `Workspace directory` switcher when collapsed; added `Rename…` (warm modal dialog) and `Delete session` (with confirmation) to the Sidebar right-click context menu for Workspace sessions and `Quick chats`; and added bottom Composer toolbar controls for direct Workspace/folder switching (`Choose folder…`), Model and Thinking level switching (`sessions.setModel` / `sessions.setThinkingLevel`), file/image attachments (`chooseFiles`, paste, drag-and-drop), and TUI-parity `/` slash command autocomplete and execution. ([#684](https://github.com/glows777/Vela/issues/684))
