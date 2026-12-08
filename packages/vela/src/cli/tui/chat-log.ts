@@ -289,32 +289,14 @@ export class ChatLog {
     this.tools.get(id)?.update(partialResult)
   }
 
-  tool(id: string): ToolBlock | undefined {
-    return this.tools.get(id)
-  }
-
-  /**
-   * A tool call ended. A failure moves out of the fold: folding it would hide the one line the reader has
-   * to see (Claude Code pops out failed calls the same way).
-   */
   settleTool(
-    block: ToolBlock | undefined,
+    id: string,
     output: unknown,
     isError: boolean,
     details?: unknown,
     durationMs?: number,
   ): void {
-    if (!block) return
-    block.setResult(output, isError, details, durationMs)
-    if (!isError) return
-    const turn = this.turn
-    if (!turn) return
-    turn.remove(block)
-    // Keep it where it happened: right after the fold, not at the end of the transcript
-    const children = this.container.children
-    const index = children.indexOf(turn)
-    if (index === -1) children.push(block)
-    else children.splice(index + 1, 0, block)
+    this.tools.get(id)?.setResult(output, isError, details, durationMs)
   }
 
   // ---------------------------------------------------------------- `!` commands

@@ -166,11 +166,6 @@ export class TurnFold implements Component {
     this.details.addChild(child)
   }
 
-  remove(child: Component): void {
-    this.details.removeChild(child)
-  }
-
-  /** A tool call joined this turn; failures count too, and stay visible outside the fold. */
   noteTool(name: string): void {
     this.counts[toolKind(name)] += 1
   }
