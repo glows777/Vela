@@ -9,4 +9,9 @@ runs:
       run: |
         sudo apt-get update -qq
         sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2t64 ripgrep fd-find
-        xvfb-run -a bun run desktop:verify --packaged apps/desktop/out/Vela-linux-x64
+        log="$RUNNER_TEMP/vela-linux-playwright.log"
+        if ! DEBUG=pw:api,pw:browser xvfb-run -a bun run desktop:verify --packaged apps/desktop/out/Vela-linux-x64 > "$log" 2>&1; then
+          tail -n 120 "$log"
+          exit 1
+        fi
+        tail -n 16 "$log"

@@ -5533,7 +5533,8 @@ async function packagedLarkProject(executablePath: string) {
     timeout: 30_000,
   })
   try {
-    const page = await app.firstWindow()
+    const page = await app.firstWindow({ timeout: 30_000 })
+    page.setDefaultTimeout(30_000)
     watch(page)
     await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
     const observed = await page.evaluate(async () => ({
@@ -5582,7 +5583,8 @@ async function packaged(appPath: string) {
     timeout: 30_000,
   })
   try {
-    const page = await app.firstWindow()
+    const page = await app.firstWindow({ timeout: 30_000 })
+    page.setDefaultTimeout(30_000)
     watch(page)
     await page.waitForLoadState('networkidle')
     await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
