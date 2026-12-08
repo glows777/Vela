@@ -21,9 +21,16 @@ export type SessionStreamDispatcher = {
     sessionId: string,
     runId: string,
     eventSeq: number,
+    assistantMessageId?: string,
   ) => void
   /** The boundary captured at live ingress for the commit observed last on this run. */
   commitDeltaSeq: (sessionId: string, runId: string) => number | undefined
+  /**
+   * The boundary captured at live ingress for one specific commit event. Two commits of the same
+   * run can reach ingress before the first is dispatched, so the frame being published must use its
+   * own event's boundary, not the run's latest.
+   */
+  commitBoundary: (sessionId: string, eventSeq: number) => number | undefined
   /**
    * Marks a commit's boundary as delivered to the page. Hydration only discards snapshots covered
    * by delivered commits, so a commit still queued cannot hide the step it belongs to.
@@ -152,8 +159,16 @@ export function createSessionStreamDispatcher(deps: {
   // instead queued behind that event on the session tail.
   const hydratingLive = new Map<
     string,
-    { frames: StreamDeltaEvent[]; queuedFrom?: number }
+    {
+      frames: StreamDeltaEvent[]
+      queuedFrom?: number
+      /** A commit of this run claimed the tail while the read was in flight. */
+      coveredByCommit?: boolean
+    }
   >()
+  // Queued batches keep this reference until publication. Live assistant commit ingress can
+  // identify their step even while an earlier host task is still resolving its session.
+  const openSteps = new Map<string, { runId: string; messageId?: string }>()
   const lastSeenSeq = new Map<string, number>()
   const commitSeqByEvent = new Map<string, number>()
   const lastCommitEventByRun = new Map<string, number>()
@@ -202,6 +217,16 @@ export function createSessionStreamDispatcher(deps: {
     }
   }
 
+  /**
+   * A commit claiming the tail during hydration covers every frame captured so far: they belong to
+   * the step it closes. The commit frame (or its history row) represents that step, so replaying
+   * the frames first would paint it beside the row until the commit clears it (#625).
+   */
+  const markCommitDuringHydration = (sessionId: string) => {
+    const capture = hydratingLive.get(sessionId)
+    if (capture) capture.coveredByCommit = true
+  }
+
   const resolveAuthorizedChannel = async (
     sessionId: string,
   ): Promise<'local' | 'lark' | undefined> => {
@@ -217,12 +242,17 @@ export function createSessionStreamDispatcher(deps: {
   const authorizeAndEmit = async (
     sessionId: string,
     items: readonly StreamDeltaEvent[],
+    step: { runId: string; messageId?: string } | undefined,
   ) => {
     if (!canRun() || items.length === 0) return
     const channel = await resolveAuthorizedChannel(sessionId)
     if (!channel || !canRun()) return
     for (const item of items) {
-      const mapped = mapStreamDeltaEvent(item, channel)
+      const mapped = mapStreamDeltaEvent(
+        item,
+        channel,
+        channel === 'lark' ? step?.messageId : undefined,
+      )
       if (mapped) deps.publish(mapped)
     }
   }
@@ -327,10 +357,16 @@ export function createSessionStreamDispatcher(deps: {
       for (const barrier of [...barriers.values()]) barrier.cancel()
       barriers.clear()
     },
-    noteCommitIngress: (sessionId, runId, eventSeq) => {
+    noteCommitIngress: (sessionId, runId, eventSeq, assistantMessageId) => {
       if (!canRun()) return
+      markCommitDuringHydration(sessionId)
       const key = keyOf(sessionId, eventSeq)
       if (!commitSeqByEvent.has(key)) {
+        const step = openSteps.get(sessionId)
+        if (assistantMessageId && step?.runId === runId) {
+          step.messageId = assistantMessageId
+          openSteps.delete(sessionId)
+        }
         // Live ingress sees the commit before a later step's deltas arrive, so this is the cursor it
         // actually covers. It is never reconstructed at delivery time.
         commitSeqByEvent.set(key, lastSeenSeq.get(sessionId) ?? 0)
@@ -342,6 +378,8 @@ export function createSessionStreamDispatcher(deps: {
       if (eventSeq === undefined) return undefined
       return commitSeqByEvent.get(keyOf(sessionId, eventSeq))
     },
+    commitBoundary: (sessionId, eventSeq) =>
+      commitSeqByEvent.get(keyOf(sessionId, eventSeq)),
     noteCommitDelivered: (sessionId, runId, eventSeq) => {
       const watermark = commitSeqByEvent.get(keyOf(sessionId, eventSeq))
       if (watermark === undefined) return
@@ -382,9 +420,19 @@ export function createSessionStreamDispatcher(deps: {
         return
       }
       const existing = activeBuckets.get(delta.sessionId)
-      if (existing && coalesceIntoBucket(existing, delta)) return
+      if (
+        existing &&
+        existing[0]?.runId === delta.runId &&
+        coalesceIntoBucket(existing, delta)
+      )
+        return
       if (existing) activeBuckets.delete(delta.sessionId)
       const bucket = [delta]
+      let step = openSteps.get(delta.sessionId)
+      if (delta.runId && step?.runId !== delta.runId) {
+        step = { runId: delta.runId }
+        openSteps.set(delta.sessionId, step)
+      }
       activeBuckets.set(delta.sessionId, bucket)
       void schedule(delta.sessionId, async () => {
         if (activeBuckets.get(delta.sessionId) === bucket) {
@@ -393,6 +441,7 @@ export function createSessionStreamDispatcher(deps: {
         await authorizeAndEmit(
           delta.sessionId,
           dropHydratedFrames(delta.sessionId, bucket),
+          step,
         )
       })
     },
@@ -404,9 +453,11 @@ export function createSessionStreamDispatcher(deps: {
         if (!channel || !canRun()) return
         // Frames already queued on the tail were never published; keep them with the live frames
         // captured during hydration so each window receives them exactly once.
-        const capture: { frames: StreamDeltaEvent[]; queuedFrom?: number } = {
-          frames: [],
-        }
+        const capture: {
+          frames: StreamDeltaEvent[]
+          queuedFrom?: number
+          coveredByCommit?: boolean
+        } = { frames: [] }
         const pending = activeBuckets.get(sessionId)
         if (pending?.length) {
           activeBuckets.delete(sessionId)
@@ -455,20 +506,25 @@ export function createSessionStreamDispatcher(deps: {
         // are queued behind it and will be published in that order. Replaying them here would put
         // the next step ahead of the commit that precedes it, and the commit would then clear it.
         const queuedFrom = capture.queuedFrom
-        const replay = cleared
+        const coveredByCommit = capture.coveredByCommit === true
+        const replay =
+          cleared || coveredByCommit
+            ? []
+            : deltas.filter((item) => {
+                const seq = (item as { seq?: unknown }).seq
+                if (typeof seq !== 'number') return true
+                if (commitSeq !== undefined && seq <= commitSeq) return false
+                if (queuedFrom !== undefined && seq >= queuedFrom) return false
+                return true
+              })
+        const liveTail = coveredByCommit
           ? []
-          : deltas.filter((item) => {
-              const seq = (item as { seq?: unknown }).seq
-              if (typeof seq !== 'number') return true
-              if (commitSeq !== undefined && seq <= commitSeq) return false
-              if (queuedFrom !== undefined && seq >= queuedFrom) return false
-              return true
-            })
-        const liveTail = useSeq
-          ? captured.filter(
-              (item) => item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
-            )
-          : captured.slice(overlap)
+          : useSeq
+            ? captured.filter(
+                (item) =>
+                  item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
+              )
+            : captured.slice(overlap)
         const maxHydratedSeq = Math.max(
           lastSeenSeq.get(sessionId) ?? -1,
           bufferedSeq,
@@ -527,6 +583,7 @@ export function createSessionStreamDispatcher(deps: {
     invalidateSession: (sessionId) => {
       activeBuckets.delete(sessionId)
       hydratingLive.delete(sessionId)
+      openSteps.delete(sessionId)
       lastSeenSeq.delete(sessionId)
       hydratedThroughSeq.delete(sessionId)
       for (const key of commitSeqByEvent.keys()) {
@@ -548,6 +605,7 @@ export function createSessionStreamDispatcher(deps: {
       disposed = true
       activeBuckets.clear()
       hydratingLive.clear()
+      openSteps.clear()
       lastSeenSeq.clear()
       commitSeqByEvent.clear()
       lastCommitEventByRun.clear()

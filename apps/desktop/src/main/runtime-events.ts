@@ -302,6 +302,8 @@ export function publishDesktopRuntimeEvent(params: {
   retryTimersBySession: Map<string, ReturnType<typeof setTimeout>>
   persistedMeta?: { details?: unknown; clientMessageIds?: string[] }
   isDisposed: () => boolean
+  /** Delta cursor the dispatcher recorded for this commit, when the event is `message_committed`. */
+  commitDeltaSeq?: number
   publish: (event: Event) => void
 }): void {
   const {
@@ -311,10 +313,11 @@ export function publishDesktopRuntimeEvent(params: {
     retryTimersBySession,
     persistedMeta,
     isDisposed,
+    commitDeltaSeq,
     publish,
   } = params
   const emitStream = () => {
-    const stream = mapStreamRuntimeEvent(event)
+    const stream = mapStreamRuntimeEvent(event, { deltaSeq: commitDeltaSeq })
     if (stream) {
       publish({ type: 'stream', channel: info.channel, value: stream })
     }

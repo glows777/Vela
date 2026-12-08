@@ -8,6 +8,13 @@ type LiveToolState = MessageToolCall & {
   startedAt?: number
 }
 
+/** A Lark step that committed before its history row landed, with the span that commit closed. */
+type PendingLarkCommit = {
+  messageId: string
+  text: string
+  thinking: string
+}
+
 export type LiveStreamState = {
   channel: 'local' | 'lark'
   runId: string
@@ -17,6 +24,24 @@ export type LiveStreamState = {
   tools: LiveToolState[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
+  /**
+   * Lark commits still on screen as a preview. A history row carrying the same
+   * `sourceMessageId` retires exactly its span, in the same publish that admits the row.
+   */
+  pendingCommits?: PendingLarkCommit[]
+  /**
+   * Highest per-session delta cursor a commit covers. Frames at or below it were already
+   * represented by the commit and must not repaint the step when they arrive late.
+   */
+  deltaSeqCommitted?: number
+  /** Where the current uncommitted text step starts inside `text` (Lark multi-step buffer). */
+  textStepStart?: number
+  /** Where the current uncommitted thinking step starts inside `thinking`. */
+  thinkingStepStart?: number
+  /** Receipt already representing the open Lark step while its commit frame is in flight. */
+  awaitingCommitId?: string
+  /** Persisted message IDs whose commit was already applied to this turn (bounded). */
+  retiredCommits?: string[]
 }
 
 /** Every persisted client token on a message, including batched input IDs. */
@@ -242,44 +267,72 @@ export function applyStreamEvent(params: {
     return { streams, messages, finishedRuns }
   }
   const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
+  if (
+    (event.type === 'text_delta' || event.type === 'thinking_delta') &&
+    (event.sourceMessageId
+      ? messages[sessionId]?.some(
+          (row) => row.sourceMessageId === event.sourceMessageId,
+        )
+      : active.awaitingCommitId)
+  ) {
+    return { streams, messages, finishedRuns }
+  }
 
   switch (event.type) {
-    case 'thinking_delta':
+    case 'thinking_delta': {
+      if (isCommitCovered(active, event.seq)) {
+        return { streams, messages, finishedRuns }
+      }
+      const nextThinking = appendStepBlock(
+        active.thinking,
+        event.delta,
+        active.thinkingStepCommitted,
+      )
       return {
         streams: {
           ...streams,
           [sessionId]: {
             ...active,
-            thinking: appendStepBlock(
-              active.thinking,
-              event.delta,
-              active.thinkingStepCommitted,
-            ),
+            thinking: nextThinking,
             thinkingActive: true,
             thinkingStepCommitted: false,
+            ...(active.thinkingStepCommitted
+              ? {
+                  thinkingStepStart: nextThinking.length - event.delta.length,
+                }
+              : {}),
           },
         },
         messages,
         finishedRuns,
       }
-    case 'text_delta':
+    }
+    case 'text_delta': {
+      if (isCommitCovered(active, event.seq)) {
+        return { streams, messages, finishedRuns }
+      }
+      const nextText = appendStepBlock(
+        active.text,
+        event.delta,
+        active.textStepCommitted,
+      )
       return {
         streams: {
           ...streams,
           [sessionId]: {
             ...active,
             thinkingActive: false,
-            text: appendStepBlock(
-              active.text,
-              event.delta,
-              active.textStepCommitted,
-            ),
+            text: nextText,
             textStepCommitted: false,
+            ...(active.textStepCommitted
+              ? { textStepStart: nextText.length - event.delta.length }
+              : {}),
           },
         },
         messages,
         finishedRuns,
       }
+    }
     case 'tool_started': {
       if (
         channel === 'local' &&
@@ -330,6 +383,9 @@ export function applyStreamEvent(params: {
     }
     case 'tool_output_delta': {
       if (!event.toolCallId) return { streams, messages, finishedRuns }
+      if (isCommitCovered(active, event.seq)) {
+        return { streams, messages, finishedRuns }
+      }
       const matchTool = (tool: MessageToolCall) => tool.id === event.toolCallId
       const nextOutput = (prev: string | undefined) =>
         event.replace ? clipTail(event.delta) : appendTail(prev, event.delta)
@@ -421,16 +477,46 @@ export function applyStreamEvent(params: {
             finishedRuns,
           }
         }
+        const handedOff = cur.awaitingCommitId === event.messageId
+        const commit: PendingLarkCommit = {
+          messageId: event.messageId,
+          text: handedOff ? '' : stepSpan(cur.text, cur.textStepStart),
+          thinking: handedOff
+            ? ''
+            : stepSpan(cur.thinking, cur.thinkingStepStart),
+        }
+        let next: LiveStreamState = {
+          ...cur,
+          thinkingActive: false,
+          textStepCommitted: Boolean(cur.text),
+          thinkingStepCommitted: Boolean(cur.thinking),
+          pendingCommits: [...(cur.pendingCommits ?? []), commit],
+          awaitingCommitId: handedOff ? undefined : cur.awaitingCommitId,
+          textStepStart: cur.text.length,
+          thinkingStepStart: cur.thinking.length,
+          ...(event.deltaSeq !== undefined
+            ? {
+                deltaSeqCommitted: Math.max(
+                  cur.deltaSeqCommitted ?? -1,
+                  event.deltaSeq,
+                ),
+              }
+            : {}),
+        }
+        // A row can be admitted before its commit frame (history first, commit second). Retire the
+        // span in this publish so that order needs no later read to clear the preview.
+        if (
+          handedOff ||
+          messages[sessionId]?.some(
+            (message) =>
+              message.role === 'assistant' &&
+              message.sourceMessageId === event.messageId,
+          )
+        ) {
+          next = retirePendingCommit(next, commit)
+        }
         return {
-          streams: {
-            ...streams,
-            [sessionId]: {
-              ...cur,
-              thinkingActive: false,
-              textStepCommitted: Boolean(cur.text),
-              thinkingStepCommitted: Boolean(cur.thinking),
-            },
-          },
+          streams: { ...streams, [sessionId]: next },
           messages,
           finishedRuns,
         }
@@ -441,30 +527,167 @@ export function applyStreamEvent(params: {
 }
 
 /**
- * The live turn to draw.
+ * The live turn to draw for a session.
  *
- * A Local commit is taken off the live turn in the same publish that lands its message
- * (`commitLiveStep`, #645), and the dispatcher withholds a hydrated snapshot that belongs to a
- * committed step, so Local never compares live text with committed messages (#625).
- *
- * A Lark `message_committed` deliberately keeps the step's text until a history read strips it
- * (#619), so a Lark live turn equal to the last committed answer is not drawn either. That text
- * fallback stays until the Lark handoff has its own identity; it is not a Local rule.
+ * Nothing here compares the live text with committed messages. Each duplicate is retired by
+ * identity instead: a Local commit is taken off in the same publish that lands its message
+ * (`commitLiveStep`, #645), a hydrated snapshot belonging to a committed step is dropped by the
+ * dispatcher before it is replayed, and a Lark commit's span is retired when the history row with
+ * the matching `sourceMessageId` arrives (#625). Text equality is left to the legacy-only
+ * `stripCommittedStreamTurn` fallback.
  */
 export function visibleStream(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
-  messages: readonly Message[],
+  _messages: readonly Message[],
 ): LiveStreamState | undefined {
+  return streams[sessionId]
+}
+
+function isCommitCovered(
+  active: LiveStreamState,
+  seq: number | undefined,
+): boolean {
+  return (
+    typeof seq === 'number' &&
+    active.deltaSeqCommitted !== undefined &&
+    seq <= active.deltaSeqCommitted
+  )
+}
+
+/** The part of a Lark live buffer the step that just committed wrote. */
+function stepSpan(text: string, start: number | undefined): string {
+  const span =
+    start === undefined || start >= text.length ? text : text.slice(start)
+  // The buffer joins steps with a blank line. Those newlines belong to the separator, not to the
+  // step, and an earlier retirement trims them, so they must not be part of the recorded span.
+  return span.replace(/^\n+/, '')
+}
+
+/** Removes one committed step from a Lark live buffer, keeping later steps and their separator. */
+function removeStepSpan(text: string, rawSpan: string): string {
+  let span = rawSpan
+  if (!text || !span) return text
+  let at = text.indexOf(span)
+  if (at < 0) {
+    // A span recorded before separators were stripped may still lead with them.
+    const trimmed = span.replace(/^\n+/, '')
+    if (!trimmed) return text
+    at = text.indexOf(trimmed)
+    if (at >= 0) span = trimmed
+  }
+  if (at < 0) return text
+  const before = text.slice(0, at)
+  const after = text.slice(at + span.length)
+  if (!before) return after.replace(/^\n+/, '')
+  if (!after) return before.replace(/\n+$/, '')
+  return `${before.replace(/\n+$/, '')}\n\n${after.replace(/^\n+/, '')}`
+}
+
+/** Moves a step start after a prefix removal, keeping it on the same uncommitted tail. */
+function shiftStepStart(
+  text: string,
+  start: number | undefined,
+  nextText: string,
+): number | undefined {
+  if (start === undefined) return undefined
+  const tail = start < text.length ? text.slice(start) : ''
+  if (!tail) return nextText.length
+  return nextText.endsWith(tail)
+    ? nextText.length - tail.length
+    : Math.min(start, nextText.length)
+}
+
+function retirePendingCommit(
+  state: LiveStreamState,
+  commit: PendingLarkCommit,
+): LiveStreamState {
+  const remaining = (state.pendingCommits ?? []).filter(
+    (candidate) => candidate !== commit,
+  )
+  const retired = [
+    ...(state.retiredCommits ?? []).filter((id) => id !== commit.messageId),
+    commit.messageId,
+  ].slice(-20)
+  const text = removeStepSpan(state.text, commit.text)
+  const thinking = removeStepSpan(state.thinking, commit.thinking)
+  return {
+    ...state,
+    text,
+    thinking,
+    retiredCommits: retired,
+    textStepStart: shiftStepStart(state.text, state.textStepStart, text),
+    thinkingStepStart: shiftStepStart(
+      state.thinking,
+      state.thinkingStepStart,
+      thinking,
+    ),
+    ...(remaining.length > 0
+      ? { pendingCommits: remaining }
+      : { pendingCommits: undefined }),
+  }
+}
+
+/**
+ * Retires the exact Lark live spans whose history rows just landed, keyed on the persisted
+ * assistant message the row was delivered as. Returns the same record when nothing matched.
+ *
+ * A newly admitted receipt for the active run can arrive before its commit frame. Hand off the
+ * open step at admission and keep earlier pending previews until their own receipts arrive.
+ */
+export function retireCommittedLarkSpans(
+  streams: Record<string, LiveStreamState>,
+  sessionId: string,
+  messages: readonly Message[],
+  previousMessages: readonly Message[] = [],
+): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
-  if (!cur?.text.trim()) return cur
-  if (cur.channel !== 'lark') return cur
-  const committed = committedAnswersFor(messages)
-  if (committed.length === 0) return cur
-  const text = cur.text.trim()
-  const duplicate = text === committed.join('\n\n') || text === committed.at(-1)
-  if (!duplicate) return cur
-  return { ...cur, text: '', thinking: '', thinkingStepCommitted: false }
+  if (cur?.channel !== 'lark') return streams
+  const landed = new Set<string>()
+  for (const message of messages) {
+    if (message.role === 'assistant' && message.sourceMessageId) {
+      landed.add(message.sourceMessageId)
+    }
+  }
+  const pending = cur.pendingCommits ?? []
+  let state = cur
+  for (const commit of pending) {
+    if (landed.has(commit.messageId)) state = retirePendingCommit(state, commit)
+  }
+  // Group and topic pages are chronological. Later human rows can follow the current reply
+  // in the merged page. Only the last assistant can hand off, and behind the tail it must
+  // explicitly identify the active run.
+  const tail = messages.at(-1)
+  const assistant = messages.findLast((message) => message.role === 'assistant')
+  if (
+    assistant?.sourceMessageId &&
+    (assistant.sourceRunId
+      ? assistant.sourceRunId === state.runId
+      : assistant === tail) &&
+    !previousMessages.some((message) => message.id === assistant.id) &&
+    !state.retiredCommits?.includes(assistant.sourceMessageId) &&
+    !pending.some((commit) => commit.messageId === assistant.sourceMessageId)
+  ) {
+    const remaining = state.pendingCommits ?? []
+    const text = remaining.reduce(
+      (preview, step) => appendStepBlock(preview, step.text, true),
+      '',
+    )
+    const thinking = remaining.reduce(
+      (preview, step) => appendStepBlock(preview, step.thinking, true),
+      '',
+    )
+    state = {
+      ...state,
+      awaitingCommitId: assistant.sourceMessageId,
+      text,
+      thinking,
+      thinkingActive: false,
+      textStepStart: text.length,
+      thinkingStepStart: thinking.length,
+    }
+  }
+  return state === cur ? streams : { ...streams, [sessionId]: state }
 }
 
 /** The assistant text committed since the last person's message, oldest first. */
@@ -480,11 +703,13 @@ function committedAnswersFor(messages: readonly Message[]): string[] {
 }
 
 /**
- * Clears text/thinking from an active Lark `LiveStreamState` once `channel_history_changed` has
- * already committed that step into `messages[sessionId]`, preventing duplicate turns. A Lark group
- * keeps a step's text in the buffer until a read commits it, so a read can also find the buffer
- * holding committed text plus the step that follows — hence the prefix rule here, which the render
- * path does not use.
+ * Clears text/thinking from an active Lark `LiveStreamState` for committed history rows that carry
+ * no delivery identity, preventing duplicate turns. A Lark group keeps a step's text in the buffer
+ * until a read commits it, so a read can also find the buffer holding committed text plus the step
+ * that follows — hence the prefix rule here, which the render path does not use.
+ *
+ * Rows with a `sourceMessageId` are retired exactly by `retireCommittedLarkSpans`; they are ignored
+ * here so a fresh step that repeats a modern row's words is never trimmed by text.
  */
 export function stripCommittedStreamTurn(
   streams: Record<string, LiveStreamState>,
@@ -493,7 +718,11 @@ export function stripCommittedStreamTurn(
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
-  const currentTurnCommitted = committedAnswersFor(committedMessages)
+  const currentTurnCommitted = committedAnswersFor(
+    committedMessages.filter(
+      (message) => message.role !== 'assistant' || !message.sourceMessageId,
+    ),
+  )
   if (currentTurnCommitted.length === 0) return streams
   const combinedCommitted = currentTurnCommitted.join('\n\n')
   const trimmedStream = cur.text.trim()

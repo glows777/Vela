@@ -629,6 +629,24 @@ test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_
     },
   ])
 
+  // A channel receipt names the persisted assistant message the row was delivered as.
+  expect(
+    toDesktopMessage({
+      id: 'm-delivered',
+      sessionId: 'sess-1',
+      runId: 'run-1',
+      kind: 'message',
+      role: 'assistant',
+      text: 'Delivered answer',
+      content: 'Delivered answer',
+      delivery: { messageId: 'persisted-assistant-1' },
+      createdAt: '2026-11-29T08:00:04.000Z',
+    }),
+  ).toMatchObject({
+    sourceMessageId: 'persisted-assistant-1',
+    sourceRunId: 'run-1',
+  })
+
   const runtime = {
     sessions: {
       get: async () => sampleSession,

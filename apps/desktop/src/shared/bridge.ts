@@ -119,6 +119,13 @@ export type Message = {
   thinking?: string
   /** Persisted tool invocations rendered as collapsible rows. */
   tools?: MessageToolCall[]
+  /**
+   * Persisted assistant message a Lark history row was delivered as, when the row carries a
+   * delivery receipt. The live commit and the history row match on this ID, never on text.
+   */
+  sourceMessageId?: string
+  /** Run that produced the linked assistant message. */
+  sourceRunId?: string
 }
 
 /**
@@ -330,6 +337,8 @@ export type StreamEvent =
       delta: string
       /** Per-session stream cursor of this frame. */
       seq?: number
+      /** Available when this step committed while the frame was queued. */
+      sourceMessageId?: string
     }
   | {
       type: 'thinking_delta'
@@ -337,6 +346,7 @@ export type StreamEvent =
       runId: string
       delta: string
       seq?: number
+      sourceMessageId?: string
     }
   | {
       type: 'tool_started'
@@ -372,6 +382,11 @@ export type StreamEvent =
       runId: string
       messageId: string
       role: 'user' | 'assistant' | 'tool' | 'system' | null
+      /**
+       * Highest per-session delta cursor this commit covers, when the host could derive it.
+       * Text/thinking/tool frames at or below it arrived after the commit and are replays.
+       */
+      deltaSeq?: number
     }
   | {
       type: 'run_finished'

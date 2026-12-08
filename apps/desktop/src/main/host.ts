@@ -71,6 +71,7 @@ import {
   type OwnerRequest,
   resolveWorkspaceSessionDefaults,
 } from './runtime-owner.ts'
+import { createDesktopReveal } from './runtime-reveal.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
@@ -138,40 +139,12 @@ export async function startHost(options?: {
   const isAnyWindowFocused = () =>
     BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isFocused())
 
-  const revealAndPublish = (postEvent?: Event) => {
-    if (disposed) return
-    const targetWindow =
-      options?.onShowWindow?.() ??
-      (() => {
-        const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
-        if (!win) return undefined
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-        return win
-      })()
-    trayHost?.refreshMenu()
-    if (!postEvent) return
-    if (targetWindow?.webContents.isLoadingMainFrame()) {
-      targetWindow.webContents.once('did-finish-load', () => {
-        publish(postEvent)
-      })
-      return
-    }
-    publish(postEvent)
-  }
-
-  const revealAndNavigate = (sessionId?: string, channel?: string) => {
-    revealAndPublish(
-      sessionId
-        ? {
-            type: 'navigate_session',
-            sessionId,
-            ...(channel ? { channel } : {}),
-          }
-        : undefined,
-    )
-  }
+  const { revealAndPublish, revealAndNavigate } = createDesktopReveal({
+    isDisposed: () => disposed,
+    publish,
+    refreshTray: () => trayHost?.refreshMenu(),
+    ...(options ? { options } : {}),
+  })
 
   const notificationsController = createDesktopNotificationController({
     onNavigateSession: (sessionId, channel) => {
@@ -381,6 +354,17 @@ export async function startHost(options?: {
                 retryTimersBySession,
                 persistedMeta,
                 isDisposed: () => disposed,
+                ...(event.type === 'message_committed' &&
+                info.channel === 'lark'
+                  ? {
+                      // The boundary captured at live ingress for this commit event; the Lark
+                      // reducer drops late fragments at or below it.
+                      commitDeltaSeq: dispatcher.commitBoundary(
+                        event.sessionId,
+                        event.seq,
+                      ),
+                    }
+                  : {}),
                 publish,
               })
               if (event.type === 'message_committed') {
@@ -415,6 +399,9 @@ export async function startHost(options?: {
                   event.sessionId,
                   event.runId,
                   event.seq,
+                  event.message.role === 'assistant'
+                    ? event.messageId
+                    : undefined,
                 )
               }
               dispatcher.reserveDurable(event.sessionId, event.seq)
@@ -453,15 +440,26 @@ export async function startHost(options?: {
             return
           }
           if (event.type === 'channel_history_changed') {
-            publish({
-              type: 'channel',
-              channel: event.channel,
-              value: {
-                type: 'channel_history_changed',
-                ...(event.chatId ? { chatId: event.chatId } : {}),
-                ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-              },
-            })
+            const publishHistoryChanged = () =>
+              publish({
+                type: 'channel',
+                channel: event.channel,
+                value: {
+                  type: 'channel_history_changed',
+                  ...(event.chatId ? { chatId: event.chatId } : {}),
+                  ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+                },
+              })
+            // A session-scoped refresh must not reach the renderer ahead of the commit frame it
+            // will read history for; share the dispatcher's serialized tail. The read itself then
+            // settles on that tail before fetching (see the `messages` request handler).
+            if (event.sessionId) {
+              void dispatcher.enqueueTask(event.sessionId, async () =>
+                publishHistoryChanged(),
+              )
+            } else {
+              publishHistoryChanged()
+            }
           }
         }),
       )
@@ -663,8 +661,14 @@ export async function startHost(options?: {
           ])
           return inspectPickedFilePaths(paths)
         }
-        case 'messages':
+        case 'messages': {
+          // Let commits and history notifications already queued for this session publish first,
+          // so a read cannot return the row before the commit frame that ordered it.
+          if (activeDispatcher && activeDispatcherRt === rt) {
+            await activeDispatcher.settle(request.input.sessionId)
+          }
           return fetchDesktopMessages(rt, request.input, clientIdTracker)
+        }
         case 'openMessageLink':
           return openExternalHttpUrl(request.url)
         case 'copyMessageCode':
