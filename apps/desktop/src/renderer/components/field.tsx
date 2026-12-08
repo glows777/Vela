@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef, ReactNode } from 'react'
+import type { ComponentPropsWithRef, ReactNode } from 'react'
 import styles from './field.module.css'
 
 /** A label, one control, and at most one line of help: the app's only field shape. */
@@ -31,10 +31,7 @@ export function Field({
   )
 }
 
-export function Input({
-  className,
-  ...props
-}: ComponentPropsWithoutRef<'input'>) {
+export function Input({ className, ...props }: ComponentPropsWithRef<'input'>) {
   return (
     <input
       className={className ? `${styles.input} ${className}` : styles.input}

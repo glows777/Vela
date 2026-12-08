@@ -45,6 +45,10 @@
   content: "";
 }
 
+.noDot::before {
+  display: none;
+}
+
 .trigger > svg {
   flex: none;
   color: var(--vela-subtle);
@@ -109,6 +113,14 @@
   box-shadow: var(--vela-popover-shadow);
   overscroll-behavior: contain;
   animation: vela-popover-in var(--vela-duration-micro) var(--vela-ease-out);
+}
+
+.dropUp {
+  position-area: block-start span-inline-end;
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
 }
 
 .option {

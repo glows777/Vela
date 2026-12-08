@@ -1,7 +1,6 @@
-import { Buffer } from 'node:buffer'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename } from 'node:path'
 import type {
   ChannelBinding,
   ProjectRecord,
@@ -12,13 +11,15 @@ import type {
 import type {
   LarkSubmit,
   LocalProject,
-  LocalProjectChecks,
   LocalSubmit,
   PendingApproval,
   Request,
   Session,
+  ThinkingLevel,
 } from '../shared/bridge.ts'
+import { probeLocalProjectChecks } from './project-checks.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
+import { storeDesktopAttachments } from './runtime-attachments.ts'
 import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
@@ -41,6 +42,7 @@ export {
   fetchDesktopMessages,
   getLarkProjectIds,
   mapLocalRuntimeEvent,
+  probeLocalProjectChecks,
   resolveSessionOwnership,
   toDesktopMessage,
 }
@@ -179,9 +181,9 @@ function resolveLocalTargetSession(
 
 const larkAuthor = { id: 'vela-app', name: 'Vela app' }
 
-function validateLocalText(raw: string): string {
+function validateLocalText(raw: string, hasAttachments = false): string {
   const trimmed = raw.trim()
-  if (!trimmed) throw new Error('Message text is required')
+  if (!trimmed && !hasAttachments) throw new Error('Message text is required')
   if (trimmed.length > 100_000) {
     throw new Error('Message is too long (max 100000 characters)')
   }
@@ -215,6 +217,7 @@ export async function createDesktopSession(
     name?: string
     cwd?: string
     model?: string
+    thinkingLevel?: ThinkingLevel
     environment?: string
   },
 ): Promise<Session> {
@@ -232,8 +235,12 @@ export async function createDesktopSession(
     const created = await runtime.sessions.create({
       projectId: project.id,
       kind: 'work',
+      ...(model ? { model } : {}),
       ...(name ? { name } : {}),
     })
+    if (input.thinkingLevel) {
+      await runtime.sessions.setThinkingLevel(created.id, input.thinkingLevel)
+    }
     return toDesktopSession(created, {
       channel: 'local',
       chatId: project.id,
@@ -262,6 +269,9 @@ export async function createDesktopSession(
     ...(model ? { model } : {}),
     ...(name ? { name } : {}),
   })
+  if (input.thinkingLevel) {
+    await runtime.sessions.setThinkingLevel(created.id, input.thinkingLevel)
+  }
   return toDesktopSession(created, {
     channel: 'local',
     chatId: null,
@@ -438,7 +448,10 @@ export async function submitDesktopMessage(
     !('chatId' in request.message)
   ) {
     const msg = request.message as LocalSubmit
-    const text = validateLocalText(msg.text)
+    const hasAttachments = Boolean(
+      msg.attachments?.length || msg.images?.length,
+    )
+    const text = validateLocalText(msg.text, hasAttachments)
     let session: SessionRecord
     let resolvedProjectId: string | null = msg.projectId ?? null
     if (msg.sessionId) {
@@ -487,17 +500,27 @@ export async function submitDesktopMessage(
           environment: 'local',
           cwd: resolveWorkspaceCwd(msg.cwd),
         },
+        ...(msg.model?.trim() ? { model: msg.model.trim() } : {}),
       })
+      if (msg.thinkingLevel) {
+        await runtime.sessions.setThinkingLevel(session.id, msg.thinkingLevel)
+      }
     }
 
-    if (session.kind !== 'hub') {
+    const stored = await storeDesktopAttachments(runtime, {
+      sessionId: session.id,
+      projectId: resolvedProjectId,
+      attachments: msg.attachments,
+      legacyImages: msg.images,
+    })
+
+    if (session.kind !== 'hub' && !stored.hasNonImageFiles) {
       const status = await runtime.sessions
         .status(session.id)
         .catch(() => undefined)
       if (status?.activeRunId) {
-        const steerImages = msg.images?.length
-          ? msg.images.map(({ data, mimeType }) => ({ data, mimeType }))
-          : undefined
+        const steerImages =
+          stored.steerImages.length > 0 ? stored.steerImages : undefined
         const cancelSteerTrack = msg.clientMessageId
           ? clientIdTracker.trackSteer(session.id, text, msg.clientMessageId)
           : undefined
@@ -515,31 +538,11 @@ export async function submitDesktopMessage(
       }
     }
 
-    const attachments = msg.images?.length
-      ? await Promise.all(
-          msg.images.map(async (img, i) => {
-            const ext = img.mimeType.split('/')[1] || 'png'
-            const blob = await runtime.blobs.storeInbound({
-              sessionId: session.id,
-              ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
-              filename: `image-${i + 1}.${ext}`,
-              mimeType: img.mimeType,
-              bytes: Buffer.from(img.data, 'base64'),
-            })
-            return {
-              kind: 'image' as const,
-              blobId: blob.id,
-              name: blob.filename,
-              mimeType: img.mimeType,
-              inlineOnly: true,
-            }
-          }),
-        )
-      : undefined
-
     const res = await runtime.prompt(session.id, {
       text,
-      attachments,
+      ...(stored.promptAttachments.length > 0
+        ? { attachments: stored.promptAttachments }
+        : {}),
       ...(msg.clientMessageId ? { clientMessageId: msg.clientMessageId } : {}),
       dedupeKey: msg.clientMessageId,
       source: 'user',
@@ -558,10 +561,32 @@ export async function submitDesktopMessage(
   if (request.channel === 'lark' && 'chatId' in request.message) {
     if (!loadLark) throw new Error('Lark is not available in this app')
     const input: LarkSubmit = request.message
+    const stored = input.attachments?.length
+      ? await storeDesktopAttachments(runtime, {
+          sessionId: 'sessionId' in input ? input.sessionId : null,
+          projectId: null,
+          attachments: input.attachments,
+        })
+      : undefined
+    const larkText =
+      input.text.trim() ||
+      (stored && stored.promptAttachments.length > 0
+        ? `[Attached: ${stored.promptAttachments.map((att) => att.name).join(', ')}]`
+        : '')
     return runtime.channels.submit('lark', {
       chatId: input.chatId,
-      text: input.text,
+      text: larkText,
       author: larkAuthor,
+      ...(stored && stored.promptAttachments.length > 0
+        ? {
+            attachments: stored.promptAttachments.map((att) => ({
+              blobId: att.blobId,
+              name: att.name,
+              ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+              ...(att.inlineOnly ? { inlineOnly: att.inlineOnly } : {}),
+            })),
+          }
+        : {}),
       ...(input.clientMessageId
         ? { clientMessageId: input.clientMessageId }
         : {}),
@@ -642,66 +667,6 @@ export async function stopDesktopTarget(
       : false
   }
   return false
-}
-
-function hasValidGitMarker(dir: string): boolean {
-  const gitPath = join(dir, '.git')
-  if (!existsSync(gitPath)) return false
-  try {
-    const stat = statSync(gitPath)
-    if (stat.isDirectory()) return true
-    if (!stat.isFile()) return false
-    const content = readFileSync(gitPath, 'utf-8').trim()
-    if (!content.startsWith('gitdir: ')) return false
-    const gitDir = resolve(dir, content.slice(8).trim())
-    return existsSync(gitDir)
-  } catch {
-    return false
-  }
-}
-
-function findContainingGitRoot(cwd: string): string | undefined {
-  let dir = cwd
-  while (true) {
-    if (hasValidGitMarker(dir)) return dir
-    const parent = dirname(dir)
-    if (parent === dir) return undefined
-    dir = parent
-  }
-}
-
-function hasAgentsFile(cwd: string, gitRoot?: string): boolean {
-  let dir = cwd
-  while (true) {
-    const candidate = join(dir, 'AGENTS.md')
-    try {
-      if (existsSync(candidate) && statSync(candidate).isFile()) return true
-    } catch {
-      // Ignore unreadable candidate path
-    }
-    if (!gitRoot || dir === gitRoot) return false
-    const parent = dirname(dir)
-    if (parent === dir) return false
-    dir = parent
-  }
-}
-
-/** Inspects a Local project folder once for ready-card guidance (directory, git repo, AGENTS.md). */
-export function probeLocalProjectChecks(cwd: string): LocalProjectChecks {
-  try {
-    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
-      return { folderExists: false, hasGit: false, hasAgentsMd: false }
-    }
-    const resolved = realpathSync(cwd)
-    const gitRoot = findContainingGitRoot(resolved)
-    return {
-      folderExists: true,
-      hasGit: Boolean(gitRoot),
-      hasAgentsMd: hasAgentsFile(resolved, gitRoot),
-    }
-  } catch {
-    return { folderExists: false, hasGit: false, hasAgentsMd: false }
-  }
 }
 
 export async function openLocalDesktopProject(

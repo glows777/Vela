@@ -1,11 +1,16 @@
 import {
   BrowserWindow,
+  dialog,
   Menu,
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron'
 import type { ContextMenuItem } from '../shared/bridge.ts'
 import { sanitizeContextMenuItems } from './context-menu-items.ts'
+import {
+  consumeVerifyContextMenuLabel,
+  consumeVerifyOpenDialogPaths,
+} from './verify-fixtures.ts'
 
 /** Displays a native OS context menu on the sender's BrowserWindow and returns the clicked item id. */
 export function showNativeContextMenu(
@@ -17,6 +22,17 @@ export function showNativeContextMenu(
   if (sanitized.length === 0) return Promise.resolve(null)
   const window = BrowserWindow.fromWebContents(sender)
   if (!window || window.isDestroyed()) return Promise.resolve(null)
+
+  const fixtureLabel = consumeVerifyContextMenuLabel()
+  if (fixtureLabel !== null) {
+    const match = sanitized.find(
+      (item): item is Extract<ContextMenuItem, { id: string }> =>
+        item.type !== 'separator' &&
+        item.enabled !== false &&
+        item.label === fixtureLabel,
+    )
+    return Promise.resolve(match ? match.id : null)
+  }
 
   return new Promise((resolve) => {
     let chosen: string | null = null
@@ -45,6 +61,20 @@ export function showNativeContextMenu(
       callback: finish,
     })
   })
+}
+
+/** Opens a native file/folder picker dialog (or returns scripted verification fixture paths). */
+export async function pickNativeDialogPaths(
+  properties: Array<'openDirectory' | 'openFile' | 'multiSelections'>,
+): Promise<string[]> {
+  const fixturePaths = consumeVerifyOpenDialogPaths()
+  if (fixturePaths !== null) return fixturePaths
+  const owner =
+    BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const result = owner
+    ? await dialog.showOpenDialog(owner, { properties })
+    : await dialog.showOpenDialog({ properties })
+  return result.canceled ? [] : result.filePaths
 }
 
 /** Replaces Chromium's default WebKit menu with native Cut/Copy/Paste only on editable or selected text. */

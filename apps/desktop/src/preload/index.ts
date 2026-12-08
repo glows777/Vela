@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   type DesktopBridge,
   EVENT,
@@ -34,6 +34,15 @@ const api: DesktopBridge = {
   openProject: (input) => ask({ method: 'openProject', input }),
   removeProject: (input) => ask({ method: 'removeProject', input }),
   chooseFolder: () => ask({ method: 'chooseFolder' }),
+  chooseFiles: () => ask({ method: 'chooseFiles' }),
+  getDroppedFilePath: (file) => {
+    try {
+      const resolved = webUtils.getPathForFile(file)
+      return resolved || undefined
+    } catch {
+      return undefined
+    }
+  },
   messages: (input) => ask({ method: 'messages', input }),
   openLarkChat: (chatId) => ask({ method: 'openLarkChat', chatId }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),
@@ -69,7 +78,17 @@ const api: DesktopBridge = {
   updateProject: (projectId, patch) =>
     ask({ method: 'updateProject', projectId, patch }),
   inspectSession: (sessionId) => ask({ method: 'inspectSession', sessionId }),
-  compactSession: (sessionId) => ask({ method: 'compactSession', sessionId }),
+  compactSession: (sessionId, instructions) =>
+    ask({ method: 'compactSession', sessionId, instructions }),
+  setSessionModel: (sessionId, modelRef) =>
+    ask({ method: 'setSessionModel', sessionId, modelRef }),
+  setSessionThinkingLevel: (sessionId, level) =>
+    ask({ method: 'setSessionThinkingLevel', sessionId, level }),
+  runSessionCommand: (sessionId, input) =>
+    ask({ method: 'runSessionCommand', sessionId, input }),
+  exportSession: (sessionId, format, outputPath) =>
+    ask({ method: 'exportSession', sessionId, format, outputPath }),
+  cloneSession: (sessionId) => ask({ method: 'cloneSession', sessionId }),
   revealPath: (path) => ask({ method: 'revealPath', path }),
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),

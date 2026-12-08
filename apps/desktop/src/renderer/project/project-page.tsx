@@ -1,13 +1,16 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
-import { type ReactNode, useEffect, useState } from 'react'
-import type { Project } from '../../shared/bridge.ts'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import type { Project, ThinkingLevel } from '../../shared/bridge.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
+import { ComposerControls } from '../components/composer-controls.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
+import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   larkGroupComposer,
   projectName,
@@ -66,9 +69,14 @@ export function ProjectPage({
   header,
   onFullViewSessionChange,
   onCloseInspector,
+  onOpenInspector,
   onOpenProjectSettings,
   onPanel,
   onUpdateKey,
+  onNewSession,
+  onOpenPalette,
+  onOpenModelsSettings,
+  onOpenLarkSettings,
 }: {
   snapshot: Snapshot
   project: Project
@@ -78,12 +86,25 @@ export function ProjectPage({
   header?: ReactNode
   onFullViewSessionChange?: (sessionId?: string) => void
   onCloseInspector?: () => void
+  onOpenInspector?: () => void
   onOpenProjectSettings?: (projectId: string) => void
   onPanel: (panel: Panel) => void
   onUpdateKey?: () => void
+  onNewSession?: () => void
+  onOpenPalette?: () => void
+  onOpenModelsSettings?: () => void
+  onOpenLarkSettings?: () => void
 }) {
   useEffect(() => watchLarkProject(project), [project])
 
+  const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
+  const [pendingModel, setPendingModel] = useState<string | undefined>()
+  const [pendingThinking, setPendingThinking] = useState<
+    ThinkingLevel | undefined
+  >()
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
+  const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
+  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
   const [uncontrolledFullViewState, setUncontrolledFullViewState] = useState<{
     projectId: string
     sessionId: string
@@ -262,6 +283,18 @@ export function ProjectPage({
                   onPanel({ open: panel.open })
                 }}
                 onUpdateKey={onUpdateKey}
+                onNewSession={onNewSession}
+                onOpenPalette={onOpenPalette}
+                onOpenModelsSettings={onOpenModelsSettings}
+                onOpenLarkSettings={onOpenLarkSettings}
+                onOpenInspector={onOpenInspector}
+                onOpenSession={(sessionId) => {
+                  setFullViewSessionId(sessionId)
+                  onPanel({ open: true, sessionId })
+                }}
+                onSessionConfigChanged={() =>
+                  setInspectorRefreshKey((cur) => cur + 1)
+                }
               />
             ) : hubSession ? (
               <SessionView
@@ -276,6 +309,14 @@ export function ProjectPage({
                 emptyState={activeThreads.length === 0 ? readyCard : undefined}
                 afterMessages={inlineThreadCards}
                 onUpdateKey={onUpdateKey}
+                onNewSession={onNewSession}
+                onOpenPalette={onOpenPalette}
+                onOpenModelsSettings={onOpenModelsSettings}
+                onOpenLarkSettings={onOpenLarkSettings}
+                onOpenInspector={onOpenInspector}
+                onSessionConfigChanged={() =>
+                  setInspectorRefreshKey((cur) => cur + 1)
+                }
               />
             ) : (
               <div className={styles.chat}>
@@ -292,9 +333,56 @@ export function ProjectPage({
                     label="Message Vela in this project"
                     draftKey={`project:${project.id}`}
                     hint={formatLoc(projectLoc)}
-                    onSend={(text) =>
-                      sendInNewLocalSession(project.id, text, (sessionId) =>
-                        onPanel({ open: true, sessionId }),
+                    slashCommands={slashCommands}
+                    onSlashCommand={(rawText) =>
+                      executeDesktopSlashCommand({
+                        rawText,
+                        modelTriggerRef,
+                        thinkingTriggerRef,
+                        onNewSession,
+                        onOpenPalette,
+                        onOpenModelsSettings,
+                        onOpenLarkSettings,
+                        onOpenInspector,
+                        onSetPendingModel: setPendingModel,
+                        onSetPendingThinking: setPendingThinking,
+                      })
+                    }
+                    renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+                      <ComposerControls
+                        onAttachFiles={pickFiles}
+                        slashOpen={slashOpen}
+                        onToggleSlash={toggleSlash}
+                        settings={snapshot.settings}
+                        model={
+                          pendingModel ??
+                          project.defaultModel ??
+                          snapshot.settings?.model
+                        }
+                        modelTriggerRef={modelTriggerRef}
+                        onModelChange={setPendingModel}
+                        thinkingLevel={
+                          pendingThinking ??
+                          project.defaultThinkingLevel ??
+                          snapshot.settings?.thinkingLevel ??
+                          'medium'
+                        }
+                        thinkingTriggerRef={thinkingTriggerRef}
+                        onThinkingChange={setPendingThinking}
+                      />
+                    )}
+                    onSend={(text, attachments) =>
+                      sendInNewLocalSession(
+                        project.id,
+                        text,
+                        (sessionId) => onPanel({ open: true, sessionId }),
+                        undefined,
+                        undefined,
+                        {
+                          attachments,
+                          model: pendingModel,
+                          thinkingLevel: pendingThinking,
+                        },
                       )
                     }
                   />
@@ -319,6 +407,7 @@ export function ProjectPage({
               session={(fullViewThread ?? hubSession)!}
               project={project}
               inFullViewThread={Boolean(fullViewThread)}
+              refreshKey={inspectorRefreshKey}
               onClose={onCloseInspector}
               onOpenProjectSettings={onOpenProjectSettings}
               onBackToMain={() => setFullViewSessionId(undefined)}
@@ -394,6 +483,10 @@ export function ProjectPage({
               project={project}
               onBack={() => onPanel({ open: panel.open })}
               onUpdateKey={onUpdateKey}
+              onNewSession={onNewSession}
+              onOpenPalette={onOpenPalette}
+              onOpenModelsSettings={onOpenModelsSettings}
+              onOpenLarkSettings={onOpenLarkSettings}
             />
           </main>
         </div>
@@ -522,10 +615,29 @@ export function ProjectPage({
                 draftKey={`project:${project.id}`}
                 running={groupRunning}
                 hint={larkGroupComposer}
+                slashCommands={slashCommands}
+                onSlashCommand={(rawText) =>
+                  executeDesktopSlashCommand({
+                    rawText,
+                    onNewSession,
+                    onOpenPalette,
+                    onOpenModelsSettings,
+                    onOpenLarkSettings,
+                  })
+                }
+                renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+                  <ComposerControls
+                    onAttachFiles={pickFiles}
+                    slashOpen={slashOpen}
+                    onToggleSlash={toggleSlash}
+                  />
+                )}
                 onStop={
                   groupStopRunId ? () => void stop(groupSession!) : undefined
                 }
-                onSend={(text) => sendInProject(project, text)}
+                onSend={(text, attachments) =>
+                  sendInProject(project, text, { attachments })
+                }
               />
               {snapshot.error ? (
                 <PageError message={snapshot.error} className={styles.error} />

@@ -10,7 +10,9 @@ The interface cleanly separates two first-class work units backed by Vela's runt
   - Opens in a **3-column full-height SplitView**: sidebar (`232px`) + center Coordinator **`Main Session`** (`Project · Main session` breadcrumb, inline Thread cards with `3px` active indicator synced to the drawer, composer with top scroll fade) + right **pure `Threads` drawer**.
   - Clicking `PROJECTS +` opens a centered `520px` **New Project** modal (`Local folder` + execution environment or `Lark group`).
 - **`Sessions` (`SESSIONS +` / row `+` / `⌘N`)**: Independent direct sessions without a Coordinator or Threads drawer (covering folder-scoped Workspaces and ungrouped `Quick chats`).
-  - Opens in a **2-column** layout (full-width conversation + on-demand `Inspector (⌘I)`), with an inline Workspace directory switcher in the titlebar.
+  - Opens in a **2-column** layout (full-width conversation + on-demand `Inspector (⌘I)`), with no right `Sessions` drawer and no inline session rename/delete topbar inside the chat canvas (rename via Sidebar right-click `Rename…` warm modal and delete via Sidebar right-click `Delete session`).
+  - Left sidebar is collapsible (`⌘\` / topbar toggle); when expanded, the center titlebar renders plain Workspace text, and when collapsed, the titlebar preserves macOS traffic-light clearance and turns the Workspace heading into a single clickable directory switcher.
+  - Bottom composer toolbar supports direct Workspace/folder selection (`Choose folder…`), Model and Thinking level switching, file/image attachments (picker, paste, drag-and-drop), and TUI-parity `/` slash command autocomplete and execution.
   - Left sidebar groups independent sessions under collapsible **Workspace** folders (with vertical tree guide lines and `Quick chats` below). Pinned Workspaces live in `desktop-preferences.json`.
   - Clicking row `+` or pressing `⌘N` creates a blank session immediately with **zero modal**, auto-naming from the first message. Clicking `SESSIONS +` opens a `520px` **Add Workspace** modal.
 

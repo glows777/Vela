@@ -31,6 +31,7 @@ export function buildAppPaletteItems({
   activeWorkspaceCwd,
   hasSessionsRail,
   panelOpen,
+  sidebarCollapsed,
   canInspect,
   inspectorOpen,
   inProjectFullView,
@@ -46,6 +47,7 @@ export function buildAppPaletteItems({
   openQuickChat,
   goRoutines,
   goMemory,
+  toggleSidebar,
   togglePanel,
   toggleInspector,
   openProjectSettings,
@@ -63,6 +65,7 @@ export function buildAppPaletteItems({
   activeWorkspaceCwd?: string
   hasSessionsRail: boolean
   panelOpen: boolean
+  sidebarCollapsed: boolean
   canInspect: boolean
   inspectorOpen: boolean
   inProjectFullView: boolean
@@ -81,6 +84,7 @@ export function buildAppPaletteItems({
   openQuickChat: () => void
   goRoutines: () => void
   goMemory: () => void
+  toggleSidebar: () => void
   togglePanel: () => void
   toggleInspector: () => void
   openProjectSettings: (projectId: string, tab?: ProjectSettingsTab) => void
@@ -194,6 +198,15 @@ export function buildAppPaletteItems({
       iconKind: 'memory',
       keywords: 'notes memory knowledge',
       onSelect: goMemory,
+    },
+    {
+      id: 'cmd:toggle-sidebar',
+      group: 'Commands',
+      label: sidebarCollapsed ? 'Show sidebar' : 'Hide sidebar',
+      shortcut: `${mod}\\`,
+      iconKind: 'panel',
+      keywords: 'sidebar collapse expand navigation',
+      onSelect: toggleSidebar,
     },
     ...(hasSessionsRail
       ? [

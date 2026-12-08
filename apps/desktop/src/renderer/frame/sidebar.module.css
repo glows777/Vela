@@ -1,20 +1,48 @@
 .sidebar {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--vela-line);
   background: var(--vela-sidebar);
   color: var(--vela-ink);
+}
+
+.sidebar[data-collapsed="true"] {
+  border-right-width: 0;
+  visibility: hidden;
 }
 
 .windowDrag {
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   height: var(--vela-header-height);
-  padding: 0 12px 0 82px;
+  padding: 0 8px 0 80px;
   border-bottom: 1px solid var(--vela-line);
   -webkit-app-region: drag;
+}
+
+.collapseBtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--vela-control-sm);
+  height: var(--vela-control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-md);
+  background: transparent;
+  color: var(--vela-muted);
+  -webkit-app-region: no-drag;
+}
+
+.collapseBtn:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
 }
 
 .controls {
