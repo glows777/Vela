@@ -199,11 +199,12 @@ test('a Local answer is drawn once while it commits, and the next step still str
   ).toHaveLength(1)
 })
 
-test('a replayed Local run deduplicates its own answer, then streams the next step whole', () => {
+test('a replayed Local run draws the active buffered step, then streams the next step whole', () => {
   // The production sequence: the host attaches mid-run (run_started with reset, buffered deltas
   // replayed), the step it replayed commits, a tool runs, and the model streams the next step, which
-  // opens with the words of the committed one. The replay must not be drawn twice, and the new step
-  // must not lose its opening (PR #623 review, rounds 1 and 2).
+  // opens with the words of the committed one. The snapshot is the runtime's active uncommitted
+  // step, so it stays drawn even when it repeats an earlier answer; a snapshot that crossed a
+  // commit is withheld by the dispatcher before it reaches here (see the dispatcher suite, #625).
   let streams: Record<string, LiveStreamState> = {}
   let messages: Record<string, Message[]> = {
     'local-2': [
@@ -247,14 +248,12 @@ test('a replayed Local run deduplicates its own answer, then streams the next st
     runId: 'run-2',
     delta: 'Status:',
   })
-  // The host marks where the replay ends; the replayed text is remembered verbatim.
+  // The host marks where the replay ends. The boundary decides nothing: this snapshot is the active
+  // step, so it is drawn even though the session already holds the same words.
   apply({ type: 'replay_end', sessionId: 'local-2', runId: 'run-2' })
-  expect(streams['local-2']?.replayed).toBe('Status:')
-  // The session already carries this answer as a message, so the replayed copy is not drawn…
-  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
-  // …and while that message has not loaded yet it is still drawn, because the reader has not seen
-  // it anywhere else. The decision belongs at render time for exactly this reason: history loads on
-  // its own schedule, which is how the packaged pass drew it twice after the first attempt.
+  expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe(
+    'Status:',
+  )
   expect(
     visibleStream(
       streams,
