@@ -50,6 +50,10 @@ import {
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
 import {
+  hasBackgroundNotePrefix,
+  lookupPersistedMessageMeta,
+} from './runtime-history.ts'
+import {
   buildDesktopSession,
   fetchDesktopTraySnapshot,
   listDesktopProjects,
@@ -65,6 +69,7 @@ import {
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
+  extractMessageText,
   observeSessionHistoryEvent,
 } from './runtime-session-history.ts'
 import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
@@ -297,7 +302,10 @@ export async function startHost(options?: {
                 dispatcher.invalidateSession(event.sessionId)
               } else {
                 observeSessionHistoryEvent(rt, event)
-                if (event.type === 'run_finished') {
+                if (
+                  event.type === 'run_finished' &&
+                  event.status !== 'waiting_human'
+                ) {
                   clientIdTracker.onRunFinished(event.runId)
                 }
               }
@@ -332,11 +340,47 @@ export async function startHost(options?: {
                 )
                 if (mapped) publish(mapped)
               }
+              let persistedMeta:
+                | { details?: unknown; clientMessageIds?: string[] }
+                | undefined
+              if (
+                info.channel === 'local' &&
+                event.type === 'message_committed' &&
+                event.message.role === 'user' &&
+                hasBackgroundNotePrefix(
+                  extractMessageText(event.message.content),
+                )
+              ) {
+                try {
+                  persistedMeta = await lookupPersistedMessageMeta(
+                    rt,
+                    event.sessionId,
+                    event.messageId,
+                  )
+                } catch (cause) {
+                  if (!disposed && conn.runtime() === rt) {
+                    publish({
+                      type: 'error',
+                      channel: 'local',
+                      value: {
+                        code: 'MESSAGE_PROVENANCE_FAILED',
+                        message:
+                          cause instanceof Error
+                            ? cause.message
+                            : String(cause),
+                      },
+                    })
+                  }
+                  throw cause
+                }
+              }
+              if (disposed || conn.runtime() !== rt) return
               publishDesktopRuntimeEvent({
                 event,
                 info,
                 clientIdTracker,
                 retryTimersBySession,
+                persistedMeta,
                 isDisposed: () => disposed,
                 publish,
               })

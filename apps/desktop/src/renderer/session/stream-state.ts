@@ -194,13 +194,20 @@ export function applyStreamEvent(params: {
     if (!event.reset && existing && existing.runId === event.runId) {
       return { streams, messages, finishedRuns }
     }
+    let nextFinishedRuns = finishedRuns
+    if (event.reset && isFinishedRun(event.runId)) {
+      const remaining = (finishedRuns[sessionId] ?? []).filter(
+        (id) => id !== event.runId,
+      )
+      nextFinishedRuns = { ...finishedRuns, [sessionId]: remaining }
+    }
     return {
       streams: {
         ...streams,
         [sessionId]: emptyStream(event.runId, streamChannel),
       },
       messages,
-      finishedRuns,
+      finishedRuns: nextFinishedRuns,
     }
   }
 
@@ -212,7 +219,11 @@ export function applyStreamEvent(params: {
   }
 
   if (event.type === 'run_finished') {
-    const nextFinished = recordFinishedRun(finishedRuns, sessionId, event.runId)
+    // Suspending for human approval/input ends the active turn stream, but the same `runId`
+    // resumes after the decision and must not be tombstoned before tool execution completes.
+    const nextFinished = event.suspended
+      ? finishedRuns
+      : recordFinishedRun(finishedRuns, sessionId, event.runId)
     const cur = streams[sessionId]
     if (!cur) return { streams, messages, finishedRuns: nextFinished }
     if (event.runId && cur.runId && cur.runId !== event.runId) {
