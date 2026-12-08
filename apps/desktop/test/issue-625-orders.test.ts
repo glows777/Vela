@@ -294,6 +294,7 @@ function larkHarness(sessionId: string, initialMessages: Message[] = []) {
     visible: () =>
       visibleStream(state.streams, sessionId, state.messages[sessionId] ?? [])
         ?.text,
+    page: () => state.messages[sessionId] ?? [],
   }
 }
 
@@ -794,45 +795,137 @@ test('(c) Lark: a commit claiming the tail during hydration never paints its ste
   }
 })
 
-test('(b) Lark: a row admitted before its commit frame does not draw beside the live preview', async () => {
+test('(b) Lark: a pagination merge that admits the answer row keeps one copy until its commit', async () => {
   const sessionId = 'lark-b2'
   const runId = 'run-b2'
-  const harness = larkHarness(sessionId)
+  const older: Message[] = [
+    {
+      id: 'external-u-b2',
+      sessionId,
+      role: 'user',
+      text: 'first question',
+      createdAt: '2026-12-07T00:00:00Z',
+    },
+    {
+      id: 'external-earlier-b2',
+      sessionId,
+      role: 'assistant',
+      text: 'Earlier answer.',
+      createdAt: '2026-12-07T00:00:01Z',
+      sourceMessageId: 'internal-earlier-b2',
+    },
+  ]
+  const answerRow: Message = {
+    id: 'external-b2',
+    sessionId,
+    role: 'assistant',
+    text: 'Status:',
+    createdAt: '2026-12-07T00:00:02Z',
+    sourceMessageId: 'internal-b2',
+  }
+  const harness = larkHarness(sessionId, older)
+  // The larkJourneys duplicate was exactly two rendered copies: the committed row plus its live
+  // preview. Count both the same way the page would.
+  const rendered = () =>
+    harness
+      .page()
+      .filter(
+        (message) =>
+          message.role === 'assistant' && message.text.trim() === 'Status:',
+      ).length + (harness.visible()?.trim() === 'Status:' ? 1 : 0)
   try {
+    // Previous page: older rows only, already visible.
+    expect(harness.page().map((message) => message.id)).toEqual([
+      'external-u-b2',
+      'external-earlier-b2',
+    ])
     harness.stream({ type: 'run_started', sessionId, runId })
-    // The step is streaming; a pagination read admits its row before the commit frame arrives.
     harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
     await harness.dispatcher.enqueueDurable(sessionId, 18, async () => {})
     expect(harness.visible()).toBe('Status:')
-    harness.history([
-      {
-        id: 'external-b2',
-        sessionId,
-        role: 'assistant',
-        text: 'Status:',
-        createdAt: '2026-12-07T00:00:01Z',
-        sourceMessageId: 'internal-b2',
-      },
-    ])
-    expect(harness.visible()).toBe('')
 
-    // The commit lands afterwards and matches the same row by identity; nothing is left over.
-    await deliverLarkCommit(harness, sessionId, runId, 'internal-b2', 23)
-    harness.history([
-      {
-        id: 'external-b2',
-        sessionId,
-        role: 'assistant',
-        text: 'Status:',
-        createdAt: '2026-12-07T00:00:01Z',
-        sourceMessageId: 'internal-b2',
-      },
+    // A pagination/load-earlier read returns the merged page and newly admits the answer row while
+    // its commit frame is still queued behind that read.
+    harness.history([...older, answerRow])
+    expect(
+      harness.page().map((message) => [message.id, message.sourceMessageId]),
+    ).toEqual([
+      ['external-u-b2', undefined],
+      ['external-earlier-b2', 'internal-earlier-b2'],
+      ['external-b2', 'internal-b2'],
     ])
     expect(harness.visible()).toBe('')
+    expect(rendered()).toBe(1)
+
+    // The commit lands and matches the same row by identity; still exactly one copy.
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-b2', 23)
+    harness.history([...older, answerRow])
+    expect(rendered()).toBe(1)
 
     // A fresh step repeating the words after the commit is still drawn immediately.
     harness.dispatcher.enqueueDelta(frame(sessionId, runId, 18, 'Status:'))
     await harness.dispatcher.enqueueDurable(sessionId, 24, async () => {})
+    expect(harness.visible()).toBe('Status:')
+    expect(rendered()).toBe(2)
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(a) Lark: an already-visible older row never clears a fresh preview that repeats it', async () => {
+  const sessionId = 'lark-old-a'
+  const runId = 'run-old-a'
+  const older: Message = {
+    id: 'external-old-a',
+    sessionId,
+    role: 'assistant',
+    text: 'Status:',
+    createdAt: '2026-12-07T00:00:00Z',
+    sourceMessageId: 'internal-old-a',
+  }
+  const harness = larkHarness(sessionId, [older])
+  try {
+    // Friday's first control: the previous page already shows the older identified row, and the
+    // refresh merges the same row back (same id) before the fresh run commits.
+    expect(harness.page().map((m) => [m.id, m.sourceMessageId])).toEqual([
+      ['external-old-a', 'internal-old-a'],
+    ])
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 10, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 11, async () => {})
+    expect(harness.visible()).toBe('Status:')
+
+    harness.history([older])
+    expect(harness.page().map((m) => [m.id, m.sourceMessageId])).toEqual([
+      ['external-old-a', 'internal-old-a'],
+    ])
+    expect(harness.visible()).toBe('Status:')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(a) Lark: the same refresh without the older row also leaves the fresh preview', async () => {
+  const sessionId = 'lark-old-a2'
+  const runId = 'run-old-a2'
+  const harness = larkHarness(sessionId)
+  try {
+    // Friday's second control: no older row in the previous page or the merged one.
+    expect(harness.page()).toEqual([])
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 10, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 11, async () => {})
+    expect(harness.visible()).toBe('Status:')
+
+    harness.history([
+      {
+        id: 'external-user-a2',
+        sessionId,
+        role: 'user',
+        text: 'run checks',
+        createdAt: '2026-12-07T00:00:00Z',
+      },
+    ])
     expect(harness.visible()).toBe('Status:')
   } finally {
     harness.dispatcher.dispose()

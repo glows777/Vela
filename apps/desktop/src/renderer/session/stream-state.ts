@@ -614,20 +614,27 @@ function retirePendingCommit(
 /**
  * Retires the exact Lark live spans whose history rows just landed, keyed on the persisted
  * assistant message the row was delivered as. Returns the same record when nothing matched.
+ *
+ * `previousMessages` is the page already on screen before this read. A row can be admitted before
+ * its commit frame reaches the page; until that commit arrives the only step that can be streaming
+ * is the one the newest such row closes, so live text equal to that row is its own preview. The
+ * clear therefore applies only to a row this read newly admitted, and only when it is the newest
+ * identified assistant row: an older row that was already visible (or is loaded from an earlier
+ * page) must never erase a fresh preview that happens to repeat it.
  */
 export function retireCommittedLarkSpans(
   streams: Record<string, LiveStreamState>,
   sessionId: string,
   messages: readonly Message[],
+  previousMessages: readonly Message[] = [],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
   const landed = new Set<string>()
-  const identities: Message[] = []
   for (const message of messages) {
-    if (message.role !== 'assistant' || !message.sourceMessageId) continue
-    landed.add(message.sourceMessageId)
-    identities.push(message)
+    if (message.role === 'assistant' && message.sourceMessageId) {
+      landed.add(message.sourceMessageId)
+    }
   }
   const pending = cur.pendingCommits ?? []
   let state = cur
@@ -637,19 +644,24 @@ export function retireCommittedLarkSpans(
     state = retirePendingCommit(state, commit)
     changed = true
   }
-  // A row can be admitted before its commit frame reaches the page. Until that commit arrives the
-  // only step that can be streaming is the one the row closes, so live text equal to the row is
-  // that step's own preview, not a later repeat. Clearing it keeps the row from drawing beside
-  // itself for one render; a repeat after the commit has its own pending span and stays visible.
+  const newest = messages.findLast(
+    (message) => message.role === 'assistant' && message.sourceMessageId,
+  )
+  if (!newest) return changed ? { ...streams, [sessionId]: state } : streams
+  const wasVisible = previousMessages.some(
+    (message) => message.id === newest.id,
+  )
+  if (wasVisible) return changed ? { ...streams, [sessionId]: state } : streams
   const pendingIds = new Set(pending.map((commit) => commit.messageId))
   const alreadyCommitted = new Set(state.retiredCommits ?? [])
-  for (const message of identities) {
-    if (pendingIds.has(message.sourceMessageId!)) continue
-    if (alreadyCommitted.has(message.sourceMessageId!)) continue
-    const text = message.text.trim()
-    if (!text) continue
-    if (state.text.trim() !== text) continue
-    if (!state.text) continue
+  if (pendingIds.has(newest.sourceMessageId!)) {
+    return changed ? { ...streams, [sessionId]: state } : streams
+  }
+  if (alreadyCommitted.has(newest.sourceMessageId!)) {
+    return changed ? { ...streams, [sessionId]: state } : streams
+  }
+  const text = newest.text.trim()
+  if (text && state.text && state.text.trim() === text) {
     state = {
       ...state,
       text: '',

@@ -155,6 +155,7 @@ export function reconcileLarkMessagesSnapshot(
     snapshot.streams,
     sessionId,
     messages,
+    snapshot.messages[sessionId] ?? [],
   )
   return {
     messages: { ...snapshot.messages, [sessionId]: messages },
