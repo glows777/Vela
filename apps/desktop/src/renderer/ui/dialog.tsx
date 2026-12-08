@@ -107,10 +107,12 @@ export function DialogContent({
     )
   }
 
-  const transition: Transition = {
-    duration: velaMotion.duration.dialog,
-    ease: [...velaMotion.ease.out],
-  }
+  const transition: Transition = reduced
+    ? { duration: 0 }
+    : {
+        duration: velaMotion.duration.dialog,
+        ease: [...velaMotion.ease.out],
+      }
 
   return (
     <AnimatePresence>
@@ -122,10 +124,14 @@ export function DialogContent({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{
-                duration: velaMotion.duration.micro,
-                ease: [...velaMotion.ease.out],
-              }}
+              transition={
+                reduced
+                  ? { duration: 0 }
+                  : {
+                      duration: velaMotion.duration.micro,
+                      ease: [...velaMotion.ease.out],
+                    }
+              }
             />
           </DialogPrimitive.Overlay>
           <DialogPrimitive.Content

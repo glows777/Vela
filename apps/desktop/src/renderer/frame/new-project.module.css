@@ -20,6 +20,14 @@
   font-size: var(--vela-text-sm);
 }
 
+.envErrorRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  margin-top: var(--vela-space-1);
+}
+
 .actions {
   display: flex;
   justify-content: flex-end;

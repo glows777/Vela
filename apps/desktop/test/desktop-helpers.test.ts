@@ -14,6 +14,7 @@ import {
   formatClock,
   formatShortTime,
   isKeyError,
+  needsYou,
   shortHomePath,
 } from '../src/renderer/format.ts'
 import {
@@ -576,4 +577,101 @@ test('format helpers shorten home paths, format compact timestamps, and classify
     { 'failed-run-a': true },
   )
   expect(reconciled).toEqual({ failures: {}, hidden: {} })
+})
+
+test('needsYou includes Lark group root sessions waiting for input and skips archived sessions', () => {
+  const snapshot = {
+    ...initialSnapshot,
+    sessions: {
+      'lark-root': {
+        channel: 'lark' as const,
+        sessionId: 'lark-root',
+        chatId: 'oc_1',
+        chatKind: 'group' as const,
+        projectId: 'oc_1',
+        task: 'Group main check',
+        state: 'waiting' as const,
+        requester: { id: 'u1', name: 'Alice' },
+        updatedAt: '2026-12-07T10:00:00.000Z',
+        isRoot: true,
+      },
+      'lark-archived': {
+        channel: 'lark' as const,
+        sessionId: 'lark-archived',
+        chatId: 'oc_1',
+        chatKind: 'topic' as const,
+        projectId: 'oc_1',
+        task: 'Archived topic',
+        state: 'waiting' as const,
+        archived: true,
+        requester: { id: 'u1', name: 'Alice' },
+        updatedAt: '2026-12-07T11:00:00.000Z',
+      },
+    },
+  }
+  expect(needsYou(snapshot).map((s) => s.sessionId)).toEqual(['lark-root'])
+})
+
+test('applyChannelEventState reloads every visible local session after channel_status reset', async () => {
+  const loaded: Array<{ place: string; sessionId: string }> = []
+  let snap = {
+    ...initialSnapshot,
+    sessions: {
+      hub: {
+        channel: 'local' as const,
+        sessionId: 'hub',
+        chatId: 'proj-1',
+        chatKind: 'direct' as const,
+        projectId: 'proj-1',
+        task: 'Main',
+        state: 'done' as const,
+        requester: { id: 'local-user', name: 'You' },
+        updatedAt: '2026-12-07T10:00:00.000Z',
+      },
+      thread: {
+        channel: 'local' as const,
+        sessionId: 'thread',
+        chatId: 'proj-1',
+        chatKind: 'direct' as const,
+        projectId: 'proj-1',
+        task: 'Thread 1',
+        state: 'done' as const,
+        requester: { id: 'local-user', name: 'You' },
+        updatedAt: '2026-12-07T10:01:00.000Z',
+      },
+    },
+  }
+
+  applyChannelEventState({
+    channel: 'local',
+    value: { type: 'channel_status', connected: true, reset: true },
+    getSnapshot: () => snap,
+    publish: (patch) => {
+      snap = { ...snap, ...patch }
+    },
+    invalidateAllLocalHistory: () => {},
+    clearLarkCursors: () => {},
+    refresh: async () => {},
+    visibleLocal: [
+      { place: 'project:proj-1', sessionId: 'hub' },
+      { place: 'project:proj-1', sessionId: 'thread' },
+      { place: 'project:proj-1', sessionId: 'missing' },
+    ],
+    loadLocal: async (place, sessionId) => {
+      loaded.push({ place, sessionId })
+    },
+    loadGroupPage: async () => undefined,
+    loadTopicMessages: async () => undefined,
+    fetchLarkSessions: async () => [],
+    mergeSessions: () => {},
+    pageError: () => () => {},
+    isCurrentGroup: () => false,
+    isCurrentTopic: () => false,
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(loaded).toEqual([
+    { place: 'project:proj-1', sessionId: 'hub' },
+    { place: 'project:proj-1', sessionId: 'thread' },
+  ])
 })

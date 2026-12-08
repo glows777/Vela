@@ -1,5 +1,10 @@
-import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
-import { fileName, sessionProjectId } from '../format.ts'
+import type {
+  Project,
+  Session,
+  WorkspacePreference,
+} from '../../shared/bridge.ts'
+import { fileName, projectSessions, sessionProjectId } from '../format.ts'
+import type { Snapshot } from '../store-state.ts'
 
 export type WorkspaceGroup = {
   cwd: string
@@ -33,6 +38,60 @@ export function isQuickChatNavCurrent(
   activeWorkspaceCwd?: string,
 ): boolean {
   return current === 'quick' && !activeWorkspaceCwd?.trim()
+}
+
+/** Resolves the session inspected in Quick Chat or a Local Project (Full View thread or Main hub). */
+export function resolveInspectableSession(params: {
+  snapshot: Snapshot
+  viewName: string
+  workspaceCwd?: string
+  workspaces: readonly WorkspaceGroup[]
+  quickChats: readonly Session[]
+  project?: Project
+  panelSessionId?: string
+  fullViewSessionId?: string
+}): Session | undefined {
+  const {
+    snapshot,
+    viewName,
+    workspaceCwd,
+    workspaces,
+    quickChats,
+    project,
+    panelSessionId,
+    fullViewSessionId,
+  } = params
+  if (viewName === 'quick') {
+    const list = workspaceCwd
+      ? (workspaces.find(
+          (ws) =>
+            normalizeWorkspacePath(ws.cwd) ===
+            normalizeWorkspacePath(workspaceCwd),
+        )?.sessions ?? [])
+      : quickChats
+    return (
+      (panelSessionId
+        ? list.find((s) => s.sessionId === panelSessionId)
+        : undefined) ?? list[0]
+    )
+  }
+  if (project?.channel === 'local') {
+    const localSessions = projectSessions(snapshot, project)
+    const hub =
+      localSessions.find((s) => s.sessionId === project.hubSessionId) ??
+      localSessions.find((s) => s.isHub)
+    const threads = localSessions.filter(
+      (s) => s.sessionId !== hub?.sessionId && !s.isHub,
+    )
+    const fullThread = fullViewSessionId
+      ? threads.find(
+          (s) =>
+            s.sessionId === fullViewSessionId && s.sessionId === panelSessionId,
+        )
+      : undefined
+    return fullThread ?? hub
+  }
+  return undefined
 }
 
 export function findPinnedHomeWorkspace(

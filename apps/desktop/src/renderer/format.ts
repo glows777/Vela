@@ -174,10 +174,7 @@ export function groupThreads(threads: readonly Session[]) {
 
 export function needsYou(snapshot: Snapshot): Session[] {
   return Object.values(snapshot.sessions)
-    .filter(
-      (session) =>
-        started(session) && !session.archived && session.state === 'waiting',
-    )
+    .filter((session) => !session.archived && session.state === 'waiting')
     .sort(newestFirst)
 }
 

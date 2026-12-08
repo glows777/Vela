@@ -162,7 +162,7 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
   }
 
   const saveDraft = useCallback(async () => {
-    if (!draft || saving || !draft.name.trim() || !draft.description.trim()) {
+    if (!draft || saving || !draft.name.trim() || !draft.content.trim()) {
       return
     }
     const submittedToken = draftTokenRef.current
@@ -405,9 +405,7 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
                       variant="primary"
                       size="sm"
                       disabled={
-                        saving ||
-                        !draft.name.trim() ||
-                        !draft.description.trim()
+                        saving || !draft.name.trim() || !draft.content.trim()
                       }
                     >
                       {savedFlash ? '✓ Saved' : 'Save'}

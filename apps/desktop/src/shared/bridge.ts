@@ -84,6 +84,7 @@ type LarkProject = {
   channel: 'lark'
   name?: string
   sessionId: string
+  location?: { environment: string; cwd: string }
 }
 
 export type Project = LocalProject | LarkProject
@@ -478,7 +479,11 @@ export interface DesktopBridge {
   confirmLarkGroup(): Promise<void>
   cancelLarkSetup(): Promise<void>
   projects(): Promise<Project[]>
-  openProject(input: { cwd: string; name?: string }): Promise<LocalProject>
+  openProject(input: {
+    cwd: string
+    name?: string
+    environment?: string
+  }): Promise<LocalProject>
   removeProject(input: { projectId: string }): Promise<boolean>
   /** Native folder picker in main. Cancel and dismissal both return undefined. */
   chooseFolder(): Promise<string | undefined>
@@ -592,7 +597,10 @@ export type Request =
     }
   | { method: 'discoverLarkGroup' | 'confirmLarkGroup' | 'cancelLarkSetup' }
   | { method: 'projects' }
-  | { method: 'openProject'; input: { cwd: string; name?: string } }
+  | {
+      method: 'openProject'
+      input: { cwd: string; name?: string; environment?: string }
+    }
   | { method: 'removeProject'; input: { projectId: string } }
   | { method: 'chooseFolder' }
   | {

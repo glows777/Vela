@@ -102,6 +102,11 @@ export function SessionInspector({
 
   const handleCompact = async () => {
     if (compacting) return
+    if (info && info.usage.tokens === 0) {
+      setError('')
+      setCompactNote('Nothing to compact')
+      return
+    }
     const targetId = session.sessionId
     setCompacting(true)
     setCompactNote('')
@@ -139,10 +144,14 @@ export function SessionInspector({
       initial={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0 }}
-      transition={{
-        duration: velaMotion.duration.quick,
-        ease: [...velaMotion.ease.out],
-      }}
+      transition={
+        reduced
+          ? { duration: 0 }
+          : {
+              duration: velaMotion.duration.quick,
+              ease: [...velaMotion.ease.out],
+            }
+      }
     >
       <header className={styles.head}>
         <h2 className={styles.title}>Inspector</h2>

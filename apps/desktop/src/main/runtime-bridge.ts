@@ -706,10 +706,11 @@ export function probeLocalProjectChecks(cwd: string): LocalProjectChecks {
 
 export async function openLocalDesktopProject(
   runtime: VelaRuntime,
-  input: { cwd: string; name?: string },
+  input: { cwd: string; name?: string; environment?: string },
 ): Promise<LocalProject> {
   const rawCwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
   if (!rawCwd) throw new Error('Folder path is required')
+  const requestedEnv = input.environment?.trim() || 'local'
   let canonicalCwd: string
   try {
     canonicalCwd = realpathSync(rawCwd)
@@ -736,35 +737,52 @@ export async function openLocalDesktopProject(
       (p) => p.cwd === canonicalCwd && !larkProjectIds.has(p.id),
     )
     const trimmedName = input.name?.trim()
+    const toLocalProject = (record: typeof existing & object): LocalProject => {
+      const loc =
+        record.defaultLocation ??
+        (record.cwd ? { environment: 'local', cwd: record.cwd } : undefined)
+      const effectiveCwd = loc?.cwd ?? canonicalCwd
+      return {
+        id: record.id,
+        channel: 'local' as const,
+        cwd: effectiveCwd,
+        ...(loc ? { location: loc } : {}),
+        ...((loc?.environment ?? 'local') === 'local'
+          ? { checks: probeLocalProjectChecks(effectiveCwd) }
+          : {}),
+        ...(record.hubSessionId ? { hubSessionId: record.hubSessionId } : {}),
+        ...(record.defaultModel ? { defaultModel: record.defaultModel } : {}),
+        ...(record.defaultThinkingLevel
+          ? { defaultThinkingLevel: record.defaultThinkingLevel }
+          : {}),
+        name: record.name,
+      }
+    }
     if (existing && existing.config?.cliImplicit !== true) {
       const ensured = existing.hubSessionId
         ? existing
         : ((await runtime.projects.ensureHub(existing.id)) ?? existing)
-      const existingCwd = ensured.cwd ?? canonicalCwd
-      return {
-        id: ensured.id,
-        channel: 'local' as const,
-        cwd: existingCwd,
-        checks: probeLocalProjectChecks(existingCwd),
-        ...(ensured.hubSessionId ? { hubSessionId: ensured.hubSessionId } : {}),
-        name: ensured.name,
+      return toLocalProject(ensured)
+    }
+    let defaultLocation: { environment: string; cwd: string } = {
+      environment: 'local',
+      cwd: canonicalCwd,
+    }
+    if (requestedEnv !== 'local') {
+      const envs = await runtime.environments.list()
+      if (!envs.some((env) => env.name === requestedEnv)) {
+        throw new Error(`Unknown environment "${requestedEnv}"`)
       }
+      defaultLocation = { environment: requestedEnv, cwd: '/workspace' }
     }
     const name =
       trimmedName || existing?.name || basename(canonicalCwd) || canonicalCwd
     const created = await runtime.projects.create({
       name,
       cwd: canonicalCwd,
+      defaultLocation,
     })
-    const createdCwd = created.cwd ?? canonicalCwd
-    return {
-      id: created.id,
-      channel: 'local' as const,
-      cwd: createdCwd,
-      checks: probeLocalProjectChecks(createdCwd),
-      ...(created.hubSessionId ? { hubSessionId: created.hubSessionId } : {}),
-      name: created.name,
-    }
+    return toLocalProject(created)
   })()
 
   locks.set(canonicalCwd, opening)

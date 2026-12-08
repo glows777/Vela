@@ -101,6 +101,7 @@ export async function createManagedDaemonClient(
   publish: (event: Event) => void,
   onClearCaches: () => void,
   onReconnected?: (rt: VelaRuntime) => void,
+  onDisconnected?: () => void,
 ): Promise<ManagedDaemonClient> {
   const daemonEntry = resolveDaemonEntry()
   let disconnected = false
@@ -122,6 +123,7 @@ export async function createManagedDaemonClient(
         if (disposed || disconnected) return
         disconnected = true
         if (stoppingForQuit) return
+        onDisconnected?.()
         publish({
           type: 'channel',
           channel: 'local',

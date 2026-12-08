@@ -237,6 +237,9 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
         channel: 'lark',
         ...(chatMeta?.name ? { name: chatMeta.name } : {}),
         sessionId,
+        ...(project.defaultLocation
+          ? { location: project.defaultLocation }
+          : {}),
       })
     }
   }
@@ -255,9 +258,11 @@ export async function fetchDesktopTraySnapshot(
     larkEnabled ? rt.channels.list() : Promise.resolve([]),
   ])
   const larkStatus = statuses.find((s) => s.name === 'lark')
+  const larkError = settings.lark.startupError ?? larkStatus?.error
   return buildTraySnapshot({
     sessions: [...localSessions, ...larkSessions],
     larkEnabled,
     larkConnected: Boolean(larkEnabled && larkStatus?.connected),
+    ...(larkError ? { larkError } : {}),
   })
 }

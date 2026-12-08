@@ -18,6 +18,7 @@ import {
 } from './session/stream-state.ts'
 
 type Progress = SessionProgress
+type VisibleLocalTarget = { place: string; sessionId: string }
 type VisibleTopic = {
   projectId: string
   session: Session
@@ -286,15 +287,22 @@ export async function submitLarkFlow(params: {
 function reloadAfterChannelReset(
   params: ChannelReloadCallbacks & {
     snapshot: Snapshot
-    visibleLocal?: { place: string; sessionId: string }
+    visibleLocal?: VisibleLocalTarget | readonly VisibleLocalTarget[]
     visibleGroup?: Extract<Project, { channel: 'lark' }>
     visibleTopic?: VisibleTopic
     isCurrentTopic: () => boolean
   },
 ): void {
   const { visibleLocal, visibleGroup, visibleTopic, snapshot } = params
-  if (visibleLocal && snapshot.sessions[visibleLocal.sessionId]) {
-    void params.loadLocal(visibleLocal.place, visibleLocal.sessionId)
+  const localTargets = !visibleLocal
+    ? []
+    : Array.isArray(visibleLocal)
+      ? visibleLocal
+      : [visibleLocal]
+  for (const target of localTargets) {
+    if (snapshot.sessions[target.sessionId]) {
+      void params.loadLocal(target.place, target.sessionId)
+    }
   }
   if (visibleGroup) {
     const refreshedGroup = snapshot.projects.find(
@@ -676,7 +684,7 @@ export function applyChannelEventState(
     invalidateAllLocalHistory: () => void
     clearLarkCursors: () => void
     refresh: () => Promise<void>
-    visibleLocal?: { place: string; sessionId: string }
+    visibleLocal?: VisibleLocalTarget | readonly VisibleLocalTarget[]
     visibleGroup?: Extract<Project, { channel: 'lark' }>
     visibleTopic?: VisibleTopic
     fetchLarkSessions: (chatId: string) => Promise<Session[]>

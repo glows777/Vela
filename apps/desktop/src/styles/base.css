@@ -98,11 +98,12 @@ textarea {
   background: var(--vela-mint);
 }
 
-html.theme-switching,
-html.theme-switching *,
-html.theme-switching *::before,
-html.theme-switching *::after {
+html.theme-switching:root,
+html.theme-switching:root *,
+html.theme-switching:root *::before,
+html.theme-switching:root *::after {
   transition: none;
+  animation: none;
 }
 
 ::-webkit-scrollbar {

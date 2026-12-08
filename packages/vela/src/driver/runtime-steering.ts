@@ -209,16 +209,102 @@ export function takeSessionSteering(params: {
   return accepted
 }
 
+function appendUniqueId(
+  details: Record<string, unknown>,
+  key: 'clientMessageIds' | 'externalMessageIds',
+  id: string | undefined,
+): boolean {
+  if (!id) return false
+  const existing = Array.isArray(details[key])
+    ? (details[key] as unknown[]).filter(
+        (item): item is string => typeof item === 'string' && item.length > 0,
+      )
+    : []
+  if (existing.includes(id)) return false
+  details[key] = [...existing, id]
+  return true
+}
+
+function attachSteeredMessageIdsInTx(
+  db: VelaDatabase,
+  messageId: string,
+  payloadJson: string,
+): void {
+  let payload: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(payloadJson) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+    payload = parsed as Record<string, unknown>
+  } catch {
+    return
+  }
+  const clientMessageId =
+    typeof payload.clientMessageId === 'string' &&
+    payload.clientMessageId.length >= 1 &&
+    payload.clientMessageId.length <= 200
+      ? payload.clientMessageId
+      : undefined
+  const externalMessageId =
+    typeof payload.externalMessageId === 'string' && payload.externalMessageId
+      ? payload.externalMessageId
+      : typeof payload.messageId === 'string' && payload.messageId
+        ? payload.messageId
+        : undefined
+  if (!clientMessageId && !externalMessageId) return
+
+  const msgRow = db.get<{ details_json: string | null }>(
+    'SELECT details_json FROM vela_messages WHERE id = ?',
+    messageId,
+  )
+  if (!msgRow) return
+  let details: Record<string, unknown> = {}
+  if (msgRow.details_json) {
+    try {
+      const parsed = JSON.parse(msgRow.details_json) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return
+      }
+      details = { ...(parsed as Record<string, unknown>) }
+    } catch {
+      return
+    }
+  }
+  const changedClient = appendUniqueId(
+    details,
+    'clientMessageIds',
+    clientMessageId,
+  )
+  const changedExternal = appendUniqueId(
+    details,
+    'externalMessageIds',
+    externalMessageId,
+  )
+  if (changedClient || changedExternal) {
+    db.run(
+      'UPDATE vela_messages SET details_json = ? WHERE id = ?',
+      JSON.stringify(details),
+      messageId,
+    )
+  }
+}
+
 /** Atomically transitions an inbox-backed steering message to `done` inside the transcript append transaction. */
 export function commitSteeredInboxInTx(params: {
   db: VelaDatabase
   message: ModelMessage
+  messageId?: string
   runId: string
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
   pendingCommitSteering?: ModelMessage[]
 }): void {
-  const { db, message, runId, activeSteeringInboxIds, pendingCommitSteering } =
-    params
+  const {
+    db,
+    message,
+    messageId,
+    runId,
+    activeSteeringInboxIds,
+    pendingCommitSteering,
+  } = params
   if (pendingCommitSteering) {
     const idx = pendingCommitSteering.indexOf(message)
     if (idx !== -1) pendingCommitSteering.splice(idx, 1)
@@ -237,6 +323,13 @@ export function commitSteeredInboxInTx(params: {
   )
   if (res.changes === 0) {
     throw new Error(`Steering inbox event ${inboxEventId} is no longer pending`)
+  }
+  if (messageId) {
+    const row = db.get<{ payload_json: string }>(
+      'SELECT payload_json FROM inbox_events WHERE id = ?',
+      inboxEventId,
+    )
+    if (row) attachSteeredMessageIdsInTx(db, messageId, row.payload_json)
   }
 }
 
