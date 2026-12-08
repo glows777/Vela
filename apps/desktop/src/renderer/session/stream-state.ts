@@ -38,6 +38,8 @@ export type LiveStreamState = {
   textStepStart?: number
   /** Where the current uncommitted thinking step starts inside `thinking`. */
   thinkingStepStart?: number
+  /** Receipt already representing the open Lark step while its commit frame is in flight. */
+  awaitingCommitId?: string
   /** Persisted message IDs whose commit was already applied to this turn (bounded). */
   retiredCommits?: string[]
 }
@@ -265,6 +267,12 @@ export function applyStreamEvent(params: {
     return { streams, messages, finishedRuns }
   }
   const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
+  if (
+    active.awaitingCommitId &&
+    (event.type === 'text_delta' || event.type === 'thinking_delta')
+  ) {
+    return { streams, messages, finishedRuns }
+  }
 
   switch (event.type) {
     case 'thinking_delta': {
@@ -465,10 +473,13 @@ export function applyStreamEvent(params: {
             finishedRuns,
           }
         }
+        const handedOff = cur.awaitingCommitId === event.messageId
         const commit: PendingLarkCommit = {
           messageId: event.messageId,
-          text: stepSpan(cur.text, cur.textStepStart),
-          thinking: stepSpan(cur.thinking, cur.thinkingStepStart),
+          text: handedOff ? '' : stepSpan(cur.text, cur.textStepStart),
+          thinking: handedOff
+            ? ''
+            : stepSpan(cur.thinking, cur.thinkingStepStart),
         }
         let next: LiveStreamState = {
           ...cur,
@@ -476,6 +487,7 @@ export function applyStreamEvent(params: {
           textStepCommitted: Boolean(cur.text),
           thinkingStepCommitted: Boolean(cur.thinking),
           pendingCommits: [...(cur.pendingCommits ?? []), commit],
+          awaitingCommitId: handedOff ? undefined : cur.awaitingCommitId,
           textStepStart: cur.text.length,
           thinkingStepStart: cur.thinking.length,
           ...(event.deltaSeq !== undefined
@@ -490,6 +502,7 @@ export function applyStreamEvent(params: {
         // A row can be admitted before its commit frame (history first, commit second). Retire the
         // span in this publish so that order needs no later read to clear the preview.
         if (
+          handedOff ||
           messages[sessionId]?.some(
             (message) =>
               message.role === 'assistant' &&
@@ -615,12 +628,8 @@ function retirePendingCommit(
  * Retires the exact Lark live spans whose history rows just landed, keyed on the persisted
  * assistant message the row was delivered as. Returns the same record when nothing matched.
  *
- * `previousMessages` is the page already on screen before this read. A row can be admitted before
- * its commit frame reaches the page; until that commit arrives the only step that can be streaming
- * is the one the newest such row closes, so live text equal to that row is its own preview. The
- * clear therefore applies only to a row this read newly admitted, and only when it is the newest
- * identified assistant row: an older row that was already visible (or is loaded from an earlier
- * page) must never erase a fresh preview that happens to repeat it.
+ * A newly appended receipt for the active run can arrive before its commit frame. Hand off the
+ * open step at admission and keep earlier pending previews until their own receipts arrive.
  */
 export function retireCommittedLarkSpans(
   streams: Record<string, LiveStreamState>,
@@ -638,41 +647,40 @@ export function retireCommittedLarkSpans(
   }
   const pending = cur.pendingCommits ?? []
   let state = cur
-  let changed = false
   for (const commit of pending) {
-    if (!landed.has(commit.messageId)) continue
-    state = retirePendingCommit(state, commit)
-    changed = true
+    if (landed.has(commit.messageId)) state = retirePendingCommit(state, commit)
   }
-  const newest = messages.findLast(
-    (message) => message.role === 'assistant' && message.sourceMessageId,
-  )
-  if (!newest) return changed ? { ...streams, [sessionId]: state } : streams
-  const wasVisible = previousMessages.some(
-    (message) => message.id === newest.id,
-  )
-  if (wasVisible) return changed ? { ...streams, [sessionId]: state } : streams
-  const pendingIds = new Set(pending.map((commit) => commit.messageId))
-  const alreadyCommitted = new Set(state.retiredCommits ?? [])
-  if (pendingIds.has(newest.sourceMessageId!)) {
-    return changed ? { ...streams, [sessionId]: state } : streams
-  }
-  if (alreadyCommitted.has(newest.sourceMessageId!)) {
-    return changed ? { ...streams, [sessionId]: state } : streams
-  }
-  const text = newest.text.trim()
-  if (text && state.text && state.text.trim() === text) {
+  // Both group and topic pages are chronological. Prepending history or re-reading the same
+  // external row cannot hand off an open step. A known commit retires above by its receipt ID.
+  const newest = messages.at(-1)
+  if (
+    newest?.role === 'assistant' &&
+    newest.sourceMessageId &&
+    (!newest.sourceRunId || newest.sourceRunId === state.runId) &&
+    !previousMessages.some((message) => message.id === newest.id) &&
+    !state.retiredCommits?.includes(newest.sourceMessageId) &&
+    !pending.some((commit) => commit.messageId === newest.sourceMessageId)
+  ) {
+    const remaining = state.pendingCommits ?? []
+    const text = remaining.reduce(
+      (preview, step) => appendStepBlock(preview, step.text, true),
+      '',
+    )
+    const thinking = remaining.reduce(
+      (preview, step) => appendStepBlock(preview, step.thinking, true),
+      '',
+    )
     state = {
       ...state,
-      text: '',
-      thinking: '',
-      thinkingStepCommitted: false,
-      textStepStart: 0,
-      thinkingStepStart: 0,
+      awaitingCommitId: newest.sourceMessageId,
+      text,
+      thinking,
+      thinkingActive: false,
+      textStepStart: text.length,
+      thinkingStepStart: thinking.length,
     }
-    changed = true
   }
-  return changed ? { ...streams, [sessionId]: state } : streams
+  return state === cur ? streams : { ...streams, [sessionId]: state }
 }
 
 /** The assistant text committed since the last person's message, oldest first. */

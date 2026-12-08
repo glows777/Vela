@@ -139,7 +139,10 @@ export function toDesktopMessage(
     ...(thinking ? { thinking } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(msg.delivery?.messageId
-      ? { sourceMessageId: msg.delivery.messageId }
+      ? {
+          sourceMessageId: msg.delivery.messageId,
+          ...(msg.runId ? { sourceRunId: msg.runId } : {}),
+        }
       : {}),
   }
 }

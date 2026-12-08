@@ -9,6 +9,7 @@ import {
   applyStreamEvent,
   visibleStream,
 } from '../src/renderer/session/stream-state.ts'
+import { readLarkGroupHistory } from '../src/renderer/store-history.ts'
 import {
   initialSnapshot,
   reconcileLarkMessagesSnapshot,
@@ -795,82 +796,106 @@ test('(c) Lark: a commit claiming the tail during hydration never paints its ste
   }
 })
 
-test('(b) Lark: a pagination merge that admits the answer row keeps one copy until its commit', async () => {
-  const sessionId = 'lark-b2'
-  const runId = 'run-b2'
-  const older: Message[] = [
-    {
-      id: 'external-u-b2',
-      sessionId,
-      role: 'user',
-      text: 'first question',
-      createdAt: '2026-12-07T00:00:00Z',
-    },
-    {
-      id: 'external-earlier-b2',
+test.each(['Status:', 'Status: complete'])(
+  '(b) Lark: pagination admits %s while its preview is still visible',
+  async (rowText) => {
+    const sessionId = 'lark-b2'
+    const runId = 'run-b2'
+    const older: Message[] = [
+      {
+        id: 'external-u-b2',
+        sessionId,
+        role: 'user',
+        text: 'first question',
+        createdAt: '2026-12-07T00:00:00Z',
+      },
+      {
+        id: 'external-earlier-b2',
+        sessionId,
+        role: 'assistant',
+        text: 'Earlier answer.',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-earlier-b2',
+      },
+    ]
+    const answerRow: Message = {
+      id: 'external-b2',
       sessionId,
       role: 'assistant',
-      text: 'Earlier answer.',
-      createdAt: '2026-12-07T00:00:01Z',
-      sourceMessageId: 'internal-earlier-b2',
-    },
-  ]
-  const answerRow: Message = {
-    id: 'external-b2',
-    sessionId,
-    role: 'assistant',
-    text: 'Status:',
-    createdAt: '2026-12-07T00:00:02Z',
-    sourceMessageId: 'internal-b2',
-  }
-  const harness = larkHarness(sessionId, older)
-  // The larkJourneys duplicate was exactly two rendered copies: the committed row plus its live
-  // preview. Count both the same way the page would.
-  const rendered = () =>
-    harness
-      .page()
-      .filter(
-        (message) =>
-          message.role === 'assistant' && message.text.trim() === 'Status:',
-      ).length + (harness.visible()?.trim() === 'Status:' ? 1 : 0)
-  try {
-    // Previous page: older rows only, already visible.
-    expect(harness.page().map((message) => message.id)).toEqual([
-      'external-u-b2',
-      'external-earlier-b2',
-    ])
-    harness.stream({ type: 'run_started', sessionId, runId })
-    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
-    await harness.dispatcher.enqueueDurable(sessionId, 18, async () => {})
-    expect(harness.visible()).toBe('Status:')
+      text: rowText,
+      createdAt: '2026-12-07T00:00:02Z',
+      sourceMessageId: 'internal-b2',
+      sourceRunId: runId,
+    }
+    const harness = larkHarness(sessionId, older)
+    const projection = () => ({
+      rows: harness
+        .page()
+        .filter((message) => message.sourceMessageId === 'internal-b2')
+        .map((message) => message.text),
+      preview: harness.visible(),
+    })
+    try {
+      // Previous page: older rows only, already visible.
+      expect(harness.page().map((message) => message.id)).toEqual([
+        'external-u-b2',
+        'external-earlier-b2',
+      ])
+      harness.stream({ type: 'run_started', sessionId, runId })
+      harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
+      await harness.dispatcher.enqueueDurable(sessionId, 18, async () => {})
+      expect(harness.visible()).toBe('Status:')
 
-    // A pagination/load-earlier read returns the merged page and newly admits the answer row while
-    // its commit frame is still queued behind that read.
-    harness.history([...older, answerRow])
-    expect(
-      harness.page().map((message) => [message.id, message.sourceMessageId]),
-    ).toEqual([
-      ['external-u-b2', undefined],
-      ['external-earlier-b2', 'internal-earlier-b2'],
-      ['external-b2', 'internal-b2'],
-    ])
-    expect(harness.visible()).toBe('')
-    expect(rendered()).toBe(1)
+      // The newest page overlaps the page on screen. Publish its merge before delivering the
+      // durable commit, as when a read returns while catch-up is held before live ingress.
+      const admissions: ReturnType<typeof projection>[] = []
+      const error = await readLarkGroupHistory({
+        project: { channel: 'lark', id: 'group-b2', sessionId },
+        shown: harness.page,
+        fetchMessages: async () => ({ messages: [answerRow, older[1]!] }),
+        onPage: (_id, messages) => {
+          harness.history(messages)
+          admissions.push(projection())
+        },
+      })
+      expect(error).toBeUndefined()
+      expect(admissions.length).toBeGreaterThan(0)
+      for (const admission of admissions) {
+        expect(admission).toEqual({ rows: [rowText], preview: '' })
+      }
+      expect(
+        harness.page().map((message) => [message.id, message.sourceMessageId]),
+      ).toEqual([
+        ['external-u-b2', undefined],
+        ['external-earlier-b2', 'internal-earlier-b2'],
+        ['external-b2', 'internal-b2'],
+      ])
+      expect(projection()).toEqual({ rows: [rowText], preview: '' })
 
-    // The commit lands and matches the same row by identity; still exactly one copy.
-    await deliverLarkCommit(harness, sessionId, runId, 'internal-b2', 23)
-    harness.history([...older, answerRow])
-    expect(rendered()).toBe(1)
+      if (rowText === 'Status: complete') {
+        harness.dispatcher.enqueueDelta(
+          frame(sessionId, runId, 18, ' complete'),
+        )
+        await harness.dispatcher.settle(sessionId)
+        expect(projection()).toEqual({ rows: [rowText], preview: '' })
+      }
 
-    // A fresh step repeating the words after the commit is still drawn immediately.
-    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 18, 'Status:'))
-    await harness.dispatcher.enqueueDurable(sessionId, 24, async () => {})
-    expect(harness.visible()).toBe('Status:')
-    expect(rendered()).toBe(2)
-  } finally {
-    harness.dispatcher.dispose()
-  }
-})
+      // The commit lands and matches the same row by identity; still exactly one copy.
+      await deliverLarkCommit(harness, sessionId, runId, 'internal-b2', 23)
+      harness.history([...older, answerRow])
+      expect(projection()).toEqual({ rows: [rowText], preview: '' })
+
+      // A fresh step repeating the words after the commit is still drawn immediately.
+      harness.dispatcher.enqueueDelta(frame(sessionId, runId, 19, rowText))
+      await harness.dispatcher.settle(sessionId)
+      expect(projection()).toEqual({ rows: [rowText], preview: rowText })
+      harness.history([...older, answerRow])
+      expect(projection()).toEqual({ rows: [rowText], preview: rowText })
+    } finally {
+      harness.dispatcher.dispose()
+    }
+  },
+)
 
 test('(a) Lark: an already-visible older row never clears a fresh preview that repeats it', async () => {
   const sessionId = 'lark-old-a'
@@ -900,6 +925,61 @@ test('(a) Lark: an already-visible older row never clears a fresh preview that r
       ['external-old-a', 'internal-old-a'],
     ])
     expect(harness.visible()).toBe('Status:')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('a newly loaded receipt from a different run leaves the current preview visible', async () => {
+  const sessionId = 'lark-earlier-run'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId: 'fresh' })
+    harness.dispatcher.enqueueDelta(frame(sessionId, 'fresh', 10, 'Status:'))
+    await harness.dispatcher.settle(sessionId)
+    harness.history([
+      {
+        ...row(sessionId, 'external-prior', 'Status: complete'),
+        sourceRunId: 'prior',
+        sourceMessageId: 'internal-prior',
+      },
+    ])
+    expect(harness.visible()).toBe('Status:')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('early receipt for the open step preserves a previous pending preview in the same run', async () => {
+  const sessionId = 'lark-pending-and-open'
+  const runId = 'shared-run'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.dispatcher.enqueueDelta(
+      frame(sessionId, runId, 1, 'Waiting for delivery'),
+    )
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-first', 10)
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 2, 'Status:'))
+    await harness.dispatcher.settle(sessionId)
+    expect(harness.visible()).toBe('Waiting for delivery\n\nStatus:')
+    const second = {
+      ...row(sessionId, 'external-second', 'Status: complete'),
+      sourceMessageId: 'internal-second',
+      sourceRunId: runId,
+    }
+    harness.history([second])
+    expect(harness.visible()).toBe('Waiting for delivery')
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-second', 11)
+    expect(harness.visible()).toBe('Waiting for delivery')
+    harness.history([
+      {
+        ...row(sessionId, 'external-first', 'Waiting for delivery'),
+        sourceMessageId: 'internal-first',
+        sourceRunId: runId,
+      },
+      second,
+    ])
+    expect(harness.visible()).toBe('')
   } finally {
     harness.dispatcher.dispose()
   }

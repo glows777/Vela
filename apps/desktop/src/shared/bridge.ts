@@ -122,6 +122,8 @@ export type Message = {
    * delivery receipt. The live commit and the history row match on this ID, never on text.
    */
   sourceMessageId?: string
+  /** Run that produced the linked assistant message. */
+  sourceRunId?: string
 }
 
 /**
