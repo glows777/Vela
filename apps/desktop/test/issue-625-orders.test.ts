@@ -796,10 +796,15 @@ test('(c) Lark: a commit claiming the tail during hydration never paints its ste
   }
 })
 
-test.each(['Status:', 'Status: complete'])(
-  '(b) Lark: pagination admits %s while its preview is still visible',
-  async (rowText) => {
-    const sessionId = 'lark-b2'
+test.each([
+  ['Status:', 'assistant at tail'],
+  ['Status: complete', 'assistant at tail'],
+  ['Status: complete', 'human in response'],
+  ['Status: complete', 'human outside response range'],
+])(
+  '(b) Lark: pagination admits %s with %s before commit ingress',
+  async (rowText, shape) => {
+    const sessionId = `lark-b2-${rowText}-${shape}`
     const runId = 'run-b2'
     const older: Message[] = [
       {
@@ -827,7 +832,20 @@ test.each(['Status:', 'Status: complete'])(
       sourceMessageId: 'internal-b2',
       sourceRunId: runId,
     }
-    const harness = larkHarness(sessionId, older)
+    const human: Message = {
+      id: 'external-later-b2',
+      sessionId,
+      role: 'user',
+      text: 'What about the next check?',
+      createdAt: '2026-12-07T00:00:03Z',
+    }
+    const shown =
+      shape === 'human outside response range' ? [...older, human] : older
+    const incoming = [answerRow, older[1]!]
+    if (shape === 'human in response') incoming.unshift(human)
+    const merged = [...older, answerRow]
+    if (shape !== 'assistant at tail') merged.push(human)
+    const harness = larkHarness(sessionId, shown)
     const projection = () => ({
       rows: harness
         .page()
@@ -836,11 +854,6 @@ test.each(['Status:', 'Status: complete'])(
       preview: harness.visible(),
     })
     try {
-      // Previous page: older rows only, already visible.
-      expect(harness.page().map((message) => message.id)).toEqual([
-        'external-u-b2',
-        'external-earlier-b2',
-      ])
       harness.stream({ type: 'run_started', sessionId, runId })
       harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
       await harness.dispatcher.enqueueDurable(sessionId, 18, async () => {})
@@ -852,9 +865,10 @@ test.each(['Status:', 'Status: complete'])(
       const error = await readLarkGroupHistory({
         project: { channel: 'lark', id: 'group-b2', sessionId },
         shown: harness.page,
-        fetchMessages: async () => ({ messages: [answerRow, older[1]!] }),
+        fetchMessages: async () => ({ messages: incoming }),
         onPage: (_id, messages) => {
           harness.history(messages)
+          expect(harness.page()).toEqual(merged)
           admissions.push(projection())
         },
       })
@@ -863,14 +877,6 @@ test.each(['Status:', 'Status: complete'])(
       for (const admission of admissions) {
         expect(admission).toEqual({ rows: [rowText], preview: '' })
       }
-      expect(
-        harness.page().map((message) => [message.id, message.sourceMessageId]),
-      ).toEqual([
-        ['external-u-b2', undefined],
-        ['external-earlier-b2', 'internal-earlier-b2'],
-        ['external-b2', 'internal-b2'],
-      ])
-      expect(projection()).toEqual({ rows: [rowText], preview: '' })
 
       if (rowText === 'Status: complete') {
         harness.dispatcher.enqueueDelta(
@@ -882,15 +888,95 @@ test.each(['Status:', 'Status: complete'])(
 
       // The commit lands and matches the same row by identity; still exactly one copy.
       await deliverLarkCommit(harness, sessionId, runId, 'internal-b2', 23)
-      harness.history([...older, answerRow])
       expect(projection()).toEqual({ rows: [rowText], preview: '' })
 
       // A fresh step repeating the words after the commit is still drawn immediately.
       harness.dispatcher.enqueueDelta(frame(sessionId, runId, 19, rowText))
       await harness.dispatcher.settle(sessionId)
       expect(projection()).toEqual({ rows: [rowText], preview: rowText })
-      harness.history([...older, answerRow])
+      harness.history(merged)
       expect(projection()).toEqual({ rows: [rowText], preview: rowText })
+    } finally {
+      harness.dispatcher.dispose()
+    }
+  },
+)
+
+test.each([
+  'older run',
+  'missing run ID',
+  'already visible',
+  'no receipt',
+  'pending commit',
+  'retired commit',
+])(
+  'a trailing human row preserves the live preview for %s',
+  async (control) => {
+    const sessionId = `lark-trailing-human-${control}`
+    const runId = 'current'
+    const candidate: Message = {
+      ...row(sessionId, 'candidate', 'Status: complete'),
+      createdAt: '2026-12-07T00:00:01Z',
+      sourceRunId:
+        control === 'older run'
+          ? 'prior'
+          : control === 'missing run ID'
+            ? undefined
+            : runId,
+      sourceMessageId:
+        control === 'no receipt' ? undefined : 'candidate-receipt',
+    }
+    const harness = larkHarness(
+      sessionId,
+      control === 'already visible' ? [candidate] : [],
+    )
+    try {
+      harness.stream({ type: 'run_started', sessionId, runId })
+      if (control === 'pending commit' || control === 'retired commit') {
+        await deliverLarkCommit(
+          harness,
+          sessionId,
+          runId,
+          'candidate-receipt',
+          9,
+        )
+        if (control === 'retired commit') {
+          harness.history([candidate])
+          harness.history([])
+        }
+      }
+      harness.dispatcher.enqueueDelta(frame(sessionId, runId, 10, 'Status:'))
+      await harness.dispatcher.settle(sessionId)
+      expect(harness.visible()).toBe('Status:')
+
+      // An earlier eligible assistant must never be selected past the last assistant.
+      const earlier = {
+        ...row(sessionId, 'earlier', 'Earlier reply'),
+        sourceRunId: runId,
+        sourceMessageId: 'earlier-receipt',
+      }
+      const human: Message = {
+        ...row(sessionId, 'later', 'Next question'),
+        role: 'user',
+        createdAt: '2026-12-07T00:00:02Z',
+      }
+      const previews: (string | undefined)[] = []
+      expect(
+        await readLarkGroupHistory({
+          project: { channel: 'lark', id: 'trailing-human', sessionId },
+          shown: harness.page,
+          fetchMessages: async () => ({
+            messages: [human, candidate, earlier],
+          }),
+          onPage: (_id, messages) => {
+            harness.history(messages)
+            previews.push(harness.visible())
+          },
+        }),
+      ).toBeUndefined()
+      expect(harness.page()).toEqual([earlier, candidate, human])
+      expect(previews.length).toBeGreaterThan(0)
+      for (const preview of previews) expect(preview).toBe('Status:')
     } finally {
       harness.dispatcher.dispose()
     }

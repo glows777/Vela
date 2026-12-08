@@ -632,7 +632,7 @@ function retirePendingCommit(
  * Retires the exact Lark live spans whose history rows just landed, keyed on the persisted
  * assistant message the row was delivered as. Returns the same record when nothing matched.
  *
- * A newly appended receipt for the active run can arrive before its commit frame. Hand off the
+ * A newly admitted receipt for the active run can arrive before its commit frame. Hand off the
  * open step at admission and keep earlier pending previews until their own receipts arrive.
  */
 export function retireCommittedLarkSpans(
@@ -654,16 +654,19 @@ export function retireCommittedLarkSpans(
   for (const commit of pending) {
     if (landed.has(commit.messageId)) state = retirePendingCommit(state, commit)
   }
-  // Both group and topic pages are chronological. Prepending history or re-reading the same
-  // external row cannot hand off an open step. A known commit retires above by its receipt ID.
-  const newest = messages.at(-1)
+  // Group and topic pages are chronological. Later human rows can follow the current reply
+  // in the merged page. Only the last assistant can hand off, and behind the tail it must
+  // explicitly identify the active run.
+  const tail = messages.at(-1)
+  const assistant = messages.findLast((message) => message.role === 'assistant')
   if (
-    newest?.role === 'assistant' &&
-    newest.sourceMessageId &&
-    (!newest.sourceRunId || newest.sourceRunId === state.runId) &&
-    !previousMessages.some((message) => message.id === newest.id) &&
-    !state.retiredCommits?.includes(newest.sourceMessageId) &&
-    !pending.some((commit) => commit.messageId === newest.sourceMessageId)
+    assistant?.sourceMessageId &&
+    (assistant.sourceRunId
+      ? assistant.sourceRunId === state.runId
+      : assistant === tail) &&
+    !previousMessages.some((message) => message.id === assistant.id) &&
+    !state.retiredCommits?.includes(assistant.sourceMessageId) &&
+    !pending.some((commit) => commit.messageId === assistant.sourceMessageId)
   ) {
     const remaining = state.pendingCommits ?? []
     const text = remaining.reduce(
@@ -676,7 +679,7 @@ export function retireCommittedLarkSpans(
     )
     state = {
       ...state,
-      awaitingCommitId: newest.sourceMessageId,
+      awaitingCommitId: assistant.sourceMessageId,
       text,
       thinking,
       thinkingActive: false,
