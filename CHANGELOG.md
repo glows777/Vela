@@ -6,6 +6,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Changed
 
+- Desktop now has independently versioned macOS and Linux downloads. Core, CLI, and Desktop each have their own CI workflow.
+
 - The terminal keeps failed tool calls inside their turn. Expand the turn to see the error output in context.
 
 ## [0.10.0] - 2026-12-08

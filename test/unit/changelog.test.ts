@@ -112,6 +112,21 @@ describe('changelog', () => {
     expect(() => releaseNotes(stamped, '0.2.0')).toThrow('no entries for 0.2.0')
   })
 
+  test('desktop notes resolve sibling and repository links from the tagged changelog', () => {
+    const notes =
+      '## [1.2.3]\n\n[Guide](./README.md) [SDK](../../docs/sdk.md#api)'
+    expect(
+      releaseNotes(
+        notes,
+        '1.2.3',
+        'desktop-v1.2.3',
+        'apps/desktop/CHANGELOG.md',
+      ),
+    ).toBe(
+      '[Guide](https://github.com/glows777/Vela/blob/desktop-v1.2.3/apps/desktop/README.md) [SDK](https://github.com/glows777/Vela/blob/desktop-v1.2.3/docs/sdk.md#api)',
+    )
+  })
+
   test('the repo changelog has release notes for the published version', async () => {
     const root = join(import.meta.dir, '../..')
     const changelog = await Bun.file(join(root, 'CHANGELOG.md')).text()

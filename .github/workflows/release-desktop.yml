@@ -1,0 +1,113 @@
+name: Release Desktop
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing Desktop tag (e.g. desktop-v0.10.1)'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-desktop-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: ubuntu-24.04
+            platform: linux-x64
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - name: Validate the Desktop tag and read its release notes
+        run: |
+          [[ "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          mkdir -p assets
+          bun scripts/release.ts --notes desktop > "$RUNNER_TEMP/desktop-notes.md"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.18.0
+      - run: bun install --frozen-lockfile
+      - run: bun run desktop:check
+      - run: bun run desktop:package
+      - name: Verify and archive the macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          bundle=apps/desktop/out/Vela-darwin-arm64
+          bun run desktop:verify --packaged "$bundle/Vela.app"
+          stage="$RUNNER_TEMP/dmg"
+          mv "$bundle" "$stage"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname Vela -srcfolder "$stage" -format UDZO "assets/Vela-${TAG#desktop-v}-macos-arm64.dmg"
+          hdiutil verify "assets/Vela-${TAG#desktop-v}-macos-arm64.dmg"
+          cp "$RUNNER_TEMP/desktop-notes.md" assets/notes.md
+      - uses: ./.github/actions/verify-linux-desktop
+        if: runner.os == 'Linux'
+      - name: Archive the verified Linux bundle
+        if: runner.os == 'Linux'
+        run: |
+          bundle=Vela-linux-x64
+          tar -C apps/desktop/out -czf "assets/Vela-${TAG#desktop-v}-linux-x64.tar.gz" "$bundle"
+          tar -tzf "assets/Vela-${TAG#desktop-v}-linux-x64.tar.gz" "$bundle/Vela"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  github-release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: assets
+      - name: Publish both Desktop downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=${TAG#desktop-v}
+          mac="assets/Vela-$version-macos-arm64.dmg"
+          linux="assets/Vela-$version-linux-x64.tar.gz"
+          test -s "$mac" && test -s "$linux" && test -s assets/notes.md || exit 1
+          if ! gh release view "$TAG" --json isDraft > release.json; then
+            flags=(--draft --verify-tag --latest=false)
+            if [[ "$version" == *-rc.* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" "${flags[@]}" --title "Vela Desktop $version" --notes-file assets/notes.md
+          elif [[ $(jq -r .isDraft release.json) == false ]]; then
+            gh release view "$TAG" --json assets | jq -e --arg mac "${mac##*/}" --arg linux "${linux##*/}" \
+              '[$mac, $linux] - [.assets[] | select(.state == "uploaded" and .size > 0) | .name] == []'
+            exit 0
+          fi
+          gh release upload "$TAG" "$mac" "$linux" --clobber
+          gh release edit "$TAG" --draft=false --latest=false

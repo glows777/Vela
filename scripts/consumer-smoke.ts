@@ -1,11 +1,6 @@
 /**
- * Consumer smoke test: use `@glows777/vela` the way an external project would.
- * Builds and packs the single published package, serving its tarball from a disposable local registry.
- * Installs into fresh, empty Node and Bun projects outside the workspace:
- * - Node project (npm install): strict NodeNext tsconfig (exactOptionalPropertyTypes etc.,
- *   no @types/bun) type-checks `@glows777/vela`, `@glows777/vela/extension-api`, and `@glows777/vela/testing`,
- *   then runs Runtime SDK, daemon IPC, MCP, image, extension-api, Lark fake transport, and CLI smoke under Node;
- * - Bun project (bun install): default `bun init` tsconfig, runs the same SDK smoke and CLI under Bun.
+ * Install @glows777/vela from a disposable registry in fresh Node and Bun projects.
+ * The default verifies both the SDK and the installed CLI. Component CI can select either suite.
  */
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -17,6 +12,9 @@ import { packWorkspaces } from './workspaces.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
 const tooling = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'))
+const component = process.argv[2] ?? 'all'
+if (!['all', 'core', 'cli'].includes(component))
+  throw new Error('Expected all, core or cli')
 const work = await mkdtemp(join(tmpdir(), 'vela-consumer-'))
 
 const IMAGE = (
@@ -861,7 +859,7 @@ try {
           private: true,
           type: 'module',
           dependencies: { [pkg.name]: pkg.version },
-          devDependencies,
+          devDependencies: component === 'cli' ? {} : devDependencies,
         }),
       )
       await writeFile(
@@ -881,6 +879,11 @@ try {
           ...process.env,
           BUN_INSTALL_CACHE_DIR: join(work, 'bun-cache'),
         })
+      if (component !== 'core') {
+        await cli(app, runtime, pkg.version)
+        if (runtime === 'node') await nodeDaemonSmoke(app)
+      }
+      if (component === 'cli') continue
       await $`./node_modules/.bin/tsc -p .`.cwd(app)
       if (pkg.name === '@glows777/vela' && runtime === 'node') {
         const distRoot = join(app, 'node_modules/@glows777/vela/dist')
@@ -919,12 +922,9 @@ try {
         }
       }
       await $`${runtime} smoke.ts`.cwd(app)
-      await cli(app, runtime, pkg.version)
-      if (pkg.name === '@glows777/vela' && runtime === 'node')
-        await nodeDaemonSmoke(app)
       console.log(`PASS ${pkg.name} on ${runtime}`)
     }
-  console.log('packed @glows777/vela consumer checks passed on Node and Bun')
+  console.log(`Packed ${component} consumer checks passed on Node and Bun`)
 } finally {
   registry.stop(true)
   await rm(work, { recursive: true, force: true })
