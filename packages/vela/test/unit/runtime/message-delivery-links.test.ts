@@ -3,6 +3,7 @@ import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
 import type { ChannelAdapter } from '../../../src/runtime/channels.ts'
 import {
   enrichChannelHistoryPage,
+  listRuntimeSessionMessages,
   type RuntimeMessageDelivery,
   type RuntimeMessagePage,
   recordDeliveryOnAssistantMessageInTx,
@@ -186,7 +187,22 @@ test('a valid assistant message keeps its other metadata when the delivery recei
   )
   const details = JSON.parse(row!.details_json) as Record<string, unknown>
   expect(details.clientMessageIds).toEqual(['client-1'])
-  expect(details.delivery).toMatchObject({ externalMessageId: 'om_valid' })
+  expect(details.delivery).toMatchObject({
+    externalMessageId: 'om_valid',
+    messageId: 'a-valid',
+  })
+
+  // The read path parses the new field; receipts written before it existed parse without it.
+  database.run(
+    `UPDATE sessions SET leaf_message_id = 'a-valid' WHERE id = 's-delivery'`,
+  )
+  const page = listRuntimeSessionMessages(database, {
+    sessionId: 's-delivery',
+  })
+  expect(page.messages[0]?.delivery).toMatchObject({
+    externalMessageId: 'om_valid',
+    messageId: 'a-valid',
+  })
 })
 
 test('exact delivery receipts bind each reply of one run to its own assistant message', () => {
@@ -226,6 +242,8 @@ test('exact delivery receipts bind each reply of one run to its own assistant me
     channelPage(['om_first', 'om_second']),
   )
   expect(page.messages[0]?.delivery?.externalMessageId).toBe('om_first')
+  // Receipts written before `messageId` existed are linked from the persisted message on read.
+  expect(page.messages[0]?.delivery?.messageId).toBe('a-first')
   expect(JSON.stringify(page.messages[0]?.content)).toContain('first answer')
   expect(JSON.stringify(page.messages[0]?.content)).not.toContain(
     'second answer',
@@ -272,6 +290,7 @@ test('legacy replies without receipts fall back one-to-one instead of mapping bo
     channelPage(['om_legacy_1', 'om_legacy_2']),
   )
   expect(page.messages[0]?.delivery?.externalMessageId).toBe('om_legacy_1')
+  expect(page.messages[0]?.delivery?.messageId).toBe('a-first')
   expect(JSON.stringify(page.messages[0]?.content)).toContain('legacy first')
   expect(JSON.stringify(page.messages[0]?.content)).not.toContain(
     'legacy second',
@@ -391,6 +410,8 @@ test('a delayed reply binds its receipt to the assistant message recorded on its
     'om_question',
   )
   expect(detailsOf('a-question').delivery?.outboxId).toBe('o-question')
+  expect(detailsOf('a-question').delivery?.messageId).toBe('a-question')
   expect(detailsOf('a-answer').delivery?.externalMessageId).toBe('om_answer')
   expect(detailsOf('a-answer').delivery?.outboxId).toBe('o-answer')
+  expect(detailsOf('a-answer').delivery?.messageId).toBe('a-answer')
 })
