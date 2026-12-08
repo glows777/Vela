@@ -177,7 +177,7 @@ Use `sessions.list({ projectId, includeArchived: true })` for all project thread
 
 Read a session's messages with `await runtime.sessions.messages({ sessionId, limit: 20 })`. Pass the returned `nextCursor` as `cursor` to fetch the next page.
 
-Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)` or a channel host submission. They are persisted with the message, deduplicated in input order, and survive reconnect and restart, so a client can reconcile an optimistic send strictly by ID. Batched inputs merged into one turn keep every token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`).
+Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)` or a channel host submission. They are persisted with the message, deduplicated in input order, and survive reconnect and restart, so a client can reconcile an optimistic send strictly by ID. Batched inputs merged into one turn keep every token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`). The receipt's optional `messageId` names the persisted assistant message the delivery belongs to; it is filled at write time and on connected channel history rows, so a client can link an external row to its internal message without comparing text. Receipts written before the field existed parse unchanged without it.
 
 ### Session tree
 
