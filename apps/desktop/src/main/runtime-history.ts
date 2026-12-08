@@ -28,7 +28,29 @@ export type BridgedMessage = {
   senderId?: string
   display?: boolean
   clientMessageIds?: string[]
+  details?: unknown
   createdAt: string
+}
+
+/**
+ * Strips internal `[Background note]` paragraphs merged into a human turn, preferring
+ * `details.dreamHumanText` when recorded by the driver and never erasing a purely literal message.
+ */
+function visibleUserMessageText(text: string, details?: unknown): string {
+  if (!/(?:^|\n\n)\[Background note\] /.test(text)) return text
+  if (typeof details === 'object' && details !== null) {
+    const dreamHumanText = (details as { dreamHumanText?: unknown })
+      .dreamHumanText
+    if (typeof dreamHumanText === 'string' && dreamHumanText.trim()) {
+      return dreamHumanText
+    }
+  }
+  const visible = text
+    .split('\n\n')
+    .filter((block) => !block.startsWith('[Background note] '))
+    .join('\n\n')
+    .trim()
+  return visible || text
 }
 
 export function toDesktopMessage(
@@ -38,15 +60,14 @@ export function toDesktopMessage(
   if (msg.role === 'tool' || !msg.role) return undefined
   if (msg.role === 'system' && msg.display !== true) return undefined
   if (msg.kind === 'custom_message' && msg.display !== true) return undefined
+  const text =
+    msg.role === 'user'
+      ? visibleUserMessageText(msg.text, msg.details)
+      : msg.text
   const thinking =
     msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
   const tools = msg.role === 'assistant' ? extractToolCalls(msg.content) : []
-  if (
-    !msg.text &&
-    !thinking &&
-    tools.length === 0 &&
-    msg.role === 'assistant'
-  ) {
+  if (!text && !thinking && tools.length === 0 && msg.role === 'assistant') {
     return undefined
   }
   const persistedIds = msg.clientMessageIds?.filter(
@@ -61,7 +82,7 @@ export function toDesktopMessage(
     id: msg.id,
     sessionId: msg.sessionId,
     role: msg.role,
-    text: msg.text,
+    text,
     createdAt: msg.createdAt,
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),

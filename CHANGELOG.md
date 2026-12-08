@@ -25,6 +25,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- **Desktop v0.10.0 acceptance fixes: three-column titlebar alignment, approved tool status updates, and clean Coordinator user bubbles.** Rendered `ProjectPage` and `QuickChatPage` headers inside the center column alongside the right drawer so Sidebar, HeaderBar, and `Threads`/`Inspector`/`Sessions` headers align flush on the top `48px` rule; marked `waiting_human` `run_finished` events as `suspended` so approving a paused tool updates its live/committed card from `pending` to `done` without restarting; and stripped merged internal `[Background note]` lines from user message mapping in `runtime-history.ts` and `runtime-events.ts`. ([#684](https://github.com/glows777/Vela/issues/684))
+
 - **Core `v0.10.0` IPC, blob ownership, steering correlation, and `wait_for_input` reply fixes.** Accepted `clientMessageId` and `attachments` on daemon IPC `channels.submit` (`daemon/protocol.ts`), stopped `ingestChannelMessageInRuntime` from deleting caller-owned or unbound blobs on validation failure or duplicate `dedupeKey`, persisted `clientMessageIds` and `externalMessageIds` on committed steered inbox messages (`commitSteeredInboxInTx`), and stored `msg.rawText` instead of formatted group context in `wait_for_input` `decision_reason`.
 
 - **Desktop Local Project ready-card `AGENTS.md` checklist refresh after saving instructions.** Saving `AGENTS.md` in `Project Settings › Instructions` now refreshes the renderer project snapshot (`refreshProjects`), so an unused Main session ready-card checklist updates immediately from `No AGENTS.md yet` to `AGENTS.md found` without restarting or switching views. ([#709](https://github.com/glows777/Vela/issues/709))

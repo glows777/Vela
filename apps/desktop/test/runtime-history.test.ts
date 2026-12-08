@@ -955,3 +955,51 @@ test('probeLocalProjectChecks detects directory, nested/worktree git repo, and A
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('toDesktopMessage strips internal [Background note] blocks merged into Coordinator turns', () => {
+  const cleanPrompt = 'Call bash with printf VELA_APPROVAL_684'
+  const mergedText = [
+    '[Background note] Session "t1" finished: COLOR-CONFIRMED',
+    '[Background note] Session "t1" finished: PANEL-OK',
+    cleanPrompt,
+  ].join('\n\n')
+
+  const liveMapped = toDesktopMessage({
+    id: 'm-live',
+    sessionId: 'hub-1',
+    runId: 'run-1',
+    kind: 'message',
+    role: 'user',
+    text: mergedText,
+    content: mergedText,
+    createdAt: '2026-12-08T00:00:00.000Z',
+  })
+  expect(liveMapped?.text).toBe(cleanPrompt)
+
+  const historyMapped = toDesktopMessage({
+    id: 'm-hist',
+    sessionId: 'hub-1',
+    runId: 'run-1',
+    kind: 'message',
+    role: 'user',
+    text: mergedText,
+    content: mergedText,
+    details: { dreamHumanText: cleanPrompt },
+    createdAt: '2026-12-08T00:00:00.000Z',
+  })
+  expect(historyMapped?.text).toBe(cleanPrompt)
+
+  const literalOnly = toDesktopMessage({
+    id: 'm-literal',
+    sessionId: 'hub-1',
+    runId: 'run-2',
+    kind: 'message',
+    role: 'user',
+    text: '[Background note] What does this prefix mean?',
+    content: '[Background note] What does this prefix mean?',
+    createdAt: '2026-12-08T00:00:01.000Z',
+  })
+  expect(literalOnly?.text).toBe(
+    '[Background note] What does this prefix mean?',
+  )
+})

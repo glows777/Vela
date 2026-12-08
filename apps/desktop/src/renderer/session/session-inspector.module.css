@@ -18,6 +18,7 @@
   height: var(--vela-header-height);
   padding: 0 10px 0 14px;
   border-bottom: 1px solid var(--vela-line);
+  -webkit-app-region: drag;
 }
 
 .title {
@@ -38,6 +39,7 @@
   border-radius: var(--vela-radius-control);
   background: transparent;
   color: var(--vela-muted);
+  -webkit-app-region: no-drag;
 }
 
 .closeBtn:hover {

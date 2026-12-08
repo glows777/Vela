@@ -335,7 +335,7 @@ export function publishDesktopRuntimeEvent(params: {
         typeof event.message === 'object' && event.message !== null
           ? (event.message as {
               clientMessageIds?: unknown
-              details?: { clientMessageIds?: unknown }
+              details?: { clientMessageIds?: unknown; dreamHumanText?: unknown }
             })
           : undefined
       const rawPersistedIds =
@@ -355,6 +355,7 @@ export function publishDesktopRuntimeEvent(params: {
         content: event.message.content,
         display: event.display,
         ...(persistedIds.length > 0 ? { clientMessageIds: persistedIds } : {}),
+        ...(msgMeta?.details !== undefined ? { details: msgMeta.details } : {}),
         createdAt: event.timestamp,
       })
       if (visiblePreview) {
@@ -363,7 +364,7 @@ export function publishDesktopRuntimeEvent(params: {
             ? clientIdTracker.consumeForUserMessage(
                 event.sessionId,
                 event.runId,
-                msgText,
+                visiblePreview.text,
                 event.messageId,
               )
             : []
@@ -421,7 +422,7 @@ export function publishDesktopRuntimeEvent(params: {
         })
       })
     }
-    if (event.type === 'run_finished') {
+    if (event.type === 'run_finished' && event.status !== 'waiting_human') {
       clientIdTracker.onRunFinished(event.runId)
     }
     if (event.type === 'auto_retry_start') {

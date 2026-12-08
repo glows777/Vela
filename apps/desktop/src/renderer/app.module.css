@@ -1,6 +1,7 @@
 .app {
   display: grid;
   grid-template-columns: var(--vela-sidebar-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
   background: var(--vela-white);
