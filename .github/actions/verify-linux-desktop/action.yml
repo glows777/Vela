@@ -1,0 +1,12 @@
+name: Verify packaged Linux Desktop
+description: Launch the packaged x64 application on Ubuntu under Xvfb.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VELA_DESKTOP_CI_NO_SANDBOX: '1'
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2t64 ripgrep fd-find
+        xvfb-run -a bun run desktop:verify --packaged apps/desktop/out/Vela-linux-x64

@@ -5510,6 +5510,13 @@ async function restartJourney() {
   }
 }
 
+// Playwright translates chromiumSandbox=false into --no-sandbox on Linux.
+const packagedSandbox = !(
+  process.platform === 'linux' &&
+  process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.VELA_DESKTOP_CI_NO_SANDBOX === '1'
+)
+
 async function packagedLarkProject(executablePath: string) {
   const agentDir = resolve(scratch, 'packaged-lark-data')
   const chatId = 'oc_packaged'
@@ -5520,6 +5527,7 @@ async function packagedLarkProject(executablePath: string) {
   )
   const app = await _electron.launch({
     executablePath,
+    chromiumSandbox: packagedSandbox,
     args: [`--user-data-dir=${resolve(scratch, 'packaged-lark-profile')}`],
     env: { ...env, VELA_DIR: agentDir },
     timeout: 30_000,
@@ -5565,6 +5573,7 @@ async function packaged(appPath: string) {
   const fakeDockerSocket = resolve(scratch, 'verify-docker-unavailable.sock')
   const app = await _electron.launch({
     executablePath,
+    chromiumSandbox: packagedSandbox,
     args: [`--user-data-dir=${profile}`],
     env: {
       ...env,

@@ -20,6 +20,8 @@ test('PR and main push filters select the affected CI workflows and each can be 
     ['test/e2e/setup-wizard.test.ts', ['CI CLI']],
     ['packages/vela/test/unit/daemon/server.test.ts', ['CI Core']],
     ['packages/vela/src/daemon/server.ts', all],
+    ['CONTRIBUTING.md', ['CI Core']],
+    ['.github/actions/verify-linux-desktop/action.yml', ['CI Desktop']],
     ['bun.lock', all],
   ]
   for (const workflow of workflows)

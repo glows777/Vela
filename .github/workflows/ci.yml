@@ -25,6 +25,7 @@ on:
       - '*.json'
       - 'bun.lock'
       - 'README.md'
+      - 'CONTRIBUTING.md'
       - 'LICENSE'
       - 'CHANGELOG.md'
       - '.github/workflows/ci.yml'

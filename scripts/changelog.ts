@@ -144,6 +144,7 @@ export function releaseNotes(
   changelog: string,
   version: string,
   tag = `v${version}`,
+  changelogPath = 'CHANGELOG.md',
 ): string {
   const parsed = parseVersion(version)
   // A candidate publishes the unreleased entries, so it leaves the deferred ones out, exactly as the
@@ -154,9 +155,9 @@ export function releaseNotes(
       : sectionBody(changelog, `## [${version}]`)
   if (!body) throw new Error(`CHANGELOG.md has no entries for ${version}`)
   return body.replace(
-    /\]\((?![a-z][a-z0-9+.-]*:|#)([^)\s]+)\)/gi,
+    /\]\((?![a-z][a-z0-9+.-]*:|#|\/)([^)\s]+)\)/gi,
     (_, path: string) =>
-      `](${REPO_URL}/blob/${tag}/${path.replace(/^\.?\//, '')})`,
+      `](${new URL(path, `${REPO_URL}/blob/${tag}/${changelogPath}`).href})`,
   )
 }
 

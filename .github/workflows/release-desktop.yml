@@ -64,13 +64,12 @@ jobs:
           hdiutil create -volname Vela -srcfolder "$stage" -format UDZO "assets/Vela-${TAG#desktop-v}-macos-arm64.dmg"
           hdiutil verify "assets/Vela-${TAG#desktop-v}-macos-arm64.dmg"
           cp "$RUNNER_TEMP/desktop-notes.md" assets/notes.md
-      - name: Verify and archive the Linux bundle
+      - uses: ./.github/actions/verify-linux-desktop
+        if: runner.os == 'Linux'
+      - name: Archive the verified Linux bundle
         if: runner.os == 'Linux'
         run: |
           bundle=Vela-linux-x64
-          sudo apt-get update
-          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2t64 ripgrep fd-find
-          xvfb-run -a bun run desktop:verify --packaged "apps/desktop/out/$bundle"
           tar -C apps/desktop/out -czf "assets/Vela-${TAG#desktop-v}-linux-x64.tar.gz" "$bundle"
           tar -tzf "assets/Vela-${TAG#desktop-v}-linux-x64.tar.gz" "$bundle/Vela"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

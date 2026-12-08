@@ -61,7 +61,7 @@ async function main() {
     const tag = `${prefix}${version}`
     const commit = await taggedCommit(tag)
     if (command === '--notes') {
-      console.log(releaseNotes(notes, version, tag))
+      console.log(releaseNotes(notes, version, tag, changelog))
       return
     }
     if (component === 'desktop')
