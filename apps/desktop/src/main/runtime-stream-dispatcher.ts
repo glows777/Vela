@@ -25,6 +25,12 @@ export type SessionStreamDispatcher = {
   /** The boundary captured at live ingress for the commit observed last on this run. */
   commitDeltaSeq: (sessionId: string, runId: string) => number | undefined
   /**
+   * The boundary captured at live ingress for one specific commit event. Two commits of the same
+   * run can reach ingress before the first is dispatched, so the frame being published must use its
+   * own event's boundary, not the run's latest.
+   */
+  commitBoundary: (sessionId: string, eventSeq: number) => number | undefined
+  /**
    * Marks a commit's boundary as delivered to the page. Hydration only discards snapshots covered
    * by delivered commits, so a commit still queued cannot hide the step it belongs to.
    */
@@ -342,6 +348,8 @@ export function createSessionStreamDispatcher(deps: {
       if (eventSeq === undefined) return undefined
       return commitSeqByEvent.get(keyOf(sessionId, eventSeq))
     },
+    commitBoundary: (sessionId, eventSeq) =>
+      commitSeqByEvent.get(keyOf(sessionId, eventSeq)),
     noteCommitDelivered: (sessionId, runId, eventSeq) => {
       const watermark = commitSeqByEvent.get(keyOf(sessionId, eventSeq))
       if (watermark === undefined) return

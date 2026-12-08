@@ -343,9 +343,9 @@ export async function startHost(options?: {
                   ? {
                       // The boundary captured at live ingress for this commit event; the Lark
                       // reducer drops late fragments at or below it.
-                      commitDeltaSeq: dispatcher.commitDeltaSeq(
+                      commitDeltaSeq: dispatcher.commitBoundary(
                         event.sessionId,
-                        event.runId,
+                        event.seq,
                       ),
                     }
                   : {}),

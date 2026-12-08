@@ -318,7 +318,7 @@ async function deliverLarkCommit(
         messageId,
         message: { role: 'assistant', content: answer },
       },
-      { deltaSeq: harness.dispatcher.commitDeltaSeq(sessionId, runId) },
+      { deltaSeq: harness.dispatcher.commitBoundary(sessionId, eventSeq) },
     )
     if (frame) harness.stream(frame)
     harness.dispatcher.noteCommitDelivered(sessionId, runId, eventSeq)
@@ -608,6 +608,87 @@ test('(g) Lark reconnect: an empty buffer replays nothing and a fresh step is vi
     harness.dispatcher.enqueueDelta(frame(sessionId, runId, 6, answer))
     await harness.dispatcher.enqueueDurable(sessionId, 7, async () => {})
     expect(harness.visible()).toBe(answer)
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(d) Lark: two commits queued at ingress keep their own boundaries', async () => {
+  const sessionId = 'lark-d4'
+  const runId = 'run-d4'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 1, 'Step A'))
+    await harness.dispatcher.settle(sessionId)
+
+    // Both commits reach ingress before either is dispatched: A covers cursor 1, B covers 2.
+    harness.dispatcher.noteCommitIngress(sessionId, runId, 20)
+    harness.dispatcher.reserveDurable(sessionId, 20)
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 2, 'Step B'))
+    harness.dispatcher.noteCommitIngress(sessionId, runId, 21)
+    harness.dispatcher.reserveDurable(sessionId, 21)
+
+    const publishCommit = async (eventSeq: number, messageId: string) => {
+      await harness.dispatcher.enqueueDurable(sessionId, eventSeq, async () => {
+        const commit = mapStreamRuntimeEvent(
+          {
+            seq: eventSeq,
+            sessionId,
+            runId,
+            projectId: null,
+            timestamp: '2026-12-07T00:00:00.000Z',
+            type: 'message_committed',
+            messageId,
+            message: { role: 'assistant', content: '' },
+          },
+          {
+            deltaSeq: harness.dispatcher.commitBoundary(sessionId, eventSeq),
+          },
+        )
+        if (commit) harness.stream(commit)
+        harness.dispatcher.noteCommitDelivered(sessionId, runId, eventSeq)
+      })
+    }
+    await publishCommit(20, 'internal-d4a')
+    await publishCommit(21, 'internal-d4b')
+    await harness.dispatcher.settle(sessionId)
+
+    // A's frame must cover only cursor 1, so B's queued delta is drawn: both steps are on screen
+    // until their rows retire them one by one.
+    expect(harness.visible()).toBe('Step A\n\nStep B')
+
+    harness.history([
+      {
+        id: 'external-d4a',
+        sessionId,
+        role: 'assistant',
+        text: 'Step A',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d4a',
+      },
+    ])
+    expect(harness.visible()).toBe('Step B')
+
+    harness.history([
+      {
+        id: 'external-d4a',
+        sessionId,
+        role: 'assistant',
+        text: 'Step A',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d4a',
+      },
+      {
+        id: 'external-d4b',
+        sessionId,
+        role: 'assistant',
+        text: 'Step B',
+        createdAt: '2026-12-07T00:00:02Z',
+        sourceMessageId: 'internal-d4b',
+      },
+    ])
+    expect(harness.visible()).toBe('')
   } finally {
     harness.dispatcher.dispose()
   }
