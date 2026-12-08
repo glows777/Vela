@@ -140,7 +140,12 @@ export function releaseChangelog(
 }
 
 /** Relative links in release notes do not resolve on a GitHub release page. */
-export function releaseNotes(changelog: string, version: string): string {
+export function releaseNotes(
+  changelog: string,
+  version: string,
+  tag = `v${version}`,
+  changelogPath = 'CHANGELOG.md',
+): string {
   const parsed = parseVersion(version)
   // A candidate publishes the unreleased entries, so it leaves the deferred ones out, exactly as the
   // final release of the same content would.
@@ -150,9 +155,9 @@ export function releaseNotes(changelog: string, version: string): string {
       : sectionBody(changelog, `## [${version}]`)
   if (!body) throw new Error(`CHANGELOG.md has no entries for ${version}`)
   return body.replace(
-    /\]\((?![a-z][a-z0-9+.-]*:|#)([^)\s]+)\)/gi,
+    /\]\((?![a-z][a-z0-9+.-]*:|#|\/)([^)\s]+)\)/gi,
     (_, path: string) =>
-      `](${REPO_URL}/blob/v${version}/${path.replace(/^\.?\//, '')})`,
+      `](${new URL(path, `${REPO_URL}/blob/${tag}/${changelogPath}`).href})`,
   )
 }
 

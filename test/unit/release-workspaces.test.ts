@@ -128,34 +128,106 @@ test('release preparation installs Bun before running the workspace status comma
   ).toBe(true)
 })
 
-test('desktop package version matches root and published workspace lockstep without joining npm WORKSPACE_ORDER', async () => {
-  const { resolve } = await import('node:path')
-  const {
-    WORKSPACE_ORDER,
-    DESKTOP_MANIFEST_RELATIVE_PATH,
-    readWorkspaces,
-    readDesktopPackage,
-    bumpManifestVersion,
-  } = await import('../../scripts/workspaces.ts')
-  const rootDir = resolve(import.meta.dir, '../..')
-  const rootPkg = await Bun.file(resolve(rootDir, 'package.json')).json()
-  const workspaces = await readWorkspaces(rootDir)
-  const desktop = await readDesktopPackage(rootDir)
+test('the npm release runs both component checks and Desktop releases use their own version and notes', async () => {
+  const { cp, mkdir, mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { $ } = await import('bun')
+  const dir = await mkdtemp(join(tmpdir(), 'vela-release-test-'))
+  const repo = join(dir, 'repo')
+  const run = new $.Shell().cwd(repo)
+  try {
+    await mkdir(repo)
+    await run`git init -q -b main`
+    await run`git config user.name 'Release Test'`
+    await run`git config user.email release@example.org`
+    await run`git config commit.gpgsign false`
+    await run`git config tag.gpgsign false`
+    for (const file of ['release.ts', 'changelog.ts', 'workspaces.ts']) {
+      await cp(
+        join(import.meta.dir, '../../scripts', file),
+        join(repo, 'scripts', file),
+      )
+    }
+    const manifest = (name: string, version: string) =>
+      JSON.stringify({ name, version }, null, 2)
+    const scripts = Object.fromEntries(
+      ['desktop:check', 'core:check', 'cli:check'].map((name) => [
+        name,
+        `echo ${name} >> checks.log`,
+      ]),
+    )
+    await Bun.write(
+      join(repo, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'fixture',
+          version: '1.0.0',
+          workspaces: ['apps/*', 'packages/*'],
+          scripts,
+        },
+        null,
+        2,
+      ),
+    )
+    await Bun.write(join(repo, '.gitignore'), 'node_modules/\nchecks.log\n')
+    await Bun.write(
+      join(repo, 'apps/desktop/package.json'),
+      manifest('desktop', '2.0.0'),
+    )
+    await Bun.write(
+      join(repo, 'packages/vela/package.json'),
+      manifest('vela', '1.0.0'),
+    )
+    const desktopNotes = '## [Unreleased]\n\n- Download the app.\n'
+    const npmNotes = '## [Unreleased]\n\n- Use the SDK.\n'
+    await Bun.write(join(repo, 'apps/desktop/CHANGELOG.md'), desktopNotes)
+    await Bun.write(join(repo, 'CHANGELOG.md'), npmNotes)
+    await run`bun install --lockfile-only --ignore-scripts`.quiet()
+    await run`git add .`
+    await run`git commit -qm fixture`
+    await run`git init --bare -q ${join(dir, 'origin.git')}`
+    await run`git remote add origin ${join(dir, 'origin.git')}`
+    await run`git push -qu origin main`
 
-  expect(WORKSPACE_ORDER).toEqual(['vela'])
-  expect(DESKTOP_MANIFEST_RELATIVE_PATH).toBe('apps/desktop/package.json')
-  expect(desktop.version).toBe(rootPkg.version)
-  expect(desktop.version).toBe(workspaces[0]!.version)
+    await run`bun scripts/release.ts desktop patch`.quiet()
+    const desktopTag = 'desktop-v2.0.1'
+    const desktopVersion = await Bun.file(
+      join(repo, 'apps/desktop/package.json'),
+    ).json()
+    expect(desktopVersion.version).toBe('2.0.1')
+    expect(await Bun.file(join(repo, 'CHANGELOG.md')).text()).toBe(npmNotes)
+    expect(
+      (await run`git diff HEAD^ -- package.json packages/vela`.text()).trim(),
+    ).toBe('')
+    expect(
+      (
+        await run`env TAG=${desktopTag} bun scripts/release.ts --notes desktop`.text()
+      ).trim(),
+    ).toBe('- Download the app.')
 
-  const bumped = bumpManifestVersion(desktop.text, desktop.version, '0.10.0')
-  expect(JSON.parse(bumped).version).toBe('0.10.0')
-  expect(() => bumpManifestVersion(desktop.text, '0.0.0', '0.10.0')).toThrow(
-    'does not match expected 0.0.0',
-  )
-
-  const releaseScript = await Bun.file(
-    resolve(rootDir, 'scripts/release.ts'),
-  ).text()
-  expect(releaseScript).toContain('DESKTOP_MANIFEST_RELATIVE_PATH')
-  expect(releaseScript).toContain('readDesktopPackage')
-})
+    await run`bun scripts/release.ts patch`.quiet()
+    expect(await Bun.file(join(repo, 'checks.log')).text()).toBe(
+      'desktop:check\ncore:check\ncli:check\n',
+    )
+    const npmVersion = await Bun.file(
+      join(repo, 'packages/vela/package.json'),
+    ).json()
+    expect(npmVersion.version).toBe('1.0.1')
+    expect((await run`git diff HEAD^ -- apps`.text()).trim()).toBe('')
+    const tags = await run`git ls-remote --tags --refs origin`.text()
+    expect(tags).toContain('refs/tags/v1.0.1')
+    expect(tags.trim().split('\n')).toHaveLength(2)
+    expect(tags).toContain(`refs/tags/${desktopTag}`)
+    const stale =
+      await run`env TAG=${desktopTag} bun scripts/release.ts --notes desktop`
+        .quiet()
+        .nothrow()
+    expect(stale.exitCode).not.toBe(0)
+    expect(stale.stderr.toString()).toContain(
+      'checkout is not the tagged release commit',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 30_000)

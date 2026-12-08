@@ -5510,6 +5510,25 @@ async function restartJourney() {
   }
 }
 
+// Playwright translates chromiumSandbox=false into --no-sandbox on Linux.
+const packagedSandbox = !(
+  process.platform === 'linux' &&
+  process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.VELA_DESKTOP_CI_NO_SANDBOX === '1'
+)
+
+/** On Linux the packaged process can exit before Playwright closes its browser context. */
+async function closePackagedApp(app: ElectronApplication) {
+  const child = app.process()
+  const exited = new Promise<void>((done, reject) => {
+    child.once('exit', (code, signal) => {
+      if (code === 0) done()
+      else reject(new Error(`Packaged Electron exited with ${signal ?? code}`))
+    })
+  })
+  await Promise.race([app.close(), exited])
+}
+
 async function packagedLarkProject(executablePath: string) {
   const agentDir = resolve(scratch, 'packaged-lark-data')
   const chatId = 'oc_packaged'
@@ -5520,12 +5539,14 @@ async function packagedLarkProject(executablePath: string) {
   )
   const app = await _electron.launch({
     executablePath,
+    chromiumSandbox: packagedSandbox,
     args: [`--user-data-dir=${resolve(scratch, 'packaged-lark-profile')}`],
     env: { ...env, VELA_DIR: agentDir },
     timeout: 30_000,
   })
   try {
-    const page = await app.firstWindow()
+    const page = await app.firstWindow({ timeout: 30_000 })
+    page.setDefaultTimeout(30_000)
     watch(page)
     await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
     const observed = await page.evaluate(async () => ({
@@ -5546,7 +5567,7 @@ async function packagedLarkProject(executablePath: string) {
       'The packaged host lists the configured Lark project with no credentials.',
     )
   } finally {
-    await app.close()
+    await closePackagedApp(app)
     await stopDaemon({ agentDir }).catch(() => {})
   }
 }
@@ -5565,6 +5586,7 @@ async function packaged(appPath: string) {
   const fakeDockerSocket = resolve(scratch, 'verify-docker-unavailable.sock')
   const app = await _electron.launch({
     executablePath,
+    chromiumSandbox: packagedSandbox,
     args: [`--user-data-dir=${profile}`],
     env: {
       ...env,
@@ -5573,7 +5595,8 @@ async function packaged(appPath: string) {
     timeout: 30_000,
   })
   try {
-    const page = await app.firstWindow()
+    const page = await app.firstWindow({ timeout: 30_000 })
+    page.setDefaultTimeout(30_000)
     watch(page)
     await page.waitForLoadState('networkidle')
     await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
@@ -5803,7 +5826,7 @@ async function packaged(appPath: string) {
       'Packaged app launches with scratch home/data/profile, isolated renderer, minimum window, system themes, bundled licenses, and no specimen.',
     )
   } finally {
-    await app.close()
+    await closePackagedApp(app)
     await stopDaemon({ agentDir: data }).catch(() => {})
   }
 }

@@ -1,0 +1,55 @@
+name: CI CLI
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+  pull_request:
+    paths: &paths
+      - 'packages/vela/src/**'
+      - 'packages/vela/package.json'
+      - 'packages/vela/tsconfig*.json'
+      - 'packages/vela/test/unit/cli/**'
+      - 'test/e2e/cli.test.ts'
+      - 'test/e2e/commands.test.ts'
+      - 'test/e2e/tui*.test.ts'
+      - 'test/e2e/*setup*.test.ts'
+      - 'test/support/**'
+      - 'test/fixtures/**'
+      - 'docs/cli.md'
+      - 'scripts/build*.ts'
+      - 'scripts/workspaces.ts'
+      - 'scripts/component-tests.ts'
+      - 'scripts/consumer-smoke.ts'
+      - 'scripts/release.ts'
+      - 'scripts/changelog.ts'
+      - '*.json'
+      - 'bun.lock'
+      - '.github/workflows/ci-cli.yml'
+      - '.github/workflows/release.yml'
+      - '.github/actions/setup/**'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: sudo apt-get install -y ripgrep fd-find
+      - run: bun run cli:check

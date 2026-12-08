@@ -19,6 +19,10 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 - [Sessions and context](sessions.md): continuing sessions, queued messages and compaction.
 - [Upgrading to v0.9](upgrading.md): unified `config.json`, tool renames, and removed v0.8 options.
 
+## Run Vela Desktop
+
+Choose a `desktop-v…` release. On an Apple Silicon Mac, open the `.dmg` and drag Vela into Applications. On x64 Linux, extract the `.tar.gz` and run `Vela` from the extracted directory. [GitHub Releases](https://github.com/glows777/Vela/releases)
+
 ## Automate or embed Vela
 
 - [JSON mode](json.md) streams the events of one run as JSON lines.

@@ -18,6 +18,7 @@ test('single published package @glows777/vela and private desktop workspace use 
     await readFile(`${root}/packages/vela/package.json`, 'utf8'),
   )
   expect(pkg.name).toBe('@glows777/vela')
+  expect(pkg.bin?.vela).toBe('dist/cli/main.js')
   expect(pkg.version).toBe(manifest.version)
   for (const [subpath, conditions] of Object.entries(pkg.exports) as [
     string,
