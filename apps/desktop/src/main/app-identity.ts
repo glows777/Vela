@@ -1,0 +1,123 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { app, Menu, type MenuItemConstructorOptions, shell } from 'electron'
+import type { AppInfo } from '../shared/bridge.ts'
+import {
+  APP_IDENTITY,
+  type AppMenuAction,
+  type AppMenuDescriptor,
+  buildAppInfo,
+  buildApplicationMenuDescriptors,
+  formatAboutCredits,
+} from './app-identity-model.ts'
+
+/** Validates that a URL is HTTP/HTTPS and opens it in the OS browser. */
+export async function openExternalHttpUrl(rawUrl: unknown): Promise<void> {
+  const url =
+    typeof rawUrl === 'string' && URL.canParse(rawUrl)
+      ? new URL(rawUrl)
+      : undefined
+  if (url?.protocol !== 'https:' && url?.protocol !== 'http:') {
+    throw new Error('Only HTTP and HTTPS links can be opened')
+  }
+  await shell.openExternal(url.href)
+}
+
+/** Resolves desktop application version, SDK version, and runtime info. */
+export function getAppInfo(): AppInfo {
+  const buildAppVersion =
+    typeof __VELA_APP_VERSION__ === 'string' ? __VELA_APP_VERSION__ : undefined
+  const buildSdkVersion =
+    typeof __VELA_SDK_VERSION__ === 'string' ? __VELA_SDK_VERSION__ : undefined
+  const version = app.isPackaged
+    ? app.getVersion()
+    : (buildAppVersion ?? app.getVersion())
+  return buildAppInfo({
+    version,
+    sdkVersion: buildSdkVersion ?? version,
+    versions: process.versions,
+    platform: process.platform,
+    arch: process.arch,
+  })
+}
+
+/** Resolves the PNG app icon path across packaged resources and dev builds. */
+export function resolveAppIconPath(mainDir: string): string | undefined {
+  const candidates = [
+    ...(app.isPackaged ? [path.join(process.resourcesPath, 'icon.png')] : []),
+    path.resolve(mainDir, '../../src/assets/icon.png'),
+    path.resolve(mainDir, '../../../src/assets/icon.png'),
+  ]
+  return candidates.find((candidate) => existsSync(candidate))
+}
+
+function toElectronMenuTemplate(
+  descriptors: AppMenuDescriptor[],
+  onAction: (action: AppMenuAction) => void,
+): MenuItemConstructorOptions[] {
+  return descriptors.map((item): MenuItemConstructorOptions => {
+    if (item.type === 'separator') {
+      return { type: 'separator' }
+    }
+    const { action } = item
+    return {
+      ...(item.label !== undefined ? { label: item.label } : {}),
+      ...(item.role !== undefined ? { role: item.role } : {}),
+      ...(item.accelerator !== undefined
+        ? { accelerator: item.accelerator }
+        : {}),
+      ...(action ? { click: () => onAction(action) } : {}),
+      ...(item.submenu
+        ? { submenu: toElectronMenuTemplate(item.submenu, onAction) }
+        : {}),
+    }
+  })
+}
+
+/** Installs app name, native About panel metadata, dev Dock icon, and OS menu. */
+export function configureAppIdentity(options: {
+  mainDir: string
+  onOpenSettings: (section?: 'general' | 'about') => void
+}): void {
+  const info = getAppInfo()
+  const iconPath = resolveAppIconPath(options.mainDir)
+
+  app.setName(info.name)
+  app.setAboutPanelOptions({
+    applicationName: info.name,
+    applicationVersion: info.version,
+    version: '',
+    copyright: info.copyright,
+    credits: formatAboutCredits(info),
+    website: info.homepage,
+    ...(iconPath ? { iconPath } : {}),
+  })
+
+  if (process.platform === 'darwin' && !app.isPackaged && iconPath) {
+    app.dock?.setIcon(iconPath)
+  }
+
+  const handleAction = (action: AppMenuAction) => {
+    switch (action) {
+      case 'open_settings':
+        options.onOpenSettings('general')
+        break
+      case 'open_about':
+        options.onOpenSettings('about')
+        break
+      case 'open_website':
+        void openExternalHttpUrl(APP_IDENTITY.homepage).catch(() => {})
+        break
+      case 'open_repository':
+        void openExternalHttpUrl(APP_IDENTITY.repository).catch(() => {})
+        break
+    }
+  }
+
+  const descriptors = buildApplicationMenuDescriptors(process.platform, {
+    isDev: !app.isPackaged,
+  })
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(toElectronMenuTemplate(descriptors, handleAction)),
+  )
+}

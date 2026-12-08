@@ -24,6 +24,18 @@
     {
       "path": "src/assets/vela-icon-180.png",
       "source": "https://github.com/glows777/vela-website/blob/1996214dd255652ebec5a97b24071e0c3fdad55a/public/assets/vela-icon-180.png"
+    },
+    {
+      "path": "src/assets/icon.icns",
+      "source": "Derived from https://github.com/glows777/vela-website/blob/1996214dd255652ebec5a97b24071e0c3fdad55a/public/assets/vela-hero.webp (macOS squircle app icon with warm paper and #c2efcf mint disc)"
+    },
+    {
+      "path": "src/assets/icon.png",
+      "source": "Derived from https://github.com/glows777/vela-website/blob/1996214dd255652ebec5a97b24071e0c3fdad55a/public/assets/vela-hero.webp (512x512 RGBA app icon)"
+    },
+    {
+      "path": "src/assets/icon.ico",
+      "source": "Derived from https://github.com/glows777/vela-website/blob/1996214dd255652ebec5a97b24071e0c3fdad55a/public/assets/vela-hero.webp (multi-size Windows ICO)"
     }
   ]
 }

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, nativeTheme, screen, session } from 'electron'
 import tokens from '../../design/tokens.json'
 import { EVENT, type ThemePreference } from '../shared/bridge.ts'
+import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
@@ -45,6 +46,7 @@ const createWindow = (
 ) => {
   const theme = resolveTheme(preferredTheme)
   const isMac = process.platform === 'darwin'
+  const iconPath = isMac ? undefined : resolveAppIconPath(mainDir)
   const prefs = loadPreferences(hostController?.userDataDir)
   const bounds = resolveWindowBounds(
     prefs.windowBounds,
@@ -57,6 +59,7 @@ const createWindow = (
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     backgroundColor: canvas[theme],
+    ...(iconPath ? { icon: iconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
@@ -187,6 +190,22 @@ void app.whenReady().then(async () => {
     }
   })
   createWindow(hostError, hostController?.initialTheme())
+  configureAppIdentity({
+    mainDir,
+    onOpenSettings: (section) => {
+      const win = showOrCreateMainWindow(hostError)
+      const send = () => {
+        if (!win.isDestroyed()) {
+          win.webContents.send(EVENT, { type: 'open_settings', section })
+        }
+      }
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', send)
+      } else {
+        send()
+      }
+    },
+  })
   app.on('activate', () => {
     showOrCreateMainWindow(hostError)
   })

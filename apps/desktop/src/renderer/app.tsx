@@ -36,6 +36,7 @@ import {
   SettingsPage,
   type SettingsSection,
 } from './settings/settings-page.tsx'
+import { useSettingsMenuEvent } from './settings/use-settings-menu-event.ts'
 import { FirstRun } from './setup/first-run.tsx'
 import {
   createSession,
@@ -317,6 +318,7 @@ export function App() {
     },
     [navigate],
   )
+  useSettingsMenuEvent(openSettingsSection)
 
   const openModelsSettings = useCallback(
     () => openSettingsSection('models'),

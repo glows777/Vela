@@ -18,6 +18,7 @@ import {
   type SettingsState,
   type ThemePreference,
 } from '../shared/bridge.ts'
+import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { showNativeContextMenu } from './context-menu.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import {
@@ -212,6 +213,7 @@ export async function startHost(options?: {
       pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
       workspacePreferences: prefs.workspacePreferences ?? {},
       homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
+      appInfo: getAppInfo(),
     }
   }
 
@@ -665,17 +667,8 @@ export async function startHost(options?: {
         }
         case 'messages':
           return fetchDesktopMessages(rt, request.input, clientIdTracker)
-        case 'openMessageLink': {
-          const url =
-            typeof request.url === 'string' && URL.canParse(request.url)
-              ? new URL(request.url)
-              : undefined
-          if (url?.protocol !== 'https:' && url?.protocol !== 'http:') {
-            throw new Error('Only HTTP and HTTPS links can be opened')
-          }
-          await shell.openExternal(url.href)
-          return
-        }
+        case 'openMessageLink':
+          return openExternalHttpUrl(request.url)
         case 'copyMessageCode':
           if (typeof request.text !== 'string') {
             throw new Error('Code to copy must be text')

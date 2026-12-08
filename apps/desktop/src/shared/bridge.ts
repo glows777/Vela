@@ -1,5 +1,6 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 import type {
+  AppInfo,
   HostAssetCatalog,
   MemoryLintReport,
   MemoryNote,
@@ -219,6 +220,8 @@ export type SettingsState = {
   workspacePreferences: Record<string, WorkspacePreference>
   /** Verified home directory for formatting local paths in the renderer. */
   homeDir?: string
+  /** Desktop application version, links, and runtime metadata. */
+  appInfo?: AppInfo
   lark: {
     appId: string
     appSecretSaved: boolean
@@ -400,6 +403,7 @@ export type Event =
   | { type: 'stream'; channel: string; value: StreamEvent }
   | { type: 'system_theme_changed' }
   | { type: 'settings'; value: SettingsState }
+  | { type: 'open_settings'; section?: 'general' | 'about' }
   | { type: 'navigate_session'; sessionId: string; channel?: string }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
 

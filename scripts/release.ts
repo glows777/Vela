@@ -10,8 +10,11 @@ import {
   unreleasedEntries,
 } from './changelog.ts'
 import {
+  bumpManifestVersion,
+  DESKTOP_MANIFEST_RELATIVE_PATH,
   packWorkspaces,
   publishMissing,
+  readDesktopPackage,
   readWorkspaces,
   registryVersion,
 } from './workspaces.ts'
@@ -25,10 +28,15 @@ function fail(message: string): never {
 }
 async function taggedRelease() {
   const packages = await readWorkspaces(ROOT)
+  const desktop = await readDesktopPackage(ROOT)
   const root = JSON.parse(await readFile(PACKAGE, 'utf8'))
   const version = packages[0]!.version
-  if (version !== root.version || process.env.TAG !== `v${version}`)
-    fail('tag, root and package versions must match')
+  if (
+    version !== root.version ||
+    desktop.version !== version ||
+    process.env.TAG !== `v${version}`
+  )
+    fail('tag, root, desktop and package versions must match')
   const commit = (await $`git rev-parse HEAD`.quiet().text()).trim()
   const tagged = (
     await $`git rev-parse ${process.env.TAG + '^{commit}'}`.quiet().text()
@@ -87,8 +95,9 @@ async function main() {
   const pkgText = await readFile(PACKAGE, 'utf8')
   const current = JSON.parse(pkgText).version as string
   const packages = await readWorkspaces(ROOT)
-  if (packages[0]!.version !== current)
-    fail('root and package versions must match')
+  const desktop = await readDesktopPackage(ROOT)
+  if (packages[0]!.version !== current || desktop.version !== current)
+    fail('root, desktop and package versions must match')
   const version = nextVersion(current, target)
   const tag = `v${version}`
   if ((await $`git tag --list ${tag}`.text()).trim())
@@ -97,9 +106,10 @@ async function main() {
   if (!unreleasedEntries(changelog))
     fail(`CHANGELOG.md has nothing under ${UNRELEASED}`)
   console.log(`Releasing ${current} -> ${version}`)
+  await writeFile(PACKAGE, bumpManifestVersion(pkgText, current, version))
   await writeFile(
-    PACKAGE,
-    pkgText.replace(`"version": "${current}"`, `"version": "${version}"`),
+    desktop.path,
+    bumpManifestVersion(desktop.text, current, version),
   )
   for (const pkg of packages)
     await writeFile(
@@ -120,6 +130,7 @@ async function main() {
   await $`bun run smoke:consumer`
   const files = [
     'package.json',
+    DESKTOP_MANIFEST_RELATIVE_PATH,
     'bun.lock',
     ...packages.map((p) => join(p.dir, 'package.json')),
     ...(released !== changelog ? ['CHANGELOG.md'] : []),

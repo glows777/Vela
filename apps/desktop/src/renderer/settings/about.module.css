@@ -1,0 +1,109 @@
+.hero {
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-4);
+  padding: 18px 20px;
+}
+
+.icon {
+  width: 64px;
+  height: 64px;
+  flex: none;
+  display: block;
+}
+
+.heroText {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.heroTitleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.appName {
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-lg);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-heading);
+}
+
+.versionBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-mint);
+  color: var(--vela-on-mint);
+  font-family: var(--vela-family-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tagline {
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-md);
+}
+
+.legal {
+  margin: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+
+.sectionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-3);
+  margin: 4px 0 0;
+  padding-top: var(--vela-space-3);
+  border-top: 1px solid var(--vela-line);
+}
+
+.sectionBar .groupLabelClean {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-label);
+  font-weight: 700;
+  letter-spacing: var(--vela-tracking-label);
+  text-transform: uppercase;
+}
+
+.runtimeRows {
+  margin: 0;
+}
+
+.runtimeRow {
+  display: grid;
+  grid-template-columns: minmax(120px, 160px) minmax(0, 1fr);
+  gap: var(--vela-space-4);
+  align-items: baseline;
+  padding: 10px 16px;
+}
+
+.runtimeRow + .runtimeRow {
+  border-top: 1px solid var(--vela-rule-list);
+}
+
+.runtimeLabel {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
+}
+
+.runtimeValue {
+  margin: 0;
+  color: var(--vela-ink);
+  font-family: var(--vela-family-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
