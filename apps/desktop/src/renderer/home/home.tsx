@@ -147,14 +147,26 @@ export function Home({
       : QUICK_PICK
   const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
   const isLarkTarget = project?.channel === 'lark'
+  const workspacePrefs = snapshot.settings?.workspacePreferences
+  const workspaceDefaultModel = pickedWorkspaceCwd
+    ? (workspacePrefs?.[normalizeWorkspacePath(pickedWorkspaceCwd)]
+        ?.defaultModel ?? workspacePrefs?.[pickedWorkspaceCwd]?.defaultModel)
+    : undefined
   const localDefaultModel =
     project?.channel === 'local'
       ? (project.defaultModel ?? undefined)
+      : workspaceDefaultModel
+  const localDefaultThinking =
+    project?.channel === 'local'
+      ? (project.defaultThinkingLevel ?? undefined)
       : undefined
   const effectiveModel =
     pendingModel ?? localDefaultModel ?? snapshot.settings?.model
   const effectiveThinking =
-    pendingThinking ?? snapshot.settings?.thinkingLevel ?? 'medium'
+    pendingThinking ??
+    localDefaultThinking ??
+    snapshot.settings?.thinkingLevel ??
+    'medium'
 
   if (!snapshot.ready) return <div className={styles.page} aria-busy="true" />
 

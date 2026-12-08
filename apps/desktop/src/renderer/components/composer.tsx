@@ -207,12 +207,17 @@ export function Composer({
     )
   }
 
-  const runTextOrCommand = async (rawBody: string) => {
+  const runTextOrCommand = async (
+    rawBody: string,
+    options?: { clearInput?: boolean },
+  ) => {
     const body = rawBody.trim()
     const pendingFiles = attachments
     if (!body && pendingFiles.length === 0) return
     if (body.startsWith('/') && onSlashCommand) {
-      write('')
+      if (options?.clearInput !== false) {
+        write('')
+      }
       setSlashForcedOpen(false)
       const res = await onSlashCommand(body)
       if (res.handled) {
@@ -233,7 +238,9 @@ export function Composer({
       requestAnimationFrame(() => field.current?.focus())
       return
     }
-    void runTextOrCommand(`/${item.name}`)
+    void runTextOrCommand(`/${item.name}`, {
+      clearInput: text.trim().startsWith('/'),
+    })
   }
 
   const pickFiles = () => {
@@ -306,9 +313,6 @@ export function Composer({
     if (!slashCommands?.length) return
     setSlashForcedOpen((open) => {
       const next = !open
-      if (next && !text.startsWith('/')) {
-        write('/')
-      }
       requestAnimationFrame(() => field.current?.focus())
       return next
     })
