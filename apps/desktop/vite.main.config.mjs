@@ -5,14 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
 const require = createRequire(import.meta.url)
+const desktopDir = dirname(fileURLToPath(import.meta.url))
+const velaDesktopVersion = JSON.parse(
+  readFileSync(join(desktopDir, 'package.json'), 'utf8'),
+).version
 const velaSdkVersion = JSON.parse(
-  readFileSync(
-    join(
-      dirname(fileURLToPath(import.meta.url)),
-      '../../packages/vela/package.json',
-    ),
-    'utf8',
-  ),
+  readFileSync(join(desktopDir, '../../packages/vela/package.json'), 'utf8'),
 ).version
 const photonWasm = join(
   dirname(require.resolve('@silvia-odwyer/photon-node')),
@@ -21,6 +19,7 @@ const photonWasm = join(
 
 export default defineConfig({
   define: {
+    __VELA_APP_VERSION__: JSON.stringify(velaDesktopVersion),
     __VELA_SDK_VERSION__: JSON.stringify(velaSdkVersion),
   },
   plugins: [

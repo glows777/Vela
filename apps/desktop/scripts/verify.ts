@@ -3540,6 +3540,21 @@ async function firstRunJourney() {
     await page.getByText(dir).first().waitFor()
     await themes(page, 'journey-6-settings-logs')
 
+    await sections.getByRole('button', { name: 'About' }).click()
+    await page.getByRole('heading', { name: 'About', exact: true }).waitFor()
+    const desktopManifest = JSON.parse(
+      await readFile(resolve(root, 'package.json'), 'utf8'),
+    ) as { version: string }
+    assert.notEqual(desktopManifest.version, '0.0.0')
+    await page
+      .getByText(`v${desktopManifest.version}`, { exact: true })
+      .waitFor()
+    await page.getByText('https://velab.si', { exact: true }).waitFor()
+    await page.getByText(/MIT License/).waitFor()
+    await page.getByRole('button', { name: 'Copy diagnostics' }).click()
+    await page.getByRole('button', { name: '✓ Copied' }).waitFor()
+    await themes(page, 'journey-6-settings-about')
+
     await sections.getByRole('button', { name: 'Models' }).click()
     await page.getByRole('heading', { name: 'Models', exact: true }).waitFor()
 
@@ -5398,6 +5413,65 @@ async function packaged(appPath: string) {
       (await stat(resolve(resources, 'docs/sdk.md'))).isFile(),
       'Packaged app ships Vela docs directory in Resources',
     )
+    const desktopManifest = JSON.parse(
+      await readFile(resolve(root, 'package.json'), 'utf8'),
+    ) as { version: string }
+    assert.notEqual(
+      desktopManifest.version,
+      '0.0.0',
+      'Packaged desktop version must not be 0.0.0',
+    )
+    assert.equal(
+      await app.evaluate(({ app }) => app.getVersion()),
+      desktopManifest.version,
+      'Packaged Electron app.getVersion() must match apps/desktop/package.json',
+    )
+    if (process.platform === 'darwin') {
+      const plistText = await readFile(
+        resolve(appRoot, 'Contents/Info.plist'),
+        'utf8',
+      )
+      const plistString = (key: string): string | undefined => {
+        const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const match = new RegExp(
+          `<key>${escaped}</key>\\s*<string>([^<]*)</string>`,
+        ).exec(plistText)
+        return match?.[1]
+      }
+      assert.equal(
+        plistString('CFBundleShortVersionString'),
+        desktopManifest.version,
+        'Info.plist CFBundleShortVersionString must match desktop package version',
+      )
+      assert(
+        plistString('NSHumanReadableCopyright')?.includes('glows777'),
+        'Info.plist NSHumanReadableCopyright must include glows777',
+      )
+      const bundleIconFile = plistString('CFBundleIconFile')
+      assert(
+        typeof bundleIconFile === 'string' && bundleIconFile.length > 0,
+        'Info.plist must define CFBundleIconFile',
+      )
+      const iconFileName = bundleIconFile.endsWith('.icns')
+        ? bundleIconFile
+        : `${bundleIconFile}.icns`
+      const icnsStats = await stat(resolve(resources, iconFileName))
+      assert(icnsStats.isFile() && icnsStats.size > 0, `${iconFileName} exists`)
+      const [packagedIcns, sourceIcns] = await Promise.all([
+        readFile(resolve(resources, iconFileName)),
+        readFile(resolve(root, 'src/assets/icon.icns')),
+      ])
+      assert.equal(
+        Buffer.compare(packagedIcns, sourceIcns),
+        0,
+        `${iconFileName} must match src/assets/icon.icns`,
+      )
+      const pngStats = await stat(resolve(resources, 'icon.png'))
+      assert(
+        pngStats.isFile() && pngStats.size > 0,
+        'Resources/icon.png exists',
+      )
+    }
     const packagedRuntime = await connectRuntime({
       agentDir: data,
       autoStart: false,

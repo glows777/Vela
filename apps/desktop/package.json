@@ -1,11 +1,17 @@
 {
   "name": "@vela/desktop",
   "productName": "Vela",
-  "version": "0.0.0",
-  "description": "Vela desktop foundation",
+  "version": "0.9.4",
+  "description": "An AI coworker for your group chat.",
   "private": true,
   "license": "MIT",
-  "author": "Vela contributors",
+  "author": "glows777",
+  "homepage": "https://velab.si",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/glows777/Vela.git",
+    "directory": "apps/desktop"
+  },
   "main": ".vite/build/main.mjs",
   "scripts": {
     "dev": "bun run sdk:build && electron-forge start",

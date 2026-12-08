@@ -1,0 +1,203 @@
+import type { AppInfo } from '../shared/bridge.ts'
+
+export const APP_IDENTITY = {
+  name: 'Vela',
+  description: 'An AI coworker for your group chat.',
+  copyright: 'Copyright © 2026 glows777',
+  license: 'MIT',
+  homepage: 'https://velab.si',
+  repository: 'https://github.com/glows777/Vela',
+} as const
+
+export type AppMenuAction =
+  | 'open_settings'
+  | 'open_about'
+  | 'open_website'
+  | 'open_repository'
+
+type AppMenuRole =
+  | 'about'
+  | 'services'
+  | 'hide'
+  | 'hideOthers'
+  | 'unhide'
+  | 'quit'
+  | 'undo'
+  | 'redo'
+  | 'cut'
+  | 'copy'
+  | 'paste'
+  | 'selectAll'
+  | 'reload'
+  | 'forceReload'
+  | 'toggleDevTools'
+  | 'resetZoom'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'togglefullscreen'
+  | 'minimize'
+  | 'zoom'
+  | 'close'
+  | 'front'
+
+export type AppMenuDescriptor =
+  | { type: 'separator' }
+  | {
+      type?: 'normal'
+      label?: string
+      role?: AppMenuRole
+      accelerator?: string
+      action?: AppMenuAction
+      submenu?: AppMenuDescriptor[]
+    }
+
+function normalizeVersion(value: string | undefined, fallback: string): string {
+  const trimmed = value?.trim()
+  return trimmed && trimmed.length > 0 ? trimmed : fallback
+}
+
+/** Builds serializable app version, brand, and runtime metadata. */
+export function buildAppInfo(input: {
+  version?: string
+  sdkVersion?: string
+  versions: {
+    electron?: string
+    chrome?: string
+    node?: string
+  }
+  platform: string
+  arch: string
+}): AppInfo {
+  const version = normalizeVersion(input.version, '0.0.0')
+  const sdkVersion = normalizeVersion(input.sdkVersion, version)
+  return {
+    name: APP_IDENTITY.name,
+    version,
+    sdkVersion,
+    description: APP_IDENTITY.description,
+    copyright: APP_IDENTITY.copyright,
+    license: APP_IDENTITY.license,
+    homepage: APP_IDENTITY.homepage,
+    repository: APP_IDENTITY.repository,
+    electron: normalizeVersion(input.versions.electron, 'unknown'),
+    chrome: normalizeVersion(input.versions.chrome, 'unknown'),
+    node: normalizeVersion(input.versions.node, 'unknown'),
+    platform: input.platform,
+    arch: input.arch,
+  }
+}
+
+/** Formats concise credits text for the native OS About dialog. */
+export function formatAboutCredits(info: AppInfo): string {
+  return [
+    info.description,
+    `${info.license} License · ${info.homepage}`,
+    `Electron ${info.electron} · Node ${info.node}`,
+  ].join('\n')
+}
+
+/** Builds the platform-aware native application menu descriptor tree. */
+export function buildApplicationMenuDescriptors(
+  platform: NodeJS.Platform,
+  options: { isDev: boolean },
+): AppMenuDescriptor[] {
+  const isMac = platform === 'darwin'
+  const leadingMenus: AppMenuDescriptor[] = isMac
+    ? [
+        {
+          label: APP_IDENTITY.name,
+          submenu: [
+            { label: `About ${APP_IDENTITY.name}`, role: 'about' },
+            { type: 'separator' },
+            {
+              label: 'Settings…',
+              accelerator: 'CommandOrControl+,',
+              action: 'open_settings',
+            },
+            { type: 'separator' },
+            { label: 'Services', role: 'services' },
+            { type: 'separator' },
+            { label: `Hide ${APP_IDENTITY.name}`, role: 'hide' },
+            { label: 'Hide Others', role: 'hideOthers' },
+            { label: 'Show All', role: 'unhide' },
+            { type: 'separator' },
+            { label: `Quit ${APP_IDENTITY.name}`, role: 'quit' },
+          ],
+        },
+        {
+          label: 'File',
+          submenu: [{ role: 'close' }],
+        },
+      ]
+    : [
+        {
+          label: 'File',
+          submenu: [
+            {
+              label: 'Settings…',
+              accelerator: 'CommandOrControl+,',
+              action: 'open_settings',
+            },
+            { type: 'separator' },
+            { label: 'Quit', role: 'quit' },
+          ],
+        },
+      ]
+
+  const editMenu: AppMenuDescriptor = {
+    label: 'Edit',
+    submenu: [
+      { role: 'undo' },
+      { role: 'redo' },
+      { type: 'separator' },
+      { role: 'cut' },
+      { role: 'copy' },
+      { role: 'paste' },
+      { role: 'selectAll' },
+    ],
+  }
+
+  const viewSubmenu: AppMenuDescriptor[] = [
+    ...(options.isDev
+      ? ([
+          { role: 'reload' },
+          { role: 'forceReload' },
+          { role: 'toggleDevTools' },
+          { type: 'separator' },
+        ] satisfies AppMenuDescriptor[])
+      : []),
+    { role: 'resetZoom' },
+    { role: 'zoomIn' },
+    { role: 'zoomOut' },
+    { type: 'separator' },
+    { role: 'togglefullscreen' },
+  ]
+
+  const windowSubmenu: AppMenuDescriptor[] = isMac
+    ? [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { role: 'front' },
+      ]
+    : [{ role: 'minimize' }, { role: 'close' }]
+
+  const helpSubmenu: AppMenuDescriptor[] = [
+    { label: 'Vela Website', action: 'open_website' },
+    { label: 'GitHub Repository', action: 'open_repository' },
+    ...(isMac
+      ? []
+      : ([
+          { type: 'separator' },
+          { label: `About ${APP_IDENTITY.name}`, action: 'open_about' },
+        ] satisfies AppMenuDescriptor[])),
+  ]
+
+  return [
+    ...leadingMenus,
+    editMenu,
+    { label: 'View', submenu: viewSubmenu },
+    { label: 'Window', submenu: windowSubmenu },
+    { label: 'Help', submenu: helpSubmenu },
+  ]
+}
