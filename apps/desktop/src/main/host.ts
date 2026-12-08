@@ -19,6 +19,10 @@ import {
   type ThemePreference,
 } from '../shared/bridge.ts'
 import { showNativeContextMenu } from './context-menu.ts'
+import {
+  createHydratedSenderTracker,
+  createTargetStreamPublisher,
+} from './hydrated-senders.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import {
   loadPreferences,
@@ -117,7 +121,7 @@ export async function startHost(options?: {
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
   let activeDispatcher: SessionStreamDispatcher | undefined
   let activeDispatcherRt: VelaRuntime | undefined
-  let hydratedSenders = new WeakSet<WebContents>()
+  const hydratedSenders = createHydratedSenderTracker<WebContents>()
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let trayHost: DesktopTrayHost | undefined
   let disposed = false
@@ -152,7 +156,7 @@ export async function startHost(options?: {
     activeDispatcher?.dispose()
     activeDispatcher = undefined
     activeDispatcherRt = undefined
-    hydratedSenders = new WeakSet()
+    hydratedSenders.reset()
     for (const timer of retryTimersBySession.values()) {
       clearTimeout(timer)
     }
@@ -162,6 +166,7 @@ export async function startHost(options?: {
   let hydrateRunningStreams = async (
     _rt: VelaRuntime,
     _targetSender?: WebContents,
+    _targetToken?: number,
   ) => {}
   let refreshTray = async (_rt?: VelaRuntime) => {}
   let markTrayDisconnected = () => {}
@@ -191,6 +196,7 @@ export async function startHost(options?: {
   hydrateRunningStreams = async (
     rt: VelaRuntime,
     targetSender?: WebContents,
+    targetToken?: number,
   ) => {
     if (
       disposed ||
@@ -202,24 +208,14 @@ export async function startHost(options?: {
     }
     const dispatcher = activeDispatcher
     const publishTo = targetSender
-      ? {
-          target: (ev: Event) => {
-            if (!disposed && !targetSender.isDestroyed()) {
-              targetSender.send(EVENT, ev)
-            }
-          },
-          others: (ev: Event) => {
-            if (disposed) return
-            for (const window of BrowserWindow.getAllWindows()) {
-              if (
-                !window.isDestroyed() &&
-                window.webContents !== targetSender
-              ) {
-                window.webContents.send(EVENT, ev)
-              }
-            }
-          },
-        }
+      ? createTargetStreamPublisher<Event, WebContents>({
+          channel: EVENT,
+          targetSender,
+          targetToken,
+          isDisposed: () => disposed,
+          isCurrent: hydratedSenders.isCurrent,
+          getAllWindows: () => BrowserWindow.getAllWindows(),
+        })
       : undefined
     const all = await rt.sessions
       .list({ includeArchived: false })
@@ -539,10 +535,10 @@ export async function startHost(options?: {
           ]
         }
         case 'settings': {
+          const token = hydratedSenders.capture(sender)
           const state = withPreferences(await rt.settings.get())
-          if (sender && !hydratedSenders.has(sender)) {
-            hydratedSenders.add(sender)
-            void hydrateRunningStreams(rt, sender).catch(() => {})
+          if (sender && hydratedSenders.claim(sender, token)) {
+            void hydrateRunningStreams(rt, sender, token).catch(() => {})
           }
           return state
         }
@@ -763,6 +759,7 @@ export async function startHost(options?: {
       trayHost?.dispose()
       notificationsController.dispose()
       ipcMain.removeHandler(REQUEST)
+      hydratedSenders.dispose()
       clearTimersAndCache()
       await eventCatchUp.drain().catch(() => {})
     }
