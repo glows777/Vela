@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   extractToolCalls,
   mapStreamDeltaEvent,
+  mapStreamRuntimeEvent,
 } from '../src/main/runtime-stream.ts'
 import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import {
@@ -23,6 +24,7 @@ import {
   initialSnapshot,
   type LiveFailure,
   mergeSessionMessages,
+  reconcileLarkMessagesSnapshot,
   reconcileLocalMessages,
   type Snapshot,
 } from '../src/renderer/store-state.ts'
@@ -313,6 +315,67 @@ test('a replayed Local run draws the active buffered step, then streams the next
     role: 'assistant',
   })
   expect(visibleStream(streams, 'local-2', messages['local-2']!)?.text).toBe('')
+})
+
+test('a Lark commit frame drops late fragments at or below its delta cursor', () => {
+  let streams: Record<string, LiveStreamState> = {}
+  let messages: Record<string, Message[]> = {}
+  const apply = (event: Parameters<typeof applyStreamEvent>[0]['event']) => {
+    ;({ streams, messages } = applyStreamEvent({
+      streams,
+      messages,
+      channel: 'lark',
+      event,
+    }))
+  }
+
+  apply({ type: 'run_started', sessionId: 'lark-d', runId: 'run-d' })
+  apply({
+    type: 'text_delta',
+    sessionId: 'lark-d',
+    runId: 'run-d',
+    seq: 17,
+    delta: 'Status:',
+  })
+  const commit = mapStreamRuntimeEvent(
+    {
+      seq: 23,
+      sessionId: 'lark-d',
+      runId: 'run-d',
+      projectId: null,
+      timestamp: '2026-12-07T00:00:00.000Z',
+      type: 'message_committed',
+      messageId: 'm-17',
+      message: { role: 'assistant', content: 'Status:' },
+    },
+    { deltaSeq: 17 },
+  )
+  expect(
+    commit?.type === 'message_committed' ? commit.deltaSeq : undefined,
+  ).toBe(17)
+  if (commit) apply(commit)
+
+  // The frame is a replay of the step the commit just closed: the preview stays as it was.
+  apply({
+    type: 'text_delta',
+    sessionId: 'lark-d',
+    runId: 'run-d',
+    seq: 17,
+    delta: 'Status:',
+  })
+  expect(visibleStream(streams, 'lark-d', [])?.text).toBe('Status:')
+
+  // A frame past the cursor belongs to the next step and is drawn.
+  apply({
+    type: 'text_delta',
+    sessionId: 'lark-d',
+    runId: 'run-d',
+    seq: 18,
+    delta: 'Status: all checks passed.',
+  })
+  expect(visibleStream(streams, 'lark-d', [])?.text).toBe(
+    'Status:\n\nStatus: all checks passed.',
+  )
 })
 
 test('applyStreamEvent handles live thinking, text deltas, committed local step handoff, and stale runId isolation', () => {
@@ -871,48 +934,141 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   )
   expect(suffixPreserved['lark-g']?.text).toBe('passed')
 
-  // A Lark group is the one place the view still compares against the committed messages: the
-  // commit keeps the step's text until a read strips it, so between the two the answer would draw
-  // twice (PR #619). An exact duplicate is hidden; a fresh step that only opens with those words is
-  // not touched.
-  const larkCommitted = [
-    {
-      id: 'lk-a1',
-      sessionId: 'lark-1',
-      role: 'assistant' as const,
-      text: 'Status:',
-      createdAt: '2026-11-29T10:00:06.000Z',
-    },
-  ]
-  const larkStream = {
-    'lark-1': {
-      channel: 'lark' as const,
-      runId: 'r-lark',
-      text: 'Status:',
-      thinking: '',
-      thinkingActive: false,
-      tools: [],
+  // A Lark commit keeps the step's text as a preview until its history row lands (#619). The row
+  // carries the persisted assistant message ID, so the preview retires by identity: only the step
+  // that committed disappears, and a fresh step repeating those words stays visible.
+  const larkSessionId = 'lark-1'
+  const larkRunId = 'r-lark'
+  const larkCommit = (messageId: string) =>
+    applyStreamEvent({
+      streams: larkSnapshot.streams,
+      messages: larkSnapshot.messages,
+      channel: 'lark',
+      event: {
+        type: 'message_committed' as const,
+        sessionId: larkSessionId,
+        runId: larkRunId,
+        messageId,
+        role: 'assistant' as const,
+      },
+    })
+  let larkSnapshot: Snapshot = {
+    ...initialSnapshot,
+    streams: {
+      [larkSessionId]: {
+        channel: 'lark',
+        runId: larkRunId,
+        text: 'Status:',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
     },
   }
-  expect(visibleStream(larkStream, 'lark-1', larkCommitted)?.text).toBe('')
+  larkSnapshot = {
+    ...larkSnapshot,
+    ...larkCommit('persisted-a1'),
+  }
+  // The preview stays until the row lands, so the answer never flickers away.
+  expect(visibleStream(larkSnapshot.streams, larkSessionId, [])?.text).toBe(
+    'Status:',
+  )
+  larkSnapshot = {
+    ...larkSnapshot,
+    ...reconcileLarkMessagesSnapshot(larkSnapshot, larkSessionId, [
+      {
+        id: 'lk-u1',
+        sessionId: larkSessionId,
+        role: 'user',
+        text: 'Check?',
+        createdAt: '2026-11-29T10:00:05.000Z',
+      },
+      {
+        id: 'lk-a1',
+        sessionId: larkSessionId,
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-11-29T10:00:06.000Z',
+        sourceMessageId: 'persisted-a1',
+      },
+    ]),
+  }
+  // The exact committed span is retired in the same publish that admits the row (#619), and the
+  // next step repeating the same words is drawn immediately.
+  expect(
+    visibleStream(
+      larkSnapshot.streams,
+      larkSessionId,
+      larkSnapshot.messages[larkSessionId]!,
+    )?.text,
+  ).toBe('')
+  larkSnapshot = {
+    ...larkSnapshot,
+    ...applyStreamEvent({
+      streams: larkSnapshot.streams,
+      messages: larkSnapshot.messages,
+      channel: 'lark',
+      event: {
+        type: 'text_delta',
+        sessionId: larkSessionId,
+        runId: larkRunId,
+        seq: 18,
+        delta: 'Status:',
+      },
+    }),
+  }
+  expect(
+    visibleStream(
+      larkSnapshot.streams,
+      larkSessionId,
+      larkSnapshot.messages[larkSessionId]!,
+    )?.text,
+  ).toBe('Status:')
+
+  // A history refresh containing a modern row never text-trims a fresh step with the same words.
+  const modernRefresh = reconcileLarkMessagesSnapshot(
+    {
+      ...initialSnapshot,
+      streams: {
+        'lark-2': {
+          channel: 'lark',
+          runId: 'r-lark-2',
+          text: 'Status:',
+          thinking: '',
+          thinkingActive: false,
+          tools: [],
+        },
+      },
+    },
+    'lark-2',
+    [
+      {
+        id: 'lk-a2',
+        sessionId: 'lark-2',
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-11-29T10:00:07.000Z',
+        sourceMessageId: 'persisted-a2',
+      },
+    ],
+  )
+  expect(modernRefresh.streams['lark-2']?.text).toBe('Status:')
+
+  // A Local run never consults messages: its buffer only ever holds text that has not committed.
   expect(
     visibleStream(
       {
-        'lark-1': {
-          ...larkStream['lark-1'],
-          text: 'Status:\nAll checks passed.',
+        'local-1': {
+          channel: 'local',
+          runId: 'r-lark',
+          text: 'Status:',
+          thinking: '',
+          thinkingActive: false,
+          tools: [],
         },
       },
-      'lark-1',
-      larkCommitted,
-    )?.text,
-  ).toBe('Status:\nAll checks passed.')
-  // A Local run never consults them: its buffer only ever holds text that has not committed.
-  expect(
-    visibleStream(
-      { 'local-1': { ...larkStream['lark-1'], channel: 'local' as const } },
       'local-1',
-      larkCommitted.map((m) => ({ ...m, sessionId: 'local-1' })),
+      [],
     )?.text,
   ).toBe('Status:')
 

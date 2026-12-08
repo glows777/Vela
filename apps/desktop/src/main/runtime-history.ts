@@ -28,6 +28,8 @@ export type BridgedMessage = {
   senderId?: string
   display?: boolean
   clientMessageIds?: string[]
+  /** Channel delivery receipt; `messageId` names the persisted assistant message it belongs to. */
+  delivery?: { messageId?: string }
   createdAt: string
 }
 
@@ -68,6 +70,9 @@ export function toDesktopMessage(
     ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
     ...(thinking ? { thinking } : {}),
     ...(tools.length > 0 ? { tools } : {}),
+    ...(msg.delivery?.messageId
+      ? { sourceMessageId: msg.delivery.messageId }
+      : {}),
   }
 }
 

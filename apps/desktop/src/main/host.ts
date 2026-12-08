@@ -338,6 +338,17 @@ export async function startHost(options?: {
                 clientIdTracker,
                 retryTimersBySession,
                 isDisposed: () => disposed,
+                ...(event.type === 'message_committed' &&
+                info.channel === 'lark'
+                  ? {
+                      // The boundary captured at live ingress for this commit event; the Lark
+                      // reducer drops late fragments at or below it.
+                      commitDeltaSeq: dispatcher.commitDeltaSeq(
+                        event.sessionId,
+                        event.runId,
+                      ),
+                    }
+                  : {}),
                 publish,
               })
               if (event.type === 'message_committed') {
@@ -410,15 +421,26 @@ export async function startHost(options?: {
             return
           }
           if (event.type === 'channel_history_changed') {
-            publish({
-              type: 'channel',
-              channel: event.channel,
-              value: {
-                type: 'channel_history_changed',
-                ...(event.chatId ? { chatId: event.chatId } : {}),
-                ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-              },
-            })
+            const publishHistoryChanged = () =>
+              publish({
+                type: 'channel',
+                channel: event.channel,
+                value: {
+                  type: 'channel_history_changed',
+                  ...(event.chatId ? { chatId: event.chatId } : {}),
+                  ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+                },
+              })
+            // A session-scoped refresh must not reach the renderer ahead of the commit frame it
+            // will read history for; share the dispatcher's serialized tail. The read itself then
+            // settles on that tail before fetching (see the `messages` request handler).
+            if (event.sessionId) {
+              void dispatcher.enqueueTask(event.sessionId, async () =>
+                publishHistoryChanged(),
+              )
+            } else {
+              publishHistoryChanged()
+            }
           }
         }),
       )
@@ -619,8 +641,14 @@ export async function startHost(options?: {
             : await dialog.showOpenDialog({ properties: ['openDirectory'] })
           return result.canceled ? undefined : result.filePaths[0]
         }
-        case 'messages':
+        case 'messages': {
+          // Let commits and history notifications already queued for this session publish first,
+          // so a read cannot return the row before the commit frame that ordered it.
+          if (activeDispatcher && activeDispatcherRt === rt) {
+            await activeDispatcher.settle(request.input.sessionId)
+          }
           return fetchDesktopMessages(rt, request.input, clientIdTracker)
+        }
         case 'openMessageLink': {
           const url =
             typeof request.url === 'string' && URL.canParse(request.url)

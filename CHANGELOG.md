@@ -6,6 +6,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- **Delivery receipts now name the persisted assistant message they belong to.** `RuntimeMessageDelivery.messageId` is optional and additive: it is written with the receipt, exposed on connected Lark history rows, and filled from the linked assistant message for receipts recorded before the field existed. Older receipt JSON still parses unchanged. ([#625](https://github.com/glows777/Vela/issues/625))
+
 - **Desktop adoption of durable `clientMessageId`, monotonic `StreamDeltaEvent.seq` cursors, and full `#690` Lark `patchCard` sync verification.** Wired durable `clientMessageId` on Local and Lark host submissions (`runtime-bridge.ts`, `runtime-events.ts`), preserved monotonic `StreamDeltaEvent.seq` watermarks across coalesced text/thinking chunks and `tool_output_delta` frames (`runtime-stream.ts`), and added end-to-end verification of Desktop ↔ Lark bidirectional `patchCard` approval updates and post-reload message reconciliation. ([#690](https://github.com/glows777/Vela/issues/690))
 
 - **Desktop macOS menu bar Tray, background notifications, interactive approval/question cards, and live Lark approval sync.** Added a four-state native menu bar `Tray` (`idle`, `running`, `waiting`, `error`) with `Waiting on you` session jumps, live `Lark · On/Off` toggling, and background native notifications for waiting approvals and finished runs; added inline `ApprovalCard` controls for `wait_for_input` options, custom replies, and extension tool approvals with `decidedBy: 'Vela app'`; and synced Lark `approval_requested` / `approval_resolved` state in real time. ([#690](https://github.com/glows777/Vela/issues/690))
@@ -24,6 +26,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Explicit Local Projects get a coordinator. Open an existing project with `projects.ensureHub`, resolve or reopen its threads with `sessions.setArchived`, and replay `thread_updated` events on the coordinator. Thread summaries include an active-branch message preview. ([#685](https://github.com/glows777/Vela/issues/685))
 
 ### Fixed
+
+- **Desktop Lark no longer shows a committed step twice or hides the next identical reply.** A Lark commit records the span it closed, and the history row carrying the matching persisted assistant message retires exactly that span in the same publish that admits it, so consecutive replies in one run match one-to-one. The commit frame carries the Desktop-derived delta cursor, so late fragments cannot repaint a committed step. Session history notifications share the dispatcher tail and message reads settle on it, keeping the commit frame ahead of the row. The render-time text equality rule is removed; the prefix fallback stays for legacy rows without receipt identity. ([#625](https://github.com/glows777/Vela/issues/625))
 
 - **Desktop Local reattach no longer hides a fresh step that repeats a committed answer.** Hydration now treats the newest buffered snapshot as the active step: a snapshot covered by a delivered commit is not replayed, and a snapshot that a commit or clear superseded while the read was in flight is replaced by the newer one, so the first chunk stays visible even when its text equals an earlier answer. Commit boundaries are captured per durable event, so a later step's cursor cannot widen an earlier commit. ([#625](https://github.com/glows777/Vela/issues/625))
 

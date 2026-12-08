@@ -14,6 +14,7 @@ import {
   commitLiveStep,
   type FinishedRunsPatch,
   type LiveStreamState,
+  retireCommittedLarkSpans,
   stripCommittedStreamTurn,
 } from './session/stream-state.ts'
 
@@ -148,9 +149,16 @@ export function reconcileLarkMessagesSnapshot(
   messages: Message[],
   hasEarlier?: boolean,
 ): Partial<Snapshot> {
+  // Retire the steps whose exact rows landed (message identity), then let the legacy text fallback
+  // handle rows without a delivery receipt. A fresh repeat of a modern row is never text-trimmed.
+  const retired = retireCommittedLarkSpans(
+    snapshot.streams,
+    sessionId,
+    messages,
+  )
   return {
     messages: { ...snapshot.messages, [sessionId]: messages },
-    streams: stripCommittedStreamTurn(snapshot.streams, sessionId, messages),
+    streams: stripCommittedStreamTurn(retired, sessionId, messages),
     ...(hasEarlier === undefined
       ? {}
       : {

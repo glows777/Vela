@@ -281,6 +281,7 @@ export function mapStreamDeltaEvent(
 
 export function mapStreamRuntimeEvent(
   event: RuntimeEvent,
+  options?: { deltaSeq?: number },
 ): StreamEvent | undefined {
   switch (event.type) {
     case 'run_started':
@@ -322,6 +323,9 @@ export function mapStreamRuntimeEvent(
         runId: event.runId,
         messageId: event.messageId,
         role,
+        ...(options?.deltaSeq !== undefined
+          ? { deltaSeq: options.deltaSeq }
+          : {}),
       }
     }
     case 'run_finished':

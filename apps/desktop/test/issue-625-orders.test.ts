@@ -9,11 +9,15 @@ import {
   applyStreamEvent,
   visibleStream,
 } from '../src/renderer/session/stream-state.ts'
-import { initialSnapshot, type Snapshot } from '../src/renderer/store-state.ts'
-import type { Event, Message } from '../src/shared/bridge.ts'
+import {
+  initialSnapshot,
+  reconcileLarkMessagesSnapshot,
+  type Snapshot,
+} from '../src/renderer/store-state.ts'
+import type { Event, Message, StreamEvent } from '../src/shared/bridge.ts'
 
-// The Local event orders from the #625 scoped approach, driven through the real session stream
-// dispatcher and the real renderer reducer. Message identity is the delta cursor, never the text.
+// The #625 event orders, driven through the real session stream dispatcher and the real renderer
+// reducer. Local identity is the delta cursor; Lark identity is the persisted message ID.
 
 const answer = 'Status: all checks passed.'
 
@@ -246,6 +250,363 @@ test('Local: a fresh step repeating a committed answer is visible immediately', 
     expect(harness.visible()).toBe('')
     harness.dispatcher.enqueueDelta(frame(sessionId, runId, 6, answer))
     await harness.dispatcher.enqueueDurable(sessionId, 10, async () => {})
+    expect(harness.visible()).toBe(answer)
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+function larkHarness(sessionId: string, initialMessages: Message[] = []) {
+  let state: Snapshot = {
+    ...initialSnapshot,
+    messages:
+      initialMessages.length > 0 ? { [sessionId]: initialMessages } : {},
+  }
+  const publish = (event: Event) => {
+    if (event.type !== 'stream') return
+    state = {
+      ...state,
+      ...applyStreamEvent({
+        streams: state.streams,
+        messages: state.messages,
+        finishedRuns: state.finishedRuns,
+        channel: 'lark',
+        event: event.value,
+      }),
+    }
+  }
+  const dispatcher = createSessionStreamDispatcher({
+    publish,
+    isActive: () => true,
+    resolveChannel: async () => 'lark',
+    isLarkAuthorized: async () => true,
+  })
+  return {
+    dispatcher,
+    stream: (value: StreamEvent) =>
+      publish({ type: 'stream', channel: 'lark', value }),
+    history: (messages: Message[]) => {
+      state = {
+        ...state,
+        ...reconcileLarkMessagesSnapshot(state, sessionId, messages),
+      }
+    },
+    visible: () =>
+      visibleStream(state.streams, sessionId, state.messages[sessionId] ?? [])
+        ?.text,
+  }
+}
+
+/** Delivers a Lark commit the way the host does: ingress captures, delivery marks delivered. */
+async function deliverLarkCommit(
+  harness: ReturnType<typeof larkHarness>,
+  sessionId: string,
+  runId: string,
+  messageId: string,
+  eventSeq: number,
+): Promise<void> {
+  harness.dispatcher.noteCommitIngress(sessionId, runId, eventSeq)
+  await harness.dispatcher.enqueueDurable(sessionId, eventSeq, async () => {
+    const frame = mapStreamRuntimeEvent(
+      {
+        seq: eventSeq,
+        sessionId,
+        runId,
+        projectId: null,
+        timestamp: '2026-12-07T00:00:00.000Z',
+        type: 'message_committed',
+        messageId,
+        message: { role: 'assistant', content: answer },
+      },
+      { deltaSeq: harness.dispatcher.commitDeltaSeq(sessionId, runId) },
+    )
+    if (frame) harness.stream(frame)
+    harness.dispatcher.noteCommitDelivered(sessionId, runId, eventSeq)
+  })
+}
+
+test('(a) Lark: delta, commit, full row retires the preview; the next identical delta is visible', async () => {
+  const sessionId = 'lark-a'
+  const runId = 'run-a'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-a1', 23)
+    harness.history([
+      {
+        id: 'external-user',
+        sessionId,
+        role: 'user',
+        text: 'run checks',
+        createdAt: '2026-12-07T00:00:00Z',
+      },
+      {
+        id: 'external-a1',
+        sessionId,
+        role: 'assistant',
+        text: answer,
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-a1',
+      },
+    ])
+    expect(harness.visible()).toBe('')
+
+    // The fresh step repeats the committed words; identity retired the old span, not this one.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 18, answer))
+    await harness.dispatcher.enqueueDurable(sessionId, 24, async () => {})
+    expect(harness.visible()).toBe(answer)
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(b) Lark: a commit before the step delta keeps the fresh delta through a later row', async () => {
+  const sessionId = 'lark-b'
+  const runId = 'run-b'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    // The commit closes an empty step; the delta that follows is a new step even though its words
+    // match the row that lands afterwards.
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-b1', 23)
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 24, async () => {})
+    expect(harness.visible()).toBe('Status:')
+    harness.history([
+      {
+        id: 'external-b1',
+        sessionId,
+        role: 'assistant',
+        text: answer,
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-b1',
+      },
+    ])
+    expect(harness.visible()).toBe('Status:')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(c) Lark: history first, then commit, then a late fragment at or below deltaSeq', async () => {
+  const sessionId = 'lark-c'
+  const runId = 'run-c'
+  const harness = larkHarness(sessionId, [
+    {
+      id: 'external-user',
+      sessionId,
+      role: 'user',
+      text: 'run checks',
+      createdAt: '2026-12-07T00:00:00Z',
+    },
+    {
+      id: 'external-c1',
+      sessionId,
+      role: 'assistant',
+      text: answer,
+      createdAt: '2026-12-07T00:00:01Z',
+      sourceMessageId: 'internal-c1',
+    },
+  ])
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 18, async () => {})
+    // The row is already admitted; the commit matches it by identity and retires the preview.
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-c1', 23)
+    expect(harness.visible()).toBe('')
+
+    // A replayed fragment the commit covers never repaints, even if it skips the dispatcher's own
+    // cursor (another window or a late hydrate frame).
+    harness.stream({
+      type: 'text_delta',
+      sessionId,
+      runId,
+      seq: 17,
+      delta: 'Status:',
+    })
+    expect(harness.visible()).toBe('')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(d) Lark: consecutive commits in one run retire their own spans', async () => {
+  const sessionId = 'lark-d'
+  const runId = 'run-d'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 10, 'Status:'))
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-d1', 20)
+    harness.history([
+      {
+        id: 'external-d1',
+        sessionId,
+        role: 'assistant',
+        text: answer,
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d1',
+      },
+    ])
+    expect(harness.visible()).toBe('')
+
+    // A fresh step repeats the committed words; A's row must not trim it.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 11, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 21, async () => {})
+    expect(harness.visible()).toBe('Status:')
+
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-d2', 22)
+    harness.history([
+      {
+        id: 'external-d1',
+        sessionId,
+        role: 'assistant',
+        text: answer,
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d1',
+      },
+      {
+        id: 'external-d2',
+        sessionId,
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-12-07T00:00:02Z',
+        sourceMessageId: 'internal-d2',
+      },
+    ])
+    expect(harness.visible()).toBe('')
+
+    // A third fresh step repeating the words after B is visible immediately.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 12, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 23, async () => {})
+    expect(harness.visible()).toBe('Status:')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(d) Lark: a late row for an earlier step keeps the next step addressable', async () => {
+  const sessionId = 'lark-d2'
+  const runId = 'run-d2'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 10, 'Status:'))
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-d2a', 20)
+
+    // The next step starts before A's row arrives, so its span sits after A's preview.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 11, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 21, async () => {})
+    harness.history([
+      {
+        id: 'external-d2a',
+        sessionId,
+        role: 'assistant',
+        text: answer,
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d2a',
+      },
+    ])
+    expect(harness.visible()).toBe('Status:')
+
+    // B commits after the late row; its span must still be the remaining text.
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-d2b', 22)
+    harness.history([
+      {
+        id: 'external-d2a',
+        sessionId,
+        role: 'assistant',
+        text: answer,
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d2a',
+      },
+      {
+        id: 'external-d2b',
+        sessionId,
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-12-07T00:00:02Z',
+        sourceMessageId: 'internal-d2b',
+      },
+    ])
+    expect(harness.visible()).toBe('')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(d) Lark: a step whose delta opens with a blank line still retires after the prior row', async () => {
+  const sessionId = 'lark-d3'
+  const runId = 'run-d3'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 10, 'Step A'))
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-d3a', 20)
+    // The separator a committed step inserts can arrive as part of the next delta.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 11, '\n\nStep B'))
+    await harness.dispatcher.enqueueDurable(sessionId, 21, async () => {})
+    harness.history([
+      {
+        id: 'external-d3a',
+        sessionId,
+        role: 'assistant',
+        text: 'Step A',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d3a',
+      },
+    ])
+    expect(harness.visible()).toBe('Step B')
+
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-d3b', 22)
+    harness.history([
+      {
+        id: 'external-d3a',
+        sessionId,
+        role: 'assistant',
+        text: 'Step A',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-d3a',
+      },
+      {
+        id: 'external-d3b',
+        sessionId,
+        role: 'assistant',
+        text: 'Step B',
+        createdAt: '2026-12-07T00:00:02Z',
+        sourceMessageId: 'internal-d3b',
+      },
+    ])
+    // No live duplicate of B beside its row.
+    expect(harness.visible()).toBe('')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})
+
+test('(g) Lark reconnect: an empty buffer replays nothing and a fresh step is visible', async () => {
+  const sessionId = 'lark-g'
+  const runId = 'run-g'
+  const harness = larkHarness(sessionId, [
+    {
+      id: 'external-g1',
+      sessionId,
+      role: 'assistant',
+      text: answer,
+      createdAt: '2026-12-07T00:00:01Z',
+      sourceMessageId: 'internal-g1',
+    },
+  ])
+  try {
+    // A reconnect binds a fresh dispatcher with no cursor from the previous instance.
+    await harness.dispatcher.hydrateSession(sessionId, runId, async () => [])
+    expect(harness.visible()).toBe('')
+
+    harness.stream({ type: 'run_started', sessionId, runId, reset: true })
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 6, answer))
+    await harness.dispatcher.enqueueDurable(sessionId, 7, async () => {})
     expect(harness.visible()).toBe(answer)
   } finally {
     harness.dispatcher.dispose()

@@ -10,7 +10,10 @@ import {
   applyStreamEvent,
   visibleStream,
 } from '../src/renderer/session/stream-state.ts'
-import { initialSnapshot } from '../src/renderer/store-state.ts'
+import {
+  initialSnapshot,
+  reconcileLarkMessagesSnapshot,
+} from '../src/renderer/store-state.ts'
 import type { Event, Message, StreamEvent } from '../src/shared/bridge.ts'
 
 afterEach(cleanupTestVelas)
@@ -48,7 +51,13 @@ function windowHarness(channel: 'local' | 'lark', sessionId: string) {
     dispatcher,
     stream: (value: StreamEvent) => publish({ type: 'stream', channel, value }),
     history: (messages: Message[]) => {
-      state = { ...state, messages: { [sessionId]: messages } }
+      state =
+        channel === 'lark'
+          ? {
+              ...state,
+              ...reconcileLarkMessagesSnapshot(state, sessionId, messages),
+            }
+          : { ...state, messages: { [sessionId]: messages } }
     },
     visible: () =>
       visibleStream(state.streams, sessionId, state.messages[sessionId] ?? [])
@@ -108,5 +117,51 @@ test('Local reattach renders a fresh buffered step even if it repeats committed 
   } finally {
     window.dispatcher.dispose()
     await t.runtime.stop(t.sessionId)
+  }
+})
+
+test('Lark history retires the prior partial step and preserves the next identical reply', async () => {
+  const sessionId = 'lark-session'
+  const runId = 'run'
+  const window = windowHarness('lark', sessionId)
+  try {
+    window.stream({ type: 'run_started', sessionId, runId })
+    window.dispatcher.enqueueDelta({
+      type: 'text_delta',
+      sessionId,
+      runId,
+      seq: 17,
+      contentIndex: 0,
+      delta: 'Status:',
+    })
+    await window.dispatcher.enqueueDurable(sessionId, 23, async () => {
+      window.stream({
+        type: 'message_committed',
+        sessionId,
+        runId,
+        messageId: 'internal-1',
+        role: 'assistant',
+      })
+    })
+    window.history([
+      row(sessionId, 'external-user', 'user', 'run checks'),
+      {
+        ...row(sessionId, 'external-answer', 'assistant', answer),
+        sourceMessageId: 'internal-1',
+      },
+    ])
+    const afterHistory = window.visible()
+    window.dispatcher.enqueueDelta({
+      type: 'text_delta',
+      sessionId,
+      runId,
+      seq: 18,
+      contentIndex: 0,
+      delta: answer,
+    })
+    await window.dispatcher.enqueueDurable(sessionId, 24, async () => {})
+    expect([afterHistory, window.visible()]).toEqual(['', answer])
+  } finally {
+    window.dispatcher.dispose()
   }
 })
