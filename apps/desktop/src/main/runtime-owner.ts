@@ -13,6 +13,14 @@ import {
   resolveDesktopApproval,
 } from './runtime-approvals.ts'
 import { getLarkProjectIds, probeLocalProjectChecks } from './runtime-bridge.ts'
+import {
+  cloneDesktopSession,
+  exportDesktopSession,
+  inspectDesktopSessionSummary,
+  runDesktopSessionCommand,
+  setDesktopSessionModel,
+  setDesktopSessionThinkingLevel,
+} from './runtime-session-actions.ts'
 import { requireLocalSession } from './runtime-session-scope.ts'
 
 type RuntimeMemoryEntry = Awaited<
@@ -39,6 +47,11 @@ export type OwnerRequest = Extract<
       | 'updateProject'
       | 'inspectSession'
       | 'compactSession'
+      | 'setSessionModel'
+      | 'setSessionThinkingLevel'
+      | 'runSessionCommand'
+      | 'exportSession'
+      | 'cloneSession'
       | 'revealPath'
       | 'listApprovals'
       | 'resolveApproval'
@@ -63,6 +76,11 @@ export function isOwnerRequestMethod(method: Request['method']): boolean {
     case 'updateProject':
     case 'inspectSession':
     case 'compactSession':
+    case 'setSessionModel':
+    case 'setSessionThinkingLevel':
+    case 'runSessionCommand':
+    case 'exportSession':
+    case 'cloneSession':
     case 'revealPath':
     case 'listApprovals':
     case 'resolveApproval':
@@ -385,46 +403,35 @@ export async function handleDesktopOwnerRequest(
       })
       return toLocalProject(updated)
     }
-    case 'inspectSession': {
-      await requireLocalSession(rt, request.sessionId)
-      const info = await rt.sessions.inspect(request.sessionId, {
-        previewPrompt: false,
-        includeEntries: false,
-      })
-      return {
-        sessionId: info.sessionId,
-        cwd: info.cwd,
-        ...(info.modelInfo
-          ? {
-              modelLabel: `${info.modelInfo.provider}/${info.modelInfo.id}`,
-            }
-          : {}),
-        thinkingLevel: info.thinkingLevel,
-        availableThinkingLevels: info.availableThinkingLevels,
-        usage: {
-          tokens: info.usage.tokens,
-          contextWindow: info.usage.contextWindow,
-          percent: info.usage.percent,
-          costTotal: info.usage.totals.cost ?? 0,
-        },
-        activeTools: info.activeTools,
-        skills: info.resources.skills.map((s) => ({
-          name: s.name,
-          description: s.description,
-        })),
-        runningJobs: info.runningJobs.map((job) => ({
-          id: job.snapshot.id,
-          command: job.snapshot.command,
-          startedAt: new Date(job.startedAt).toISOString(),
-        })),
-        trusted: info.resources.trusted,
-      }
-    }
+    case 'inspectSession':
+      return inspectDesktopSessionSummary(rt, request.sessionId)
     case 'compactSession': {
       await requireLocalSession(rt, request.sessionId)
-      const result = await rt.sessions.compact(request.sessionId)
+      const result = await rt.sessions.compact(
+        request.sessionId,
+        request.instructions,
+      )
       return Boolean(result)
     }
+    case 'setSessionModel':
+      return setDesktopSessionModel(rt, request.sessionId, request.modelRef)
+    case 'setSessionThinkingLevel':
+      return setDesktopSessionThinkingLevel(
+        rt,
+        request.sessionId,
+        request.level,
+      )
+    case 'runSessionCommand':
+      return runDesktopSessionCommand(rt, request.sessionId, request.input)
+    case 'exportSession':
+      return exportDesktopSession(
+        rt,
+        request.sessionId,
+        request.format,
+        request.outputPath,
+      )
+    case 'cloneSession':
+      return cloneDesktopSession(rt, request.sessionId)
     case 'revealPath': {
       const resolved = await resolveAllowedRevealPath(
         rt,

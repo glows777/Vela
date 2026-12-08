@@ -13,7 +13,11 @@ export function Select<T extends string>({
   onChange,
   disabled,
   compact,
+  dropUp,
+  hideDot,
   displayPrefix,
+  displayLabel,
+  className,
   triggerRef,
 }: {
   id?: string
@@ -23,7 +27,11 @@ export function Select<T extends string>({
   onChange: (value: T) => void
   disabled?: boolean
   compact?: boolean
+  dropUp?: boolean
+  hideDot?: boolean
   displayPrefix?: string
+  displayLabel?: string
+  className?: string
   triggerRef?: Ref<HTMLButtonElement>
 }) {
   const listId = useId()
@@ -119,9 +127,14 @@ export function Select<T extends string>({
         }
         popoverTarget={listId}
         disabled={disabled || options.length === 0}
-        className={
-          compact ? `${styles.trigger} ${styles.compact}` : styles.trigger
-        }
+        className={[
+          styles.trigger,
+          compact ? styles.compact : '',
+          hideDot ? styles.noDot : '',
+          className ?? '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
         onClick={(event) => {
           event.currentTarget.focus()
           if (!menu.current?.matches(':popover-open'))
@@ -134,7 +147,7 @@ export function Select<T extends string>({
           {displayPrefix ? (
             <span className={styles.prefix}>{displayPrefix} </span>
           ) : null}
-          {options[selected]?.label ?? 'Choose…'}
+          {displayLabel ?? options[selected]?.label ?? 'Choose…'}
         </span>
         <ChevronsUpDown size={12} aria-hidden="true" />
       </button>
@@ -142,7 +155,7 @@ export function Select<T extends string>({
         id={listId}
         role="listbox"
         aria-label={label}
-        className={styles.menu}
+        className={dropUp ? `${styles.menu} ${styles.dropUp}` : styles.menu}
         ref={menu}
         popover="auto"
         onToggle={(event) => {

@@ -29,6 +29,7 @@ export function SessionInspector({
   project,
   workspaceCwd,
   inFullViewThread = false,
+  refreshKey = 0,
   onClose,
   onOpenWorkspaceSettings,
   onOpenProjectSettings,
@@ -39,6 +40,7 @@ export function SessionInspector({
   project?: Project
   workspaceCwd?: string
   inFullViewThread?: boolean
+  refreshKey?: number
   onClose: () => void
   onOpenWorkspaceSettings?: (cwd: string) => void
   onOpenProjectSettings?: (projectId: string) => void
@@ -55,7 +57,7 @@ export function SessionInspector({
   const lastResetIdRef = useRef<string | undefined>(undefined)
   activeSessionRef.current = session.sessionId
 
-  const refreshSignal = `${session.sessionId}:${session.updatedAt}:${session.state}`
+  const refreshSignal = `${session.sessionId}:${session.updatedAt}:${session.state}:${refreshKey}`
 
   const refresh = useCallback(async () => {
     const seq = ++reqSeqRef.current

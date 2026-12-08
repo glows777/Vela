@@ -1,0 +1,154 @@
+import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { VelaRuntime } from '@glows777/vela'
+import {
+  inferAttachmentMimeType,
+  inspectPickedFilePaths,
+  isImageMimeType,
+  MAX_ATTACHMENT_BYTES,
+  storeDesktopAttachments,
+} from '../src/main/runtime-attachments.ts'
+
+describe('runtime-attachments', () => {
+  test('infers common image and document MIME types and detects images', () => {
+    expect(inferAttachmentMimeType('diagram.PNG')).toBe('image/png')
+    expect(inferAttachmentMimeType('spec.md')).toBe('text/markdown')
+    expect(inferAttachmentMimeType('report.pdf')).toBe('application/pdf')
+    expect(inferAttachmentMimeType('archive.unknownext')).toBeUndefined()
+    expect(isImageMimeType('image/webp')).toBe(true)
+    expect(isImageMimeType('application/pdf')).toBe(false)
+  })
+
+  test('inspectPickedFilePaths reads metadata and rejects directories or oversized files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-desktop-attach-'))
+    try {
+      const txtPath = join(dir, 'notes.txt')
+      const pngPath = join(dir, 'shot.png')
+      writeFileSync(txtPath, 'hello attachment', 'utf8')
+      writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+      const picked = inspectPickedFilePaths([txtPath, pngPath])
+      expect(picked).toHaveLength(2)
+      expect(picked[0]).toMatchObject({
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        isImage: false,
+        path: txtPath,
+      })
+      expect(picked[1]).toMatchObject({
+        name: 'shot.png',
+        mimeType: 'image/png',
+        isImage: true,
+        path: pngPath,
+      })
+
+      expect(() => inspectPickedFilePaths([dir])).toThrow('not a regular file')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('storeDesktopAttachments validates all items upfront and stores images vs files properly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-desktop-store-attach-'))
+    const storedCalls: Array<{
+      filename: string
+      mimeType?: string
+      size: number
+    }> = []
+    const fakeRuntime = {
+      blobs: {
+        storeInbound: async (input: {
+          filename: string
+          mimeType?: string
+          bytes?: Uint8Array
+        }) => {
+          const idx = storedCalls.length + 1
+          storedCalls.push({
+            filename: input.filename,
+            mimeType: input.mimeType,
+            size: input.bytes?.byteLength ?? 0,
+          })
+          return {
+            id: `blob-${idx}`,
+            filename: input.filename,
+          }
+        },
+      },
+    } as unknown as VelaRuntime
+
+    try {
+      const filePath = join(dir, 'data.json')
+      writeFileSync(filePath, '{"ok":true}', 'utf8')
+
+      const result = await storeDesktopAttachments(fakeRuntime, {
+        sessionId: 'sess-1',
+        projectId: null,
+        attachments: [
+          {
+            id: 'a1',
+            name: 'data.json',
+            mimeType: 'application/json',
+            size: 11,
+            isImage: false,
+            path: filePath,
+          },
+          {
+            id: 'a2',
+            name: 'clip.png',
+            mimeType: 'image/png',
+            size: 4,
+            isImage: true,
+            dataBase64: Buffer.from('abcd').toString('base64'),
+          },
+        ],
+      })
+
+      expect(result.hasNonImageFiles).toBe(true)
+      expect(result.steerImages).toHaveLength(1)
+      expect(result.promptAttachments).toEqual([
+        {
+          blobId: 'blob-1',
+          name: 'data.json',
+          mimeType: 'application/json',
+        },
+        {
+          blobId: 'blob-2',
+          name: 'clip.png',
+          mimeType: 'image/png',
+          inlineOnly: true,
+        },
+      ])
+
+      const beforeCount = storedCalls.length
+      await expect(
+        storeDesktopAttachments(fakeRuntime, {
+          sessionId: 'sess-1',
+          projectId: null,
+          attachments: [
+            {
+              id: 'ok',
+              name: 'data.json',
+              size: 11,
+              isImage: false,
+              path: filePath,
+            },
+            {
+              id: 'bad',
+              name: 'huge.bin',
+              size: MAX_ATTACHMENT_BYTES + 1,
+              isImage: false,
+              dataBase64: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1).toString(
+                'base64',
+              ),
+            },
+          ],
+        }),
+      ).rejects.toThrow('20 MiB')
+      expect(storedCalls.length).toBe(beforeCount)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

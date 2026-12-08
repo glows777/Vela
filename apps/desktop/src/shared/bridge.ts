@@ -1,6 +1,7 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 import type {
   AppInfo,
+  ComposerAttachment,
   HostAssetCatalog,
   MemoryLintReport,
   MemoryNote,
@@ -12,6 +13,7 @@ import type {
   ProjectUpdatePatch,
   ProjectUsage,
   ResolveApprovalInput,
+  SessionCommandResult,
   SessionInspectionSummary,
   TraySnapshot,
   WorkspacePreference,
@@ -128,12 +130,14 @@ export type LarkSubmit =
       chatId: string
       sessionId: string
       text: string
+      attachments?: ComposerAttachment[]
       clientMessageId?: string
     }
   | {
       chatId: string
       newTopic: { title: string }
       text: string
+      attachments?: ComposerAttachment[]
       clientMessageId?: string
     }
 
@@ -141,8 +145,11 @@ export type LocalSubmit = {
   projectId?: string | null
   sessionId?: string
   cwd?: string
+  model?: string
+  thinkingLevel?: ThinkingLevel
   text: string
   images?: { type: 'image'; data: string; mimeType: string }[]
+  attachments?: ComposerAttachment[]
   clientMessageId?: string
 }
 
@@ -191,6 +198,7 @@ export type WindowBounds = {
 export type DesktopPreferences = {
   stopDaemonOnQuit: boolean
   theme: ThemePreference
+  sidebarCollapsed?: boolean
   windowBounds?: WindowBounds
   pinnedWorkspaces?: string[]
   workspacePreferences?: Record<string, WorkspacePreference>
@@ -216,6 +224,7 @@ export type SettingsState = {
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
   theme: ThemePreference
+  sidebarCollapsed?: boolean
   pinnedWorkspaces: string[]
   workspacePreferences: Record<string, WorkspacePreference>
   /** Verified home directory for formatting local paths in the renderer. */
@@ -459,6 +468,7 @@ export interface DesktopBridge {
     name?: string
     cwd?: string
     model?: string
+    thinkingLevel?: ThinkingLevel
     environment?: string
   }): Promise<Session>
   renameSession(input: {
@@ -496,6 +506,10 @@ export interface DesktopBridge {
   removeProject(input: { projectId: string }): Promise<boolean>
   /** Native folder picker in main. Cancel and dismissal both return undefined. */
   chooseFolder(): Promise<string | undefined>
+  /** Native file picker in main for composer attachments. */
+  chooseFiles(): Promise<ComposerAttachment[]>
+  /** Resolves the OS path of a dropped File object when available in Electron. */
+  getDroppedFilePath?(file: File): string | undefined
   /** Unified session history (`after` for local/forward catch-up, `cursor` for pagination). */
   messages(input: {
     sessionId: string
@@ -555,7 +569,25 @@ export interface DesktopBridge {
     patch: ProjectUpdatePatch,
   ): Promise<LocalProject>
   inspectSession(sessionId: string): Promise<SessionInspectionSummary>
-  compactSession(sessionId: string): Promise<boolean>
+  compactSession(sessionId: string, instructions?: string): Promise<boolean>
+  setSessionModel(
+    sessionId: string,
+    modelRef: string,
+  ): Promise<{ modelLabel: string }>
+  setSessionThinkingLevel(
+    sessionId: string,
+    level: ThinkingLevel,
+  ): Promise<{ thinkingLevel: string }>
+  runSessionCommand(
+    sessionId: string,
+    input: string,
+  ): Promise<SessionCommandResult>
+  exportSession(
+    sessionId: string,
+    format: 'html' | 'jsonl',
+    outputPath?: string,
+  ): Promise<string>
+  cloneSession(sessionId: string): Promise<{ sessionId?: string }>
   revealPath(path: string): Promise<void>
   listApprovals(sessionId?: string): Promise<PendingApproval[]>
   resolveApproval(input: ResolveApprovalInput): Promise<boolean>
@@ -582,6 +614,7 @@ export type Request =
         name?: string
         cwd?: string
         model?: string
+        thinkingLevel?: ThinkingLevel
         environment?: string
       }
     }
@@ -612,6 +645,7 @@ export type Request =
     }
   | { method: 'removeProject'; input: { projectId: string } }
   | { method: 'chooseFolder' }
+  | { method: 'chooseFiles' }
   | {
       method: 'messages'
       input: {
@@ -668,7 +702,21 @@ export type Request =
   | { method: 'getProjectUsage'; projectId: string }
   | { method: 'updateProject'; projectId: string; patch: ProjectUpdatePatch }
   | { method: 'inspectSession'; sessionId: string }
-  | { method: 'compactSession'; sessionId: string }
+  | { method: 'compactSession'; sessionId: string; instructions?: string }
+  | { method: 'setSessionModel'; sessionId: string; modelRef: string }
+  | {
+      method: 'setSessionThinkingLevel'
+      sessionId: string
+      level: ThinkingLevel
+    }
+  | { method: 'runSessionCommand'; sessionId: string; input: string }
+  | {
+      method: 'exportSession'
+      sessionId: string
+      format: 'html' | 'jsonl'
+      outputPath?: string
+    }
+  | { method: 'cloneSession'; sessionId: string }
   | { method: 'revealPath'; path: string }
   | { method: 'listApprovals'; sessionId?: string }
   | { method: 'resolveApproval'; input: ResolveApprovalInput }

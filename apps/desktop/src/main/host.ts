@@ -3,7 +3,6 @@ import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import {
   BrowserWindow,
   clipboard,
-  dialog,
   ipcMain,
   nativeTheme,
   shell,
@@ -19,7 +18,7 @@ import {
   type ThemePreference,
 } from '../shared/bridge.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
-import { showNativeContextMenu } from './context-menu.ts'
+import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
 import {
   createHydratedSenderTracker,
   createTargetStreamPublisher,
@@ -30,6 +29,7 @@ import {
   pinWorkspacePreference,
   savePreferences,
 } from './preferences.ts'
+import { inspectPickedFilePaths } from './runtime-attachments.ts'
 import {
   createDesktopSession,
   DesktopClientIdTracker,
@@ -215,6 +215,7 @@ export async function startHost(options?: {
       ...state,
       stopDaemonOnQuit: prefs.stopDaemonOnQuit,
       theme: prefs.theme,
+      sidebarCollapsed: prefs.sidebarCollapsed === true,
       pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
       workspacePreferences: prefs.workspacePreferences ?? {},
       homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
@@ -652,14 +653,15 @@ export async function startHost(options?: {
           return removed
         }
         case 'chooseFolder': {
-          const owner =
-            BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
-          const result = owner
-            ? await dialog.showOpenDialog(owner, {
-                properties: ['openDirectory'],
-              })
-            : await dialog.showOpenDialog({ properties: ['openDirectory'] })
-          return result.canceled ? undefined : result.filePaths[0]
+          const paths = await pickNativeDialogPaths(['openDirectory'])
+          return paths[0]
+        }
+        case 'chooseFiles': {
+          const paths = await pickNativeDialogPaths([
+            'openFile',
+            'multiSelections',
+          ])
+          return inspectPickedFilePaths(paths)
         }
         case 'messages':
           return fetchDesktopMessages(rt, request.input, clientIdTracker)

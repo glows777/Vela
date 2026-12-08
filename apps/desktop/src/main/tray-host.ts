@@ -14,6 +14,7 @@ export const TRAY_REFRESH_METHODS = new Set<Request['method']>([
   'setSessionArchived',
   'renameSession',
   'createSession',
+  'cloneSession',
 ])
 
 export interface DesktopTrayHost {

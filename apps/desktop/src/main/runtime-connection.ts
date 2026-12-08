@@ -41,6 +41,11 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'saveProjectInstructions',
   'updateProject',
   'compactSession',
+  'setSessionModel',
+  'setSessionThinkingLevel',
+  'runSessionCommand',
+  'exportSession',
+  'cloneSession',
   'resolveApproval',
 ])
 

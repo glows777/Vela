@@ -1,24 +1,43 @@
 import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
-import type { Project, Session } from '../../shared/bridge.ts'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  Project,
+  Session,
+  SessionInspectionSummary,
+  ThinkingLevel,
+} from '../../shared/bridge.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
+import {
+  ComposerControls,
+  type ComposerWorkspaceSelector,
+} from '../components/composer-controls.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
+import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { StateMark } from '../components/state-mark.tsx'
+import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   isKeyError,
   larkTopicComposer,
   stateWord,
   visibleMessages,
 } from '../format.ts'
-import { resolveDesktopApproval } from '../owner-api.ts'
+import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
+import { normalizeWorkspacePath } from '../frame/workspace-groups.ts'
+import {
+  inspectDesktopSession,
+  resolveDesktopApproval,
+  setDesktopSessionModel,
+  setDesktopSessionThinkingLevel,
+} from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import {
   deleteSession,
   dismissPageError,
+  errorMessage,
   loadSession,
   openLarkChat,
   renameSession,
@@ -49,11 +68,20 @@ export function SessionView({
   afterMessages,
   compact = false,
   hideTitle = false,
+  hideTopbar = false,
   backLabel = 'Back to group chat',
   composerLabel,
+  workspaceSelector,
   onBack,
   onDeleted,
   onUpdateKey,
+  onNewSession,
+  onOpenPalette,
+  onOpenModelsSettings,
+  onOpenLarkSettings,
+  onOpenInspector,
+  onOpenSession,
+  onSessionConfigChanged,
 }: {
   snapshot: Snapshot
   place: string
@@ -65,22 +93,39 @@ export function SessionView({
   afterMessages?: ReactNode
   compact?: boolean
   hideTitle?: boolean
+  hideTopbar?: boolean
   backLabel?: string
   composerLabel?: string
+  workspaceSelector?: ComposerWorkspaceSelector
   onBack?: () => void
   onDeleted?: () => void
   onUpdateKey?: () => void
+  onNewSession?: () => void
+  onOpenPalette?: () => void
+  onOpenModelsSettings?: () => void
+  onOpenLarkSettings?: () => void
+  onOpenInspector?: () => void
+  onOpenSession?: (sessionId: string) => void
+  onSessionConfigChanged?: () => void
 }) {
   // A rename left open on this session comes back with its text when the view is mounted again.
   const renamingDraft = renameDraftFor(session.sessionId)
   const [notice, setNotice] = useState('')
   const [renaming, setRenaming] = useState(renamingDraft !== undefined)
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [draftName, setDraftName] = useState(
     renamingDraft?.name ?? session.task,
   )
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
   const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
+  const [inspection, setInspection] = useState<
+    SessionInspectionSummary | undefined
+  >()
+  const [_localConfigSeq, setLocalConfigSeq] = useState(0)
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
+  const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
+  const inspectSeqRef = useRef(0)
 
   useEffect(() => {
     if (renaming) renameInputRef.current?.focus()
@@ -98,6 +143,38 @@ export function SessionView({
   }, [place, session.sessionId])
 
   const lark = session.channel === 'lark'
+
+  useEffect(() => {
+    if (lark) {
+      setInspection(undefined)
+      return
+    }
+    const seq = ++inspectSeqRef.current
+    const targetId = session.sessionId
+    void inspectDesktopSession(targetId)
+      .then((info) => {
+        if (inspectSeqRef.current === seq) setInspection(info)
+      })
+      .catch(() => {})
+  }, [lark, session.sessionId])
+
+  const slashCommands = useMemo(
+    () => buildDesktopSlashCommands(inspection),
+    [inspection],
+  )
+
+  const workspaceDefaultModel = (() => {
+    const cwd = session.location?.cwd?.trim()
+    const prefs = snapshot.settings?.workspacePreferences
+    if (!cwd || !prefs) return undefined
+    const key = normalizeWorkspacePath(cwd)
+    return prefs[key]?.defaultModel ?? prefs[cwd]?.defaultModel
+  })()
+
+  const activeModel =
+    inspection?.modelLabel ?? workspaceDefaultModel ?? snapshot.settings?.model
+  const activeThinking =
+    inspection?.thinkingLevel ?? snapshot.settings?.thinkingLevel ?? 'medium'
   const running = session.state === 'running'
   const stopRunId = running
     ? session.runId
@@ -195,118 +272,133 @@ export function SessionView({
     hasEmptyState: Boolean(emptyState),
   })
 
+  const lastAssistantMessage = useMemo(
+    () =>
+      [...messages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.text.trim().length > 0),
+    [messages],
+  )
+
+  const notifyConfigChanged = () => {
+    setLocalConfigSeq((n) => n + 1)
+    onSessionConfigChanged?.()
+  }
+
   return (
     <div className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap}>
-      <div className={styles.topbar}>
-        <div className={styles.left}>
-          {onBack ? (
-            <button type="button" className={styles.back} onClick={onBack}>
-              <ArrowLeft size={14} aria-hidden="true" />
-              {backLabel}
-            </button>
-          ) : null}
-          {renaming ? (
-            <form
-              className={styles.renameForm}
-              onSubmit={(event) => {
-                event.preventDefault()
-                void commitRename()
-              }}
-            >
-              <input
-                ref={renameInputRef}
-                type="text"
-                aria-label="Session name"
-                className={styles.renameInput}
-                value={draftName}
-                onChange={(event) => {
-                  setDraftName(event.target.value)
-                  editRenameDraft(session.sessionId, event.target.value)
+      {!hideTopbar ? (
+        <div className={styles.topbar}>
+          <div className={styles.left}>
+            {onBack ? (
+              <button type="button" className={styles.back} onClick={onBack}>
+                <ArrowLeft size={14} aria-hidden="true" />
+                {backLabel}
+              </button>
+            ) : null}
+            {renaming ? (
+              <form
+                className={styles.renameForm}
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void commitRename()
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    takeRenameDraft()
-                    setRenaming(false)
+              >
+                <input
+                  ref={renameInputRef}
+                  type="text"
+                  aria-label="Session name"
+                  className={styles.renameInput}
+                  value={draftName}
+                  onChange={(event) => {
+                    setDraftName(event.target.value)
+                    editRenameDraft(session.sessionId, event.target.value)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      takeRenameDraft()
+                      setRenaming(false)
+                      setDraftName(session.task)
+                    }
+                  }}
+                />
+                <Button type="submit" size="sm" variant="secondary">
+                  Save
+                </Button>
+              </form>
+            ) : !hideTitle ? (
+              <h3 className={styles.title}>
+                {session.isHub ? 'Main session' : session.task || 'New session'}
+              </h3>
+            ) : null}
+            {showStatusChip ? (
+              <p
+                className={styles.state}
+                data-state={session.state}
+                data-failed={activeFailure ? 'true' : undefined}
+              >
+                <StateMark state={session.state} />
+                <span>{stateWord[session.state]}</span>
+                {stage ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className={styles.progress}>{stage}</span>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+          </div>
+          <div className={styles.right}>
+            {lark && project ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void openLarkChat(project.id, setNotice)}
+              >
+                <ExternalLink size={14} aria-hidden="true" />
+                Open the group in Lark
+              </Button>
+            ) : null}
+            {!lark && !session.isHub && !renaming ? (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Rename session"
+                  onClick={() => {
+                    openRenameDraft(session.sessionId, session.task)
                     setDraftName(session.task)
-                  }
-                }}
-              />
-              <Button type="submit" size="sm" variant="secondary">
-                Save
-              </Button>
-            </form>
-          ) : !hideTitle ? (
-            <h3 className={styles.title}>
-              {session.isHub ? 'Main session' : session.task || 'New session'}
-            </h3>
-          ) : null}
-          {showStatusChip ? (
-            <p
-              className={styles.state}
-              data-state={session.state}
-              data-failed={activeFailure ? 'true' : undefined}
-            >
-              <StateMark state={session.state} />
-              <span>{stateWord[session.state]}</span>
-              {stage ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className={styles.progress}>{stage}</span>
-                </>
-              ) : null}
-            </p>
-          ) : null}
-        </div>
-        <div className={styles.right}>
-          {lark && project ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => void openLarkChat(project.id, setNotice)}
-            >
-              <ExternalLink size={14} aria-hidden="true" />
-              Open the group in Lark
-            </Button>
-          ) : null}
-          {!lark && !session.isHub && !renaming ? (
-            <>
+                    setRenaming(true)
+                  }}
+                >
+                  <Pencil size={14} aria-hidden="true" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Delete session"
+                  onClick={(event) => setConfirmDelete(event.currentTarget)}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                </Button>
+              </>
+            ) : null}
+            {stopRunId ? (
               <Button
                 type="button"
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                aria-label="Rename session"
-                onClick={() => {
-                  openRenameDraft(session.sessionId, session.task)
-                  setDraftName(session.task)
-                  setRenaming(true)
-                }}
+                onClick={() => void stop(session, lark ? setNotice : undefined)}
               >
-                <Pencil size={14} aria-hidden="true" />
+                Stop
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label="Delete session"
-                onClick={(event) => setConfirmDelete(event.currentTarget)}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-              </Button>
-            </>
-          ) : null}
-          {stopRunId ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => void stop(session, lark ? setNotice : undefined)}
-            >
-              Stop
-            </Button>
-          ) : null}
+            ) : null}
+          </div>
         </div>
-      </div>
+      ) : null}
       {status ? <p className={styles.subtle}>{status}</p> : null}
       <Conversation
         label="Session messages"
@@ -392,14 +484,71 @@ export function SessionView({
           draftKey={`session:${session.sessionId}`}
           running={running}
           hint={lark ? larkTopicComposer : hint}
+          slashCommands={slashCommands}
+          onSlashCommand={(rawText) =>
+            executeDesktopSlashCommand({
+              rawText,
+              session,
+              lastAssistantMessage,
+              modelTriggerRef,
+              thinkingTriggerRef,
+              onNewSession,
+              onOpenPalette,
+              onOpenModelsSettings,
+              onOpenLarkSettings,
+              onOpenInspector,
+              onOpenRenameDialog: () => setRenameDialogOpen(true),
+              onOpenSession,
+              onSessionConfigChanged: notifyConfigChanged,
+            })
+          }
+          renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+            <ComposerControls
+              onAttachFiles={pickFiles}
+              slashOpen={slashOpen}
+              onToggleSlash={toggleSlash}
+              workspaceSelector={workspaceSelector}
+              settings={snapshot.settings}
+              model={!lark ? activeModel : undefined}
+              modelTriggerRef={modelTriggerRef}
+              onModelChange={
+                !lark
+                  ? (modelRef) => {
+                      setNotice('')
+                      void setDesktopSessionModel(session.sessionId, modelRef)
+                        .then(() => notifyConfigChanged())
+                        .catch((cause) => setNotice(errorMessage(cause)))
+                    }
+                  : undefined
+              }
+              thinkingLevel={!lark ? activeThinking : undefined}
+              availableThinkingLevels={inspection?.availableThinkingLevels}
+              thinkingTriggerRef={thinkingTriggerRef}
+              onThinkingChange={
+                !lark
+                  ? (level: ThinkingLevel) => {
+                      setNotice('')
+                      void setDesktopSessionThinkingLevel(
+                        session.sessionId,
+                        level,
+                      )
+                        .then(() => notifyConfigChanged())
+                        .catch((cause) => setNotice(errorMessage(cause)))
+                    }
+                  : undefined
+              }
+            />
+          )}
           onStop={
             stopRunId
               ? () => void stop(session, lark ? setNotice : undefined)
               : undefined
           }
-          onSend={(text) => {
+          onSend={(text, attachments) => {
             setNotice('')
-            return sendInSession(project, session, text, setNotice)
+            return sendInSession(project, session, text, setNotice, {
+              attachments,
+            })
           }}
         />
         {(lark ? notice : snapshot.error || notice) ? (
@@ -430,6 +579,11 @@ export function SessionView({
           }}
         />
       ) : null}
+      <RenameSessionDialog
+        open={renameDialogOpen}
+        session={session}
+        onOpenChange={setRenameDialogOpen}
+      />
     </div>
   )
 }

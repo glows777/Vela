@@ -264,7 +264,9 @@ await Bun.write(
           },
         ],
       },
+      { text: 'Pick a database option below.' },
       { text: 'Confirmed Postgres for the schema.' },
+      { text: 'Received attachment ok.' },
     ],
     // Background requests (memory consolidation) use generateText; without their
     // own queue they would consume the scripted stream answers above.
@@ -273,6 +275,7 @@ await Bun.write(
     })),
   }),
 )
+const verifyFixturesFile = resolve(scratch, 'verify-fixtures.json')
 const env = {
   ...process.env,
   HOME: home,
@@ -281,6 +284,7 @@ const env = {
   VELA_DESKTOP_SHELL_MARKER: shellMarker,
   VELA_DESKTOP_TRACE: '1',
   VELA_DESKTOP_DISABLE_NOTIFICATIONS: '1',
+  VELA_DESKTOP_VERIFY_FIXTURES_FILE: verifyFixturesFile,
   LARK_APP_ID: '',
   LARK_APP_SECRET: '',
   LARK_OWNERS: '',
@@ -2901,6 +2905,9 @@ async function development() {
     console.log('Desktop verification: starting M3 PR1 journey')
     await m3Pr1Journey(page)
     console.log('Desktop verification: M3 PR1 journey passed')
+    console.log('Desktop verification: starting UX polish journey')
+    await uxPolishJourney(page)
+    console.log('Desktop verification: UX polish journey passed')
   } finally {
     await first.close()
     await stopDaemon({ agentDir: data }).catch(() => {})
@@ -3209,18 +3216,55 @@ const m2Pr2Journey = async (page: Page) => {
   )
 }
 
+const writeVerifyFixture = async (
+  key: 'nextContextMenuLabel' | 'nextOpenDialogPaths',
+  value: string | string[] | null,
+) => {
+  let current: Record<string, unknown> = {}
+  try {
+    const raw = await readFile(verifyFixturesFile, 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      current = parsed as Record<string, unknown>
+    }
+  } catch {
+    // First write or empty scratch file.
+  }
+  if (value === null) {
+    delete current[key]
+  } else {
+    current[key] = value
+  }
+  await Bun.write(verifyFixturesFile, JSON.stringify(current))
+}
+
+const setNextContextMenuChoice = async (label: string | null) => {
+  await writeVerifyFixture('nextContextMenuLabel', label)
+}
+
+const setNextOpenDialogPaths = async (paths: string[] | null) => {
+  await writeVerifyFixture('nextOpenDialogPaths', paths)
+}
+
 const m3Pr1Journey = async (page: Page) => {
   const sidebar = page.getByLabel('Sidebar')
   const panel = page.getByRole('complementary', { name: 'Sessions' })
 
   await sidebar.getByRole('button', { name: 'Quick chat', exact: true }).click()
   await page.getByRole('heading', { name: 'Quick chat', exact: true }).waitFor()
-  if (!(await panel.isVisible())) {
-    await page.getByRole('button', { name: 'Sessions' }).click()
-    await panel.waitFor()
-  }
-  await panel.getByRole('button', { name: 'New session in list' }).click()
-  await sendIn(page, 'Message Vela', 'Check database choice')
+  assert.equal(
+    await panel.count(),
+    0,
+    'Standalone Quick chat has no right-side Sessions drawer',
+  )
+  assert.equal(
+    await page
+      .getByRole('button', { name: /Show sessions|Hide sessions/i })
+      .count(),
+    0,
+    'Standalone Quick chat header has no Sessions drawer toggle',
+  )
+  await sendIn(page, 'Quick chat', 'Check database choice')
 
   const card = page.getByRole('region', { name: 'Question from Vela' })
   await card.waitFor({ timeout: 30_000 })
@@ -3260,6 +3304,16 @@ const m3Pr1Journey = async (page: Page) => {
     .waitFor({ timeout: 30_000 })
   await card.waitFor({ state: 'detached' })
 
+  const quickSessionId = await page.evaluate(async () => {
+    const quickSessions = await window.vela.sessions('local', 'quick')
+    const found = quickSessions.find(
+      (item) => item.task === 'Check database choice' || item.hasActivity,
+    )
+    return found?.sessionId
+  })
+  assert.ok(quickSessionId, 'Quick chat session exists for reload check')
+  await waitForIdle(page, quickSessionId)
+
   const clearedApprovals = await page.evaluate(() =>
     window.vela.listApprovals(),
   )
@@ -3269,21 +3323,16 @@ const m3Pr1Journey = async (page: Page) => {
   assert.equal(trayAfter.status, trayAfter.errorCount > 0 ? 'error' : 'idle')
 
   // Verify durable clientMessageId survives full renderer reload with zero duplication.
-  const quickSessionId = await page.evaluate(async () => {
-    const quickSessions = await window.vela.sessions('local', 'quick')
-    const found = quickSessions.find(
-      (item) => item.task === 'Check database choice' || item.hasActivity,
-    )
-    return found?.sessionId
-  })
-  assert.ok(quickSessionId, 'Quick chat session exists for reload check')
   await page.reload()
   await sidebar.getByRole('button', { name: 'Quick chat', exact: true }).click()
   await page
     .getByText('Confirmed Postgres for the schema.', { exact: true })
     .waitFor({ timeout: 30_000 })
   assert.equal(
-    await page.getByText('Check database choice', { exact: true }).count(),
+    await page
+      .getByRole('region', { name: 'Session messages' })
+      .getByText('Check database choice', { exact: true })
+      .count(),
     1,
     'Reloaded Quick chat renders user message once',
   )
@@ -3299,16 +3348,221 @@ const m3Pr1Journey = async (page: Page) => {
     'User message preserves durable clientMessageIds after reload',
   )
 
-  await page.getByRole('button', { name: 'Delete session' }).click()
+  assert.equal(
+    await page.getByRole('button', { name: 'Rename session' }).count(),
+    0,
+    'Standalone Quick chat omits inline topbar Rename button',
+  )
+  assert.equal(
+    await page.getByRole('button', { name: 'Delete session' }).count(),
+    0,
+    'Standalone Quick chat omits inline topbar Delete button',
+  )
+
+  await setNextContextMenuChoice('Delete session')
+  await sidebar
+    .getByRole('button', { name: 'Check database choice', exact: true })
+    .click({ button: 'right' })
   await clickThatCloses(
     page
       .getByRole('dialog')
       .getByRole('button', { name: 'Delete session', exact: true }),
     'Delete session',
   )
+  await setNextContextMenuChoice(null)
 
   checks.push(
     'Desktop ApprovalCard, listApprovals/resolveApproval IPC, and trayState waiting-to-idle round-trip work end to end.',
+  )
+}
+
+const uxPolishJourney = async (page: Page) => {
+  const sidebar = page.getByLabel('Sidebar')
+  const banner = page.getByRole('banner')
+  const uxWs = resolve(scratch, 'ux-ws')
+  const uxNote = resolve(scratch, 'ux-note.txt')
+  await mkdir(uxWs, { recursive: true })
+  await Bun.write(uxNote, 'UX polish verification attachment.\n')
+
+  await sidebar.getByRole('button', { name: 'Quick chat', exact: true }).click()
+  await banner
+    .getByRole('heading', { name: 'Quick chat', exact: true })
+    .waitFor()
+
+  // Direct Workspace switching from bottom Composer (Choose folder… with no extra dialog).
+  await setNextOpenDialogPaths([uxWs])
+  await pick(
+    page,
+    page.getByRole('combobox', { name: 'Workspace', exact: true }),
+    'Choose folder…',
+  )
+
+  await banner.getByRole('heading', { name: 'ux-ws', exact: true }).waitFor()
+  await setNextOpenDialogPaths(null)
+  assert.equal(
+    await banner.getByRole('combobox', { name: 'Workspace directory' }).count(),
+    0,
+    'HeaderBar keeps plain workspace heading while left sidebar is expanded',
+  )
+  await snapshot(page, 'ux-polish-expanded')
+
+  // Collapse left sidebar -> traffic-light clearance + single clickable Workspace switcher in HeaderBar.
+  await sidebar
+    .getByRole('button', { name: 'Hide sidebar', exact: true })
+    .click()
+  await page.waitForFunction(() =>
+    document.querySelector('[aria-label="Sidebar"]')?.hasAttribute('inert'),
+  )
+  const collapsedBar = await banner.evaluate((el) => ({
+    collapsed: el.getAttribute('data-sidebar-collapsed'),
+    paddingLeft: Number.parseFloat(getComputedStyle(el).paddingLeft),
+  }))
+  assert.equal(collapsedBar.collapsed, 'true')
+  if (process.platform === 'darwin') {
+    assert(
+      collapsedBar.paddingLeft >= 80,
+      `Collapsed HeaderBar keeps traffic-light clearance on macOS (${collapsedBar.paddingLeft}px)`,
+    )
+  }
+  const headerSwitcher = banner.getByRole('combobox', {
+    name: 'Workspace directory',
+    exact: true,
+  })
+  await headerSwitcher.waitFor()
+  await themes(page, 'ux-polish-collapsed')
+
+  // Switch via collapsed header switcher and back.
+  await pick(page, headerSwitcher, 'Quick chat (no folder)')
+  assert.equal((await headerSwitcher.textContent())?.trim(), 'Quick chat')
+  await headerSwitcher.click()
+  await page
+    .getByRole('listbox')
+    .getByRole('option', { name: /^ux-ws · / })
+    .click()
+  await banner
+    .getByRole('button', { name: 'Show sidebar', exact: true })
+    .click()
+  await banner.getByRole('heading', { name: 'ux-ws', exact: true }).waitFor()
+
+  // Bottom Composer: Thinking selector (drop-up), `/` TUI-parity slash menu, and file attachment.
+  const thinkingTrigger = page.getByRole('combobox', {
+    name: 'Thinking level',
+    exact: true,
+  })
+  await thinkingTrigger.click()
+  const thinkingMenu = page.getByRole('listbox', {
+    name: 'Thinking level',
+    exact: true,
+  })
+  await thinkingMenu.waitFor()
+  const tBox = (await thinkingMenu.boundingBox())!
+  const tTriggerBox = (await thinkingTrigger.boundingBox())!
+  assert(
+    tBox.y + tBox.height <= tTriggerBox.y + 4,
+    'Composer Thinking listbox opens upward above trigger',
+  )
+  await thinkingMenu.getByRole('option', { name: 'high', exact: true }).click()
+
+  await setNextOpenDialogPaths([uxNote])
+  await page.getByRole('button', { name: 'Attach files', exact: true }).click()
+  await page
+    .getByRole('list', { name: 'Attachments' })
+    .getByText('ux-note.txt')
+    .waitFor()
+  await setNextOpenDialogPaths(null)
+
+  await page
+    .getByRole('button', { name: 'Slash commands', exact: true })
+    .click()
+  const slashMenu = page.getByRole('listbox', {
+    name: 'Slash commands',
+    exact: true,
+  })
+  await slashMenu.waitFor()
+  await slashMenu.getByRole('option', { name: /\/compact/ }).waitFor()
+  await slashMenu.getByRole('option', { name: /\/status/ }).waitFor()
+  await snapshot(page, 'ux-polish-slash-and-attach')
+
+  const composer = page.getByRole('textbox', {
+    name: 'Message Vela in ux-ws',
+    exact: true,
+  })
+  await composer.fill('/hotkeys')
+  await composer.press('Enter')
+  const bannerStatus = page
+    .getByRole('status')
+    .filter({ hasText: '⌘K Command palette' })
+  await bannerStatus.waitFor()
+  await page
+    .getByRole('button', { name: 'Dismiss command output', exact: true })
+    .click()
+
+  await sendIn(page, 'Message Vela in ux-ws', 'Attached file check')
+  await page
+    .getByText('Received attachment ok.', { exact: true })
+    .waitFor({ timeout: 30_000 })
+
+  // Run /status on the created session to verify persisted thinking level & inspection notice.
+  const sessionComposer = page.getByRole('textbox', {
+    name: 'Message Vela',
+    exact: true,
+  })
+  await sessionComposer.fill('/status')
+  await sessionComposer.press('Enter')
+  await page
+    .getByRole('status')
+    .filter({ hasText: 'Thinking: high' })
+    .waitFor({ timeout: 10_000 })
+  await page
+    .getByRole('button', { name: 'Dismiss command output', exact: true })
+    .click()
+
+  // Sidebar right-click Rename… modal & Delete session.
+  await setNextContextMenuChoice('Rename…')
+  await sidebar
+    .getByRole('button', { name: 'Attached file check', exact: true })
+    .click({ button: 'right' })
+
+  const renameDlg = page.getByRole('dialog')
+  await renameDlg
+    .getByRole('heading', { name: 'Rename session', exact: true })
+    .waitFor()
+  await setNextContextMenuChoice(null)
+  const renameField = renameDlg.getByLabel('Session name', { exact: true })
+  await renameField.waitFor()
+  await renameField.fill('Renamed UX Session')
+  await snapshot(page, 'ux-polish-rename-modal')
+  await renameField.press('Enter')
+  await renameDlg.waitFor({ state: 'hidden' })
+  await sidebar
+    .getByRole('button', { name: 'Renamed UX Session', exact: true })
+    .waitFor()
+
+  await setNextContextMenuChoice('Delete session')
+  await sidebar
+    .getByRole('button', { name: 'Renamed UX Session', exact: true })
+    .click({ button: 'right' })
+  await clickThatCloses(
+    page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Delete session', exact: true }),
+    'Delete session',
+  )
+  await setNextContextMenuChoice(null)
+  await sidebar
+    .getByRole('button', { name: 'Renamed UX Session', exact: true })
+    .waitFor({ state: 'detached' })
+
+  // Clean up pinned ux-ws before restartJourney.
+  await page
+    .getByRole('button', { name: 'Workspace Settings', exact: true })
+    .click()
+  const unpinDlg = page.getByRole('dialog')
+  await unpinDlg.getByRole('button', { name: 'Unpin', exact: true }).click()
+  await unpinDlg.waitFor({ state: 'hidden' })
+
+  checks.push(
+    'Standalone 2-col chat, collapsible sidebar + merged header switcher, Composer attachments/slash commands/model-thinking, and sidebar Rename modal + Delete session work end to end.',
   )
 }
 
@@ -5100,32 +5354,57 @@ async function restartJourney() {
     )
     await snapshot(page, 'journey-4-restart')
 
-    // Quick Chat & session rename/delete work without a linked folder.
+    // Quick Chat & sidebar right-click session rename/delete work without a linked folder.
     await sidebar
       .getByRole('button', { name: 'Quick chat', exact: true })
       .click()
     await page
       .getByRole('heading', { name: 'Quick chat', exact: true })
       .waitFor()
-    await panel.getByRole('button', { name: 'New session in list' }).click()
-    await page.getByRole('button', { name: 'Rename session' }).click()
-    await page.getByLabel('Session name').fill('Renamed quick')
-    await page.getByLabel('Session name').press('Enter')
-    await page
-      .getByRole('heading', { name: 'Renamed quick', exact: true })
-      .waitFor()
-    await page.getByRole('button', { name: 'Delete session' }).click()
+    assert.equal(await panel.count(), 0)
+    await page.evaluate(() =>
+      window.vela.createSession({
+        projectId: null,
+        name: 'Quick restart draft',
+      }),
+    )
+    await page.reload()
+    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+    await sidebar
+      .getByRole('button', { name: 'Quick chat', exact: true })
+      .click()
+    const quickRow = sidebar.getByRole('button', {
+      name: 'Quick restart draft',
+      exact: true,
+    })
+    await quickRow.waitFor({ timeout: 10_000 })
+    await setNextContextMenuChoice('Rename…')
+    await quickRow.click({ button: 'right' })
+    const renameDlg = page.getByRole('dialog')
+    await renameDlg.getByLabel('Session name', { exact: true }).waitFor()
+    await setNextContextMenuChoice(null)
+    await renameDlg
+      .getByLabel('Session name', { exact: true })
+      .fill('Renamed quick')
+    await renameDlg.getByLabel('Session name', { exact: true }).press('Enter')
+    await renameDlg.waitFor({ state: 'hidden' })
+    const renamedRow = sidebar.getByRole('button', {
+      name: 'Renamed quick',
+      exact: true,
+    })
+    await renamedRow.waitFor()
+    await setNextContextMenuChoice('Delete session')
+    await renamedRow.click({ button: 'right' })
     await clickThatCloses(
       page
         .getByRole('dialog')
         .getByRole('button', { name: 'Delete session', exact: true }),
       'Delete session',
     )
-    await page
-      .getByRole('heading', { name: 'Renamed quick', exact: true })
-      .waitFor({ state: 'detached' })
+    await setNextContextMenuChoice(null)
+    await renamedRow.waitFor({ state: 'detached' })
     checks.push(
-      'Quick chat supports creating, renaming, and deleting projectless sessions.',
+      'Quick chat supports creating, sidebar renaming via modal, and deleting projectless sessions.',
     )
 
     // Remove project from sidebar while keeping the folder intact on disk, and verify ~ header path shortening.

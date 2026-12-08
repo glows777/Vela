@@ -2,13 +2,13 @@ import { useSyncExternalStore } from 'react'
 import type {
   DesktopPreferences,
   Event,
-  LarkSubmit,
   Message,
   ModelSetup,
   Project,
   ProjectUpdatePatch,
   Session,
   SettingsState,
+  ThinkingLevel,
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
@@ -25,7 +25,6 @@ import {
   deleteSessionSnapshotState,
   initialSnapshot,
   type LiveFailure,
-  type LocalSendOutcome,
   mergeSessionMessages,
   readDesktopFrame,
   reconcileFailures,
@@ -34,11 +33,9 @@ import {
   removeProjectSnapshotState,
   type Snapshot,
   sessionMap,
-  submitLarkFlow,
-  submitLocalFlow,
   syncVisibleLarkState,
-  topicTitle,
 } from './store-state.ts'
+import { createSubmitActions } from './store-submit.ts'
 import { applyTheme } from './theme.ts'
 import { vela } from './vela.ts'
 
@@ -431,7 +428,14 @@ export async function removeProject(projectId: string): Promise<boolean> {
 
 export async function createSession(
   projectId: string | null,
-  opts?: string | { name?: string; cwd?: string },
+  opts?:
+    | string
+    | {
+        name?: string
+        cwd?: string
+        model?: string
+        thinkingLevel?: ThinkingLevel
+      },
 ): Promise<Session> {
   const input =
     typeof opts === 'string'
@@ -485,163 +489,26 @@ export async function deleteSession(
   }
 }
 
-/** A Local submission: optimistic bubble is replaced by the recorded copy. */
-function sendLocal(
-  projectId: string | null,
-  sessionId: string,
-  text: string,
-  report = pageError(),
-): Promise<LocalSendOutcome> {
-  return submitLocalFlow({
-    projectId,
-    sessionId,
-    text,
-    getSnapshot: () => snapshot,
-    publish,
-    mergeMessages,
-    onUnknown: (sid) => localHistory.deleteComplete(sid),
-    submit: vela.submit,
-    report,
-    formatError: errorMessage,
-  })
-}
+const submitActions = createSubmitActions({
+  getSnapshot: () => snapshot,
+  getViewGeneration: () => viewGeneration,
+  pageError,
+  publish,
+  mergeMessages,
+  mergeSessions,
+  onUnknownLocal: (sid) => localHistory.deleteComplete(sid),
+  loadLarkGroupPage,
+  loadLarkTopicMessages,
+  createSession,
+  deleteSession,
+})
 
-function submitLark(
-  input: LarkSubmit,
-  opts?: {
-    onAccepted?: (notice: string) => void
-    report?: (notice: string) => void
-  },
-): Promise<boolean> {
-  return submitLarkFlow({
-    input,
-    projects: snapshot.projects,
-    sessions: snapshot.sessions,
-    submit: vela.submit,
-    fetchLarkSessions: (chatId) => vela.sessions('lark', chatId),
-    loadGroupPage: loadLarkGroupPage,
-    loadTopicMessages: loadLarkTopicMessages,
-    mergeSessions,
-    onAccepted: opts?.onAccepted,
-    report: opts?.report ?? pageError(),
-    formatError: errorMessage,
-  })
-}
-
-/** A message in a Lark group chat. */
-export async function sendInProject(
-  project: Extract<Project, { channel: 'lark' }>,
-  text: string,
-) {
-  const body = text.trim()
-  if (!body) return false
-  return submitLark({
-    chatId: project.id,
-    sessionId: project.sessionId,
-    text: body,
-  })
-}
-
-/** Starts work from Home: Quick chat, Local project session, or Lark topic. */
-export async function startSession(
-  destination: Project | 'quick',
-  text: string,
-  openDestination: (sessionId?: string) => void,
-) {
-  const body = text.trim()
-  if (!body) return false
-  const reportHome = pageError('home')
-  const generation = viewGeneration
-  if (destination === 'quick' || destination.channel === 'local') {
-    return sendInNewLocalSession(
-      destination === 'quick' ? null : destination.id,
-      body,
-      (sessionId) => {
-        if (generation === viewGeneration) openDestination(sessionId)
-      },
-      reportHome,
-    )
-  }
-  if (body.length > 100_000) {
-    reportHome('Message is too long (maximum 100,000 characters)')
-    return false
-  }
-  return submitLark(
-    {
-      chatId: destination.id,
-      newTopic: { title: topicTitle(body) },
-      text: body,
-    },
-    {
-      report: reportHome,
-      onAccepted: (notice) => {
-        if (generation !== viewGeneration) return
-        openDestination()
-        if (notice) pageError(`project:${destination.id}`)(notice)
-      },
-    },
-  )
-}
-
-/** Send a message inside a specific session (Quick chat, Local work session, or Lark topic). */
-export async function sendInSession(
-  project: Project | undefined,
-  session: Session,
-  text: string,
-  report: (notice: string) => void,
-) {
-  const body = text.trim()
-  if (!body) return false
-  if (session.channel === 'lark' && project?.channel === 'lark') {
-    return submitLark(
-      {
-        chatId: project.id,
-        sessionId: session.sessionId,
-        text: body,
-      },
-      { report },
-    )
-  }
-  const outcome = await sendLocal(
-    session.projectId,
-    session.sessionId,
-    body,
-    report,
-  )
-  return outcome !== 'rejected'
-}
-
-/** Starts a new Local session when there is no active session yet. */
-export async function sendInNewLocalSession(
-  projectId: string | null,
-  text: string,
-  onCreated: (sessionId: string) => void,
-  report = pageError(),
-  cwd?: string,
-) {
-  const body = text.trim()
-  if (!body) return false
-  if (body.length > 100_000) {
-    report('Message is too long (maximum 100,000 characters)')
-    return false
-  }
-  let created: Session
-  try {
-    created = await createSession(projectId, { name: body.slice(0, 60), cwd })
-  } catch (cause) {
-    report(errorMessage(cause))
-    return false
-  }
-  const outcome = await sendLocal(projectId, created.sessionId, body, report)
-  if (outcome === 'rejected') {
-    await deleteSession(created.sessionId, (err) => {
-      if (err) report(err)
-    })
-    return false
-  }
-  onCreated(created.sessionId)
-  return true
-}
+export const {
+  sendInProject,
+  startSession,
+  sendInSession,
+  sendInNewLocalSession,
+} = submitActions
 
 /** Opens the enabled group in Lark; a topic has no documented deep link. */
 export async function openLarkChat(

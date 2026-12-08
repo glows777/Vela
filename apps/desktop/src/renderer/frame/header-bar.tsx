@@ -1,4 +1,4 @@
-import { Info, PanelRight, Settings } from 'lucide-react'
+import { Info, PanelLeft, PanelRight, Settings } from 'lucide-react'
 import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { Select } from '../ui/select.tsx'
@@ -22,8 +22,8 @@ const QUICK_OPTION = '__quick__'
 const ADD_WORKSPACE_OPTION = '__add_workspace__'
 
 /**
- * 48px conversation bar: page name, source and folder or Lark chat ID, a waiting
- * indicator, optional standalone Workspace switcher, and the right-side sessions toggle.
+ * 48px conversation bar: optional sidebar expand toggle, page/workspace title
+ * (clickable switcher only when sidebar is collapsed), waiting indicator, and right actions.
  */
 export function HeaderBar({
   project,
@@ -31,10 +31,13 @@ export function HeaderBar({
   title,
   fullViewTitle,
   waiting = false,
+  sidebarCollapsed = false,
+  isMac = false,
   panelOpen,
   panelKind = 'sessions',
   inspectorOpen,
   workspaceSwitcher,
+  onToggleSidebar,
   onTogglePanel,
   onToggleInspector,
   onOpenProjectSettings,
@@ -46,10 +49,13 @@ export function HeaderBar({
   /** Active thread title when a Local project thread is open in Full view. */
   fullViewTitle?: string
   waiting?: boolean
+  sidebarCollapsed?: boolean
+  isMac?: boolean
   panelOpen?: boolean
   panelKind?: 'threads' | 'sessions'
   inspectorOpen?: boolean
   workspaceSwitcher?: WorkspaceSwitcher
+  onToggleSidebar?: () => void
   onTogglePanel?: () => void
   onToggleInspector?: () => void
   onOpenProjectSettings?: (projectId: string) => void
@@ -82,34 +88,30 @@ export function HeaderBar({
       : (title ?? 'Home')
 
   return (
-    <header className={styles.bar}>
-      <h2 className={styles.title}>{heading}</h2>
-      {project ? (
-        <>
-          {project.channel === 'local' ? (
-            <span className={styles.breadcrumb}>
-              · {fullViewTitle ?? 'Main session'}
-            </span>
-          ) : null}
-          <span
-            className={[
-              styles.tag,
-              project.channel === 'lark' ? styles.tagLark : styles.tagLocal,
-            ].join(' ')}
-          >
-            {projectTag(project)}
-          </span>
-          {detail ? (
-            <span className={styles.path} title={fullDetail}>
-              {detail}
-            </span>
-          ) : null}
-        </>
-      ) : workspaceSwitcher ? (
+    <header
+      className={styles.bar}
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+      data-mac={isMac ? 'true' : undefined}
+    >
+      {sidebarCollapsed && onToggleSidebar ? (
+        <button
+          type="button"
+          className={`${styles.toggle} ${styles.noDrag}`}
+          aria-label="Show sidebar"
+          title={`Show sidebar (${isMac ? '⌘\\' : 'Ctrl+\\'})`}
+          onClick={onToggleSidebar}
+        >
+          <PanelLeft size={15} aria-hidden="true" />
+        </button>
+      ) : null}
+      {!project && workspaceSwitcher && sidebarCollapsed ? (
         <div className={styles.switcher} title={fullDetail}>
           <Select
             compact
+            hideDot
+            className={styles.titleSelect}
             label="Workspace directory"
+            displayLabel={heading}
             value={workspaceSwitcher.activeCwd ?? QUICK_OPTION}
             options={[
               ...(workspaceSwitcher.hideQuickOption
@@ -134,6 +136,32 @@ export function HeaderBar({
             }}
           />
         </div>
+      ) : (
+        <h2 className={styles.title} title={fullDetail}>
+          {heading}
+        </h2>
+      )}
+      {project ? (
+        <>
+          {project.channel === 'local' ? (
+            <span className={styles.breadcrumb}>
+              · {fullViewTitle ?? 'Main session'}
+            </span>
+          ) : null}
+          <span
+            className={[
+              styles.tag,
+              project.channel === 'lark' ? styles.tagLark : styles.tagLocal,
+            ].join(' ')}
+          >
+            {projectTag(project)}
+          </span>
+          {detail ? (
+            <span className={styles.path} title={fullDetail}>
+              {detail}
+            </span>
+          ) : null}
+        </>
       ) : null}
       <div className={styles.right}>
         {waiting ? (
