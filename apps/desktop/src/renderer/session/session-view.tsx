@@ -121,6 +121,7 @@ export function SessionView({
   const [inspection, setInspection] = useState<
     SessionInspectionSummary | undefined
   >()
+  const [inspectionError, setInspectionError] = useState('')
   const [localConfigSeq, setLocalConfigSeq] = useState(0)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
@@ -143,21 +144,35 @@ export function SessionView({
   }, [place, session.sessionId])
 
   const lark = session.channel === 'lark'
+  const localConnected = snapshot.connections.local?.connected !== false
 
   useEffect(() => {
     if (lark) {
       setInspection(undefined)
+      setInspectionError('')
       return
     }
+    if (!localConnected) return
     void localConfigSeq
+    setInspectionError('')
     const seq = ++inspectSeqRef.current
     const targetId = session.sessionId
     void inspectDesktopSession(targetId)
       .then((info) => {
-        if (inspectSeqRef.current === seq) setInspection(info)
+        if (inspectSeqRef.current === seq) {
+          setInspection(info)
+          setInspectionError('')
+        }
       })
-      .catch(() => {})
-  }, [lark, session.sessionId, localConfigSeq])
+      .catch((cause) => {
+        if (inspectSeqRef.current === seq) {
+          setInspection(undefined)
+          setInspectionError(
+            `Session configuration unavailable: ${errorMessage(cause)}`,
+          )
+        }
+      })
+  }, [lark, localConnected, session.sessionId, localConfigSeq])
 
   const slashCommands = useMemo(
     () => buildDesktopSlashCommands(inspection),
@@ -172,10 +187,13 @@ export function SessionView({
     return prefs[key]?.defaultModel ?? prefs[cwd]?.defaultModel
   })()
 
-  const activeModel =
-    inspection?.modelLabel ?? workspaceDefaultModel ?? snapshot.settings?.model
-  const activeThinking =
-    inspection?.thinkingLevel ?? snapshot.settings?.thinkingLevel ?? 'medium'
+  const hasVerifiedInspection = !lark && Boolean(inspection)
+  const activeModel = inspection
+    ? (inspection.modelLabel ??
+      workspaceDefaultModel ??
+      snapshot.settings?.model)
+    : undefined
+  const activeThinking = inspection?.thinkingLevel
   const running = session.state === 'running'
   const stopRunId = running
     ? session.runId
@@ -510,10 +528,10 @@ export function SessionView({
               onToggleSlash={toggleSlash}
               workspaceSelector={workspaceSelector}
               settings={snapshot.settings}
-              model={!lark ? activeModel : undefined}
+              model={hasVerifiedInspection ? activeModel : undefined}
               modelTriggerRef={modelTriggerRef}
               onModelChange={
-                !lark
+                hasVerifiedInspection
                   ? (modelRef) => {
                       setNotice('')
                       void setDesktopSessionModel(session.sessionId, modelRef)
@@ -522,11 +540,11 @@ export function SessionView({
                     }
                   : undefined
               }
-              thinkingLevel={!lark ? activeThinking : undefined}
+              thinkingLevel={hasVerifiedInspection ? activeThinking : undefined}
               availableThinkingLevels={inspection?.availableThinkingLevels}
               thinkingTriggerRef={thinkingTriggerRef}
               onThinkingChange={
-                !lark
+                hasVerifiedInspection
                   ? (level: ThinkingLevel) => {
                       setNotice('')
                       void setDesktopSessionThinkingLevel(
@@ -552,12 +570,15 @@ export function SessionView({
             })
           }}
         />
-        {(lark ? notice : snapshot.error || notice) ? (
+        {(lark ? notice : snapshot.error || notice || inspectionError) ? (
           <PageError
-            message={lark ? notice : snapshot.error || notice}
+            message={
+              lark ? notice : snapshot.error || notice || inspectionError
+            }
             className={styles.notice}
             onDismiss={() => {
               setNotice('')
+              setInspectionError('')
               if (!lark) dismissPageError()
             }}
           />

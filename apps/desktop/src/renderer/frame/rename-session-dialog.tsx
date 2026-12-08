@@ -20,14 +20,18 @@ export function RenameSessionDialog({
   if (session) lastSessionRef.current = session
   const active = session ?? lastSessionRef.current
 
+  const sessionId = session?.sessionId
+  const sessionTaskRef = useRef(session?.task ?? '')
+  sessionTaskRef.current = session?.task ?? ''
+
   const inputRef = useRef<HTMLInputElement>(null)
   const [name, setName] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!open || !session) return
-    setName(session.task || '')
+    if (!open || !sessionId) return
+    setName(sessionTaskRef.current)
     setError('')
     setPending(false)
     const id = requestAnimationFrame(() => {
@@ -35,7 +39,7 @@ export function RenameSessionDialog({
       inputRef.current?.select()
     })
     return () => cancelAnimationFrame(id)
-  }, [open, session])
+  }, [open, sessionId])
 
   if (!active) return null
 
