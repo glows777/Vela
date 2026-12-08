@@ -3,10 +3,16 @@ const { dirname, join } = require('node:path')
 
 module.exports = {
   packagerConfig: {
+    icon: 'src/assets/icon',
+    appCopyright: 'Copyright © 2026 glows777',
+    extendInfo: {
+      NSHumanReadableCopyright: 'Copyright © 2026 glows777',
+    },
     asar: {
       unpack: '**/.vite/build/{daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
     },
     extraResource: [
+      'src/assets/icon.png',
       'src/assets/fonts/Barlow-LICENSE.txt',
       'src/assets/fonts/JapaneseFonts-LICENSE.txt',
       join(

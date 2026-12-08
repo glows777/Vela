@@ -304,6 +304,14 @@ export function buildAppPaletteItems({
       onSelect: () => openSettingsSection('logs'),
     },
     {
+      id: 'cmd:settings-about',
+      group: 'Commands',
+      label: 'Settings: About',
+      iconKind: 'settings',
+      keywords: 'about version license copyright diagnostics',
+      onSelect: () => openSettingsSection('about'),
+    },
+    {
       id: 'cmd:theme-light',
       group: 'Commands',
       label: 'Theme: Light',

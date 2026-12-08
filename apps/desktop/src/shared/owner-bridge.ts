@@ -164,3 +164,19 @@ export type TraySnapshot = {
   errorSummary?: string
   waitingItems: TrayWaitingItem[]
 }
+
+export type AppInfo = {
+  name: string
+  version: string
+  sdkVersion: string
+  description: string
+  copyright: string
+  license: string
+  homepage: string
+  repository: string
+  electron: string
+  chrome: string
+  node: string
+  platform: string
+  arch: string
+}
