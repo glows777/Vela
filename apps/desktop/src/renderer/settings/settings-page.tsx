@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
+import { About } from './about.tsx'
 import { Environments } from './environments.tsx'
 import { General } from './general.tsx'
 import { Lark } from './lark.tsx'
@@ -13,6 +14,7 @@ export type SettingsSection =
   | 'lark'
   | 'environments'
   | 'logs'
+  | 'about'
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
@@ -20,6 +22,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'lark', label: 'Lark' },
   { id: 'environments', label: 'Environments' },
   { id: 'logs', label: 'Logs & Data' },
+  { id: 'about', label: 'About' },
 ]
 
 /** Settings: one left nav with warm v10 sections including Environments and Logs & Data. */
@@ -67,6 +70,8 @@ export function SettingsPage({
               <Environments />
             ) : section === 'logs' ? (
               <LogsData settings={settings} />
+            ) : section === 'about' ? (
+              <About settings={settings} />
             ) : (
               <General settings={settings} />
             )}

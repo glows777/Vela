@@ -5,6 +5,40 @@ import { join, resolve } from 'node:path'
 import { $ } from 'bun'
 
 export const WORKSPACE_ORDER = ['vela'] as const
+export const DESKTOP_MANIFEST_RELATIVE_PATH = 'apps/desktop/package.json'
+
+export async function readDesktopPackage(
+  root = resolve(import.meta.dir, '..'),
+): Promise<{ path: string; text: string; version: string }> {
+  const path = join(root, DESKTOP_MANIFEST_RELATIVE_PATH)
+  const text = await readFile(path, 'utf8')
+  const manifest = JSON.parse(text) as { version?: unknown }
+  if (typeof manifest.version !== 'string' || !manifest.version) {
+    throw new Error('desktop package.json must define a version')
+  }
+  return { path, text, version: manifest.version }
+}
+
+export function bumpManifestVersion(
+  text: string,
+  current: string,
+  next: string,
+): string {
+  const parsed = JSON.parse(text) as Record<string, unknown>
+  if (parsed.version !== current) {
+    throw new Error(
+      `manifest version ${String(parsed.version)} does not match expected ${current}`,
+    )
+  }
+  const updated = text.replace(
+    `"version": "${current}"`,
+    `"version": "${next}"`,
+  )
+  if (JSON.parse(updated).version !== next) {
+    throw new Error('failed to update manifest version')
+  }
+  return updated
+}
 export interface ReleasePackage {
   key: string
   name: string

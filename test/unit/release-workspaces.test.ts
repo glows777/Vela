@@ -127,3 +127,35 @@ test('release preparation installs Bun before running the workspace status comma
       .some((step) => step.uses?.startsWith('oven-sh/setup-bun@')),
   ).toBe(true)
 })
+
+test('desktop package version matches root and published workspace lockstep without joining npm WORKSPACE_ORDER', async () => {
+  const { resolve } = await import('node:path')
+  const {
+    WORKSPACE_ORDER,
+    DESKTOP_MANIFEST_RELATIVE_PATH,
+    readWorkspaces,
+    readDesktopPackage,
+    bumpManifestVersion,
+  } = await import('../../scripts/workspaces.ts')
+  const rootDir = resolve(import.meta.dir, '../..')
+  const rootPkg = await Bun.file(resolve(rootDir, 'package.json')).json()
+  const workspaces = await readWorkspaces(rootDir)
+  const desktop = await readDesktopPackage(rootDir)
+
+  expect(WORKSPACE_ORDER).toEqual(['vela'])
+  expect(DESKTOP_MANIFEST_RELATIVE_PATH).toBe('apps/desktop/package.json')
+  expect(desktop.version).toBe(rootPkg.version)
+  expect(desktop.version).toBe(workspaces[0]!.version)
+
+  const bumped = bumpManifestVersion(desktop.text, desktop.version, '0.10.0')
+  expect(JSON.parse(bumped).version).toBe('0.10.0')
+  expect(() => bumpManifestVersion(desktop.text, '0.0.0', '0.10.0')).toThrow(
+    'does not match expected 0.0.0',
+  )
+
+  const releaseScript = await Bun.file(
+    resolve(rootDir, 'scripts/release.ts'),
+  ).text()
+  expect(releaseScript).toContain('DESKTOP_MANIFEST_RELATIVE_PATH')
+  expect(releaseScript).toContain('readDesktopPackage')
+})
