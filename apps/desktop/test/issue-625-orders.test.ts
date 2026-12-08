@@ -793,3 +793,48 @@ test('(c) Lark: a commit claiming the tail during hydration never paints its ste
     dispatcher.dispose()
   }
 })
+
+test('(b) Lark: a row admitted before its commit frame does not draw beside the live preview', async () => {
+  const sessionId = 'lark-b2'
+  const runId = 'run-b2'
+  const harness = larkHarness(sessionId)
+  try {
+    harness.stream({ type: 'run_started', sessionId, runId })
+    // The step is streaming; a pagination read admits its row before the commit frame arrives.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 17, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 18, async () => {})
+    expect(harness.visible()).toBe('Status:')
+    harness.history([
+      {
+        id: 'external-b2',
+        sessionId,
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-b2',
+      },
+    ])
+    expect(harness.visible()).toBe('')
+
+    // The commit lands afterwards and matches the same row by identity; nothing is left over.
+    await deliverLarkCommit(harness, sessionId, runId, 'internal-b2', 23)
+    harness.history([
+      {
+        id: 'external-b2',
+        sessionId,
+        role: 'assistant',
+        text: 'Status:',
+        createdAt: '2026-12-07T00:00:01Z',
+        sourceMessageId: 'internal-b2',
+      },
+    ])
+    expect(harness.visible()).toBe('')
+
+    // A fresh step repeating the words after the commit is still drawn immediately.
+    harness.dispatcher.enqueueDelta(frame(sessionId, runId, 18, 'Status:'))
+    await harness.dispatcher.enqueueDurable(sessionId, 24, async () => {})
+    expect(harness.visible()).toBe('Status:')
+  } finally {
+    harness.dispatcher.dispose()
+  }
+})

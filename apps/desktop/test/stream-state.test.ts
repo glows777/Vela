@@ -1026,32 +1026,64 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   ).toBe('Status:')
 
   // A history refresh containing a modern row never text-trims a fresh step with the same words.
-  const modernRefresh = reconcileLarkMessagesSnapshot(
-    {
-      ...initialSnapshot,
-      streams: {
-        'lark-2': {
-          channel: 'lark',
-          runId: 'r-lark-2',
-          text: 'Status:',
-          thinking: '',
-          thinkingActive: false,
-          tools: [],
-        },
+  const modernRow = {
+    id: 'lk-a2',
+    sessionId: 'lark-2',
+    role: 'assistant' as const,
+    text: 'Status:',
+    createdAt: '2026-11-29T10:00:07.000Z',
+    sourceMessageId: 'persisted-a2',
+  }
+  // Commit A retires by identity while its row is on screen…
+  let modern: Snapshot = {
+    ...initialSnapshot,
+    messages: { 'lark-2': [modernRow] },
+    streams: {
+      'lark-2': {
+        channel: 'lark',
+        runId: 'r-lark-2',
+        text: 'Status:',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
       },
     },
-    'lark-2',
-    [
-      {
-        id: 'lk-a2',
+  }
+  modern = {
+    ...modern,
+    ...applyStreamEvent({
+      streams: modern.streams,
+      messages: modern.messages,
+      channel: 'lark',
+      event: {
+        type: 'message_committed',
         sessionId: 'lark-2',
+        runId: 'r-lark-2',
+        messageId: 'persisted-a2',
         role: 'assistant',
-        text: 'Status:',
-        createdAt: '2026-11-29T10:00:07.000Z',
-        sourceMessageId: 'persisted-a2',
       },
-    ],
-  )
+    }),
+  }
+  expect(modern.streams['lark-2']?.text).toBe('')
+  // …then the next step repeats the words and a refresh re-admits the old row.
+  modern = {
+    ...modern,
+    ...applyStreamEvent({
+      streams: modern.streams,
+      messages: modern.messages,
+      channel: 'lark',
+      event: {
+        type: 'text_delta',
+        sessionId: 'lark-2',
+        runId: 'r-lark-2',
+        seq: 18,
+        delta: 'Status:',
+      },
+    }),
+  }
+  const modernRefresh = reconcileLarkMessagesSnapshot(modern, 'lark-2', [
+    modernRow,
+  ])
   expect(modernRefresh.streams['lark-2']?.text).toBe('Status:')
 
   // A Local run never consults messages: its buffer only ever holds text that has not committed.

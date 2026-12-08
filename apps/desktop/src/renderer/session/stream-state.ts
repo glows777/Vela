@@ -38,6 +38,8 @@ export type LiveStreamState = {
   textStepStart?: number
   /** Where the current uncommitted thinking step starts inside `thinking`. */
   thinkingStepStart?: number
+  /** Persisted message IDs whose commit was already applied to this turn (bounded). */
+  retiredCommits?: string[]
 }
 
 /** Every persisted client token on a message, including batched input IDs. */
@@ -586,12 +588,17 @@ function retirePendingCommit(
   const remaining = (state.pendingCommits ?? []).filter(
     (candidate) => candidate !== commit,
   )
+  const retired = [
+    ...(state.retiredCommits ?? []).filter((id) => id !== commit.messageId),
+    commit.messageId,
+  ].slice(-20)
   const text = removeStepSpan(state.text, commit.text)
   const thinking = removeStepSpan(state.thinking, commit.thinking)
   return {
     ...state,
     text,
     thinking,
+    retiredCommits: retired,
     textStepStart: shiftStepStart(state.text, state.textStepStart, text),
     thinkingStepStart: shiftStepStart(
       state.thinking,
@@ -614,19 +621,43 @@ export function retireCommittedLarkSpans(
   messages: readonly Message[],
 ): Record<string, LiveStreamState> {
   const cur = streams[sessionId]
-  if (cur?.channel !== 'lark' || !cur.pendingCommits?.length) return streams
+  if (cur?.channel !== 'lark') return streams
   const landed = new Set<string>()
+  const identities: Message[] = []
   for (const message of messages) {
-    if (message.role === 'assistant' && message.sourceMessageId) {
-      landed.add(message.sourceMessageId)
-    }
+    if (message.role !== 'assistant' || !message.sourceMessageId) continue
+    landed.add(message.sourceMessageId)
+    identities.push(message)
   }
-  if (landed.size === 0) return streams
+  const pending = cur.pendingCommits ?? []
   let state = cur
   let changed = false
-  for (const commit of cur.pendingCommits) {
+  for (const commit of pending) {
     if (!landed.has(commit.messageId)) continue
     state = retirePendingCommit(state, commit)
+    changed = true
+  }
+  // A row can be admitted before its commit frame reaches the page. Until that commit arrives the
+  // only step that can be streaming is the one the row closes, so live text equal to the row is
+  // that step's own preview, not a later repeat. Clearing it keeps the row from drawing beside
+  // itself for one render; a repeat after the commit has its own pending span and stays visible.
+  const pendingIds = new Set(pending.map((commit) => commit.messageId))
+  const alreadyCommitted = new Set(state.retiredCommits ?? [])
+  for (const message of identities) {
+    if (pendingIds.has(message.sourceMessageId!)) continue
+    if (alreadyCommitted.has(message.sourceMessageId!)) continue
+    const text = message.text.trim()
+    if (!text) continue
+    if (state.text.trim() !== text) continue
+    if (!state.text) continue
+    state = {
+      ...state,
+      text: '',
+      thinking: '',
+      thinkingStepCommitted: false,
+      textStepStart: 0,
+      thinkingStepStart: 0,
+    }
     changed = true
   }
   return changed ? { ...streams, [sessionId]: state } : streams
