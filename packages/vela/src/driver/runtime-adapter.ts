@@ -620,6 +620,7 @@ export function createVelaAgentDriver(
           commitSteeredInboxInTx({
             db: options.db,
             message,
+            messageId,
             runId: request.runId,
             activeSteeringInboxIds: state.activeSteeringInboxIds,
             pendingCommitSteering,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OwnerEnvironment, Project } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
 import { listOwnerEnvironments } from '../owner-api.ts'
@@ -35,27 +35,52 @@ export function NewProjectDialog({
   const [name, setName] = useState('')
   const [environment, setEnvironment] = useState('local')
   const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
+  const [envLoading, setEnvLoading] = useState(false)
+  const [envError, setEnvError] = useState('')
+  const envReqSeq = useRef(0)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
+  const loadEnvironments = useCallback(async () => {
+    const seq = ++envReqSeq.current
+    setEnvLoading(true)
+    setEnvError('')
+    try {
+      const envs = await listOwnerEnvironments()
+      if (envReqSeq.current === seq) {
+        setEnvironments(envs)
+      }
+    } catch (cause) {
+      if (envReqSeq.current === seq) {
+        setEnvironments([])
+        setEnvError(errorMessage(cause))
+      }
+    } finally {
+      if (envReqSeq.current === seq) {
+        setEnvLoading(false)
+      }
+    }
+  }, [])
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      envReqSeq.current += 1
+      setEnvLoading(false)
+      return
+    }
     setSource('local')
     setStep('list')
     setFolder('')
     setName('')
     setEnvironment('local')
+    setEnvironments([])
+    setEnvError('')
     setError('')
-    let cancelled = false
-    void listOwnerEnvironments()
-      .then((envs) => {
-        if (!cancelled) setEnvironments(envs)
-      })
-      .catch(() => {})
+    void loadEnvironments()
     return () => {
-      cancelled = true
+      envReqSeq.current += 1
     }
-  }, [open])
+  }, [open, loadEnvironments])
 
   useEffect(
     () => () => {
@@ -217,7 +242,7 @@ export function NewProjectDialog({
                   label="Environment"
                   compact
                   value={environment}
-                  disabled={pending}
+                  disabled={pending || envLoading}
                   options={[
                     { value: 'local', label: 'Local (Host machine)' },
                     ...environments
@@ -229,6 +254,22 @@ export function NewProjectDialog({
                   ]}
                   onChange={setEnvironment}
                 />
+                {envError ? (
+                  <div className={styles.envErrorRow} role="alert">
+                    <span className={styles.error}>
+                      Could not load environments: {envError}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={pending || envLoading}
+                      onClick={() => void loadEnvironments()}
+                    >
+                      {envLoading ? 'Retrying…' : 'Retry'}
+                    </Button>
+                  </div>
+                ) : null}
               </Field>
               {error ? (
                 <p className={styles.error} role="alert">
