@@ -25,6 +25,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- **Core `v0.10.0` IPC, blob ownership, steering correlation, and `wait_for_input` reply fixes.** Accepted `clientMessageId` and `attachments` on daemon IPC `channels.submit` (`daemon/protocol.ts`), stopped `ingestChannelMessageInRuntime` from deleting caller-owned or unbound blobs on validation failure or duplicate `dedupeKey`, persisted `clientMessageIds` and `externalMessageIds` on committed steered inbox messages (`commitSteeredInboxInTx`), and stored `msg.rawText` instead of formatted group context in `wait_for_input` `decision_reason`.
+
 - **Desktop Local Project ready-card `AGENTS.md` checklist refresh after saving instructions.** Saving `AGENTS.md` in `Project Settings › Instructions` now refreshes the renderer project snapshot (`refreshProjects`), so an unused Main session ready-card checklist updates immediately from `No AGENTS.md yet` to `AGENTS.md found` without restarting or switching views. ([#709](https://github.com/glows777/Vela/issues/709))
 
 - **Desktop command palette toggle/focus, Workspace nav state, and empty Main session status chip.** Pressing `⌘K` / `Ctrl+K` while open now closes the command palette, dismissing the palette restores keyboard focus to the prior control and names projects, workspaces, sessions, and commands in its empty state ([#696](https://github.com/glows777/Vela/issues/696)), opening a Workspace folder no longer keeps `Quick chat` highlighted ([#699](https://github.com/glows777/Vela/issues/699)), and an unused Local Project Main session ready card omits the premature `Done` chip ([#702](https://github.com/glows777/Vela/issues/702)).

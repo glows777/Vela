@@ -344,14 +344,21 @@ export function parseChannelChatsParams(p: unknown): { channel: string } {
   return { channel: obj.channel.trim() }
 }
 
+const channelSubmitAttachmentSchema = z
+  .object({
+    blobId: z.string().trim().min(1),
+    name: z.string().min(1),
+    mimeType: z.string().min(1).optional(),
+    inlineOnly: z.boolean().optional(),
+  })
+  .strict()
+
 const channelSubmitSchema = z
   .object({
     channel: z.string().trim().min(1),
     input: z
       .object({
         chatId: z.string().trim().min(1),
-        threadId: z.string().trim().min(1).optional(),
-        replyToMessageId: z.string().trim().min(1).optional(),
         sessionId: z.string().trim().min(1).optional(),
         newTopic: z
           .object({
@@ -366,6 +373,8 @@ const channelSubmitSchema = z
             name: z.string().min(1),
           })
           .strict(),
+        clientMessageId: z.string().trim().min(1).optional(),
+        attachments: z.array(channelSubmitAttachmentSchema).optional(),
       })
       .strict(),
   })
