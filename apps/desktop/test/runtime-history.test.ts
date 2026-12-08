@@ -10,6 +10,8 @@ import {
 } from '../src/main/runtime-bridge.ts'
 import {
   fetchDesktopMessages,
+  hasBackgroundNotePrefix,
+  lookupPersistedMessageMeta,
   toDesktopMessage,
 } from '../src/main/runtime-history.ts'
 import {
@@ -956,14 +958,84 @@ test('probeLocalProjectChecks detects directory, nested/worktree git repo, and A
   }
 })
 
-test('toDesktopMessage strips internal [Background note] blocks merged into Coordinator turns', () => {
+test('toDesktopMessage uses details.dreamHumanText provenance and preserves literal [Background note] paragraphs', async () => {
   const cleanPrompt = 'Call bash with printf VELA_APPROVAL_684'
   const mergedText = [
     '[Background note] Session "t1" finished: COLOR-CONFIRMED',
     '[Background note] Session "t1" finished: PANEL-OK',
     cleanPrompt,
   ].join('\n\n')
+  expect(hasBackgroundNotePrefix(mergedText)).toBe(true)
+  expect(hasBackgroundNotePrefix(cleanPrompt)).toBe(false)
 
+  // Provenance-free multi-paragraph literal prompt is preserved verbatim (Codex P2 #4834485032).
+  const literalMulti =
+    '[Background note] What does this prefix mean?\n\nPlease explain it.'
+  expect(hasBackgroundNotePrefix(literalMulti)).toBe(true)
+  const withoutProvenance = toDesktopMessage({
+    id: 'm-literal-multi',
+    sessionId: 'hub-1',
+    runId: 'run-2',
+    kind: 'message',
+    role: 'user',
+    text: literalMulti,
+    content: literalMulti,
+    createdAt: '2026-12-08T00:00:01.000Z',
+  })
+  expect(withoutProvenance?.text).toBe(literalMulti)
+
+  // Even when preceded by internal notes, details.dreamHumanText restores both literal paragraphs.
+  const mergedWithLiteral = [
+    '[Background note] Session "t1" finished: ok',
+    literalMulti,
+  ].join('\n\n')
+  const withLiteralProvenance = toDesktopMessage({
+    id: 'm-hist-literal',
+    sessionId: 'hub-1',
+    runId: 'run-3',
+    kind: 'message',
+    role: 'user',
+    text: mergedWithLiteral,
+    content: mergedWithLiteral,
+    details: { dreamHumanText: literalMulti },
+    createdAt: '2026-12-08T00:00:02.000Z',
+  })
+  expect(withLiteralProvenance?.text).toBe(literalMulti)
+
+  // Live message_committed lookup resolves persisted details.dreamHumanText across pages.
+  const mockRuntime = {
+    sessions: {
+      messages: async ({ cursor }: { cursor?: string }) =>
+        cursor
+          ? {
+              messages: [
+                {
+                  id: 'm-live',
+                  sessionId: 'hub-1',
+                  runId: 'run-1',
+                  seq: 2,
+                  kind: 'message',
+                  role: 'user' as const,
+                  text: mergedText,
+                  content: mergedText,
+                  details: { dreamHumanText: cleanPrompt },
+                  clientMessageIds: ['cid-1'],
+                  createdAt: '2026-12-08T00:00:00.000Z',
+                },
+              ],
+            }
+          : {
+              messages: [],
+              nextCursor: 'page-2',
+            },
+    },
+  } as unknown as Parameters<typeof lookupPersistedMessageMeta>[0]
+
+  const meta = await lookupPersistedMessageMeta(mockRuntime, 'hub-1', 'm-live')
+  expect(meta).toEqual({
+    details: { dreamHumanText: cleanPrompt },
+    clientMessageIds: ['cid-1'],
+  })
   const liveMapped = toDesktopMessage({
     id: 'm-live',
     sessionId: 'hub-1',
@@ -972,34 +1044,9 @@ test('toDesktopMessage strips internal [Background note] blocks merged into Coor
     role: 'user',
     text: mergedText,
     content: mergedText,
+    ...meta,
     createdAt: '2026-12-08T00:00:00.000Z',
   })
   expect(liveMapped?.text).toBe(cleanPrompt)
-
-  const historyMapped = toDesktopMessage({
-    id: 'm-hist',
-    sessionId: 'hub-1',
-    runId: 'run-1',
-    kind: 'message',
-    role: 'user',
-    text: mergedText,
-    content: mergedText,
-    details: { dreamHumanText: cleanPrompt },
-    createdAt: '2026-12-08T00:00:00.000Z',
-  })
-  expect(historyMapped?.text).toBe(cleanPrompt)
-
-  const literalOnly = toDesktopMessage({
-    id: 'm-literal',
-    sessionId: 'hub-1',
-    runId: 'run-2',
-    kind: 'message',
-    role: 'user',
-    text: '[Background note] What does this prefix mean?',
-    content: '[Background note] What does this prefix mean?',
-    createdAt: '2026-12-08T00:00:01.000Z',
-  })
-  expect(literalOnly?.text).toBe(
-    '[Background note] What does this prefix mean?',
-  )
+  expect(liveMapped?.clientMessageId).toBe('cid-1')
 })

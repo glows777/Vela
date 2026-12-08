@@ -57,7 +57,11 @@ export function ApprovalCard({
     setSubmitting(true)
     setError('')
     try {
-      await onResolve(input)
+      const resolved = await onResolve(input)
+      if (!resolved) {
+        setError('This request was already resolved.')
+        setSubmitting(false)
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
       setSubmitting(false)

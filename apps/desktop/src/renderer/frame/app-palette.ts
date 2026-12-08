@@ -208,7 +208,14 @@ export function buildAppPaletteItems({
                 : panelOpen
                   ? 'Hide Sessions drawer'
                   : 'Show Sessions drawer',
-            shortcut: inProjectFullView || canInspect ? undefined : `${mod}I`,
+            shortcut:
+              activeProject?.channel === 'local'
+                ? inProjectFullView
+                  ? undefined
+                  : `${mod}I`
+                : canInspect
+                  ? undefined
+                  : `${mod}I`,
             iconKind: 'panel' as const,
             keywords: 'rail sidebar panel threads',
             onSelect: togglePanel,
@@ -222,7 +229,7 @@ export function buildAppPaletteItems({
             group: 'Commands' as const,
             label: inspectorOpen ? 'Hide Inspector' : 'Show Inspector',
             shortcut:
-              activeProject && !inProjectFullView ? undefined : `${mod}I`,
+              inProjectFullView || !activeProject ? `${mod}I` : undefined,
             iconKind: 'panel' as const,
             keywords: 'inspector context compact todo boundary',
             onSelect: toggleInspector,

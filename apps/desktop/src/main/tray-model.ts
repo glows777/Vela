@@ -46,7 +46,9 @@ export function deriveTrayStatus(counts: {
   runningCount: number
   waitingCount: number
   errorCount: number
+  disconnected?: boolean
 }): TrayStatus {
+  if (counts.disconnected) return 'error'
   if (counts.waitingCount > 0) return 'waiting'
   if (counts.runningCount > 0) return 'running'
   if (counts.errorCount > 0) return 'error'
@@ -58,6 +60,8 @@ export function buildTraySnapshot(input: {
   sessions: readonly Session[]
   larkEnabled: boolean
   larkConnected: boolean
+  larkError?: string
+  disconnected?: boolean
 }): TraySnapshot {
   const activeSessions = input.sessions.filter((session) => !session.archived)
   const runningCount = activeSessions.filter(
@@ -66,9 +70,14 @@ export function buildTraySnapshot(input: {
   const waitingSessions = activeSessions
     .filter((session) => session.state === 'waiting')
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-  const errorCount = activeSessions.filter(
+  const sessionErrors = activeSessions.filter(
     (session) => session.state === 'stopped' && Boolean(session.lastFailure),
   ).length
+  const larkFailure =
+    input.larkEnabled &&
+    !input.larkConnected &&
+    Boolean(input.larkError?.trim())
+  const errorCount = sessionErrors + (larkFailure ? 1 : 0)
 
   const waitingItems: TrayWaitingItem[] = waitingSessions
     .slice(0, MAX_TRAY_WAITING_ITEMS)
@@ -93,25 +102,39 @@ export function buildTraySnapshot(input: {
     })
 
   const waitingCount = waitingSessions.length
+  const errorSummary = input.disconnected
+    ? 'Daemon offline (reconnecting…)'
+    : larkFailure
+      ? `Lark error: ${truncateLabel(input.larkError!, 48)}`
+      : undefined
   return {
-    status: deriveTrayStatus({ runningCount, waitingCount, errorCount }),
+    status: deriveTrayStatus({
+      runningCount,
+      waitingCount,
+      errorCount,
+      disconnected: input.disconnected,
+    }),
     runningCount,
     waitingCount,
     errorCount,
     larkEnabled: input.larkEnabled,
     larkConnected: input.larkEnabled && input.larkConnected,
+    ...(input.disconnected ? { disconnected: true } : {}),
+    ...(errorSummary ? { errorSummary } : {}),
     waitingItems,
   }
 }
 
 /** Formats concise status copy shared by tray tooltip and menu header. */
 export function formatTrayStatusText(snapshot: TraySnapshot): string {
+  if (snapshot.disconnected) return 'Vela · Offline (reconnecting…)'
   switch (snapshot.status) {
     case 'waiting':
       return `Vela · ${snapshot.waitingCount} waiting on you`
     case 'running':
       return `Vela · ${snapshot.runningCount} running`
     case 'error':
+      if (snapshot.errorSummary) return `Vela · ${snapshot.errorSummary}`
       return snapshot.errorCount === 1
         ? 'Vela · 1 session stopped with error'
         : `Vela · ${snapshot.errorCount} sessions stopped with error`

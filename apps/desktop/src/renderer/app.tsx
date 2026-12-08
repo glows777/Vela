@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
-import { needsYou, projectSessions, sessionProjectId } from './format.ts'
+import { needsYou, sessionProjectId } from './format.ts'
 import { AddWorkspaceDialog } from './frame/add-workspace.tsx'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { CommandPalette } from './frame/command-palette.tsx'
@@ -17,6 +17,7 @@ import {
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
   normalizeWorkspacePath,
+  resolveInspectableSession,
   resolveStandaloneTargetCwd,
 } from './frame/workspace-groups.ts'
 import { WorkspaceSettingsDialog } from './frame/workspace-settings.tsx'
@@ -41,6 +42,7 @@ import {
   loadProject,
   loadQuickChats,
   onNavigateSession,
+  refresh,
   removeProject,
   reportPageError,
   savePreferences,
@@ -58,16 +60,6 @@ type View =
   | { name: 'memory' }
   | { name: 'settings' }
   | { name: 'project'; projectId: string }
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.isContentEditable ||
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.tagName === 'SELECT'
-  )
-}
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
 export function App() {
@@ -161,6 +153,11 @@ export function App() {
         sessionId !== undefined &&
         (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
       navigate({ name: 'project', projectId })
+      setFullViewState((cur) =>
+        cur?.projectId === projectId && cur.sessionId === sessionId
+          ? cur
+          : undefined,
+      )
       setPanel((cur) =>
         sessionId && !isHubSession
           ? { open: true, sessionId }
@@ -287,18 +284,30 @@ export function App() {
   )
 
   const [pendingNavSessionId, setPendingNavSessionId] = useState<string>()
+  const navRefreshRef = useRef<string | undefined>(undefined)
+
   useEffect(() => {
     return onNavigateSession((sessionId) => {
+      navRefreshRef.current = undefined
       setPendingNavSessionId(sessionId)
     })
   }, [])
+
   useEffect(() => {
     if (!pendingNavSessionId || !snapshot.ready) return
     const target = snapshot.sessions[pendingNavSessionId]
-    setPendingNavSessionId(undefined)
     if (target) {
+      navRefreshRef.current = undefined
+      setPendingNavSessionId(undefined)
       openSession(sessionProjectId(target), target.sessionId)
+      return
     }
+    if (navRefreshRef.current === pendingNavSessionId) {
+      setPendingNavSessionId(undefined)
+      return
+    }
+    navRefreshRef.current = pendingNavSessionId
+    void refresh()
   }, [pendingNavSessionId, snapshot.ready, snapshot.sessions, openSession])
 
   const openSettingsSection = useCallback(
@@ -360,48 +369,28 @@ export function App() {
     [project],
   )
 
-  const inspectableSession = useMemo(() => {
-    if (view.name === 'quick') {
-      const list = view.workspaceCwd
-        ? (workspaces.find(
-            (ws) =>
-              normalizeWorkspacePath(ws.cwd) ===
-              normalizeWorkspacePath(view.workspaceCwd!),
-          )?.sessions ?? [])
-        : quickChats
-      return (
-        (panel.sessionId
-          ? list.find((s) => s.sessionId === panel.sessionId)
-          : undefined) ?? list[0]
-      )
-    }
-    if (project?.channel === 'local') {
-      const localSessions = projectSessions(snapshot, project)
-      const hub =
-        localSessions.find((s) => s.sessionId === project.hubSessionId) ??
-        localSessions.find((s) => s.isHub)
-      const threads = localSessions.filter(
-        (s) => s.sessionId !== hub?.sessionId && !s.isHub,
-      )
-      const fullThread = fullViewSessionId
-        ? threads.find(
-            (s) =>
-              s.sessionId === fullViewSessionId &&
-              s.sessionId === panel.sessionId,
-          )
-        : undefined
-      return fullThread ?? hub
-    }
-    return undefined
-  }, [
-    view,
-    workspaces,
-    quickChats,
-    panel.sessionId,
-    project,
-    snapshot,
-    fullViewSessionId,
-  ])
+  const inspectableSession = useMemo(
+    () =>
+      resolveInspectableSession({
+        snapshot,
+        viewName: view.name,
+        workspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
+        workspaces,
+        quickChats,
+        project,
+        panelSessionId: panel.sessionId,
+        fullViewSessionId,
+      }),
+    [
+      snapshot,
+      view,
+      workspaces,
+      quickChats,
+      project,
+      panel.sessionId,
+      fullViewSessionId,
+    ],
+  )
 
   const inProjectFullView = Boolean(
     project?.channel === 'local' &&
@@ -411,6 +400,18 @@ export function App() {
 
   const hasSessionsRail = Boolean(project) || view.name === 'quick'
   const ready = snapshot.settings?.setup.required === false
+
+  const toggleThreadsPanel = useCallback(() => {
+    if (inspectorOpen) {
+      setInspectorOpen(false)
+      setPanel((cur) => ({ ...cur, open: true }))
+    } else if (inProjectFullView) {
+      setFullViewState(undefined)
+      setPanel((cur) => ({ ...cur, open: true }))
+    } else {
+      setPanel((cur) => ({ ...cur, open: !cur.open }))
+    }
+  }, [inspectorOpen, inProjectFullView])
 
   useEffect(() => {
     if (!ready) return
@@ -441,7 +442,16 @@ export function App() {
         openGeneralSettings()
         return
       }
-      if (key === 'i' && hasSessionsRail && !isEditableTarget(event.target)) {
+      if (
+        key === 'i' &&
+        hasSessionsRail &&
+        !(
+          event.target instanceof HTMLElement &&
+          (event.target.isContentEditable ||
+            event.target.tagName === 'INPUT' ||
+            event.target.tagName === 'SELECT')
+        )
+      ) {
         event.preventDefault()
         if (
           inspectableSession &&
@@ -456,11 +466,9 @@ export function App() {
       }
       if (key === 'n') {
         event.preventDefault()
-        if (view.name === 'quick' && view.workspaceCwd) {
+        if (view.name === 'quick' && view.workspaceCwd)
           newWorkspaceSession(view.workspaceCwd)
-        } else {
-          newSession()
-        }
+        else newSession()
       }
     }
     window.addEventListener('keydown', onShortcut)
@@ -488,7 +496,7 @@ export function App() {
       activeProject: project,
       activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
       hasSessionsRail,
-      panelOpen: panel.open,
+      panelOpen: panel.open && !inProjectFullView,
       canInspect: Boolean(inspectableSession),
       inspectorOpen,
       inProjectFullView,
@@ -504,10 +512,7 @@ export function App() {
       openQuickChat,
       goRoutines: () => navigate({ name: 'routines' }),
       goMemory: () => navigate({ name: 'memory' }),
-      togglePanel: () => {
-        setInspectorOpen(false)
-        setPanel((cur) => ({ ...cur, open: !cur.open }))
-      },
+      togglePanel: toggleThreadsPanel,
       toggleInspector: () => setInspectorOpen((cur) => !cur),
       openProjectSettings,
       openWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
@@ -538,6 +543,7 @@ export function App() {
     openWorkspace,
     project,
     standaloneWorkspaceFor,
+    toggleThreadsPanel,
     view,
     workspacePreferences,
   ])
@@ -597,8 +603,11 @@ export function App() {
                 ? 'Settings'
                 : undefined
       }
+      fullViewTitle={
+        inProjectFullView ? inspectableSession?.task || 'New thread' : undefined
+      }
       waiting={waiting}
-      panelOpen={hasSessionsRail ? panel.open : undefined}
+      panelOpen={hasSessionsRail ? panel.open && !inProjectFullView : undefined}
       panelKind={project?.channel === 'local' ? 'threads' : 'sessions'}
       inspectorOpen={inspectableSession ? inspectorOpen : undefined}
       workspaceSwitcher={
@@ -616,18 +625,7 @@ export function App() {
             }
           : undefined
       }
-      onTogglePanel={
-        hasSessionsRail
-          ? () => {
-              if (inspectorOpen) {
-                setInspectorOpen(false)
-                setPanel((cur) => ({ ...cur, open: true }))
-              } else {
-                setPanel((cur) => ({ ...cur, open: !cur.open }))
-              }
-            }
-          : undefined
-      }
+      onTogglePanel={hasSessionsRail ? toggleThreadsPanel : undefined}
       onToggleInspector={
         inspectableSession ? () => setInspectorOpen((cur) => !cur) : undefined
       }

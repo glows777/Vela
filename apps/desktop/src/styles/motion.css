@@ -110,9 +110,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:root *,
-  html:root *::before,
-  html:root *::after {
+  html:root:root:root *,
+  html:root:root:root *::before,
+  html:root:root:root *::after {
     animation-duration: 0.01ms;
     animation-iteration-count: 1;
     transition-duration: 0.01ms;

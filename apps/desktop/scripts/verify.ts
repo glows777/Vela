@@ -1335,8 +1335,10 @@ const journeyTwo = async (page: Page) => {
 
   await panel.getByRole('button', { name: 'New thread' }).click()
   await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel
-    .getByText('Open in full view', { exact: true })
+  await panel.waitFor({ state: 'detached' })
+  await page
+    .getByRole('banner')
+    .getByText('· New thread', { exact: true })
     .waitFor({ timeout: 10_000 })
   await main
     .getByRole('heading', { name: 'New session', exact: true })
@@ -1363,6 +1365,7 @@ const journeyTwo = async (page: Page) => {
   await inlineCard.click()
   assert.equal(await inlineCard.getAttribute('aria-current'), 'true')
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await main
     .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
     .waitFor()
@@ -1609,6 +1612,7 @@ const journeyThree = async (page: Page) => {
   )
   await themes(page, 'journey-3')
 
+  await page.getByRole('button', { name: 'Show threads' }).click()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel
     .getByRole('region', { name: 'Waiting on you' })
@@ -1700,6 +1704,7 @@ const journeyFour = async (page: Page) => {
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
   await panel.getByRole('button', { name: 'New thread' }).click()
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await main
     .getByRole('heading', { name: 'New session', exact: true })
     .waitFor()
@@ -1722,18 +1727,22 @@ const journeyFour = async (page: Page) => {
   await snapshot(page, 'journey-4-rename-after-reload')
 
   // Leave the thread for Reload probe (remounting SessionView), then come back and verify the draft survives.
+  await page.getByRole('button', { name: 'Show threads' }).click()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel.getByRole('button', { name: /Reload probe/ }).click()
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await main
     .getByRole('heading', { name: 'Reload probe', exact: true })
     .waitFor()
+  await page.getByRole('button', { name: 'Show threads' }).click()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel
     .getByRole('listitem')
     .getByRole('button', { name: /New thread/ })
     .click()
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await betaName.waitFor({ timeout: 10_000 })
   assert.equal(
     await betaName.inputValue(),
@@ -1748,6 +1757,7 @@ const journeyFour = async (page: Page) => {
   await main
     .getByRole('heading', { name: 'Write the Beta notes', exact: true })
     .waitFor({ timeout: 30_000 })
+  await page.getByRole('button', { name: 'Show threads' }).click()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   const betaRow = panel.getByRole('button', { name: /Write the Beta notes/ })
   await betaRow.waitFor({ timeout: 30_000 })
@@ -1762,6 +1772,7 @@ const journeyFour = async (page: Page) => {
   )
 
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await sendIn(page, 'Message Vela', 'Write the Beta notes')
   const betaTopic = await waitForSessionState(
     page,
@@ -1819,6 +1830,7 @@ const journeyFour = async (page: Page) => {
 
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await main.getByLabel('Message Vela').fill('an unsent reply')
   await page.getByRole('button', { name: 'Home', exact: true }).click()
   await page
@@ -1844,6 +1856,7 @@ const journeyFour = async (page: Page) => {
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   assert.equal(
     await main.getByLabel('Message Vela').inputValue(),
     'an unsent reply',
@@ -2181,6 +2194,7 @@ const journeySeven = async (
   if ((await backToThreads.count()) > 0) await backToThreads.click()
   await panel.getByRole('button', { name: 'New thread' }).click()
   await panel.getByRole('button', { name: 'Full view' }).click()
+  await panel.waitFor({ state: 'detached' })
   await renameSession(main, 'Keep the reasoning open')
   const sessionId = await latestSessionId(page, alphaProject.id)
   await waitForIdle(page, sessionId)

@@ -94,26 +94,14 @@ export function ProjectPage({
       : uncontrolledFullViewState?.projectId === project.id
         ? uncontrolledFullViewState.sessionId
         : undefined
-  const setFullViewSessionId = (
-    next:
-      | string
-      | undefined
-      | ((cur: string | undefined) => string | undefined),
-  ) => {
+  const setFullViewSessionId = (resolved: string | undefined) => {
     if (onFullViewSessionChange) {
-      const resolved =
-        typeof next === 'function' ? next(controlledFullViewId) : next
       onFullViewSessionChange(resolved)
       return
     }
-    setUncontrolledFullViewState((prev) => {
-      const current =
-        prev?.projectId === project.id ? prev.sessionId : undefined
-      const resolved = typeof next === 'function' ? next(current) : next
-      return resolved
-        ? { projectId: project.id, sessionId: resolved }
-        : undefined
-    })
+    setUncontrolledFullViewState(
+      resolved ? { projectId: project.id, sessionId: resolved } : undefined,
+    )
   }
 
   const localSessions =
@@ -321,8 +309,10 @@ export function ProjectPage({
             )}
           </main>
         </div>
-        {inspectorOpen && (fullViewThread ?? hubSession) && onCloseInspector ? (
-          <AnimatePresence>
+        <AnimatePresence>
+          {inspectorOpen &&
+          (fullViewThread ?? hubSession) &&
+          onCloseInspector ? (
             <SessionInspector
               key={(fullViewThread ?? hubSession)!.sessionId}
               snapshot={snapshot}
@@ -333,15 +323,15 @@ export function ProjectPage({
               onOpenProjectSettings={onOpenProjectSettings}
               onBackToMain={() => setFullViewSessionId(undefined)}
             />
-          </AnimatePresence>
-        ) : (
+          ) : null}
+        </AnimatePresence>
+        {!fullViewThread ? (
           <ThreadsDrawer
             snapshot={snapshot}
             project={project}
             threads={threads}
-            open={panel.open}
+            open={panel.open && !inspectorOpen}
             activeThreadId={panel.sessionId}
-            fullView={Boolean(fullViewThread)}
             hint={formatLoc(projectLoc)}
             onSelectThread={(sessionId) => {
               setFullViewSessionId(undefined)
@@ -366,10 +356,9 @@ export function ProjectPage({
                 reportPageError(`project:${project.id}`, cause),
               )
             }}
-            onToggleFullView={(sessionId) => {
-              setFullViewSessionId((cur) =>
-                cur === sessionId ? undefined : sessionId,
-              )
+            onOpenFullView={(sessionId) => {
+              setFullViewSessionId(sessionId)
+              onPanel({ open: true, sessionId })
             }}
             onClose={() => {
               setFullViewSessionId(undefined)
@@ -377,7 +366,7 @@ export function ProjectPage({
             }}
             onUpdateKey={onUpdateKey}
           />
-        )}
+        ) : null}
       </div>
     )
   }

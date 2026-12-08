@@ -50,6 +50,10 @@ import {
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
 import {
+  hasBackgroundNotePrefix,
+  lookupPersistedMessageMeta,
+} from './runtime-history.ts'
+import {
   buildDesktopSession,
   fetchDesktopTraySnapshot,
   listDesktopProjects,
@@ -65,6 +69,7 @@ import {
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
+  extractMessageText,
   observeSessionHistoryEvent,
 } from './runtime-session-history.ts'
 import {
@@ -186,6 +191,7 @@ export async function startHost(options?: {
     _targetSender?: WebContents,
   ) => {}
   let refreshTray = async (_rt?: VelaRuntime) => {}
+  let markTrayDisconnected = () => {}
   const conn = await createManagedDaemonClient(
     publish,
     clearTimersAndCache,
@@ -193,6 +199,7 @@ export async function startHost(options?: {
       void hydrateRunningStreams(nextRt).catch(() => {})
       void refreshTray(nextRt).catch(() => {})
     },
+    () => markTrayDisconnected(),
   )
   const userDataDir = safeUserDataDir(conn.agentDir)
 
@@ -295,7 +302,10 @@ export async function startHost(options?: {
                 dispatcher.invalidateSession(event.sessionId)
               } else {
                 observeSessionHistoryEvent(rt, event)
-                if (event.type === 'run_finished') {
+                if (
+                  event.type === 'run_finished' &&
+                  event.status !== 'waiting_human'
+                ) {
                   clientIdTracker.onRunFinished(event.runId)
                 }
               }
@@ -330,11 +340,26 @@ export async function startHost(options?: {
                 )
                 if (mapped) publish(mapped)
               }
+              const persistedMeta =
+                info.channel === 'local' &&
+                event.type === 'message_committed' &&
+                event.message.role === 'user' &&
+                hasBackgroundNotePrefix(
+                  extractMessageText(event.message.content),
+                )
+                  ? await lookupPersistedMessageMeta(
+                      rt,
+                      event.sessionId,
+                      event.messageId,
+                    )
+                  : undefined
+              if (disposed || conn.runtime() !== rt) return
               publishDesktopRuntimeEvent({
                 event,
                 info,
                 clientIdTracker,
                 retryTimersBySession,
+                persistedMeta,
                 isDisposed: () => disposed,
                 publish,
               })
@@ -463,6 +488,7 @@ export async function startHost(options?: {
       revealAndNavigate,
     })
     refreshTray = (targetRt) => trayHost!.refresh(targetRt)
+    markTrayDisconnected = () => trayHost?.markDisconnected()
 
     const executeRequest = async (
       rt: VelaRuntime,
@@ -726,6 +752,7 @@ export async function startHost(options?: {
       beforeQuit,
     }
   } catch (error) {
+    trayHost?.dispose()
     ipcMain.removeHandler(REQUEST)
     clearTimersAndCache()
     notificationsController.dispose()

@@ -18,6 +18,7 @@ export const TRAY_REFRESH_METHODS = new Set<Request['method']>([
 
 export interface DesktopTrayHost {
   refresh(rt?: VelaRuntime): Promise<void>
+  markDisconnected(): void
   refreshMenu(): void
   dispose(): void
 }
@@ -123,6 +124,18 @@ export async function startDesktopTrayHost(options: {
 
   return {
     refresh,
+    markDisconnected: () => {
+      if (options.isDisposed()) return
+      refreshSeq += 1
+      controller?.update(
+        buildTraySnapshot({
+          sessions: [],
+          larkEnabled: false,
+          larkConnected: false,
+          disconnected: true,
+        }),
+      )
+    },
     refreshMenu: () => controller?.refreshMenu(),
     dispose: () => controller?.dispose(),
   }

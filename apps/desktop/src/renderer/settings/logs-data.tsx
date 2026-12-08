@@ -45,7 +45,7 @@ export function LogsData({ settings }: { settings: SettingsState }) {
       key: 'logPath',
       label: 'Daemon log',
       value: settings.logPath ?? `${settings.folder}/daemon.log`,
-      hint: 'Daemon log stream (settings.logPath)',
+      hint: 'Daemon log stream',
     },
     {
       key: 'folder',

@@ -12,6 +12,55 @@ import {
   foldToolResults,
 } from './runtime-stream.ts'
 
+const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
+const PERSISTED_META_LOOKUP_MAX_PAGES = 20
+
+/** Returns whether a user message carries a leading or paragraph-level `[Background note] ` block. */
+export function hasBackgroundNotePrefix(text: string): boolean {
+  return BACKGROUND_NOTE_PREFIX_RE.test(text)
+}
+
+/**
+ * Resolves persisted message metadata (`details`, `clientMessageIds`) from runtime storage so live
+ * `message_committed` events can use authoritative `details.dreamHumanText` provenance.
+ */
+export async function lookupPersistedMessageMeta(
+  runtime: Pick<VelaRuntime, 'sessions'>,
+  sessionId: string,
+  messageId: string,
+): Promise<{ details?: unknown; clientMessageIds?: string[] } | undefined> {
+  try {
+    let cursor: string | undefined
+    for (
+      let pageIndex = 0;
+      pageIndex < PERSISTED_META_LOOKUP_MAX_PAGES;
+      pageIndex++
+    ) {
+      const page = await runtime.sessions.messages({
+        sessionId,
+        ...(cursor ? { cursor } : {}),
+        limit: 100,
+      })
+      const match = (page.messages as RuntimeMessageRecord[]).find(
+        (row) => row.id === messageId,
+      )
+      if (match) {
+        return {
+          ...(match.details !== undefined ? { details: match.details } : {}),
+          ...(match.clientMessageIds?.length
+            ? { clientMessageIds: match.clientMessageIds }
+            : {}),
+        }
+      }
+      if (!page.nextCursor) break
+      cursor = page.nextCursor
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
 type RuntimeMessageRecord = Awaited<
   ReturnType<VelaRuntime['sessions']['messages']>
 >['messages'][number]
@@ -33,11 +82,12 @@ export type BridgedMessage = {
 }
 
 /**
- * Strips internal `[Background note]` paragraphs merged into a human turn, preferring
- * `details.dreamHumanText` when recorded by the driver and never erasing a purely literal message.
+ * Replaces raw `[Background note]` merged input text only when persisted `details.dreamHumanText`
+ * provenance is present, so a human user message that literally starts with `[Background note]` is
+ * preserved verbatim.
  */
 function visibleUserMessageText(text: string, details?: unknown): string {
-  if (!/(?:^|\n\n)\[Background note\] /.test(text)) return text
+  if (!hasBackgroundNotePrefix(text)) return text
   if (typeof details === 'object' && details !== null) {
     const dreamHumanText = (details as { dreamHumanText?: unknown })
       .dreamHumanText
@@ -45,12 +95,7 @@ function visibleUserMessageText(text: string, details?: unknown): string {
       return dreamHumanText
     }
   }
-  const visible = text
-    .split('\n\n')
-    .filter((block) => !block.startsWith('[Background note] '))
-    .join('\n\n')
-    .trim()
-  return visible || text
+  return text
 }
 
 export function toDesktopMessage(
@@ -352,6 +397,9 @@ export async function fetchDesktopMessages(
         !row.senderId &&
         row.senderName === LARK_APP_AUTHOR_NAME
       ) {
+        const persistedIds = row.clientMessageIds?.filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        )
         larkMsgs.push({
           id: row.id,
           sessionId: row.sessionId,
@@ -360,6 +408,8 @@ export async function fetchDesktopMessages(
           createdAt: row.createdAt,
           senderName: 'Vela',
           postedByApp: true,
+          ...(persistedIds?.[0] ? { clientMessageId: persistedIds[0] } : {}),
+          ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
         })
         continue
       }

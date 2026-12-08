@@ -146,8 +146,8 @@ export function QuickChatPage({
           )}
         </main>
       </div>
-      {inspectorOpen && active && onCloseInspector ? (
-        <AnimatePresence>
+      <AnimatePresence>
+        {inspectorOpen && active && onCloseInspector ? (
           <SessionInspector
             key={active.sessionId}
             snapshot={snapshot}
@@ -156,33 +156,32 @@ export function QuickChatPage({
             onClose={onCloseInspector}
             onOpenWorkspaceSettings={onOpenWorkspaceSettings}
           />
-        </AnimatePresence>
-      ) : (
-        <SessionPanel
-          sessions={sessions}
-          open={panel.open}
-          activeSessionId={active?.sessionId}
-          subtitle={
-            workspaceCwd
-              ? shortHomePath(workspaceCwd, homeDir)
-              : 'Chats without a linked folder.'
-          }
-          emptyCopy={
-            workspaceCwd
-              ? 'No sessions in this workspace yet. Start one below or click +.'
-              : 'No quick chats yet. Start one below or click +.'
-          }
-          onNewSession={() => {
-            void createSession(null, workspaceCwd ? { cwd: workspaceCwd } : {})
-              .then((created) =>
-                onPanel({ open: panel.open, sessionId: created.sessionId }),
-              )
-              .catch((cause) => reportPageError('quick', cause))
-          }}
-          onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
-          onClose={() => onPanel({ open: false, sessionId: active?.sessionId })}
-        />
-      )}
+        ) : null}
+      </AnimatePresence>
+      <SessionPanel
+        sessions={sessions}
+        open={panel.open && !inspectorOpen}
+        activeSessionId={active?.sessionId}
+        subtitle={
+          workspaceCwd
+            ? shortHomePath(workspaceCwd, homeDir)
+            : 'Chats without a linked folder.'
+        }
+        emptyCopy={
+          workspaceCwd
+            ? 'No sessions in this workspace yet. Start one below or click +.'
+            : 'No quick chats yet. Start one below or click +.'
+        }
+        onNewSession={() => {
+          void createSession(null, workspaceCwd ? { cwd: workspaceCwd } : {})
+            .then((created) =>
+              onPanel({ open: panel.open, sessionId: created.sessionId }),
+            )
+            .catch((cause) => reportPageError('quick', cause))
+        }}
+        onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
+        onClose={() => onPanel({ open: false, sessionId: active?.sessionId })}
+      />
     </div>
   )
 }
