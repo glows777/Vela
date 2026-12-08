@@ -6,12 +6,28 @@
   overflow: hidden;
   background: var(--vela-white);
   color: var(--vela-ink);
+  transition: grid-template-columns var(--vela-duration-quick)
+    var(--vela-ease-out);
+}
+
+.app[data-sidebar-collapsed="true"] {
+  grid-template-columns: 0 minmax(0, 1fr);
 }
 
 @media (max-width: 900px) {
-  .app {
+  .app:not([data-sidebar-collapsed="true"]) {
     grid-template-columns: 220px minmax(0, 1fr);
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app {
+    transition: none;
+  }
+}
+
+:global(:root.theme-switching) .app {
+  transition: none;
 }
 
 .main {

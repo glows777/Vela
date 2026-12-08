@@ -5,13 +5,11 @@ import { needsYou, sessionProjectId } from './format.ts'
 import { AddWorkspaceDialog } from './frame/add-workspace.tsx'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { CommandPalette } from './frame/command-palette.tsx'
-import {
-  type CommandPaletteItem,
-  shouldToggleCommandPalette,
-} from './frame/command-palette-model.ts'
+import type { CommandPaletteItem } from './frame/command-palette-model.ts'
 import { HeaderBar } from './frame/header-bar.tsx'
 import { NewProjectDialog } from './frame/new-project.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
+import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { Wordmark } from './frame/wordmark.tsx'
 import {
   findPinnedHomeWorkspace,
@@ -77,6 +75,7 @@ export function App() {
     seq: number
   }>()
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
   const [inspectorOpen, setInspectorOpen] = useState(false)
@@ -119,6 +118,20 @@ export function App() {
 
   useEffect(() => {
     void start()
+  }, [])
+
+  useEffect(() => {
+    if (snapshot.settings?.sidebarCollapsed !== undefined) {
+      setSidebarCollapsed(snapshot.settings.sidebarCollapsed)
+    }
+  }, [snapshot.settings?.sidebarCollapsed])
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      void savePreferences({ sidebarCollapsed: next })
+      return next
+    })
   }, [])
 
   const navigate = useCallback((next: View) => {
@@ -400,7 +413,7 @@ export function App() {
       fullViewSessionId === inspectableSession.sessionId,
   )
 
-  const hasSessionsRail = Boolean(project) || view.name === 'quick'
+  const hasSessionsRail = Boolean(project)
   const ready = snapshot.settings?.setup.required === false
 
   const toggleThreadsPanel = useCallback(() => {
@@ -415,77 +428,26 @@ export function App() {
     }
   }, [inspectorOpen, inProjectFullView])
 
-  useEffect(() => {
-    if (!ready) return
-    const onShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.altKey ||
-        event.shiftKey ||
-        event.metaKey !== isMac ||
-        event.ctrlKey === isMac
-      ) {
-        return
-      }
-      const key = event.key.toLowerCase()
-      const hasOpenDialog = Boolean(
-        document.querySelector('[role="dialog"][data-state="open"]'),
-      )
-      if (shouldToggleCommandPalette(key, paletteOpen, hasOpenDialog)) {
-        event.preventDefault()
-        setPaletteOpen((open) => !open)
-        return
-      }
-      if (paletteOpen || hasOpenDialog) return
-      if (event.key === ',') {
-        event.preventDefault()
-        openGeneralSettings()
-        return
-      }
-      if (
-        key === 'i' &&
-        hasSessionsRail &&
-        !(
-          event.target instanceof HTMLElement &&
-          (event.target.isContentEditable ||
-            event.target.tagName === 'INPUT' ||
-            event.target.tagName === 'SELECT')
-        )
-      ) {
-        event.preventDefault()
-        if (
-          inspectableSession &&
-          (inProjectFullView || view.name === 'quick')
-        ) {
-          setInspectorOpen((cur) => !cur)
-        } else {
-          setInspectorOpen(false)
-          setPanel((cur) => ({ ...cur, open: !cur.open }))
-        }
-        return
-      }
-      if (key === 'n') {
-        event.preventDefault()
-        if (view.name === 'quick' && view.workspaceCwd)
-          newWorkspaceSession(view.workspaceCwd)
-        else newSession()
-      }
-    }
-    window.addEventListener('keydown', onShortcut)
-    return () => window.removeEventListener('keydown', onShortcut)
-  }, [
+  useAppShortcuts({
     ready,
+    isMac,
     paletteOpen,
     hasSessionsRail,
-    inspectableSession,
+    canInspect: Boolean(inspectableSession),
     inProjectFullView,
-    view,
-    newSession,
-    newWorkspaceSession,
-    openGeneralSettings,
-  ])
+    isQuickView: view.name === 'quick',
+    activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
+    onTogglePalette: () => setPaletteOpen((open) => !open),
+    onToggleSidebar: toggleSidebar,
+    onOpenGeneralSettings: openGeneralSettings,
+    onToggleInspector: () => setInspectorOpen((cur) => !cur),
+    onTogglePanel: () => {
+      setInspectorOpen(false)
+      setPanel((cur) => ({ ...cur, open: !cur.open }))
+    },
+    onNewWorkspaceSession: newWorkspaceSession,
+    onNewSession: newSession,
+  })
 
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     const mod = isMac ? '⌘' : 'Ctrl+'
@@ -499,6 +461,7 @@ export function App() {
       activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
       hasSessionsRail,
       panelOpen: panel.open && !inProjectFullView,
+      sidebarCollapsed,
       canInspect: Boolean(inspectableSession),
       inspectorOpen,
       inProjectFullView,
@@ -514,6 +477,7 @@ export function App() {
       openQuickChat,
       goRoutines: () => navigate({ name: 'routines' }),
       goMemory: () => navigate({ name: 'memory' }),
+      toggleSidebar,
       togglePanel: toggleThreadsPanel,
       toggleInspector: () => setInspectorOpen((cur) => !cur),
       openProjectSettings,
@@ -531,6 +495,7 @@ export function App() {
     homeDir,
     hasSessionsRail,
     panel.open,
+    sidebarCollapsed,
     inspectableSession,
     inspectorOpen,
     inProjectFullView,
@@ -545,6 +510,7 @@ export function App() {
     openWorkspace,
     project,
     standaloneWorkspaceFor,
+    toggleSidebar,
     toggleThreadsPanel,
     view,
     workspacePreferences,
@@ -609,6 +575,8 @@ export function App() {
         inProjectFullView ? inspectableSession?.task || 'New thread' : undefined
       }
       waiting={waiting}
+      sidebarCollapsed={sidebarCollapsed}
+      isMac={isMac}
       panelOpen={hasSessionsRail ? panel.open && !inProjectFullView : undefined}
       panelKind={project?.channel === 'local' ? 'threads' : 'sessions'}
       inspectorOpen={inspectableSession ? inspectorOpen : undefined}
@@ -627,6 +595,7 @@ export function App() {
             }
           : undefined
       }
+      onToggleSidebar={toggleSidebar}
       onTogglePanel={hasSessionsRail ? toggleThreadsPanel : undefined}
       onToggleInspector={
         inspectableSession ? () => setInspectorOpen((cur) => !cur) : undefined
@@ -638,7 +607,10 @@ export function App() {
   )
 
   return (
-    <div className={styles.app}>
+    <div
+      className={styles.app}
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
+    >
       <Sidebar
         projects={snapshot.projects}
         sessions={snapshot.sessions}
@@ -652,6 +624,9 @@ export function App() {
         activeSessionId={panel.sessionId}
         needsCount={allNeeds.length}
         current={view.name === 'project' ? view.projectId : view.name}
+        collapsed={sidebarCollapsed}
+        sidebarShortcut={`${mod}\\`}
+        onToggleCollapse={toggleSidebar}
         onHome={() => navigate({ name: 'home' })}
         onQuick={() => openQuickChat()}
         onRoutines={() => navigate({ name: 'routines' })}
@@ -661,6 +636,11 @@ export function App() {
         onNewWorkspaceSession={newWorkspaceSession}
         onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
         onOpenStandaloneSession={openStandaloneSession}
+        onSessionDeleted={(sessionId) => {
+          setPanel((cur) =>
+            cur.sessionId === sessionId ? { open: cur.open } : cur,
+          )
+        }}
         onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
         onAddWorkspace={() => setAddingWorkspace(true)}
         onUnpinWorkspace={unpinWorkspace}
@@ -685,9 +665,17 @@ export function App() {
           inspectorOpen={inspectorOpen}
           header={headerBar}
           onPanel={setPanel}
+          onSelectWorkspace={(cwd, preserveNoWorkspace) =>
+            openWorkspace(cwd, preserveNoWorkspace)
+          }
           onCloseInspector={() => setInspectorOpen(false)}
+          onOpenInspector={() => setInspectorOpen(true)}
           onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
           onUpdateKey={openModelsSettings}
+          onNewSession={newSession}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenModelsSettings={openModelsSettings}
+          onOpenLarkSettings={openLarkSettings}
         />
       ) : project ? (
         <ProjectPage
@@ -699,9 +687,14 @@ export function App() {
           header={headerBar}
           onFullViewSessionChange={setProjectFullViewSession}
           onCloseInspector={() => setInspectorOpen(false)}
+          onOpenInspector={() => setInspectorOpen(true)}
           onOpenProjectSettings={(projectId) => openProjectSettings(projectId)}
           onPanel={setPanel}
           onUpdateKey={openModelsSettings}
+          onNewSession={newSession}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenModelsSettings={openModelsSettings}
+          onOpenLarkSettings={openLarkSettings}
         />
       ) : (
         <div className={styles.main}>
@@ -725,7 +718,13 @@ export function App() {
                 focusSignal={focusSignal}
                 onOpenProject={openProjectPage}
                 onOpenQuick={openQuickChat}
+                onOpenWorkspace={(cwd, sessionId) =>
+                  openQuickChat(sessionId, cwd)
+                }
                 onOpenSession={openSession}
+                onOpenPalette={() => setPaletteOpen(true)}
+                onOpenModelsSettings={openModelsSettings}
+                onOpenLarkSettings={openLarkSettings}
               />
             )}
           </main>

@@ -1,8 +1,15 @@
 import { ArrowRight } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  Session,
+  ThinkingLevel,
+  WorkspacePreference,
+} from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
+import { ComposerControls } from '../components/composer-controls.tsx'
 import { PageError } from '../components/page-error.tsx'
+import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   defaultHomePick,
   formatShortTime,
@@ -18,12 +25,14 @@ import {
   stateWord,
 } from '../format.ts'
 import {
+  groupStandaloneSessions,
   normalizeWorkspacePath,
   workspaceDisplayName,
 } from '../frame/workspace-groups.ts'
 import type { Snapshot } from '../store.ts'
-import { startSession } from '../store.ts'
+import { pinWorkspace, reportPageError, startSession } from '../store.ts'
 import { Select } from '../ui/select.tsx'
+import { vela } from '../vela.ts'
 import styles from './home.module.css'
 
 function standaloneSessionLabel(
@@ -50,26 +59,58 @@ function homeHeadline(projectCount: number, needsCount: number): string {
   return `${projectsLabel} ${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you.`
 }
 
+const WORKSPACE_PREFIX = 'ws:'
+const CHOOSE_FOLDER_PICK = '__choose_folder__'
+
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
 export function Home({
   snapshot,
   focusSignal,
   onOpenProject,
   onOpenQuick,
+  onOpenWorkspace,
   onOpenSession,
+  onOpenPalette,
+  onOpenModelsSettings,
+  onOpenLarkSettings,
 }: {
   snapshot: Snapshot
   focusSignal: number
   onOpenProject: (projectId: string, sessionId?: string) => void
   onOpenQuick: (sessionId?: string) => void
+  onOpenWorkspace?: (cwd: string, sessionId?: string) => void
   onOpenSession: (projectId: string | null, sessionId: string) => void
+  onOpenPalette?: () => void
+  onOpenModelsSettings?: () => void
+  onOpenLarkSettings?: () => void
 }) {
   const needs = needsYou(snapshot)
   const recent = recentSessions(snapshot)
+  const { workspaces } = useMemo(
+    () =>
+      groupStandaloneSessions(
+        snapshot.sessions,
+        snapshot.settings?.pinnedWorkspaces ?? [],
+        snapshot.settings?.homeDir,
+        snapshot.settings?.workspacePreferences,
+      ),
+    [
+      snapshot.sessions,
+      snapshot.settings?.pinnedWorkspaces,
+      snapshot.settings?.homeDir,
+      snapshot.settings?.workspacePreferences,
+    ],
+  )
   const [picked, setPicked] = useState(() =>
     snapshot.ready ? defaultHomePick(snapshot) : '',
   )
+  const [pendingModel, setPendingModel] = useState<string | undefined>()
+  const [pendingThinking, setPendingThinking] = useState<
+    ThinkingLevel | undefined
+  >()
   const picker = useRef<HTMLButtonElement>(null)
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
+  const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
   const focusPicker = useRef('')
 
   useEffect(() => {
@@ -85,11 +126,47 @@ export function Home({
 
   const effectivePick =
     picked || (snapshot.ready ? defaultHomePick(snapshot) : QUICK_PICK)
+  const pickedWorkspaceCwd = effectivePick.startsWith(WORKSPACE_PREFIX)
+    ? effectivePick.slice(WORKSPACE_PREFIX.length)
+    : undefined
+  const pickedWorkspace = pickedWorkspaceCwd
+    ? workspaces.find(
+        (ws) =>
+          normalizeWorkspacePath(ws.cwd) ===
+          normalizeWorkspacePath(pickedWorkspaceCwd),
+      )
+    : undefined
   const project =
-    effectivePick !== QUICK_PICK
+    effectivePick !== QUICK_PICK && !pickedWorkspaceCwd
       ? snapshot.projects.find((item) => item.id === effectivePick)
       : undefined
-  const activePick = project ? project.id : QUICK_PICK
+  const activePick = project
+    ? project.id
+    : pickedWorkspaceCwd
+      ? `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`
+      : QUICK_PICK
+  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
+  const isLarkTarget = project?.channel === 'lark'
+  const workspacePrefs = snapshot.settings?.workspacePreferences
+  const workspaceDefaultModel = pickedWorkspaceCwd
+    ? (workspacePrefs?.[normalizeWorkspacePath(pickedWorkspaceCwd)]
+        ?.defaultModel ?? workspacePrefs?.[pickedWorkspaceCwd]?.defaultModel)
+    : undefined
+  const localDefaultModel =
+    project?.channel === 'local'
+      ? (project.defaultModel ?? undefined)
+      : workspaceDefaultModel
+  const localDefaultThinking =
+    project?.channel === 'local'
+      ? (project.defaultThinkingLevel ?? undefined)
+      : undefined
+  const effectiveModel =
+    pendingModel ?? localDefaultModel ?? snapshot.settings?.model
+  const effectiveThinking =
+    pendingThinking ??
+    localDefaultThinking ??
+    snapshot.settings?.thinkingLevel ??
+    'medium'
 
   if (!snapshot.ready) return <div className={styles.page} aria-busy="true" />
 
@@ -270,19 +347,74 @@ export function Home({
                     on this computer.
                   </>
                 )
+              ) : pickedWorkspaceCwd ? (
+                <>
+                  Runs in{' '}
+                  <code>
+                    {shortHomePath(
+                      pickedWorkspaceCwd,
+                      snapshot.settings?.homeDir,
+                    )}
+                  </code>{' '}
+                  on this computer.
+                </>
               ) : (
                 'Starts a quick chat without linking a folder.'
               )
             }
-            onSend={(text) =>
-              startSession(project ?? 'quick', text, (createdSessionId) => {
-                if (project) onOpenProject(project.id, createdSessionId)
-                else onOpenQuick(createdSessionId)
+            slashCommands={slashCommands}
+            onSlashCommand={(rawText) =>
+              executeDesktopSlashCommand({
+                rawText,
+                modelTriggerRef,
+                thinkingTriggerRef,
+                onOpenPalette,
+                onOpenModelsSettings,
+                onOpenLarkSettings,
+                onSetPendingModel: setPendingModel,
+                onSetPendingThinking: setPendingThinking,
               })
+            }
+            renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+              <ComposerControls
+                onAttachFiles={pickFiles}
+                slashOpen={slashOpen}
+                onToggleSlash={toggleSlash}
+                settings={snapshot.settings}
+                model={!isLarkTarget ? effectiveModel : undefined}
+                modelTriggerRef={modelTriggerRef}
+                onModelChange={!isLarkTarget ? setPendingModel : undefined}
+                thinkingLevel={!isLarkTarget ? effectiveThinking : undefined}
+                thinkingTriggerRef={thinkingTriggerRef}
+                onThinkingChange={
+                  !isLarkTarget ? setPendingThinking : undefined
+                }
+              />
+            )}
+            onSend={(text, attachments) =>
+              startSession(
+                project ??
+                  (pickedWorkspaceCwd
+                    ? { workspaceCwd: pickedWorkspaceCwd }
+                    : 'quick'),
+                text,
+                (createdSessionId) => {
+                  if (project) onOpenProject(project.id, createdSessionId)
+                  else if (pickedWorkspaceCwd && onOpenWorkspace) {
+                    onOpenWorkspace(pickedWorkspaceCwd, createdSessionId)
+                  } else onOpenQuick(createdSessionId)
+                },
+                {
+                  attachments,
+                  model: !isLarkTarget ? pendingModel : undefined,
+                  thinkingLevel: !isLarkTarget ? pendingThinking : undefined,
+                },
+              )
             }
           >
             <Select
               compact
+              dropUp
               label="Project"
               value={activePick}
               options={[
@@ -291,9 +423,35 @@ export function Home({
                   value: item.id,
                   label: `${projectName(item)} · ${projectTag(item)}`,
                 })),
+                ...workspaces.map((ws) => ({
+                  value: `${WORKSPACE_PREFIX}${ws.cwd}`,
+                  label: `${ws.name} · Workspace`,
+                })),
+                ...(pickedWorkspaceCwd && !pickedWorkspace
+                  ? [
+                      {
+                        value: `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`,
+                        label: `${workspaceDisplayName(pickedWorkspaceCwd, snapshot.settings?.workspacePreferences)} · Workspace`,
+                      },
+                    ]
+                  : []),
+                { value: CHOOSE_FOLDER_PICK, label: 'Choose folder…' },
               ]}
               triggerRef={picker}
               onChange={(next) => {
+                if (next === CHOOSE_FOLDER_PICK) {
+                  void vela
+                    .chooseFolder()
+                    .then(async (folder) => {
+                      if (!folder) return
+                      const canonical = await pinWorkspace(folder)
+                      const nextKey = `${WORKSPACE_PREFIX}${canonical}`
+                      focusPicker.current = nextKey
+                      setPicked(nextKey)
+                    })
+                    .catch((cause) => reportPageError('home', cause))
+                  return
+                }
                 if (next === activePick) return
                 focusPicker.current = next
                 setPicked(next)

@@ -91,6 +91,21 @@ export type ProjectUpdatePatch = {
   archived?: boolean
 }
 
+export type ComposerAttachment = {
+  id: string
+  name: string
+  mimeType?: string
+  size: number
+  isImage: boolean
+  path?: string
+  dataBase64?: string
+}
+
+export type SessionCommandResult = {
+  handled: boolean
+  notices: string[]
+}
+
 export type SessionInspectionSummary = {
   sessionId: string
   cwd: string
@@ -105,6 +120,23 @@ export type SessionInspectionSummary = {
   }
   activeTools: string[]
   skills: { name: string; description: string }[]
+  promptTemplates: {
+    name: string
+    description: string
+    argumentHint?: string
+  }[]
+  commands: {
+    name: string
+    description?: string
+    source: 'builtin' | 'extension'
+    extension?: string
+  }[]
+  extensions: {
+    name: string
+    tools: string[]
+    commands: string[]
+  }[]
+  hooks: { pre: string[]; post: string[] }
   runningJobs: { id: string; command: string; startedAt: string }[]
   trusted: boolean
 }

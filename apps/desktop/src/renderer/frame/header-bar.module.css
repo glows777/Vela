@@ -10,6 +10,14 @@
   -webkit-app-region: drag;
 }
 
+.bar[data-sidebar-collapsed="true"][data-mac="true"] {
+  padding-left: 82px;
+}
+
+.noDrag {
+  -webkit-app-region: no-drag;
+}
+
 .title {
   flex: 0 1 auto;
   min-inline-size: min(100%, 4ch);
@@ -67,8 +75,15 @@
 .switcher {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 180px;
+  max-width: 240px;
   -webkit-app-region: no-drag;
+}
+
+.titleSelect {
+  padding-left: 4px;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-md);
+  font-weight: 700;
 }
 
 .right {

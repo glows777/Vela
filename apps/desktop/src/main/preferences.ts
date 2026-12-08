@@ -121,6 +121,7 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
       stopDaemonOnQuit?: unknown
       theme?: unknown
+      sidebarCollapsed?: unknown
       windowBounds?: unknown
       pinnedWorkspaces?: unknown
       workspacePreferences?: unknown
@@ -135,6 +136,9 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       theme: isThemePreference(parsed?.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
+      ...(typeof parsed?.sidebarCollapsed === 'boolean'
+        ? { sidebarCollapsed: parsed.sidebarCollapsed }
+        : {}),
       ...(windowBounds ? { windowBounds } : {}),
       ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
       ...(Object.keys(workspacePreferences).length > 0
@@ -163,12 +167,17 @@ export function savePreferences(
     patch.workspacePreferences !== undefined
       ? normalizeWorkspacePreferences(patch.workspacePreferences)
       : (current.workspacePreferences ?? {})
+  const sidebarCollapsed =
+    typeof patch.sidebarCollapsed === 'boolean'
+      ? patch.sidebarCollapsed
+      : current.sidebarCollapsed
   const next: DesktopPreferences = {
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit
         : current.stopDaemonOnQuit,
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
+    ...(typeof sidebarCollapsed === 'boolean' ? { sidebarCollapsed } : {}),
     ...(patchedBounds ? { windowBounds: patchedBounds } : {}),
     ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),
     ...(Object.keys(workspacePreferences).length > 0

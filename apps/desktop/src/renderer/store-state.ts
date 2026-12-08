@@ -1,12 +1,12 @@
 import type {
+  ComposerAttachment,
   Connection,
   Event,
-  LarkSubmit,
   Message,
   Project,
   Session,
   SettingsState,
-  SubmitReceipt,
+  ThinkingLevel,
 } from '../shared/bridge.ts'
 import type { SessionProgress } from './session/progress.ts'
 import {
@@ -198,22 +198,6 @@ export function reconcileFailures(
   }
 }
 
-export const topicTitle = (text: string) =>
-  text
-    .split('\n')
-    .find((line) => line.trim() !== '')
-    ?.trim() ?? text.trim()
-
-const larkNotice = (result: SubmitReceipt, place: string) => {
-  const reason = result.error
-    ? ` ${result.error.trim().replace(/\.$/, '')}.`
-    : ''
-  if (result.outcome === 'posted') {
-    return `Vela posted it in the ${place}, but the rest of the submission failed.${reason} It did not send it again; check the ${place}.`
-  }
-  return `It may have been posted.${reason} Vela did not send it again; check the ${place} before sending.`
-}
-
 const byTime = (messages: Message[]) =>
   messages.toSorted((one, other) =>
     one.createdAt.localeCompare(other.createdAt),
@@ -224,73 +208,6 @@ function isUncertainSubmitError(cause: unknown): boolean {
   return /Disconnected from Vela daemon|ECONNRESET|EPIPE|socket hang up|IPC/i.test(
     msg,
   )
-}
-
-const larkPlaceOf = (
-  projects: readonly Project[],
-  sessionId: string | undefined,
-) =>
-  sessionId !== undefined &&
-  projects.some(
-    (project) => project.channel === 'lark' && project.sessionId === sessionId,
-  )
-    ? 'group'
-    : 'topic'
-
-export async function submitLarkFlow(params: {
-  input: LarkSubmit
-  projects: readonly Project[]
-  sessions: Record<string, Session>
-  submit: Window['vela']['submit']
-  fetchLarkSessions: (chatId: string) => Promise<Session[]>
-  loadGroupPage: (
-    project: Extract<Project, { channel: 'lark' }>,
-  ) => Promise<string | undefined>
-  loadTopicMessages: (sessionId: string) => Promise<string | undefined>
-  mergeSessions: (sessions: Session[]) => void
-  onAccepted?: (notice: string) => void
-  report: (notice: string) => void
-  formatError: (cause: unknown) => string
-}): Promise<boolean> {
-  const { input } = params
-  try {
-    const result = await params.submit('lark', input)
-    if (result.outcome === 'not-sent') {
-      params.report(result.error ?? 'Lark did not accept the message.')
-      return false
-    }
-    const project = params.projects.find(
-      (item): item is Extract<Project, { channel: 'lark' }> =>
-        item.channel === 'lark' && item.id === input.chatId,
-    )
-    let refreshError: string | undefined
-    if (project) {
-      refreshError = await params.loadGroupPage(project)
-      if ('sessionId' in input && params.sessions[input.sessionId]?.topic) {
-        refreshError =
-          (await params.loadTopicMessages(input.sessionId)) ?? refreshError
-      }
-      try {
-        params.mergeSessions(await params.fetchLarkSessions(input.chatId))
-      } catch (cause) {
-        refreshError ??= params.formatError(cause)
-      }
-    }
-    const notice = result.error
-      ? larkNotice(
-          result,
-          'newTopic' in input
-            ? 'group'
-            : larkPlaceOf(params.projects, input.sessionId),
-        )
-      : (refreshError ?? '')
-    if (params.onAccepted) params.onAccepted(notice)
-    else params.report(notice)
-    return true
-  } catch (cause) {
-    params.report(params.formatError(cause))
-    return false
-  }
 }
 
 function reloadAfterChannelReset(
@@ -600,10 +517,23 @@ export function applyLocalEventState(params: {
 
 export type LocalSendOutcome = 'accepted' | 'rejected' | 'unknown'
 
+function formatOptimisticUserText(
+  text: string,
+  attachments?: readonly ComposerAttachment[],
+): string {
+  const trimmed = text.trim()
+  if (!attachments?.length) return trimmed
+  const names = attachments.map((att) => att.name).join(', ')
+  return trimmed ? `${trimmed}\n[Attached: ${names}]` : `[Attached: ${names}]`
+}
+
 export async function submitLocalFlow(params: {
   projectId: string | null
   sessionId: string
   text: string
+  attachments?: ComposerAttachment[]
+  model?: string
+  thinkingLevel?: ThinkingLevel
   getSnapshot: () => Snapshot
   publish: (change: Partial<Snapshot>) => void
   mergeMessages: (sessionId: string, incoming: Message[]) => void
@@ -612,14 +542,15 @@ export async function submitLocalFlow(params: {
   report: (notice: string) => void
   formatError: (cause: unknown) => string
 }): Promise<LocalSendOutcome> {
-  const { projectId, sessionId, text } = params
+  const { projectId, sessionId, text, attachments, model, thinkingLevel } =
+    params
   const clientMessageId = crypto.randomUUID()
   params.mergeMessages(sessionId, [
     {
       id: `pending:${clientMessageId}`,
       sessionId,
       role: 'user',
-      text,
+      text: formatOptimisticUserText(text, attachments),
       createdAt: new Date().toISOString(),
       clientMessageId,
     },
@@ -629,6 +560,9 @@ export async function submitLocalFlow(params: {
       projectId,
       sessionId,
       text,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(model ? { model } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
       clientMessageId,
     })
     params.report('')

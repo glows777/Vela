@@ -6,6 +6,7 @@ import {
   Folder,
   House,
   MessageCircle,
+  PanelLeftClose,
   Plus,
   Search,
   SlidersHorizontal,
@@ -26,8 +27,10 @@ import {
   projectTag,
   sessionProjectId,
 } from '../format.ts'
+import { deleteSession } from '../store.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { vela } from '../vela.ts'
+import { RenameSessionDialog } from './rename-session-dialog.tsx'
 import styles from './sidebar.module.css'
 import { Wordmark } from './wordmark.tsx'
 import {
@@ -115,6 +118,9 @@ export function Sidebar({
   activeSessionId,
   needsCount = 0,
   current,
+  collapsed: sidebarCollapsed = false,
+  sidebarShortcut,
+  onToggleCollapse,
   onHome,
   onQuick,
   onRoutines,
@@ -124,6 +130,7 @@ export function Sidebar({
   onNewWorkspaceSession,
   onOpenQuickChatsGroup,
   onOpenStandaloneSession,
+  onSessionDeleted,
   onOpenWorkspaceSettings,
   onAddWorkspace,
   onUnpinWorkspace,
@@ -148,6 +155,9 @@ export function Sidebar({
   activeSessionId?: string
   needsCount?: number
   current: string
+  collapsed?: boolean
+  sidebarShortcut?: string
+  onToggleCollapse?: () => void
   onHome: () => void
   onQuick: () => void
   onRoutines: () => void
@@ -157,6 +167,7 @@ export function Sidebar({
   onNewWorkspaceSession: (cwd: string) => void
   onOpenQuickChatsGroup?: () => void
   onOpenStandaloneSession: (session: Session) => void
+  onSessionDeleted?: (sessionId: string) => void
   onOpenWorkspaceSettings?: (cwd: string) => void
   onAddWorkspace: () => void
   onUnpinWorkspace: (cwd: string) => void
@@ -182,6 +193,11 @@ export function Sidebar({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [confirmRemove, setConfirmRemove] = useState<{
     project: LocalProject
+    trigger: HTMLButtonElement
+  }>()
+  const [renamingSession, setRenamingSession] = useState<Session | undefined>()
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState<{
+    session: Session
     trigger: HTMLButtonElement
   }>()
 
@@ -213,14 +229,22 @@ export function Sidebar({
     else if (action === 'unpin') onUnpinWorkspace(ws.cwd)
   }
 
-  const handleSessionContextMenu = async (session: Session) => {
+  const handleSessionContextMenu = async (
+    session: Session,
+    trigger: HTMLButtonElement,
+  ) => {
     const title = session.task || 'New session'
     const action = await vela.showContextMenu([
       { id: 'open', label: 'Open session' },
+      { id: 'rename', label: 'Rename…' },
       { id: 'copy-title', label: 'Copy title' },
+      { type: 'separator' },
+      { id: 'delete', label: 'Delete session' },
     ])
     if (action === 'open') onOpenStandaloneSession(session)
+    else if (action === 'rename') setRenamingSession(session)
     else if (action === 'copy-title') void vela.copyMessageCode(title)
+    else if (action === 'delete') setConfirmDeleteSession({ session, trigger })
   }
 
   const handleProjectContextMenu = async (
@@ -257,9 +281,29 @@ export function Sidebar({
   }
 
   return (
-    <aside className={styles.sidebar} aria-label="Sidebar">
+    <aside
+      className={styles.sidebar}
+      aria-label="Sidebar"
+      data-collapsed={sidebarCollapsed ? 'true' : undefined}
+      inert={sidebarCollapsed}
+    >
       <div className={styles.windowDrag}>
         <Wordmark heading />
+        {onToggleCollapse ? (
+          <button
+            type="button"
+            className={styles.collapseBtn}
+            aria-label="Hide sidebar"
+            title={
+              sidebarShortcut
+                ? `Hide sidebar (${sidebarShortcut})`
+                : 'Hide sidebar'
+            }
+            onClick={onToggleCollapse}
+          >
+            <PanelLeftClose size={15} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
       <div className={styles.controls}>
         <button
@@ -491,7 +535,10 @@ export function Sidebar({
                                 onClick={() => onOpenStandaloneSession(session)}
                                 onContextMenu={(event) => {
                                   event.preventDefault()
-                                  void handleSessionContextMenu(session)
+                                  void handleSessionContextMenu(
+                                    session,
+                                    event.currentTarget,
+                                  )
                                 }}
                               >
                                 <span
@@ -571,7 +618,10 @@ export function Sidebar({
                               onClick={() => onOpenStandaloneSession(session)}
                               onContextMenu={(event) => {
                                 event.preventDefault()
-                                void handleSessionContextMenu(session)
+                                void handleSessionContextMenu(
+                                  session,
+                                  event.currentTarget,
+                                )
                               }}
                             >
                               <span
@@ -641,6 +691,28 @@ export function Sidebar({
             const id = confirmRemove.project.id
             setConfirmRemove(undefined)
             onRemoveProject(id)
+          }}
+        />
+      ) : null}
+      <RenameSessionDialog
+        open={Boolean(renamingSession)}
+        session={renamingSession}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setRenamingSession(undefined)
+        }}
+      />
+      {confirmDeleteSession ? (
+        <ConfirmDialog
+          title="Delete session"
+          description={`Delete “${confirmDeleteSession.session.task || 'New session'}”? Its messages will be removed.`}
+          trigger={confirmDeleteSession.trigger}
+          onCancel={() => setConfirmDeleteSession(undefined)}
+          onConfirm={() => {
+            const targetId = confirmDeleteSession.session.sessionId
+            setConfirmDeleteSession(undefined)
+            void deleteSession(targetId).then((deleted) => {
+              if (deleted) onSessionDeleted?.(targetId)
+            })
           }}
         />
       ) : null}

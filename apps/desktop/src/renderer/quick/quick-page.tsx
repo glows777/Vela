@@ -1,9 +1,15 @@
 import { AnimatePresence } from 'motion/react'
-import { type ReactNode, useEffect } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import type { ThinkingLevel } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
+import {
+  ComposerControls,
+  type ComposerWorkspaceSelector,
+} from '../components/composer-controls.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { PageError } from '../components/page-error.tsx'
-import { shortHomePath } from '../format.ts'
+import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   groupStandaloneSessions,
   normalizeWorkspacePath,
@@ -12,16 +18,16 @@ import {
 import type { Panel } from '../panel.ts'
 import styles from '../project/project-page.module.css'
 import { SessionInspector } from '../session/session-inspector.tsx'
-import { SessionPanel } from '../session/session-panel.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import type { Snapshot } from '../store.ts'
 import {
-  createSession,
+  pinWorkspace,
   reportPageError,
   sendInNewLocalSession,
 } from '../store.ts'
+import { vela } from '../vela.ts'
 
-/** Standalone direct-session canvas (Quick chat or a Workspace folder) + session switcher. */
+/** Standalone 2-column direct-session canvas (Quick chat or a Workspace folder) + on-demand Inspector. */
 export function QuickChatPage({
   snapshot,
   workspaceCwd,
@@ -29,9 +35,15 @@ export function QuickChatPage({
   inspectorOpen = false,
   header,
   onPanel,
+  onSelectWorkspace,
   onCloseInspector,
+  onOpenInspector,
   onOpenWorkspaceSettings,
   onUpdateKey,
+  onNewSession,
+  onOpenPalette,
+  onOpenModelsSettings,
+  onOpenLarkSettings,
 }: {
   snapshot: Snapshot
   workspaceCwd?: string
@@ -39,9 +51,15 @@ export function QuickChatPage({
   inspectorOpen?: boolean
   header?: ReactNode
   onPanel: (panel: Panel) => void
+  onSelectWorkspace: (cwd?: string, preserveNoWorkspace?: boolean) => void
   onCloseInspector?: () => void
+  onOpenInspector?: () => void
   onOpenWorkspaceSettings?: (cwd: string) => void
   onUpdateKey?: () => void
+  onNewSession?: () => void
+  onOpenPalette?: () => void
+  onOpenModelsSettings?: () => void
+  onOpenLarkSettings?: () => void
 }) {
   const homeDir = snapshot.settings?.homeDir
   const workspacePreferences = snapshot.settings?.workspacePreferences
@@ -71,14 +89,45 @@ export function QuickChatPage({
     }
   }, [panel.open, panel.sessionId, active, onPanel])
 
-  const hint = workspaceCwd ? (
-    <>
-      Runs in <code>{shortHomePath(workspaceCwd, homeDir)}</code> on this
-      computer.
-    </>
-  ) : (
-    'Quick chat runs without linking a project folder.'
-  )
+  const workspaceDefaultModel = normalizedTarget
+    ? (workspacePreferences?.[normalizedTarget]?.defaultModel ??
+      (workspaceCwd
+        ? workspacePreferences?.[workspaceCwd]?.defaultModel
+        : undefined))
+    : undefined
+  const [pendingModel, setPendingModel] = useState<string | undefined>()
+  const [pendingThinking, setPendingThinking] = useState<
+    ThinkingLevel | undefined
+  >()
+  const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
+  const modelTriggerRef = useRef<HTMLButtonElement>(null)
+  const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
+
+  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
+
+  const workspaceSelector: ComposerWorkspaceSelector = {
+    activeCwd: workspaceCwd,
+    workspaces,
+    workspacePreferences,
+    homeDir,
+    onSelectWorkspace,
+    onChooseFolder: () => {
+      void vela
+        .chooseFolder()
+        .then(async (picked) => {
+          if (!picked) return
+          const canonical = await pinWorkspace(picked)
+          onSelectWorkspace(canonical)
+        })
+        .catch((cause) => reportPageError('quick', cause))
+    },
+  }
+
+  const effectiveModel =
+    pendingModel ?? workspaceDefaultModel ?? snapshot.settings?.model
+  const effectiveThinking =
+    pendingThinking ?? snapshot.settings?.thinkingLevel ?? 'medium'
+
   const activeWorkspaceName = workspaceCwd
     ? workspaceDisplayName(workspaceCwd, workspacePreferences)
     : ''
@@ -97,14 +146,26 @@ export function QuickChatPage({
               snapshot={snapshot}
               place="quick"
               session={active}
-              hint={hint}
+              hideTopbar
               emptyCopy={
                 workspaceCwd
                   ? `Start a conversation in ${activeWorkspaceName}.`
                   : 'Start a quick conversation with Vela.'
               }
+              workspaceSelector={workspaceSelector}
               onDeleted={() => onPanel({ open: panel.open })}
               onUpdateKey={onUpdateKey}
+              onNewSession={onNewSession}
+              onOpenPalette={onOpenPalette}
+              onOpenModelsSettings={onOpenModelsSettings}
+              onOpenLarkSettings={onOpenLarkSettings}
+              onOpenInspector={onOpenInspector}
+              onOpenSession={(sessionId) =>
+                onPanel({ open: panel.open, sessionId })
+              }
+              onSessionConfigChanged={() =>
+                setInspectorRefreshKey((cur) => cur + 1)
+              }
             />
           ) : (
             <div className={styles.chat}>
@@ -124,14 +185,48 @@ export function QuickChatPage({
                       ? `quick:ws:${normalizedTarget}`
                       : 'quick:empty'
                   }
-                  hint={hint}
-                  onSend={(text) =>
+                  slashCommands={slashCommands}
+                  onSlashCommand={(rawText) =>
+                    executeDesktopSlashCommand({
+                      rawText,
+                      modelTriggerRef,
+                      thinkingTriggerRef,
+                      onNewSession,
+                      onOpenPalette,
+                      onOpenModelsSettings,
+                      onOpenLarkSettings,
+                      onOpenInspector,
+                      onSetPendingModel: setPendingModel,
+                      onSetPendingThinking: setPendingThinking,
+                    })
+                  }
+                  renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+                    <ComposerControls
+                      onAttachFiles={pickFiles}
+                      slashOpen={slashOpen}
+                      onToggleSlash={toggleSlash}
+                      workspaceSelector={workspaceSelector}
+                      settings={snapshot.settings}
+                      model={effectiveModel}
+                      modelTriggerRef={modelTriggerRef}
+                      onModelChange={setPendingModel}
+                      thinkingLevel={effectiveThinking}
+                      thinkingTriggerRef={thinkingTriggerRef}
+                      onThinkingChange={setPendingThinking}
+                    />
+                  )}
+                  onSend={(text, attachments) =>
                     sendInNewLocalSession(
                       null,
                       text,
                       (sessionId) => onPanel({ open: panel.open, sessionId }),
                       undefined,
                       workspaceCwd,
+                      {
+                        attachments,
+                        model: pendingModel,
+                        thinkingLevel: pendingThinking,
+                      },
                     )
                   }
                 />
@@ -153,35 +248,12 @@ export function QuickChatPage({
             snapshot={snapshot}
             session={active}
             workspaceCwd={workspaceCwd}
+            refreshKey={inspectorRefreshKey}
             onClose={onCloseInspector}
             onOpenWorkspaceSettings={onOpenWorkspaceSettings}
           />
         ) : null}
       </AnimatePresence>
-      <SessionPanel
-        sessions={sessions}
-        open={panel.open && !inspectorOpen}
-        activeSessionId={active?.sessionId}
-        subtitle={
-          workspaceCwd
-            ? shortHomePath(workspaceCwd, homeDir)
-            : 'Chats without a linked folder.'
-        }
-        emptyCopy={
-          workspaceCwd
-            ? 'No sessions in this workspace yet. Start one below or click +.'
-            : 'No quick chats yet. Start one below or click +.'
-        }
-        onNewSession={() => {
-          void createSession(null, workspaceCwd ? { cwd: workspaceCwd } : {})
-            .then((created) =>
-              onPanel({ open: panel.open, sessionId: created.sessionId }),
-            )
-            .catch((cause) => reportPageError('quick', cause))
-        }}
-        onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
-        onClose={() => onPanel({ open: false, sessionId: active?.sessionId })}
-      />
     </div>
   )
 }

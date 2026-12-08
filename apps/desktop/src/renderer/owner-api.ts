@@ -1,4 +1,5 @@
 import type {
+  ComposerAttachment,
   HostAssetCatalog,
   MemoryLintReport,
   MemoryNote,
@@ -8,7 +9,9 @@ import type {
   ProjectInstructions,
   ProjectUsage,
   ResolveApprovalInput,
+  SessionCommandResult,
   SessionInspectionSummary,
+  ThinkingLevel,
   WorkspacePreference,
 } from '../shared/bridge.ts'
 import { refreshProjects, savePreferences } from './store.ts'
@@ -90,14 +93,56 @@ export function getProjectUsage(projectId: string): Promise<ProjectUsage> {
   return vela.getProjectUsage(projectId)
 }
 
+export function chooseDesktopFiles(): Promise<ComposerAttachment[]> {
+  return vela.chooseFiles()
+}
+
 export function inspectDesktopSession(
   sessionId: string,
 ): Promise<SessionInspectionSummary> {
   return vela.inspectSession(sessionId)
 }
 
-export function compactDesktopSession(sessionId: string): Promise<boolean> {
-  return vela.compactSession(sessionId)
+export function compactDesktopSession(
+  sessionId: string,
+  instructions?: string,
+): Promise<boolean> {
+  return vela.compactSession(sessionId, instructions)
+}
+
+export function setDesktopSessionModel(
+  sessionId: string,
+  modelRef: string,
+): Promise<{ modelLabel: string }> {
+  return vela.setSessionModel(sessionId, modelRef)
+}
+
+export function setDesktopSessionThinkingLevel(
+  sessionId: string,
+  level: ThinkingLevel,
+): Promise<{ thinkingLevel: string }> {
+  return vela.setSessionThinkingLevel(sessionId, level)
+}
+
+export function runDesktopSessionCommand(
+  sessionId: string,
+  input: string,
+): Promise<SessionCommandResult> {
+  return vela.runSessionCommand(sessionId, input)
+}
+
+export function exportDesktopSession(
+  sessionId: string,
+  format: 'html' | 'jsonl',
+  outputPath?: string,
+): Promise<string> {
+  return vela.exportSession(sessionId, format, outputPath)
+}
+
+export function cloneDesktopSession(
+  sessionId: string,
+): Promise<{ sessionId?: string }> {
+  return vela.cloneSession(sessionId)
 }
 
 export function resolveDesktopApproval(
