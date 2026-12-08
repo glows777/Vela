@@ -157,6 +157,57 @@ describe('tray-model', () => {
     })
   })
 
+  test('buildTraySnapshot surfaces daemon disconnected state and Lark failure errors', () => {
+    const offline = buildTraySnapshot({
+      sessions: [],
+      larkEnabled: true,
+      larkConnected: false,
+      disconnected: true,
+    })
+    expect(offline.status).toBe('error')
+    expect(offline.disconnected).toBe(true)
+    expect(offline.errorSummary).toBe('Daemon offline (reconnecting…)')
+    expect(formatTrayStatusText(offline)).toBe('Vela · Offline (reconnecting…)')
+
+    const larkErrored = buildTraySnapshot({
+      sessions: [],
+      larkEnabled: true,
+      larkConnected: false,
+      larkError: 'Invalid appSecret for feishu client',
+    })
+    expect(larkErrored.status).toBe('error')
+    expect(larkErrored.errorCount).toBe(1)
+    expect(larkErrored.errorSummary).toBe(
+      'Lark error: Invalid appSecret for feishu client',
+    )
+    expect(formatTrayStatusText(larkErrored)).toBe(
+      'Vela · Lark error: Invalid appSecret for feishu client',
+    )
+  })
+
+  test('fetchDesktopTraySnapshot forwards lark startupError and channel error to tray snapshot', async () => {
+    const rt = {
+      settings: {
+        get: async () => ({
+          lark: { enabled: true, startupError: 'Token rejected' },
+        }),
+      },
+      bindings: { list: async () => [] },
+      projects: { list: async () => [] },
+      sessions: { list: async () => [] },
+      channels: {
+        list: async () => [
+          { name: 'lark', connected: false, error: 'ws closed' },
+        ],
+      },
+    } as unknown as VelaRuntime
+
+    const snapshot = await fetchDesktopTraySnapshot(rt)
+    expect(snapshot.status).toBe('error')
+    expect(snapshot.errorCount).toBe(1)
+    expect(snapshot.errorSummary).toBe('Lark error: Token rejected')
+  })
+
   test('fetchDesktopTraySnapshot rejects on session-listing failures instead of returning empty idle state', async () => {
     const failingRt = {
       settings: {

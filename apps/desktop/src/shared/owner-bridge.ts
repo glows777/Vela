@@ -160,5 +160,7 @@ export type TraySnapshot = {
   errorCount: number
   larkEnabled: boolean
   larkConnected: boolean
+  disconnected?: boolean
+  errorSummary?: string
   waitingItems: TrayWaitingItem[]
 }

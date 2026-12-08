@@ -47,10 +47,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
   }>()
   const reqSeqRef = useRef(0)
 
-  const currentEnvName =
-    project.channel === 'local'
-      ? (project.location?.environment ?? 'local')
-      : 'local'
+  const currentEnvName = project.location?.environment ?? 'local'
 
   const loadData = useCallback(async () => {
     const seq = ++reqSeqRef.current

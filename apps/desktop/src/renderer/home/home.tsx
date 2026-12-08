@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { Session } from '../../shared/bridge.ts'
+import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
 import { PageError } from '../components/page-error.tsx'
 import {
@@ -29,6 +29,7 @@ import styles from './home.module.css'
 function standaloneSessionLabel(
   session: Session,
   pinnedWorkspaces: readonly string[],
+  workspacePreferences?: Record<string, WorkspacePreference>,
   homeDir?: string,
 ): string {
   const cwd = session.location?.cwd?.trim()
@@ -39,7 +40,7 @@ function standaloneSessionLabel(
     (item) => normalizeWorkspacePath(item) === norm,
   )
   if (!isPinned && normHome && norm === normHome) return 'Quick chat'
-  return `${workspaceDisplayName(cwd)} · Workspace`
+  return `${workspaceDisplayName(cwd, workspacePreferences)} · Workspace`
 }
 
 function homeHeadline(projectCount: number, needsCount: number): string {
@@ -145,6 +146,7 @@ export function Home({
                                 : standaloneSessionLabel(
                                     session,
                                     snapshot.settings?.pinnedWorkspaces ?? [],
+                                    snapshot.settings?.workspacePreferences,
                                     snapshot.settings?.homeDir,
                                   ),
                               owner ? projectTag(owner) : undefined,
@@ -226,6 +228,7 @@ export function Home({
                                 : standaloneSessionLabel(
                                     session,
                                     snapshot.settings?.pinnedWorkspaces ?? [],
+                                    snapshot.settings?.workspacePreferences,
                                     snapshot.settings?.homeDir,
                                   )}
                             </span>

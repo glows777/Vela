@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import type { Project } from '../../shared/bridge.ts'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { OwnerEnvironment, Project } from '../../shared/bridge.ts'
 import { Field, Input } from '../components/field.tsx'
+import { listOwnerEnvironments } from '../owner-api.ts'
 import {
   confirmLarkGroup,
   errorMessage,
@@ -9,6 +10,7 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
+import { Select } from '../ui/select.tsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
 import { vela } from '../vela.ts'
 import styles from './new-project.module.css'
@@ -31,17 +33,54 @@ export function NewProjectDialog({
   const active = useRef(false)
   const [folder, setFolder] = useState('')
   const [name, setName] = useState('')
+  const [environment, setEnvironment] = useState('local')
+  const [environments, setEnvironments] = useState<OwnerEnvironment[]>([])
+  const [envLoading, setEnvLoading] = useState(false)
+  const [envError, setEnvError] = useState('')
+  const envReqSeq = useRef(0)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
+  const loadEnvironments = useCallback(async () => {
+    const seq = ++envReqSeq.current
+    setEnvLoading(true)
+    setEnvError('')
+    try {
+      const envs = await listOwnerEnvironments()
+      if (envReqSeq.current === seq) {
+        setEnvironments(envs)
+      }
+    } catch (cause) {
+      if (envReqSeq.current === seq) {
+        setEnvironments([])
+        setEnvError(errorMessage(cause))
+      }
+    } finally {
+      if (envReqSeq.current === seq) {
+        setEnvLoading(false)
+      }
+    }
+  }, [])
+
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      envReqSeq.current += 1
+      setEnvLoading(false)
+      return
+    }
     setSource('local')
     setStep('list')
     setFolder('')
     setName('')
+    setEnvironment('local')
+    setEnvironments([])
+    setEnvError('')
     setError('')
-  }, [open])
+    void loadEnvironments()
+    return () => {
+      envReqSeq.current += 1
+    }
+  }, [open, loadEnvironments])
 
   useEffect(
     () => () => {
@@ -118,6 +157,7 @@ export function NewProjectDialog({
       const project = await openProject({
         cwd: folder.trim(),
         ...(name.trim() ? { name: name.trim() } : {}),
+        ...(environment !== 'local' ? { environment } : {}),
       })
       onOpenChange(false)
       onCreated(project)
@@ -195,6 +235,41 @@ export function NewProjectDialog({
                   placeholder="The folder's name"
                   autoComplete="off"
                 />
+              </Field>
+              <Field label="Environment" htmlFor="project-environment">
+                <Select
+                  id="project-environment"
+                  label="Environment"
+                  compact
+                  value={environment}
+                  disabled={pending || envLoading}
+                  options={[
+                    { value: 'local', label: 'Local (Host machine)' },
+                    ...environments
+                      .filter((env) => env.definition && env.name !== 'local')
+                      .map((env) => ({
+                        value: env.name,
+                        label: `Docker · environments.${env.name}`,
+                      })),
+                  ]}
+                  onChange={setEnvironment}
+                />
+                {envError ? (
+                  <div className={styles.envErrorRow} role="alert">
+                    <span className={styles.error}>
+                      Could not load environments: {envError}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={pending || envLoading}
+                      onClick={() => void loadEnvironments()}
+                    >
+                      {envLoading ? 'Retrying…' : 'Retry'}
+                    </Button>
+                  </div>
+                ) : null}
               </Field>
               {error ? (
                 <p className={styles.error} role="alert">

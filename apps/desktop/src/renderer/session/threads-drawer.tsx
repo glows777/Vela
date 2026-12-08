@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Maximize2,
   MessageSquareDashed,
-  Minimize2,
   Plus,
   RotateCcw,
   X,
@@ -50,7 +49,7 @@ const groupTone = (label: string) => {
 /**
  * Pure v10 right `Threads` drawer for Local Projects:
  * List mode (`Waiting on you`, `Working`, `Ready for review`, collapsed `Resolved`)
- * with push/pop drill-in transitions, `Resolve` / `Reopen`, and `Full view` toggle.
+ * with push/pop drill-in transitions, `Resolve` / `Reopen`, and `Full view`.
  */
 export function ThreadsDrawer({
   snapshot,
@@ -58,13 +57,12 @@ export function ThreadsDrawer({
   threads,
   open,
   activeThreadId,
-  fullView,
   hint,
   onSelectThread,
   onBackToList,
   onNewThread,
   onToggleArchive,
-  onToggleFullView,
+  onOpenFullView,
   onClose,
   onUpdateKey,
 }: {
@@ -73,13 +71,12 @@ export function ThreadsDrawer({
   threads: readonly Session[]
   open: boolean
   activeThreadId?: string
-  fullView: boolean
   hint?: ReactNode
   onSelectThread: (sessionId: string) => void
   onBackToList: () => void
   onNewThread: () => void
   onToggleArchive: (sessionId: string, archived: boolean) => void
-  onToggleFullView: (sessionId: string) => void
+  onOpenFullView: (sessionId: string) => void
   onClose: () => void
   onUpdateKey?: () => void
 }) {
@@ -185,10 +182,8 @@ export function ThreadsDrawer({
       { id: 'copy-title', label: 'Copy title' },
     ])
     if (action === 'open') onSelectThread(thread.sessionId)
-    else if (action === 'full') {
-      onSelectThread(thread.sessionId)
-      if (!fullView) onToggleFullView(thread.sessionId)
-    } else if (action === 'archive') {
+    else if (action === 'full') onOpenFullView(thread.sessionId)
+    else if (action === 'archive') {
       onToggleArchive(thread.sessionId, !thread.archived)
     } else if (action === 'copy-title') {
       void vela.copyMessageCode(title)
@@ -251,11 +246,11 @@ export function ThreadsDrawer({
           animate={{ opacity: 1, x: 0 }}
           exit={{
             opacity: 0,
-            transition: { duration: velaMotion.duration.quick },
+            transition: { duration: reduced ? 0 : velaMotion.duration.quick },
           }}
           transition={
             reduced
-              ? { duration: velaMotion.duration.quick }
+              ? { duration: 0 }
               : {
                   duration: velaMotion.duration.quick,
                   ease: [...velaMotion.ease.out],
@@ -326,15 +321,10 @@ export function ThreadsDrawer({
                   variant="ghost"
                   size="sm"
                   aria-label="Full view"
-                  aria-pressed={fullView}
-                  title={fullView ? 'Return to drawer' : 'Full view'}
-                  onClick={() => onToggleFullView(activeThread.sessionId)}
+                  title="Open in full view"
+                  onClick={() => onOpenFullView(activeThread.sessionId)}
                 >
-                  {fullView ? (
-                    <Minimize2 size={13} aria-hidden="true" />
-                  ) : (
-                    <Maximize2 size={13} aria-hidden="true" />
-                  )}
+                  <Maximize2 size={13} aria-hidden="true" />
                 </Button>
                 <Button
                   type="button"
@@ -407,41 +397,28 @@ export function ThreadsDrawer({
                         transition: { duration: 0.12 },
                       }
                 }
-                transition={{
-                  duration: 0.16,
-                  ease: [...velaMotion.ease.out],
-                }}
+                transition={
+                  reduced
+                    ? { duration: 0 }
+                    : {
+                        duration: 0.16,
+                        ease: [...velaMotion.ease.out],
+                      }
+                }
               >
-                {fullView ? (
-                  <div className={styles.fullViewNotice}>
-                    <p className={styles.emptyHeading}>Open in full view</p>
-                    <p className={styles.emptySubtle}>
-                      This thread is active in the center pane.
-                    </p>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => onToggleFullView(activeThread.sessionId)}
-                    >
-                      Show in drawer
-                    </Button>
-                  </div>
-                ) : (
-                  <SessionView
-                    key={activeThread.sessionId}
-                    compact
-                    hideTitle
-                    snapshot={snapshot}
-                    place={`project:${project.id}`}
-                    session={activeThread}
-                    project={project}
-                    hint={hint}
-                    emptyCopy="Ask Vela in this thread. Progress updates sync live."
-                    onDeleted={onBackToList}
-                    onUpdateKey={onUpdateKey}
-                  />
-                )}
+                <SessionView
+                  key={activeThread.sessionId}
+                  compact
+                  hideTitle
+                  snapshot={snapshot}
+                  place={`project:${project.id}`}
+                  session={activeThread}
+                  project={project}
+                  hint={hint}
+                  emptyCopy="Ask Vela in this thread. Progress updates sync live."
+                  onDeleted={onBackToList}
+                  onUpdateKey={onUpdateKey}
+                />
               </motion.div>
             ) : (
               <motion.div
@@ -458,10 +435,14 @@ export function ThreadsDrawer({
                         transition: { duration: 0.12 },
                       }
                 }
-                transition={{
-                  duration: 0.16,
-                  ease: [...velaMotion.ease.out],
-                }}
+                transition={
+                  reduced
+                    ? { duration: 0 }
+                    : {
+                        duration: 0.16,
+                        ease: [...velaMotion.ease.out],
+                      }
+                }
               >
                 {activeGroups.length === 0 && resolved.length === 0 ? (
                   <div className={styles.emptyState}>

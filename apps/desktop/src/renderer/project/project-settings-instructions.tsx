@@ -18,6 +18,19 @@ export type InstructionsHandle = {
   save: () => Promise<void>
 }
 
+function formatAgentsPath(rawPath: string): string {
+  const maxLen = 42
+  if (rawPath.length <= maxLen) return rawPath
+  const parts = rawPath.split('/').filter(Boolean)
+  if (parts.length <= 2) return `…${rawPath.slice(-(maxLen - 1))}`
+  const tail = parts.slice(-2).join('/')
+  if (tail.length + 2 <= maxLen) return `…/${tail}`
+  const file = parts[parts.length - 1] ?? rawPath
+  return file.length + 2 <= maxLen
+    ? `…/${file}`
+    : `…${file.slice(-(maxLen - 1))}`
+}
+
 export const ProjectSettingsInstructions = forwardRef<
   InstructionsHandle,
   {
@@ -144,7 +157,7 @@ export const ProjectSettingsInstructions = forwardRef<
           </span>
           {path ? (
             <span className={styles.fileBadge} title={path}>
-              {path}
+              {formatAgentsPath(path)}
             </span>
           ) : null}
         </div>

@@ -331,6 +331,9 @@ export async function fetchDesktopMessages(
         !row.senderId &&
         row.senderName === LARK_APP_AUTHOR_NAME
       ) {
+        const persistedIds = row.clientMessageIds?.filter(
+          (id): id is string => typeof id === 'string' && id.length > 0,
+        )
         larkMsgs.push({
           id: row.id,
           sessionId: row.sessionId,
@@ -339,6 +342,8 @@ export async function fetchDesktopMessages(
           createdAt: row.createdAt,
           senderName: 'Vela',
           postedByApp: true,
+          ...(persistedIds?.[0] ? { clientMessageId: persistedIds[0] } : {}),
+          ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
         })
         continue
       }
