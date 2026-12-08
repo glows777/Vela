@@ -121,7 +121,7 @@ export function SessionView({
   const [inspection, setInspection] = useState<
     SessionInspectionSummary | undefined
   >()
-  const [_localConfigSeq, setLocalConfigSeq] = useState(0)
+  const [localConfigSeq, setLocalConfigSeq] = useState(0)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
@@ -149,6 +149,7 @@ export function SessionView({
       setInspection(undefined)
       return
     }
+    void localConfigSeq
     const seq = ++inspectSeqRef.current
     const targetId = session.sessionId
     void inspectDesktopSession(targetId)
@@ -156,7 +157,7 @@ export function SessionView({
         if (inspectSeqRef.current === seq) setInspection(info)
       })
       .catch(() => {})
-  }, [lark, session.sessionId])
+  }, [lark, session.sessionId, localConfigSeq])
 
   const slashCommands = useMemo(
     () => buildDesktopSlashCommands(inspection),

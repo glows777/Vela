@@ -10,6 +10,11 @@ import {
   MAX_ATTACHMENT_BYTES,
   storeDesktopAttachments,
 } from '../src/main/runtime-attachments.ts'
+import {
+  createDesktopSession,
+  DesktopClientIdTracker,
+  submitDesktopMessage,
+} from '../src/main/runtime-bridge.ts'
 
 describe('runtime-attachments', () => {
   test('infers common image and document MIME types and detects images', () => {
@@ -150,5 +155,103 @@ describe('runtime-attachments', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  test('createDesktopSession forwards model for project sessions and submitDesktopMessage supplies Lark attachment text', async () => {
+    const createCalls: Array<Record<string, unknown>> = []
+    const larkSubmits: Array<{
+      channel: string
+      input: Record<string, unknown>
+    }> = []
+    const fakeRuntime = {
+      bindings: {
+        list: async () => [],
+      },
+      projects: {
+        get: async (id: string) => ({
+          id,
+          name: 'Proj',
+          cwd: '/tmp/proj',
+          archived: false,
+        }),
+      },
+      sessions: {
+        create: async (input: Record<string, unknown>) => {
+          createCalls.push(input)
+          return {
+            id: 'sess-proj-1',
+            projectId: input.projectId ?? null,
+            kind: input.kind ?? 'work',
+            name: input.name ?? null,
+            state: 'idle',
+            updatedAt: new Date().toISOString(),
+          }
+        },
+        setThinkingLevel: async () => 'medium',
+      },
+      blobs: {
+        storeInbound: async (input: { filename: string }) => ({
+          id: 'blob-lark-1',
+          filename: input.filename,
+        }),
+      },
+      channels: {
+        submit: async (channel: string, input: Record<string, unknown>) => {
+          larkSubmits.push({ channel, input })
+          return { outcome: 'posted', sessionId: 'oc_1', messageId: 'msg-1' }
+        },
+      },
+    } as unknown as VelaRuntime
+
+    await createDesktopSession(fakeRuntime, {
+      projectId: 'proj-1',
+      name: 'Feature',
+      model: 'openai/gpt-5.4',
+    })
+    expect(createCalls[0]).toMatchObject({
+      projectId: 'proj-1',
+      kind: 'work',
+      model: 'openai/gpt-5.4',
+      name: 'Feature',
+    })
+
+    const res = await submitDesktopMessage(
+      fakeRuntime,
+      true,
+      new DesktopClientIdTracker(),
+      {
+        method: 'submit',
+        channel: 'lark',
+        message: {
+          chatId: 'oc_1',
+          sessionId: 'sess-lark-1',
+          text: '   ',
+          attachments: [
+            {
+              id: 'a1',
+              name: 'spec.md',
+              mimeType: 'text/markdown',
+              size: 5,
+              isImage: false,
+              dataBase64: Buffer.from('# hi\n').toString('base64'),
+            },
+          ],
+        },
+      },
+    )
+    expect(res.outcome).toBe('posted')
+    expect(larkSubmits).toHaveLength(1)
+    expect(larkSubmits[0]?.input).toMatchObject({
+      chatId: 'oc_1',
+      sessionId: 'sess-lark-1',
+      text: '[Attached: spec.md]',
+      attachments: [
+        {
+          blobId: 'blob-lark-1',
+          name: 'spec.md',
+          mimeType: 'text/markdown',
+        },
+      ],
+    })
   })
 })

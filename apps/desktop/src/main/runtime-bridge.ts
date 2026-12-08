@@ -235,6 +235,7 @@ export async function createDesktopSession(
     const created = await runtime.sessions.create({
       projectId: project.id,
       kind: 'work',
+      ...(model ? { model } : {}),
       ...(name ? { name } : {}),
     })
     if (input.thinkingLevel) {
@@ -567,9 +568,14 @@ export async function submitDesktopMessage(
           attachments: input.attachments,
         })
       : undefined
+    const larkText =
+      input.text.trim() ||
+      (stored && stored.promptAttachments.length > 0
+        ? `[Attached: ${stored.promptAttachments.map((att) => att.name).join(', ')}]`
+        : '')
     return runtime.channels.submit('lark', {
       chatId: input.chatId,
-      text: input.text,
+      text: larkText,
       author: larkAuthor,
       ...(stored && stored.promptAttachments.length > 0
         ? {
