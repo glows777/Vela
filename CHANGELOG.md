@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Install the `vela` command with `npm install -g @glows777/vela-cli`. Applications continue to import the SDK from `@glows777/vela`. Core, CLI, and Desktop now have independent release and CI targets. Desktop releases include macOS and Linux downloads.
 
+### Changed
+
+- The terminal keeps failed tool calls inside their turn. Expand the turn to see the error output in context.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added

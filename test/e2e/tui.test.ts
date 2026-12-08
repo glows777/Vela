@@ -1808,26 +1808,30 @@ test('Ctrl+T remembers thinking visibility for resumed and new turns across term
   expect(await profile.text()).toBe(JSON.stringify(config))
 })
 
-test('a failed tool call stays visible while its turn is folded', async () => {
+test('a failed tool call stays inside its turn in live and resumed sessions', async () => {
   const t = createTestVela({
     responses: [
-      fauxToolCall(
-        'read',
-        { path: '/nope/missing.txt' },
-        { reasoning: 'Read the missing file' },
-      ),
-      fauxText('It is not there'),
+      fauxToolCall('bash', { command: 'exit 7' }),
+      fauxText('The command exited'),
     ],
   })
-  const tui = await startTui(t)
-  await tui.started
+  for (const resume of [false, true]) {
+    const tui = await startTui(t, { resume })
+    await tui.started
+    if (!resume) {
+      tui.submit('run the command')
+      await waitTurnIdle(t, tui)
+    }
+    await tui.until('The command exited')
+    expect(tui.screen()).toContain('▸ ran 1 shell command')
+    expect(tui.screen()).not.toContain('$ exit 7')
+    expect(tui.screen()).not.toContain('Command exited with code 7')
 
-  tui.submit('read it')
-  await tui.until('It is not there')
-  const screen = tui.screen()
-  expect(screen).toContain('read /nope/missing.txt')
-  expect(screen).toContain('It is not there')
-  expect(screen).not.toContain('Read the missing file')
+    tui.terminal.press(KEYS.ctrlO)
+    expect(tui.screen()).toContain('$ exit 7')
+    expect(tui.screen()).toContain('Command exited with code 7')
+    await tui.mode.shutdown()
+  }
 })
 
 test('a turn that leaves no answer stays open, even through the global toggle', async () => {

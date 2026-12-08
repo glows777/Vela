@@ -78,10 +78,8 @@ export function renderSessionBranchHistory(
     }
     for (const part of message.content) {
       if (part.type !== 'tool_result') continue
-      const block = log.tool(part.toolCallId)
-      if (!block) continue
       log.settleTool(
-        block,
+        part.toolCallId,
         part.output,
         isToolResultError(part.output),
         entry.details?.[part.toolCallId],
@@ -129,7 +127,7 @@ export function handleRuntimeEventForTui(
       break
     case 'tool_finished':
       host.log.settleTool(
-        host.log.tool(event.toolCallId),
+        event.toolCallId,
         event.result,
         event.isError,
         event.details,
