@@ -31,7 +31,7 @@ afterEach(async () => {
 const VERSION = (
   JSON.parse(
     readFileSync(
-      new URL('../../packages/vela/package.json', import.meta.url),
+      new URL('../../apps/cli/package.json', import.meta.url),
       'utf8',
     ),
   ) as { version: string }

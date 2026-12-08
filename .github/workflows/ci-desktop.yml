@@ -1,0 +1,46 @@
+name: CI Desktop
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - 'apps/desktop/**'
+      - 'packages/vela/src/**'
+      - '!packages/vela/src/cli/**'
+      - 'packages/vela/package.json'
+      - 'packages/vela/tsconfig*.json'
+      - 'test/unit/desktop-drafts.test.ts'
+      - 'scripts/build*.ts'
+      - 'docs/**'
+      - '!docs/cli.md'
+      - 'examples/**'
+      - '*.json'
+      - 'bun.lock'
+      - '.github/workflows/ci-desktop.yml'
+      - '.github/workflows/release-desktop.yml'
+      - '.github/actions/setup/**'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-package:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun run desktop:check
+      - run: bun test ./test/unit/desktop-drafts.test.ts
+      - run: bun run desktop:verify
+      - run: bun run desktop:package
+      - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app

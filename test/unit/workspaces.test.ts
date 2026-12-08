@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 
 const root = resolve(import.meta.dir, '../..')
 
-test('single published package @glows777/vela and private desktop workspace use explicit built entry contracts', async () => {
+test('Core exports the SDK and CLI owns the vela command', async () => {
   const manifest = JSON.parse(await readFile(`${root}/package.json`, 'utf8'))
   expect(manifest.private).toBe(true)
   expect(manifest.workspaces).toEqual(['packages/*', 'apps/*'])
@@ -17,6 +17,10 @@ test('single published package @glows777/vela and private desktop workspace use 
   const pkg = JSON.parse(
     await readFile(`${root}/packages/vela/package.json`, 'utf8'),
   )
+  const cli = await Bun.file(`${root}/apps/cli/package.json`).json()
+  expect(cli.name).toBe('@glows777/vela-cli')
+  expect(cli.bin.vela).toBe('bin/vela.js')
+  expect(pkg.bin).toBeUndefined()
   expect(pkg.name).toBe('@glows777/vela')
   expect(pkg.version).toBe(manifest.version)
   for (const [subpath, conditions] of Object.entries(pkg.exports) as [

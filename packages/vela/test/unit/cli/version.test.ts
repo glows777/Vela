@@ -5,7 +5,10 @@ import { cliVersion } from '../../../src/cli/version.ts'
 
 test('cliVersion() is the CLI package.json version', () => {
   const pkg = JSON.parse(
-    readFileSync(join(import.meta.dir, '../../../../../package.json'), 'utf8'),
+    readFileSync(
+      join(import.meta.dir, '../../../../../apps/cli/package.json'),
+      'utf8',
+    ),
   )
   expect(cliVersion()).toBe(pkg.version)
 })

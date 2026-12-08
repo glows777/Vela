@@ -45,11 +45,11 @@ All [SDK examples](../examples/sdk/) run offline with the faux model from `@glow
 
 ## Packages
 
-Vela publishes a single npm package, `@glows777/vela`, with explicit export-map entries:
+Install `@glows777/vela` to use the Core SDK. The terminal command is released separately as `@glows777/vela-cli`.
 
 | Entry | Public contract |
 |---|---|
-| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `EnvironmentRegistry`, `RuntimeWebhookReceiver`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the `vela` CLI/TUI |
+| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `EnvironmentRegistry`, `RuntimeWebhookReceiver`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) |
 | `@glows777/vela/extension-api` | Extension authoring types (`ExtensionAPI`, `VelaExtension`, hook event/result types) and helpers (`createJsonSchema`, `defineJsonSchemaTool`, `ToolExecutionResult`, `SpilledToolOutput`, `configString`, `configStrings`, `customMessageIfChanged`, `customMessageMissing`, `lastCustomMessage`, `messageText`, `silentLogger`) |
 | `@glows777/vela/testing` | Offline faux model, test harness (`createTestVela`), and scenario recording/replay |
 
