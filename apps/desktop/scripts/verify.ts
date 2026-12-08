@@ -3274,6 +3274,7 @@ const m3Pr1Journey = async (page: Page) => {
   await card.getByText('Recommended', { exact: true }).waitFor()
   await card.getByRole('button', { name: /Use Postgres/ }).waitFor()
   await card.getByRole('button', { name: /Use SQLite/ }).waitFor()
+  await page.locator('form button[aria-label="Stop"]').waitFor()
 
   const trayWaiting = await page.evaluate(() => window.vela.trayState())
   assert.equal(trayWaiting.status, 'waiting')

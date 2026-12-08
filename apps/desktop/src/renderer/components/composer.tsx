@@ -113,7 +113,7 @@ export function Composer({
   slashCommands?: readonly SlashCommandItem[]
   onSlashCommand?: (rawText: string) => Promise<SlashExecutionResult>
   onSend: (text: string, attachments?: ComposerAttachment[]) => Promise<boolean>
-  /** When running and empty, turns the 44px primary action into a filled Stop square. */
+  /** When running or waiting and empty, turns the 44px primary action into a filled Stop square. */
   onStop?: () => void
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
   children?: ReactNode
@@ -175,11 +175,22 @@ export function Composer({
     setSlashIndex(0)
   }, [])
 
-  const sendPayload = (body: string, pendingFiles: ComposerAttachment[]) => {
+  const sendPayload = (
+    body: string,
+    pendingFiles: ComposerAttachment[],
+    options?: { clearDraft?: boolean },
+  ) => {
     if (!body && pendingFiles.length === 0) return
-    write('')
-    writeAttachments(() => [])
-    setSlashForcedOpen(false)
+    if (options?.clearDraft !== false) {
+      write('')
+      setSlashForcedOpen(false)
+    }
+    if (pendingFiles.length > 0) {
+      const submittedIds = new Set(pendingFiles.map((item) => item.id))
+      writeAttachments((cur) =>
+        cur.filter((item) => !submittedIds.has(item.id)),
+      )
+    }
     const restore = () => {
       if (body) write(restoreDraft(body, drafts.get(draftKey) ?? ''))
       if (pendingFiles.length > 0) {
@@ -209,7 +220,7 @@ export function Composer({
         else if (res.notice) setCommandBanner({ text: res.notice })
         return
       }
-      sendPayload(body, pendingFiles)
+      sendPayload(body, pendingFiles, { clearDraft: false })
       return
     }
     sendPayload(body, pendingFiles)
@@ -450,7 +461,7 @@ export function Composer({
           {children}
           {hint ? <p className={styles.hint}>{hint}</p> : null}
           <span className={styles.spacer} />
-          {running && !canSend && onStop ? (
+          {!canSend && onStop ? (
             <button
               type="button"
               className={styles.send}
