@@ -458,7 +458,7 @@ beforeAll(async () => {
   // packageVersion() reads ../../package.json relative to the entry
   await Bun.write(
     join(dir.path, 'package.json'),
-    readFileSync(join(ROOT, 'apps/cli/package.json')),
+    readFileSync(join(ROOT, 'packages/vela/package.json')),
   )
   dirs.push(dir)
   bundledEntry = join(out, 'main.js')
@@ -1505,7 +1505,7 @@ test.concurrent('--help and --version print to stdout and exit 0 before any setu
     expect(stdout).toContain('--version')
     expect(stdout).toContain('Examples:')
   }
-  const { version } = await Bun.file(join(ROOT, 'apps/cli/package.json')).json()
+  const { version } = await Bun.file(join(ROOT, 'package.json')).json()
   for (const flag of ['--version', '-v']) {
     const { stdout, stderr, code } = await cli([flag], { model: '', files })
     expect(code).toBe(0)

@@ -8,7 +8,6 @@ on:
         type: string
   pull_request:
     paths: &paths
-      - 'apps/cli/**'
       - 'packages/vela/src/**'
       - 'packages/vela/package.json'
       - 'packages/vela/tsconfig*.json'
@@ -30,7 +29,6 @@ on:
       - 'bun.lock'
       - '.github/workflows/ci-cli.yml'
       - '.github/workflows/release.yml'
-      - '.github/workflows/release-cli.yml'
       - '.github/actions/setup/**'
   push:
     branches: [main]

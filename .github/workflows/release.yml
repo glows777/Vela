@@ -1,20 +1,12 @@
-name: Release Core
+name: Release npm (SDK and CLI)
 run-name: Release ${{ inputs.tag || github.ref_name }}
 on:
   push:
     tags: ['v*']
-  workflow_call:
-    inputs:
-      tag:
-        type: string
-        required: true
-      component:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing Core tag (vX.Y.Z)'
+        description: 'Existing npm release tag (vX.Y.Z)'
         required: true
         type: string
 
@@ -26,7 +18,6 @@ concurrency:
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
-  COMPONENT: ${{ inputs.component || 'core' }}
 
 jobs:
   prepare:
@@ -47,17 +38,11 @@ jobs:
       - id: version
         run: |
           set -euo pipefail
-          case "$COMPONENT" in
-            core) prefix=v ;;
-            cli) prefix=cli-v ;;
-            *) echo "Unexpected npm release component: $COMPONENT" >&2; exit 1 ;;
-          esac
-          [[ "$TAG" =~ ^${prefix}[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
-          bun scripts/release.ts --status "$COMPONENT" >> "$GITHUB_OUTPUT"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+          bun scripts/release.ts --status core >> "$GITHUB_OUTPUT"
 
   core-check:
     needs: prepare
-    if: needs.prepare.outputs.published != 'true' && inputs.component != 'cli'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
@@ -66,7 +51,6 @@ jobs:
 
   cli-check:
     needs: prepare
-    if: needs.prepare.outputs.published != 'true' && inputs.component == 'cli'
     permissions:
       contents: read
     uses: ./.github/workflows/ci-cli.yml
@@ -75,7 +59,7 @@ jobs:
 
   publish:
     needs: [prepare, core-check, cli-check]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.core-check.result == 'success' || needs.cli-check.result == 'success') }}
+    if: needs.prepare.outputs.published != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: npm-publish
@@ -98,11 +82,11 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       # Trusted publishing needs npm 11.5.1 or newer
       - run: npm install -g npm@11.16.0 --ignore-scripts
-      - run: bun scripts/release.ts --publish "$COMPONENT"
+      - run: bun scripts/release.ts --publish core
 
   github-release:
-    needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.prepare.outputs.published == 'true' || needs.publish.result == 'success') }}
+    needs: [prepare, core-check, cli-check, publish]
+    if: ${{ !cancelled() && needs.core-check.result == 'success' && needs.cli-check.result == 'success' && (needs.prepare.outputs.published == 'true' || needs.publish.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,8 +104,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          bun scripts/release.ts --notes "$COMPONENT" > "$RUNNER_TEMP/notes.md"
+          bun scripts/release.ts --notes core > "$RUNNER_TEMP/notes.md"
           flags=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md")
           if [[ "$VERSION" == *-rc.* ]]; then flags+=(--prerelease); fi
-          if [[ "$COMPONENT" == cli ]]; then flags+=(--latest=false); fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}"

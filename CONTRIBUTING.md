@@ -23,15 +23,14 @@ Cut releases from a clean `main` synced with `origin/main`. Each command updates
 
 | Command | Tag | Release notes | Distribution |
 | --- | --- | --- | --- |
-| `bun run release core patch` | `vX.Y.Z` | `CHANGELOG.md` | `@glows777/vela` SDK on npm |
-| `bun run release cli patch` | `cli-vX.Y.Z` | `apps/cli/CHANGELOG.md` | `@glows777/vela-cli` terminal agent and daemon on npm |
+| `bun run release patch` | `vX.Y.Z` | `CHANGELOG.md` | `@glows777/vela` on npm, including the SDK and the `vela` command |
 | `bun run release desktop patch` | `desktop-vX.Y.Z` | `apps/desktop/CHANGELOG.md` | macOS arm64 disk image and Linux x64 archive on GitHub Releases |
 
-Add entries under `[Unreleased]` in each affected changelog. CLI and Desktop include the runtime from their tagged commit. `bun run release patch` remains an alias for Core. Retry an existing tag in GitHub Actions through **Release Core**, **Release CLI**, or **Release Desktop**. Core and CLI use npm trusted publishing and the `npm-publish` environment. For the CLI package, authorize its calling workflow `release-cli.yml` on npm before automated publication.
+Add entries under `[Unreleased]` in each affected changelog. The npm release runs both Core and CLI checks before publishing through the existing `release.yml` trusted publisher. `bun run release core patch` is an alias for `bun run release patch`. Desktop bundles the runtime from its tagged commit and publishes both downloads after verifying them on macOS and Ubuntu. Retry an existing tag through **Release npm (SDK and CLI)** or **Release Desktop** in GitHub Actions.
 
 ## Component CI
 
-In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests and pushes to `main` select workflows by changed paths. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers. A release tag checks its selected component.
+In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests and pushes to `main` select workflows by changed paths. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
 
 ## Conventions
 

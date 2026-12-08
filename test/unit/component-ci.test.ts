@@ -15,7 +15,7 @@ test('PR and main push filters select the affected CI workflows and each can be 
   const all = ['CI Core', 'CI CLI', 'CI Desktop']
   const cases: [string, string[]][] = [
     ['apps/desktop/src/main/index.ts', ['CI Desktop']],
-    ['apps/cli/package.json', ['CI CLI']],
+    ['docs/cli.md', ['CI CLI']],
     ['packages/vela/src/cli/main.ts', ['CI CLI']],
     ['test/e2e/setup-wizard.test.ts', ['CI CLI']],
     ['packages/vela/test/unit/daemon/server.test.ts', ['CI Core']],

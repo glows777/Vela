@@ -15,7 +15,7 @@ The CLI and SDK follow [pi](https://github.com/earendil-works/pi): the same agen
 Vela needs Node.js 22.18 or newer, or Bun 1.4 or newer.
 
 ```bash
-npm install -g @glows777/vela-cli
+npm install -g @glows777/vela
 ```
 
 Run Vela in the folder it should work in:
@@ -101,13 +101,11 @@ See [CLI](https://github.com/glows777/Vela/tree/main/docs/cli.md) for flags, run
 
 ## Packages
 
-Core, CLI, and Desktop have independent releases.
+Vela publishes a single npm package, [`@glows777/vela`](https://github.com/glows777/Vela/tree/main/packages/vela) (alongside the private Electron desktop workspace under [`apps/desktop`](https://github.com/glows777/Vela/tree/main/apps/desktop)).
 
 | Package | What it contains |
 | --- | --- |
-| [`@glows777/vela-cli`](https://github.com/glows777/Vela/tree/main/apps/cli) | The `vela` CLI, TUI, and daemon command with its bundled runtime |
-| [Vela Desktop](https://github.com/glows777/Vela/tree/main/apps/desktop) | Electron application for macOS and Linux |
-| [`@glows777/vela`](https://github.com/glows777/Vela/tree/main/packages/vela) | Runtime SDK (`createRuntime`, `connectRuntime`, daemon lifecycle, `createLarkChannelAdapter`, config & auth helpers), `@glows777/vela/extension-api`, `@glows777/vela/testing`, and built-in daemon/runtime capabilities |
+| [`@glows777/vela`](https://github.com/glows777/Vela/tree/main/packages/vela) | The `vela` CLI, TUI, `vela daemon`, Runtime SDK (`createRuntime`, `connectRuntime`, daemon lifecycle, `createLarkChannelAdapter`, config & auth helpers), `@glows777/vela/extension-api`, `@glows777/vela/testing`, and built-in daemon/runtime capabilities |
 
 ## Development
 

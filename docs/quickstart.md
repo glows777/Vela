@@ -9,9 +9,9 @@ Vela needs a model: Anthropic, OpenAI (an API key or your ChatGPT plan), OpenRou
 Install the `vela` command globally:
 
 ```bash
-npm install -g @glows777/vela-cli
+npm install -g @glows777/vela
 # or
-bun add -g @glows777/vela-cli
+bun add -g @glows777/vela
 ```
 
 To run the latest source instead, see [Run from source](#run-from-source).
@@ -237,7 +237,7 @@ vela -c
 ## Uninstall
 
 ```bash
-npm uninstall -g @glows777/vela-cli
+npm uninstall -g @glows777/vela
 ```
 
 This does not remove `~/.vela`. Delete it yourself to remove settings, sessions and memory.

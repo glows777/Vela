@@ -24,7 +24,7 @@ Vela needs Node.js 22.18 or newer. Install it system-wide, not with a version ma
 sudo apt-get install -y ca-certificates curl
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
-sudo npm install -g @glows777/vela-cli
+sudo npm install -g @glows777/vela
 ```
 
 `npm install -g` usually puts the command in `/usr/bin/vela` or `/usr/local/bin/vela`. `command -v vela` prints the path to use in `ExecStart` below.
@@ -103,7 +103,7 @@ The journal holds the daemon's startup lines and operational logs ([CLI daemon](
 For `vela daemon`:
 
 ```sh
-sudo npm install -g @glows777/vela-cli@latest
+sudo npm install -g @glows777/vela@latest
 sudo systemctl restart vela
 systemctl status --no-pager vela
 ```

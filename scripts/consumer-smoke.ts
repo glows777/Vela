@@ -1,6 +1,6 @@
 /**
- * Install the selected Core or CLI tarball from a disposable registry in fresh Node and Bun projects.
- * Core checks the public types and SDK integrations. CLI checks the installed executable and daemon.
+ * Install @glows777/vela from a disposable registry in fresh Node and Bun projects.
+ * The default verifies both the SDK and the installed CLI. Component CI can select either suite.
  */
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -12,9 +12,9 @@ import { packWorkspaces } from './workspaces.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
 const tooling = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'))
-const component = process.argv[2] ?? 'core'
-if (component !== 'core' && component !== 'cli')
-  throw new Error('Expected core or cli')
+const component = process.argv[2] ?? 'all'
+if (!['all', 'core', 'cli'].includes(component))
+  throw new Error('Expected all, core or cli')
 const work = await mkdtemp(join(tmpdir(), 'vela-consumer-'))
 
 const IMAGE = (
@@ -577,7 +577,7 @@ const BUN_TSCONFIG = {
 
 const packed = await (async () => {
   await $`bun run build`.cwd(ROOT)
-  return packWorkspaces(ROOT, work, component)
+  return packWorkspaces(ROOT, work)
 })()
 const byName = new Map(packed.map((p) => [p.name, p]))
 const byTar = new Map(packed.map((p) => ['/tar/' + p.key + '.tgz', p]))
@@ -634,7 +634,7 @@ async function cli(app: string, runtime: string, version: string) {
     ).trim()
     if (actual !== version)
       throw new Error(`CLI version ${actual}, expected ${version}`)
-    const file = join(app, 'node_modules/@glows777/vela-cli/dist/cli/main.js')
+    const file = join(app, 'node_modules/@glows777/vela/dist/cli/main.js')
     if (!((await Bun.file(file).stat()).mode & 0o111))
       throw new Error('CLI bin lost executable mode')
     const retired = await $`${runtime} ./node_modules/.bin/vela serve`
@@ -859,7 +859,7 @@ try {
           private: true,
           type: 'module',
           dependencies: { [pkg.name]: pkg.version },
-          devDependencies: component === 'core' ? devDependencies : {},
+          devDependencies: component === 'cli' ? {} : devDependencies,
         }),
       )
       await writeFile(
@@ -879,12 +879,11 @@ try {
           ...process.env,
           BUN_INSTALL_CACHE_DIR: join(work, 'bun-cache'),
         })
-      if (component === 'cli') {
+      if (component !== 'core') {
         await cli(app, runtime, pkg.version)
         if (runtime === 'node') await nodeDaemonSmoke(app)
-        console.log(`PASS ${pkg.name} on ${runtime}`)
-        continue
       }
+      if (component === 'cli') continue
       await $`./node_modules/.bin/tsc -p .`.cwd(app)
       if (pkg.name === '@glows777/vela' && runtime === 'node') {
         const distRoot = join(app, 'node_modules/@glows777/vela/dist')

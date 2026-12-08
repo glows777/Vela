@@ -128,7 +128,7 @@ test('release preparation installs Bun before running the workspace status comma
   ).toBe(true)
 })
 
-test('cutting Desktop, CLI and Core releases updates only the selected manifests, notes and tags', async () => {
+test('the npm release runs both component checks and Desktop releases use their own version and notes', async () => {
   const { cp, mkdir, mkdtemp, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
@@ -154,7 +154,7 @@ test('cutting Desktop, CLI and Core releases updates only the selected manifests
     const scripts = Object.fromEntries(
       ['desktop:check', 'core:check', 'cli:check'].map((name) => [
         name,
-        'true',
+        `echo ${name} >> checks.log`,
       ]),
     )
     await Bun.write(
@@ -170,7 +170,7 @@ test('cutting Desktop, CLI and Core releases updates only the selected manifests
         2,
       ),
     )
-    await Bun.write(join(repo, '.gitignore'), 'node_modules/\n')
+    await Bun.write(join(repo, '.gitignore'), 'node_modules/\nchecks.log\n')
     await Bun.write(
       join(repo, 'apps/desktop/package.json'),
       manifest('desktop', '2.0.0'),
@@ -178,14 +178,6 @@ test('cutting Desktop, CLI and Core releases updates only the selected manifests
     await Bun.write(
       join(repo, 'packages/vela/package.json'),
       manifest('vela', '1.0.0'),
-    )
-    await Bun.write(
-      join(repo, 'apps/cli/package.json'),
-      manifest('cli', '3.0.0'),
-    )
-    await Bun.write(
-      join(repo, 'apps/cli/CHANGELOG.md'),
-      '## [Unreleased]\n\n- Use the terminal.\n',
     )
     const desktopNotes = '## [Unreleased]\n\n- Download the app.\n'
     const npmNotes = '## [Unreleased]\n\n- Use the SDK.\n'
@@ -214,18 +206,10 @@ test('cutting Desktop, CLI and Core releases updates only the selected manifests
       ).trim(),
     ).toBe('- Download the app.')
 
-    await run`bun scripts/release.ts cli patch`.quiet()
-    expect(
-      (
-        await run`git diff HEAD^ -- apps/desktop packages/vela package.json CHANGELOG.md`.text()
-      ).trim(),
-    ).toBe('')
-    expect(
-      (
-        await run`env TAG=cli-v3.0.1 bun scripts/release.ts --notes cli`.text()
-      ).trim(),
-    ).toBe('- Use the terminal.')
-    await run`bun scripts/release.ts core patch`.quiet()
+    await run`bun scripts/release.ts patch`.quiet()
+    expect(await Bun.file(join(repo, 'checks.log')).text()).toBe(
+      'desktop:check\ncore:check\ncli:check\n',
+    )
     const npmVersion = await Bun.file(
       join(repo, 'packages/vela/package.json'),
     ).json()
@@ -233,7 +217,7 @@ test('cutting Desktop, CLI and Core releases updates only the selected manifests
     expect((await run`git diff HEAD^ -- apps`.text()).trim()).toBe('')
     const tags = await run`git ls-remote --tags --refs origin`.text()
     expect(tags).toContain('refs/tags/v1.0.1')
-    expect(tags).toContain('refs/tags/cli-v3.0.1')
+    expect(tags.trim().split('\n')).toHaveLength(2)
     expect(tags).toContain(`refs/tags/${desktopTag}`)
     const stale =
       await run`env TAG=${desktopTag} bun scripts/release.ts --notes desktop`

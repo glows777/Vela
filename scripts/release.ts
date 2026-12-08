@@ -15,10 +15,17 @@ import {
   publishMissing,
   readWorkspaces,
   registryVersion,
-  releaseTargets,
 } from './workspaces.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
+const releaseTargets = {
+  core: { manifest: 'package.json', changelog: 'CHANGELOG.md', prefix: 'v' },
+  desktop: {
+    manifest: 'apps/desktop/package.json',
+    changelog: 'apps/desktop/CHANGELOG.md',
+    prefix: 'desktop-v',
+  },
+} as const
 $.cwd(ROOT)
 function fail(message: string): never {
   throw new Error(`release: ${message}`)
@@ -35,7 +42,7 @@ async function taggedCommit(expected: string) {
 async function main() {
   const args = process.argv.slice(2)
   // A single bump retains the original Core release command.
-  if (args.length === 1) args.unshift('core')
+  if (args.length === 1 && !args[0]?.startsWith('--')) args.unshift('core')
   const [first, second] = args
   const internal = first?.startsWith('--')
   const component = internal ? second : first
@@ -43,17 +50,14 @@ async function main() {
   if (
     args.length !== 2 ||
     !command ||
-    (component !== 'core' && component !== 'cli' && component !== 'desktop')
+    (component !== 'core' && component !== 'desktop')
   )
     fail(
-      'Usage: bun run release <core|cli|desktop> <patch|minor|major|x.y.z|x.y.z-rc.N>',
+      'Usage: bun run release [core|desktop] <patch|minor|major|x.y.z|x.y.z-rc.N>',
     )
   const { manifest, changelog, prefix } = releaseTargets[component]
   const text = await readFile(join(ROOT, manifest), 'utf8')
-  const { version, name } = JSON.parse(text) as {
-    version: string
-    name: string
-  }
+  const { version } = JSON.parse(text) as { version: string }
   const notes = await readFile(join(ROOT, changelog), 'utf8')
   const sdk = component === 'core' ? (await readWorkspaces(ROOT))[0] : undefined
   if (sdk && sdk.version !== version) fail('root and SDK versions must match')
@@ -64,10 +68,9 @@ async function main() {
       console.log(releaseNotes(notes, version, tag, changelog))
       return
     }
-    if (component === 'desktop')
-      fail('Desktop artifacts are built by Electron Forge')
+    if (!sdk) fail('Desktop artifacts are built by Electron Forge')
     if (command === '--status') {
-      const record = await registryVersion(sdk?.name ?? name, version)
+      const record = await registryVersion(sdk.name, version)
       if (record && record.gitHead !== commit)
         fail('registry has a different or unverified published commit')
       console.log(`version=${version}\npublished=${Boolean(record)}`)
@@ -77,7 +80,7 @@ async function main() {
     const work = await mkdtemp(join(tmpdir(), 'vela-release-'))
     try {
       await $`bun run build`
-      const packages = await packWorkspaces(ROOT, work, component)
+      const packages = await packWorkspaces(ROOT, work)
       await publishMissing(packages, commit, {
         lookup: registryVersion,
         publish: async (pkg) => {
@@ -129,7 +132,12 @@ async function main() {
     files.push(changelog)
   }
   await $`bun install --lockfile-only --ignore-scripts`
-  await $`bun run ${`${component}:check`}`
+  if (component === 'desktop') {
+    await $`bun run desktop:check`
+  } else {
+    await $`bun run core:check`
+    await $`bun run cli:check`
+  }
   await $`git add ${files}`
   await $`git commit -m ${`Release ${tag}`}`
   await $`git tag -a ${tag} -m ${tag}`

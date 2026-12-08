@@ -192,10 +192,7 @@ test('USAGE lists every flag, the modes, examples and built-in provider keys', (
 
 test('packageVersion() is the package.json version', () => {
   const pkg = JSON.parse(
-    readFileSync(
-      join(import.meta.dir, '../../../../../apps/cli/package.json'),
-      'utf8',
-    ),
+    readFileSync(join(import.meta.dir, '../../../../../package.json'), 'utf8'),
   )
   expect(packageVersion()).toBe(pkg.version)
 })

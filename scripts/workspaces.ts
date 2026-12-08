@@ -5,19 +5,6 @@ import { join, resolve } from 'node:path'
 import { $ } from 'bun'
 
 export const WORKSPACE_ORDER = ['vela'] as const
-export const releaseTargets = {
-  core: { manifest: 'package.json', changelog: 'CHANGELOG.md', prefix: 'v' },
-  cli: {
-    manifest: 'apps/cli/package.json',
-    changelog: 'apps/cli/CHANGELOG.md',
-    prefix: 'cli-v',
-  },
-  desktop: {
-    manifest: 'apps/desktop/package.json',
-    changelog: 'apps/desktop/CHANGELOG.md',
-    prefix: 'desktop-v',
-  },
-} as const
 
 export function bumpManifestVersion(
   text: string,
@@ -72,46 +59,14 @@ export async function readWorkspaces(
   return packages
 }
 /** npm shows the packed README, so its repository links name the released tag, not main. */
-export function releaseReadme(text: string, version: string, prefix = 'v') {
+export function releaseReadme(text: string, version: string) {
   return text.replaceAll(
     'github.com/glows777/Vela/tree/main/',
-    `github.com/glows777/Vela/tree/${prefix}${version}/`,
+    `github.com/glows777/Vela/tree/v${version}/`,
   )
 }
-export async function packWorkspaces(
-  root: string,
-  work: string,
-  target: 'core' | 'cli' = 'core',
-) {
+export async function packWorkspaces(root: string, work: string) {
   const packages = await readWorkspaces(root)
-  // Both distributions use the compiled runtime. The CLI ships the exact code at its tag.
-  const sdkVersion = packages[0]!.version
-  if (target === 'cli') {
-    const sdk = packages[0]!
-    const cli = JSON.parse(
-      await readFile(join(root, releaseTargets.cli.manifest), 'utf8'),
-    )
-    const {
-      main: _main,
-      types: _types,
-      exports: _exports,
-      ...shared
-    } = sdk.manifest
-    const manifest = {
-      ...shared,
-      name: cli.name,
-      version: cli.version,
-      description: cli.description,
-      bin: { vela: 'dist/cli/main.js' },
-    }
-    packages[0] = {
-      ...sdk,
-      key: 'cli',
-      name: cli.name,
-      version: cli.version,
-      manifest,
-    }
-  }
   const known = new Map(packages.map((p) => [p.name, p.version]))
   const packed = []
   const commit = (await $`git rev-parse HEAD`.cwd(root).quiet().text()).trim()
@@ -138,29 +93,10 @@ export async function packWorkspaces(
     for (const file of manifest.files as string[]) {
       await cp(join(pkg.dir, file), join(dir, file), { recursive: true })
     }
-    if (target === 'cli') {
-      await cp(
-        join(root, releaseTargets.cli.changelog),
-        join(dir, 'CHANGELOG.md'),
-      )
-      // Daemon compatibility follows the embedded SDK version, even when the CLI advances alone.
-      await writeFile(
-        join(dir, 'dist/package.json'),
-        JSON.stringify({
-          name: '@glows777/vela',
-          version: sdkVersion,
-          type: 'module',
-        }),
-      )
-    }
     const readme = join(dir, 'README.md')
     await writeFile(
       readme,
-      releaseReadme(
-        await readFile(readme, 'utf8'),
-        pkg.version,
-        releaseTargets[target].prefix,
-      ),
+      releaseReadme(await readFile(readme, 'utf8'), pkg.version),
     )
     await writeFile(
       join(dir, 'package.json'),
@@ -192,13 +128,6 @@ export async function packWorkspaces(
       'package/CHANGELOG.md',
       'package/dist/index.js',
       'package/dist/index.d.ts',
-      ...(target === 'cli'
-        ? [
-            'package/dist/package.json',
-            'package/dist/cli/main.js',
-            'package/dist/docker/guest.cjs',
-          ]
-        : []),
       ...(pkg.key === 'vela'
         ? [
             'package/dist/cli/main.js',

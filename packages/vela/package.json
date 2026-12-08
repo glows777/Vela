@@ -55,5 +55,8 @@
     "docs",
     "examples",
     "CHANGELOG.md"
-  ]
+  ],
+  "bin": {
+    "vela": "dist/cli/main.js"
+  }
 }
