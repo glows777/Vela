@@ -12,6 +12,57 @@ import {
   foldToolResults,
 } from './runtime-stream.ts'
 
+const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
+
+/** Returns whether a user message carries a leading or paragraph-level `[Background note] ` block. */
+export function hasBackgroundNotePrefix(text: string): boolean {
+  return BACKGROUND_NOTE_PREFIX_RE.test(text)
+}
+
+/**
+ * Resolves persisted message metadata (`details`, `clientMessageIds`) across full session history
+ * so live `message_committed` events can use authoritative `details.dreamHumanText` provenance.
+ * Propagates storage/transport failures with actionable context instead of returning stale misses.
+ */
+export async function lookupPersistedMessageMeta(
+  runtime: Pick<VelaRuntime, 'sessions'>,
+  sessionId: string,
+  messageId: string,
+): Promise<{ details?: unknown; clientMessageIds?: string[] } | undefined> {
+  const seenCursors = new Set<string>()
+  let cursor: string | undefined
+  try {
+    while (true) {
+      const page = await runtime.sessions.messages({
+        sessionId,
+        ...(cursor ? { cursor } : {}),
+        limit: 100,
+      })
+      const match = (page.messages as RuntimeMessageRecord[]).find(
+        (row) => row.id === messageId,
+      )
+      if (match) {
+        return {
+          ...(match.details !== undefined ? { details: match.details } : {}),
+          ...(match.clientMessageIds?.length
+            ? { clientMessageIds: match.clientMessageIds }
+            : {}),
+        }
+      }
+      if (!page.nextCursor || seenCursors.has(page.nextCursor)) break
+      seenCursors.add(page.nextCursor)
+      cursor = page.nextCursor
+    }
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(
+      `Failed to read persisted message metadata for ${sessionId} (${messageId}): ${detail}`,
+      { cause },
+    )
+  }
+  return undefined
+}
+
 type RuntimeMessageRecord = Awaited<
   ReturnType<VelaRuntime['sessions']['messages']>
 >['messages'][number]
@@ -28,7 +79,25 @@ export type BridgedMessage = {
   senderId?: string
   display?: boolean
   clientMessageIds?: string[]
+  details?: unknown
   createdAt: string
+}
+
+/**
+ * Replaces raw `[Background note]` merged input text only when persisted `details.dreamHumanText`
+ * provenance is present, so a human user message that literally starts with `[Background note]` is
+ * preserved verbatim.
+ */
+function visibleUserMessageText(text: string, details?: unknown): string {
+  if (!hasBackgroundNotePrefix(text)) return text
+  if (typeof details === 'object' && details !== null) {
+    const dreamHumanText = (details as { dreamHumanText?: unknown })
+      .dreamHumanText
+    if (typeof dreamHumanText === 'string' && dreamHumanText.trim()) {
+      return dreamHumanText
+    }
+  }
+  return text
 }
 
 export function toDesktopMessage(
@@ -38,15 +107,14 @@ export function toDesktopMessage(
   if (msg.role === 'tool' || !msg.role) return undefined
   if (msg.role === 'system' && msg.display !== true) return undefined
   if (msg.kind === 'custom_message' && msg.display !== true) return undefined
+  const text =
+    msg.role === 'user'
+      ? visibleUserMessageText(msg.text, msg.details)
+      : msg.text
   const thinking =
     msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
   const tools = msg.role === 'assistant' ? extractToolCalls(msg.content) : []
-  if (
-    !msg.text &&
-    !thinking &&
-    tools.length === 0 &&
-    msg.role === 'assistant'
-  ) {
+  if (!text && !thinking && tools.length === 0 && msg.role === 'assistant') {
     return undefined
   }
   const persistedIds = msg.clientMessageIds?.filter(
@@ -61,7 +129,7 @@ export function toDesktopMessage(
     id: msg.id,
     sessionId: msg.sessionId,
     role: msg.role,
-    text: msg.text,
+    text,
     createdAt: msg.createdAt,
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),

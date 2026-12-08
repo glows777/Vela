@@ -2,8 +2,25 @@
   position: relative;
   display: flex;
   flex: 1;
+  height: 100%;
   min-height: 0;
   min-width: 0;
+}
+
+.center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--vela-white);
+}
+
+.centerBody {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .threadCards {

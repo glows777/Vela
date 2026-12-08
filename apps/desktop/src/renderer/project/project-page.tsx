@@ -1,6 +1,6 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
@@ -63,6 +63,7 @@ export function ProjectPage({
   panel,
   fullViewSessionId: controlledFullViewId,
   inspectorOpen = false,
+  header,
   onFullViewSessionChange,
   onCloseInspector,
   onOpenProjectSettings,
@@ -74,6 +75,7 @@ export function ProjectPage({
   panel: Panel
   fullViewSessionId?: string
   inspectorOpen?: boolean
+  header?: ReactNode
   onFullViewSessionChange?: (sessionId?: string) => void
   onCloseInspector?: () => void
   onOpenProjectSettings?: (projectId: string) => void
@@ -241,64 +243,72 @@ export function ProjectPage({
 
     return (
       <div className={styles.page}>
-        {fullViewThread ? (
-          <SessionView
-            key={fullViewThread.sessionId}
-            snapshot={snapshot}
-            place={`project:${project.id}`}
-            session={fullViewThread}
-            project={project}
-            hint={formatLoc(fullViewThread.location ?? projectLoc)}
-            emptyCopy="Ask Vela in this thread. Progress updates sync live."
-            backLabel="Main session"
-            onBack={() => setFullViewSessionId(undefined)}
-            onDeleted={() => {
-              setFullViewSessionId(undefined)
-              onPanel({ open: panel.open })
-            }}
-            onUpdateKey={onUpdateKey}
-          />
-        ) : hubSession ? (
-          <SessionView
-            key={hubSession.sessionId}
-            snapshot={snapshot}
-            place={`project:${project.id}`}
-            session={hubSession}
-            project={project}
-            hint={formatLoc(hubSession.location ?? projectLoc)}
-            composerLabel="Message Vela in this project"
-            hideTitle
-            emptyState={activeThreads.length === 0 ? readyCard : undefined}
-            afterMessages={inlineThreadCards}
-            onUpdateKey={onUpdateKey}
-          />
-        ) : (
-          <div className={styles.chat}>
-            <Conversation
-              label="Project chat"
-              place={`project:${project.id}`}
-              centered
-            >
-              {activeThreads.length === 0 ? readyCard : inlineThreadCards}
-            </Conversation>
-            <div className={styles.composerDock}>
-              <Composer
-                key={project.id}
-                label="Message Vela in this project"
-                draftKey={`project:${project.id}`}
-                hint={formatLoc(projectLoc)}
-                onSend={(text) =>
-                  sendInNewLocalSession(project.id, text, (sessionId) =>
-                    onPanel({ open: true, sessionId }),
-                  )
-                }
+        <div className={styles.center}>
+          {header}
+          <main className={styles.centerBody}>
+            {fullViewThread ? (
+              <SessionView
+                key={fullViewThread.sessionId}
+                snapshot={snapshot}
+                place={`project:${project.id}`}
+                session={fullViewThread}
+                project={project}
+                hint={formatLoc(fullViewThread.location ?? projectLoc)}
+                emptyCopy="Ask Vela in this thread. Progress updates sync live."
+                backLabel="Main session"
+                onBack={() => setFullViewSessionId(undefined)}
+                onDeleted={() => {
+                  setFullViewSessionId(undefined)
+                  onPanel({ open: panel.open })
+                }}
+                onUpdateKey={onUpdateKey}
               />
-              {snapshot.error ? (
-                <PageError message={snapshot.error} className={styles.error} />
-              ) : null}
-            </div>
-          </div>
-        )}
+            ) : hubSession ? (
+              <SessionView
+                key={hubSession.sessionId}
+                snapshot={snapshot}
+                place={`project:${project.id}`}
+                session={hubSession}
+                project={project}
+                hint={formatLoc(hubSession.location ?? projectLoc)}
+                composerLabel="Message Vela in this project"
+                hideTitle
+                emptyState={activeThreads.length === 0 ? readyCard : undefined}
+                afterMessages={inlineThreadCards}
+                onUpdateKey={onUpdateKey}
+              />
+            ) : (
+              <div className={styles.chat}>
+                <Conversation
+                  label="Project chat"
+                  place={`project:${project.id}`}
+                  centered
+                >
+                  {activeThreads.length === 0 ? readyCard : inlineThreadCards}
+                </Conversation>
+                <div className={styles.composerDock}>
+                  <Composer
+                    key={project.id}
+                    label="Message Vela in this project"
+                    draftKey={`project:${project.id}`}
+                    hint={formatLoc(projectLoc)}
+                    onSend={(text) =>
+                      sendInNewLocalSession(project.id, text, (sessionId) =>
+                        onPanel({ open: true, sessionId }),
+                      )
+                    }
+                  />
+                  {snapshot.error ? (
+                    <PageError
+                      message={snapshot.error}
+                      className={styles.error}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </main>
+        </div>
         <AnimatePresence>
           {inspectorOpen &&
           (fullViewThread ?? hubSession) &&
@@ -362,7 +372,7 @@ export function ProjectPage({
   }
 
   if (snapshot.connections.lark?.connected === false) {
-    return <LarkOff snapshot={snapshot} project={project} />
+    return <LarkOff snapshot={snapshot} project={project} header={header} />
   }
 
   const topics = projectSessions(snapshot, project)
@@ -373,15 +383,20 @@ export function ProjectPage({
   if (activeTopic) {
     return (
       <div className={styles.page}>
-        <SessionView
-          key={activeTopic.sessionId}
-          snapshot={snapshot}
-          place={`project:${project.id}`}
-          session={activeTopic}
-          project={project}
-          onBack={() => onPanel({ open: panel.open })}
-          onUpdateKey={onUpdateKey}
-        />
+        <div className={styles.center}>
+          {header}
+          <main className={styles.centerBody}>
+            <SessionView
+              key={activeTopic.sessionId}
+              snapshot={snapshot}
+              place={`project:${project.id}`}
+              session={activeTopic}
+              project={project}
+              onBack={() => onPanel({ open: panel.open })}
+              onUpdateKey={onUpdateKey}
+            />
+          </main>
+        </div>
         <SessionPanel
           sessions={topics}
           open={panel.open}
@@ -396,7 +411,14 @@ export function ProjectPage({
   }
 
   if (snapshot.messages[project.sessionId] === undefined) {
-    return <div className={styles.page} aria-busy="true" />
+    return (
+      <div className={styles.page}>
+        <div className={styles.center}>
+          {header}
+          <main className={styles.centerBody} aria-busy="true" />
+        </div>
+      </div>
+    )
   }
 
   const timeline = projectTimeline(snapshot, project)
@@ -432,78 +454,85 @@ export function ProjectPage({
       : undefined
   return (
     <div className={styles.page}>
-      <div className={styles.chat}>
-        <Conversation
-          label="Project chat"
-          place={`project:${project.id}`}
-          centered
-        >
-          {earlier ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => loadEarlierLark(project)}
+      <div className={styles.center}>
+        {header}
+        <main className={styles.centerBody}>
+          <div className={styles.chat}>
+            <Conversation
+              label="Project chat"
+              place={`project:${project.id}`}
+              centered
             >
-              Show earlier messages
-            </Button>
-          ) : null}
-          {timeline.length === 0 && !groupStream && !groupApproval ? (
-            <p className={styles.empty}>
-              Ask Vela a short question here. It posts in the group as the bot;
-              bigger work opens a topic.
-            </p>
-          ) : (
-            timeline.map((item) =>
-              item.kind === 'message' ? (
-                <MessageView
-                  key={item.message.id}
-                  message={item.message}
-                  group
-                />
+              {earlier ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => loadEarlierLark(project)}
+                >
+                  Show earlier messages
+                </Button>
+              ) : null}
+              {timeline.length === 0 && !groupStream && !groupApproval ? (
+                <p className={styles.empty}>
+                  Ask Vela a short question here. It posts in the group as the
+                  bot; bigger work opens a topic.
+                </p>
               ) : (
-                <SessionCard
-                  key={item.session.sessionId}
-                  session={item.session}
-                  onOpen={() =>
-                    onPanel({
-                      open: panel.open,
-                      sessionId: item.session.sessionId,
-                    })
-                  }
+                timeline.map((item) =>
+                  item.kind === 'message' ? (
+                    <MessageView
+                      key={item.message.id}
+                      message={item.message}
+                      group
+                    />
+                  ) : (
+                    <SessionCard
+                      key={item.session.sessionId}
+                      session={item.session}
+                      onOpen={() =>
+                        onPanel({
+                          open: panel.open,
+                          sessionId: item.session.sessionId,
+                        })
+                      }
+                    />
+                  ),
+                )
+              )}
+              <LiveStreamTurn
+                stream={groupStream}
+                sessionId={project.sessionId}
+                group
+              />
+              {groupApproval ? (
+                <ApprovalCard
+                  key={groupApproval.id}
+                  approval={groupApproval}
+                  disabled={groupRunning}
+                  duplicatePromptInMessages={duplicateGroupPrompt}
+                  onResolve={resolveDesktopApproval}
                 />
-              ),
-            )
-          )}
-          <LiveStreamTurn
-            stream={groupStream}
-            sessionId={project.sessionId}
-            group
-          />
-          {groupApproval ? (
-            <ApprovalCard
-              key={groupApproval.id}
-              approval={groupApproval}
-              disabled={groupRunning}
-              duplicatePromptInMessages={duplicateGroupPrompt}
-              onResolve={resolveDesktopApproval}
-            />
-          ) : null}
-        </Conversation>
-        <div className={styles.composerDock}>
-          <Composer
-            key={project.id}
-            label="Message Vela in this group"
-            draftKey={`project:${project.id}`}
-            running={groupRunning}
-            hint={larkGroupComposer}
-            onStop={groupStopRunId ? () => void stop(groupSession!) : undefined}
-            onSend={(text) => sendInProject(project, text)}
-          />
-          {snapshot.error ? (
-            <PageError message={snapshot.error} className={styles.error} />
-          ) : null}
-        </div>
+              ) : null}
+            </Conversation>
+            <div className={styles.composerDock}>
+              <Composer
+                key={project.id}
+                label="Message Vela in this group"
+                draftKey={`project:${project.id}`}
+                running={groupRunning}
+                hint={larkGroupComposer}
+                onStop={
+                  groupStopRunId ? () => void stop(groupSession!) : undefined
+                }
+                onSend={(text) => sendInProject(project, text)}
+              />
+              {snapshot.error ? (
+                <PageError message={snapshot.error} className={styles.error} />
+              ) : null}
+            </div>
+          </div>
+        </main>
       </div>
       <SessionPanel
         sessions={topics}
@@ -520,27 +549,34 @@ export function ProjectPage({
 function LarkOff({
   snapshot,
   project,
+  header,
 }: {
   snapshot: Snapshot
   project: Project
+  header?: ReactNode
 }) {
   const error = snapshot.connections.lark?.error
   return (
     <div className={styles.page}>
-      <div className={styles.chat}>
-        <section className={styles.emptyCard} role="status">
-          <h2 className={styles.offTitle}>Lark is off.</h2>
-          <p className={styles.empty}>
-            {projectName(project)} is a Lark group, and this app cannot reach
-            Lark right now, so it does not read the group or its topics. Local
-            projects keep working.
-          </p>
-          {error ? (
-            <p className={styles.error} role="alert">
-              {error}
-            </p>
-          ) : null}
-        </section>
+      <div className={styles.center}>
+        {header}
+        <main className={styles.centerBody}>
+          <div className={styles.chat}>
+            <section className={styles.emptyCard} role="status">
+              <h2 className={styles.offTitle}>Lark is off.</h2>
+              <p className={styles.empty}>
+                {projectName(project)} is a Lark group, and this app cannot
+                reach Lark right now, so it does not read the group or its
+                topics. Local projects keep working.
+              </p>
+              {error ? (
+                <p className={styles.error} role="alert">
+                  {error}
+                </p>
+              ) : null}
+            </section>
+          </div>
+        </main>
       </div>
     </div>
   )

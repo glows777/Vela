@@ -3144,6 +3144,25 @@ const m2Pr2Journey = async (page: Page) => {
   await page.getByRole('button', { name: 'Toggle Inspector' }).click()
   const inspector = page.getByRole('complementary', { name: 'Inspector' })
   await inspector.waitFor()
+  const assertFlushTopRule = async (rightHead: Locator, label: string) => {
+    const sidebarBox = await sidebar.locator('> div').first().boundingBox()
+    const centerBox = await page.getByRole('banner').boundingBox()
+    const rightBox = await rightHead.boundingBox()
+    assert.ok(sidebarBox && centerBox && rightBox, `${label} bounds exist`)
+    assert.ok(
+      Math.abs(sidebarBox.y) <= 1 && Math.abs(sidebarBox.height - 48) <= 1,
+      `Sidebar topbar is 48px at y=0 (${label})`,
+    )
+    assert.ok(
+      Math.abs(centerBox.y) <= 1 && Math.abs(centerBox.height - 48) <= 1,
+      `Center topbar is 48px at y=0 (${label})`,
+    )
+    assert.ok(
+      Math.abs(rightBox.y) <= 1 && Math.abs(rightBox.height - 48) <= 1,
+      `${label} topbar aligns at y=0 (${rightBox.y}..${rightBox.y + rightBox.height})`,
+    )
+  }
+  await assertFlushTopRule(inspector.locator('header'), 'Inspector')
   await inspector.getByText('Context Window', { exact: true }).waitFor()
   await inspector.getByText('Session & Boundary', { exact: true }).waitFor()
   await inspector.getByRole('button', { name: 'Compact now' }).click()
@@ -3162,6 +3181,17 @@ const m2Pr2Journey = async (page: Page) => {
   )
   await inspector.getByRole('button', { name: 'Close inspector' }).click()
   await inspector.waitFor({ state: 'detached' })
+
+  const showThreadsBtn = page.getByRole('button', {
+    name: 'Show threads',
+    exact: true,
+  })
+  if (await showThreadsBtn.isVisible()) {
+    await showThreadsBtn.click()
+  }
+  const threadsDrawer = page.getByRole('complementary', { name: 'Threads' })
+  await threadsDrawer.waitFor()
+  await assertFlushTopRule(threadsDrawer.locator('header'), 'Threads drawer')
 
   // Clean up test project via Project Settings -> Remove project.
   await page.getByRole('button', { name: 'Project Settings' }).click()

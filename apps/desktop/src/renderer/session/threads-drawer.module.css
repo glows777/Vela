@@ -63,6 +63,7 @@
   height: var(--vela-header-height);
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--vela-line);
+  -webkit-app-region: drag;
 }
 
 .headLeft {
@@ -100,6 +101,7 @@
   font-size: var(--vela-text-xs);
   font-weight: 600;
   cursor: default;
+  -webkit-app-region: no-drag;
 }
 
 .backBtn:hover {
@@ -122,6 +124,7 @@
   flex: none;
   align-items: center;
   gap: 2px;
+  -webkit-app-region: no-drag;
 }
 
 .storageError {

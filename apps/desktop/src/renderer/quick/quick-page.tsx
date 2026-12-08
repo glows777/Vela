@@ -1,5 +1,5 @@
 import { AnimatePresence } from 'motion/react'
-import { useEffect } from 'react'
+import { type ReactNode, useEffect } from 'react'
 import { Composer } from '../components/composer.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { PageError } from '../components/page-error.tsx'
@@ -27,6 +27,7 @@ export function QuickChatPage({
   workspaceCwd,
   panel,
   inspectorOpen = false,
+  header,
   onPanel,
   onCloseInspector,
   onOpenWorkspaceSettings,
@@ -36,6 +37,7 @@ export function QuickChatPage({
   workspaceCwd?: string
   panel: Panel
   inspectorOpen?: boolean
+  header?: ReactNode
   onPanel: (panel: Panel) => void
   onCloseInspector?: () => void
   onOpenWorkspaceSettings?: (cwd: string) => void
@@ -86,54 +88,64 @@ export function QuickChatPage({
 
   return (
     <div className={styles.page}>
-      {active ? (
-        <SessionView
-          key={active.sessionId}
-          snapshot={snapshot}
-          place="quick"
-          session={active}
-          hint={hint}
-          emptyCopy={
-            workspaceCwd
-              ? `Start a conversation in ${activeWorkspaceName}.`
-              : 'Start a quick conversation with Vela.'
-          }
-          onDeleted={() => onPanel({ open: panel.open })}
-          onUpdateKey={onUpdateKey}
-        />
-      ) : (
-        <div className={styles.chat}>
-          <Conversation label={label} place="quick" centered>
-            <p className={styles.empty}>
-              {workspaceCwd
-                ? `Start a direct session in ${activeWorkspaceName} — no Project wrapper required.`
-                : 'Ask Vela anything right away — no project folder required.'}
-            </p>
-          </Conversation>
-          <div className={styles.composerDock}>
-            <Composer
-              key={workspaceCwd ? `ws:${normalizedTarget}` : 'quick-empty'}
-              label={label}
-              draftKey={
-                workspaceCwd ? `quick:ws:${normalizedTarget}` : 'quick:empty'
-              }
+      <div className={styles.center}>
+        {header}
+        <main className={styles.centerBody}>
+          {active ? (
+            <SessionView
+              key={active.sessionId}
+              snapshot={snapshot}
+              place="quick"
+              session={active}
               hint={hint}
-              onSend={(text) =>
-                sendInNewLocalSession(
-                  null,
-                  text,
-                  (sessionId) => onPanel({ open: panel.open, sessionId }),
-                  undefined,
-                  workspaceCwd,
-                )
+              emptyCopy={
+                workspaceCwd
+                  ? `Start a conversation in ${activeWorkspaceName}.`
+                  : 'Start a quick conversation with Vela.'
               }
+              onDeleted={() => onPanel({ open: panel.open })}
+              onUpdateKey={onUpdateKey}
             />
-            {snapshot.error ? (
-              <PageError message={snapshot.error} className={styles.error} />
-            ) : null}
-          </div>
-        </div>
-      )}
+          ) : (
+            <div className={styles.chat}>
+              <Conversation label={label} place="quick" centered>
+                <p className={styles.empty}>
+                  {workspaceCwd
+                    ? `Start a direct session in ${activeWorkspaceName} — no Project wrapper required.`
+                    : 'Ask Vela anything right away — no project folder required.'}
+                </p>
+              </Conversation>
+              <div className={styles.composerDock}>
+                <Composer
+                  key={workspaceCwd ? `ws:${normalizedTarget}` : 'quick-empty'}
+                  label={label}
+                  draftKey={
+                    workspaceCwd
+                      ? `quick:ws:${normalizedTarget}`
+                      : 'quick:empty'
+                  }
+                  hint={hint}
+                  onSend={(text) =>
+                    sendInNewLocalSession(
+                      null,
+                      text,
+                      (sessionId) => onPanel({ open: panel.open, sessionId }),
+                      undefined,
+                      workspaceCwd,
+                    )
+                  }
+                />
+                {snapshot.error ? (
+                  <PageError
+                    message={snapshot.error}
+                    className={styles.error}
+                  />
+                ) : null}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
       <AnimatePresence>
         {inspectorOpen && active && onCloseInspector ? (
           <SessionInspector

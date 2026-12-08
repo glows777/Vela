@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import {
   extractToolCalls,
   mapStreamDeltaEvent,
+  mapStreamRuntimeEvent,
 } from '../src/main/runtime-stream.ts'
 import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import {
@@ -958,4 +959,139 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
     status: 'running',
     output: 'running line\n',
   })
+})
+
+test('resuming an approved tool on the same runId updates its committed card from pending to done', () => {
+  const sessionId = 's-approval'
+  const runId = 'run-approval-1'
+  const toolCallId = 'tc-ext-1'
+  const pendingMsg: Message = {
+    id: 'msg-tool-call',
+    sessionId,
+    role: 'assistant',
+    text: '',
+    createdAt: '2026-12-08T00:00:01.000Z',
+    tools: [
+      {
+        id: toolCallId,
+        name: 'bash',
+        input: { command: 'printf VELA_APPROVAL_684' },
+        status: 'pending',
+      },
+    ],
+  }
+
+  const suspendedStream = mapStreamRuntimeEvent({
+    seq: 10,
+    sessionId,
+    projectId: null,
+    timestamp: '2026-12-08T00:00:02.000Z',
+    type: 'run_finished',
+    runId,
+    status: 'waiting_human',
+  })
+  expect(suspendedStream).toEqual({
+    type: 'run_finished',
+    sessionId,
+    runId,
+    suspended: true,
+  })
+
+  const terminalStream = mapStreamRuntimeEvent({
+    seq: 11,
+    sessionId,
+    projectId: null,
+    timestamp: '2026-12-08T00:00:03.000Z',
+    type: 'run_finished',
+    runId,
+    status: 'completed',
+  })
+  expect(terminalStream).toEqual({
+    type: 'run_finished',
+    sessionId,
+    runId,
+  })
+
+  let state = {
+    streams: {} as Record<string, LiveStreamState>,
+    messages: { [sessionId]: [pendingMsg] },
+    finishedRuns: {} as FinishedRunsPatch,
+  }
+
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: suspendedStream!,
+  })
+  expect(state.finishedRuns[sessionId]).toBeUndefined()
+
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: { type: 'run_started', sessionId, runId },
+    nowMs: 1_000,
+  })
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId,
+      toolName: 'bash',
+    },
+    nowMs: 1_050,
+  })
+  expect(state.messages[sessionId]?.[0]?.tools?.[0]?.status).toBe('running')
+
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: {
+      type: 'tool_output_delta',
+      sessionId,
+      runId,
+      toolCallId,
+      toolName: 'bash',
+      delta: 'VELA_APPROVAL_684',
+    },
+    nowMs: 1_075,
+  })
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId,
+      toolName: 'bash',
+      isError: false,
+      durationMs: 42,
+      output: 'VELA_APPROVAL_684',
+    },
+    nowMs: 1_100,
+  })
+  expect(state.messages[sessionId]?.[0]?.tools?.[0]).toMatchObject({
+    id: toolCallId,
+    status: 'done',
+    isError: false,
+    output: 'VELA_APPROVAL_684',
+    durationMs: 42,
+  })
+
+  // Terminal run_finished does record the run tombstone and ignores late trailing deltas.
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: terminalStream!,
+  })
+  expect(state.finishedRuns[sessionId]).toEqual([runId])
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: { type: 'text_delta', sessionId, runId, delta: 'stale tail' },
+  })
+  expect(state.streams[sessionId]).toBeUndefined()
 })

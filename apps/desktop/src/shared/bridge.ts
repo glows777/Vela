@@ -361,7 +361,12 @@ export type StreamEvent =
       messageId: string
       role: 'user' | 'assistant' | 'tool' | 'system' | null
     }
-  | { type: 'run_finished'; sessionId: string; runId: string }
+  | {
+      type: 'run_finished'
+      sessionId: string
+      runId: string
+      suspended?: boolean
+    }
 
 export type Event =
   | {

@@ -25,7 +25,9 @@
 
 .compact {
   width: auto;
+  max-width: 100%;
   min-height: 25px;
+  overflow: hidden;
   padding: 0 6px 0 8px;
   border-color: transparent;
   background: transparent;
