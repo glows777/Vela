@@ -1071,6 +1071,7 @@
     channel: string
     externalChatId: string
     externalMessageId: string
+    messageId?: string | undefined
     outboxId: string
     sentAt: string
   interface RuntimeMessagePage

@@ -7,6 +7,12 @@ export interface RuntimeMessageDelivery {
   externalMessageId: string
   outboxId: string
   sentAt: string
+  /**
+   * Persisted assistant message this receipt belongs to. Links an external channel row back to the
+   * internal transcript message it was delivered as, so a client can retire that exact message
+   * instead of comparing text. Older receipts and external rows without a linked message omit it.
+   */
+  messageId?: string
 }
 
 export interface RuntimeMessageRecord {
@@ -81,6 +87,9 @@ function parseDelivery(value: unknown): RuntimeMessageDelivery | undefined {
     externalMessageId,
     outboxId,
     sentAt,
+    ...(typeof value.messageId === 'string' && value.messageId.length > 0
+      ? { messageId: value.messageId }
+      : {}),
   }
 }
 
@@ -294,7 +303,7 @@ export function recordDeliveryOnAssistantMessageInTx(
     }
     details = { ...parsed }
   }
-  details.delivery = input.delivery
+  details.delivery = { ...input.delivery, messageId: row.id }
   db.run(
     'UPDATE vela_messages SET details_json = ? WHERE session_id = ? AND id = ?',
     JSON.stringify(details),
@@ -552,7 +561,11 @@ export function enrichChannelHistoryPage(
     if (persisted.clientMessageIds) {
       next.clientMessageIds = persisted.clientMessageIds
     }
-    if (persisted.delivery) next.delivery = persisted.delivery
+    if (persisted.delivery) {
+      next.delivery = persisted.delivery.messageId
+        ? persisted.delivery
+        : { ...persisted.delivery, messageId: persisted.id }
+    }
     return next
   })
   return { ...page, messages }
