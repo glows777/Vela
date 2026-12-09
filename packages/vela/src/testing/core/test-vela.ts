@@ -271,6 +271,7 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
           id: sessionId,
           projectId: project.id,
           kind: 'work',
+          worktree: false,
           location: options.session?.location ?? { environment: 'local', cwd },
         })
       }

@@ -1,5 +1,5 @@
 import { lstat, readlink, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   type ExecutionEnv,
   type InternalExecutionEnv,
@@ -19,6 +19,7 @@ export async function intactLinks(
       const stat = await lstat(path, { bigint: true })
       if (
         stat.isSymbolicLink() &&
+        (await realpath(dirname(path))) === dirname(path) &&
         stat.ino.toString() === link.inode &&
         stat.ctimeNs.toString() === link.ctimeNs &&
         (await readlink(path)) === link.target &&

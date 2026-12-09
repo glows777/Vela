@@ -117,8 +117,7 @@ function resolveEffectiveEnv(
   hostEnv: Record<string, string | undefined> | undefined,
   override?: RuntimeSessionOverride,
 ): Record<string, string | undefined> {
-  if (!override?.env) return hostEnv ?? {}
-  return { ...(hostEnv ?? {}), ...override.env }
+  return override?.env ? { ...hostEnv, ...override.env } : (hostEnv ?? {})
 }
 
 export function resolveSessionModels(
@@ -589,6 +588,7 @@ export async function prepareSessionSetup(params: {
     state.options.eventBus
       ? {
           runtimeToolDeps: {
+            createChild: state.options.createChild,
             db: state.db,
             blobs: state.options.blobs,
             eventBus: state.options.eventBus,
@@ -718,19 +718,14 @@ export async function prepareSessionSetup(params: {
     new Date(sessionRow?.created_at ?? Date.now()),
   )
   const builder = createSessionPrompt(
-    () => ({
-      systemPrompt: resources.systemPrompt,
-      appendSystemPrompt: resources.appendSystemPrompt,
-      contextFiles: resources.contextFiles,
-      skills: resources.skills,
-      promptTemplates: resources.promptTemplates,
-    }),
+    () => resources,
     () => location.cwd,
     () => undefined,
     location.environment === 'local' ? state.options.docsPaths : false,
     () => location.environment === 'local',
     () => state.options.environments.osFor(location.environment),
     () => pinnedDate,
+    managed,
   )
   let memoryActive = false
   let runtimeSections: Record<string, string> = {}

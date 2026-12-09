@@ -49,7 +49,6 @@ import {
 } from './domain.ts'
 import {
   type AgentDriver,
-  isOwnerLive,
   PROCESS_OWNER_PREFIX,
   registerLiveOwner,
   unregisterLiveOwner,
@@ -64,7 +63,11 @@ import {
 import type { RuntimeEvent, StreamDeltaEvent } from './events.ts'
 import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
 import { OutboxDispatcher } from './outbox.ts'
-import { isSessionInChannels, scheduleRuntimeWakeTimer } from './recovery.ts'
+import {
+  assertNoLiveRun,
+  isSessionInChannels,
+  scheduleRuntimeWakeTimer,
+} from './recovery.ts'
 import type { ActiveWorker, VelaRuntimeEngineOptions } from './runtime-types.ts'
 import { type ControlShortcut, executeRuntimeShortcut } from './shortcuts.ts'
 import { SubscriptionManager } from './subscriptions.ts'
@@ -78,7 +81,6 @@ import {
   recoverRuntimeState,
   stopSessionInRuntime,
 } from './worker.ts'
-
 import { WorktreeManager } from './worktrees/manager.ts'
 
 export type { VelaRuntimeEngineOptions }
@@ -125,7 +127,7 @@ export class VelaRuntimeEngine {
   private nextWakeTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
 
-  constructor(options: VelaRuntimeEngineOptions) {
+  constructor(private readonly options: VelaRuntimeEngineOptions) {
     this.db = options.db
     this.agentDir = resolve(options.agentDir)
     this.logger = options.logger ?? silentLogger
@@ -201,6 +203,7 @@ export class VelaRuntimeEngine {
         bindings: this.bindings,
         eventBus: this.eventBus,
         inFlightDeliveries: this.inFlightDeliveries,
+        createChild: this.options.createChild,
         adapter,
         resolveApproval: (input) => this.resolveApproval(input),
         executeShortcut: (s) => this.executeShortcut(s),
@@ -426,17 +429,7 @@ export class VelaRuntimeEngine {
     this.admission.enterStop(sessionId)
     try {
       await this.stopSession(sessionId, 'Session restarted')
-      const remaining = this.db.all<{ id: string; owner_token: string | null }>(
-        `SELECT id, owner_token FROM runs WHERE session_id = ? AND status IN ('queued', 'running')`,
-        sessionId,
-      )
-      if (
-        remaining.some((r) => isOwnerLive(r.owner_token, this.activeOwners))
-      ) {
-        throw new Error(
-          `Cannot restart session ${sessionId} while another live worker owns an active run`,
-        )
-      }
+      assertNoLiveRun(this.db, sessionId, this.activeOwners)
       this.timers.cancelFollowupsForSession(sessionId)
       await this.onRestartSession?.(sessionId)
       const resetSession = this.sessions.reset(sessionId)
@@ -713,6 +706,13 @@ export class VelaRuntimeEngine {
   ): Promise<void> {
     while (!this.disposed && !worker.controller.signal.aborted) {
       if (this.admission.deferWake(sessionId)) break
+      if (this.sessions.get(sessionId)?.archived)
+        await this.options.ensureWorktreeWake?.(sessionId)
+      if (
+        worker.controller.signal.aborted ||
+        this.admission.isStopping(sessionId)
+      )
+        break
       const preOwnerToken = `${PROCESS_OWNER_PREFIX}:${process.pid}:${randomUUID()}`
       let stopWaitResolve: (() => void) | undefined
       const stoppedDone = new Promise<void>((resolve) => {

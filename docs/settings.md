@@ -197,6 +197,12 @@ Trust only controls what loads at startup. It does not limit what tools can do a
 
 ## Managed worktree settings
 
+New work and topic sessions in Git projects receive separate checkouts. The hub stays in its project workspace. Pass `worktree: false` to `sessions.create` or `session_start` to use the project checkout. A standalone session can opt in with `worktree: true` and an explicit Git location.
+
+Archiving a managed session checks for active writers, Git changes, changed private files and replaced shared links. A clean checkout moves to a sibling trash directory for cleanup. An explicit reopen or a fresh non-passive wake restores the session at a new path with its history and memory. Unmerged branches are retained. An owned branch can be removed after Git proves its changes reached the fetched base and its tip still matches the checked commit. A missing, manually deleted branch requires inspection.
+
+`sessions.delete(id, { force: true })` discards uncommitted edits and private-file changes. The runtime still stops writers and verifies checkout and link ownership. Shared directory targets remain in the main checkout. An exact GitHub PR subscription belongs to one active session per project. A conflicting request identifies the session that already receives its events.
+
 The runtime allocator reads `baseRef`, `worktreeBasePath`, `sharedDirectories`, and `worktreeSetup` from owner config and the trusted main checkout's `.vela/config.json`. Project values take precedence. `baseRef` defaults to `origin/main`. For local projects, the default parent is `~/vela/worktrees/<repo>`. Local Lark groups use their group data directory, and Docker environments use `/workspace/.worktrees/<repo>` inside the container.
 
 List private files or directories in `.worktreeinclude` in the main checkout, one literal relative path per line. Blank lines and `#` comment lines are skipped. Directory names may end in `/`. Missing entries and missing shared directories are skipped so a single config can cover optional local files. Existing entries must be ignored by Git. Copies are independent, with a combined limit of 2 GiB and 50,000 files. Use `sharedDirectories` for ignored directories whose contents should be shared, such as `node_modules`. Changes made through a shared link are visible in the main checkout.

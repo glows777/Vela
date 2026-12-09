@@ -16,9 +16,18 @@ import {
 } from './git-ops.ts'
 import { hydrateCheckout } from './hydrate.ts'
 import { checkoutAdmin } from './identity.ts'
+import { WorktreeLifecycle } from './lifecycle.ts'
 import { changedPaths } from './preflight.ts'
 
 interface CreateOptions {
+  restore?: {
+    id: string
+    preserve: number
+    chosen: number
+    linkedPr: string | null
+    fresh: boolean
+  }
+  parent?: string
   env: ExecutionEnv
   environment: string
   projectId?: string
@@ -29,8 +38,9 @@ interface CreateOptions {
   groupDataDir?: string
 }
 
-/** Internal allocation seam. Session provisioning and lifecycle RPCs attach in later slices. */
+/** Coordinates allocation, hydration and lifecycle operations for managed checkouts. */
 export class WorktreeManager {
+  readonly lifecycle: WorktreeLifecycle
   private readonly bases = new BaseResolver()
   private readonly writers = new Map<string, Promise<void>>()
 
@@ -41,7 +51,9 @@ export class WorktreeManager {
       settings?: () => VelaSettings
       trustScope: string
     },
-  ) {}
+  ) {
+    this.lifecycle = new WorktreeLifecycle(db)
+  }
 
   async status(id: string, env: ExecutionEnv, environment: string) {
     const row = this.db.get<{
@@ -86,7 +98,8 @@ export class WorktreeManager {
     }
     const local = environment === 'local'
     let parent: string
-    if (local) {
+    if (local && options.parent) parent = options.parent
+    else if (local) {
       parent = options.groupDataDir
         ? join(options.groupDataDir, 'worktrees')
         : join(
@@ -131,6 +144,10 @@ export class WorktreeManager {
     const existing =
       requested !== undefined &&
       (await localBranchExists(env, repoRoot, requested))
+    if (options.restore && existing === options.restore.fresh)
+      throw Error(
+        `Worktree branch ${requested} ${existing ? 'was recreated outside Vela' : 'is missing'}`,
+      )
     const baseRef = options.baseRef ?? settings.baseRef ?? 'origin/main'
     const base = existing
       ? { baseRef, commit: undefined, notice: undefined }
@@ -151,6 +168,11 @@ export class WorktreeManager {
     })
     try {
       const notice = await this.hydrate(options, repoRoot, allocation, settings)
+      if (options.restore)
+        this.db.run(
+          "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.ready',1) WHERE id=?",
+          allocation.id,
+        )
       return {
         ...allocation,
         notice: [base.notice, notice].filter(Boolean).join(' ') || undefined,
@@ -194,7 +216,7 @@ export class WorktreeManager {
     )
     if (meta.privateRoots.length || meta.registeredLinks.length)
       this.db.run(
-        'UPDATE worktrees SET meta_json=? WHERE id=?',
+        "UPDATE worktrees SET meta_json=json_patch(coalesce(meta_json,'{}'),?) WHERE id=?",
         JSON.stringify(meta),
         id,
       )
@@ -264,12 +286,19 @@ export class WorktreeManager {
           environment,
           path,
           branch,
-          Number(requested !== undefined),
+          options.restore?.chosen ?? Number(requested !== undefined),
           base.baseRef,
-          Number(base.commit === undefined),
+          options.restore?.preserve ?? Number(base.commit === undefined),
           now,
           now,
         )
+        if (options.restore)
+          this.db.run(
+            'UPDATE worktrees SET meta_json=?,linked_pr_url=? WHERE id=?',
+            JSON.stringify({ restoredFrom: options.restore.id }),
+            options.restore.linkedPr,
+            id,
+          )
         return true
       })
       if (!reserved) continue

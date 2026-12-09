@@ -94,6 +94,13 @@ export function claimNextTurnInDb(params: {
   return db.transaction(() => {
     const session = sessions.get(sessionId)
     if (!session) return undefined
+    if (
+      db.get(
+        "SELECT 1 FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
+        sessionId,
+      )
+    )
+      return undefined
     if (session.kind === 'topic' && isTopicAwaitingBindingInDb(db, sessionId)) {
       return undefined
     }

@@ -39,6 +39,7 @@ import {
 import { registerToolSearchTool } from './tools/tool-search.ts'
 
 export interface RuntimeToolDeps {
+  createChild?: import('../runtime/worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: BlobStore
   eventBus: RuntimeEventBus
@@ -129,6 +130,7 @@ function requireRun(deps: RuntimeToolDeps, ctx?: ToolContext) {
  */
 function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
   const controlCtx = {
+    createChild: deps.createChild,
     db: deps.db,
     blobs: deps.blobs,
     eventBus: deps.eventBus,
@@ -146,10 +148,20 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
         .object({
           title: z.string().trim().min(1).max(200),
           brief: z.string().trim().min(1),
+          worktree: z
+            .boolean()
+            .optional()
+            .describe(
+              'Set false to share the project checkout instead of allocating a worktree.',
+            ),
         })
         .strict(),
       execute: async (
-        { title, brief }: { title: string; brief: string },
+        {
+          title,
+          brief,
+          worktree,
+        }: { title: string; brief: string; worktree?: boolean },
         ctx,
       ) => {
         const run = requireRun(deps, ctx)
@@ -158,6 +170,7 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           callerRunId: run.runId,
           title,
           brief,
+          worktree,
           replyToMessageId: run.replyToMessageId,
           attachments: run.attachments,
         })

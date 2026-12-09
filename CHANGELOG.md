@@ -10,6 +10,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Managed worktree allocation hydrates ignored private files, links configured shared directories, and runs setup after owner approval of the script digest. Project memory resolves relative sources from the hub workspace. [#725](https://github.com/glows777/Vela/issues/725)
 
+- Git project child sessions and Lark topics now get isolated checkouts by default. Archiving preserves unmerged commits and refuses at-risk edits. A fresh wake restores the session at a new path. [#725](https://github.com/glows777/Vela/issues/725)
+
 ### Fixed
 
 - New CLI conversations belong to their working directory. Desktop shows them when you add the folder as a Workspace. Projects in the same folder keep their own threads.

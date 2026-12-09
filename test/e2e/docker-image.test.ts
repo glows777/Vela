@@ -155,6 +155,28 @@ describe.skipIf(!image)('prepared Docker image', () => {
         ok: true,
         value: 'changed',
       })
+      const lifecycle = manager.lifecycle
+      await expect(lifecycle.preflight(reopened, child.id)).rejects.toThrow(
+        'private file changes',
+      )
+      expect(
+        await reopened.writeFile(`${child.path}/.env`, 'fixture'),
+      ).toMatchObject({ ok: true })
+      await lifecycle.archive(
+        reopened,
+        child.id,
+        false,
+        () => {},
+        () => {},
+      )
+      await lifecycle.finish(reopened, child.id)
+      expect(await reopened.exists(child.path)).toMatchObject({
+        ok: true,
+        value: false,
+      })
+      expect(
+        await reopened.readTextFile('/workspace/node_modules/sentinel'),
+      ).toMatchObject({ ok: true, value: 'main' })
     } finally {
       db.close()
     }

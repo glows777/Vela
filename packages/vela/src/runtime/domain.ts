@@ -7,6 +7,7 @@ import {
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
 import { clearPendingBash } from './pending-bash.ts'
+import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
 import { appendThreadUpdateInTx } from './thread-updates.ts'
 
@@ -57,6 +58,7 @@ export interface UpdateProjectInput {
 }
 
 export interface CreateSessionInput {
+  worktree?: boolean
   id?: string
   projectId?: string | null
   kind?: SessionKind
@@ -434,7 +436,7 @@ export class SessionStoreControl {
     private readonly onScheduleChanged?: () => void,
   ) {}
 
-  create(input: CreateSessionInput = {}): SessionRecord {
+  create(input: CreateSessionInput = {}, worktreeId?: string): SessionRecord {
     const id = input.id ?? randomUUID()
     assertSafePathSegment(id, 'sessionId')
     const now = new Date().toISOString()
@@ -476,8 +478,8 @@ export class SessionStoreControl {
         `INSERT INTO sessions (
          id, project_id, kind, driver, external_session_id, name, archived,
          model, thinking_level, location_json, parent_session_id, state,
-         created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)`,
+         created_at, updated_at, worktree_id
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
         id,
         input.projectId ?? null,
         input.kind ?? 'chat',
@@ -490,6 +492,7 @@ export class SessionStoreControl {
         input.parentSessionId ?? null,
         now,
         now,
+        worktreeId ?? null,
       )
       appendThreadUpdateInTx(this.db, id, {
         reason: 'created',
@@ -563,6 +566,7 @@ export class SessionStoreControl {
         )
       }
       if (session.archived === archived) return session
+      if (!archived) checkReopenSubscriptions(this.db, id, session.projectId)
       this.db.run(
         'UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?',
         archived ? 1 : 0,
@@ -627,7 +631,9 @@ export class SessionStoreControl {
     const topicSets: string[] = []
     const topicParams: Array<string | null> = []
     if (fields.location) {
-      topicSets.push('location_json = ?')
+      topicSets.push(
+        'location_json = CASE WHEN worktree_id IS NULL THEN ? ELSE location_json END',
+      )
       topicParams.push(locationJson)
     }
     if (fields.topicModel) {
