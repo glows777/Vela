@@ -232,7 +232,10 @@ export function ProjectSettingsMemory({
         stillSameBefore && editRevisionRef.current === submittedRevision
       if (stillSameBefore) {
         draftKeyRef.current = nextKey
-        if (noNewerBefore) dirtyRef.current = false
+        if (noNewerBefore) {
+          dirtyRef.current = false
+          onDirtyChange?.(false)
+        }
         setCreatingNew(false)
         setSelectedKey(nextKey)
         setDraft((cur) =>
@@ -247,7 +250,10 @@ export function ProjectSettingsMemory({
         stillSameAfter && editRevisionRef.current === submittedRevision
       if (stillSameAfter) {
         draftKeyRef.current = nextKey
-        if (noNewerAfter) dirtyRef.current = false
+        if (noNewerAfter) {
+          dirtyRef.current = false
+          onDirtyChange?.(false)
+        }
         setCreatingNew(false)
         setSelectedKey(nextKey)
         setDraft((cur) =>
@@ -260,7 +266,7 @@ export function ProjectSettingsMemory({
     } finally {
       setSaving(false)
     }
-  }, [draft, refreshNotes, saving])
+  }, [draft, onDirtyChange, refreshNotes, saving])
 
   const removeNote = async (note: MemoryNote) => {
     const submittedToken = draftTokenRef.current
@@ -277,6 +283,7 @@ export function ProjectSettingsMemory({
       draftTokenRef.current += 1
       editRevisionRef.current += 1
       dirtyRef.current = false
+      onDirtyChange?.(false)
       setSelectedKey(undefined)
       setDraft(undefined)
     }

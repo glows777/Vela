@@ -3089,12 +3089,13 @@ const m2Pr2Journey = async (page: Page) => {
     'Project Settings Instructions saves AGENTS.md to disk',
   )
 
-  // Environment tab (separate Skills vs MCP/Prompts cards).
+  // Environment tab (Local projects disclose Docker-only asset controls on demand).
   await projDlg
     .getByRole('button', { name: 'Environment', exact: true })
     .click()
-  await projDlg.getByText(/Allowed Skills/).waitFor()
-  await projDlg.getByText(/Allowed MCP Servers & Host Prompts/).waitFor()
+  await projDlg
+    .getByText(/Local runs inherit all host skills, MCP servers, and prompts/i)
+    .waitFor()
 
   // Memory tab + Open Memory page scoped jump.
   await projDlg.getByRole('button', { name: 'Memory', exact: true }).click()
