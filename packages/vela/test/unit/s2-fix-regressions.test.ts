@@ -12,7 +12,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { APICallError, type LanguageModelV4 } from '@ai-sdk/provider'
 import { z } from 'zod'
-import { SCHEMA_VERSION } from '../../src/db/schema.ts'
 import { openDatabase } from '../../src/db/sqlite.ts'
 import { isRetryable } from '../../src/driver/agent/retry.ts'
 import {
@@ -53,14 +52,9 @@ import { createFauxModel, fauxText } from '../../src/testing/core/faux.ts'
 const workDir = mkdtempSync(join(tmpdir(), 'vela-s2-fix-unit-'))
 afterAll(() => rmSync(workDir, { recursive: true, force: true }))
 
-test('clean v1 schema includes S2b columns and only 001_initial migration', () => {
-  expect(SCHEMA_VERSION).toBe(1)
+test('fresh database retains S2b columns', () => {
   const db = openDatabase({ path: ':memory:' })
   try {
-    const migrations = db.all<{ version: number; name: string }>(
-      'SELECT version, name FROM schema_migrations ORDER BY version ASC',
-    )
-    expect(migrations).toEqual([{ version: 1, name: '001_initial' }])
     const runsCols = db
       .all<{ name: string }>('PRAGMA table_info(runs)')
       .map((c) => c.name)

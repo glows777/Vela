@@ -68,7 +68,12 @@ export function withReadonlyDb<T>(
 ): T | undefined {
   if (!existsSync(dbPath)) return undefined
   try {
-    const roDb = openDatabase({ path: dbPath, readonly: true })
+    // Owner trust and OAuth registration columns are available before the first v2 writable open.
+    const roDb = openDatabase({
+      path: dbPath,
+      readonly: true,
+      minimumReadVersion: 1,
+    })
     try {
       return fn(roDb)
     } finally {
