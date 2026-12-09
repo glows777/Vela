@@ -45,6 +45,8 @@ export function workerConfig(project: ProjectRecord, choice: EngineChoice) {
   return config
 }
 
+import { visibleUserMessageText } from './runtime-history.ts'
+
 async function transcriptSummary(rt: VelaRuntime, source: SessionRecord) {
   const header = `Handoff from session ${source.id} (${source.driver}).`
   const budget = 6000 - header.length - 2
@@ -61,7 +63,11 @@ async function transcriptSummary(rt: VelaRuntime, source: SessionRecord) {
       !row.text.trim()
     )
       continue
-    const text = row.text.trim()
+    const text = (
+      row.role === 'user'
+        ? visibleUserMessageText(row.text, row.details)
+        : row.text
+    ).trim()
     const excerpt = text.length > 1200 ? `…${text.slice(-1199)}` : text
     recent = `${recent}\n${row.role}: ${excerpt}`.slice(-budget)
   }
@@ -157,7 +163,10 @@ export async function applySessionEngine(
         }
       : {
           location: tree
-            ? { environment: tree.environment, cwd: tree.repoRoot }
+            ? {
+                environment: tree.environment,
+                cwd: tree.workspaceCwd ?? tree.repoRoot,
+              }
             : source.location,
         }),
     name: `Continue ${source.name || 'conversation'}`.slice(0, 80),
@@ -177,5 +186,5 @@ export async function applySessionEngine(
       `Handoff session ${target.id} was created, but its first prompt could not be confirmed: ${String(error)}`,
     )
   }
-  return { record: target, ownership }
+  return { record: (await rt.sessions.get(target.id)) ?? target, ownership }
 }

@@ -63,8 +63,17 @@ export function DialogContent({
     const listId = trigger?.matches('[role="combobox"]')
       ? trigger.getAttribute('aria-controls')
       : null
-    if (listId && document.getElementById(listId)?.matches(':popover-open'))
+    if (listId && document.getElementById(listId)?.matches(':popover-open')) {
       event.preventDefault()
+    } else {
+      const popover = document.querySelector<HTMLElement>(
+        '[popover]:popover-open',
+      )
+      if (popover) {
+        event.preventDefault()
+        popover.hidePopover()
+      }
+    }
     onEscapeKeyDown?.(event)
   }
   const classes = [styles.content, className].filter(Boolean).join(' ')

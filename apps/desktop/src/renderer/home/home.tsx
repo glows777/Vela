@@ -38,7 +38,7 @@ function standaloneSessionLabel(
   workspacePreferences?: Record<string, WorkspacePreference>,
   homeDir?: string,
 ): string {
-  const cwd = session.location?.cwd?.trim()
+  const cwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
   if (!cwd) return 'Quick chat'
   const norm = normalizeWorkspacePath(cwd)
   const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''

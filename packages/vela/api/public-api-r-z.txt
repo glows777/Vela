@@ -687,6 +687,7 @@
     sessionId: string | null
     status: "active" | "archived" | "removing"
     updatedAt: string
+    workspaceCwd?: string | null | undefined
   interface WorktreeStatus
     atRiskLocalFiles: string[]
     changedPaths: string[]

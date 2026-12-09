@@ -17,6 +17,8 @@ The interface cleanly separates two first-class work units backed by Vela's runt
   - Left sidebar groups independent sessions under collapsible **Workspace** folders (with vertical tree guide lines and `Quick chats` below). Pinned Workspaces live in `desktop-preferences.json`.
   - Clicking row `+` or pressing `⌘N` creates a blank session immediately with **zero modal**, auto-naming from the first message. Clicking `SESSIONS +` opens a `520px` **Add Workspace** modal.
 
+A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. First send creates the checkout. Thread cards and the detail header show the branch, dirty state and linked PR. Resolve previews changes before releasing a clean checkout. Delete lists changed paths and local files at risk before accepting a destructive confirmation.
+
 ## 2. Layout, Unified Warm Modals & Full-Page Views
 
 - **Flush `52px` Three-Column Titlebar**: All three columns align on a `52px` top rule (`--vela-header-height`, the macOS 26 toolbar height). On macOS (`titleBarStyle: 'hiddenInset'`), traffic lights sit centered in the header at `{ x: 20, y: 19 }` and the top bar is draggable (`-webkit-app-region: drag` with `no-drag` on interactive controls).

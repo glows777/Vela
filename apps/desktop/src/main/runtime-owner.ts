@@ -23,6 +23,7 @@ import {
   probeLocalProjectChecks,
   toDesktopSession,
 } from './runtime-bridge.ts'
+import { standaloneWorkspace } from './runtime-listing.ts'
 import {
   cloneDesktopSession,
   exportDesktopSession,
@@ -32,6 +33,7 @@ import {
   setDesktopSessionThinkingLevel,
 } from './runtime-session-actions.ts'
 import { requireLocalSession } from './runtime-session-scope.ts'
+import { previewSessionCheckout } from './session-worktree.ts'
 
 type RuntimeMemoryEntry = Awaited<
   ReturnType<VelaRuntime['memory']['list']>
@@ -57,6 +59,7 @@ export type OwnerRequest = Extract<
       | 'updateProject'
       | 'inspectSession'
       | 'compactSession'
+      | 'previewWorktree'
       | 'listDrivers'
       | 'driverModels'
       | 'applySessionEngine'
@@ -89,6 +92,7 @@ export function isOwnerRequestMethod(method: Request['method']): boolean {
     case 'updateProject':
     case 'inspectSession':
     case 'compactSession':
+    case 'previewWorktree':
     case 'listDrivers':
     case 'driverModels':
     case 'applySessionEngine':
@@ -305,6 +309,8 @@ export async function handleDesktopOwnerRequest(
   revealFile: (resolvedPath: string) => void,
 ): Promise<unknown> {
   switch (request.method) {
+    case 'previewWorktree':
+      return previewSessionCheckout(rt, request.sessionId)
     case 'listMemory': {
       const desktopPid = request.projectId ?? null
       const runtimePid =
@@ -485,7 +491,10 @@ export async function handleDesktopOwnerRequest(
         request.choice,
         request.handoff,
       )
-      return toDesktopSession(result.record, result.ownership)
+      return {
+        ...toDesktopSession(result.record, result.ownership),
+        workspaceCwd: await standaloneWorkspace(rt, result.record),
+      }
     }
     case 'setSessionModel':
       return setDesktopSessionModel(rt, request.sessionId, request.modelRef)

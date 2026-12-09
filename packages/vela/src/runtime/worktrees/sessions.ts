@@ -256,6 +256,12 @@ export class WorktreeSessions {
         await checkoutAdmin(env, row.environment, row.repo_root, restored.path)
         this.db.transaction(() => {
           if (id) checkReopenSubscriptions(this.db, id, row.project_id)
+          if (meta.workspaceCwd)
+            this.db.run(
+              "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.workspaceCwd',?) WHERE id=?",
+              meta.workspaceCwd,
+              restored.id,
+            )
           this.db.run(
             "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.supersededBy',?) WHERE id=?",
             restored.id,
@@ -427,7 +433,8 @@ export class WorktreeSessions {
             current.worktreeId ||
             current.projectId ||
             current.driver !== session.driver ||
-            current.location?.cwd !== session.location?.cwd ||
+            !current.location ||
+            current.location.cwd !== session.location?.cwd ||
             current.location?.environment !== session.location?.environment
           )
             throw Error('Session workspace changed before first send')
@@ -438,6 +445,11 @@ export class WorktreeSessions {
             JSON.stringify(prepared.location),
             new Date().toISOString(),
             id,
+          )
+          this.db.run(
+            "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.workspaceCwd',?) WHERE id=?",
+            current.location.cwd,
+            tree,
           )
           this.db.afterCommit(invalidate)
           const result = submit()

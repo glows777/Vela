@@ -185,7 +185,7 @@ Use `await runtime.projects.ensureHub(id)` when opening a project. It returns th
 
 ## Git worktrees
 
-A standalone Git workspace can opt into a checkout on first send with `runtime.prompt(id, { text, worktree: true })`. The checkout and prompt are attached to the same session. `worktrees.status(id)` reports `changedPaths`, `atRiskLocalFiles` and `mergeState` against the local base ref. Removal independently verifies whether the branch can be deleted.
+A standalone Git workspace can opt into a checkout on first send with `runtime.prompt(id, { text, worktree: true })`. The checkout and prompt are attached to the same session. `worktrees.get(id).workspaceCwd` records its original workspace, including a pinned subdirectory, and survives checkout restoration. Older records can use `repoRoot` as a fallback. `worktrees.status(id)` reports `changedPaths`, `atRiskLocalFiles` and `mergeState` against the local base ref. Removal independently verifies whether the branch can be deleted.
 
 `SessionRecord.worktreeId` identifies the checkout attached to a managed session. To create a checkout independently of a session, supply a `projectId` or an absolute `location` with `environment` and `cwd`. Read `notice` on the creation result for offline fallback or pending setup approval.
 

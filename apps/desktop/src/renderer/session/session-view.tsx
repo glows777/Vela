@@ -40,6 +40,8 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import checkoutStyles from './checkout-controls.module.css'
+import { CheckoutBadge } from './checkout-controls.tsx'
 import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
 import {
   editRenameDraft,
@@ -105,6 +107,14 @@ export function SessionView({
   // A rename left open on this session comes back with its text when the view is mounted again.
   const renamingDraft = renameDraftFor(session.sessionId)
   const [notice, setNotice] = useState('')
+  const [worktreeSession, setWorktreeSession] = useState<string>()
+  const canAttach = Boolean(
+    workspaceSelector?.activeCwd &&
+      session.canAttachWorktree &&
+      session.blank &&
+      !session.worktreeId,
+  )
+  const attach = canAttach && worktreeSession === session.sessionId
   const [renaming, setRenaming] = useState(renamingDraft !== undefined)
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [draftName, setDraftName] = useState(
@@ -340,6 +350,7 @@ export function SessionView({
                 {session.isHub ? 'Main session' : session.task || 'New session'}
               </h3>
             ) : null}
+            {!hideTitle && <CheckoutBadge session={session} />}
             {showStatusChip ? (
               <p
                 className={styles.state}
@@ -389,7 +400,15 @@ export function SessionView({
                   variant="ghost"
                   size="sm"
                   aria-label="Delete session"
-                  onClick={(event) => setConfirmDelete(event.currentTarget)}
+                  onClick={(event) => {
+                    if (session.worktreeId)
+                      void deleteSession(session.sessionId, setNotice).then(
+                        (deleted) => {
+                          if (deleted) onDeleted?.()
+                        },
+                      )
+                    else setConfirmDelete(event.currentTarget)
+                  }}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </Button>
@@ -517,6 +536,23 @@ export function SessionView({
               slashOpen={slashOpen}
               onToggleSlash={toggleSlash}
               workspaceSelector={workspaceSelector}
+              worktreeControl={
+                canAttach ? (
+                  <button
+                    className={checkoutStyles.pill}
+                    type="button"
+                    aria-pressed={attach}
+                    title="Use a separate Git checkout for this session"
+                    onClick={() =>
+                      setWorktreeSession(attach ? undefined : session.sessionId)
+                    }
+                  >
+                    ⎇ Worktree
+                  </button>
+                ) : hideTopbar && session.worktreeId ? (
+                  <CheckoutBadge session={session} />
+                ) : undefined
+              }
               engine={{
                 driver: session.engine?.driver ?? 'vela',
                 model: session.engine?.model ?? inspection?.modelLabel,
@@ -558,6 +594,10 @@ export function SessionView({
             setNotice('')
             return sendInSession(project, session, text, setNotice, {
               attachments,
+              worktree: attach,
+            }).then((sent) => {
+              if (sent) setWorktreeSession(undefined)
+              return sent
             })
           }}
         />

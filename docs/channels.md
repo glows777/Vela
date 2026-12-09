@@ -117,7 +117,9 @@ Recovery is at least once from the saved input; session markers align the routin
 
 ### Topics
 
-An @ inside a Lark topic opens its own session, identified by channel, chat and root message ID. Different topics run concurrently without sharing transcripts; top-level messages and DMs retain one session per chat. Topics keep separate transcripts while sharing their group workspace and memory. Different groups use different default workspace and memory directories.
+An @ inside a Lark topic opens its own session, identified by channel, chat and root message ID. Different topics run concurrently without sharing transcripts; top-level messages and DMs retain one session per chat. Topics share group memory. In a Git project, new topic sessions receive separate managed checkouts under the group’s `<dataDir>/worktrees/`. The hub stays in `<dataDir>/workspace/`. Outside Git, topics use the group workspace. Different groups have separate default workspace and memory directories.
+
+For parallel repository work, the hub can dispatch two independent ready issues to separate topics with `session_start({ title, brief, worktree: true })`. Each worker edits, tests and opens its PR from its assigned branch. The hub can continue coordinating on `main` while both workers run. Dependent issues start after their prerequisite merges. Desktop shows each thread’s branch, checkout changes and linked PR. Resolve a clean thread after review to release its checkout.
 
 A topic is owned when its session exists. After restart or idle eviction, the gateway opens and resumes it through its per-session queue before preparing an untagged input. An unknown untagged topic is ignored without resolving names, reading platform history, downloading attachments or creating an empty session. Existing history is loaded once for the next run; interrupted work does not resume automatically.
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Git workspace sessions can opt into a worktree on first send. Thread rows and headers show the branch, pending changes and linked PR. Resolve and Delete show checkout risks, including modified private files. [#727](https://github.com/glows777/Vela/issues/727)
+
 - Composer and Settings share an engine and model picker for Vela, Claude Code, Codex and pi. Projects can set separate Main Session and Worker Thread defaults. Pinned workspaces apply their saved choices to new sessions. Switching engines after a conversation starts opens a new Thread or Session with a bounded excerpt from the source transcript. [#727](https://github.com/glows777/Vela/issues/727)
 
 ## [0.10.2] - 2026-12-09
