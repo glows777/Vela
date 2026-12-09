@@ -166,6 +166,7 @@ export async function startHost(options?: {
     () => markTrayDisconnected(),
   )
   const userDataDir = safeUserDataDir(conn.agentDir)
+  let pinnedWorkspaces = loadPreferences(userDataDir).pinnedWorkspaces ?? []
 
   const withPreferences = (state: RuntimeSettingsState): SettingsState => {
     const prefs = loadPreferences(userDataDir)
@@ -232,7 +233,11 @@ export async function startHost(options?: {
       const dispatcher = createSessionStreamDispatcher({
         isActive: () => !disposed && conn.runtime() === rt,
         resolveChannel: async (sessionId) => {
-          const ownership = await resolveSessionOwnershipFresh(rt, sessionId)
+          const ownership = await resolveSessionOwnershipFresh(
+            rt,
+            sessionId,
+            pinnedWorkspaces,
+          )
           return ownership?.channel
         },
         isLarkAuthorized: async (sessionId) => {
@@ -271,6 +276,7 @@ export async function startHost(options?: {
                 undefined,
                 rt,
                 event.seq,
+                pinnedWorkspaces,
               )
               if (!info || disposed || conn.runtime() !== rt) return
               if (info.channel === 'lark' && !(await isLarkEnabled(rt))) {
@@ -288,6 +294,7 @@ export async function startHost(options?: {
                         undefined,
                         rt,
                         event.seq,
+                        pinnedWorkspaces,
                       )
                 if (disposed || conn.runtime() !== rt) return
                 const mapped = mapThreadUpdatedEvent(
@@ -498,6 +505,7 @@ export async function startHost(options?: {
 
     trayHost = await startDesktopTrayHost({
       getRuntime: () => conn.runtime(),
+      getPinnedWorkspaces: () => pinnedWorkspaces,
       isDisposed: () => disposed,
       isDisconnected: () => conn.disconnected,
       isWindowVisible: isAnyWindowVisible,
@@ -546,11 +554,16 @@ export async function startHost(options?: {
         }
         case 'savePreferences': {
           const saved = savePreferences(request.input, userDataDir)
+          pinnedWorkspaces = saved.pinnedWorkspaces ?? []
           applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
           return withPreferences(await rt.settings.get())
         }
         case 'pinWorkspace': {
-          const { cwd } = pinWorkspacePreference(request.cwd, userDataDir)
+          const { cwd, preferences } = pinWorkspacePreference(
+            request.cwd,
+            userDataDir,
+          )
+          pinnedWorkspaces = preferences.pinnedWorkspaces ?? []
           return { cwd, settings: withPreferences(await rt.settings.get()) }
         }
         case 'discoverLarkGroup': {
@@ -571,7 +584,12 @@ export async function startHost(options?: {
           pendingLarkDiscovery = undefined
           return rt.settings.cancelLarkSetup()
         case 'sessions':
-          return listDesktopSessions(rt, request.channel, request.chatId)
+          return listDesktopSessions(
+            rt,
+            request.channel,
+            request.chatId,
+            pinnedWorkspaces,
+          )
         case 'createSession': {
           const wsDefaults =
             !request.input.projectId && request.input.cwd
@@ -671,7 +689,7 @@ export async function startHost(options?: {
           return
         }
         case 'trayState':
-          return fetchDesktopTraySnapshot(rt)
+          return fetchDesktopTraySnapshot(rt, pinnedWorkspaces)
         case 'listRoutines':
         case 'createRoutine':
         case 'editRoutine':
@@ -696,7 +714,11 @@ export async function startHost(options?: {
       sender?: WebContents,
     ) => {
       const result = await executeRequest(rt, request, sender)
-      if (TRAY_REFRESH_METHODS.has(request.method)) {
+      if (
+        TRAY_REFRESH_METHODS.has(request.method) ||
+        (request.method === 'savePreferences' &&
+          request.input.pinnedWorkspaces !== undefined)
+      ) {
         void refreshTray(rt).catch(() => {})
       }
       return result

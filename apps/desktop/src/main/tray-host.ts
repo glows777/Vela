@@ -15,6 +15,7 @@ export const TRAY_REFRESH_METHODS = new Set<Request['method']>([
   'renameSession',
   'createSession',
   'cloneSession',
+  'pinWorkspace',
 ])
 
 export interface DesktopTrayHost {
@@ -27,6 +28,7 @@ export interface DesktopTrayHost {
 /** Coordinates the Electron menu-bar Tray lifecycle, Lark toggle, and live snapshot refreshes. */
 export async function startDesktopTrayHost(options: {
   getRuntime: () => VelaRuntime
+  getPinnedWorkspaces: () => readonly string[]
   isDisposed: () => boolean
   isDisconnected: () => boolean
   isWindowVisible: () => boolean
@@ -57,7 +59,10 @@ export async function startDesktopTrayHost(options: {
     const rt = targetRt ?? options.getRuntime()
     const seq = ++refreshSeq
     try {
-      const snapshot = await fetchDesktopTraySnapshot(rt)
+      const snapshot = await fetchDesktopTraySnapshot(
+        rt,
+        options.getPinnedWorkspaces(),
+      )
       if (!options.isDisposed() && seq === refreshSeq) {
         controller?.update(snapshot)
       }
@@ -71,6 +76,7 @@ export async function startDesktopTrayHost(options: {
   if (app.isReady() && process.env.VELA_DESKTOP_DISABLE_TRAY !== '1') {
     const initialSnapshot = await fetchDesktopTraySnapshot(
       options.getRuntime(),
+      options.getPinnedWorkspaces(),
     ).catch((cause) => {
       surfaceTrayError(cause)
       return buildTraySnapshot({

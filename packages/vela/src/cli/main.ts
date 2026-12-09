@@ -23,7 +23,7 @@ import { runPrintMode } from './print-mode.ts'
 import {
   buildCliSessionOverride,
   CliSessionClient,
-  ensureCliProject,
+  createCliSession,
   openCliRuntime,
   pickTransientEnv,
 } from './runtime-client.ts'
@@ -432,6 +432,7 @@ try {
   let resume = args.session !== undefined
   if (!sessionId && args.continue) {
     const summaries = await runtime.sessions.listSummaries({
+      projectId: null,
       cwd,
       excludeChannels: true,
     })
@@ -446,17 +447,8 @@ try {
   activeSessionId = sessionId
 
   if (mode === 'print' || mode === 'json') {
-    const projectId = args.noSession
-      ? undefined
-      : await ensureCliProject(runtime, cwd)
     const existing = await runtime.sessions.get(sessionId)
-    if (!existing) {
-      await runtime.sessions.create({
-        id: sessionId,
-        ...(projectId ? { projectId } : {}),
-        location: { environment: 'local', cwd },
-      })
-    }
+    if (!existing) await createCliSession(runtime, sessionId, cwd)
     const client = new CliSessionClient(runtime, sessionId)
     try {
       await runtime.ready().catch(() => {})

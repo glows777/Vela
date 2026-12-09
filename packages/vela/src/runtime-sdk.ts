@@ -480,13 +480,7 @@ export function createRuntime(
       sessions: {
         list: async (opts) => engine.sessions.list(opts),
         listSummaries: async (opts) =>
-          listSessionSummariesFromDb(db, opts?.includeArchived ?? false, {
-            ...(opts?.projectId ? { projectId: opts.projectId } : {}),
-            ...(opts?.cwd ? { cwd: opts.cwd } : {}),
-            ...(opts?.excludeChannels
-              ? { excludeChannels: opts.excludeChannels }
-              : {}),
-          }),
+          listSessionSummariesFromDb(db, opts?.includeArchived ?? false, opts),
         get: async (id) => engine.sessions.get(id),
         create: async (input) => engine.sessions.create(input),
         setArchived: async (id, archived) =>

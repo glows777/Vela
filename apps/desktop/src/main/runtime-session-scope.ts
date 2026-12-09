@@ -1,9 +1,11 @@
+import { homedir } from 'node:os'
 import type {
   ChannelBinding,
   ProjectRecord,
   SessionRecord,
   VelaRuntime,
 } from '@glows777/vela'
+import { normalizeWorkspacePathKey } from './preferences.ts'
 import { isLarkChannelEnabled } from './runtime-stream.ts'
 
 export type SessionOwnership = {
@@ -81,6 +83,7 @@ export function resolveSessionOwnership(
   bindings: readonly ChannelBinding[],
   larkProjectIds: ReadonlySet<string>,
   projectsById?: ReadonlyMap<string, ProjectRecord>,
+  pinnedWorkspaces?: readonly string[],
 ): SessionOwnership | undefined {
   const scope = resolveLarkSessionScope(session, bindings, larkProjectIds)
   if (scope?.type === 'binding') {
@@ -113,6 +116,19 @@ export function resolveSessionOwnership(
   }
   if (project?.archived || project?.config?.cliImplicit === true)
     return undefined
+  if (
+    !projectId &&
+    pinnedWorkspaces &&
+    session.location?.environment === 'local'
+  ) {
+    const cwd = normalizeWorkspacePathKey(session.location.cwd)
+    // Desktop quick chats are standalone work sessions opened in the home directory.
+    const quick =
+      session.kind === 'work' &&
+      cwd ===
+        normalizeWorkspacePathKey(process.env.VELA_DESKTOP_HOME || homedir())
+    if (!quick && !pinnedWorkspaces.includes(cwd)) return undefined
+  }
   return {
     channel: 'local',
     chatId: projectId || null,

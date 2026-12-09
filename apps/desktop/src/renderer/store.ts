@@ -364,11 +364,13 @@ export async function savePreferences(
 ): Promise<SettingsState> {
   const settings = await vela.savePreferences(input)
   publish({ settings })
+  if (input.pinnedWorkspaces !== undefined) await refresh()
   return settings
 }
 export async function pinWorkspace(cwd: string): Promise<string> {
   const res = await vela.pinWorkspace(cwd)
   publish({ settings: res.settings })
+  await refreshLocalSessions()
   return res.cwd
 }
 

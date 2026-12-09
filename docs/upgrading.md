@@ -2,7 +2,7 @@
 
 ## v0.10.x to v0.11.0
 
-The first writable open of `vela.db` applies schema version 2 in one transaction. Existing sessions retain their history and execution locations. The new `sessions.worktree_id` starts empty. To keep the option of returning to v0.10.x, take a consistent SQLite backup before upgrading. The older runtime rejects a newer schema.
+The first writable open of `vela.db` applies each pending migration in its own transaction. Schema 2 adds `sessions.worktree_id`, initially empty. Schema 3 moves conversations from implicit CLI projects into their working directories and archives those project records. Existing explicit Projects retain their threads. Session IDs, history and saved execution locations survive the upgrade. To keep the option of returning to v0.10.x, take a consistent SQLite backup before upgrading. The older runtime rejects a newer schema.
 
 ## Upgrading to Vela v0.9
 
