@@ -61,11 +61,13 @@ export function RoutineDialog({
     const routine = editing?.routine
     const schedule = routine?.schedule
     const once = schedule === undefined || 'at' in schedule
+    const today = new Date()
+    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
     setMessage(routine?.message ?? '')
     setMode(once ? 'once' : 'repeat')
     // A stored one-off `at` is the UTC instant the host resolved; `scheduleText` is the
     // wall clock it shows in its own timezone, which is what these fields hold.
-    setDate(once ? (routine?.scheduleText.slice(0, 10) ?? '') : '')
+    setDate(once ? (routine?.scheduleText.slice(0, 10) ?? todayIso) : '')
     setTime(
       once
         ? (routine?.scheduleText.slice(11, 16) ?? '09:00')
@@ -136,7 +138,10 @@ export function RoutineDialog({
         setPlaces(all)
         setWhere(all[0]?.key ?? '')
       } catch (cause) {
-        if (live) setError(errorMessage(cause))
+        if (live) {
+          setPlaces([])
+          setError(errorMessage(cause))
+        }
       }
     })()
     return () => {
@@ -283,6 +288,27 @@ export function RoutineDialog({
               <>
                 <fieldset className={styles.days}>
                   <legend className={styles.label}>Days</legend>
+                  <button
+                    type="button"
+                    className={styles.day}
+                    aria-pressed={days.length === 0}
+                    onClick={() => setDays([])}
+                  >
+                    Every day
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.day}
+                    aria-pressed={
+                      days.length === 5 &&
+                      (['mon', 'tue', 'wed', 'thu', 'fri'] as const).every(
+                        (d) => days.includes(d),
+                      )
+                    }
+                    onClick={() => setDays(['mon', 'tue', 'wed', 'thu', 'fri'])}
+                  >
+                    Weekdays
+                  </button>
                   {weekdays.map(({ day, label }) => (
                     <button
                       key={day}

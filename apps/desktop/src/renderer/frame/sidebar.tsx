@@ -540,18 +540,21 @@ export function Sidebar({
                         <button
                           type="button"
                           className={styles.chevronBtn}
+                          disabled={ws.sessions.length === 0}
                           aria-label={
                             expanded
                               ? `Collapse ${ws.name}`
                               : `Expand ${ws.name}`
                           }
-                          aria-expanded={expanded}
+                          aria-expanded={
+                            ws.sessions.length > 0 ? expanded : undefined
+                          }
                           onClick={() => toggleGroup(wsKey)}
                         >
                           <ChevronRight
                             size={12}
                             className={styles.chevron}
-                            data-open={expanded}
+                            data-open={ws.sessions.length > 0 && expanded}
                             aria-hidden="true"
                           />
                         </button>
@@ -597,6 +600,7 @@ export function Sidebar({
                               <button
                                 type="button"
                                 className={styles.treeRow}
+                                title={session.task || 'New session'}
                                 aria-current={isCurrent ? 'page' : undefined}
                                 onClick={() => onOpenStandaloneSession(session)}
                                 onContextMenu={(event) => {

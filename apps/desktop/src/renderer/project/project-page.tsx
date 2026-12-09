@@ -501,7 +501,14 @@ export function ProjectPage({
   }
 
   if (snapshot.connections.lark?.connected === false) {
-    return <LarkOff snapshot={snapshot} project={project} header={header} />
+    return (
+      <LarkOff
+        snapshot={snapshot}
+        project={project}
+        header={header}
+        onOpenLarkSettings={onOpenLarkSettings}
+      />
+    )
   }
 
   const topics = projectSessions(snapshot, project)
@@ -545,7 +552,9 @@ export function ProjectPage({
       <div className={styles.page}>
         <div className={styles.center}>
           {header}
-          <main className={styles.centerBody} aria-busy="true" />
+          <main className={styles.centerBody} aria-busy="true">
+            <p className={styles.empty}>Loading messages…</p>
+          </main>
         </div>
       </div>
     )
@@ -725,10 +734,12 @@ function LarkOff({
   snapshot,
   project,
   header,
+  onOpenLarkSettings,
 }: {
   snapshot: Snapshot
   project: Project
   header?: ReactNode
+  onOpenLarkSettings?: () => void
 }) {
   const error = snapshot.connections.lark?.error
   return (
@@ -748,6 +759,18 @@ function LarkOff({
                 <p className={styles.error} role="alert">
                   {error}
                 </p>
+              ) : null}
+              {onOpenLarkSettings ? (
+                <div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={onOpenLarkSettings}
+                  >
+                    Open Lark Settings
+                  </Button>
+                </div>
               ) : null}
             </section>
           </div>

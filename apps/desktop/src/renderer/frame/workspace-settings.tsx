@@ -183,7 +183,9 @@ export function WorkspaceSettingsDialog({
                 disabled={pending}
                 onClick={() => void handleReveal()}
               >
-                Reveal in Finder
+                {navigator.platform.startsWith('Mac')
+                  ? 'Reveal in Finder'
+                  : 'Show in folder'}
               </Button>
               {pinned ? (
                 <Button

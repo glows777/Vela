@@ -699,7 +699,10 @@ function ErrorCard({
       <p className={styles.errorText}>
         {hint || 'Nothing after this point ran, and the session is saved.'}
       </p>
-      <pre className={styles.raw}>{message}</pre>
+      <details>
+        <summary className={styles.errorText}>Technical details</summary>
+        <pre className={styles.raw}>{message}</pre>
+      </details>
       {(keyIssue && onUpdateKey) || onRetry ? (
         <div className={styles.errorActions}>
           {keyIssue && onUpdateKey ? (

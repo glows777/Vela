@@ -333,7 +333,9 @@ export function Environments() {
             <div className={styles.cardSub}>
               {catalog
                 ? `${catalog.skills.length} skills · ${catalog.mcp.length} MCP servers · ${catalog.prompts.length} host prompts · ${catalog.builtinTools.length} built-in tools`
-                : 'Loading host catalog…'}
+                : loading
+                  ? 'Loading host catalog…'
+                  : 'Host catalog unavailable.'}
             </div>
             {catalog ? (
               <div className={styles.credList}>
@@ -586,7 +588,11 @@ export function Environments() {
             setConfirmForce(undefined)
             setPending(true)
             void action()
-              .catch((cause) => setError(errorMessage(cause)))
+              .catch((cause) => {
+                const msg = errorMessage(cause)
+                if (editor) setEditorError(msg)
+                else setError(msg)
+              })
               .finally(() => setPending(false))
           }}
         />

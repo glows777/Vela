@@ -215,7 +215,11 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
   )
 
   if (!loaded || !snapshot.ready) {
-    return <div className={styles.page} aria-busy="true" />
+    return (
+      <div className={styles.page} aria-busy="true">
+        <p className={styles.note}>Loading routines…</p>
+      </div>
+    )
   }
 
   return (

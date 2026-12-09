@@ -63,7 +63,7 @@ export function LogsData({ settings }: { settings: SettingsState }) {
       key: 'auth',
       label: 'Credentials file',
       value: settings.files.auth,
-      hint: 'auth.json (0600)',
+      hint: 'auth.json (private)',
     },
   ]
 

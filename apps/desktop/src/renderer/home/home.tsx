@@ -205,7 +205,12 @@ export function Home({
     snapshot.settings?.thinkingLevel ??
     'medium'
 
-  if (!snapshot.ready) return <div className={styles.page} aria-busy="true" />
+  if (!snapshot.ready)
+    return (
+      <div className={styles.page} aria-busy="true">
+        <p className={styles.hint}>Loading workspace…</p>
+      </div>
+    )
 
   return (
     <div className={styles.page}>
