@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { daemonInstances, readCliRecovery } from '../daemon/cli-recovery.ts'
 import { connectRuntime } from '../daemon/index.ts'
 import { canonicalLocalPath } from '../db/trust.ts'
@@ -56,23 +56,15 @@ export function pickTransientEnv(
   return overlayEnv
 }
 
-/** Looks up or creates the owner-DB project entry matching `cwd` so CLI sessions isolate project memory. */
-export async function ensureCliProject(
+export function createCliSession(
   runtime: VelaRuntime,
+  id: string,
   cwd: string,
-): Promise<string> {
-  const canonicalCwd = canonicalLocalPath(cwd)
-  const existing =
-    (await runtime.projects.getByCwd(canonicalCwd)) ??
-    (canonicalCwd !== cwd ? await runtime.projects.getByCwd(cwd) : undefined)
-  if (existing) return existing.id
-  const name = basename(canonicalCwd) || 'project'
-  const created = await runtime.projects.create({
-    name,
-    cwd: canonicalCwd,
-    config: { cliImplicit: true },
+) {
+  return runtime.sessions.create({
+    id,
+    location: { environment: 'local', cwd: canonicalLocalPath(cwd) },
   })
-  return created.id
 }
 
 /**

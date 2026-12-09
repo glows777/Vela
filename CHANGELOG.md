@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - The runtime upgrades `vela.db` to schema 2 for managed Git worktrees. Existing sessions keep their execution locations and history. [#725](https://github.com/glows777/Vela/issues/725)
 
+### Fixed
+
+- New CLI conversations belong to their working directory. Desktop shows them when you add the folder as a Workspace. Projects in the same folder keep their own threads.
+
 ## [0.10.1] - 2026-12-09
 
 ### Changed

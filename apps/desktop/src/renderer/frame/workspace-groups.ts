@@ -119,8 +119,8 @@ export function resolveStandaloneTargetCwd(
 }
 
 /**
- * Groups standalone Local sessions (`projectId === null`) under pinned or session-discovered
- * Workspace folders, keeping home-directory or unlocated direct chats under `quickChats`.
+ * Groups standalone sessions by added local folder or remote execution directory.
+ * Home-directory and unlocated direct chats appear under `quickChats`.
  */
 export function groupStandaloneSessions(
   sessions: Record<string, Session> | readonly Session[],
@@ -158,6 +158,7 @@ export function groupStandaloneSessions(
       continue
     }
     if (rawCwd && key && key !== normHome) {
+      if (session.location?.environment === 'local') continue
       let group = discoveredMap.get(key)
       if (!group) {
         group = {

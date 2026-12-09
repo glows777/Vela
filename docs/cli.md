@@ -25,7 +25,7 @@ An unknown option or a bad value prints the usage line and exits with code 2. Re
 | `--mode text` | Same as `-p`. |
 | `--mode json` | Run the prompts and write one `RuntimeEvent` / `StreamDeltaEvent` JSON line per event to stdout, then exit. See [JSON mode](json.md). |
 | `--agent-dir <dir>` | Override `VELA_DIR` (owner configuration and database directory). |
-| `-c`, `--continue` | Continue the most recent saved session of this project, or start a new one if there is none. |
+| `-c`, `--continue` | Continue the most recent standalone session in this working directory, or start a new one. |
 | `-r`, `--resume` | Pick a saved session at startup. Interactive mode only. |
 | `--session <id>` | Open the session with this id, creating it if it does not exist. Ids use letters, digits, `.`, `_` and `-`, do not start with `.`, and are at most 128 characters; an invalid id is a usage error (exit code 2). |
 | `--no-session` | Keep the conversation in memory only; it is not saved and cannot be resumed. Tool call history, usage records and long tool output are not written to SQLite or the data directory (long tool output uses a temporary directory removed when the session closes). Memory is still written. |
@@ -113,10 +113,14 @@ Print mode has no UI: confirmation dialogs from extensions answer "no" and recor
 
 Each launch starts a new session with an id like `20261008-081430-df22` (local date, time and four random characters). CLI sessions are persisted in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), with long tool outputs spilled under the [project data directory](settings.md#data-directory).
 
+New CLI conversations belong to the working directory. Add that folder as a Workspace in Desktop to see its conversations. A Project opened in the same folder keeps its own threads. `--resume` and `--continue` select standalone sessions in the current folder. Opening an existing session by ID preserves its ownership.
+
+On upgrade, conversations from legacy implicit CLI projects move to their Workspace with the same IDs and history. Sessions already owned by an explicit Project stay there. Workspace conversations use standalone session memory. Existing project memory files stay in their original directory.
+
 | Flag | Behavior |
 |---|---|
 | none | Start a new session. |
-| `-c`, `--continue` | Continue the most recently saved session of this project, or start a new one if there is none. |
+| `-c`, `--continue` | Continue the most recent standalone session in this working directory, or start a new one. |
 | `-r`, `--resume` | Show a picker of saved sessions (interactive mode only; use `-c` or `--session` in the other modes). |
 | `--session <id>` | Open the session with that id, creating it if it does not exist. |
 | `--no-session` | Keep the conversation in memory only; it is not saved and cannot be resumed. Tool call history, usage logs and long tool output are not written to SQLite or the data directory; long tool output uses a temporary directory removed when the session closes. Memory is still written. |

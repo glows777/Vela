@@ -35,6 +35,7 @@ export async function buildDesktopSession(
   context: LarkContext | undefined,
   rt: VelaRuntime,
   eventSeq?: number,
+  pinnedWorkspaces: readonly string[] = [],
 ) {
   const record =
     typeof recordOrId === 'string'
@@ -47,6 +48,7 @@ export async function buildDesktopSession(
     ctx.bindings,
     ctx.larkProjectIds,
     ctx.projectsById,
+    pinnedWorkspaces,
   )
   if (!ownership) return undefined
   const isArchivedLocalThread =
@@ -113,6 +115,7 @@ export async function buildDesktopSession(
 export async function resolveSessionOwnershipFresh(
   rt: VelaRuntime,
   sessionId: string,
+  pinnedWorkspaces: readonly string[] = [],
 ) {
   const [record, ctx] = await Promise.all([
     rt.sessions.get(sessionId),
@@ -124,6 +127,7 @@ export async function resolveSessionOwnershipFresh(
     ctx.bindings,
     ctx.larkProjectIds,
     ctx.projectsById,
+    pinnedWorkspaces,
   )
 }
 
@@ -131,6 +135,7 @@ export async function listDesktopSessions(
   rt: VelaRuntime,
   channel: string,
   chatId?: string,
+  pinnedWorkspaces: readonly string[] = [],
 ): Promise<Session[]> {
   const ctx = await getLarkContext(rt)
   if (channel === 'lark') {
@@ -169,6 +174,7 @@ export async function listDesktopSessions(
         ctx.bindings,
         ctx.larkProjectIds,
         ctx.projectsById,
+        pinnedWorkspaces,
       )
       if (ownership?.channel !== 'local') return false
       if (!chatId) return true
@@ -177,7 +183,9 @@ export async function listDesktopSessions(
         : ownership.chatId === chatId
     })
     const built = await Promise.all(
-      matching.map((record) => buildDesktopSession(record, ctx, rt)),
+      matching.map((record) =>
+        buildDesktopSession(record, ctx, rt, undefined, pinnedWorkspaces),
+      ),
     )
     return built
       .filter(
@@ -249,11 +257,12 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
 /** Computes the current desktop TraySnapshot from visible sessions and live Lark status. */
 export async function fetchDesktopTraySnapshot(
   rt: VelaRuntime,
+  pinnedWorkspaces: readonly string[] = [],
 ): Promise<TraySnapshot> {
   const settings = await rt.settings.get()
   const larkEnabled = settings.lark.enabled
   const [localSessions, larkSessions, statuses] = await Promise.all([
-    listDesktopSessions(rt, 'local'),
+    listDesktopSessions(rt, 'local', undefined, pinnedWorkspaces),
     larkEnabled ? listDesktopSessions(rt, 'lark') : Promise.resolve([]),
     larkEnabled ? rt.channels.list() : Promise.resolve([]),
   ])

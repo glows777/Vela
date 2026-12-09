@@ -3,13 +3,12 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureCliProject } from '../../src/cli/runtime-client.ts'
+import { createCliSession } from '../../src/cli/runtime-client.ts'
 import { createRuntime } from '../../src/runtime-sdk.ts'
 import type { VelaRuntime } from '../../src/runtime-sdk-types.ts'
 import {
@@ -328,35 +327,24 @@ test('reloadConfig clears removed config keys and retries after malformed config
   expect(after.limits.maxRetries).not.toBe(7)
 })
 
-test('ensureCliProject isolates memory directories across project cwds', async () => {
+test('a workspace conversation cannot see explicit Project memory in the same folder', async () => {
   const agentDir = makeTempDir('vela-r2-projmem-agent-')
   const cwdA = makeTempDir('vela-r2-proj-a-')
-  const cwdB = makeTempDir('vela-r2-proj-b-')
   const runtime = createRuntime({
     agentDir,
     defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
   })
   cleanups.push(() => runtime.dispose())
 
-  const projA = await ensureCliProject(runtime, cwdA)
-  const projB = await ensureCliProject(runtime, cwdB)
-  expect(projA).not.toBe(projB)
-  expect(await ensureCliProject(runtime, cwdA)).toBe(projA)
-
-  const memDirA = join(agentDir, 'projects', projA, 'memory')
-  const memDirB = join(agentDir, 'projects', projB, 'memory')
+  const project = await runtime.projects.create({ name: 'Explicit', cwd: cwdA })
+  const memDirA = join(agentDir, 'projects', project.id, 'memory')
   mkdirSync(memDirA, { recursive: true })
-  mkdirSync(memDirB, { recursive: true })
   writeFileSync(join(memDirA, 'only-a.md'), '# Only A\nAlpha secret\n')
 
-  const sB = await runtime.sessions.create({
-    id: 'cli-proj-b',
-    projectId: projB,
-    location: { environment: 'local', cwd: cwdB },
-  })
+  const sB = await createCliSession(runtime, 'workspace-chat', cwdA)
+  expect(sB.projectId).toBeNull()
   const snapB = await runtime.sessions.inspect(sB.id, { previewPrompt: true })
   expect(snapB.promptSnapshot?.systemPrompt).not.toContain('Alpha secret')
-  expect(readdirSync(memDirB)).toEqual([])
 })
 
 test('promoted background job stops cleanly after detaching foreground command', async () => {

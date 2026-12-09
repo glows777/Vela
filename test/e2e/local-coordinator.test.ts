@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { connectRuntime, type RuntimeEvent } from '@glows777/vela'
 import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
-import { ensureCliProject } from '../../packages/vela/src/cli/runtime-client.ts'
+import { createCliSession } from '../../packages/vela/src/cli/runtime-client.ts'
 import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
@@ -35,23 +35,21 @@ async function client(agentDir: string) {
   return rpc
 }
 
-test('explicit project creation promotes the CLI project and persists an SDK opt-out across restarts', async () => {
+test('explicit project creation preserves workspace conversations and persists an SDK opt-out across restarts', async () => {
   const agentDir = directory()
   const cwd = directory()
   const first = await daemon(agentDir)
   const rpc = await client(agentDir)
-  const id = await ensureCliProject(rpc, cwd)
-  expect((await rpc.projects.ensureHub(id))?.hubSessionId).toBeNull()
-  const thread = await rpc.sessions.create({ projectId: id, kind: 'work' })
+  const thread = await createCliSession(rpc, 'workspace-chat', cwd)
   const project = await rpc.projects.create({
-    name: 'Promoted',
+    name: 'Local Project',
     cwd,
     hubSessionId: true,
     defaultDriver: 'custom',
     defaultModel: 'test/model',
     defaultThinkingLevel: 'high',
   })
-  expect(project.id).toBe(id)
+  const id = project.id
   expect(project.hubSessionId).toBe(`hub-${id}`)
   expect(await rpc.projects.list()).toEqual([project])
   expect(await rpc.sessions.get(project.hubSessionId!)).toMatchObject({

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { openDatabase } from '../../../src/db/index.ts'
-import { INITIAL_SCHEMA_SQL } from '../../../src/db/schema.ts'
+import { INITIAL_SCHEMA_SQL, SCHEMA_VERSION } from '../../../src/db/schema.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
 
 function seedReleaseDatabase(path: string) {
@@ -36,7 +36,7 @@ test('v0.10.x sessions survive a schema 2 upgrade and repeated opens', () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const db = openDatabase({ path })
       try {
-        expect(db.schemaVersion).toBe(2)
+        expect(db.schemaVersion).toBe(SCHEMA_VERSION)
         expect(
           db.get('SELECT location_json,worktree_id FROM sessions'),
         ).toEqual({

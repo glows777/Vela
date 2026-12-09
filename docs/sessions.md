@@ -46,7 +46,7 @@ The picker lists sessions newest first by name (or first message), id, message c
 
 ## Inspect and list saved sessions
 
-`await runtime.sessions.listSummaries({ includeArchived?: boolean, excludeChannels?: boolean, cwd?: string, projectId?: string })` lists saved sessions with summary metadata persisted in SQLite (`sessions`). Pass `includeArchived: true` to include archived sessions.
+`runtime.sessions.listSummaries()` returns saved sessions with summary metadata from SQLite. Pass `projectId: null` to select standalone conversations, optionally with `cwd` for a specific folder. A Project ID selects its threads. `includeArchived` includes archived sessions and `excludeChannels` filters out channel conversations.
 
 ## Session tree
 
