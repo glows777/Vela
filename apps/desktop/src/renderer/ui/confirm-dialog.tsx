@@ -28,7 +28,7 @@ export function ConfirmDialog({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
-          trigger.focus()
+          if (trigger.isConnected) trigger.focus()
         }}
       >
         <footer className={styles.actions}>

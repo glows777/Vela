@@ -511,14 +511,32 @@ export function MemoryPage({
             />
           </div>
           <div className={styles.tabs} role="tablist" aria-label="Memory types">
-            {CATEGORY_TABS.map((tab) => (
+            {CATEGORY_TABS.map((tab, index) => (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
+                tabIndex={category === tab.id ? 0 : -1}
                 aria-selected={category === tab.id}
                 className={styles.tab}
                 onClick={() => setCategory(tab.id)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
+                    return
+                  }
+                  event.preventDefault()
+                  const delta = event.key === 'ArrowRight' ? 1 : -1
+                  const nextIndex =
+                    (index + delta + CATEGORY_TABS.length) %
+                    CATEGORY_TABS.length
+                  const nextTab = CATEGORY_TABS[nextIndex]!
+                  setCategory(nextTab.id)
+                  const buttons =
+                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                      '[role="tab"]',
+                    )
+                  buttons?.[nextIndex]?.focus()
+                }}
               >
                 {tab.label}
               </button>

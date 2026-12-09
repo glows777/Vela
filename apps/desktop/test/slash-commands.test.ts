@@ -70,4 +70,25 @@ describe('desktop slash-commands', () => {
     const filtered = filterSlashCommands(cmds, 'comp')
     expect(filtered[0]?.name).toBe('compact')
   })
+
+  test('filters session-only and local-only slash commands by context', () => {
+    const emptyLocal = buildDesktopSlashCommands(undefined, {
+      hasSession: false,
+      isLark: false,
+    }).map((c) => c.name)
+    expect(emptyLocal).toContain('model')
+    expect(emptyLocal).toContain('thinking')
+    expect(emptyLocal).not.toContain('compact')
+    expect(emptyLocal).not.toContain('approve')
+
+    const larkSession = buildDesktopSlashCommands(undefined, {
+      hasSession: true,
+      isLark: true,
+    }).map((c) => c.name)
+    expect(larkSession).toContain('copy')
+    expect(larkSession).toContain('name')
+    expect(larkSession).not.toContain('model')
+    expect(larkSession).not.toContain('thinking')
+    expect(larkSession).not.toContain('approve')
+  })
 })

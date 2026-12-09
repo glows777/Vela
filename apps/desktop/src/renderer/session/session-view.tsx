@@ -175,8 +175,12 @@ export function SessionView({
   }, [lark, localConnected, session.sessionId, localConfigSeq])
 
   const slashCommands = useMemo(
-    () => buildDesktopSlashCommands(inspection),
-    [inspection],
+    () =>
+      buildDesktopSlashCommands(inspection, {
+        hasSession: true,
+        isLark: lark,
+      }),
+    [inspection, lark],
   )
 
   const workspaceDefaultModel = (() => {

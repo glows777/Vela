@@ -196,17 +196,12 @@ export function CommandPalette({
       scrollToOption(next)
       return
     }
-    if (event.key === 'Home') {
+    if (event.key === 'Home' || event.key === 'End') {
+      if (event.target instanceof HTMLInputElement) return
       event.preventDefault()
-      setActiveIndex(0)
-      scrollToOption(0)
-      return
-    }
-    if (event.key === 'End') {
-      event.preventDefault()
-      const last = flatItems.length - 1
-      setActiveIndex(last)
-      scrollToOption(last)
+      const targetIndex = event.key === 'Home' ? 0 : flatItems.length - 1
+      setActiveIndex(targetIndex)
+      scrollToOption(targetIndex)
       return
     }
     if (event.key === 'Enter') {
@@ -300,7 +295,7 @@ export function CommandPalette({
                             ? `${styles.item} ${styles.active}`
                             : styles.item
                         }
-                        onMouseMove={() => setActiveIndex(entry.flatIndex)}
+                        onMouseEnter={() => setActiveIndex(entry.flatIndex)}
                         onClick={() => choose(entry)}
                       >
                         <span className={styles.itemLeft}>

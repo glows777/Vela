@@ -117,10 +117,27 @@ export function Home({
   const [picked, setPicked] = useState(() =>
     snapshot.ready ? defaultHomePick(snapshot) : '',
   )
-  const [pendingModel, setPendingModel] = useState<string | undefined>()
-  const [pendingThinking, setPendingThinking] = useState<
-    ThinkingLevel | undefined
-  >()
+  const [pendingOverrides, setPendingOverrides] = useState<{
+    scope: string
+    model?: string
+    thinking?: ThinkingLevel
+  }>({ scope: '' })
+  const pendingModel =
+    pendingOverrides.scope === picked ? pendingOverrides.model : undefined
+  const pendingThinking =
+    pendingOverrides.scope === picked ? pendingOverrides.thinking : undefined
+  const setPendingModel = (model: string | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: picked,
+      model,
+      thinking: cur.scope === picked ? cur.thinking : undefined,
+    }))
+  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: picked,
+      model: cur.scope === picked ? cur.model : undefined,
+      thinking,
+    }))
   const picker = useRef<HTMLButtonElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
@@ -158,8 +175,15 @@ export function Home({
     : pickedWorkspaceCwd
       ? `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`
       : QUICK_PICK
-  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
   const isLarkTarget = project?.channel === 'lark'
+  const slashCommands = useMemo(
+    () =>
+      buildDesktopSlashCommands(undefined, {
+        hasSession: false,
+        isLark: isLarkTarget,
+      }),
+    [isLarkTarget],
+  )
   const workspacePrefs = snapshot.settings?.workspacePreferences
   const workspaceDefaultModel = pickedWorkspaceCwd
     ? (workspacePrefs?.[normalizeWorkspacePath(pickedWorkspaceCwd)]
@@ -378,6 +402,7 @@ export function Home({
             onSlashCommand={(rawText) =>
               executeDesktopSlashCommand({
                 rawText,
+                isLark: isLarkTarget,
                 modelTriggerRef,
                 thinkingTriggerRef,
                 onOpenPalette,

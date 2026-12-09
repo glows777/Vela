@@ -172,8 +172,10 @@ export function Composer({
   }, [slashOpen, slashCommands, activeQuery])
 
   useEffect(() => {
-    setSlashIndex(0)
-  }, [])
+    if (activeQuery !== null || filteredCommands.length >= 0) {
+      setSlashIndex(0)
+    }
+  }, [activeQuery, filteredCommands.length])
 
   const sendPayload = (
     body: string,
@@ -233,7 +235,7 @@ export function Composer({
 
   const selectSlashItem = (item: SlashCommandItem) => {
     setSlashForcedOpen(false)
-    if (item.submitAsPrompt || !onSlashCommand) {
+    if (item.submitAsPrompt || item.takesArgs || !onSlashCommand) {
       write(`/${item.name} `)
       requestAnimationFrame(() => field.current?.focus())
       return

@@ -223,6 +223,16 @@ export function RoutineDialog({
               rows={3}
               value={message}
               onChange={(event) => setMessage(event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  (event.metaKey || event.ctrlKey) &&
+                  event.key === 'Enter' &&
+                  ready
+                ) {
+                  event.preventDefault()
+                  void save()
+                }
+              }}
               placeholder="Review the pull requests that still wait for me"
             />
           </div>

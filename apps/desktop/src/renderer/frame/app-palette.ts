@@ -29,13 +29,14 @@ export function buildAppPaletteItems({
   workspacePreferences,
   activeProject,
   activeWorkspaceCwd,
+  activeStandaloneSession,
   hasSessionsRail,
   panelOpen,
   sidebarCollapsed,
   canInspect,
   inspectorOpen,
-  inProjectFullView,
   mod,
+  shiftMod,
   standaloneWorkspaceFor,
   openProjectPage,
   openWorkspace,
@@ -52,6 +53,8 @@ export function buildAppPaletteItems({
   toggleInspector,
   openProjectSettings,
   openWorkspaceSettings,
+  onRenameSession,
+  onDeleteSession,
   openGeneralSettings,
   openSettingsSection,
   setTheme,
@@ -63,13 +66,14 @@ export function buildAppPaletteItems({
   workspacePreferences: Record<string, WorkspacePreference>
   activeProject?: Project
   activeWorkspaceCwd?: string
+  activeStandaloneSession?: Session
   hasSessionsRail: boolean
   panelOpen: boolean
   sidebarCollapsed: boolean
   canInspect: boolean
   inspectorOpen: boolean
-  inProjectFullView: boolean
   mod: string
+  shiftMod: string
   standaloneWorkspaceFor: (session: Session) => {
     workspaceCwd?: string
     preserveNoWorkspace: boolean
@@ -89,6 +93,8 @@ export function buildAppPaletteItems({
   toggleInspector: () => void
   openProjectSettings: (projectId: string, tab?: ProjectSettingsTab) => void
   openWorkspaceSettings: (cwd: string) => void
+  onRenameSession?: (session: Session) => void
+  onDeleteSession?: (session: Session) => void
   openGeneralSettings: () => void
   openSettingsSection: (section: SettingsSection) => void
   setTheme: (theme: 'light' | 'dark' | 'system') => void
@@ -141,14 +147,91 @@ export function buildAppPaletteItems({
       }
     })
 
+  const contextualCommands: CommandPaletteItem[] = [
+    ...(activeProject
+      ? [
+          {
+            id: 'cmd:project-settings',
+            group: 'Commands' as const,
+            label: `Project Settings · ${projectName(activeProject)}`,
+            iconKind: 'settings' as const,
+            keywords: 'project settings model instructions memory routines',
+            onSelect: () => openProjectSettings(activeProject.id, 'general'),
+          },
+          {
+            id: 'cmd:project-instructions',
+            group: 'Commands' as const,
+            label: 'Project Instructions (AGENTS.md)',
+            iconKind: 'settings' as const,
+            keywords: 'agents.md instructions prompt rules',
+            onSelect: () =>
+              openProjectSettings(activeProject.id, 'instructions'),
+          },
+          {
+            id: 'cmd:project-environment',
+            group: 'Commands' as const,
+            label: 'Project Environment & Sandbox',
+            iconKind: 'settings' as const,
+            keywords: 'docker sandbox skills mcp prompts',
+            onSelect: () =>
+              openProjectSettings(activeProject.id, 'environment'),
+          },
+        ]
+      : []),
+    ...(activeWorkspaceCwd
+      ? [
+          {
+            id: 'cmd:workspace-settings',
+            group: 'Commands' as const,
+            label: `Workspace Settings · ${workspaceDisplayName(activeWorkspaceCwd, workspacePreferences)}`,
+            iconKind: 'settings' as const,
+            keywords: 'workspace settings model environment rename',
+            onSelect: () => openWorkspaceSettings(activeWorkspaceCwd),
+          },
+        ]
+      : []),
+    ...(activeStandaloneSession && onRenameSession
+      ? [
+          {
+            id: 'cmd:rename-session',
+            group: 'Commands' as const,
+            label: 'Rename current session',
+            detail: activeStandaloneSession.task || 'New session',
+            iconKind: 'session' as const,
+            keywords: 'rename title session',
+            onSelect: () => onRenameSession(activeStandaloneSession),
+          },
+        ]
+      : []),
+    ...(activeStandaloneSession && onDeleteSession
+      ? [
+          {
+            id: 'cmd:delete-session',
+            group: 'Commands' as const,
+            label: 'Delete current session',
+            detail: activeStandaloneSession.task || 'New session',
+            iconKind: 'session' as const,
+            keywords: 'delete remove trash session',
+            onSelect: () => onDeleteSession(activeStandaloneSession),
+          },
+        ]
+      : []),
+  ]
+
   const commands: CommandPaletteItem[] = [
+    ...contextualCommands,
     {
       id: 'cmd:new-session',
       group: 'Commands',
-      label: 'New session',
+      label:
+        activeProject?.channel === 'local'
+          ? 'New thread'
+          : activeWorkspaceCwd
+            ? 'New session in workspace'
+            : 'New session',
       shortcut: `${mod}N`,
       iconKind: 'new',
-      keywords: 'create compose chat',
+      keywords: 'create compose chat thread',
       onSelect: newSession,
     },
     {
@@ -221,14 +304,7 @@ export function buildAppPaletteItems({
                 : panelOpen
                   ? 'Hide Sessions drawer'
                   : 'Show Sessions drawer',
-            shortcut:
-              activeProject?.channel === 'local'
-                ? inProjectFullView
-                  ? undefined
-                  : `${mod}I`
-                : canInspect
-                  ? undefined
-                  : `${mod}I`,
+            shortcut: `${shiftMod}I`,
             iconKind: 'panel' as const,
             keywords: 'rail sidebar panel threads',
             onSelect: togglePanel,
@@ -241,53 +317,10 @@ export function buildAppPaletteItems({
             id: 'cmd:toggle-inspector',
             group: 'Commands' as const,
             label: inspectorOpen ? 'Hide Inspector' : 'Show Inspector',
-            shortcut:
-              inProjectFullView || !activeProject ? `${mod}I` : undefined,
+            shortcut: `${mod}I`,
             iconKind: 'panel' as const,
             keywords: 'inspector context compact todo boundary',
             onSelect: toggleInspector,
-          },
-        ]
-      : []),
-    ...(activeProject
-      ? [
-          {
-            id: 'cmd:project-settings',
-            group: 'Commands' as const,
-            label: `Project Settings · ${projectName(activeProject)}`,
-            iconKind: 'settings' as const,
-            keywords: 'project settings model instructions memory routines',
-            onSelect: () => openProjectSettings(activeProject.id, 'general'),
-          },
-          {
-            id: 'cmd:project-instructions',
-            group: 'Commands' as const,
-            label: 'Project Instructions (AGENTS.md)',
-            iconKind: 'settings' as const,
-            keywords: 'agents.md instructions prompt rules',
-            onSelect: () =>
-              openProjectSettings(activeProject.id, 'instructions'),
-          },
-          {
-            id: 'cmd:project-environment',
-            group: 'Commands' as const,
-            label: 'Project Environment & Sandbox',
-            iconKind: 'settings' as const,
-            keywords: 'docker sandbox skills mcp prompts',
-            onSelect: () =>
-              openProjectSettings(activeProject.id, 'environment'),
-          },
-        ]
-      : []),
-    ...(activeWorkspaceCwd
-      ? [
-          {
-            id: 'cmd:workspace-settings',
-            group: 'Commands' as const,
-            label: `Workspace Settings · ${workspaceDisplayName(activeWorkspaceCwd, workspacePreferences)}`,
-            iconKind: 'settings' as const,
-            keywords: 'workspace settings model environment rename',
-            onSelect: () => openWorkspaceSettings(activeWorkspaceCwd),
           },
         ]
       : []),
@@ -297,8 +330,24 @@ export function buildAppPaletteItems({
       label: 'Open Settings',
       shortcut: `${mod},`,
       iconKind: 'settings',
-      keywords: 'preferences lark models',
+      keywords: 'preferences general',
       onSelect: openGeneralSettings,
+    },
+    {
+      id: 'cmd:settings-models',
+      group: 'Commands',
+      label: 'Settings: Models & API Keys',
+      iconKind: 'settings',
+      keywords: 'models provider api key thinking openai anthropic',
+      onSelect: () => openSettingsSection('models'),
+    },
+    {
+      id: 'cmd:settings-lark',
+      group: 'Commands',
+      label: 'Settings: Lark',
+      iconKind: 'lark',
+      keywords: 'lark feishu channel bot group chats',
+      onSelect: () => openSettingsSection('lark'),
     },
     {
       id: 'cmd:settings-environments',

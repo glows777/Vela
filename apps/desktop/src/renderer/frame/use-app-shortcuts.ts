@@ -1,22 +1,23 @@
 import { useEffect } from 'react'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘,, ⌘\, ⌘I, ⌘N). */
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N). */
 export function useAppShortcuts({
   ready,
   isMac,
   paletteOpen,
   hasSessionsRail,
   canInspect,
-  inProjectFullView,
   isQuickView,
   activeWorkspaceCwd,
+  activeLocalProjectId,
   onTogglePalette,
   onToggleSidebar,
   onOpenGeneralSettings,
   onToggleInspector,
   onTogglePanel,
   onNewWorkspaceSession,
+  onNewProjectThread,
   onNewSession,
 }: {
   ready: boolean
@@ -24,15 +25,16 @@ export function useAppShortcuts({
   paletteOpen: boolean
   hasSessionsRail: boolean
   canInspect: boolean
-  inProjectFullView: boolean
   isQuickView: boolean
   activeWorkspaceCwd?: string
+  activeLocalProjectId?: string
   onTogglePalette: () => void
   onToggleSidebar: () => void
   onOpenGeneralSettings: () => void
   onToggleInspector: () => void
   onTogglePanel: () => void
   onNewWorkspaceSession: (cwd: string) => void
+  onNewProjectThread: (projectId: string) => void
   onNewSession: () => void
 }) {
   useEffect(() => {
@@ -43,7 +45,6 @@ export function useAppShortcuts({
         event.isComposing ||
         event.repeat ||
         event.altKey ||
-        event.shiftKey ||
         event.metaKey !== isMac ||
         event.ctrlKey === isMac
       ) {
@@ -53,12 +54,27 @@ export function useAppShortcuts({
       const hasOpenDialog = Boolean(
         document.querySelector('[role="dialog"][data-state="open"]'),
       )
-      if (shouldToggleCommandPalette(key, paletteOpen, hasOpenDialog)) {
+      if (
+        !event.shiftKey &&
+        shouldToggleCommandPalette(key, paletteOpen, hasOpenDialog)
+      ) {
         event.preventDefault()
         onTogglePalette()
         return
       }
       if (paletteOpen || hasOpenDialog) return
+      const inEditable =
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          event.target.tagName === 'INPUT' ||
+          event.target.tagName === 'SELECT')
+      if (event.shiftKey) {
+        if (key === 'i' && hasSessionsRail && !inEditable) {
+          event.preventDefault()
+          onTogglePanel()
+        }
+        return
+      }
       if (event.key === ',') {
         event.preventDefault()
         onOpenGeneralSettings()
@@ -69,18 +85,9 @@ export function useAppShortcuts({
         onToggleSidebar()
         return
       }
-      if (
-        key === 'i' &&
-        (hasSessionsRail || (isQuickView && canInspect)) &&
-        !(
-          event.target instanceof HTMLElement &&
-          (event.target.isContentEditable ||
-            event.target.tagName === 'INPUT' ||
-            event.target.tagName === 'SELECT')
-        )
-      ) {
+      if (key === 'i' && (canInspect || hasSessionsRail) && !inEditable) {
         event.preventDefault()
-        if (canInspect && (inProjectFullView || isQuickView)) {
+        if (canInspect) {
           onToggleInspector()
         } else if (hasSessionsRail) {
           onTogglePanel()
@@ -91,6 +98,8 @@ export function useAppShortcuts({
         event.preventDefault()
         if (isQuickView && activeWorkspaceCwd) {
           onNewWorkspaceSession(activeWorkspaceCwd)
+        } else if (activeLocalProjectId) {
+          onNewProjectThread(activeLocalProjectId)
         } else {
           onNewSession()
         }
@@ -104,15 +113,16 @@ export function useAppShortcuts({
     paletteOpen,
     hasSessionsRail,
     canInspect,
-    inProjectFullView,
     isQuickView,
     activeWorkspaceCwd,
+    activeLocalProjectId,
     onTogglePalette,
     onToggleSidebar,
     onOpenGeneralSettings,
     onToggleInspector,
     onTogglePanel,
     onNewWorkspaceSession,
+    onNewProjectThread,
     onNewSession,
   ])
 }

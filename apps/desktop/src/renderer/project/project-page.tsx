@@ -97,13 +97,39 @@ export function ProjectPage({
   useEffect(() => watchLarkProject(project), [project])
 
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
-  const [pendingModel, setPendingModel] = useState<string | undefined>()
-  const [pendingThinking, setPendingThinking] = useState<
-    ThinkingLevel | undefined
-  >()
+  const [pendingOverrides, setPendingOverrides] = useState<{
+    scope: string
+    model?: string
+    thinking?: ThinkingLevel
+  }>({ scope: '' })
+  const pendingModel =
+    pendingOverrides.scope === project.id ? pendingOverrides.model : undefined
+  const pendingThinking =
+    pendingOverrides.scope === project.id
+      ? pendingOverrides.thinking
+      : undefined
+  const setPendingModel = (model: string | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: project.id,
+      model,
+      thinking: cur.scope === project.id ? cur.thinking : undefined,
+    }))
+  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: project.id,
+      model: cur.scope === project.id ? cur.model : undefined,
+      thinking,
+    }))
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
-  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
+  const slashCommands = useMemo(
+    () =>
+      buildDesktopSlashCommands(undefined, {
+        hasSession: false,
+        isLark: project.channel === 'lark',
+      }),
+    [project.channel],
+  )
   const [uncontrolledFullViewState, setUncontrolledFullViewState] = useState<{
     projectId: string
     sessionId: string
@@ -397,21 +423,30 @@ export function ProjectPage({
           </main>
         </div>
         <AnimatePresence>
-          {inspectorOpen &&
-          (fullViewThread ?? hubSession) &&
-          onCloseInspector ? (
-            <SessionInspector
-              key={(fullViewThread ?? hubSession)!.sessionId}
-              snapshot={snapshot}
-              session={(fullViewThread ?? hubSession)!}
-              project={project}
-              inFullViewThread={Boolean(fullViewThread)}
-              refreshKey={inspectorRefreshKey}
-              onClose={onCloseInspector}
-              onOpenProjectSettings={onOpenProjectSettings}
-              onBackToMain={() => setFullViewSessionId(undefined)}
-            />
-          ) : null}
+          {(() => {
+            const drawerThread =
+              panel.open && panel.sessionId
+                ? threads.find((item) => item.sessionId === panel.sessionId)
+                : undefined
+            const inspectedSession =
+              fullViewThread ?? drawerThread ?? hubSession
+            if (!inspectorOpen || !inspectedSession || !onCloseInspector) {
+              return null
+            }
+            return (
+              <SessionInspector
+                key={inspectedSession.sessionId}
+                snapshot={snapshot}
+                session={inspectedSession}
+                project={project}
+                inFullViewThread={Boolean(fullViewThread)}
+                refreshKey={inspectorRefreshKey}
+                onClose={onCloseInspector}
+                onOpenProjectSettings={onOpenProjectSettings}
+                onBackToMain={() => setFullViewSessionId(undefined)}
+              />
+            )
+          })()}
         </AnimatePresence>
         {!fullViewThread ? (
           <ThreadsDrawer
@@ -619,6 +654,7 @@ export function ProjectPage({
                 onSlashCommand={(rawText) =>
                   executeDesktopSlashCommand({
                     rawText,
+                    isLark: true,
                     onNewSession,
                     onOpenPalette,
                     onOpenModelsSettings,

@@ -160,6 +160,10 @@ export function HeaderBar({
             </span>
           ) : null}
         </>
+      ) : detail ? (
+        <span className={styles.path} title={fullDetail}>
+          {detail}
+        </span>
       ) : null}
       <div className={styles.right}>
         {waiting ? (
@@ -200,7 +204,7 @@ export function HeaderBar({
             type="button"
             className={styles.toggle}
             aria-label="Toggle Inspector"
-            title="Inspector"
+            title={`Inspector (${isMac ? '⌘I' : 'Ctrl+I'})`}
             aria-pressed={inspectorOpen}
             onClick={onToggleInspector}
           >
@@ -220,6 +224,15 @@ export function HeaderBar({
                   ? 'Hide sessions'
                   : 'Show sessions'
             }
+            title={`${
+              panelKind === 'threads'
+                ? panelOpen
+                  ? 'Hide threads'
+                  : 'Show threads'
+                : panelOpen
+                  ? 'Hide sessions'
+                  : 'Show sessions'
+            } (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`}
             aria-pressed={panelOpen}
             onClick={onTogglePanel}
           >

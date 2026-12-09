@@ -95,15 +95,36 @@ export function QuickChatPage({
         ? workspacePreferences?.[workspaceCwd]?.defaultModel
         : undefined))
     : undefined
-  const [pendingModel, setPendingModel] = useState<string | undefined>()
-  const [pendingThinking, setPendingThinking] = useState<
-    ThinkingLevel | undefined
-  >()
+  const scopeKey = workspaceCwd ?? ''
+  const [pendingOverrides, setPendingOverrides] = useState<{
+    scope: string
+    model?: string
+    thinking?: ThinkingLevel
+  }>({ scope: '' })
+  const pendingModel =
+    pendingOverrides.scope === scopeKey ? pendingOverrides.model : undefined
+  const pendingThinking =
+    pendingOverrides.scope === scopeKey ? pendingOverrides.thinking : undefined
+  const setPendingModel = (model: string | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: scopeKey,
+      model,
+      thinking: cur.scope === scopeKey ? cur.thinking : undefined,
+    }))
+  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: scopeKey,
+      model: cur.scope === scopeKey ? cur.model : undefined,
+      thinking,
+    }))
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
 
-  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
+  const slashCommands = useMemo(
+    () => buildDesktopSlashCommands(undefined, { hasSession: false }),
+    [],
+  )
 
   const workspaceSelector: ComposerWorkspaceSelector = {
     activeCwd: workspaceCwd,
