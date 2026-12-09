@@ -2,6 +2,7 @@ import type { VelaDatabase } from '../db/index.ts'
 import { listRuntimePendingApprovals } from './approvals.ts'
 import type { ChannelOutboundMessage } from './channels.ts'
 import type { RunEndStatus } from './events.ts'
+import { externalQuestion } from './external-question.ts'
 import { type EnqueueOutboxInput, enqueueOutboxInTx } from './outbox.ts'
 import { storedQuestionOptions } from './wait-for-input.ts'
 
@@ -35,7 +36,14 @@ export function enqueueTurnReplies(
       let approvalCard: ChannelOutboundMessage['approvalCard']
       if (toolName === 'wait_for_input' && !approval.toolCallRowId) {
         const options = storedQuestionOptions(approval.input)
-        if (!options?.length) continue
+        if (!options?.length) {
+          if (!externalQuestion(approval.input)) continue
+          const id = `approval:${approvalId}`
+          if (!db.get('SELECT 1 FROM outbox WHERE id=?', id))
+            enqueueOutboxInTx(db, { ...base, id, text: summary })
+          hasCards = true
+          continue
+        }
         approvalCard = { ...common, cardKind: 'decision', options }
       } else {
         approvalCard = { ...common, cardKind: 'tool', toolName }

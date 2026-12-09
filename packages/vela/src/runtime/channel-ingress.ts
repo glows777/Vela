@@ -589,6 +589,7 @@ export async function ingestChannelMessageInRuntime(params: {
           resolveWaitForInputOnUserReplyInTx(db, eventBus, {
             sessionId: session.id,
             replyText: msg.rawText ?? msg.text,
+            inboxEventId: enqueued.event.id,
             decidedBy: msg.senderName,
           })
         }

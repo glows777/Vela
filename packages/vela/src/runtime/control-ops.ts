@@ -388,6 +388,7 @@ export function forwardToProjectSession(
           decidedBy: input.humanProvenance?.senderName,
         },
       )
+      if (resolvedWait === 'native') return
       if (!resolvedWait) {
         throw new Error(
           `Session ${target.id} is waiting for human input or tool approval and cannot accept a forwarded message`,
