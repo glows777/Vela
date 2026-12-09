@@ -241,7 +241,7 @@ export interface VelaRuntime {
     create(input?: CreateSessionInput): Promise<SessionRecord>
     setArchived(id: string, archived: boolean): Promise<SessionRecord>
     rename(id: string, name: string | null): Promise<SessionRecord>
-    delete(id: string): Promise<boolean>
+    delete(id: string, options?: { force?: boolean }): Promise<boolean>
     reset(id: string): Promise<SessionRecord>
     status(id: string): Promise<SessionStatusInfo>
     messages(input: {

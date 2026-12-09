@@ -8,6 +8,7 @@ import {
 } from './approvals.ts'
 import type { BlobStore } from './blobs.ts'
 import {
+  type CreateSessionInput,
   ProjectStore,
   type SessionRecord,
   SessionStoreControl,
@@ -125,6 +126,7 @@ function resolveRootBindingForCaller(
 }
 
 export interface ControlOpsContext {
+  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: BlobStore
   eventBus: RuntimeEventBus
@@ -138,6 +140,7 @@ export async function startProjectSession(
     callerSessionId: string
     callerRunId?: string
     title: string
+    worktree?: boolean
     brief: string
     replyToMessageId?: string
     currentHandoffDepth?: number
@@ -201,75 +204,81 @@ export async function startProjectSession(
       }
     }
 
-    child = ctx.db.transaction(() => {
-      const created = sessions.create({
-        projectId: project.id,
-        kind: childKind,
-        name: title,
-        parentSessionId: caller.id,
-      })
+    const childInput: CreateSessionInput = {
+      projectId: project.id,
+      kind: childKind,
+      name: title,
+      parentSessionId: caller.id,
+      worktree: input.worktree,
+    }
+    const publish = (prepared: CreateSessionInput, worktreeId?: string) =>
+      ctx.db.transaction(() => {
+        const created = sessions.create(prepared, worktreeId)
 
-      if (clonedAttachments.length > 0) {
-        ctx.blobs.bindSession(
-          clonedAttachments.map((a) => a.blobId),
-          created.id,
-        )
-      }
+        if (clonedAttachments.length > 0) {
+          ctx.blobs.bindSession(
+            clonedAttachments.map((a) => a.blobId),
+            created.id,
+          )
+        }
 
-      enqueueInboxEvent(ctx.db, {
-        sessionId: created.id,
-        projectId: project.id,
-        source: 'session',
-        wake: true,
-        payload: {
-          type: 'session_start',
-          title,
-          text: brief,
-          callerSessionId: caller.id,
-          handoffDepth: nextDepth,
-          ...(clonedAttachments.length
-            ? { attachments: clonedAttachments }
-            : {}),
-        },
-      })
+        enqueueInboxEvent(ctx.db, {
+          sessionId: created.id,
+          projectId: project.id,
+          source: 'session',
+          wake: true,
+          payload: {
+            type: 'session_start',
+            title,
+            text: brief,
+            callerSessionId: caller.id,
+            handoffDepth: nextDepth,
+            ...(clonedAttachments.length
+              ? { attachments: clonedAttachments }
+              : {}),
+          },
+        })
 
-      if (rootBinding) {
-        let anchorMessageId = input.replyToMessageId
-        if (anchorMessageId) {
-          const alreadyAnchoredInOutbox = ctx.db.get<{ ok: number }>(
-            `SELECT 1 AS ok FROM outbox
+        if (rootBinding) {
+          let anchorMessageId = input.replyToMessageId
+          if (anchorMessageId) {
+            const alreadyAnchoredInOutbox = ctx.db.get<{ ok: number }>(
+              `SELECT 1 AS ok FROM outbox
              WHERE channel = ? AND external_chat_id = ? AND kind = 'topic_start'
                AND reply_to_message_id = ? AND status IN ('pending', 'sending', 'sent')
              LIMIT 1`,
-            rootBinding.channel,
-            rootBinding.externalId,
-            anchorMessageId,
-          )
-          const alreadyAnchoredBinding = ctx.db.get<{ ok: number }>(
-            `SELECT 1 AS ok FROM channel_bindings
+              rootBinding.channel,
+              rootBinding.externalId,
+              anchorMessageId,
+            )
+            const alreadyAnchoredBinding = ctx.db.get<{ ok: number }>(
+              `SELECT 1 AS ok FROM channel_bindings
              WHERE channel = ? AND external_id = ? AND thread_id IS NOT NULL
                AND json_valid(config_json) AND json_extract(config_json, '$.rootId') = ?
              LIMIT 1`,
-            rootBinding.channel,
-            rootBinding.externalId,
-            anchorMessageId,
-          )
-          if (alreadyAnchoredInOutbox || alreadyAnchoredBinding) {
-            anchorMessageId = undefined
+              rootBinding.channel,
+              rootBinding.externalId,
+              anchorMessageId,
+            )
+            if (alreadyAnchoredInOutbox || alreadyAnchoredBinding) {
+              anchorMessageId = undefined
+            }
           }
+          enqueueOutboxInTx(ctx.db, {
+            sessionId: created.id,
+            channel: rootBinding.channel,
+            externalChatId: rootBinding.externalId,
+            replyToMessageId: anchorMessageId,
+            kind: 'topic_start',
+            text: title,
+            title,
+          })
         }
-        enqueueOutboxInTx(ctx.db, {
-          sessionId: created.id,
-          channel: rootBinding.channel,
-          externalChatId: rootBinding.externalId,
-          replyToMessageId: anchorMessageId,
-          kind: 'topic_start',
-          text: title,
-          title,
-        })
-      }
-      return created
-    })
+        return created
+      })
+    child = ctx.createChild
+      ? await ctx.createChild(childInput, publish)
+      : publish(childInput)
   } catch (error) {
     for (const att of clonedAttachments) {
       await ctx.blobs.deleteBlob(att.blobId).catch(() => {})

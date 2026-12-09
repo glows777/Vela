@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import { isOwnerLive } from './driver.ts'
+import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 type InboxStatus = 'pending' | 'processing' | 'done' | 'dropped'
@@ -117,15 +118,24 @@ export function enqueueInboxEvent(
     }
     if (wake === 1 && passive === 0) {
       const reopened = db.run(
-        "UPDATE sessions SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1 AND kind != 'hub'",
+        "UPDATE sessions SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1 AND kind != 'hub' AND worktree_id IS NULL",
         now,
         input.sessionId,
       )
-      if (reopened.changes)
+      if (reopened.changes) {
+        checkReopenSubscriptions(
+          db,
+          input.sessionId,
+          db.get<{ project_id: string | null }>(
+            'SELECT project_id FROM sessions WHERE id=?',
+            input.sessionId,
+          )?.project_id ?? null,
+        )
         appendThreadUpdateInTx(db, input.sessionId, {
           reason: 'reopened',
           archived: false,
         })
+      }
     }
     if (isHumanWakeInput(input)) {
       db.run(

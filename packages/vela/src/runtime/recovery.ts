@@ -589,6 +589,21 @@ export function stopSessionRunsInDb(
   })
 }
 
+export function assertNoLiveRun(
+  db: VelaDatabase,
+  id: string,
+  owners: ReadonlySet<string>,
+) {
+  const remaining = db.all<{ owner_token: string | null }>(
+    "SELECT owner_token FROM runs WHERE session_id=? AND status IN ('queued','running')",
+    id,
+  )
+  if (remaining.some((r) => isOwnerLive(r.owner_token, owners)))
+    throw Error(
+      `Cannot restart session ${id} while another live worker owns an active run`,
+    )
+}
+
 export function canWakeSessionInDb(
   db: VelaDatabase,
   sessions: SessionStoreControl,
@@ -598,6 +613,19 @@ export function canWakeSessionInDb(
   if (!db.open) return false
   const session = sessions.get(sessionId)
   if (!session) return false
+  if (
+    db.get(
+      "SELECT 1 FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
+      sessionId,
+    )
+  )
+    return Boolean(
+      session.archived &&
+        db.get(
+          "SELECT 1 FROM inbox_events WHERE session_id=? AND status='pending' AND wake=1 AND passive=0",
+          sessionId,
+        ),
+    )
   if (session.kind === 'topic' && isTopicAwaitingBindingInDb(db, sessionId)) {
     return false
   }

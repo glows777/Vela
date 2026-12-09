@@ -401,7 +401,7 @@ function createSocketRuntimeClient(
       setArchived: (id, archived) =>
         rpc('sessions.setArchived', { id, archived }),
       rename: (id, name) => rpc('sessions.rename', { id, name }),
-      delete: (id) => rpc('sessions.delete', { id }),
+      delete: (id, options) => rpc('sessions.delete', { id, options }),
       reset: (id) => rpc('sessions.reset', { id }),
       status: (id) => rpc('sessions.status', { id }),
       messages: (input) => rpc('sessions.messages', input),

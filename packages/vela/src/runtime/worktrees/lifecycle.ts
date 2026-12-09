@@ -1,0 +1,272 @@
+import { randomUUID } from 'node:crypto'
+import { dirname, join } from 'node:path'
+import type { VelaDatabase } from '../../db/index.ts'
+import {
+  type ExecutionEnv,
+  type InternalExecutionEnv,
+  inspectWorktreeLinks,
+  type WorktreeHydration,
+} from '../../shared/execution.ts'
+import { git, localBranchExists, runGit, verifiedMergedTip } from './git-ops.ts'
+import { checkoutAdmin } from './identity.ts'
+import { acquireWorktreeLease } from './lease.ts'
+import { changedPaths, intactLinks } from './preflight.ts'
+import { privateChanges } from './private-changes.ts'
+
+type Row = {
+  id: string
+  project_id: string | null
+  environment: string
+  path: string
+  repo_root: string
+  branch: string
+  base_ref: string
+  status: string
+  preserve_branch_on_delete: number
+  branch_user_chosen: number
+  linked_pr_url: string | null
+  meta_json: string | null
+}
+type Intent = { trashPath: string; admin: string; head: string; force: boolean }
+interface Metadata extends Partial<WorktreeHydration> {
+  removal?: Intent
+  branchDeleted?: boolean
+  restoredFrom?: string
+}
+function metadata(row: Row): Metadata {
+  return row.meta_json ? JSON.parse(row.meta_json) : {}
+}
+async function exists(env: ExecutionEnv, path: string) {
+  const result = await env.fileInfo(path)
+  if (result.ok) return true
+  if (result.error.code === 'not_found') return false
+  throw result.error
+}
+
+export class WorktreeLifecycle {
+  private readonly cleaning = new Map<string, Promise<void>>()
+  constructor(private readonly db: VelaDatabase) {}
+  row(id: string) {
+    const row = this.db.get<Row>('SELECT * FROM worktrees WHERE id=?', id)
+    if (!row) throw Error(`Worktree ${id} not found`)
+    return row
+  }
+
+  private async verify(
+    env: ExecutionEnv,
+    row: Row,
+    path: string,
+    intent?: Intent,
+  ) {
+    const admin = await checkoutAdmin(env, row.environment, row.repo_root, path)
+    if (intent && admin !== intent.admin)
+      throw Error(`Worktree admin directory changed: ${path}`)
+    if (
+      (await git(env, path, 'symbolic-ref', 'HEAD')) !==
+      `refs/heads/${row.branch}`
+    )
+      throw Error(`Expected branch ${row.branch} at ${path}`)
+    return admin
+  }
+
+  private async check(
+    env: ExecutionEnv,
+    row: Row,
+    path: string,
+    force: boolean,
+    allowUnlinked: boolean,
+  ) {
+    const meta = metadata(row)
+    const links = meta.registeredLinks ?? []
+    const inspect =
+      row.environment === 'local'
+        ? intactLinks
+        : (env as InternalExecutionEnv)[inspectWorktreeLinks]
+    if (!inspect) throw Error('Shared link inspection unavailable')
+    const intact = new Set(links.length ? await inspect(path, links) : [])
+    for (const link of links)
+      if (
+        !intact.has(link.path) &&
+        (!allowUnlinked || (await exists(env, join(path, link.path))))
+      )
+        throw Error(`Shared link identity changed: ${link.path}`)
+    if (!force) {
+      const changed = await changedPaths(
+        env,
+        row.environment,
+        path,
+        links.filter((link) => intact.has(link.path)),
+      )
+      if (changed.length)
+        throw Error(`Worktree has Git changes: ${changed.join(', ')}`)
+      const privateFiles = await privateChanges(
+        env,
+        row.repo_root,
+        path,
+        meta.privateRoots ?? [],
+      )
+      if (privateFiles.length)
+        throw Error(
+          `Worktree has private file changes: ${privateFiles.join(', ')}`,
+        )
+    }
+  }
+
+  async preflight(env: ExecutionEnv, id: string, force = false) {
+    const row = this.row(id)
+    if (row.status === 'active') {
+      await this.verify(env, row, row.path)
+      await this.check(env, row, row.path, force, false)
+    }
+  }
+
+  async archive(
+    env: ExecutionEnv,
+    id: string,
+    force: boolean,
+    markArchived: () => void,
+    onError: (error: unknown) => void,
+  ) {
+    let row = this.row(id)
+    if (row.status === 'archived') {
+      markArchived()
+      return
+    }
+    if (row.status === 'active') {
+      const admin = await this.verify(env, row, row.path)
+      await this.check(env, row, row.path, force, false)
+      const head = await git(env, row.path, 'rev-parse', 'HEAD')
+      const removal = {
+        trashPath: join(dirname(row.path), `.vela-trash-${randomUUID()}`),
+        admin,
+        head,
+        force,
+      }
+      this.db.transaction(() => {
+        if (
+          this.db.get(
+            `SELECT 1 FROM sessions s WHERE s.worktree_id=? AND (EXISTS(SELECT 1 FROM runs r WHERE r.session_id=s.id AND r.status IN ('running','queued')) OR EXISTS(SELECT 1 FROM background_jobs j WHERE j.session_id=s.id AND j.status='running'))`,
+            id,
+          )
+        )
+          throw Error('Worktree has active writers')
+        const updated = this.db.run(
+          "UPDATE worktrees SET status='removing', meta_json=?, updated_at=? WHERE id=? AND status='active'",
+          JSON.stringify({ ...metadata(row), removal }),
+          new Date().toISOString(),
+          id,
+        )
+        if (!updated.changes) throw Error('Worktree is already changing')
+      })
+      row = this.row(id)
+    }
+    const meta = metadata(row),
+      intent = meta.removal
+    if (!intent) throw Error('Missing worktree removal intent')
+    // The durable intent owns both locations. Resume an interrupted move without pruning unrelated worktrees.
+    if (await exists(env, row.path)) {
+      await this.verify(env, row, row.path, intent)
+      if (await exists(env, intent.trashPath))
+        throw Error('Worktree trash destination already exists')
+      await this.check(env, row, row.path, intent.force, true)
+      for (const link of meta.registeredLinks ?? []) {
+        const path = join(row.path, link.path)
+        if (!(await exists(env, path))) continue
+        const inspect =
+          row.environment === 'local'
+            ? intactLinks
+            : (env as InternalExecutionEnv)[inspectWorktreeLinks]
+        if (!inspect || !(await inspect(row.path, [link])).length)
+          throw Error(`Shared link changed: ${link.path}`)
+        const removed = await env.remove(path, { recursive: false })
+        if (!removed.ok) throw removed.error
+      }
+      await git(
+        env,
+        row.repo_root,
+        'worktree',
+        'move',
+        '--',
+        row.path,
+        intent.trashPath,
+      )
+    }
+    await this.verify(env, row, intent.trashPath, intent)
+    this.db.transaction(() => {
+      const now = new Date().toISOString()
+      this.db.run(
+        "UPDATE worktrees SET status='archived',archived_at=?,updated_at=? WHERE id=?",
+        now,
+        now,
+        id,
+      )
+      markArchived()
+    })
+    void this.finish(env, id).catch(onError)
+  }
+
+  async finish(env: ExecutionEnv, id: string) {
+    const running = this.cleaning.get(id)
+    if (running) return running
+    const release = acquireWorktreeLease(this.db, id, 'cleanupOwner')
+    const task = this.removeTrash(env, this.row(id))
+    this.cleaning.set(id, task)
+    try {
+      await task
+    } finally {
+      this.cleaning.delete(id)
+      release()
+    }
+  }
+  private async removeTrash(env: ExecutionEnv, row: Row) {
+    const meta = metadata(row),
+      intent = meta.removal
+    if (!intent || row.status !== 'archived') return
+    if (await exists(env, intent.trashPath)) {
+      await this.verify(env, row, intent.trashPath, intent)
+      await this.check(env, row, intent.trashPath, intent.force, true)
+      await git(
+        env,
+        row.repo_root,
+        'worktree',
+        'remove',
+        ...(intent.force ? ['--force'] : []),
+        '--',
+        intent.trashPath,
+      )
+    } else if (await exists(env, intent.admin))
+      throw Error('Retained Git admin directory requires inspection')
+    if (
+      !row.preserve_branch_on_delete &&
+      (await localBranchExists(env, row.repo_root, row.branch)) &&
+      (await verifiedMergedTip(env, row.repo_root, row.base_ref, intent.head))
+    ) {
+      const checkouts = await git(
+        env,
+        row.repo_root,
+        'worktree',
+        'list',
+        '--porcelain',
+        '-z',
+      )
+      if (!checkouts.split('\0').includes(`branch refs/heads/${row.branch}`)) {
+        const deleted = await runGit(env, row.repo_root, [
+          'update-ref',
+          '-d',
+          `refs/heads/${row.branch}`,
+          intent.head,
+        ])
+        if (deleted.code === 0) meta.branchDeleted = true
+      }
+    }
+    this.db.run(
+      'UPDATE worktrees SET meta_json=json_patch(meta_json,?),updated_at=? WHERE id=?',
+      JSON.stringify({ removal: null, branchDeleted: meta.branchDeleted }),
+      new Date().toISOString(),
+      row.id,
+    )
+  }
+  async drain() {
+    await Promise.allSettled([...this.cleaning.values()])
+  }
+}

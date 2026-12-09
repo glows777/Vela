@@ -55,6 +55,7 @@ import type {
   LocalVelaRuntime,
   VelaRuntime,
 } from './runtime-sdk-types.ts'
+import { createWorktreeSessionControl } from './runtime-sdk-worktree-sessions.ts'
 import { defaultDocsPaths } from './shared/docs-paths.ts'
 import { silentLogger } from './shared/logger.ts'
 
@@ -198,6 +199,8 @@ export function createRuntime(
       environments,
       ownerWorktreeSettings: () =>
         isEphemeral ? {} : loadOwnerRuntimeConfig(agentDir, hostEnv).settings,
+      createChild: (input, publish) => worktreeSessions.create(input, publish),
+      ensureWorktreeWake: (id) => worktreeSessions.ensureWake(id),
       drivers: options.drivers,
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
@@ -227,10 +230,16 @@ export function createRuntime(
 
     const explicitExtensions = options.extensions
 
+    const {
+      sessions: worktreeSessions,
+      removeProject,
+    }: ReturnType<typeof createWorktreeSessionControl> =
+      createWorktreeSessionControl(engine, () => velaDriver.control, logger)
     const memoryRegistry = new MemoryRegistry(logger)
     const projectSettings = createProjectSettings(engine, memoryRegistry)
     const velaDriver = createVelaAgentDriver({
       memoryRegistry,
+      createChild: worktreeSessions.create,
       db,
       agentDir,
       blobs: engine.blobs,
@@ -443,29 +452,7 @@ export function createRuntime(
         getByCwd: async (cwd) => engine.projects.getByCwd(cwd),
         create: async (input) => engine.projects.create(input),
         update: async (id, patch) => engine.projects.update(id, patch),
-        remove: async (id, opts) => {
-          const projectSessions = engine.sessions
-            .list({ projectId: id, includeArchived: true })
-            .map((s) => s.id)
-          if (opts?.deleteSessions) {
-            for (const sid of projectSessions) {
-              await engine.stopSession(sid, 'project_removed').catch(() => {})
-            }
-          }
-          const removed = engine.projects.remove(id, opts)
-          if (removed) {
-            if (opts?.deleteSessions) {
-              for (const sid of projectSessions) {
-                await velaDriver.control.closeSession(sid).catch(() => {})
-              }
-            } else {
-              for (const sid of projectSessions) {
-                velaDriver.control.invalidateSessionResources(sid)
-              }
-            }
-          }
-          return removed
-        },
+        remove: removeProject,
       },
       trust: {
         check: async (location) =>
@@ -484,14 +471,14 @@ export function createRuntime(
         listSummaries: async (opts) =>
           listSessionSummariesFromDb(db, opts?.includeArchived ?? false, opts),
         get: async (id) => engine.sessions.get(id),
-        create: async (input) => engine.sessions.create(input),
+        create: (input) =>
+          worktreeSessions.create(input ?? {}, (child, id) =>
+            engine.sessions.create(child, id),
+          ),
         setArchived: async (id, archived) =>
-          engine.sessions.setArchived(id, archived),
+          worktreeSessions.setArchived(id, archived),
         rename: async (id, name) => engine.sessions.rename(id, name),
-        delete: async (id) => {
-          await velaDriver.control.closeSession(id).catch(() => {})
-          return engine.sessions.delete(id)
-        },
+        delete: (id, opts) => worktreeSessions.remove(id, opts?.force),
         reset: async (id) => {
           await velaDriver.control.closeSession(id).catch(() => {})
           return engine.restartSession(id)
@@ -531,7 +518,9 @@ export function createRuntime(
         },
         execBash: async (sessionId, command, opts) => {
           await maybeRefreshConfig()
-          return velaDriver.control.execBash(sessionId, command, opts)
+          return worktreeSessions.withShell(sessionId, () =>
+            velaDriver.control.execBash(sessionId, command, opts),
+          )
         },
         abortBash: async (sessionId) => {
           velaDriver.control.abortBash(sessionId)
@@ -722,7 +711,10 @@ export function createRuntime(
         lastAuthSig = isEphemeral ? 'ephemeral' : statSignature(authPath)
         return res
       },
-      recover: () => engine.recover(),
+      recover: async () => {
+        await worktreeSessions.recover()
+        return engine.recover()
+      },
       registerChannel: (adapter) => engine.registerChannel(adapter),
       unregisterChannel: (name) => engine.unregisterChannel(name),
       registerDriver: (driver) => engine.registerDriver(driver),
@@ -752,6 +744,7 @@ export function createRuntime(
           }
           try {
             await reloadQueue.catch(() => {})
+            await worktreeSessions.drain()
             await engine.dispose()
           } finally {
             if (ownsDb && db.open) db.close()

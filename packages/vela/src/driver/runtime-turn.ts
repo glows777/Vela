@@ -651,6 +651,16 @@ export async function prepareRuntimeTurnMessages(options: {
       : { hasHumanText: false }
   }
 
+  const worktree = db.get<{
+    worktreeId: string
+    cwd: string
+    branch: string
+    status: string
+  }>(
+    `SELECT w.id AS worktreeId,w.path AS cwd,w.branch,w.status FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=?`,
+    request.sessionId,
+  )
+  if (worktree) lines.unshift(`[Managed worktree] ${JSON.stringify(worktree)}`)
   const dreamHumanText = humanLines.join('\n\n')
   const combinedText = lines.join('\n\n')
   const rawUserMsg: ModelMessage =

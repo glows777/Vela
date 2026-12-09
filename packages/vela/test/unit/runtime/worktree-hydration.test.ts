@@ -196,20 +196,13 @@ test('managed sessions inherit trusted checkout resources, retain Lark ancestors
       kind: 'group',
       externalId: 'group',
     })
-    const child = await manager.create({
-      env: createLocalExecutionEnv({ cwd: repo }),
-      environment: 'local',
-      projectId: project.id,
-      groupDataDir: group,
-      title: 'topic',
-    })
-    expect(child.path).toStartWith(`${join(group, 'worktrees')}/`)
     const session = await rt.sessions.create({
       projectId: project.id,
       kind: 'topic',
-      location: { environment: 'local', cwd: child.path },
+      location: { environment: 'local', cwd: repo },
     })
-    db.run('UPDATE sessions SET worktree_id=? WHERE id=?', child.id, session.id)
+    const childPath = session.location!.cwd
+    expect(childPath).toStartWith(`${join(group, 'worktrees')}/`)
     await rt.trust.approve(repo, true)
     const resources = (await rt.sessions.inspect(session.id)).resources
     expect(resources.trusted).toBe(true)
@@ -222,7 +215,7 @@ test('managed sessions inherit trusted checkout resources, retain Lark ancestors
       false,
     )
     await rt.trust.approve(repo, true)
-    await rt.trust.approve(child.path, false)
+    await rt.trust.approve(childPath, false)
     expect((await rt.sessions.inspect(session.id)).resources.trusted).toBe(
       false,
     )
@@ -237,7 +230,7 @@ test('managed sessions inherit trusted checkout resources, retain Lark ancestors
       ...common,
       cwd: join(group, 'workspace'),
     })
-    const topic = resolveRuntimeMemoryStores({ ...common, cwd: child.path })
+    const topic = resolveRuntimeMemoryStores({ ...common, cwd: childPath })
     expect(topic.local).toBe(hub.local)
     writeFileSync(join(group, 'workspace/guide.md'), 'guide')
     await rt.memory.save(
