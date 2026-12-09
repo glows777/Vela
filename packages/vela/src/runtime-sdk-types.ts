@@ -88,6 +88,13 @@ export type {
   RuntimeSettingsProvider,
   RuntimeSettingsState,
 } from './shared/settings-types.ts'
+
+import type {
+  CreateWorktreeInput,
+  WorktreeRecord,
+  WorktreeStatus,
+} from './runtime/worktrees/types.ts'
+
 export type { RuntimeEvent, RuntimeSessionInspection }
 
 type MemoryEntry = import('./runtime/memory/store.ts').MemoryEntry
@@ -174,6 +181,18 @@ export interface RuntimeRecoverySummary {
  * unsubscribe functions over the daemon stream, and `logout` supports `AbortSignal`.
  */
 export interface VelaRuntime {
+  readonly worktrees: {
+    list(options?: {
+      projectId?: string | null
+      includeArchived?: boolean
+    }): Promise<WorktreeRecord[]>
+    get(id: string): Promise<WorktreeRecord | undefined>
+    create(input: CreateWorktreeInput): Promise<WorktreeRecord>
+    archive(id: string): Promise<WorktreeRecord>
+    restore(id: string): Promise<WorktreeRecord>
+    remove(id: string, options?: { force?: boolean }): Promise<boolean>
+    status(id: string): Promise<WorktreeStatus>
+  }
   readonly agentDir: string
   ready(): Promise<void>
   extensionErrors(): Promise<string[]>

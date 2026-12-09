@@ -471,6 +471,7 @@ export function createVelaAgentDriver(
         )
       const prepareTurnMessages = (defer: boolean) =>
         prepareRuntimeTurnMessages({
+          worktreeMetadata: options.worktreeMetadata,
           db: options.db,
           blobs: options.blobs,
           store: activeStore,

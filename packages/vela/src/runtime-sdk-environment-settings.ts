@@ -55,6 +55,11 @@ function protectEnvironmentReferences(db: VelaDatabase, name: string) {
     "(SELECT json_extract(location_json, '$.environment') FROM sessions WHERE id = NEW.session_id)"
   const references = [
     [
+      'worktrees',
+      'environment,status',
+      "CASE WHEN NEW.status='active' THEN NEW.environment END",
+    ],
+    [
       'projects',
       'default_location_json',
       "json_extract(NEW.default_location_json, '$.environment')",
@@ -176,6 +181,14 @@ export function createEnvironmentSettings(
           `Rebind ${kind} "${row.id}" before deleting environment "${name}"`,
         )
     }
+    const checkout = db.get<{ id: string }>(
+      `SELECT id FROM worktrees WHERE environment=? AND (status!='archived' OR json_type(meta_json,'$.removal')='object' OR (json_extract(meta_json,'$.standalone')=1 AND json_extract(meta_json,'$.removed') IS NULL AND json_extract(meta_json,'$.supersededBy') IS NULL)) LIMIT 1`,
+      name,
+    )
+    if (checkout)
+      throw Error(
+        `Remove worktree ${checkout.id} before deleting environment ${name}`,
+      )
     const work = active(name)
     if (work.runs.length || work.jobs.length)
       throw Error(workMessage(name, work))

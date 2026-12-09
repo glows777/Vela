@@ -18,8 +18,10 @@ import { hydrateCheckout } from './hydrate.ts'
 import { checkoutAdmin } from './identity.ts'
 import { WorktreeLifecycle } from './lifecycle.ts'
 import { changedPaths } from './preflight.ts'
+import { WorktreeWatches } from './watch.ts'
 
 interface CreateOptions {
+  standalone?: boolean
   restore?: {
     id: string
     preserve: number
@@ -40,6 +42,7 @@ interface CreateOptions {
 
 /** Coordinates allocation, hydration and lifecycle operations for managed checkouts. */
 export class WorktreeManager {
+  readonly watches = new WorktreeWatches()
   readonly lifecycle: WorktreeLifecycle
   private readonly bases = new BaseResolver()
   private readonly writers = new Map<string, Promise<void>>()
@@ -168,9 +171,10 @@ export class WorktreeManager {
     })
     try {
       const notice = await this.hydrate(options, repoRoot, allocation, settings)
-      if (options.restore)
+      if (options.restore || options.standalone)
         this.db.run(
-          "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.ready',1) WHERE id=?",
+          "UPDATE worktrees SET meta_json=json_patch(coalesce(meta_json,'{}'),?) WHERE id=?",
+          JSON.stringify(options.restore ? { ready: 1 } : { standalone: 1 }),
           allocation.id,
         )
       return {

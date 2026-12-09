@@ -108,6 +108,13 @@ export function createDaemonHandlers(deps: {
     'environments.restart': (p) =>
       runtime.environments.restart(p.name, p.options),
     'environments.catalog': () => runtime.environments.catalog(),
+    'worktrees.list': (p) => runtime.worktrees.list(p),
+    'worktrees.get': (p) => runtime.worktrees.get(p.id),
+    'worktrees.create': (p) => runtime.worktrees.create(p),
+    'worktrees.archive': (p) => runtime.worktrees.archive(p.id),
+    'worktrees.restore': (p) => runtime.worktrees.restore(p.id),
+    'worktrees.remove': (p) => runtime.worktrees.remove(p.id, p.options),
+    'worktrees.status': (p) => runtime.worktrees.status(p.id),
     'projects.list': (p) => runtime.projects.list(p),
     'projects.get': (p) => runtime.projects.get(p.id),
     'projects.ensureHub': (p) => runtime.projects.ensureHub(p.id),
