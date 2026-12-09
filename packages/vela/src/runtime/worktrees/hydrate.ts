@@ -20,8 +20,7 @@ import { promisify } from 'node:util'
 import type { WorktreeHydration } from '../../shared/execution.ts'
 
 const exec = promisify(execFile)
-const byteLimit = 2 * 1024 ** 3
-const fileLimit = 50_000
+const defaultLimits = { bytes: 2 * 1024 ** 3, files: 50_000 }
 
 function relativeEntry(path: string) {
   if (
@@ -150,20 +149,23 @@ export async function hydrateCheckout(
   checkout: string,
   shared: readonly string[],
   setup?: { admin: string; script: string },
+  limits = defaultLimits,
 ): Promise<WorktreeHydration> {
   await canonical(repo)
   await canonical(checkout)
   const include = join(repo, '.worktreeinclude')
-  const privateRoots: string[] = []
+  const includes: string[] = []
   if (!(await absent(include))) {
     await canonical(include)
     if (!(await lstat(include)).isFile())
       throw Error('Expected a regular .worktreeinclude file')
     for (const line of (await readFile(include, 'utf8')).split(/\r?\n/)) {
-      if (line) privateRoots.push(relativeEntry(line))
+      if (!line.trim() || line.trimStart().startsWith('#')) continue
+      includes.push(relativeEntry(line.replace(/\/+$/, '')))
     }
   }
-  const roots = [...privateRoots, ...shared.map(relativeEntry)].sort()
+  const roots = [...includes, ...shared.map(relativeEntry)].sort()
+  const present = new Set<string>()
   const seen = new Set<string>()
   for (const entry of roots) {
     const parts = entry.split('/')
@@ -171,13 +173,17 @@ export async function hydrateCheckout(
       throw Error(`Overlapping worktree entry: ${entry}`)
     seen.add(entry)
     const source = join(repo, entry)
+    if (await absent(source)) continue
     await canonical(source)
     if (checkout === source || checkout.startsWith(`${source}${sep}`))
       throw Error(`Worktree entry contains the new checkout: ${entry}`)
     await ignoredRoot(repo, entry)
     if (!(await absent(join(checkout, entry))))
       throw Error(`Worktree destination exists: ${entry}`)
+    present.add(entry)
   }
+  const privateRoots = includes.filter((entry) => present.has(entry))
+  const sharedRoots = shared.filter((entry) => present.has(entry))
   const files = new Map<string, number>()
   const directories: string[] = []
   let total = 0
@@ -193,12 +199,14 @@ export async function hydrateCheckout(
         throw Error(`Expected a regular worktree file: ${entry}`)
       total += info.size
       files.set(entry, info.size)
-      if (total > byteLimit || files.size > fileLimit)
-        throw Error('Worktree hydration exceeds 2 GiB or 50,000 files')
+      if (total > limits.bytes)
+        throw Error(`Worktree hydration exceeds ${limits.bytes} bytes`)
+      if (files.size > limits.files)
+        throw Error(`Worktree hydration exceeds ${limits.files} files`)
     }
   }
   for (const entry of privateRoots) await scan(entry)
-  for (const entry of shared)
+  for (const entry of sharedRoots)
     if (!(await lstat(join(repo, entry))).isDirectory())
       throw Error(`Shared path must be a directory: ${entry}`)
   for (const entry of directories) await directory(join(checkout, entry))
@@ -228,7 +236,7 @@ export async function hydrateCheckout(
     }
   }
   const registeredLinks: WorktreeHydration['registeredLinks'] = []
-  for (const entry of shared) {
+  for (const entry of sharedRoots) {
     const target = join(repo, entry)
     const path = join(checkout, entry)
     await directory(dirname(path))

@@ -7,7 +7,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   truncateSync,
   unlinkSync,
@@ -21,6 +20,7 @@ import { saveTrust } from '../../../src/db/trust.ts'
 import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
 import { resolveRuntimeMemoryStores } from '../../../src/driver/runtime-resources.ts'
 import { MemoryRegistry } from '../../../src/runtime/memory/index.ts'
+import { hydrateCheckout } from '../../../src/runtime/worktrees/hydrate.ts'
 import { WorktreeManager } from '../../../src/runtime/worktrees/manager.ts'
 import { createRuntime } from '../../../src/runtime-sdk.ts'
 
@@ -128,18 +128,36 @@ test('reports changed registered links even when ignored and preserves the main 
   expect(readFileSync(join(repo, 'node_modules/sentinel'), 'utf8')).toBe('main')
 })
 
-test('rejects a private include with more than 50,000 files', async () => {
+test('enforces the private file-count limit before copying', async () => {
+  const child = await create()
   mkdirSync(join(repo, 'private'))
   writeFileSync(join(repo, '.worktreeinclude'), 'private\n')
-  try {
-    for (let i = 0; i <= 50_000; i++)
-      writeFileSync(join(repo, 'private', String(i)), '')
-    await expect(create()).rejects.toThrow('50,000 files')
-  } finally {
-    // This large fixture needs the test's own timeout for teardown as well as setup.
-    rmSync(join(repo, 'private'), { recursive: true, force: true })
-  }
-}, 90_000)
+  for (let i = 0; i < 11; i++)
+    writeFileSync(join(repo, 'private', String(i)), '')
+  await expect(
+    hydrateCheckout(repo, child.path, [], undefined, {
+      files: 10,
+      bytes: 1024,
+    }),
+  ).rejects.toThrow('10 files')
+  expect(existsSync(join(child.path, 'private'))).toBe(false)
+})
+
+test('skips absent optional entries and accepts comment lines, blank lines and directory suffixes', async () => {
+  configure({ sharedDirectories: ['node_modules'] })
+  mkdirSync(join(repo, 'private'))
+  writeFileSync(join(repo, 'private/value'), 'copied')
+  writeFileSync(
+    join(repo, '.worktreeinclude'),
+    '  # optional files\r\n  \r\n.env.local\r\nprivate/\r\n',
+  )
+  const child = await create()
+  expect(readFileSync(join(child.path, 'private/value'), 'utf8')).toBe('copied')
+  expect(existsSync(join(child.path, '.env.local'))).toBe(false)
+  expect(existsSync(join(child.path, 'node_modules'))).toBe(false)
+  writeFileSync(join(repo, '.worktreeinclude'), 'missing/\nmissing/nested\n')
+  await expect(create()).rejects.toThrow('Overlapping')
+})
 
 test('managed sessions inherit trusted checkout resources, retain Lark ancestors and share hub memory', async () => {
   const rt = createRuntime({
@@ -284,5 +302,5 @@ test('rejects a symlink in a private tree, a tracked descendant and an oversized
   await expect(create()).rejects.toThrow('Tracked worktree entry')
   git('reset', '-q', '--', 'private/large')
   truncateSync(join(repo, 'private/large'), 2 * 1024 ** 3 + 1)
-  await expect(create()).rejects.toThrow('2 GiB')
+  await expect(create()).rejects.toThrow('2147483648 bytes')
 })
