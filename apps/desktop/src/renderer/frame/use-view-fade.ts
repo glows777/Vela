@@ -8,13 +8,13 @@ import { type RefObject, useEffect, useRef } from 'react'
 export function useViewFade(
   frame: RefObject<HTMLElement | null>,
   view: { name: string; projectId?: string; workspaceCwd?: string },
-  sessionId: string | undefined,
+  centerSessionId: string | undefined,
 ): void {
   const viewKey = [
     view.name,
     view.projectId ?? '',
     view.workspaceCwd ?? '',
-    sessionId ?? '',
+    centerSessionId ?? '',
   ].join('|')
   const shown = useRef(viewKey)
   useEffect(() => {

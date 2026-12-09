@@ -141,7 +141,7 @@ export function HeaderBar({
       )}
       {project ? (
         <>
-          {project.channel === 'local' ? (
+          {project.channel === 'local' || fullViewTitle ? (
             <span className={styles.breadcrumb}>
               · {fullViewTitle ?? 'Main session'}
             </span>

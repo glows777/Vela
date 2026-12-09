@@ -21,7 +21,6 @@ import {
 import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
-import { SessionPanel } from '../session/session-panel.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { visibleStream } from '../session/stream-state.ts'
 import { ThreadsDrawer } from '../session/threads-drawer.tsx'
@@ -57,8 +56,8 @@ const STARTER_ASKS = [
 ] as const
 
 /**
- * Local projects open into the project's Main session coordinator with inline Thread cards
- * and a right Threads drawer; Lark groups show the group timeline and open Topics full-width.
+ * Local and Lark projects both keep the Main session / group timeline in the center
+ * and open Threads / Topics inside the right Threads drawer (with optional Full view).
  */
 export function ProjectPage({
   snapshot,
@@ -465,23 +464,29 @@ export function ProjectPage({
   }
 
   const topics = projectSessions(snapshot, project)
-  const activeTopic = panel.sessionId
-    ? topics.find((s) => s.sessionId === panel.sessionId)
+  const fullViewTopic = fullViewSessionId
+    ? topics.find(
+        (s) =>
+          s.sessionId === fullViewSessionId && s.sessionId === panel.sessionId,
+      )
     : undefined
 
-  if (activeTopic) {
+  if (fullViewTopic) {
     return (
       <div className={styles.page}>
         <div className={styles.center}>
           {header}
           <main className={styles.centerBody}>
             <SessionView
-              key={activeTopic.sessionId}
+              key={fullViewTopic.sessionId}
               snapshot={snapshot}
               place={`project:${project.id}`}
-              session={activeTopic}
+              session={fullViewTopic}
               project={project}
-              onBack={() => onPanel({ open: panel.open })}
+              onBack={() => {
+                setFullViewSessionId(undefined)
+                onPanel({ open: true, sessionId: fullViewTopic.sessionId })
+              }}
               onUpdateKey={onUpdateKey}
               onNewSession={onNewSession}
               onOpenPalette={onOpenPalette}
@@ -490,15 +495,6 @@ export function ProjectPage({
             />
           </main>
         </div>
-        <SessionPanel
-          sessions={topics}
-          open={panel.open}
-          activeSessionId={activeTopic.sessionId}
-          subtitle="Each one is a topic in the group."
-          emptyCopy="No topics yet. When you start bigger work, Vela opens a topic in the group."
-          onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
-          onClose={() => onPanel({ open: false, sessionId: panel.sessionId })}
-        />
       </div>
     )
   }
@@ -583,12 +579,16 @@ export function ProjectPage({
                     <SessionCard
                       key={item.session.sessionId}
                       session={item.session}
-                      onOpen={() =>
+                      active={
+                        panel.open && panel.sessionId === item.session.sessionId
+                      }
+                      onOpen={() => {
+                        setFullViewSessionId(undefined)
                         onPanel({
-                          open: panel.open,
+                          open: true,
                           sessionId: item.session.sessionId,
                         })
-                      }
+                      }}
                     />
                   ),
                 )
@@ -646,13 +646,34 @@ export function ProjectPage({
           </div>
         </main>
       </div>
-      <SessionPanel
-        sessions={topics}
+      <ThreadsDrawer
+        snapshot={snapshot}
+        project={project}
+        threads={topics}
         open={panel.open}
-        subtitle="Each one is a topic in the group."
-        emptyCopy="No topics yet. When you start bigger work, Vela opens a topic in the group."
-        onSelect={(sessionId) => onPanel({ open: panel.open, sessionId })}
-        onClose={() => onPanel({ open: false, sessionId: panel.sessionId })}
+        activeThreadId={panel.sessionId}
+        emptyCopy="When you start bigger work, Vela opens a topic in the group."
+        onSelectThread={(sessionId) => {
+          setFullViewSessionId(undefined)
+          onPanel({ open: true, sessionId })
+        }}
+        onBackToList={() => {
+          setFullViewSessionId(undefined)
+          onPanel({ open: panel.open })
+        }}
+        onOpenFullView={(sessionId) => {
+          setFullViewSessionId(sessionId)
+          onPanel({ open: true, sessionId })
+        }}
+        onClose={() => {
+          setFullViewSessionId(undefined)
+          onPanel({ open: false, sessionId: panel.sessionId })
+        }}
+        onUpdateKey={onUpdateKey}
+        onNewSession={onNewSession}
+        onOpenPalette={onOpenPalette}
+        onOpenModelsSettings={onOpenModelsSettings}
+        onOpenLarkSettings={onOpenLarkSettings}
       />
     </div>
   )

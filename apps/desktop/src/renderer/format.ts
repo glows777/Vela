@@ -125,27 +125,6 @@ export function visibleMessages(
   )
 }
 
-export function groupSessions(sessions: Session[]) {
-  return [
-    {
-      label: 'Needs you',
-      sessions: sessions.filter((session) => session.state === 'waiting'),
-    },
-    {
-      label: 'Working',
-      sessions: sessions.filter(
-        (session) => session.state === 'running' || session.state === 'queued',
-      ),
-    },
-    {
-      label: 'Done',
-      sessions: sessions.filter(
-        (session) => session.state === 'done' || session.state === 'stopped',
-      ),
-    },
-  ].filter((group) => group.sessions.length > 0)
-}
-
 export function groupThreads(threads: readonly Session[]) {
   const active = threads
     .filter((session) => !session.archived)

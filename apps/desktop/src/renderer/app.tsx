@@ -80,12 +80,16 @@ export function App() {
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
   const appRef = useRef<HTMLDivElement>(null)
-  useViewFade(appRef, view, panel.sessionId)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [fullViewState, setFullViewState] = useState<{
     projectId: string
     sessionId: string
   }>()
+  useViewFade(
+    appRef,
+    view,
+    view.name === 'project' ? fullViewState?.sessionId : panel.sessionId,
+  )
   const [settingsRequest, setSettingsRequest] = useState<{
     section: SettingsSection
     seq: number
@@ -410,11 +414,11 @@ export function App() {
     ],
   )
 
-  const inProjectFullView = Boolean(
-    project?.channel === 'local' &&
-      inspectableSession &&
-      fullViewSessionId === inspectableSession.sessionId,
-  )
+  const fullViewSession =
+    project && fullViewSessionId && panel.sessionId === fullViewSessionId
+      ? snapshot.sessions[fullViewSessionId]
+      : undefined
+  const inProjectFullView = Boolean(fullViewSession)
 
   const hasSessionsRail = Boolean(project)
   const ready = snapshot.settings?.setup.required === false
@@ -575,13 +579,13 @@ export function App() {
                 : undefined
       }
       fullViewTitle={
-        inProjectFullView ? inspectableSession?.task || 'New thread' : undefined
+        inProjectFullView ? fullViewSession?.task || 'New thread' : undefined
       }
       waiting={waiting}
       sidebarCollapsed={sidebarCollapsed}
       isMac={isMac}
       panelOpen={hasSessionsRail ? panel.open && !inProjectFullView : undefined}
-      panelKind={project?.channel === 'local' ? 'threads' : 'sessions'}
+      panelKind="threads"
       inspectorOpen={inspectableSession ? inspectorOpen : undefined}
       workspaceSwitcher={
         view.name === 'quick'
