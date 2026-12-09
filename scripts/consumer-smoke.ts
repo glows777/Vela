@@ -186,6 +186,8 @@ const helloRuntime: LocalVelaRuntime = createRuntime({
 const helloEvents: string[] = []
 try {
   await helloRuntime.ready()
+  const installed = await helloRuntime.drivers.list()
+  if (!installed.some(d => d.id === 'vela' && d.registered) || !installed.some(d => d.id === 'codex' && d.protocol === 'acp')) throw new Error('packed driver catalog is incomplete')
   const s0 = await helloRuntime.sessions.create({ name: 'default' })
   const off = helloRuntime.events.subscribe((e: RuntimeEvent) => {
     helloEvents.push(e.type)

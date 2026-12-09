@@ -12,6 +12,7 @@ export interface VelaRuntimeEngineOptions {
   createChild?: import('./worktrees/sessions.ts').CreateChildSession
   ownerWorktreeSettings?: () => VelaSettings
   drivers?: AgentDriver[]
+  defaultDriver?: () => string
   ignoredChannels?: readonly string[]
   onRestartSession?: (sessionId: string) => Promise<void> | void
   trySteerInboxEvent?: (

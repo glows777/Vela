@@ -4,6 +4,7 @@
     abort?: ((sessionId: string) => void | Promise<void>) | undefined
     dispose?: (() => void | Promise<void>) | undefined
     readonly capabilities: AgentDriverCapabilities
+    readonly control?: { setModel?(id: string, ref: string): Promise<ModelSpec & { provider: string; ref: string; }>; setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>; fork?(id: string, entryId: string, options?: { position?: "before" | "at"; sessionId?: string; }): Promise<DriverBranchResult>; clone?(id: string, options?: { sessionId?: string; }): Promise<DriverBranchResult>; hasWorktreeWriter?(id: string): boolean; stopWorktreeWriters?(id: string): Promise<void>; closeSession?(id: string): Promise<void>; invalidateSessionResources?(id: string): void; } | undefined
     readonly name: string
     runTurn: (request: DriverTurnRequest) => Promise<DriverTurnResult>
     steer?: ((sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => boolean | Promise<boolean>) | undefined
@@ -457,6 +458,17 @@
     payload: Record<string, unknown>
     source: string
     wake: boolean
+  interface DriverInfo
+    available: boolean
+    capabilities: { steer: boolean; approval: boolean; recovery: "step" | "turn"; executionEnv: "managed" | "self"; }
+    id: string
+    protocol: "acp" | "pi-rpc" | "in-process"
+    reason?: string | undefined
+    registered: boolean
+  interface DriverModelOptions
+    models: { id: string; name: string; thinkingLevels?: string[]; }[]
+    source: "live" | "cache"
+    thinkingLevels: string[]
   interface DriverTerminalOutcome
     assistantMessageId?: string | undefined
     replyText?: string | undefined
@@ -699,6 +711,7 @@
     readonly bindings: { list(filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }): Promise<ChannelBinding[]>; get(id: string): Promise<ChannelBinding | undefined>; upsert(input: UpsertChannelBindingInput): Promise<ChannelBinding>; setEnabled(id: string, enabled: boolean): Promise<ChannelBinding | undefined>; remove(id: string): Promise<boolean>; }
     readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
+    readonly drivers: { list(): Promise<DriverInfo[]>; models(id: string, options?: { sessionId?: string; refresh?: boolean; }): Promise<DriverModelOptions>; }
     readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
     readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
     readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
@@ -1528,6 +1541,7 @@
     readonly bindings: { list(filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }): Promise<ChannelBinding[]>; get(id: string): Promise<ChannelBinding | undefined>; upsert(input: UpsertChannelBindingInput): Promise<ChannelBinding>; setEnabled(id: string, enabled: boolean): Promise<ChannelBinding | undefined>; remove(id: string): Promise<boolean>; }
     readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
     readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
+    readonly drivers: { list(): Promise<DriverInfo[]>; models(id: string, options?: { sessionId?: string; refresh?: boolean; }): Promise<DriverModelOptions>; }
     readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
     readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
     readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
@@ -1550,6 +1564,8 @@
     autoCompaction?: boolean | undefined
     baseRef?: string | undefined
     dataDir?: string | undefined
+    defaultDriver?: string | undefined
+    drivers?: Partial<Record<"claude-code" | "codex" | "pi", { command?: string; args?: string[]; env?: Record<string, string>; }>> | undefined
     enabledModels?: string[] | undefined
     environments?: Record<string, unknown> | undefined
     eventDefaultTarget?: { channel: string; chatId: string; } | undefined

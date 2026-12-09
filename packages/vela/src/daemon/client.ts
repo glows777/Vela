@@ -360,6 +360,10 @@ function createSocketRuntimeClient(
         rpc('memory.delete', { filename, projectId }),
       lint: (projectId) => rpc('memory.lint', { projectId }),
     },
+    drivers: {
+      list: () => rpc('drivers.list'),
+      models: (id, options) => rpc('drivers.models', { id, options }),
+    },
     environments: {
       list: () => rpc('environments.list'),
       save: (name, definition, options) =>

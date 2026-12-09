@@ -6,6 +6,7 @@ import {
   ChannelBindingStore,
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
+import { externalDriverLocation } from './external-driver-location.ts'
 import { clearPendingBash } from './pending-bash.ts'
 import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
@@ -18,6 +19,7 @@ import type {
   SessionKind,
   SessionRecord,
   SessionState,
+  SessionStatusInfo,
 } from './domain-types.ts'
 import { assertSafePathSegment, isOwnerLive } from './driver.ts'
 import {
@@ -26,7 +28,13 @@ import {
   unlinkOrphanedBlobPaths,
 } from './session-cleanup.ts'
 
-export type { ProjectRecord, SessionKind, SessionRecord, SessionState }
+export type {
+  ProjectRecord,
+  SessionKind,
+  SessionRecord,
+  SessionState,
+  SessionStatusInfo,
+}
 
 export interface CreateProjectInput {
   id?: string
@@ -69,20 +77,6 @@ export interface CreateSessionInput {
   thinkingLevel?: string | null
   location?: ExecutionLocation | null
   parentSessionId?: string | null
-}
-
-export interface SessionStatusInfo {
-  session: SessionRecord
-  activeRunId: string | null
-  pendingApprovals: number
-  runningJobs: number
-  usage: {
-    inputTokens: number
-    outputTokens: number
-    cacheReadTokens: number
-    cacheWriteTokens: number
-    costUsd: number
-  }
 }
 
 interface ProjectRow {
@@ -177,6 +171,7 @@ export class ProjectStore {
   constructor(
     private readonly db: VelaDatabase,
     private readonly onScheduleChanged?: () => void,
+    private readonly defaultDriver?: () => string,
   ) {}
 
   create(input: CreateProjectInput): ProjectRecord {
@@ -238,7 +233,7 @@ export class ProjectStore {
         !implicit && typeof input.hubSessionId === 'string'
           ? input.hubSessionId
           : null,
-        input.defaultDriver ?? 'vela',
+        input.defaultDriver ?? this.defaultDriver?.() ?? 'vela',
         input.defaultLocation ? JSON.stringify(input.defaultLocation) : null,
         input.defaultModel ?? null,
         input.defaultThinkingLevel ?? null,
@@ -436,7 +431,12 @@ export class SessionStoreControl {
   constructor(
     private readonly db: VelaDatabase,
     private readonly onScheduleChanged?: () => void,
+    private readonly defaultDriver?: () => string,
   ) {}
+
+  ownerDriver() {
+    return this.defaultDriver?.() ?? 'vela'
+  }
 
   create(input: CreateSessionInput = {}, worktreeId?: string): SessionRecord {
     const id = input.id ?? randomUUID()
@@ -445,7 +445,7 @@ export class SessionStoreControl {
     let inheritedLocation = input.location ?? null
     let inheritedModel = input.model ?? null
     let inheritedThinking = input.thinkingLevel ?? null
-    let driver = input.driver ?? 'vela'
+    let driver = input.driver ?? this.ownerDriver()
     if (input.projectId) {
       const project = this.db.get<Record<string, unknown>>(
         'SELECT * FROM projects WHERE id = ?',
@@ -475,6 +475,7 @@ export class SessionStoreControl {
         (project.cwd ? { environment: 'local', cwd: project.cwd } : null)
     }
 
+    externalDriverLocation(this.db, driver, input.projectId, inheritedLocation)
     return this.db.transaction(() => {
       this.db.run(
         `INSERT INTO sessions (

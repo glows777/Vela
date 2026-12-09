@@ -9,6 +9,7 @@ import {
 } from './driver.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RunEndStatus } from './events.ts'
+import { externalDriverLocation } from './external-driver-location.ts'
 import { requeueProcessingForRunInTx } from './inbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
 import { setSessionStateInTx } from './thread-updates.ts'
@@ -121,6 +122,12 @@ export async function executeRuntimeClaimedTurn(params: {
         ? claimed
         : { ...claimed, inputs: announced.inputs }
 
+    externalDriverLocation(
+      db,
+      claimed.session.driver,
+      claimed.session.projectId,
+      claimed.session.location,
+    )
     result = await driver.runTurn({
       sessionId: effectiveClaimed.session.id,
       projectId: effectiveClaimed.session.projectId,
