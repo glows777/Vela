@@ -9,6 +9,7 @@ import { getBoundChannelForSession } from './runtime/channel-binding-lookup.ts'
 import { externalDriverLocation } from './runtime/external-driver-location.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import type { CreateChildSession } from './runtime/worktrees/sessions.ts'
+import { createControlBridge } from './runtime-sdk-control-bridge.ts'
 import {
   type DriverInfo,
   type DriverModelOptions,
@@ -29,6 +30,7 @@ export function createDriverCatalog(
   let discovered = discoverDrivers(settings, hostEnv)
   let generation = 0
   let launcherConfig = JSON.stringify(settings.drivers)
+  const bridge = createControlBridge(engine, createChild)
   const builtins = new Set(
     externalDriverIds.map((id) => {
       const driver = createExternalAgentDriver(
@@ -37,6 +39,7 @@ export function createDriverCatalog(
         (channel) => ({ launch: discovered.launch(id, channel), generation }),
         createChild,
         logger,
+        bridge.open,
       )
       if (!engine.getDriver(id)) engine.registerDriver(driver)
       return driver
@@ -51,7 +54,11 @@ export function createDriverCatalog(
     async dispose() {
       lifetime.abort()
       cache.clear()
-      await Promise.all([...builtins].map((driver) => driver.dispose?.()))
+      try {
+        await Promise.all([...builtins].map((driver) => driver.dispose?.()))
+      } finally {
+        await bridge.dispose()
+      }
     },
     reload(next: VelaSettings) {
       discovered = discoverDrivers(next, hostEnv)
