@@ -37,8 +37,10 @@ export function windowMaterialOptions(theme: ResolvedTheme) {
 export function applyWindowTheme(
   windows: readonly BrowserWindow[],
   preferred: ThemePreference,
+  { syncThemeSource = true }: { syncThemeSource?: boolean } = {},
 ): void {
   if (isMac) {
+    if (!syncThemeSource) return
     const source =
       preferred === 'dark'
         ? 'dark'

@@ -177,7 +177,7 @@ void app.whenReady().then(async () => {
   nativeTheme.on('updated', () => {
     const preferred = loadPreferences(hostController?.userDataDir).theme
     const windows = BrowserWindow.getAllWindows()
-    applyWindowTheme(windows, preferred)
+    applyWindowTheme(windows, preferred, { syncThemeSource: false })
     for (const window of windows) {
       if (window.isDestroyed()) continue
       window.webContents.send(EVENT, { type: 'system_theme_changed' })
