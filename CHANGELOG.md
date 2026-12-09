@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-09
+
 ### Changed
 
 - Desktop now has independently versioned macOS and Linux downloads. Core, CLI, and Desktop each have their own CI workflow.
