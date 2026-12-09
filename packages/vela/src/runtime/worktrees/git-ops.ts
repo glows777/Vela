@@ -1,6 +1,6 @@
 import type { ExecutionEnv } from '../../shared/execution.ts'
 
-async function runGit(env: ExecutionEnv, cwd: string, args: string[]) {
+export async function runGit(env: ExecutionEnv, cwd: string, args: string[]) {
   let stdout = ''
   let stderr = ''
   const result = await env.exec(
@@ -58,6 +58,54 @@ export async function localBranchExists(
   if (result.code !== 0)
     throw Error(`Cannot inspect branch ${branch}: ${result.stderr.trim()}`)
   return true
+}
+
+export async function verifiedMergedTip(
+  env: ExecutionEnv,
+  repo: string,
+  base: string,
+  head: string,
+) {
+  const short = base.replace(/^refs\/remotes\//, '')
+  const remote = (await git(env, repo, 'remote'))
+    .split('\n')
+    .filter((name) => name && short.startsWith(`${name}/`))
+    .sort((a, b) => b.length - a.length)[0]
+  if (!remote) return false
+  // Fetch the particular branch. A stale tracking ref left behind by a deleted remote branch is insufficient.
+  const source = `refs/heads/${short.slice(remote.length + 1)}`
+  const target = `refs/remotes/${short}`
+  const fetched = await runGit(env, repo, [
+    'fetch',
+    '--no-tags',
+    '--',
+    remote,
+    `+${source}:${target}`,
+  ])
+  if (fetched.code !== 0) return false
+  const tip = await git(
+    env,
+    repo,
+    'rev-parse',
+    '--verify',
+    `${target}^{commit}`,
+  )
+  if (
+    (await runGit(env, repo, ['merge-base', '--is-ancestor', head, tip]))
+      .code === 0
+  )
+    return true
+  const merged = await runGit(env, repo, [
+    'merge-tree',
+    '--write-tree',
+    tip,
+    head,
+  ])
+  return (
+    merged.code === 0 &&
+    merged.stdout.trim() ===
+      (await git(env, repo, 'rev-parse', `${tip}^{tree}`))
+  )
 }
 
 export class BaseResolver {

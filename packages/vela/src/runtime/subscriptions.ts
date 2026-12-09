@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import { enqueueInboxEvent } from './inbox.ts'
+import { checkPrOwner } from './pr-ownership.ts'
 
 export interface SubscriptionRecord {
   id: string
@@ -56,14 +57,44 @@ export class SubscriptionManager {
     const id = input.id ?? randomUUID()
     const now = new Date().toISOString()
     return this.db.transaction(() => {
+      const session = this.db.get<{
+        project_id: string | null
+        archived: number
+        worktree_id: string | null
+      }>(
+        'SELECT project_id,archived,worktree_id FROM sessions WHERE id=?',
+        input.sessionId,
+      )
+      const projectId = session?.project_id ?? null
+      const url =
+        input.source === 'github' &&
+        session &&
+        !session.archived &&
+        checkPrOwner(this.db, input.sessionId, projectId, input.eventKey)
+      if (url && session.worktree_id)
+        this.db.run(
+          'UPDATE worktrees SET linked_pr_url=? WHERE id=?',
+          url,
+          session.worktree_id,
+        )
+      const key = url ? input.eventKey.toLowerCase() : input.eventKey
+      if (url) {
+        const existing = this.db.get<SubscriptionRow>(
+          'SELECT * FROM subscriptions WHERE session_id=? AND source=? AND event_key=? COLLATE NOCASE',
+          input.sessionId,
+          input.source,
+          key,
+        )
+        if (existing) return rowToSubscription(existing)
+      }
       this.db.run(
         `INSERT OR IGNORE INTO subscriptions (
            id, source, event_key, project_id, session_id, creator_id, creator_name, created_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.source,
-        input.eventKey,
-        input.projectId ?? null,
+        key,
+        projectId,
         input.sessionId,
         input.creatorId ?? null,
         input.creatorName ?? null,
@@ -72,7 +103,7 @@ export class SubscriptionManager {
       const row = this.db.get<Record<string, unknown>>(
         `SELECT * FROM subscriptions WHERE source = ? AND event_key = ? AND session_id = ? LIMIT 1`,
         input.source,
-        input.eventKey,
+        key,
         input.sessionId,
       ) as SubscriptionRow | undefined
       if (!row) {

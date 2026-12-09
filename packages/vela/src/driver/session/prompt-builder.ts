@@ -25,8 +25,16 @@ export function createSessionPrompt(
   isLocalFor: (id: string) => boolean = () => true,
   osFor: (id: string) => string | undefined = () => undefined,
   dateFor: (id: string) => string | undefined = () => undefined,
+  managed = false,
 ): SystemPromptBuilder {
   const renderDocs = docs(resolveDocs(docsPaths))
+  function displayPath(id: string, path: string) {
+    const prefix = `${cwdFor(id).replaceAll('\\', '/').replace(/\/$/, '')}/`
+    const normalized = path.replaceAll('\\', '/')
+    return normalized.startsWith(prefix)
+      ? `./${normalized.slice(prefix.length)}`
+      : path
+  }
   return new SystemPromptBuilder({
     hasReplacement: (ctx) => resource(ctx.sessionId).systemPrompt !== undefined,
     sections: [
@@ -50,19 +58,32 @@ export function createSessionPrompt(
       {
         name: 'project_context',
         render: (ctx) =>
-          projectContext(resource(ctx.sessionId).contextFiles)(ctx),
+          projectContext(
+            managed
+              ? resource(ctx.sessionId).contextFiles.map((file) => ({
+                  ...file,
+                  path: displayPath(ctx.sessionId, file.path),
+                }))
+              : resource(ctx.sessionId).contextFiles,
+          )(ctx),
       },
       {
         name: 'skills',
         render: (ctx) =>
           formatSkillsForPrompt(
-            resource(ctx.sessionId).skills,
+            managed
+              ? resource(ctx.sessionId).skills.map((skill) => ({
+                  ...skill,
+                  filePath: displayPath(ctx.sessionId, skill.filePath),
+                }))
+              : resource(ctx.sessionId).skills,
             (ctx.activeTools ?? []).map((tool) => tool.name),
           ),
       },
       {
         name: 'cwd',
-        render: (ctx) => workingDirectory(cwdFor(ctx.sessionId))(ctx),
+        render: (ctx) =>
+          managed ? null : workingDirectory(cwdFor(ctx.sessionId))(ctx),
       },
       {
         name: 'env',

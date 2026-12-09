@@ -10,6 +10,7 @@ import type {
 } from './channels.ts'
 import type {
   ChannelBindingStore,
+  CreateSessionInput,
   ProjectStore,
   SessionRecord,
   SessionStoreControl,
@@ -127,14 +128,21 @@ export function getActiveHubSession(
   return existingHub ? sessions.get(existingHub.id) : undefined
 }
 
-function resolveChannelTargetInDb(params: {
+type ChannelTarget = { binding: ChannelBinding; session: SessionRecord }
+const pendingTopics = new WeakMap<
+  VelaDatabase,
+  Map<string, Promise<ChannelTarget | undefined>>
+>()
+
+async function resolveChannelTargetInDb(params: {
   db: VelaDatabase
   projects: ProjectStore
   sessions: SessionStoreControl
   bindings: ChannelBindingStore
   msg: ChannelInboundMessage
   allowCreateTopic?: boolean
-}): { binding: ChannelBinding; session: SessionRecord } | undefined {
+  createChild?: import('./worktrees/sessions.ts').CreateChildSession
+}): Promise<ChannelTarget | undefined> {
   const {
     db,
     projects,
@@ -209,22 +217,49 @@ function resolveChannelTargetInDb(params: {
   if (!msg.threadId || !allowCreateTopic) return undefined
   const root = bindings.findByExternal(msg.channel, msg.externalChatId)
   if (!root?.enabled || !root.projectId) return undefined
-  const topicSession = sessions.create({
+  const key = JSON.stringify([msg.channel, msg.externalChatId, msg.threadId])
+  let pending = pendingTopics.get(db)
+  if (!pending) {
+    pending = new Map()
+    pendingTopics.set(db, pending)
+  }
+  const other = pending.get(key)
+  if (other) return other
+  const input: CreateSessionInput = {
     projectId: root.projectId,
     kind: 'topic',
     name: (msg.rawText ?? msg.text).trim().slice(0, 60) || 'Topic',
-  })
-  const topicBinding = bindings.upsert({
-    channel: msg.channel,
-    externalId: msg.externalChatId,
-    threadId: msg.threadId,
-    kind: 'group',
-    projectId: root.projectId,
-    sessionId: topicSession.id,
-    enabled: true,
-    ...(msg.threadRootId ? { config: { rootId: msg.threadRootId } } : {}),
-  })
-  return { binding: topicBinding, session: topicSession }
+  }
+  const publish = (child: CreateSessionInput, worktreeId?: string) =>
+    db.transaction(() => {
+      if (
+        bindings.findByExternal(msg.channel, msg.externalChatId, msg.threadId)
+      )
+        throw Error(
+          'Topic binding was created concurrently; retry this delivery',
+        )
+      const topicSession = sessions.create(child, worktreeId)
+      const topicBinding = bindings.upsert({
+        channel: msg.channel,
+        externalId: msg.externalChatId,
+        threadId: msg.threadId,
+        kind: 'group',
+        projectId: root.projectId,
+        sessionId: topicSession.id,
+        enabled: true,
+        ...(msg.threadRootId ? { config: { rootId: msg.threadRootId } } : {}),
+      })
+      return { binding: topicBinding, session: topicSession }
+    })
+  const task = params.createChild
+    ? params.createChild(input, publish)
+    : Promise.resolve(publish(input))
+  pending.set(key, task)
+  try {
+    return await task
+  } finally {
+    pending.delete(key)
+  }
 }
 
 function getOrCreateHubSession(
@@ -291,6 +326,7 @@ export async function ingestChannelMessageInRuntime(params: {
   bindings: ChannelBindingStore
   eventBus?: RuntimeEventBus
   inFlightDeliveries?: Set<string>
+  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   adapter: ChannelAdapter
   msg: ChannelInboundMessage
   executeShortcut: (input: {
@@ -337,7 +373,7 @@ export async function ingestChannelMessageInRuntime(params: {
     const shortcut =
       msg.passive === true ? undefined : parseControlShortcut(shortcutSource)
     if (shortcut) {
-      const resolved = resolveChannelTargetInDb({
+      const resolved = await resolveChannelTargetInDb({
         db,
         projects,
         sessions,
@@ -404,7 +440,8 @@ export async function ingestChannelMessageInRuntime(params: {
       }
     }
 
-    const resolved = resolveChannelTargetInDb({
+    const resolved = await resolveChannelTargetInDb({
+      createChild: params.createChild,
       db,
       projects,
       sessions,

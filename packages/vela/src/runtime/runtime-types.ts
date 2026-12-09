@@ -8,6 +8,8 @@ export interface VelaRuntimeEngineOptions {
   db: VelaDatabase
   agentDir: string
   environments?: EnvironmentRegistry
+  ensureWorktreeWake?: (id: string) => Promise<void>
+  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   ownerWorktreeSettings?: () => VelaSettings
   drivers?: AgentDriver[]
   ignoredChannels?: readonly string[]

@@ -136,7 +136,12 @@ export function createDaemonHandlers(deps: {
           prevOwner.configuredSessions.delete(p.id)
           sessionOverrideOwners.delete(p.id)
         }
-        return runtime.sessions.delete(p.id)
+        if (
+          p.options?.force !== undefined &&
+          typeof p.options.force !== 'boolean'
+        )
+          throw Error('force must be a boolean')
+        return runtime.sessions.delete(p.id, p.options)
       }),
     'sessions.reset': (p) => runtime.sessions.reset(p.id),
     'sessions.status': (p) => runtime.sessions.status(p.id),

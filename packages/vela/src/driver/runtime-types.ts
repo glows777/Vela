@@ -190,6 +190,7 @@ export interface RuntimeReloadableConfig {
 }
 
 export interface VelaAgentDriverOptions {
+  createChild?: import('../runtime/worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   agentDir: string
   blobs: BlobStore

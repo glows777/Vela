@@ -217,6 +217,7 @@ async function steerInboxEventInRuntime(params: {
 }
 
 export function createChannelAdapterContext(params: {
+  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: import('./blobs.ts').BlobStore
   projects: ProjectStore
@@ -263,6 +264,7 @@ export function createChannelAdapterContext(params: {
       bindings: params.bindings,
       eventBus: params.eventBus,
       inFlightDeliveries: params.inFlightDeliveries,
+      createChild: params.createChild,
       adapter: params.adapter,
       msg: message,
       executeShortcut: params.executeShortcut,

@@ -120,6 +120,8 @@ export interface RuntimeControlHandle {
     text: string,
     images?: Array<{ data: string; mimeType: string }>,
   ): boolean
+  hasWorktreeWriter(id: string): boolean
+  stopWorktreeWriters(id: string): Promise<void>
   closeSession(sessionId: string): Promise<void>
 }
 
@@ -754,6 +756,18 @@ export function createRuntimeControl(
       return true
     },
 
+    hasWorktreeWriter(id) {
+      return state.activeBash.has(id)
+    },
+    async stopWorktreeWriters(id) {
+      state.activeBash.get(id)?.abort()
+      const deadline = Date.now() + 5000
+      while (state.activeBash.has(id) && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      if (state.activeBash.has(id))
+        throw Error(`Cannot confirm foreground shell exit for ${id}`)
+      await state.sessionBackgrounds.get(id)?.stopAll()
+    },
     async closeSession(sessionId: string): Promise<void> {
       const cachedRunner = state.sessionRunners.get(sessionId)
       if (cachedRunner) {
