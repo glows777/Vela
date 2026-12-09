@@ -206,6 +206,11 @@ export {
   type UpsertChannelBindingInput,
   type WebhookReceiverConfig,
 } from './runtime/index.ts'
+export type {
+  CreateWorktreeInput,
+  WorktreeRecord,
+  WorktreeStatus,
+} from './runtime/worktrees/types.ts'
 export {
   type CreateRuntimeOptions,
   createRuntime,

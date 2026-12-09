@@ -488,7 +488,9 @@ try {
   })
   const ipcClient = await connectRuntime({ agentDir: ipcAgentDir })
   try {
+    assert.deepEqual(await ipcClient.worktrees.list(), [])
     const sess = await ipcClient.sessions.create({ name: 'ipc-smoke' })
+    assert.equal(sess.worktreeId, null)
     await ipcClient.prompt(sess.id, { text: 'hi ipc' })
     await ipcClient.waitForIdle(sess.id)
     const msgPage = await ipcClient.sessions.messages({ sessionId: sess.id })
@@ -509,6 +511,7 @@ const runtimeOpts: CreateRuntimeOptions = {
 }
 const rt: LocalVelaRuntime = createRuntime(runtimeOpts)
 try {
+  assert.equal(await rt.worktrees.get('unknown'), undefined)
   const rtSession = await rt.sessions.create({ name: 'smoke' })
   await rt.prompt(rtSession.id, { text: 'hello runtime' })
   await rt.waitForIdle(rtSession.id)

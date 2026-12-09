@@ -103,6 +103,7 @@ interface ProjectRow {
 }
 
 interface SessionRow {
+  worktree_id: string | null
   id: string
   project_id: string | null
   kind: string
@@ -151,6 +152,7 @@ function rowToSession(row: SessionRow): SessionRecord {
   return {
     id: row.id,
     projectId: row.project_id,
+    worktreeId: row.worktree_id,
     kind: row.kind as SessionKind,
     driver: row.driver,
     externalSessionId: row.external_session_id,

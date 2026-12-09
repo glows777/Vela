@@ -1,6 +1,8 @@
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import { WorktreeSessions } from './runtime/worktrees/sessions.ts'
+import { worktreeControl } from './runtime-sdk-worktrees.ts'
+import type { ExecutionLocation } from './shared/execution.ts'
 import type { VelaLogger } from './shared/logger.ts'
 
 export function createWorktreeSessionControl(
@@ -13,17 +15,18 @@ export function createWorktreeSessionControl(
   },
   logger: VelaLogger,
 ) {
+  const resolveEnv = async (sessionId: string, location: ExecutionLocation) => {
+    if (location.environment === 'local')
+      return createLocalExecutionEnv({ cwd: location.cwd })
+    const env = await engine.environments.resolve({ sessionId, location })
+    if (!env)
+      throw Error(`Unavailable worktree environment ${location.environment}`)
+    return env
+  }
   const sessions = new WorktreeSessions(
     engine.db,
     engine.worktrees,
-    async (sessionId, location) => {
-      if (location.environment === 'local')
-        return createLocalExecutionEnv({ cwd: location.cwd })
-      const env = await engine.environments.resolve({ sessionId, location })
-      if (!env)
-        throw Error(`Unavailable worktree environment ${location.environment}`)
-      return env
-    },
+    resolveEnv,
     engine.sessions,
     {
       admission: engine.admission,
@@ -44,12 +47,18 @@ export function createWorktreeSessionControl(
   )
   return {
     sessions,
+    worktrees: worktreeControl(
+      engine.db,
+      engine.worktrees,
+      sessions,
+      resolveEnv,
+    ),
     async removeProject(id: string, options?: { deleteSessions?: boolean }) {
       const children = engine.sessions.list({
         projectId: id,
         includeArchived: true,
       })
-      await sessions.prepareProjectRemoval(id, options?.deleteSessions === true)
+      await sessions.prepareProjectRemoval(id)
       if (options?.deleteSessions)
         for (const child of children)
           await engine.stopSession(child.id, 'project_removed').catch(() => {})

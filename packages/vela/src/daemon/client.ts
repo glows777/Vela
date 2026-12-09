@@ -369,6 +369,15 @@ function createSocketRuntimeClient(
         rpc('environments.restart', { name, options }),
       catalog: () => rpc('environments.catalog'),
     },
+    worktrees: {
+      list: (opts) => rpc('worktrees.list', opts),
+      get: (id) => rpc('worktrees.get', { id }),
+      create: (input) => rpc('worktrees.create', input),
+      archive: (id) => rpc('worktrees.archive', { id }),
+      restore: (id) => rpc('worktrees.restore', { id }),
+      remove: (id, options) => rpc('worktrees.remove', { id, options }),
+      status: (id) => rpc('worktrees.status', { id }),
+    },
     projects: {
       getInstructions: (id) => rpc('projects.getInstructions', { id }),
       saveInstructions: (id, content) =>

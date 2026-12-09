@@ -274,7 +274,7 @@ test('ensureDaemonRunning auto-restarts on version mismatch and serializes concu
 
   const oldHandle = await startDaemonServer({
     agentDir,
-    protocolVersion: 4,
+    protocolVersion: 5,
     registerSignalHandlers: false,
   })
   const oldPid = oldHandle.hello.pid
@@ -285,7 +285,7 @@ test('ensureDaemonRunning auto-restarts on version mismatch and serializes concu
   await expect(ensureDaemonRunning({ agentDir }, false)).rejects.toThrow(
     'Update your client',
   )
-  expect((await getDaemonStatus({ agentDir })).protocolVersion).toBe(4)
+  expect((await getDaemonStatus({ agentDir })).protocolVersion).toBe(5)
 
   // Spawn 3 concurrent connect/ensure calls expecting a fresh daemon with real appVersion
   const [h1, h2, h3] = await Promise.all([
@@ -294,7 +294,7 @@ test('ensureDaemonRunning auto-restarts on version mismatch and serializes concu
     ensureDaemonRunning({ agentDir }),
   ])
   expect(h1.protocolVersion).toBe(DAEMON_PROTOCOL_VERSION)
-  expect(h1.protocolVersion).toBe(5)
+  expect(h1.protocolVersion).toBe(6)
   expect(h1.agentDir).toBe(oldHandle.hello.agentDir)
   expect(h1.socketPath).toBe(oldHandle.hello.socketPath)
   expect(h1.pid).not.toBe(oldPid)
