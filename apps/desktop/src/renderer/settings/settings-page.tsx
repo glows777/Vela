@@ -61,7 +61,7 @@ export function SettingsPage({
               </button>
             ))}
           </nav>
-          <section className={styles.panel}>
+          <section key={section} className={styles.panel}>
             {section === 'lark' ? (
               <Lark settings={settings.lark} />
             ) : section === 'models' ? (

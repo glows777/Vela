@@ -286,7 +286,16 @@ export function Sidebar({
     if (action === 'open') onOpenStandaloneSession(session)
     else if (action === 'rename') setRenamingSession(session)
     else if (action === 'copy-title') void vela.copyMessageCode(title)
-    else if (action === 'delete') setConfirmDeleteSession({ session, trigger })
+    else if (action === 'delete') {
+      const isEmptyUnnamed = !session.task?.trim() && session.state === 'done'
+      if (isEmptyUnnamed) {
+        void deleteSession(session.sessionId).then((deleted) => {
+          if (deleted) onSessionDeleted?.(session.sessionId)
+        })
+      } else {
+        setConfirmDeleteSession({ session, trigger })
+      }
+    }
   }
 
   const handleProjectContextMenu = async (
@@ -531,18 +540,21 @@ export function Sidebar({
                         <button
                           type="button"
                           className={styles.chevronBtn}
+                          disabled={ws.sessions.length === 0}
                           aria-label={
                             expanded
                               ? `Collapse ${ws.name}`
                               : `Expand ${ws.name}`
                           }
-                          aria-expanded={expanded}
+                          aria-expanded={
+                            ws.sessions.length > 0 ? expanded : undefined
+                          }
                           onClick={() => toggleGroup(wsKey)}
                         >
                           <ChevronRight
                             size={12}
                             className={styles.chevron}
-                            data-open={expanded}
+                            data-open={ws.sessions.length > 0 && expanded}
                             aria-hidden="true"
                           />
                         </button>
@@ -588,6 +600,7 @@ export function Sidebar({
                               <button
                                 type="button"
                                 className={styles.treeRow}
+                                title={session.task || 'New session'}
                                 aria-current={isCurrent ? 'page' : undefined}
                                 onClick={() => onOpenStandaloneSession(session)}
                                 onContextMenu={(event) => {

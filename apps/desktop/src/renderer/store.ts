@@ -362,10 +362,19 @@ export async function saveModel(input: ModelSetup): Promise<SettingsState> {
 export async function savePreferences(
   input: Partial<DesktopPreferences>,
 ): Promise<SettingsState> {
-  const settings = await vela.savePreferences(input)
-  publish({ settings })
-  if (input.pinnedWorkspaces !== undefined) await refresh()
-  return settings
+  const prev = snapshot.settings
+  if (prev) {
+    publish({ settings: { ...prev, ...input } })
+  }
+  try {
+    const settings = await vela.savePreferences(input)
+    publish({ settings })
+    if (input.pinnedWorkspaces !== undefined) await refresh()
+    return settings
+  } catch (cause) {
+    if (prev) publish({ settings: prev })
+    throw cause
+  }
 }
 export async function pinWorkspace(cwd: string): Promise<string> {
   const res = await vela.pinWorkspace(cwd)
@@ -418,15 +427,28 @@ export async function updateProjectSettings(
 }
 
 export async function removeProject(projectId: string): Promise<boolean> {
+  const prevProjects = snapshot.projects
+  const prevSessions = snapshot.sessions
+  const prevMessages = snapshot.messages
+  publish(
+    removeProjectSnapshotState(snapshot, projectId, clearLocalSessionState),
+  )
   try {
     const removed = await vela.removeProject({ projectId })
-    if (removed) {
-      publish(
-        removeProjectSnapshotState(snapshot, projectId, clearLocalSessionState),
-      )
+    if (!removed) {
+      publish({
+        projects: prevProjects,
+        sessions: prevSessions,
+        messages: prevMessages,
+      })
     }
     return removed
   } catch (cause) {
+    publish({
+      projects: prevProjects,
+      sessions: prevSessions,
+      messages: prevMessages,
+    })
     pageError()(errorMessage(cause))
     return false
   }
@@ -463,33 +485,62 @@ export async function renameSession(
   sessionId: string,
   name: string,
 ): Promise<Session | undefined> {
-  const renamed = await vela.renameSession({ sessionId, name })
-  if (renamed) mergeSessions([renamed])
-  return renamed
+  const prev = snapshot.sessions[sessionId]
+  if (prev) {
+    mergeSessions([{ ...prev, task: name }])
+  }
+  try {
+    const renamed = await vela.renameSession({ sessionId, name })
+    if (renamed) mergeSessions([renamed])
+    return renamed
+  } catch (cause) {
+    if (prev) mergeSessions([prev])
+    throw cause
+  }
 }
 
 export async function setSessionArchived(
   sessionId: string,
   archived: boolean,
 ): Promise<Session | undefined> {
-  const updated = await vela.setSessionArchived({ sessionId, archived })
-  if (updated) mergeSessions([updated])
-  return updated
+  const prev = snapshot.sessions[sessionId]
+  if (prev) {
+    mergeSessions([{ ...prev, archived }])
+  }
+  try {
+    const updated = await vela.setSessionArchived({ sessionId, archived })
+    if (updated) mergeSessions([updated])
+    return updated
+  } catch (cause) {
+    if (prev) mergeSessions([prev])
+    throw cause
+  }
 }
 
 export async function deleteSession(
   sessionId: string,
   report = pageError(),
 ): Promise<boolean> {
+  const prevSessions = snapshot.sessions
+  const prevMessages = snapshot.messages
+  const hadSession = Boolean(prevSessions[sessionId])
+  if (hadSession) {
+    publish(deleteSessionSnapshotState(snapshot, sessionId))
+  }
   try {
     const deleted = await vela.deleteSession({ sessionId })
     if (deleted) {
       clearLocalSessionState(sessionId)
       publish(deleteSessionSnapshotState(snapshot, sessionId))
       report('')
+    } else if (hadSession) {
+      publish({ sessions: prevSessions, messages: prevMessages })
     }
     return deleted
   } catch (cause) {
+    if (hadSession) {
+      publish({ sessions: prevSessions, messages: prevMessages })
+    }
     report(errorMessage(cause))
     return false
   }

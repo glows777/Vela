@@ -31,3 +31,29 @@
 .conversation > :global([data-streaming="true"]) {
   animation: vela-message-in 240ms var(--vela-ease-standard);
 }
+
+.wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.jumpBottom {
+  position: absolute;
+  bottom: var(--vela-space-3);
+  left: 50%;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vela-space-1);
+  padding: var(--vela-space-1) var(--vela-space-3);
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-paper);
+  color: var(--vela-ink);
+  font-size: var(--vela-text-xs);
+  box-shadow: var(--vela-dialog-shadow);
+  translate: -50% 0;
+}

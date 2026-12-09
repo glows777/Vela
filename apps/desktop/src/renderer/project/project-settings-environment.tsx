@@ -87,7 +87,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
     for (const env of environments) {
       if (!env.definition || seen.has(env.name)) continue
       seen.add(env.name)
-      opts.push({ value: env.name, label: `Docker · environments.${env.name}` })
+      opts.push({ value: env.name, label: `Docker · ${env.name}` })
     }
     if (currentEnvName !== 'local' && !seen.has(currentEnvName)) {
       opts.push({
@@ -123,6 +123,12 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
       ...selectedDef,
       [kind]: toggleList(selectedDef[kind] ?? [], item),
     }
+    const prevEnvs = environments
+    setEnvironments((cur) =>
+      cur.map((env) =>
+        env.name === selectedEnv.name ? { ...env, definition: nextDef } : env,
+      ),
+    )
     setPending(true)
     setSavedNotice('')
     setError('')
@@ -132,6 +138,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
       await loadData()
       setSavedNotice('✓ Saved')
     } catch (cause) {
+      setEnvironments(prevEnvs)
       const msg = errorMessage(cause)
       setError(msg)
       if (isForceRetryableError(msg)) {
@@ -226,7 +233,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
               <span className={styles.rowTitle}>Environment</span>
               <span className={styles.rowSub}>
                 {project.channel === 'local'
-                  ? 'Host loop or Docker sandbox (environments.<name>)'
+                  ? 'Run directly on this computer or inside a Docker sandbox'
                   : 'Configured via daemon host settings for Lark groups'}
               </span>
             </div>
@@ -271,99 +278,102 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
         </div>
       </div>
 
-      <div>
-        <div className={styles.groupLabel}>
-          Allowed Skills (mounted :ro at /vela/skills/&lt;name&gt;)
-        </div>
-        <div className={styles.card}>
-          {currentEnvName === 'local' ? (
-            <p className={styles.emptyCopy}>
-              Host Local runs inherit all enabled host skills directly. Switch
-              to a Docker environment above to customize per-container `:ro`
-              mounts.
-            </p>
-          ) : !selectedDef ? (
-            <p className={styles.emptyCopy}>
-              {loading
-                ? 'Loading host skills…'
-                : 'Selected environment definition could not be loaded.'}
-            </p>
-          ) : skills.length === 0 ? (
-            <p className={styles.emptyCopy}>No host skills found.</p>
-          ) : (
-            <div className={styles.cardBody}>
-              <div className={styles.checkGrid}>
-                {skills.map((skill) => (
-                  <MacCheckboxTile
-                    key={skill.name}
-                    title={skill.name}
-                    description={
-                      skill.description || `~/.vela/skills/${skill.name}`
-                    }
-                    checked={(selectedDef.skills ?? []).includes(skill.name)}
-                    disabled={pending}
-                    onChange={() =>
-                      void updateSelectedEnvAssets('skills', skill.name)
-                    }
-                  />
-                ))}
-              </div>
+      {currentEnvName === 'local' ? (
+        <p className={styles.emptyCopy}>
+          Local runs inherit all host skills, MCP servers, and prompts directly.
+          Switch to a Docker sandbox above to customize per-container access.
+        </p>
+      ) : (
+        <>
+          <div>
+            <div className={styles.groupLabel}>
+              Allowed Skills (read-only inside sandbox)
             </div>
-          )}
-        </div>
-      </div>
+            <div className={styles.card}>
+              {!selectedDef ? (
+                <p className={styles.emptyCopy}>
+                  {loading
+                    ? 'Loading host skills…'
+                    : 'Selected environment definition could not be loaded.'}
+                </p>
+              ) : skills.length === 0 ? (
+                <p className={styles.emptyCopy}>No host skills found.</p>
+              ) : (
+                <div className={styles.cardBody}>
+                  <div className={styles.checkGrid}>
+                    {skills.map((skill) => (
+                      <MacCheckboxTile
+                        key={skill.name}
+                        title={skill.name}
+                        description={
+                          skill.description || `~/.vela/skills/${skill.name}`
+                        }
+                        checked={(selectedDef.skills ?? []).includes(
+                          skill.name,
+                        )}
+                        disabled={pending}
+                        onChange={() =>
+                          void updateSelectedEnvAssets('skills', skill.name)
+                        }
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
 
-      <div>
-        <div className={styles.groupLabel}>
-          Allowed MCP Servers &amp; Host Prompts
-        </div>
-        <div className={styles.card}>
-          {currentEnvName === 'local' ? (
-            <p className={styles.emptyCopy}>
-              Host Local runs access host MCP servers and prompts directly.
-            </p>
-          ) : !selectedDef ? (
-            <p className={styles.emptyCopy}>
-              {loading
-                ? 'Loading host MCP servers and prompts…'
-                : 'Selected environment definition could not be loaded.'}
-            </p>
-          ) : mcpServers.length === 0 && prompts.length === 0 ? (
-            <p className={styles.emptyCopy}>
-              No host MCP servers or prompts configured.
-            </p>
-          ) : (
-            <div className={styles.cardBody}>
-              <div className={styles.checkGrid}>
-                {mcpServers.map((srv) => (
-                  <MacCheckboxTile
-                    key={`mcp:${srv.name}`}
-                    title={srv.name}
-                    description={`MCP (${srv.transport})`}
-                    checked={(selectedDef.mcp ?? []).includes(srv.name)}
-                    disabled={pending}
-                    onChange={() =>
-                      void updateSelectedEnvAssets('mcp', srv.name)
-                    }
-                  />
-                ))}
-                {prompts.map((prompt) => (
-                  <MacCheckboxTile
-                    key={`prompt:${prompt.name}`}
-                    title={prompt.name}
-                    description="Host prompt"
-                    checked={(selectedDef.prompts ?? []).includes(prompt.name)}
-                    disabled={pending}
-                    onChange={() =>
-                      void updateSelectedEnvAssets('prompts', prompt.name)
-                    }
-                  />
-                ))}
-              </div>
+          <div>
+            <div className={styles.groupLabel}>
+              Allowed MCP Servers &amp; Host Prompts
             </div>
-          )}
-        </div>
-      </div>
+            <div className={styles.card}>
+              {!selectedDef ? (
+                <p className={styles.emptyCopy}>
+                  {loading
+                    ? 'Loading host MCP servers and prompts…'
+                    : 'Selected environment definition could not be loaded.'}
+                </p>
+              ) : mcpServers.length === 0 && prompts.length === 0 ? (
+                <p className={styles.emptyCopy}>
+                  No host MCP servers or prompts configured.
+                </p>
+              ) : (
+                <div className={styles.cardBody}>
+                  <div className={styles.checkGrid}>
+                    {mcpServers.map((srv) => (
+                      <MacCheckboxTile
+                        key={`mcp:${srv.name}`}
+                        title={srv.name}
+                        description={`MCP (${srv.transport})`}
+                        checked={(selectedDef.mcp ?? []).includes(srv.name)}
+                        disabled={pending}
+                        onChange={() =>
+                          void updateSelectedEnvAssets('mcp', srv.name)
+                        }
+                      />
+                    ))}
+                    {prompts.map((prompt) => (
+                      <MacCheckboxTile
+                        key={`prompt:${prompt.name}`}
+                        title={prompt.name}
+                        description="Host prompt"
+                        checked={(selectedDef.prompts ?? []).includes(
+                          prompt.name,
+                        )}
+                        disabled={pending}
+                        onChange={() =>
+                          void updateSelectedEnvAssets('prompts', prompt.name)
+                        }
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
       {confirmForce ? (
         <ConfirmDialog

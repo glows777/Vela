@@ -333,7 +333,9 @@ export function Environments() {
             <div className={styles.cardSub}>
               {catalog
                 ? `${catalog.skills.length} skills · ${catalog.mcp.length} MCP servers · ${catalog.prompts.length} host prompts · ${catalog.builtinTools.length} built-in tools`
-                : 'Loading host catalog…'}
+                : loading
+                  ? 'Loading host catalog…'
+                  : 'Host catalog unavailable.'}
             </div>
             {catalog ? (
               <div className={styles.credList}>
@@ -373,7 +375,17 @@ export function Environments() {
           description="Owner credentials stay in config.json and are never modified from this modal."
         >
           {editor ? (
-            <div className={styles.modalBody}>
+            <form
+              className={styles.modalBody}
+              onSubmit={(event) => {
+                event.preventDefault()
+                const submitButton =
+                  event.currentTarget.querySelector<HTMLButtonElement>(
+                    'button[type="submit"]',
+                  )
+                if (submitButton) void submitEditor(submitButton)
+              }}
+            >
               <Field label="Environment name" htmlFor="env-name-input">
                 <Input
                   id="env-name-input"
@@ -542,16 +554,11 @@ export function Environments() {
                     Cancel
                   </Button>
                 </DialogClose>
-                <Button
-                  type="button"
-                  variant="primary"
-                  disabled={pending}
-                  onClick={(event) => void submitEditor(event.currentTarget)}
-                >
+                <Button type="submit" variant="primary" disabled={pending}>
                   {pending ? 'Saving…' : 'Save environment'}
                 </Button>
               </div>
-            </div>
+            </form>
           ) : null}
         </DialogContent>
       </Dialog>
@@ -581,7 +588,11 @@ export function Environments() {
             setConfirmForce(undefined)
             setPending(true)
             void action()
-              .catch((cause) => setError(errorMessage(cause)))
+              .catch((cause) => {
+                const msg = errorMessage(cause)
+                if (editor) setEditorError(msg)
+                else setError(msg)
+              })
               .finally(() => setPending(false))
           }}
         />

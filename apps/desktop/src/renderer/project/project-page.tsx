@@ -97,13 +97,40 @@ export function ProjectPage({
   useEffect(() => watchLarkProject(project), [project])
 
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
-  const [pendingModel, setPendingModel] = useState<string | undefined>()
-  const [pendingThinking, setPendingThinking] = useState<
-    ThinkingLevel | undefined
-  >()
+  const creatingThreadRef = useRef(false)
+  const [pendingOverrides, setPendingOverrides] = useState<{
+    scope: string
+    model?: string
+    thinking?: ThinkingLevel
+  }>({ scope: '' })
+  const pendingModel =
+    pendingOverrides.scope === project.id ? pendingOverrides.model : undefined
+  const pendingThinking =
+    pendingOverrides.scope === project.id
+      ? pendingOverrides.thinking
+      : undefined
+  const setPendingModel = (model: string | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: project.id,
+      model,
+      thinking: cur.scope === project.id ? cur.thinking : undefined,
+    }))
+  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
+    setPendingOverrides((cur) => ({
+      scope: project.id,
+      model: cur.scope === project.id ? cur.model : undefined,
+      thinking,
+    }))
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
-  const slashCommands = useMemo(() => buildDesktopSlashCommands(), [])
+  const slashCommands = useMemo(
+    () =>
+      buildDesktopSlashCommands(undefined, {
+        hasSession: false,
+        isLark: project.channel === 'lark',
+      }),
+    [project.channel],
+  )
   const [uncontrolledFullViewState, setUncontrolledFullViewState] = useState<{
     projectId: string
     sessionId: string
@@ -397,21 +424,30 @@ export function ProjectPage({
           </main>
         </div>
         <AnimatePresence>
-          {inspectorOpen &&
-          (fullViewThread ?? hubSession) &&
-          onCloseInspector ? (
-            <SessionInspector
-              key={(fullViewThread ?? hubSession)!.sessionId}
-              snapshot={snapshot}
-              session={(fullViewThread ?? hubSession)!}
-              project={project}
-              inFullViewThread={Boolean(fullViewThread)}
-              refreshKey={inspectorRefreshKey}
-              onClose={onCloseInspector}
-              onOpenProjectSettings={onOpenProjectSettings}
-              onBackToMain={() => setFullViewSessionId(undefined)}
-            />
-          ) : null}
+          {(() => {
+            const drawerThread =
+              panel.open && panel.sessionId
+                ? threads.find((item) => item.sessionId === panel.sessionId)
+                : undefined
+            const inspectedSession =
+              fullViewThread ?? drawerThread ?? hubSession
+            if (!inspectorOpen || !inspectedSession || !onCloseInspector) {
+              return null
+            }
+            return (
+              <SessionInspector
+                key={inspectedSession.sessionId}
+                snapshot={snapshot}
+                session={inspectedSession}
+                project={project}
+                inFullViewThread={Boolean(fullViewThread)}
+                refreshKey={inspectorRefreshKey}
+                onClose={onCloseInspector}
+                onOpenProjectSettings={onOpenProjectSettings}
+                onBackToMain={() => setFullViewSessionId(undefined)}
+              />
+            )
+          })()}
         </AnimatePresence>
         {!fullViewThread ? (
           <ThreadsDrawer
@@ -430,6 +466,8 @@ export function ProjectPage({
               onPanel({ open: panel.open })
             }}
             onNewThread={() => {
+              if (creatingThreadRef.current) return
+              creatingThreadRef.current = true
               void createSession(project.id)
                 .then((created) => {
                   setFullViewSessionId(undefined)
@@ -438,6 +476,9 @@ export function ProjectPage({
                 .catch((cause) =>
                   reportPageError(`project:${project.id}`, cause),
                 )
+                .finally(() => {
+                  creatingThreadRef.current = false
+                })
             }}
             onToggleArchive={(sessionId, archived) => {
               void setSessionArchived(sessionId, archived).catch((cause) =>
@@ -460,7 +501,14 @@ export function ProjectPage({
   }
 
   if (snapshot.connections.lark?.connected === false) {
-    return <LarkOff snapshot={snapshot} project={project} header={header} />
+    return (
+      <LarkOff
+        snapshot={snapshot}
+        project={project}
+        header={header}
+        onOpenLarkSettings={onOpenLarkSettings}
+      />
+    )
   }
 
   const topics = projectSessions(snapshot, project)
@@ -504,7 +552,9 @@ export function ProjectPage({
       <div className={styles.page}>
         <div className={styles.center}>
           {header}
-          <main className={styles.centerBody} aria-busy="true" />
+          <main className={styles.centerBody} aria-busy="true">
+            <p className={styles.empty}>Loading messages…</p>
+          </main>
         </div>
       </div>
     )
@@ -619,6 +669,7 @@ export function ProjectPage({
                 onSlashCommand={(rawText) =>
                   executeDesktopSlashCommand({
                     rawText,
+                    isLark: true,
                     onNewSession,
                     onOpenPalette,
                     onOpenModelsSettings,
@@ -683,10 +734,12 @@ function LarkOff({
   snapshot,
   project,
   header,
+  onOpenLarkSettings,
 }: {
   snapshot: Snapshot
   project: Project
   header?: ReactNode
+  onOpenLarkSettings?: () => void
 }) {
   const error = snapshot.connections.lark?.error
   return (
@@ -706,6 +759,18 @@ function LarkOff({
                 <p className={styles.error} role="alert">
                   {error}
                 </p>
+              ) : null}
+              {onOpenLarkSettings ? (
+                <div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={onOpenLarkSettings}
+                  >
+                    Open Lark Settings
+                  </Button>
+                </div>
               ) : null}
             </section>
           </div>

@@ -1,0 +1,38 @@
+.bar {
+  position: fixed;
+  bottom: var(--vela-space-5);
+  left: 50%;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-3);
+  max-width: min(460px, calc(100vw - 32px));
+  padding: var(--vela-space-2) var(--vela-space-3) var(--vela-space-2)
+    var(--vela-space-4);
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-dialog);
+  background: var(--vela-paper);
+  color: var(--vela-ink);
+  box-shadow: var(--vela-dialog-shadow);
+  translate: -50% 0;
+  font-size: var(--vela-text-sm);
+}
+
+.message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--vela-space-1);
+  flex-shrink: 0;
+}
+
+.error {
+  color: var(--vela-accent-ink);
+  font-size: var(--vela-text-xs);
+}

@@ -176,7 +176,9 @@ export function buildTrayMenuEntries(
     label: snapshot.larkEnabled
       ? snapshot.larkConnected
         ? 'Lark · On'
-        : 'Lark · Connecting…'
+        : snapshot.errorSummary
+          ? 'Lark · Error'
+          : 'Lark · Connecting…'
       : 'Lark · Off',
     checked: snapshot.larkEnabled,
     enabled: true,

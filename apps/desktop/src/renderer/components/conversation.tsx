@@ -1,4 +1,5 @@
-import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import { ArrowDown } from 'lucide-react'
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import styles from './conversation.module.css'
 
 /** Where each conversation was left, so switching projects or sessions keeps its place. */
@@ -22,15 +23,16 @@ export function Conversation({
 }) {
   const box = useRef<HTMLElement>(null)
   const pinned = useRef(true)
+  const [showJump, setShowJump] = useState(false)
 
   useLayoutEffect(() => {
     const node = box.current
     if (!node) return
     const saved = places.get(place)
     node.scrollTop = saved ?? node.scrollHeight
-    pinned.current =
-      saved === undefined ||
-      node.scrollHeight - node.scrollTop - node.clientHeight < 48
+    const distance = node.scrollHeight - node.scrollTop - node.clientHeight
+    pinned.current = saved === undefined || distance < 48
+    setShowJump(saved !== undefined && distance > 160)
   }, [place])
 
   useLayoutEffect(() => {
@@ -39,20 +41,41 @@ export function Conversation({
   })
 
   return (
-    <section
-      ref={box}
-      className={[styles.conversation, centered ? styles.centered : '']
-        .filter(Boolean)
-        .join(' ')}
-      aria-label={label}
-      onScroll={(event) => {
-        const node = event.currentTarget
-        places.set(place, node.scrollTop)
-        pinned.current =
-          node.scrollHeight - node.scrollTop - node.clientHeight < 48
-      }}
-    >
-      {children}
-    </section>
+    <div className={styles.wrap}>
+      <section
+        ref={box}
+        className={[styles.conversation, centered ? styles.centered : '']
+          .filter(Boolean)
+          .join(' ')}
+        aria-label={label}
+        onScroll={(event) => {
+          const node = event.currentTarget
+          places.set(place, node.scrollTop)
+          const distance =
+            node.scrollHeight - node.scrollTop - node.clientHeight
+          pinned.current = distance < 48
+          setShowJump(distance > 160)
+        }}
+      >
+        {children}
+      </section>
+      {showJump ? (
+        <button
+          type="button"
+          className={styles.jumpBottom}
+          aria-label="Jump to bottom"
+          onClick={() => {
+            const node = box.current
+            if (!node) return
+            pinned.current = true
+            setShowJump(false)
+            node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+          }}
+        >
+          <ArrowDown size={13} aria-hidden="true" />
+          <span>Jump to bottom</span>
+        </button>
+      ) : null}
+    </div>
   )
 }

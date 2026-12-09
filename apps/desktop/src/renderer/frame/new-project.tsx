@@ -96,9 +96,16 @@ export function NewProjectDialog({
     setError('')
     try {
       const found = await vela.discoverLarkGroup()
-      if (found && active.current) {
+      if (!active.current) return
+      if (found) {
         setGroup(found)
         setStep('confirm')
+      } else {
+        setError(
+          'No Lark group was detected. Mention Vela in a group and try again.',
+        )
+        setStep('list')
+        active.current = false
       }
     } catch (cause) {
       if (active.current) {
@@ -249,7 +256,7 @@ export function NewProjectDialog({
                       .filter((env) => env.definition && env.name !== 'local')
                       .map((env) => ({
                         value: env.name,
-                        label: `Docker · environments.${env.name}`,
+                        label: `Docker · ${env.name}`,
                       })),
                   ]}
                   onChange={setEnvironment}

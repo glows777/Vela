@@ -12,7 +12,7 @@ export function ConfirmDialog({
 }: {
   title: string
   description: string
-  trigger: HTMLButtonElement
+  trigger?: HTMLButtonElement | null
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -28,7 +28,7 @@ export function ConfirmDialog({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
-          trigger.focus()
+          if (trigger?.isConnected) trigger.focus()
         }}
       >
         <footer className={styles.actions}>

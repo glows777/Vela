@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- **Keyboard, slash commands, and context awareness**: `/approve` without arguments no longer auto-approves; selecting argument-taking slash commands inserts `/cmd ` for argument entry; slash menu resets highlight on filter change and filters commands by session/Lark context; unified `⌘I` (Inspector) and `⇧⌘I` (Threads drawer) with `Escape` support in ThreadsDrawer; `⌘N` creates contextually in the active workspace or project; `⌘K` prioritizes current-context actions and adds direct `Settings: Models`, `Settings: Lark`, and session rename/delete entries; `ApprovalCard` supports `Enter` to approve with live pending labels.
+- **Optimistic updates, Undo bar, and draft protection**: Added floating `UndoBar` for workspace unpinning, routine deletion, and memory note deletion; optimistic UI for preferences, theme, session rename/archive/delete, model/thinking switches, Lark messages, and instant navigation when starting new sessions from Home; added unsaved-changes confirmation when leaving dirty Instructions or Memory edits and fixed cross-scope Memory saves.
+- **Self-explanatory UI, progressive disclosure, and edge states**: Replaced internal config/POSIX/Docker jargon with plain labels; collapsed raw error details inside `ErrorCard` and hid Docker-only cards on Local projects; added `Jump to bottom` in scrolled conversations, `Retry` actions on Boot/Usage/Environment errors, `Open Lark Settings` on offline Lark screens, clickable/expandable Memory lint issues, `Every day` / `Weekdays` routine presets with today's default date, and auto-resetting `Copied` feedback.
+
 ## [0.10.1] - 2026-12-09
 
 - Download Vela Desktop for macOS on Apple Silicon or Linux on x64 from the Desktop release on GitHub.

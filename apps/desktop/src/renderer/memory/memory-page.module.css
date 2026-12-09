@@ -296,6 +296,11 @@
   outline: none;
 }
 
+.textarea:focus-visible {
+  outline: var(--vela-focus-ring);
+  outline-offset: -2px;
+}
+
 .editorFoot {
   display: flex;
   align-items: center;

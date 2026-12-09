@@ -25,12 +25,18 @@ export type SlashExecutionResult = {
   error?: string
 }
 
-const DESKTOP_HOTKEYS_TEXT = [
-  'Enter send (or steer while running) · Shift+Enter newline',
-  '⌘K Command palette · ⌘\\ Toggle sidebar · ⌘N New session',
-  '⌘I Toggle Inspector / Threads · ⌘, Settings',
-  'Paste images or drop files directly into the composer',
-].join('\n')
+function desktopHotkeysText(): string {
+  const isMac =
+    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+  const mod = isMac ? '⌘' : 'Ctrl+'
+  const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
+  return [
+    'Enter send (or steer while running) · Shift+Enter newline',
+    `${mod}K Command palette · ${mod}\\ Toggle sidebar · ${mod}N New session`,
+    `${mod}I Toggle Inspector · ${shiftMod}I Toggle Threads · ${mod}, Settings`,
+    'Paste images or drop files directly into the composer',
+  ].join('\n')
+}
 
 function formatInspectionStatus(
   info: Awaited<ReturnType<typeof inspectDesktopSession>>,
@@ -48,6 +54,7 @@ function formatInspectionStatus(
 export async function executeDesktopSlashCommand({
   rawText,
   session,
+  isLark = false,
   lastAssistantMessage,
   modelTriggerRef,
   thinkingTriggerRef,
@@ -64,6 +71,7 @@ export async function executeDesktopSlashCommand({
 }: {
   rawText: string
   session?: Session
+  isLark?: boolean
   lastAssistantMessage?: Message
   modelTriggerRef?: RefObject<HTMLButtonElement | null>
   thinkingTriggerRef?: RefObject<HTMLButtonElement | null>
@@ -95,9 +103,12 @@ export async function executeDesktopSlashCommand({
           onOpenPalette()
           return { handled: true }
         }
-        return { handled: true, notice: 'Press ⌘K to browse sessions.' }
+        return {
+          handled: true,
+          notice: `Press ${typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'} to browse sessions.`,
+        }
       case 'hotkeys':
-        return { handled: true, notice: DESKTOP_HOTKEYS_TEXT }
+        return { handled: true, notice: desktopHotkeysText() }
       case 'login':
       case 'logout':
         if (onOpenModelsSettings) {
@@ -135,6 +146,13 @@ export async function executeDesktopSlashCommand({
         return { handled: true, notice: `Session renamed to “${args}”.` }
       }
       case 'model': {
+        if (isLark || session?.channel === 'lark') {
+          return {
+            handled: true,
+            error:
+              'Model overrides are not available for Lark chats. Change the default in Project Settings or Settings › Models.',
+          }
+        }
         if (!args) {
           modelTriggerRef?.current?.click()
           return { handled: true }
@@ -148,6 +166,12 @@ export async function executeDesktopSlashCommand({
         return { handled: true, notice: `Model set to ${updated.modelLabel}.` }
       }
       case 'thinking': {
+        if (isLark || session?.channel === 'lark') {
+          return {
+            handled: true,
+            error: 'Thinking level overrides are not available for Lark chats.',
+          }
+        }
         if (!args) {
           thinkingTriggerRef?.current?.click()
           return { handled: true }
@@ -239,12 +263,27 @@ export async function executeDesktopSlashCommand({
           return { handled: true, notice: 'No pending tool approvals.' }
         }
         const decisionWord = args.toLowerCase()
+        if (!decisionWord) {
+          return {
+            handled: true,
+            notice:
+              'Pending approval — review the card above, or run /approve yes | no | cancel.',
+          }
+        }
         const decision =
-          decisionWord === 'no' || decisionWord === 'deny'
-            ? 'denied'
-            : decisionWord === 'cancel'
-              ? 'cancelled'
-              : 'approved'
+          decisionWord === 'yes' || decisionWord === 'approve'
+            ? 'approved'
+            : decisionWord === 'no' || decisionWord === 'deny'
+              ? 'denied'
+              : decisionWord === 'cancel'
+                ? 'cancelled'
+                : undefined
+        if (!decision) {
+          return {
+            handled: true,
+            error: 'Usage: /approve yes | no | cancel',
+          }
+        }
         const ok = await resolveDesktopApproval({
           approvalId: session.pendingApproval.id,
           decision,

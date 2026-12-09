@@ -16,6 +16,13 @@ export type SlashCommandItem = {
   argumentHint?: string
   takesArgs?: boolean
   submitAsPrompt?: boolean
+  requiresSession?: boolean
+  localOnly?: boolean
+}
+
+export type SlashCommandContext = {
+  hasSession?: boolean
+  isLark?: boolean
 }
 
 const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
@@ -26,6 +33,7 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: 'session',
     argumentHint: '[title]',
     takesArgs: true,
+    requiresSession: true,
   },
   {
     name: 'model',
@@ -33,6 +41,7 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: 'model',
     argumentHint: '[provider/id]',
     takesArgs: true,
+    localOnly: true,
   },
   {
     name: 'thinking',
@@ -40,6 +49,7 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: 'model',
     argumentHint: '[level]',
     takesArgs: true,
+    localOnly: true,
   },
   {
     name: 'compact',
@@ -47,11 +57,15 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: 'session',
     argumentHint: '[focus]',
     takesArgs: true,
+    requiresSession: true,
+    localOnly: true,
   },
   {
     name: 'clone',
     description: 'Copy the current branch into a new session',
     category: 'session',
+    requiresSession: true,
+    localOnly: true,
   },
   {
     name: 'export',
@@ -59,30 +73,67 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: 'session',
     argumentHint: '[path]',
     takesArgs: true,
+    requiresSession: true,
+    localOnly: true,
   },
   {
     name: 'copy',
     description: 'Copy the last answer to the clipboard',
     category: 'session',
+    requiresSession: true,
   },
   {
     name: 'approve',
     description:
-      'Review or resolve pending tool approvals (/approve [yes|no|cancel])',
+      'Review or resolve pending tool approvals (/approve yes|no|cancel)',
     category: 'session',
     argumentHint: '[yes|no|cancel]',
     takesArgs: true,
+    requiresSession: true,
+    localOnly: true,
   },
-  { name: 'status', description: 'Session overview', category: 'info' },
-  { name: 'context', description: 'Context usage', category: 'info' },
-  { name: 'usage', description: 'Token usage and cost', category: 'info' },
+  {
+    name: 'status',
+    description: 'Session overview',
+    category: 'info',
+    requiresSession: true,
+    localOnly: true,
+  },
+  {
+    name: 'context',
+    description: 'Context usage',
+    category: 'info',
+    requiresSession: true,
+    localOnly: true,
+  },
+  {
+    name: 'usage',
+    description: 'Token usage and cost',
+    category: 'info',
+    requiresSession: true,
+    localOnly: true,
+  },
   {
     name: 'skill',
     description: 'List skills (run one with /skill:<name>)',
     category: 'skill',
+    requiresSession: true,
+    localOnly: true,
   },
-  { name: 'extensions', description: 'Loaded extensions', category: 'info' },
-  { name: 'hooks', description: 'Registered hooks', category: 'info' },
+  {
+    name: 'extensions',
+    description: 'Loaded extensions',
+    category: 'info',
+    requiresSession: true,
+    localOnly: true,
+  },
+  {
+    name: 'hooks',
+    description: 'Registered hooks',
+    category: 'info',
+    requiresSession: true,
+    localOnly: true,
+  },
   {
     name: 'resume',
     description: 'Resume or switch to a saved session',
@@ -109,9 +160,14 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
 /** Builds the TUI-parity slash command catalog merged with live session inspection items. */
 export function buildDesktopSlashCommands(
   inspection?: SessionInspectionSummary,
+  context?: SlashCommandContext,
 ): SlashCommandItem[] {
+  const hasSession = context?.hasSession ?? true
+  const isLark = context?.isLark ?? false
   const byName = new Map<string, SlashCommandItem>()
   for (const item of BUILTIN_DESKTOP_SLASH_COMMANDS) {
+    if (item.requiresSession && !hasSession) continue
+    if (item.localOnly && isLark) continue
     byName.set(item.name, item)
   }
   if (inspection) {
