@@ -1,5 +1,5 @@
 import type { ToolInputSchema } from '../shared/tool-schema.ts'
-import type { ApprovalRecord, ResolveApprovalInput } from './approvals.ts'
+import type { ApprovalRecord, ResolveApprovalInput } from './approval-types.ts'
 import type { ProjectRecord, SessionRecord } from './domain-types.ts'
 import type { RuntimeEventListener, StreamDeltaListener } from './event-bus.ts'
 import type { RuntimeMessagePage } from './messages.ts'

@@ -21,6 +21,16 @@ interface PiEvent {
   type: string
   id?: string
   method?: string
+  timeout?: number
+  title?: string
+  toolCallId?: string
+  toolName?: string
+  args?: unknown
+  result?: unknown
+  isError?: boolean
+  options?: string[]
+  prefill?: string
+  placeholder?: string
   command?: string
   success?: boolean
   data?: Record<string, unknown>
@@ -30,12 +40,14 @@ interface PiEvent {
   followUp?: string[]
   finalError?: string
   assistantMessageEvent?: { type: string; delta?: string; contentIndex: number }
-  message?: {
-    role: string
-    content?: { type: string; text?: string }[]
-    stopReason?: string
-    errorMessage?: string
-  }
+  message?:
+    | string
+    | {
+        role: string
+        content?: { type: string; text?: string }[]
+        stopReason?: string
+        errorMessage?: string
+      }
 }
 
 export function piWire(

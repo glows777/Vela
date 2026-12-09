@@ -11,11 +11,14 @@ import { createLocalExecutionEnv } from '../execution/local.ts'
 import { formatInboxItemText } from '../runtime-turn.ts'
 import { updateSessionColumn } from '../session/db-store.ts'
 import { openAcp } from './acp.ts'
+import { nativeDecisions } from './decisions.ts'
 import { openPi } from './pi.ts'
+import { projectInput, projectResult } from './projection.ts'
 import {
   type ExternalPeer,
   type ExternalPrompt,
   type Launcher,
+  type NativeToolUpdate,
   startExternalProcess,
   withSignal,
 } from './transport.ts'
@@ -28,6 +31,9 @@ interface Entry {
   users: number
   timer?: ReturnType<typeof setTimeout>
   cancelTimer?: ReturnType<typeof setTimeout>
+  decisions: ReturnType<typeof nativeDecisions>
+  thinking: string
+  tools: Map<string, NativeToolUpdate>
   run?: DriverTurnRequest
   cancel?: Promise<void>
 }
@@ -114,6 +120,7 @@ export function createExternalAgentDriver(
           ]
         : []
     const lifetime = new AbortController()
+    const decisions = nativeDecisions(engine, lifetime.signal, () => entry.run)
     const ready = openBridge(id, name, lifetime.signal, () => entry.run).then(
       (control) => {
         lifetime.signal.throwIfAborted()
@@ -148,11 +155,19 @@ export function createExternalAgentDriver(
           { once: true },
         )
         return name === 'pi'
-          ? openPi(process.child, previous)
-          : openAcp(process.child, cwd, previous, control)
+          ? openPi(process.child, previous, decisions.ask)
+          : openAcp(process.child, cwd, previous, control, decisions.ask)
       },
     )
-    const entry: Entry = { key, lifetime, ready, users: 0 }
+    const entry: Entry = {
+      key,
+      lifetime,
+      ready,
+      users: 0,
+      decisions,
+      thinking: '',
+      tools: new Map(),
+    }
     entries.set(id, entry)
     entry.ready = ready.then(async (peer) => {
       if (!peer.id || entries.get(id) !== entry)
@@ -186,7 +201,13 @@ export function createExternalAgentDriver(
       }
       const previous = entries.get(id)
       const ctx = context(id, run ?? previous?.run)
-      if (previous && previous.key !== ctx.key) {
+      if (
+        previous &&
+        (previous.key !== ctx.key ||
+          (run &&
+            previous.decisions.runId &&
+            previous.decisions.runId !== run.runId))
+      ) {
         await close(id, previous)
         continue
       }
@@ -232,7 +253,10 @@ export function createExternalAgentDriver(
   }
   async function cancel(id: string) {
     const entry = entries.get(id)
-    if (!entry?.run) return
+    if (!entry?.run) {
+      if (entry?.decisions.runId) await close(id, entry)
+      return
+    }
     entry.cancel ??= (async () => {
       const timer = setTimeout(() => {
         void close(id, entry).catch((error) => log.error(String(error)))
@@ -247,7 +271,11 @@ export function createExternalAgentDriver(
     await entry.cancel
   }
   async function branch(id: string, entryId?: string, childId?: string) {
-    if (engine.isSessionBusy(id) || entries.get(id)?.users)
+    if (
+      engine.isSessionBusy(id) ||
+      entries.get(id)?.users ||
+      entries.get(id)?.decisions.runId
+    )
       throw Error('Pi must be idle before branching')
     const operation = use(id, undefined, async (peer) => {
       const parent = context(id).session
@@ -295,7 +323,7 @@ export function createExternalAgentDriver(
       executionEnv: 'self',
       recovery: 'turn',
       steer: true,
-      approval: false,
+      approval: true,
     },
     async runTurn(run) {
       return use(run.sessionId, run, async (peer, entry, cwd) => {
@@ -309,18 +337,65 @@ export function createExternalAgentDriver(
         }
         run.abortSignal.addEventListener('abort', abort, { once: true })
         try {
-          const result = await peer.prompt(input, (type, delta, contentIndex) =>
-            run.onDelta({
-              type,
-              delta,
-              contentIndex,
-              sessionId: run.sessionId,
-              runId: run.runId,
-            }),
-          )
+          projectInput(engine.db, run)
+          const result = await entry.decisions.turn(run, (continuation) => {
+            entry.thinking = ''
+            entry.tools.clear()
+            return peer.prompt(
+              continuation ? { text: continuation, images: [] } : input,
+              (type, delta, contentIndex) => {
+                if (type === 'thinking_delta') entry.thinking += delta
+                entry.run?.onDelta({
+                  type,
+                  delta,
+                  contentIndex,
+                  sessionId: run.sessionId,
+                  runId: run.runId,
+                })
+              },
+              (update) => {
+                const previous = entry.tools.get(update.id)
+                const tool = {
+                  ...previous,
+                  ...Object.fromEntries(
+                    Object.entries(update).filter(([, v]) => v != null),
+                  ),
+                  id: update.id,
+                  name: update.name || previous?.name || 'Tool',
+                }
+                entry.tools.set(update.id, tool)
+                if (!previous)
+                  entry.run?.onEvent({
+                    type: 'tool_started',
+                    runId: run.runId,
+                    toolCallId: tool.id,
+                    toolName: tool.name,
+                    input: tool.input ?? {},
+                  })
+                if (update.status === 'completed' || update.status === 'failed')
+                  entry.run?.onEvent({
+                    type: 'tool_finished',
+                    runId: run.runId,
+                    toolCallId: tool.id,
+                    toolName: tool.name,
+                    isError: update.status === 'failed',
+                    result: tool.output,
+                    details: tool.content,
+                  })
+              },
+            )
+          })
           return run.abortSignal.aborted
             ? { status: 'stopped' as const }
-            : result
+            : projectResult(
+                engine.db,
+                run,
+                result,
+                name,
+                peer.id,
+                entry.thinking,
+                [...entry.tools.values()],
+              )
         } catch (error) {
           await close(run.sessionId, entry)
           throw error
@@ -372,7 +447,11 @@ export function createExternalAgentDriver(
         clone: (id, opts) => branch(id, undefined, opts?.sessionId),
       }),
       hasWorktreeWriter: (id) =>
-        Boolean(entries.get(id)?.users || branches.has(id)),
+        Boolean(
+          entries.get(id)?.users ||
+            entries.get(id)?.decisions.runId ||
+            branches.has(id),
+        ),
       stopWorktreeWriters: (id) => close(id),
       closeSession: (id) => close(id),
       invalidateSessionResources: (id) => {

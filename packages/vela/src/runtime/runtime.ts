@@ -391,9 +391,9 @@ export class VelaRuntimeEngine {
     shouldWake: boolean
   } {
     const result = resolveRuntimeApproval(this.db, this.eventBus, input)
-    if (result.shouldWake && !this.disposed) {
+    if (result.shouldWake && !this.disposed)
       this.scheduleSession(result.approval.sessionId)
-    }
+    this.syncWakeTimer()
     return result
   }
 
@@ -545,6 +545,7 @@ export class VelaRuntimeEngine {
     ) {
       return
     }
+    this.syncWakeTimer()
     const controller = new AbortController()
     const worker: ActiveWorker = {
       runId: '',
@@ -645,7 +646,6 @@ export class VelaRuntimeEngine {
     }
   }
 
-  /** Creates the in-memory DB's transient blobs root on the first blob write; `undefined` until then. */
   private transientBlobsRoot(): string {
     this.transientBlobDir ??= mkdtempSync(join(tmpdir(), 'vela-blobs-'))
     return join(this.transientBlobDir, 'blobs')

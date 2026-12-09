@@ -1,28 +1,27 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
+import type {
+  ApprovalRecord,
+  ApprovalStatus,
+  ResolveApprovalInput,
+} from './approval-types.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
+import {
+  answerQuestion,
+  externalQuestion,
+  questionInput,
+} from './external-question.ts'
 import { enqueueInboxEvent } from './inbox.ts'
+import { enqueueOutboxInTx } from './outbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
 import { setSessionStateInTx } from './thread-updates.ts'
 import { storedQuestionOptions } from './wait-for-input.ts'
 
-export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled'
-
-export interface ApprovalRecord {
-  id: string
-  sessionId: string
-  runId: string
-  toolCallRowId: string | null
-  toolCallId: string | null
-  toolName: string
-  summary: string
-  input: unknown
-  status: ApprovalStatus
-  decisionReason: string | null
-  decidedBy: string | null
-  createdAt: string
-  resolvedAt: string | null
-}
+export type {
+  ApprovalRecord,
+  ApprovalStatus,
+  ResolveApprovalInput,
+} from './approval-types.ts'
 
 type ApprovalRow = {
   id: string
@@ -240,14 +239,6 @@ export function getSessionApproval(
   }
 }
 
-export interface ResolveApprovalInput {
-  approvalId: string
-  decision: 'approved' | 'denied' | 'cancelled'
-  reason?: string
-  decidedBy?: string
-  optionId?: string
-}
-
 export function resolveRuntimeApproval(
   db: VelaDatabase,
   eventBus: RuntimeEventBus,
@@ -267,6 +258,12 @@ export function resolveRuntimeApproval(
     }
     const isWaitForInput =
       row.tool_name === 'wait_for_input' && row.tool_call_row_id === null
+    const question = isWaitForInput
+      ? externalQuestion(rowToApproval(row).input)
+      : undefined
+    const answer =
+      question &&
+      answerQuestion(question, input.decision, input.optionId, input.reason)
     let reason = input.reason
     let optionId: string | undefined
     if (input.optionId !== undefined) {
@@ -344,6 +341,55 @@ export function resolveRuntimeApproval(
       },
     })
 
+    if (answer?.next) {
+      const next = questionInput(answer.next)
+      const card = createApprovalRequest(db, eventBus, {
+        sessionId: row.session_id,
+        projectId: sessionRow?.project_id ?? null,
+        runId: row.run_id,
+        toolCallId: row.tool_call_id,
+        toolName: 'wait_for_input',
+        summary: next.question,
+        input: next,
+      })
+      const route = db.get<{
+        channel: string
+        external_chat_id: string
+        thread_id: string | null
+        reply_to_message_id: string | null
+      }>(
+        'SELECT channel,external_chat_id,thread_id,reply_to_message_id FROM outbox WHERE id=? AND session_id=?',
+        `approval:${row.id}`,
+        row.session_id,
+      )
+      if (route)
+        enqueueOutboxInTx(db, {
+          id: `approval:${card.id}`,
+          sessionId: row.session_id,
+          runId: row.run_id,
+          channel: route.channel,
+          externalChatId: route.external_chat_id,
+          threadId: route.thread_id,
+          replyToMessageId: route.reply_to_message_id,
+          text: next.question,
+          ...(next.options?.length && {
+            approvalCard: {
+              cardKind: 'decision',
+              sessionId: row.session_id,
+              approvalId: card.id,
+              summary: next.question,
+              options: next.options,
+            },
+          }),
+        })
+      setSessionStateInTx(
+        db,
+        row.session_id,
+        'waiting_human',
+        next.question,
+        now,
+      )
+    }
     const remaining = db.get<{ id: string }>(
       `SELECT id FROM approvals WHERE run_id = ? AND status = 'pending' LIMIT 1`,
       row.run_id,
@@ -372,7 +418,7 @@ export function resolveRuntimeApproval(
           replyToMessageId?: string
         }
       | undefined
-    if (isWaitForInput && !remaining && !hasPendingToolCalls) {
+    if (isWaitForInput && !question && !remaining && !hasPendingToolCalls) {
       const targetRow = db.get<{ value_json: string }>(
         'SELECT value_json FROM kv_meta WHERE key = ?',
         `run_target:${row.run_id}`,
@@ -440,10 +486,11 @@ export function resolveRuntimeApproval(
       input.enqueueWake !== false &&
       !(
         isWaitForInput &&
+        !question &&
         input.decision === 'cancelled' &&
         !hasPendingToolCalls
       )
-    if (shouldWake) {
+    if (shouldWake || (answer?.response && input.enqueueWake !== false)) {
       enqueueInboxEvent(db, {
         sessionId: row.session_id,
         projectId: sessionRow?.project_id ?? null,
@@ -456,6 +503,14 @@ export function resolveRuntimeApproval(
           runId: row.run_id,
           toolName: row.tool_name,
           waitForInput: isWaitForInput,
+          ...(answer?.response &&
+            question && {
+              nativeDecision: {
+                group: question.group,
+                kind: question.kind,
+                response: answer.response,
+              },
+            }),
           decision: input.decision,
           ...(reason ? { reason } : {}),
           ...(optionId ? { optionId } : {}),
@@ -484,8 +539,9 @@ export function resolveWaitForInputOnUserReplyInTx(
     sessionId: string
     replyText: string
     decidedBy?: string
+    inboxEventId?: string
   },
-): boolean {
+): boolean | 'native' {
   const pending = listRuntimePendingApprovals(db, input.sessionId)
   if (
     pending.length === 0 ||
@@ -495,6 +551,28 @@ export function resolveWaitForInputOnUserReplyInTx(
     )
   ) {
     return false
+  }
+  if (pending.some((item) => externalQuestion(item.input))) {
+    if (
+      pending.length !== 1 ||
+      externalQuestion(pending[0]!.input)?.kind === 'permission'
+    )
+      return false
+    resolveRuntimeApproval(db, eventBus, {
+      approvalId: pending[0]!.id,
+      decision: 'approved',
+      reason: input.replyText,
+      decidedBy: input.decidedBy,
+    })
+    if (input.inboxEventId)
+      db.run(
+        "UPDATE inbox_events SET status='done',run_id=?,processed_at=? WHERE id=? AND session_id=? AND status='pending'",
+        pending[0]!.runId,
+        new Date().toISOString(),
+        input.inboxEventId,
+        input.sessionId,
+      )
+    return 'native'
   }
   const runIds = [...new Set(pending.map((item) => item.runId))]
   const placeholders = runIds.map(() => '?').join(', ')

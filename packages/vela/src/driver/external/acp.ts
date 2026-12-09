@@ -8,20 +8,30 @@ import type {
   SessionConfigOption,
   SessionNotification,
 } from '@agentclientprotocol/sdk/unstable'
+import type { AskExternal } from './decisions.ts'
+import { elicit, permission } from './questions.ts'
 import type { ExternalPeer, ExternalPrompt } from './transport.ts'
 
 export async function connectAcp(
   child: ChildProcessWithoutNullStreams,
   update?: (notification: SessionNotification) => void,
+  askFor?: (session: unknown) => AskExternal | undefined,
 ) {
   const { ClientApp, ndJsonStream } = await import(
     '@agentclientprotocol/sdk/unstable'
   )
   return new ClientApp()
     .onNotification('session/update', ({ params }) => update?.(params))
-    .onRequest('session/request_permission', () => ({
-      outcome: { outcome: 'cancelled' },
-    }))
+    .onRequest('session/request_permission', ({ params, signal }) =>
+      permission(params, askFor?.(params.sessionId), signal),
+    )
+    .onRequest('elicitation/create', ({ params, signal }) =>
+      elicit(
+        params,
+        askFor?.('sessionId' in params ? params.sessionId : undefined),
+        signal,
+      ),
+    )
     .connect(
       ndJsonStream(
         Writable.toWeb(child.stdin),
@@ -39,32 +49,59 @@ export async function openAcp(
   cwd: string,
   previous: string | null,
   control?: { url: string; token: string },
+  ask?: AskExternal,
 ): Promise<ExternalPeer> {
   let id = previous
   let options: SessionConfigOption[] = []
   let active: Parameters<ExternalPeer['prompt']>[1] | undefined
-  const connection = await connectAcp(child, ({ sessionId, update }) => {
-    if (sessionId !== id) return
-    if (update.sessionUpdate === 'config_option_update')
-      options = update.configOptions
-    if (
-      (update.sessionUpdate === 'agent_message_chunk' ||
-        update.sessionUpdate === 'agent_thought_chunk') &&
-      update.content.type === 'text'
-    ) {
-      active?.(
-        update.sessionUpdate === 'agent_message_chunk'
-          ? 'text_delta'
-          : 'thinking_delta',
-        update.content.text,
-        0,
+  let onTool: Parameters<ExternalPeer['prompt']>[2]
+  let cost: { currency: string; amount: number } | undefined
+  let model: string | undefined
+  let lastCost: typeof cost
+  let costBefore: typeof cost
+  const connection = await connectAcp(
+    child,
+    ({ sessionId, update }) => {
+      if (sessionId !== id) return
+      if (
+        update.sessionUpdate === 'tool_call' ||
+        update.sessionUpdate === 'tool_call_update'
       )
-    }
-  })
+        onTool?.({
+          id: update.toolCallId,
+          name: update.title ?? '',
+          status: update.status ?? undefined,
+          input: update.rawInput,
+          output: update.rawOutput,
+          content: update.content,
+        })
+      if (update.sessionUpdate === 'usage_update' && update.cost) {
+        cost = lastCost = update.cost
+        const reported = update._meta?.['_claude/model']
+        if (typeof reported === 'string') model = reported
+      }
+      if (update.sessionUpdate === 'config_option_update')
+        options = update.configOptions
+      if (
+        (update.sessionUpdate === 'agent_message_chunk' ||
+          update.sessionUpdate === 'agent_thought_chunk') &&
+        update.content.type === 'text'
+      ) {
+        active?.(
+          update.sessionUpdate === 'agent_message_chunk'
+            ? 'text_delta'
+            : 'thinking_delta',
+          update.content.text,
+          0,
+        )
+      }
+    },
+    (sid) => (id && sid === id ? ask : undefined),
+  )
   const agent = connection.agent
   const init = await agent.request('initialize', {
     protocolVersion: 1,
-    clientCapabilities: {},
+    clientCapabilities: { elicitation: { form: {} } },
   })
   if (init.protocolVersion !== 1)
     throw Error(`Expected ACP v1, received ${init.protocolVersion}`)
@@ -109,8 +146,15 @@ export async function openAcp(
   const steering = init._meta?.steering as { supported?: boolean } | undefined
   return {
     id: sessionId,
-    async prompt(input, delta) {
+    async prompt(input, delta, tool) {
+      onTool = tool
       let replyText = ''
+      costBefore = lastCost
+      cost = undefined
+      const selected = options.find(
+        (o) => o.category === 'model' && o.type === 'select',
+      )
+      if (selected?.type === 'select') model = selected.currentValue
       active = (kind, text, index) => {
         if (kind === 'text_delta') replyText += text
         delta(kind, text, index)
@@ -121,9 +165,23 @@ export async function openAcp(
           { sessionId, prompt: blocks(input) },
         )
         if (result.stopReason === 'cancelled') return { status: 'stopped' }
-        return { status: 'completed', replyText }
+        return {
+          status: 'completed',
+          replyText,
+          report: {
+            model,
+            usage: result.usage ?? undefined,
+            cost,
+            // Claude Code's result.total_cost_usd restarts with its SDK query, including on resume.
+            ...(init.agentInfo?.name ===
+              '@agentclientprotocol/claude-agent-acp' && {
+              costBefore: costBefore ?? { currency: 'USD', amount: 0 },
+            }),
+          },
+        }
       } finally {
         active = undefined
+        onTool = undefined
       }
     },
     async steer(input) {

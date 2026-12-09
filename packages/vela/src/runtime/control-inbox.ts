@@ -128,6 +128,7 @@ export function submitPromptInRuntime(params: {
       resolveWaitForInputOnUserReplyInTx(db, eventBus, {
         sessionId: input.sessionId,
         replyText: input.text,
+        inboxEventId: enqueued.event.id,
       })
     }
     return enqueued

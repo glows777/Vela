@@ -39,5 +39,6 @@ export function normalizeWaitForInput(input: WaitForInput) {
 
 // Legacy waiting approvals contain only a reason.
 export function storedQuestionOptions(input: unknown) {
-  return waitForInputSchema.safeParse(input).data?.options
+  return waitForInputSchema.pick({ options: true }).strip().safeParse(input)
+    .data?.options
 }

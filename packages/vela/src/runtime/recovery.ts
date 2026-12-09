@@ -720,6 +720,18 @@ export async function stopSessionInRuntime(params: {
       await driver?.abort?.(sessionId)
       await active.promise.catch(() => {})
     }
+    const parked = sessions.get(sessionId)
+    if (
+      parked?.state === 'waiting_human' &&
+      drivers.get(parked.driver)?.capabilities.recovery === 'turn' &&
+      (!expectedRunId ||
+        db.get(
+          "SELECT 1 FROM runs WHERE id=? AND session_id=? AND status='waiting_human'",
+          expectedRunId,
+          sessionId,
+        ))
+    )
+      await drivers.get(parked.driver)?.abort?.(sessionId)
     const external = await stopExternalSessionRuns({
       db,
       activeOwners,
