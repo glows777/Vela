@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   truncateSync,
   unlinkSync,
@@ -130,9 +131,14 @@ test('reports changed registered links even when ignored and preserves the main 
 test('rejects a private include with more than 50,000 files', async () => {
   mkdirSync(join(repo, 'private'))
   writeFileSync(join(repo, '.worktreeinclude'), 'private\n')
-  for (let i = 0; i <= 50_000; i++)
-    writeFileSync(join(repo, 'private', String(i)), '')
-  await expect(create()).rejects.toThrow('50,000 files')
+  try {
+    for (let i = 0; i <= 50_000; i++)
+      writeFileSync(join(repo, 'private', String(i)), '')
+    await expect(create()).rejects.toThrow('50,000 files')
+  } finally {
+    // This large fixture needs the test's own timeout for teardown as well as setup.
+    rmSync(join(repo, 'private'), { recursive: true, force: true })
+  }
 }, 90_000)
 
 test('managed sessions inherit trusted checkout resources, retain Lark ancestors and share hub memory', async () => {
