@@ -9,6 +9,7 @@ import {
   type ModelMessage,
   type SessionEntry,
 } from '../../driver/index.ts'
+import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from '../../runtime/events.ts'
 import type { ChatLog } from './chat-log.ts'
 import { errorMessage, oneLine, sanitize } from './components.ts'
@@ -28,12 +29,24 @@ export interface InteractiveEventHost {
   ): void
 }
 
-/**
- * Renders an active session branch's history into the `ChatLog` on resume, fork, or tree navigation.
- */
+type FailedRun = Pick<
+  Extract<RuntimeEvent, { type: 'run_finished' }>,
+  'error' | 'errorKind' | 'errorHint'
+>
+
+function failureNotice(failure: FailedRun): string {
+  const hint =
+    failure.errorHint ?? failureHint(failure.errorKind, failure.error)
+  return `Error: ${failure.error ?? 'Run failed'}${hint ? `\n${hint}` : ''}`
+}
+
+/** Renders the active branch on resume, fork, or tree navigation. */
 export function renderSessionBranchHistory(
   log: ChatLog,
-  branch: SessionEntry[],
+  {
+    branch,
+    turnFailures,
+  }: Pick<CliSessionInspection, 'branch' | 'turnFailures'>,
 ): void {
   const { compaction, entries: shown } = contextEntries(branch)
   if (compaction) {
@@ -46,47 +59,56 @@ export function renderSessionBranchHistory(
     )
   }
   for (const entry of shown) {
-    if (entry.type === 'bash_execution') {
-      log.endTurn()
-      log.addBash(entry.command, !!entry.excludeFromContext).setResult(entry)
-      continue
-    }
-    if (entry.type === 'branch_summary') {
-      if (entry.summary) {
-        log.renderMessage(
-          {
-            role: 'user',
-            content: branchSummaryMessageText(entry.summary),
-          },
-          true,
-        )
-      }
-      continue
-    }
-    if (entry.type === 'custom_message') {
-      log.renderMessage({ role: 'user', content: entry.content }, true, {
-        customType: entry.customType,
-        display: entry.display,
-      })
-      continue
-    }
-    if (entry.type !== 'message' || entry.stopReason) continue
-    const { message } = entry
-    if (message.role !== 'tool') log.renderMessage(message, true)
-    if (message.role === 'user' || typeof message.content === 'string') {
-      continue
-    }
-    for (const part of message.content) {
-      if (part.type !== 'tool_result') continue
-      log.settleTool(
-        part.toolCallId,
-        part.output,
-        isToolResultError(part.output),
-        entry.details?.[part.toolCallId],
-      )
+    renderEntry(log, entry)
+    const failure = turnFailures?.[entry.id]
+    if (failure) {
+      log.endTurn('failed')
+      log.addNotice(failureNotice(failure), 'error')
     }
   }
   log.endTurn()
+}
+
+function renderEntry(log: ChatLog, entry: SessionEntry): void {
+  if (entry.type === 'bash_execution') {
+    log.endTurn()
+    log.addBash(entry.command, !!entry.excludeFromContext).setResult(entry)
+    return
+  }
+  if (entry.type === 'branch_summary') {
+    if (entry.summary) {
+      log.renderMessage(
+        {
+          role: 'user',
+          content: branchSummaryMessageText(entry.summary),
+        },
+        true,
+      )
+    }
+    return
+  }
+  if (entry.type === 'custom_message') {
+    log.renderMessage({ role: 'user', content: entry.content }, true, {
+      customType: entry.customType,
+      display: entry.display,
+    })
+    return
+  }
+  if (entry.type !== 'message' || entry.stopReason) return
+  const { message } = entry
+  if (message.role !== 'tool') log.renderMessage(message, true)
+  if (message.role === 'user' || typeof message.content === 'string') {
+    return
+  }
+  for (const part of message.content) {
+    if (part.type !== 'tool_result') continue
+    log.settleTool(
+      part.toolCallId,
+      part.output,
+      isToolResultError(part.output),
+      entry.details?.[part.toolCallId],
+    )
+  }
 }
 
 /** Handles one v0.9 `RuntimeEvent` for the active TUI session. */
@@ -181,21 +203,15 @@ export function handleRuntimeEventForTui(
       if (!replay) host.onApprovalRequested?.(event)
       break
     case 'run_finished': {
-      host.log.endTurn()
+      host.log.endTurn(event.status)
       host.log.stopTools()
       host.statusLine.stop()
       host.movePendingBash()
       if (event.status === 'stopped') {
         host.addNotice('Interrupted', 'dim')
       } else if (event.status === 'failed') {
-        host.log.markFailed()
         host.setShownError(event.error)
-        const hint =
-          event.errorHint ?? failureHint(event.errorKind, event.error)
-        host.addNotice(
-          `Error: ${event.error}${hint ? `\n${hint}` : ''}`,
-          'error',
-        )
+        host.addNotice(failureNotice(event), 'error')
       }
       if (!replay) host.onRunFinished(event)
       break

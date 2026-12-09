@@ -144,7 +144,7 @@ export class TurnFold implements Component {
   }
   private expanded: boolean
   private running = true
-  /** A turn with no answer never closes: its process is the only evidence it left */
+  /** Keep the process visible when it is the only result of the turn. */
   private pinned = false
   private sawThinking = false
   /** Whether a clock ran for it: a replayed thinking has a known presence but no duration */
@@ -201,16 +201,13 @@ export class TurnFold implements Component {
     this.requestRender()
   }
 
-  /**
-   * The turn ended. A turn that left no answer text stays open, so an interrupted or tool-only turn never
-   * hides its only evidence.
-   */
-  settle(hasAnswer: boolean): void {
+  /** An answer or error stays visible outside the fold when the turn ends. */
+  settle(hasVisibleResult: boolean): void {
     if (!this.running) return
     this.stopThinking()
     this.running = false
     this.stopClock()
-    if (!hasAnswer) {
+    if (!hasVisibleResult) {
       this.pinned = true
       this.expanded = true
     }

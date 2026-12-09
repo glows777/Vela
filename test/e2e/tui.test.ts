@@ -1837,6 +1837,72 @@ test('a failed tool call stays inside its turn in live and resumed sessions', as
   }
 })
 
+for (const initiallyExpanded of [false, true]) {
+  test(`an upstream error preserves the fold and Ctrl+O when expanded=${initiallyExpanded}`, async () => {
+    const error = 'connection lost mid-reply (unexpected EOF)'
+    const t = createTestVela({
+      files: { 'output.txt': 'Tool output before failure' },
+      responses: [
+        fauxToolCall('read', { path: 'output.txt' }),
+        { reasoning: 'Checking the output', streamError: error },
+      ],
+      limits: { maxRetries: 0 },
+    })
+    const tui = await startTui(t)
+    await tui.started
+    if (initiallyExpanded) tui.terminal.press(KEYS.ctrlO)
+    tui.submit('inspect the file')
+    await waitTurnIdle(t, tui)
+
+    function expectFold(expanded: boolean) {
+      const screen = tui.screen()
+      expect(screen).toContain(`Error: ${error}`)
+      expect(screen).toContain('Check the error above and retry')
+      expect(screen).toContain(`${expanded ? '▾' : '▸'} Thought for`)
+      expect(screen.includes('Tool output before failure')).toBe(expanded)
+      expect(screen.includes('Checking the output')).toBe(expanded)
+    }
+    expectFold(initiallyExpanded)
+    tui.terminal.press(KEYS.ctrlO)
+    expectFold(!initiallyExpanded)
+    tui.terminal.press(KEYS.ctrlO)
+    expectFold(initiallyExpanded)
+  })
+}
+
+test('resuming a failed turn keeps its tool output collapsible and its error visible', async () => {
+  const error = 'connection lost mid-reply (unexpected EOF)'
+  const t = createTestVela({
+    responses: [
+      fauxToolCall('bash', { command: 'echo fold-me' }),
+      { reasoning: 'Checking the output', streamError: error },
+      fauxText('Follow-up answer'),
+    ],
+    limits: { maxRetries: 0 },
+  })
+  const live = await startTui(t)
+  await live.started
+  live.submit('run the command')
+  await waitTurnIdle(t, live)
+  live.submit('follow up')
+  await waitTurnIdle(t, live, 'tui', 2)
+  await live.mode.shutdown()
+
+  const tui = await startTui(t, { resume: true })
+  await tui.started
+  const screen = tui.screen()
+  expect(screen).toContain('▸ ran 1 shell command')
+  expect(screen).not.toContain('$ echo fold-me')
+  expect(screen).toContain(`Error: ${error}`)
+  expect(screen).toContain('Check the error above and retry')
+  expect(screen.indexOf(error)).toBeLessThan(screen.indexOf('follow up'))
+  tui.terminal.press(KEYS.ctrlO)
+  expect(tui.screen()).toContain('$ echo fold-me')
+  tui.terminal.press(KEYS.ctrlO)
+  expect(tui.screen()).not.toContain('$ echo fold-me')
+  expect(tui.screen()).toContain(error)
+})
+
 test('a turn that leaves no answer stays open, even through the global toggle', async () => {
   const t = createTestVela({
     responses: [{ reasoning: 'Only thinking here' }],
