@@ -10,6 +10,7 @@ import { externalDriverLocation } from './external-driver-location.ts'
 import { clearPendingBash } from './pending-bash.ts'
 import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
+import { sessionDefaults } from './session-defaults.ts'
 import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 export { ChannelBindingStore, type UpsertChannelBindingInput }
@@ -438,43 +439,32 @@ export class SessionStoreControl {
     return this.defaultDriver?.() ?? 'vela'
   }
 
+  defaults(input: CreateSessionInput) {
+    if (!input.projectId)
+      return {
+        driver: input.driver ?? this.ownerDriver(),
+        model: input.model ?? null,
+        thinkingLevel: input.thinkingLevel ?? null,
+        location: input.location ?? null,
+      }
+    const row = this.db.get<Record<string, unknown>>(
+      'SELECT * FROM projects WHERE id = ?',
+      input.projectId,
+    ) as ProjectRow | undefined
+    if (!row) throw Error(`Project ${input.projectId} not found`)
+    return sessionDefaults(input, rowToProject(row))
+  }
+
   create(input: CreateSessionInput = {}, worktreeId?: string): SessionRecord {
     const id = input.id ?? randomUUID()
     assertSafePathSegment(id, 'sessionId')
     const now = new Date().toISOString()
-    let inheritedLocation = input.location ?? null
-    let inheritedModel = input.model ?? null
-    let inheritedThinking = input.thinkingLevel ?? null
-    let driver = input.driver ?? this.ownerDriver()
-    if (input.projectId) {
-      const project = this.db.get<Record<string, unknown>>(
-        'SELECT * FROM projects WHERE id = ?',
-        input.projectId,
-      ) as ProjectRow | undefined
-      if (!project) throw new Error(`Project ${input.projectId} not found`)
-      const projectConfig = parseJson<Record<string, unknown>>(
-        project.config_json,
-      )
-      const topicModel =
-        input.kind === 'topic' &&
-        typeof projectConfig?.topicModel === 'string' &&
-        projectConfig.topicModel.trim()
-          ? projectConfig.topicModel.trim()
-          : undefined
-      const topicThinking =
-        input.kind === 'topic' &&
-        typeof projectConfig?.topicThinkingLevel === 'string' &&
-        projectConfig.topicThinkingLevel.trim()
-          ? projectConfig.topicThinkingLevel.trim()
-          : undefined
-      driver = input.driver ?? project.default_driver
-      inheritedModel ??= topicModel ?? project.default_model
-      inheritedThinking ??= topicThinking ?? project.default_thinking_level
-      inheritedLocation ??=
-        parseJson<ExecutionLocation>(project.default_location_json) ??
-        (project.cwd ? { environment: 'local', cwd: project.cwd } : null)
-    }
-
+    const {
+      driver,
+      model: inheritedModel,
+      thinkingLevel: inheritedThinking,
+      location: inheritedLocation,
+    } = this.defaults(input)
     externalDriverLocation(this.db, driver, input.projectId, inheritedLocation)
     return this.db.transaction(() => {
       this.db.run(
@@ -605,16 +595,7 @@ export class SessionStoreControl {
       project.defaultLocation ??
       (project.cwd ? { environment: 'local', cwd: project.cwd } : null)
     const locationJson = location ? JSON.stringify(location) : null
-    const topicModel =
-      typeof project.config?.topicModel === 'string' &&
-      project.config.topicModel.trim()
-        ? project.config.topicModel.trim()
-        : project.defaultModel
-    const topicThinking =
-      typeof project.config?.topicThinkingLevel === 'string' &&
-      project.config.topicThinkingLevel.trim()
-        ? project.config.topicThinkingLevel.trim()
-        : project.defaultThinkingLevel
+    const worker = sessionDefaults({ kind: 'topic' }, project)
 
     const hubSets: string[] = []
     const hubParams: Array<string | null> = []
@@ -623,12 +604,14 @@ export class SessionStoreControl {
       hubParams.push(locationJson)
     }
     if (fields.model) {
-      hubSets.push('model = ?')
-      hubParams.push(project.defaultModel)
+      hubSets.push('model = CASE WHEN driver = ? THEN ? ELSE model END')
+      hubParams.push(project.defaultDriver, project.defaultModel)
     }
     if (fields.thinkingLevel) {
-      hubSets.push('thinking_level = ?')
-      hubParams.push(project.defaultThinkingLevel)
+      hubSets.push(
+        'thinking_level = CASE WHEN driver = ? THEN ? ELSE thinking_level END',
+      )
+      hubParams.push(project.defaultDriver, project.defaultThinkingLevel)
     }
 
     const topicSets: string[] = []
@@ -640,12 +623,14 @@ export class SessionStoreControl {
       topicParams.push(locationJson)
     }
     if (fields.topicModel) {
-      topicSets.push('model = ?')
-      topicParams.push(topicModel)
+      topicSets.push('model = CASE WHEN driver = ? THEN ? ELSE model END')
+      topicParams.push(worker.driver, worker.model)
     }
     if (fields.topicThinkingLevel) {
-      topicSets.push('thinking_level = ?')
-      topicParams.push(topicThinking)
+      topicSets.push(
+        'thinking_level = CASE WHEN driver = ? THEN ? ELSE thinking_level END',
+      )
+      topicParams.push(worker.driver, worker.thinkingLevel)
     }
 
     if (hubSets.length === 0 && topicSets.length === 0) return

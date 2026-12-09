@@ -1,0 +1,158 @@
+# @glows777/vela/testing
+
+  function cleanupTestVelas: () => Promise<void>
+  function createFauxModel: (options?: FauxModelOptions) => FauxModel
+  function createTestVela: (options?: TestVelaOptions) => TestVela
+  const fauxError: (error: string | Error) => FauxResponse
+  const fauxHang: (partialText?: string) => FauxResponse
+  interface FauxModel
+    doGenerate: (options: any) => Promise<any>
+    doStream: (options: any) => Promise<any>
+    maxRequestTokens?: number | undefined
+    pending: () => number
+    push: (...steps: FauxStep[]) => void
+    pushGenerate: (...steps: FauxStep[]) => void
+    readonly calls: FauxRequest[]
+    readonly modelId: string
+    readonly provider: string
+    readonly specificationVersion: "v4"
+  interface FauxModelOptions
+    cache?: boolean | undefined
+    chunkDelayMs?: number | undefined
+    chunkSize?: number | undefined
+    generate?: FauxStep[] | undefined
+    maxRequestTokens?: number | undefined
+    modelId?: string | undefined
+    responses?: FauxStep[] | undefined
+  interface FauxRequest
+    abortSignal?: AbortSignal | undefined
+    headers?: Record<string, string | undefined> | undefined
+    index: number
+    inputTokens: number
+    kind: "stream" | "generate"
+    lastUserText: string
+    prompt: FauxPromptMessage[]
+    reasoning?: string | undefined
+    responseFormat?: Record<string, unknown> | undefined
+    system: string
+    toolResults: { toolCallId: string; toolName: string; output: string; raw: unknown; }[]
+    tools: string[]
+  interface FauxResponse
+    error?: string | Error | undefined
+    finishReason?: FinishReason | undefined
+    hang?: boolean | undefined
+    reasoning?: string | undefined
+    streamError?: string | undefined
+    text?: string | undefined
+    toolCalls?: FauxToolCall[] | undefined
+    usage?: FauxUsage | undefined
+  interface FauxScenario
+    cache?: boolean | undefined
+    chunkDelayMs?: number | undefined
+    chunkSize?: number | undefined
+    generate?: FauxResponse[] | undefined
+    inputs?: string[] | undefined
+    responses: FauxResponse[]
+  type FauxStep = | FauxResponse
+      | FauxResponse[]
+      | ((req: FauxRequest) => FauxResponse | FauxResponse[])
+  const fauxStreamError: (message: string, partialText?: string) => FauxResponse
+  const fauxSummary: (pick?: { goal?: number; }) => (req: FauxRequest) => FauxResponse
+  const fauxText: (text: string, options?: Omit<FauxResponse, "text">) => FauxResponse
+  const fauxToolCall: (name: string, input: unknown, options?: Omit<FauxResponse, "toolCalls"> & { id?: string; }) => FauxResponse
+  interface FauxToolCall
+    id?: string | undefined
+    input: unknown
+    name: string
+  interface FauxUsage
+    cacheRead?: number | undefined
+    cacheWrite?: number | undefined
+    input?: number | undefined
+    output?: number | undefined
+  interface FixtureSkill
+    body: string
+    description: string
+    disableModelInvocation?: boolean | undefined
+    name: string
+  function loadFauxScenario: (path: string) => Promise<FauxModel>
+  function readFauxScenario: (path: string) => Promise<FauxScenario>
+  interface Recorder
+    addInput: (input: string) => void
+    flush: () => Promise<void>
+    model: ModelInput
+    scenario: () => FauxScenario
+  function recordModel: (model: ModelInput, options: RecordOptions) => Recorder
+  interface RecordOptions
+    path: string
+  interface ReplayResult
+    errors: unknown[]
+    t: TestVela
+  function replayScenario: (path: string, options?: Omit<TestVelaOptions, "responses" | "generate" | "model">) => Promise<ReplayResult>
+  function tempDir: (prefix?: string) => { path: string; cleanup(): void; }
+  interface TestRunOptions
+    images?: ImageContent[] | undefined
+  interface TestSessionSeedOptions
+    appendSystemPrompt?: string | undefined
+    excludeTools?: readonly string[] | undefined
+    location?: ExecutionLocation | undefined
+    noTools?: boolean | undefined
+    systemPrompt?: string | undefined
+    tools?: readonly string[] | undefined
+  interface TestVela
+    agentDir: string
+    cleanup: (options?: { keepDir?: boolean; }) => Promise<void>
+    clearEvents: () => void
+    cwd: string
+    dataDir: string
+    dataPath: (relativePath: string) => string
+    deltas: StreamDeltaEvent[]
+    eventTypes: () => RuntimeEvent["type"][]
+    events: RuntimeEvent[]
+    eventsIn: (id: string) => RuntimeEvent[]
+    eventsOf: <T extends RuntimeEvent["type"]>(type: T) => Extract<RuntimeEvent, { type: T; }>[]
+    exists: (relativePath: string) => boolean
+    lastAssistantText: () => string
+    path: (relativePath: string) => string
+    readData: (relativePath: string) => Promise<string>
+    readFile: (relativePath: string) => Promise<string>
+    readonly messages: VelaMessage[]
+    readonly model: FauxModel
+    ready: () => Promise<void>
+    refreshMessages: () => Promise<ModelMessage[]>
+    run: (input: string, runOptions?: TestRunOptions) => Promise<void>
+    runtime: LocalVelaRuntime
+    sessionId: string
+    streamedText: () => string
+    writeFile: (relativePath: string, content: string) => void
+  interface TestVelaOptions
+    agentDir?: string | undefined
+    allowPendingResponses?: boolean | undefined
+    autoCompaction?: boolean | undefined
+    credentials?: CredentialStore | undefined
+    cwd?: string | undefined
+    dataDir?: string | undefined
+    docs?: false | DocsPaths | undefined
+    dreamEnabled?: boolean | undefined
+    environments?: Record<string, unknown> | EnvironmentRegistry | undefined
+    ephemeral?: boolean | undefined
+    ephemeralSessions?: boolean | undefined
+    extensionConfig?: Record<string, Record<string, unknown>> | undefined
+    extensions?: readonly (string | VelaExtension)[] | undefined
+    faux?: Omit<FauxModelOptions, "generate" | "responses"> | undefined
+    files?: Record<string, string> | undefined
+    generate?: FauxStep[] | undefined
+    hostEnv?: Record<string, string | undefined> | undefined
+    limits?: Partial<VelaLimits> | undefined
+    logger?: VelaLogger | undefined
+    mcp?: boolean | undefined
+    model?: ModelInput | undefined
+    offline?: boolean | undefined
+    providers?: Record<string, ProviderDefinition> | undefined
+    responses?: FauxStep[] | undefined
+    session?: TestSessionSeedOptions | undefined
+    sessionId?: string | undefined
+    shellPath?: string | undefined
+    skills?: FixtureSkill[] | undefined
+    thinkingLevel?: ThinkingLevel | undefined
+    toolApprovalCheck?: ((toolName: string, input: unknown, sessionId: string) => Promise<{ requireApproval?: boolean; summary?: string; } | undefined> | { requireApproval?: boolean; summary?: string; } | undefined) | undefined
+    trustOverride?: ((location: ExecutionLocation) => boolean | Promise<boolean>) | undefined

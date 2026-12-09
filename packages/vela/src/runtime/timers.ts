@@ -6,6 +6,7 @@ import {
   type RoutineSchedule,
   routineTimezone,
 } from '../shared/routine-time.ts'
+import { SessionStoreControl } from './domain.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 
 export const MAX_ROUTINES_PER_PROJECT = 20
@@ -650,16 +651,8 @@ export class TimerScheduler {
   private resolveTargetSessionId(timer: TimerRecord): string | undefined {
     if (timer.sessionId) return timer.sessionId
     if (!timer.projectId) return undefined
-    const project = this.db.get<{
-      hub_session_id: string | null
-      cwd: string | null
-      default_driver: string
-      default_location_json: string | null
-      default_model: string | null
-      default_thinking_level: string | null
-    }>(
-      `SELECT hub_session_id, cwd, default_driver, default_location_json, default_model, default_thinking_level
-       FROM projects WHERE id = ?`,
+    const project = this.db.get<{ hub_session_id: string | null }>(
+      'SELECT hub_session_id FROM projects WHERE id = ?',
       timer.projectId,
     )
     if (!project) return undefined
@@ -699,27 +692,9 @@ export class TimerScheduler {
       } catch {}
       this.db.run('DELETE FROM kv_meta WHERE key = ?', routineMetaKey)
     }
-    const sessionId = randomUUID()
-    const now = new Date().toISOString()
-    const locationJson =
-      project.default_location_json ??
-      (project.cwd
-        ? JSON.stringify({ environment: 'local', cwd: project.cwd })
-        : null)
-    this.db.run(
-      `INSERT INTO sessions (
-         id, project_id, kind, driver, name, model, thinking_level, location_json,
-         state, created_at, updated_at
-       ) VALUES (?, ?, 'work', ?, 'Routines', ?, ?, ?, 'idle', ?, ?)`,
-      sessionId,
-      timer.projectId,
-      project.default_driver,
-      project.default_model,
-      project.default_thinking_level,
-      locationJson,
-      now,
-      now,
-    )
+    const { id: sessionId, createdAt: now } = new SessionStoreControl(
+      this.db,
+    ).create({ projectId: timer.projectId, kind: 'work', name: 'Routines' })
     this.db.run(
       `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,

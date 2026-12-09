@@ -60,6 +60,7 @@ export async function exerciseBridge(driver, args, server, text) {
         brief: 'bridge-worker',
         driver: 'pi',
         model: 'fixture/b',
+        thinkingLevel: 'high',
         worktree: true,
       })
     }

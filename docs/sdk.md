@@ -105,7 +105,7 @@ Key `VelaRuntime` namespaces and methods:
 | Driver discovery | `drivers.list()`, `drivers.models(id, { sessionId?, refresh? })` |
 | Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
-| Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
+| Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setDriver,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
@@ -113,11 +113,13 @@ Key `VelaRuntime` namespaces and methods:
 
 `LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `ingestWebhookEvent(event, defaultTarget?)`, `getWebhookConfig()`, and `getLarkConfig()`.
 
-`drivers.list()` reports registered SDK drivers and installed launchers for `claude-code`, `codex` and `pi`. An external launcher's availability means its executable was found. Built-in external drivers register at startup and launch a process on first use. The catalog preserves each adapter’s protocol and reports a missing executable even when its driver is registered. `drivers.models()` probes available model IDs, thinking choices and advertised ACP modes. Pass the session ID to use its checkout and channel credential policy. Results identify live or cached discovery. `refresh: true` requests a fresh probe. Both methods work over daemon protocol v6.
+`drivers.list()` reports registered SDK drivers and installed launchers for `claude-code`, `codex` and `pi`. An external launcher's availability means its executable was found. Built-in external drivers register at startup and launch a process on first use. The catalog preserves each adapter’s protocol and reports a missing executable even when its driver is registered. `drivers.models()` probes available model IDs, thinking choices and advertised ACP modes. Pass the session ID to use its checkout and channel credential policy. Results identify live or cached discovery. `refresh: true` requests a fresh probe. Both methods work over daemon protocol v7.
 
 Use `prompt`, `steer` and `stop` with the Vela session ID. The runtime saves the native session identity before sending the prompt and resumes it after process eviction or daemon restart. Use `sessions.setModel` and `sessions.setThinkingLevel` for all three external drivers. ACP sessions also support `sessions.setMode(id, mode)` with an advertised mode ID. Pi supports `sessions.clone` and `sessions.fork` before a native user-message entry. Each operation returns a new Vela session ID and preserves the parent’s branch. Idle processes close after five minutes. Channel-bound Claude sessions use a separate process launched with `--hide-claude-auth`.
 
-External project sessions receive Runtime Control tools over a loopback MCP connection. The hub can use `session_start`, `session_list`, `session_read`, `session_message` and `session_forward`. Topic and work sessions can use `subscriptions`, `timers`, `send_file` and `wait_for_input`. `session_start` accepts optional `driver`, `model` and `worktree` fields alongside `title` and `brief`. For example, a Claude hub can start a pi worker in a managed checkout by passing `driver: "pi"`, a pi model ID and `worktree: true`. Each child process gets a new credential. Closing or replacing the process revokes its access.
+External project sessions receive Runtime Control tools over a loopback MCP connection. The hub can use `session_start`, `session_list`, `session_read`, `session_message` and `session_forward`. Topic and work sessions can use `subscriptions`, `timers`, `send_file` and `wait_for_input`. `session_start` accepts optional `driver`, `model`, `thinkingLevel` and `worktree` fields alongside `title` and `brief`. For example, a Claude hub can start a pi worker in a managed checkout by passing `driver: "pi"`, a pi model ID and `worktree: true`. Each child process gets a new credential. Closing or replacing the process revokes its access.
+
+Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLevel`. Worker threads use `config.threadDriver`, `threadModel` and `threadThinkingLevel`, with legacy `topicModel` and `topicThinkingLevel` as fallbacks when the worker uses the Main engine. A worker inherits Main model and thinking choices only on the same engine. Explicit creation choices take precedence. `sessions.setDriver(id, driver, { model?, thinkingLevel? })` changes a blank session before its first turn and clears prior engine-specific choices on an engine change. Host external drivers require a local execution environment.
 
 Native permission requests, ACP forms and blocking pi dialogs appear in `approvals.list()`. Choose an advertised permission with `approvals.resolve({ approvalId, decision: 'approved', optionId })`. Forms present one field at a time. A field with free text accepts a reply, and an optional field offers a skip action. The runtime pins the child while it waits. After a daemon restart, the original card still resolves the decision. A replacement child resumes the saved native session and receives the decision with the original request. A repeated permission request gets a fresh card. An unconfirmed delivery produces a warning in the session events.
 
@@ -180,6 +182,8 @@ To answer in your own words, call `runtime.prompt(sessionId, { text })`. Ordinar
 Use `await runtime.projects.ensureHub(id)` when opening a project. It returns the project (or `undefined` for an unknown ID) and links a coordinator for an eligible legacy Local Project. Archived, channel-bound, implicit CLI and opted-out projects retain their current configuration. The `list`, `get` and `getByCwd` reads never create a hub.
 
 ## Git worktrees
+
+A standalone Git workspace can opt into a checkout on first send with `runtime.prompt(id, { text, worktree: true })`. The checkout and prompt are attached to the same session. `worktrees.status(id)` reports `changedPaths`, `atRiskLocalFiles` and `mergeState` against the local base ref. Removal independently verifies whether the branch can be deleted.
 
 `SessionRecord.worktreeId` identifies the checkout attached to a managed session. To create a checkout independently of a session, supply a `projectId` or an absolute `location` with `environment` and `cwd`. Read `notice` on the creation result for offline fallback or pending setup approval.
 
@@ -281,7 +285,7 @@ Built-in capabilities (`background`, `memory`, `todo`, `web`, `mcp`) are enabled
 
 The public surface is:
 
-- the exports of `@glows777/vela`, `@glows777/vela/extension-api`, and `@glows777/vela/testing` (snapshots in `packages/vela/api/public-api.txt`; regenerate with `bun run api:update`, verified by `packages/vela/test/public-api.test.ts`),
+- the exports of `@glows777/vela`, `@glows777/vela/extension-api`, and `@glows777/vela/testing` (snapshots in `packages/vela/api/public-api*.txt`; regenerate with `bun run api:update`, verified by `packages/vela/test/public-api.test.ts`),
 - CLI flags,
 - `config.json` keys,
 - the `--mode json` event stream (`RuntimeEvent` + `StreamDeltaEvent`),

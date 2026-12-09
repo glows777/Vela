@@ -95,6 +95,8 @@ test('project defaults route actual A/B requests and preserve project limits aft
     })
     await t.runTurn(runtime, 'a', 'from A')
     await t.runTurn(runtime, 'b', 'from B')
+    expect((await runtime.sessions.get('a'))?.leafMessageId).toBeTruthy()
+    await expect(runtime.sessions.setDriver('a', 'pi')).rejects.toThrow('blank')
     expect(t.models.a!.calls[0]!.lastUserText).toBe('from A')
     expect(t.models.b!.calls[0]!.lastUserText).toBe('from B')
     const snapA = await runtime.sessions.inspect('a')

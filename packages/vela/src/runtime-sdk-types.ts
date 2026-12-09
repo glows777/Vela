@@ -154,6 +154,8 @@ export interface HostAssetCatalog {
 }
 
 export interface RuntimePromptInput {
+  /** Attach an isolated checkout when submitting the first standalone prompt. */
+  worktree?: boolean
   text: string
   /** Client correlation token persisted on the committed user message; not an idempotency key. */
   clientMessageId?: string
@@ -283,6 +285,11 @@ export interface VelaRuntime {
       sessionId: string,
       override: RuntimeSessionOverride,
     ): Promise<void>
+    setDriver(
+      sessionId: string,
+      driver: string,
+      options?: { model?: string; thinkingLevel?: string },
+    ): Promise<SessionRecord>
     setModel(sessionId: string, modelRef: string): Promise<ModelInfo>
     setMode(sessionId: string, mode: string): Promise<string>
     setThinkingLevel(

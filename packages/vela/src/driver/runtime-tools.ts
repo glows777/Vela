@@ -160,6 +160,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
             .min(1)
             .optional()
             .describe('Model ID for the selected driver.'),
+          thinkingLevel: z.string().trim().min(1).optional(),
           worktree: z
             .boolean()
             .optional()
@@ -175,12 +176,14 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           worktree,
           driver,
           model,
+          thinkingLevel,
         }: {
           title: string
           brief: string
           worktree?: boolean
           driver?: string
           model?: string
+          thinkingLevel?: string
         },
         ctx,
       ) => {
@@ -193,6 +196,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           worktree,
           driver,
           model,
+          thinkingLevel,
           currentHandoffDepth: run.handoffDepth,
           replyToMessageId: run.replyToMessageId,
           attachments: run.attachments,

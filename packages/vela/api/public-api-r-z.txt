@@ -1,0 +1,693 @@
+# @glows777/vela
+
+  type ReasoningOption = | 'none'
+      | 'minimal'
+      | 'low'
+      | 'medium'
+      | 'high'
+      | 'xhigh'
+      | 'max'
+  type Result<T, E> = { ok: true; value: T } | { ok: false; error: E }
+  type RoutineSchedule = | { at: string }
+      | {
+      time: string
+      days?: ('mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun')[]
+      }
+  type RunEndStatus = | 'completed'
+      | 'stopped'
+      | 'failed'
+      | 'waiting_human'
+      | 'interrupted'
+  type RuntimeEvent = RuntimeEventPayload & {
+      seq: number
+      sessionId: string
+      projectId: string | null
+      timestamp: string
+      }
+  type RuntimeEventListener = (event: RuntimeEvent) => void
+  type RuntimeEventPayload = | {
+      type: 'run_started'
+      runId: string
+      trigger:
+      | 'user'
+      | 'channel'
+      | 'timer'
+      | 'webhook'
+      | 'approval'
+      | 'job'
+      | 'handoff'
+      | 'session'
+      inboxEventIds?: string[]
+      }
+      | {
+      type: 'message_committed'
+      runId: string
+      messageId: string
+      message: VelaMessage
+      usage?: ProviderUsage
+      customType?: string
+      display?: boolean
+      }
+      | {
+      type: 'tool_started'
+      runId: string
+      toolCallId: string
+      toolName: string
+      input: unknown
+      }
+      | {
+      type: 'tool_finished'
+      runId: string
+      toolCallId: string
+      toolName: string
+      isError: boolean
+      durationMs?: number
+      details?: unknown
+      result?: unknown
+      }
+      | {
+      type: 'approval_requested'
+      runId: string
+      approvalId: string
+      toolCallId: string
+      toolName: string
+      summary: string
+      input: unknown
+      }
+      | {
+      type: 'approval_resolved'
+      runId?: string
+      approvalId: string
+      decision: 'approved' | 'denied' | 'cancelled'
+      optionId?: string
+      reason?: string
+      decidedBy?: string
+      }
+      | {
+      type: 'auto_retry_start'
+      runId: string
+      attempt: number
+      maxAttempts: number
+      delayMs: number
+      errorMessage: string
+      }
+      | {
+      type: 'auto_retry_end'
+      runId: string
+      attempt: number
+      success: boolean
+      finalError?: string
+      }
+      | {
+      type: 'compaction_started'
+      runId?: string
+      reason: 'manual' | 'threshold' | 'overflow'
+      }
+      | {
+      type: 'compaction_finished'
+      runId?: string
+      reason: 'manual' | 'threshold' | 'overflow'
+      tokensBefore: number
+      tokensAfter: number
+      messages: number
+      }
+      | {
+      type: 'compaction_failed'
+      runId?: string
+      reason: 'manual' | 'threshold' | 'overflow'
+      aborted: boolean
+      willRetry: boolean
+      errorMessage: string
+      }
+      | {
+      type: 'notify'
+      runId?: string
+      level: 'info' | 'warning' | 'error'
+      message: string
+      }
+      | {
+      type: 'audit'
+      runId?: string
+      toolName: string
+      path: string
+      }
+      | {
+      type: 'run_finished'
+      runId: string
+      status: RunEndStatus
+      silent?: boolean
+      replyPending?: boolean
+      error?: string
+      errorKind?: AgentErrorKind
+      errorHint?: string
+      }
+      | {
+      type: 'thread_updated'
+      threadSessionId: string
+      reason:
+      | 'created'
+      | 'renamed'
+      | 'archived'
+      | 'reopened'
+      | 'deleted'
+      | 'state_changed'
+      state?: SessionState
+      archived?: boolean
+      name?: string | null
+      waitingReason?: string | null
+      }
+      | {
+      type: 'session_reset'
+      }
+  interface RuntimeLarkDiscoveryGroup
+    chatId: string
+    name?: string | undefined
+  type RuntimeLarkSetupInput = | { appId: string; appSecret?: string }
+      | { removeChat: string }
+      | { enabled: boolean }
+  interface RuntimeMessageDelivery
+    channel: string
+    externalChatId: string
+    externalMessageId: string
+    messageId?: string | undefined
+    outboxId: string
+    sentAt: string
+  interface RuntimeMessagePage
+    messages: RuntimeMessageRecord[]
+    nextCursor?: string | undefined
+  interface RuntimeMessageRecord
+    clientMessageIds?: string[] | undefined
+    content: unknown
+    createdAt: string
+    customType?: string | undefined
+    delivery?: RuntimeMessageDelivery | undefined
+    details?: unknown
+    display?: boolean | undefined
+    id: string
+    kind: string
+    producedBy?: string | undefined
+    role: "tool" | "user" | "assistant" | "system" | null
+    runId: string | null
+    senderId?: string | undefined
+    senderName?: string | undefined
+    seq: number
+    sessionId: string
+    stopReason?: string | undefined
+    text: string
+  interface RuntimeModelSetupInput
+    custom?: { api: ProviderApi; baseUrl: string; } | undefined
+    key?: string | undefined
+    model: string
+    provider: string
+    thinkingLevel?: ThinkingLevel | undefined
+  interface RuntimePromptInput
+    attachments?: { blobId: string; name: string; mimeType?: string; inlineOnly?: boolean; }[] | undefined
+    clientMessageId?: string | undefined
+    dedupeKey?: string | undefined
+    metadata?: Record<string, unknown> | undefined
+    passive?: boolean | undefined
+    source?: "user" | "handoff" | "session" | undefined
+    text: string
+    wake?: boolean | undefined
+    worktree?: boolean | undefined
+  interface RuntimePromptPreview
+    extensionSections: Record<string, string>
+    skillsChars: number
+    stages: { name: string; chars: number | null; }[]
+    systemPrompt: string
+    systemPromptChars: number
+    toolDescriptionChars: number
+    windowTokens: number
+  interface RuntimeRecoverySummary
+    interruptedJobs: string[]
+    recoveredRuns: string[]
+    requeuedInboxRuns: string[]
+    wokenSessions: string[]
+  interface RuntimeSessionInspection
+    activeTools: string[]
+    allTools: string[]
+    availableThinkingLevels: ThinkingLevel[]
+    branch: SessionEntry[]
+    channel?: string | undefined
+    commands: { name: string; description?: string; source: "builtin" | "extension"; extension?: string; }[]
+    cwd: string
+    entries: SessionEntry[]
+    extensionErrors: string[]
+    extensions: { name: string; tools: string[]; providers: string[]; commands: string[]; }[]
+    hooks: { pre: string[]; post: string[]; }
+    isBashRunning: boolean
+    isRunning: boolean
+    leafId: string | null
+    limits: VelaLimits
+    modelError?: string | undefined
+    modelInfo?: ModelInfo | undefined
+    name?: string | undefined
+    parentSession?: string | undefined
+    persistence: SessionPersistence
+    promptSnapshot?: RuntimePromptPreview | undefined
+    queuedSteering: string[]
+    resources: { trusted: boolean; contextFiles: ContextFile[]; skills: Array<{ name: string; description: string; filePath: string; disableModelInvocation?: boolean; }>; promptTemplates: Array<{ name: string; description: string; argumentHint?: string; }>; defaultTools?: string[]; enabledModels?: string[]; }
+    runningJobs: BackgroundTask[]
+    sessionId: string
+    thinkingLevel: ThinkingLevel
+    usage: { tokens: number; contextWindow: number; percent: number; totals: UsageTotals; }
+  interface RuntimeSessionOverride
+    appendSystemPrompt?: string | undefined
+    approve?: boolean | undefined
+    approveLocation?: string | undefined
+    cwd?: string | undefined
+    env?: Record<string, string | undefined> | undefined
+    excludeTools?: string[] | undefined
+    extensions?: string[] | undefined
+    loadUntrustedContextFiles?: boolean | undefined
+    model?: string | undefined
+    noContextFiles?: boolean | undefined
+    noExtensions?: boolean | undefined
+    noTools?: boolean | undefined
+    recordPath?: string | undefined
+    systemPrompt?: string | undefined
+    thinkingLevel?: ThinkingLevel | undefined
+    tools?: string[] | undefined
+  interface RuntimeSettingsLarkState
+    appId: string
+    appSecretSaved: boolean
+    chats: string[]
+    enabled: boolean
+    envExpression: boolean
+    loaded: boolean
+    startupError?: string | undefined
+  interface RuntimeSettingsModel
+    contextWindow?: number | undefined
+    id: string
+    reasoning?: boolean | undefined
+  interface RuntimeSettingsProvider
+    credential?: string | undefined
+    custom: boolean
+    models: RuntimeSettingsModel[]
+    name: string
+  interface RuntimeSettingsState
+    files: { config: string; auth: string; }
+    folder: string
+    lark: RuntimeSettingsLarkState
+    logPath?: string | undefined
+    model?: string | undefined
+    providers: RuntimeSettingsProvider[]
+    setup: { required: boolean; reason?: "no-model" | "missing-credential" | "unknown-model"; provider?: string; }
+    thinkingLevel?: ThinkingLevel | undefined
+  type RuntimeSummary = SessionSummary
+  type RuntimeSummaryListOptions = {
+      cwd?: string
+      projectId?: string | null
+      includeArchived?: boolean
+      excludeChannels?: boolean
+      }
+  type RuntimeWebhookEvent = z.infer<typeof webhookEventSchema>
+  class RuntimeWebhookReceiver
+    get port: number | undefined
+    start: () => Promise<void>
+    status: () => RuntimeWebhookStatus
+    stop: () => Promise<void>
+  interface RuntimeWebhookStatus
+    enabled: boolean
+    endpoints?: ("github" | "generic")[] | undefined
+    error?: string | undefined
+    listening: boolean
+    port?: number | undefined
+  type RunTrigger = | 'user'
+      | 'channel'
+      | 'timer'
+      | 'webhook'
+      | 'approval'
+      | 'job'
+      | 'handoff'
+      | 'session'
+  type SessionEntry = | SessionMessageEntry
+      | CompactionEntry
+      | BranchSummaryEntry
+      | CustomEntry
+      | CustomMessageEntry
+      | BashExecutionEntry
+  interface SessionHeader
+    channel?: string | undefined
+    cwd?: string | undefined
+    id: string
+    location?: ExecutionLocation | undefined
+    parentSession?: string | undefined
+    timestamp: string
+    type: "session"
+    version: number
+  type SessionKind = 'chat' | 'hub' | 'topic' | 'work'
+  interface SessionMessageEntry
+    details?: Record<string, unknown> | undefined
+    id: string
+    label?: string | undefined
+    message: VelaMessage
+    parentId: string | null
+    producedBy?: string | undefined
+    stopReason?: "error" | "aborted" | undefined
+    timestamp: string
+    type: "message"
+  type SessionPersistence = | { type: 'file'; path: string }
+      | { type: 'memory' }
+  interface SessionRecord
+    archived: boolean
+    createdAt: string
+    discoveredTools: string[]
+    driver: string
+    externalSessionId: string | null
+    followupStreak: number
+    id: string
+    kind: SessionKind
+    leafMessageId: string | null
+    location: ExecutionLocation | null
+    model: string | null
+    name: string | null
+    parentSessionId: string | null
+    projectId: string | null
+    state: SessionState
+    thinkingLevel: string | null
+    updatedAt: string
+    waitingReason: string | null
+    worktreeId: string | null
+  type SessionState = 'idle' | 'running' | 'waiting_human' | 'stopped'
+  interface SessionStatusInfo
+    activeRunId: string | null
+    pendingApprovals: number
+    runningJobs: number
+    session: SessionRecord
+    usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number; }
+  interface SessionSummary
+    archived?: boolean | undefined
+    channel?: string | undefined
+    cwd?: string | undefined
+    firstMessage: string
+    id: string
+    lastMessage?: string | undefined
+    messageCount: number
+    name?: string | undefined
+    updatedAt: string
+  interface SessionTreeNode
+    children: SessionTreeNode[]
+    entry: SessionEntry
+    label?: string | undefined
+  interface ShellExecOptions
+    cwd?: string | undefined
+    env?: Record<string, string> | undefined
+    inheritEnv?: boolean | undefined
+    onOutput?: ((text: string, signal: AbortSignal | undefined, info: { stream: "stdout" | "stderr"; }) => void) | undefined
+    spill?: { afterBytes: number; afterLines: number; } | undefined
+    timeout?: number | undefined
+  interface ShellExecResult
+    exitCode: number
+    spillPath?: string | undefined
+  const silentLogger: VelaLogger
+  interface SkillDefinition
+    baseDir: string
+    description: string
+    disableModelInvocation: boolean
+    filePath: string
+    name: string
+  function startDaemon: (options?: DaemonLifecycleOptions) => Promise<DaemonHello>
+  function startDaemonServer: (options?: StartDaemonServerOptions) => Promise<DaemonServerHandle>
+  interface StartDaemonServerOptions
+    agentDir?: string | undefined
+    appVersion?: string | undefined
+    defaultModel?: ModelInput | undefined
+    docs?: false | DocsPaths | undefined
+    enableLark?: boolean | undefined
+    enableWebhooks?: boolean | undefined
+    hostEnv?: Record<string, string | undefined> | undefined
+    larkTransport?: LarkTransport | undefined
+    logger?: VelaLogger | undefined
+    onClosed?: ((reason: string) => void) | undefined
+    onCreateLarkDiscoveryTransport?: (() => Promise<LarkTransport | undefined>) | undefined
+    onCreateLarkTransport?: ((info: { appId?: string; appSecret?: string; }) => LarkTransport | undefined) | undefined
+    onVerifyLarkCredentials?: ((appId: string, appSecret: string) => Promise<void>) | undefined
+    protocolVersion?: number | undefined
+    registerSignalHandlers?: boolean | undefined
+    socketPath?: string | undefined
+  interface StepUsage
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    inputTokens: number
+    outputTokens: number
+  function stopDaemon: (options?: DaemonLifecycleOptions) => Promise<boolean>
+  type StreamDeltaEvent = StreamDeltaFrame & { seq: number }
+  type StreamDeltaFrame = | {
+      type: 'text_delta'
+      sessionId: string
+      runId: string
+      contentIndex: number
+      delta: string
+      }
+      | {
+      type: 'thinking_delta'
+      sessionId: string
+      runId: string
+      contentIndex: number
+      delta: string
+      }
+      | {
+      type: 'toolcall_end'
+      sessionId: string
+      runId: string
+      contentIndex: number
+      toolCall: { toolCallId: string; toolName: string; input: unknown }
+      }
+      | {
+      type: 'tool_output_delta'
+      sessionId: string
+      runId: string
+      toolCallId: string
+      toolName: string
+      delta: string
+      }
+      | {
+      type: 'bash_output_delta'
+      sessionId: string
+      runId?: string
+      bashId?: string
+      delta: string
+      }
+  type StreamDeltaListener = (delta: StreamDeltaEvent) => void
+  interface SubscriptionRecord
+    createdAt: string
+    creatorId: string | null
+    creatorName: string | null
+    eventKey: string
+    id: string
+    projectId: string | null
+    sessionId: string
+    source: string
+  type TextContent = TextPart
+  type ThinkingLevel = | 'off'
+      | 'minimal'
+      | 'low'
+      | 'medium'
+      | 'high'
+      | 'xhigh'
+      | 'max'
+  type TimerKind = 'routine' | 'followup'
+  interface TimerRecord
+    channel: string | null
+    createdAt: string
+    creatorId: string | null
+    creatorName: string | null
+    enabled: boolean
+    id: string
+    kind: TimerKind
+    lastFiredAt: string | null
+    message: string
+    nextFireAt: string | null
+    projectId: string | null
+    schedule: RoutineSchedule
+    scheduleUpdatedAt: string | null
+    sessionId: string | null
+    timezone: string
+    updatedAt: string
+  interface TimerTarget
+    channel: string
+    externalChatId: string
+    threadId?: string | undefined
+  interface ToolContext
+    onUpdate?: ((partialResult: unknown) => void) | undefined
+    requireEnv?: ((signal?: AbortSignal) => Promise<ExecutionEnv>) | undefined
+    sessionId?: string | undefined
+    signal?: AbortSignal | undefined
+    toolCallId?: string | undefined
+  interface ToolDefinition
+    activeByDefault?: false | undefined
+    annotations?: ToolAnnotations | undefined
+    channel?: string | true | undefined
+    description: string
+    execute: (input: any, context?: ToolContext) => Promise<unknown>
+    executionMode?: ToolExecutionMode | undefined
+    exposure?: ToolExposure | undefined
+    hostedOnly?: true | undefined
+    inputSchema: ToolInputSchema<any>
+    maxResultChars?: number | undefined
+    name: string
+    namespace?: ToolNamespace | undefined
+    promptGuidelines?: readonly string[] | undefined
+    promptSnippet?: string | undefined
+    replay?: "safe" | "unsafe" | undefined
+    searchHint?: string | undefined
+  type ToolInputSchema<T = any> = | z.ZodType<T>
+      | z.core.$ZodType<T>
+      | {
+      readonly _def: unknown
+      safeParseAsync(
+      data: unknown,
+      ): Promise<{ success: true; data: T } | { success: false; error: Error }>
+      }
+      | VelaJsonSchema<T>
+  interface UpdateProjectInput
+    archived?: boolean | undefined
+    config?: Record<string, unknown> | null | undefined
+    cwd?: string | null | undefined
+    dataDir?: string | null | undefined
+    defaultDriver?: string | undefined
+    defaultLocation?: ExecutionLocation | null | undefined
+    defaultModel?: string | null | undefined
+    defaultThinkingLevel?: string | null | undefined
+    defaultTools?: string[] | null | undefined
+    hubSessionId?: string | null | undefined
+    name?: string | undefined
+  interface UpsertChannelBindingInput
+    channel: string
+    config?: Record<string, unknown> | undefined
+    enabled?: boolean | undefined
+    externalId: string
+    id?: string | undefined
+    kind: ChannelBindingKind
+    projectId?: string | null | undefined
+    sessionId?: string | null | undefined
+    threadId?: string | null | undefined
+  interface UsageTotals
+    baselineCost?: number | undefined
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    cost?: number | undefined
+    hitRate: number
+    inputTokens: number
+    outputTokens: number
+    savedCost?: number | undefined
+    steps: number
+  interface VelaConfig
+    agentDir: string
+    appendSystemPrompt?: string | undefined
+    contextFiles: ContextFile[]
+    credentials: CredentialStore
+    cwd: string
+    dataDir: string
+    extensionConfig: Record<string, Record<string, unknown>>
+    extensions: ExtensionEntry[]
+    files: string[]
+    mcp: McpServersFile
+    promptDirs: string[]
+    providers: Record<string, ProviderDefinition>
+    settings: VelaSettings
+    skillDirs: string[]
+    systemPrompt?: string | undefined
+    userExtensionConfig: Record<string, Record<string, unknown>>
+  type VelaExtension = (vela: ExtensionAPI) => void | Promise<void>
+  interface VelaJsonSchema
+    readonly __velaJsonSchema: true
+    readonly jsonSchema: JsonSchemaObject | PromiseLike<JsonSchemaObject>
+    readonly validate?: ((value: unknown) => { success: true; value: T; } | { success: false; error: Error; } | Promise<{ success: true; value: T; } | { success: false; error: Error; }>) | undefined
+  interface VelaLimits
+    maxInputTokens: number
+    maxRetries: number
+    retryBaseMs: number
+    retryMaxMs: number
+    summaryThreshold: number
+  interface VelaLogger
+    debug: (message: string) => void
+    error: (message: string) => void
+    info: (message: string) => void
+    warn: (message: string) => void
+  interface VelaRuntime
+    dispose: () => Promise<void>
+    extensionErrors: () => Promise<string[]>
+    login: (provider: string, method: "oauth" | "api_key", interaction: AuthInteraction, options?: LoginOptions) => Promise<void>
+    loginProviders: () => Promise<LoginProvider[]>
+    logout: (provider: string, options?: LogoutOptions) => Promise<LogoutResult>
+    models: (options?: { all?: boolean; channel?: string; env?: Record<string, string | undefined>; }) => Promise<ModelInfo[]>
+    prompt: (sessionId: string, input: RuntimePromptInput) => Promise<{ eventId: string; inserted: boolean; }>
+    readonly agentDir: string
+    readonly approvals: { list(sessionId?: string): Promise<ApprovalRecord[]>; resolve(input: { approvalId: string; decision: "approved" | "denied" | "cancelled"; optionId?: string; reason?: string; decidedBy?: string; }): Promise<{ approval: ApprovalRecord; shouldWake: boolean; }>; }
+    readonly bindings: { list(filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }): Promise<ChannelBinding[]>; get(id: string): Promise<ChannelBinding | undefined>; upsert(input: UpsertChannelBindingInput): Promise<ChannelBinding>; setEnabled(id: string, enabled: boolean): Promise<ChannelBinding | undefined>; remove(id: string): Promise<boolean>; }
+    readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
+    readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
+    readonly drivers: { list(): Promise<DriverInfo[]>; models(id: string, options?: { sessionId?: string; refresh?: boolean; }): Promise<DriverModelOptions>; }
+    readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
+    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
+    readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
+    readonly memory: { list(projectId?: string | null): Promise<MemoryEntry[]>; get(filename: string, projectId?: string | null): Promise<MemoryEntry | null>; save(entry: Pick<MemoryEntry, "name" | "type" | "description" | "content" | "sources">, options?: { projectId?: string | null; targetFilename?: string; }): Promise<string>; delete(filename: string, projectId?: string | null): Promise<boolean>; lint(projectId?: string | null): Promise<MemoryReport[]>; }
+    readonly oauthRegistrations: { get(provider: string): Promise<OAuthRegistration | undefined>; set(provider: string, registration: OAuthRegistration): Promise<void>; delete(provider: string): Promise<boolean>; }
+    readonly projects: { getInstructions(id: string): Promise<ProjectInstructions>; saveInstructions(id: string, content: string): Promise<ProjectInstructions>; usage(id: string): Promise<ProjectUsage>; list(options?: { includeArchived?: boolean; }): Promise<ProjectRecord[]>; get(id: string): Promise<ProjectRecord | undefined>; ensureHub(id: string): Promise<ProjectRecord | undefined>; getByCwd(cwd: string): Promise<ProjectRecord | undefined>; create(input: CreateProjectInput): Promise<ProjectRecord>; update(id: string, patch: UpdateProjectInput): Promise<ProjectRecord>; remove(id: string, options?: { deleteSessions?: boolean; }): Promise<boolean>; }
+    readonly sessions: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<SessionRecord[]>; listSummaries(options?: RuntimeSummaryListOptions): Promise<RuntimeSummary[]>; get(id: string): Promise<SessionRecord | undefined>; create(input?: CreateSessionInput): Promise<SessionRecord>; setArchived(id: string, archived: boolean): Promise<SessionRecord>; rename(id: string, name: string | null): Promise<SessionRecord>; delete(id: string, options?: { force?: boolean; }): Promise<boolean>; reset(id: string): Promise<SessionRecord>; status(id: string): Promise<SessionStatusInfo>; messages(input: { sessionId: string; cursor?: string; limit?: number; }): Promise<RuntimeMessagePage>; configure(sessionId: string, override: RuntimeSessionOverride): Promise<void>; setDriver(sessionId: string, driver: string, options?: { model?: string; thinkingLevel?: string; }): Promise<SessionRecord>; setModel(sessionId: string, modelRef: string): Promise<ModelInfo>; setMode(sessionId: string, mode: string): Promise<string>; setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<ThinkingLevel>; compact(sessionId: string, instructions?: string): Promise<CompactionResult | undefined>; tree(sessionId: string): Promise<{ tree: SessionTreeNode[]; branch: SessionEntry[]; entries: SessionEntry[]; leafId: string | null; }>; navigateTree(sessionId: string, targetId: string, options?: NavigateTreeOptions): Promise<{ editorText?: string; cancelled: boolean; branch: SessionEntry[]; }>; setLabel(sessionId: string, entryId: string, label: string | undefined): Promise<void>; fork(sessionId: string, entryId: string, options?: ForkOptions): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; clone(sessionId: string, options?: Omit<ForkOptions, "position">): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; inspect(sessionId: string, options?: { previewPrompt?: boolean; includeEntries?: boolean; }): Promise<RuntimeSessionInspection>; execBash(sessionId: string, command: string, options?: { excludeFromContext?: boolean; id?: string; }): Promise<BashResult>; abortBash(sessionId: string): Promise<void>; runCommand(sessionId: string, input: string): Promise<{ handled: boolean; }>; clearQueue(sessionId: string): Promise<{ steering: string[]; }>; export(sessionId: string, format: "jsonl" | "html", outputPath?: string, baseCwd?: string): Promise<string>; }
+    readonly settings: { get(): Promise<RuntimeSettingsState>; saveModel(input: RuntimeModelSetupInput): Promise<RuntimeSettingsState>; saveLark(input: RuntimeLarkSetupInput): Promise<RuntimeSettingsState>; discoverLarkGroup(options?: { signal?: AbortSignal; }): Promise<RuntimeLarkDiscoveryGroup | undefined>; confirmLarkGroup(chatId: string): Promise<void>; cancelLarkSetup(): Promise<void>; }
+    readonly subscriptions: { list(filter?: { sessionId?: string; projectId?: string; source?: string; }): Promise<SubscriptionRecord[]>; create(input: { id?: string; source: string; eventKey: string; projectId?: string | null; sessionId: string; creatorId?: string | null; creatorName?: string | null; }): Promise<SubscriptionRecord>; remove(id: string): Promise<boolean>; }
+    readonly timers: { list(filter?: { projectId?: string; sessionId?: string; kind?: TimerKind; enabledOnly?: boolean; }): Promise<TimerRecord[]>; createRoutine(input: { id?: string; projectId?: string | null; sessionId?: string | null; channel?: string | null; target?: TimerTarget; creatorId?: string | null; creatorName?: string | null; message: string; schedule: RoutineSchedule; timezone?: string; nowMs?: number; }): Promise<TimerRecord>; createFollowup(input: { id?: string; sessionId: string; projectId?: string | null; channel?: string | null; target?: TimerTarget; message: string; fireAt: string; creatorId?: string | null; creatorName?: string | null; }): Promise<TimerRecord>; update(id: string, patch: { message?: string; schedule?: RoutineSchedule; timezone?: string; enabled?: boolean; nowMs?: number; }): Promise<TimerRecord | undefined>; delete(id: string, filter?: { projectId?: string; kind?: TimerKind; }): Promise<boolean>; }
+    readonly trust: { check(location: string | ExecutionLocation): Promise<boolean | undefined>; approve(location: string | ExecutionLocation, trusted: boolean): Promise<void>; }
+    readonly worktrees: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<WorktreeRecord[]>; get(id: string): Promise<WorktreeRecord | undefined>; create(input: CreateWorktreeInput): Promise<WorktreeRecord>; archive(id: string): Promise<WorktreeRecord>; restore(id: string): Promise<WorktreeRecord>; remove(id: string, options?: { force?: boolean; }): Promise<boolean>; status(id: string): Promise<WorktreeStatus>; }
+    ready: () => Promise<void>
+    recover: () => Promise<RuntimeRecoverySummary>
+    reloadConfig: () => Promise<void>
+    steer: (sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => Promise<void>
+    stop: (sessionId: string, reason?: string, options?: { expectedRunId?: string; }) => Promise<boolean>
+    waitForIdle: (sessionId?: string) => Promise<void>
+  interface VelaSettings
+    autoCompaction?: boolean | undefined
+    baseRef?: string | undefined
+    dataDir?: string | undefined
+    defaultDriver?: string | undefined
+    drivers?: Partial<Record<"claude-code" | "codex" | "pi", { command?: string; args?: string[]; env?: Record<string, string>; }>> | undefined
+    enabledModels?: string[] | undefined
+    environments?: Record<string, unknown> | undefined
+    eventDefaultTarget?: { channel: string; chatId: string; } | undefined
+    extensionConfig?: Record<string, Record<string, unknown>> | undefined
+    extensions?: string[] | undefined
+    lark?: Record<string, unknown> | undefined
+    limits?: Partial<VelaLimits> | undefined
+    location?: { environment: string; cwd?: string; } | undefined
+    mcpServers?: Record<string, unknown> | undefined
+    memory?: Record<string, unknown> | undefined
+    model?: string | undefined
+    prompts?: string[] | undefined
+    providers?: Record<string, ProviderConfig> | undefined
+    sharedDirectories?: string[] | undefined
+    shellPath?: string | undefined
+    skills?: string[] | undefined
+    thinkingLevel?: ThinkingLevel | undefined
+    tools?: string[] | undefined
+    web?: Record<string, unknown> | undefined
+    webhooks?: Record<string, unknown> | undefined
+    worktreeBasePath?: string | undefined
+    worktreeSetup?: string | undefined
+    worktreeSetupApprovals?: { environment: string; repoRoot: string; sha256: string; }[] | undefined
+  type WebhookReceiverConfig = z.infer<typeof webhookReceiverConfigSchema>
+  interface WorktreeRecord
+    archivedAt: string | null
+    baseRef: string
+    branch: string
+    branchUserChosen: boolean
+    createdAt: string
+    currentBranch: string | null
+    environment: string
+    head: string | null
+    id: string
+    linkedPrUrl: string | null
+    notice?: string | undefined
+    path: string
+    preserveBranchOnDelete: boolean
+    projectId: string | null
+    repoRoot: string
+    sessionId: string | null
+    status: "active" | "archived" | "removing"
+    updatedAt: string
+  interface WorktreeStatus
+    atRiskLocalFiles: string[]
+    changedPaths: string[]
+    mergeState: "unknown" | "merged" | "unmerged"

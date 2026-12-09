@@ -140,7 +140,7 @@ export function worktreeControl(
         environment: row.environment,
         cwd: row.repoRoot,
       })
-      return { changedPaths: await manager.status(id, env, row.environment) }
+      return manager.preview(id, env, row.environment)
     },
   }
 }
