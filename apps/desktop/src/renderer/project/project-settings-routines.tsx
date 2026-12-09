@@ -70,10 +70,14 @@ export function ProjectSettingsRoutines({
       showUndo({
         message: `Deleted routine “${routine.message}”.`,
         onUndo: async () => {
+          const schedule =
+            'at' in routine.schedule
+              ? { at: routine.scheduleText.slice(0, 16).replace(' ', 'T') }
+              : routine.schedule
           await vela.createRoutine(
             project.channel,
             { chatId: project.id },
-            { message: routine.message, schedule: routine.schedule },
+            { message: routine.message, schedule },
           )
           await refresh()
         },
