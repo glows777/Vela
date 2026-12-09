@@ -145,7 +145,7 @@ export class AssistantMessage extends Container {
     return this.thinking.trim() !== '' || this.text.trim() !== ''
   }
 
-  /** The answer text (thinking alone does not count): a turn without it keeps its fold open. */
+  /** Whether the assistant wrote answer text outside the fold. */
   get hasText(): boolean {
     return this.text.trim() !== ''
   }

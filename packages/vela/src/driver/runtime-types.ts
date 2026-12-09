@@ -23,7 +23,7 @@ import type { SubscriptionManager } from '../runtime/subscriptions.ts'
 import type { TimerScheduler } from '../runtime/timers.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import type { VelaLogger } from '../shared/logger.ts'
-import type { ModelInput } from '../shared/provider-types.ts'
+import type { AgentErrorKind, ModelInput } from '../shared/provider-types.ts'
 import type { ExecutionLocation } from './execution/types.ts'
 import type { VelaExtension } from './extensions/types.ts'
 import type { ContextFile } from './prompt/context-files.ts'
@@ -92,10 +92,16 @@ export interface SessionInspectionOptions {
   previewPrompt?: boolean
   includeEntries?: boolean
   includeMessageTokens?: boolean
+  includeTurnFailures?: boolean
 }
 
 export interface CliSessionInspection extends RuntimeSessionInspection {
   estimatedMessageTokens?: number
+  /** Failed runs keyed by their last saved message, for the interactive transcript. */
+  turnFailures?: Record<
+    string,
+    { error?: string; errorKind?: AgentErrorKind; errorHint?: string }
+  >
 }
 
 export interface RuntimeSessionInspection {

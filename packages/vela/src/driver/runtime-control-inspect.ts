@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { VelaDatabase } from '../db/index.ts'
 import { resolveProviderTools } from '../providers/index.ts'
 import { supportedThinkingLevels } from '../providers/models/catalog.ts'
 import { THINKING_LEVELS } from '../providers/models/index.ts'
@@ -6,6 +7,7 @@ import {
   extractInboxText,
   listPendingUserInboxEntries,
 } from '../runtime/control-inbox.ts'
+import type { RuntimeEventPayload } from '../runtime/events.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import { estimateMessagesTokens, type ModelMessage } from './messages.ts'
 import { appendPendingBash, queuePendingBash } from './pending-bash.ts'
@@ -56,6 +58,38 @@ export interface InspectAndBashDeps {
     sessionId: string
     projectId: string | null
   }) => { tracker: TokenTracker; effectiveLimits: VelaLimits }
+}
+
+function readTurnFailures(
+  db: VelaDatabase,
+  sessionId: string,
+): CliSessionInspection['turnFailures'] {
+  // The last saved message can be a tool result when the next model request fails before writing text.
+  const rows = db.all<{
+    entryId: string
+    failure: string
+  }>(
+    `WITH last_messages AS (
+       SELECT m.run_id, m.id,
+              ROW_NUMBER() OVER (PARTITION BY m.run_id ORDER BY m.seq DESC) AS position
+       FROM vela_messages m JOIN runs r ON r.id = m.run_id AND r.status = 'failed'
+       WHERE m.session_id = ? AND m.kind IN ('message', 'custom_message')
+     )
+     SELECT m.id AS entryId, e.payload_json AS failure FROM last_messages m
+     JOIN events e ON e.run_id = m.run_id AND e.session_id = ? AND e.type = 'run_finished'
+     WHERE m.position = 1 AND json_extract(e.payload_json, '$.status') = 'failed'`,
+    sessionId,
+    sessionId,
+  )
+  return Object.fromEntries(
+    rows.map(({ entryId, failure }) => {
+      const { error, errorHint, errorKind } = JSON.parse(failure) as Extract<
+        RuntimeEventPayload,
+        { type: 'run_finished' }
+      >
+      return [entryId, { error, errorHint, errorKind }]
+    }),
+  )
 }
 
 /** Session inspection, user `!` bash execution, abort, and slash command execution. */
@@ -229,6 +263,9 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
             estimatedMessageTokens: messages.length
               ? estimateMessagesTokens(messages)
               : 0,
+          }),
+          ...(options?.includeTurnFailures && {
+            turnFailures: readTurnFailures(state.db, sessionId),
           }),
           entries: includeEntries ? store.getEntries() : [],
           branch: includeEntries ? store.getBranch() : [],

@@ -17,6 +17,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Fixed
 
 - New CLI conversations belong to their working directory. Desktop shows them when you add the folder as a Workspace. Projects in the same folder keep their own threads.
+- The CLI keeps the current fold setting when a model request fails before answering. Ctrl+O expands or collapses the tool output while the upstream error stays visible. [#738](https://github.com/glows777/Vela/issues/738)
 
 ## [0.10.1] - 2026-12-09
 

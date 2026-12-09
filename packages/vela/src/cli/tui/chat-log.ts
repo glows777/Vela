@@ -1,5 +1,6 @@
 import { type Component, Container } from '@earendil-works/pi-tui'
 import type { ModelMessage } from '../../driver/index.ts'
+import type { RunEndStatus } from '../../runtime/events.ts'
 import {
   AssistantMessage,
   BashExecution,
@@ -181,16 +182,17 @@ export class ChatLog {
     this.answer = undefined
   }
 
-  /** The prompt's run is over: settle its fold. A turn that left no answer stays open. */
-  endTurn(): void {
+  /** A failed run shows its error outside the fold, even if the model never wrote an answer. */
+  endTurn(status?: RunEndStatus): void {
+    if (status === 'failed') this.markFailed()
     this.streamed.clear()
     const turn = this.turn
     this.turn = undefined
-    const answered = this.lastAnswer?.hasText ?? false
+    const hasVisibleResult = status === 'failed' || !!this.lastAnswer?.hasText
     this.answer = undefined
     this.lastAnswer = undefined
     this.thinking = undefined
-    turn?.settle(answered)
+    turn?.settle(hasVisibleResult)
   }
 
   /** Every block still waiting for a result (the run stopped): stop their clocks. */

@@ -1,5 +1,5 @@
 import { sessionContentText as messageText } from '../../driver/diagnostics.ts'
-import type { SessionEntry } from '../../driver/index.ts'
+import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
 import {
   type DialogHost,
@@ -17,7 +17,7 @@ interface TreeHost extends DialogHost {
   startLoader(message: string): void
   stopLoader(): void
   resetChat(): void
-  renderHistory(branch: SessionEntry[]): void
+  renderHistory(inspection: CliSessionInspection): void
   updateBorder(): void
   switchSession(id: string, resume: boolean): Promise<void>
   editor: { setText(text: string): void }
@@ -102,9 +102,12 @@ export async function treeCommand(host: TreeHost): Promise<void> {
       host.addNotice('Navigation cancelled', 'dim')
       return
     }
-    await session.refresh()
+    const inspection = await session.refresh({
+      includeEntries: true,
+      includeTurnFailures: true,
+    })
     host.resetChat()
-    host.renderHistory(result.branch)
+    host.renderHistory(inspection)
     if (result.editorText !== undefined) host.editor.setText(result.editorText)
     host.addNotice('Moved in the session tree', 'dim')
   } catch (error) {
