@@ -48,7 +48,18 @@ for (const mode of ['sdk', 'socket']) {
     try {
       expect(await rt.drivers.list()).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: 'pi', available: true }),
+          expect.objectContaining({
+            id: 'pi',
+            available: true,
+            registered: true,
+            protocol: 'pi-rpc',
+          }),
+          expect.objectContaining({
+            id: 'codex',
+            available: true,
+            registered: true,
+            protocol: 'acp',
+          }),
         ]),
       )
       const project = await rt.projects.create({ name: 'one', cwd: dir })

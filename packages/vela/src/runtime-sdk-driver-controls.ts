@@ -5,17 +5,14 @@ import type { VelaRuntime } from './runtime-sdk-types.ts'
 
 type SessionControls = Pick<
   VelaRuntime['sessions'],
-  'setModel' | 'setThinkingLevel' | 'fork' | 'clone'
+  'setModel' | 'setThinkingLevel' | 'setMode' | 'fork' | 'clone'
 >
 
 export function driverSessionControls(
   engine: VelaRuntimeEngine,
   refresh: () => Promise<void>,
 ): SessionControls {
-  const method = <K extends 'setModel' | 'setThinkingLevel' | 'fork' | 'clone'>(
-    id: string,
-    name: K,
-  ) => {
+  const method = <K extends keyof SessionControls>(id: string, name: K) => {
     const session = engine.sessions.get(id)
     if (!session) throw Error(`Session ${id} not found`)
     externalDriverLocation(
@@ -40,6 +37,10 @@ export function driverSessionControls(
     async setThinkingLevel(id, level) {
       await refresh()
       return method(id, 'setThinkingLevel')(id, level)
+    },
+    async setMode(id, mode) {
+      await refresh()
+      return method(id, 'setMode')(id, mode)
     },
     async fork(id, entry, opts) {
       return method(id, 'fork')(id, entry, opts)

@@ -1,11 +1,13 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { Readable, Writable } from 'node:stream'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable'
 import type {
   DriverModelOptions,
   ExternalDriverId,
 } from '../../shared/external-drivers.ts'
 import { signalProcessTree } from '../tools/process-tree.ts'
+
+import { connectAcp } from './acp.ts'
+import { piFrames } from './pi-wire.ts'
 
 type Options = Omit<DriverModelOptions, 'source'>
 
@@ -22,22 +24,14 @@ async function acpOptions(
   cwd: string,
   sessionId: string | null,
 ): Promise<Options> {
-  const { ClientApp, ndJsonStream, PROTOCOL_VERSION } = await import(
-    '@agentclientprotocol/sdk/unstable'
-  )
-  const connection = new ClientApp().connect(
-    ndJsonStream(
-      Writable.toWeb(child.stdin),
-      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-    ),
-  )
+  const connection = await connectAcp(child)
   try {
     const init = await connection.agent.request('initialize', {
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: 1,
       clientCapabilities: {},
     })
     if (
-      init.protocolVersion !== PROTOCOL_VERSION ||
+      init.protocolVersion !== 1 ||
       !init.agentCapabilities?.sessionCapabilities?.options
     )
       throw Error(
@@ -50,28 +44,13 @@ async function acpOptions(
     const options = response.configOptions ?? []
     return {
       models: choices(options, 'model'),
+      modes: choices(options, 'mode'),
       thinkingLevels: choices(options, 'thought_level').map(
         (choice) => choice.id,
       ),
     }
   } finally {
     connection.close()
-  }
-}
-
-async function* piFrames(stream: Readable) {
-  const limit = 8 * 1024 * 1024
-  let pending = ''
-  for await (const chunk of stream.setEncoding('utf8')) {
-    const lines = (pending + chunk).split('\n')
-    pending = lines.pop()!
-    if (Buffer.byteLength(pending) > limit)
-      throw Error('Pi response exceeds 8 MiB')
-    for (const line of lines) {
-      if (Buffer.byteLength(line) > limit)
-        throw Error('Pi response exceeds 8 MiB')
-      if (line.trim()) yield JSON.parse(line)
-    }
   }
 }
 
@@ -134,7 +113,12 @@ export async function probeDriverModels(
   lifetime.throwIfAborted()
   const args =
     id === 'pi'
-      ? [...launcher.args, '--mode', 'rpc', '--no-session']
+      ? [
+          ...launcher.args,
+          '--mode',
+          'rpc',
+          ...(sessionId ? ['--session', sessionId] : ['--no-session']),
+        ]
       : launcher.args
   const child = spawn(launcher.command, args, {
     cwd,

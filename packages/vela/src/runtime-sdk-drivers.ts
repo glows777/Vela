@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs'
 import type { VelaSettings } from './config/schema.ts'
+import { createExternalAgentDriver } from './driver/external/agent-driver.ts'
 import { discoverDrivers } from './driver/external/discovery.ts'
 import { probeDriverModels } from './driver/external/model-probe.ts'
 import { supportedThinkingLevels } from './providers/models/catalog.ts'
@@ -7,11 +8,14 @@ import type { ModelRegistry } from './providers/models/index.ts'
 import { getBoundChannelForSession } from './runtime/channel-binding-lookup.ts'
 import { externalDriverLocation } from './runtime/external-driver-location.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
+import type { CreateChildSession } from './runtime/worktrees/sessions.ts'
 import {
   type DriverInfo,
   type DriverModelOptions,
+  externalDriverIds,
   isExternalDriver,
 } from './shared/external-drivers.ts'
+import type { VelaLogger } from './shared/logger.ts'
 import { THINKING_LEVELS } from './shared/provider-types.ts'
 
 export function createDriverCatalog(
@@ -19,20 +23,41 @@ export function createDriverCatalog(
   settings: VelaSettings,
   hostEnv: NodeJS.ProcessEnv,
   models: ModelRegistry,
+  createChild: CreateChildSession,
+  logger: VelaLogger,
 ) {
   let discovered = discoverDrivers(settings, hostEnv)
+  let generation = 0
+  let launcherConfig = JSON.stringify(settings.drivers)
+  const builtins = new Set(
+    externalDriverIds.map((id) => {
+      const driver = createExternalAgentDriver(
+        id,
+        engine,
+        (channel) => ({ launch: discovered.launch(id, channel), generation }),
+        createChild,
+        logger,
+      )
+      if (!engine.getDriver(id)) engine.registerDriver(driver)
+      return driver
+    }),
+  )
   const lifetime = new AbortController()
   const cache = new Map<
     string,
     { started: number; result: Promise<Omit<DriverModelOptions, 'source'>> }
   >()
   return {
-    dispose() {
+    async dispose() {
       lifetime.abort()
       cache.clear()
+      await Promise.all([...builtins].map((driver) => driver.dispose?.()))
     },
     reload(next: VelaSettings) {
       discovered = discoverDrivers(next, hostEnv)
+      const config = JSON.stringify(next.drivers)
+      if (config !== launcherConfig) generation++
+      launcherConfig = config
       cache.clear()
     },
     list(): DriverInfo[] {
@@ -41,8 +66,9 @@ export function createDriverCatalog(
         list.set(driver.name, {
           id: driver.name,
           available: true,
-          registered: true,
           protocol: 'in-process',
+          ...(builtins.has(driver) && list.get(driver.name)),
+          registered: true,
           capabilities: { ...driver.capabilities },
         })
       return [...list.values()]
@@ -66,7 +92,8 @@ export function createDriverCatalog(
             thinkingLevels: supportedThinkingLevels(model, THINKING_LEVELS),
           })),
         }
-      if (engine.getDriver(id) || !isExternalDriver(id))
+      const registered = engine.getDriver(id)
+      if ((registered && !builtins.has(registered)) || !isExternalDriver(id))
         throw Error(`Driver ${id} does not expose external model discovery`)
       const location = externalDriverLocation(
         engine.db,
@@ -80,6 +107,8 @@ export function createDriverCatalog(
       const key = JSON.stringify([
         id,
         sid,
+        session?.externalSessionId,
+        session?.model,
         cwd,
         channel ?? null,
         stat.ino,

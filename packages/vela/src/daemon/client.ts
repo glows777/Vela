@@ -420,6 +420,8 @@ function createSocketRuntimeClient(
       messages: (input) => rpc('sessions.messages', input),
       configure: (sessionId, override) =>
         rpc('sessions.configure', { sessionId, override }),
+      setMode: (sessionId, mode) =>
+        rpc('sessions.setMode', { sessionId, mode }),
       setModel: (sessionId, modelRef) =>
         rpc('sessions.setModel', { sessionId, modelRef }),
       setThinkingLevel: (sessionId, level) =>
