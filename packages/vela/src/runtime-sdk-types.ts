@@ -284,6 +284,7 @@ export interface VelaRuntime {
       override: RuntimeSessionOverride,
     ): Promise<void>
     setModel(sessionId: string, modelRef: string): Promise<ModelInfo>
+    setMode(sessionId: string, mode: string): Promise<string>
     setThinkingLevel(
       sessionId: string,
       level: ThinkingLevel,

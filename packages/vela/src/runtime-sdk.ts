@@ -310,6 +310,8 @@ export function createRuntime(
       initial.ownerConfig,
       hostEnv,
       models,
+      worktreeSessions.create,
+      logger,
     )
     closeDriverSession = async (sid) => {
       await engine
@@ -761,9 +763,9 @@ export function createRuntime(
           }
           try {
             await reloadQueue.catch(() => {})
-            driverCatalog.dispose()
             await worktreeSessions.drain()
             await engine.dispose()
+            await driverCatalog.dispose()
           } finally {
             if (ownsDb && db.open) db.close()
             if (transientAgentDir) {
@@ -788,12 +790,8 @@ export function createRuntime(
     return runtimeHandle
   } catch (error) {
     if (ownsDb && db.open) db.close()
-    if (transientAgentDir) {
-      rmSync(transientAgentDir, { recursive: true, force: true })
-    }
-    if (transientSpillRoot) {
-      rmSync(transientSpillRoot, { recursive: true, force: true })
-    }
+    for (const dir of [transientAgentDir, transientSpillRoot])
+      if (dir) rmSync(dir, { recursive: true, force: true })
     throw error
   }
 }

@@ -25,5 +25,6 @@ export interface DriverModelOptions {
   models: { id: string; name: string; thinkingLevels?: string[] }[]
   /** Options for the active/default model reported by the probe. */
   thinkingLevels: string[]
+  modes?: { id: string; name: string }[]
   source: 'live' | 'cache'
 }

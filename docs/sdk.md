@@ -71,7 +71,7 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 | `defaultThinkingLevel` | `'medium'` / `config.json` | Default thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. |
 | `docs` | package docs | `{ readme?, docs?, examples? }` paths rendered into `<docs>`, or `false` to omit `<docs>`. Defaults to `@glows777/vela`'s bundled README, `docs/`, and `examples/`. |
 | `dreamEnabled` | `true` / `config.json` | Enable automatic Dream memory consolidation (`memory.dream`). |
-| `drivers` | `[VelaDriver]` | Additional custom `AgentDriver` implementations registered alongside the built-in `VelaDriver`. |
+| `drivers` | `[]` | Custom `AgentDriver` implementations. A supplied driver can override a built-in external driver of the same name. |
 | `environments` | `config.json` | Declarative Docker environment definitions or a pre-constructed `EnvironmentRegistry` (ignored when `ephemeral: true` unless passed). |
 | `ephemeral` | `false` | Use `:memory:` SQLite DB and isolate completely from on-disk `config.json`, `auth.json`, and user `mcpServers`. |
 | `ephemeralSessions` | `false` | Use `:memory:` SQLite DB while still reading owner `config.json`, `auth.json`, and memory from `agentDir`. |
@@ -105,7 +105,7 @@ Key `VelaRuntime` namespaces and methods:
 | Driver discovery | `drivers.list()`, `drivers.models(id, { sessionId?, refresh? })` |
 | Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
-| Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
+| Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
@@ -113,7 +113,9 @@ Key `VelaRuntime` namespaces and methods:
 
 `LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `ingestWebhookEvent(event, defaultTarget?)`, `getWebhookConfig()`, and `getLarkConfig()`.
 
-`drivers.list()` reports registered SDK drivers and installed launchers for `claude-code`, `codex` and `pi`. An external launcher's availability means its executable was found. The `registered` flag and capabilities describe turn support in the current runtime. Running turns requires a registered `AgentDriver`. `drivers.models()` probes available model IDs and thinking choices. Pass the session ID to use its checkout and channel credential policy. Results identify live or cached discovery. `refresh: true` requests a fresh probe. Both methods work over daemon protocol v6.
+`drivers.list()` reports registered SDK drivers and installed launchers for `claude-code`, `codex` and `pi`. An external launcher's availability means its executable was found. Built-in external drivers register at startup and launch a process on first use. The catalog preserves each adapter’s protocol and reports a missing executable even when its driver is registered. `drivers.models()` probes available model IDs, thinking choices and advertised ACP modes. Pass the session ID to use its checkout and channel credential policy. Results identify live or cached discovery. `refresh: true` requests a fresh probe. Both methods work over daemon protocol v6.
+
+Use `prompt`, `steer` and `stop` with the Vela session ID. The runtime saves the native session identity before sending the prompt and resumes it after process eviction or daemon restart. Use `sessions.setModel` and `sessions.setThinkingLevel` for all three external drivers. ACP sessions also support `sessions.setMode(id, mode)` with an advertised mode ID. Pi supports `sessions.clone` and `sessions.fork` before a native user-message entry. Each operation returns a new Vela session ID and preserves the parent’s branch. Idle processes close after five minutes. Channel-bound Claude sessions use a separate process launched with `--hide-claude-auth`.
 
 ### Owner configuration and inspection
 

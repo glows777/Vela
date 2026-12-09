@@ -555,13 +555,14 @@ export async function checkBoundaries(root: string): Promise<string[]> {
     eagerTargets.set(file, eager)
   }
 
-  // Gate 3b: Cold-start graph check — no eager runtime edge to any heavy package from `.`, `./extension-api`, or `cli/main.ts`
+  // Gate 3b: SDK, extensions, CLI and daemon startup must defer heavy packages.
   const vela = byName.get('@glows777/vela')
   if (vela) {
     const coldEntries: [string, string | undefined][] = [
       ['@glows777/vela', sourceTarget(vela, '.')],
       ['@glows777/vela/extension-api', sourceTarget(vela, './extension-api')],
       ['cli/main.ts', resolve(vela.dir, 'src/cli/main.ts')],
+      ['daemon/server.ts', resolve(vela.dir, 'src/daemon/server.ts')],
     ]
     for (const [label, entry] of coldEntries) {
       if (!entry || !sourceMap.has(entry)) continue
