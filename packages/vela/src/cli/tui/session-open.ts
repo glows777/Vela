@@ -1,5 +1,5 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
-import type { RuntimeSessionInspection } from '../../driver/runtime-types.ts'
+import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { CliSessionClient, ensureCliProject } from '../runtime-client.ts'
 import { errorMessage, oneLine, sanitize } from './components.ts'
@@ -39,7 +39,7 @@ export async function prepareInteractiveSession(
   startup: boolean,
 ): Promise<{
   session: CliSessionClient
-  inspection: RuntimeSessionInspection
+  inspection: CliSessionInspection
   resumed: boolean
   resumeFailure?: string
   setupNext: boolean
@@ -92,7 +92,10 @@ export async function prepareInteractiveSession(
   try {
     const setupNext = startup && Boolean(options.agentDir)
     await options.configure(session, { quiet: setupNext, startup, resume })
-    const inspection = await session.refresh({ includeEntries: true })
+    const inspection = await session.refresh({
+      includeEntries: true,
+      includeTurnFailures: true,
+    })
     if (!isModelUsable(session, options.hasUsableModel) && !setupNext) {
       await options.configure(session, { quiet: false, startup, resume })
     }

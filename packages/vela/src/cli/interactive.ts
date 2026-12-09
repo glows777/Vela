@@ -10,11 +10,7 @@ import {
   TruncatedText,
   type TuiAltScreen,
 } from '@earendil-works/pi-tui'
-import {
-  createBinaryResolver,
-  type ImageContent,
-  type SessionEntry,
-} from '../driver/index.ts'
+import { createBinaryResolver, type ImageContent } from '../driver/index.ts'
 import { createCliDispatcher } from './dispatcher.ts'
 import type { CliSessionClient } from './runtime-client.ts'
 import { formatContextFileList, headerSessionLabel } from './status-display.ts'
@@ -396,7 +392,7 @@ export class InteractiveMode {
     }
     this.renderBanner(modelOk || setupNext)
     if (resumed) {
-      renderSessionBranchHistory(this.log, inspection.branch)
+      renderSessionBranchHistory(this.log, inspection)
       this.addNotice(
         `Resumed session ${inspection.name ?? inspection.sessionId}, ${inspection.entries.length} entries`,
         'dim',
@@ -407,7 +403,7 @@ export class InteractiveMode {
         this.addNotice.bind(this),
       )
     } else if (inspection.parentSession && inspection.branch.length) {
-      renderSessionBranchHistory(this.log, inspection.branch)
+      renderSessionBranchHistory(this.log, inspection)
       this.addNotice(
         `Session ${inspection.sessionId}, copied from ${inspection.parentSession}`,
         'dim',
@@ -642,8 +638,7 @@ export class InteractiveMode {
       startLoader: (message: string) => this.statusLine.start(message),
       stopLoader: () => this.statusLine.stop(),
       resetChat: this.resetChat.bind(this),
-      renderHistory: (branch: SessionEntry[]) =>
-        renderSessionBranchHistory(this.log, branch),
+      renderHistory: renderSessionBranchHistory.bind(null, this.log),
       updateBorder: this.updateBorder.bind(this),
       switchSession: this.switchSession.bind(this),
       editor: this.editor,

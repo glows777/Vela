@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - The runtime upgrades `vela.db` to schema 2 for managed Git worktrees. Existing sessions keep their execution locations and history. [#725](https://github.com/glows777/Vela/issues/725)
 
+### Fixed
+
+- The CLI keeps the current fold setting when a model request fails before answering. Ctrl+O expands or collapses the tool output while the upstream error stays visible. [#738](https://github.com/glows777/Vela/issues/738)
+
 ## [0.10.1] - 2026-12-09
 
 ### Changed
