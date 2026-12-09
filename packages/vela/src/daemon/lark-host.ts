@@ -175,16 +175,19 @@ export class DaemonLarkHost {
       const environment = chat.environment ?? 'local'
       const desiredLocation = { environment, cwd }
       const desiredTools = chat.tools ? [...chat.tools] : null
-      const desiredProjectConfig =
-        chat.topicModel || chat.topicThinkingLevel || timezone
-          ? {
-              ...(chat.topicModel ? { topicModel: chat.topicModel } : {}),
-              ...(chat.topicThinkingLevel
-                ? { topicThinkingLevel: chat.topicThinkingLevel }
-                : {}),
-              ...(timezone ? { timezone } : {}),
-            }
-          : null
+      // Chat configuration owns the legacy keys. Preserve Desktop's worker slot and other project settings.
+      const projectConfig = { ...existingProject?.config }
+      for (const [key, value] of Object.entries({
+        topicModel: chat.topicModel,
+        topicThinkingLevel: chat.topicThinkingLevel,
+        timezone,
+      })) {
+        if (value === undefined) delete projectConfig[key]
+        else projectConfig[key] = value
+      }
+      const desiredProjectConfig = Object.keys(projectConfig).length
+        ? projectConfig
+        : null
       const desiredSemanticConfig = larkChatBindingConfig(chat)
       const desiredConfig: Record<string, unknown> = {
         ...desiredSemanticConfig,

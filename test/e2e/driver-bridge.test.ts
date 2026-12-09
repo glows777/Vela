@@ -77,6 +77,7 @@ test('an ACP hub delegates over MCP to a pi worker in its own checkout', async (
     expect(child).toMatchObject({
       driver: 'pi',
       model: 'fixture/b',
+      thinkingLevel: 'high',
       parentSessionId: hub,
       state: 'waiting_human',
     })

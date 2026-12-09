@@ -4,7 +4,7 @@
 
 The first writable open of `vela.db` applies each pending migration in its own transaction. Schema 2 adds `sessions.worktree_id`, initially empty. Schema 3 moves conversations from implicit CLI projects into their working directories and archives those project records. Existing explicit Projects retain their threads. Session IDs, history and saved execution locations survive the upgrade. To keep the option of returning to v0.10.x, take a consistent SQLite backup before upgrading. The older runtime rejects a newer schema.
 
-The local SDK and daemon expose the same seven `runtime.worktrees` methods. Update client and daemon together for protocol v6. Normal CLI startup replaces the older daemon. For a manually managed daemon, run `vela daemon stop` and `vela daemon start` with the same `VELA_DIR`. Existing sessions have `worktreeId: null` until attached to a managed checkout.
+The local SDK and daemon expose the same seven `runtime.worktrees` methods. Update client and daemon together for protocol v7. Normal CLI startup replaces the older daemon. For a manually managed daemon, run `vela daemon stop` and `vela daemon start` with the same `VELA_DIR`. Existing sessions have `worktreeId: null` until attached to a managed checkout.
 
 ## Upgrading to Vela v0.9
 

@@ -134,7 +134,7 @@ export function submitPromptInRuntime(params: {
     return enqueued
   })
   if (result.inserted && result.event.wake) {
-    scheduleSession(input.sessionId)
+    db.afterCommit(() => scheduleSession(input.sessionId))
   }
   return result
 }

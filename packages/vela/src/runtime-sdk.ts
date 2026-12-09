@@ -236,6 +236,7 @@ export function createRuntime(
 
     const {
       sessions: worktreeSessions,
+      prompt: worktreePrompt,
       worktrees,
       removeProject,
     }: ReturnType<
@@ -558,10 +559,9 @@ export function createRuntime(
             baseCwd,
           ),
       },
-      prompt: async (sessionId, input) => {
+      prompt: async (id, input) => {
         await maybeRefreshConfig()
-        const res = engine.submitPrompt({ ...input, sessionId })
-        return { eventId: res.event.id, inserted: res.inserted }
+        return worktreePrompt(id, input)
       },
       steer: async (sessionId, text, images) => {
         await engine.steerSession(sessionId, text, images)

@@ -1,6 +1,7 @@
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import { WorktreeSessions } from './runtime/worktrees/sessions.ts'
+import type { RuntimePromptInput } from './runtime-sdk-types.ts'
 import { worktreeControl } from './runtime-sdk-worktrees.ts'
 import type { ExecutionLocation } from './shared/execution.ts'
 import type { VelaLogger } from './shared/logger.ts'
@@ -45,6 +46,26 @@ export function createWorktreeSessionControl(
   )
   return {
     sessions,
+    async prompt(
+      id: string,
+      { worktree = false, ...input }: RuntimePromptInput,
+    ) {
+      if (typeof worktree !== 'boolean')
+        throw Error('worktree must be a boolean')
+      const submit = () => {
+        const result = engine.submitPrompt({ ...input, sessionId: id })
+        return { eventId: result.event.id, inserted: result.inserted }
+      }
+      return engine.admission.submitWithWorktree(
+        id,
+        worktree,
+        () =>
+          sessions.firstPrompt(id, submit, () =>
+            driverControl(id)?.invalidateSessionResources?.(id),
+          ),
+        submit,
+      )
+    },
     worktrees: worktreeControl(
       engine.db,
       engine.worktrees,

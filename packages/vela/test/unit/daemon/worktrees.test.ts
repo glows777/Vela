@@ -48,6 +48,62 @@ for (const mode of ['local', 'socket'] as const)
     const rt = mode === 'local' ? server.runtime : remote
     try {
       const project = await rt.projects.create({ name: 'repo', cwd: repo })
+      const blank = await rt.sessions.create({
+        kind: 'work',
+        location: { environment: 'local', cwd: repo },
+        model: 'vela-old',
+        thinkingLevel: 'low',
+      })
+      expect(await rt.sessions.setDriver(blank.id, 'codex')).toMatchObject({
+        driver: 'codex',
+        model: null,
+        thinkingLevel: null,
+      })
+      expect(
+        await rt.sessions.setDriver(blank.id, 'vela', { model: 'chosen' }),
+      ).toMatchObject({ model: 'chosen' })
+      const native = await rt.sessions.create({
+        externalSessionId: 'native-history',
+      })
+      await expect(rt.sessions.setDriver(native.id, 'pi')).rejects.toThrow(
+        'blank',
+      )
+      const docker = await rt.projects.create({
+        name: 'docker',
+        defaultLocation: { environment: 'docker', cwd: '/workspace' },
+        config: { threadDriver: 'pi' },
+      })
+      await expect(
+        rt.sessions.setDriver(docker.hubSessionId!, 'pi'),
+      ).rejects.toThrow('Docker')
+      await expect(
+        rt.sessions.create({ projectId: docker.id, kind: 'work' }),
+      ).rejects.toThrow('External driver pi cannot run in Docker')
+      expect(await rt.worktrees.list()).toEqual([])
+      const first = {
+        text: 'first',
+        worktree: true,
+        dedupeKey: 'first',
+        wake: false,
+      }
+      const submissions = await Promise.all([
+        rt.prompt(blank.id, first),
+        rt.prompt(blank.id, first),
+      ])
+      expect(submissions.map((entry) => entry.inserted).sort()).toEqual([
+        false,
+        true,
+      ])
+      expect(new Set(submissions.map((entry) => entry.eventId)).size).toBe(1)
+      expect(await rt.worktrees.list()).toHaveLength(1)
+      const attached = await rt.sessions.get(blank.id)
+      const firstTree = await rt.worktrees.get(attached!.worktreeId!)
+      expect(firstTree?.sessionId).toBe(blank.id)
+      expect(attached?.location?.cwd).toBe(firstTree?.path)
+      expect((await rt.prompt(blank.id, first)).inserted).toBe(false)
+      await expect(rt.sessions.setDriver(blank.id, 'codex')).rejects.toThrow(
+        'blank',
+      )
       const tree = await rt.worktrees.create({
         projectId: project.id,
         branch: 'topic',
@@ -75,7 +131,11 @@ for (const mode of ['local', 'socket'] as const)
           { encoding: 'utf8' },
         ).trim()
       expect(tree.head).toBe(git('rev-parse', 'HEAD'))
-      git('commit', '--allow-empty', '-qm', 'updated')
+      expect((await rt.worktrees.status(tree.id)).mergeState).toBe('merged')
+      writeFileSync(join(tree.path, '.gitignore'), '.env.local\n')
+      git('add', '.gitignore')
+      git('commit', '-qm', 'ignore local configuration')
+      writeFileSync(join(tree.path, '.env.local'), 'local value\n')
       git('pack-refs', '--all')
       const expected = git('rev-parse', 'HEAD')
       const until = Date.now() + 2000
@@ -101,9 +161,11 @@ for (const mode of ['local', 'socket'] as const)
         await rt.worktrees.list()
         await rt.worktrees.get(tree.id)
         expect(readFileSync(trace, 'utf8')).toBe('')
-        expect((await rt.worktrees.status(tree.id)).changedPaths).toEqual([
-          'edit',
-        ])
+        expect(await rt.worktrees.status(tree.id)).toMatchObject({
+          changedPaths: ['edit'],
+          atRiskLocalFiles: ['.env.local'],
+          mergeState: 'unmerged',
+        })
         expect(readFileSync(trace, 'utf8')).toContain('"status"')
       } finally {
         if (prior === undefined) delete process.env.GIT_TRACE2_EVENT
@@ -111,6 +173,10 @@ for (const mode of ['local', 'socket'] as const)
       }
       await expect(rt.worktrees.archive(tree.id)).rejects.toThrow('Git changes')
       unlinkSync(join(tree.path, 'edit'))
+      await expect(rt.worktrees.archive(tree.id)).rejects.toThrow(
+        'private file changes',
+      )
+      unlinkSync(join(tree.path, '.env.local'))
       expect((await rt.worktrees.archive(tree.id)).status).toBe('archived')
       const fresh = await rt.worktrees.restore(tree.id)
       expect(fresh.path).not.toBe(tree.path)
@@ -147,9 +213,9 @@ for (const mode of ['local', 'socket'] as const)
           connectRuntime({
             agentDir: owner,
             autoStart: false,
-            protocolVersion: 5,
+            protocolVersion: 6,
           }),
-        ).rejects.toThrow('expected 5, got 6')
+        ).rejects.toThrow('expected 6, got 7')
     } finally {
       await remote.dispose()
       await server.close()

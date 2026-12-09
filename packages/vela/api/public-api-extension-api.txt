@@ -1,0 +1,499 @@
+# @glows777/vela/extension-api
+
+  interface AfterProviderResponseEvent
+    headers: Record<string, string>
+    type: "after_provider_response"
+  type AgentErrorKind = | 'auth'
+      | 'billing'
+      | 'rate_limit'
+      | 'network'
+      | 'context_overflow'
+      | 'provider'
+      | 'unknown'
+  interface BeforeAgentStartEvent
+    prompt: string
+    sections: Record<string, string>
+    systemPrompt: string
+    type: "before_agent_start"
+  interface BeforeAgentStartEventResult
+    message?: CustomMessage | undefined
+    systemPrompt?: string | undefined
+  interface BeforeProviderRequestEvent
+    params: ProviderRequestParams
+    type: "before_provider_request"
+  function configString: (config: Readonly<Record<string, unknown>>, key: string) => string | undefined
+  function configStrings: (config: Readonly<Record<string, unknown>>, key: string) => string[] | undefined
+  interface ContextEvent
+    messages: VelaMessage[]
+    type: "context"
+  interface ContextEventResult
+    messages?: VelaMessage[] | undefined
+  function createJsonSchema: <T = unknown>(schema: JsonSchemaObject | (() => JsonSchemaObject | PromiseLike<JsonSchemaObject>), options?: { validate?: VelaJsonSchema<T>["validate"]; }) => VelaJsonSchema<T>
+  interface CustomMessage
+    content: UserContent
+    customType: string
+    details?: unknown
+    display: boolean
+  function customMessageIfChanged: (session: ExtensionSession, customType: string, content: string) => CustomMessage | undefined
+  interface CustomMessageInfo
+    customType: string
+    details?: unknown
+    display: boolean
+  function customMessageMissing: (messages: readonly ModelMessage[], markers: readonly string[]) => boolean
+  function defineJsonSchemaTool: (tool: ToolDefinition & { inputSchema: VelaJsonSchema<unknown>; }) => ToolDefinition
+  interface ExtensionAPI
+    on: { <K extends ExtensionEventName>(event: K, handler: ExtensionHandler<K>): () => void; (event: "tool_call", toolName: string, handler: ExtensionHandler<"tool_call">): () => void; }
+    onShutdown: (handler: () => void | Promise<void>) => void
+    readonly config: Readonly<Record<string, unknown>>
+    readonly cwd: string
+    readonly dataDir: string
+    readonly logger: VelaLogger
+    registerCommand: (name: string, command: ExtensionCommand) => void
+    registerProvider: (name: string, provider: ProviderDefinition) => void
+    registerTool: (tool: ToolDefinition) => string
+    unregisterTool: (name: string) => boolean
+  interface ExtensionCommand
+    description?: string | undefined
+    handler: (args: string, ctx: ExtensionContext) => void | Promise<void>
+  interface ExtensionConfigContext
+    agentDir: string
+    cwd: string
+    env: Record<string, string | undefined>
+    projectDir: string
+    trusted: boolean
+  interface ExtensionConfigDefinition
+    readonly name: string
+    readonly projectResources?: readonly string[] | undefined
+    resolve: (section: Readonly<Record<string, unknown>>, context: ExtensionConfigContext) => Record<string, unknown>
+  interface ExtensionContext
+    cwd: string
+    notify: (message: string, level?: "info" | "warning" | "error") => void
+    session: ExtensionSession
+    signal: AbortSignal | undefined
+  type ExtensionEventName = keyof ExtensionEvents
+  type ExtensionEvents = InterceptEvents & NotifyEvents
+  type ExtensionHandler<K extends ExtensionEventName> = (
+      event: ExtensionEvents[K][0],
+      ctx: ExtensionContext,
+      ) =>
+      | ExtensionEvents[K][1]
+      | undefined
+      | Promise<ExtensionEvents[K][1] | undefined>
+  interface ExtensionSession
+    customMessageOf: (message: ModelMessage) => CustomMessageInfo | undefined
+    getActiveTools: () => string[]
+    notify: (message: string, level?: "info" | "warning" | "error") => void
+    readonly channel?: string | undefined
+    readonly cwd: string
+    readonly id: string
+    readonly messages: readonly VelaMessage[]
+    readonly name?: string | undefined
+    readonly signal: AbortSignal | undefined
+    setActiveTools: (names: string[] | undefined) => void
+  type FinishReason = | 'stop'
+      | 'length'
+      | 'content-filter'
+      | 'tool-calls'
+      | 'error'
+      | 'other'
+      | 'interrupted'
+  type HostedToolModel = ModelHandle & {
+      hostedTools?: (options?: {
+      reasoning?: string
+      }) => Promise<Record<string, unknown>>
+      }
+  interface ImageContent
+    data: string
+    mimeType: string
+    providerOptions?: ProviderOptions | undefined
+    type: "image"
+  interface InputEvent
+    images?: ImageContent[] | undefined
+    source: InputSource
+    streamingBehavior?: "steer" | undefined
+    text: string
+    type: "input"
+  type InputEventResult = | { action: 'continue' }
+      | { action: 'transform'; text: string; images?: ImageContent[] }
+      | { action: 'handled' }
+  type InputSource = 'interactive' | 'extension' | 'channel' | 'sdk'
+  function lastCustomMessage: (session: ExtensionSession, customType: string) => ModelMessage | undefined
+  interface LoginProvider
+    apiKey: boolean
+    hasRegistration?: boolean | undefined
+    oauth?: string | undefined
+    provider: string
+    source?: string | undefined
+  function messageText: (message: ModelMessage) => string
+  interface ModelCompat
+    deepseekReasoningStream?: boolean | undefined
+    hostedTools?: "web_search"[] | undefined
+    includeWebSearchSources?: boolean | undefined
+    store?: boolean | undefined
+    supportsDeveloperRole?: boolean | undefined
+  interface ModelHandle
+    readonly modelId: string
+    readonly provider: string
+    readonly specificationVersion: string
+  interface ModelInfo
+    compat?: ModelCompat | undefined
+    contextWindow?: number | undefined
+    cost?: ModelPricing | undefined
+    id: string
+    input?: string[] | undefined
+    maxTokens?: number | undefined
+    name?: string | undefined
+    planLabel?: string | undefined
+    provider: string
+    reasoning?: boolean | undefined
+    ref: string
+    thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>> | undefined
+  type ModelInput = string | ModelHandle
+  type ModelMessage = VelaMessage
+  interface ModelPricing
+    cacheRead: number
+    cacheWrite: number
+    input: number
+    output: number
+  interface ModelSpec
+    compat?: ModelCompat | undefined
+    contextWindow?: number | undefined
+    cost?: ModelPricing | undefined
+    id: string
+    input?: string[] | undefined
+    maxTokens?: number | undefined
+    name?: string | undefined
+    reasoning?: boolean | undefined
+    thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>> | undefined
+  interface ProviderContext
+    channel: () => string | undefined
+    credential: () => Promise<Credential | undefined>
+    provider: string
+  interface ProviderDefinition
+    apiKeyLogin?: boolean | undefined
+    authSource?: ((credential: Credential | undefined) => string | undefined) | undefined
+    createModel: (id: string, ctx: ProviderContext) => ModelInput | HostedToolModel
+    defaultModel?: string | undefined
+    models?: ModelSpec[] | undefined
+    oauth?: OAuthLogin | undefined
+  type ProviderOptions = Record<string, Record<string, unknown>>
+  type ProviderRequestParams = Record<string, unknown> & {
+      prompt?: unknown[]
+      tools?: unknown[]
+      headers?: Record<string, string | undefined>
+      includeRawChunks?: boolean
+      providerOptions?: ProviderOptions
+      }
+  interface ProviderStreamEvent
+    data: unknown
+    model: string
+    provider: string
+    type: "provider_stream_event"
+  interface ProviderUsage
+    inputTokenDetails?: { noCacheTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; } | undefined
+    inputTokens?: number | undefined
+    outputTokenDetails?: { textTokens?: number; reasoningTokens?: number; } | undefined
+    outputTokens?: number | undefined
+    raw?: unknown
+    totalTokens?: number | undefined
+  type ReasoningOption = | 'none'
+      | 'minimal'
+      | 'low'
+      | 'medium'
+      | 'high'
+      | 'xhigh'
+      | 'max'
+  interface SendMessageOptions
+    deliverAs?: "steer" | "nextTurn" | undefined
+    triggerTurn?: boolean | undefined
+  interface SessionBeforeForkEvent
+    entryId: string
+    position: "before" | "at"
+    type: "session_before_fork"
+  interface SessionBeforeForkEventResult
+    cancel?: boolean | undefined
+  interface SessionBeforeTreeEvent
+    preparation: TreePreparation
+    signal: AbortSignal
+    type: "session_before_tree"
+  interface SessionBeforeTreeEventResult
+    cancel?: boolean | undefined
+    focus?: string | undefined
+    label?: string | undefined
+    summary?: { summary: string; } | undefined
+  interface SessionOptions
+    autoCompaction?: boolean | undefined
+    channel?: string | undefined
+    cwd?: string | undefined
+    location?: ExecutionLocation | undefined
+    model?: ModelInput | undefined
+    thinkingLevel?: ThinkingLevel | undefined
+    tools?: string[] | undefined
+    unattended?: boolean | undefined
+  interface SessionShutdownEvent
+    type: "session_shutdown"
+  interface SessionStartEvent
+    type: "session_start"
+  interface SessionTreeEvent
+    fromExtension?: boolean | undefined
+    newLeafId: string | null
+    oldLeafId: string | null
+    summaryEntry?: BranchSummaryEntry | undefined
+    type: "session_tree"
+  const silentLogger: VelaLogger
+  class SpilledToolOutput
+    readonly bytes: number
+    readonly execution: ExecutionMetadata
+    readonly path: string
+    readonly preview: string
+  interface StepRecord
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    cost?: number | undefined
+    durationMs?: number | undefined
+    inputTokens: number
+    kind?: "summary" | "main" | "dream" | undefined
+    model: string
+    outputTokens: number
+    ts: number
+    usage?: ProviderUsage | undefined
+  interface StepUsage
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    inputTokens: number
+    outputTokens: number
+  type TextContent = TextPart
+  type ThinkingLevel = | 'off'
+      | 'minimal'
+      | 'low'
+      | 'medium'
+      | 'high'
+      | 'xhigh'
+      | 'max'
+  interface ToolAnnotations
+    destructiveHint?: boolean | undefined
+    idempotentHint?: boolean | undefined
+    openWorldHint?: boolean | undefined
+    readOnlyHint?: boolean | undefined
+  interface ToolCallEvent
+    input: Record<string, unknown>
+    toolCallId: string | undefined
+    toolName: string
+    type: "tool_call"
+  interface ToolCallEventResult
+    approval?: { summary: string; } | undefined
+    block?: boolean | undefined
+    reason?: string | undefined
+  type ToolContent = (TextContent | ImageContent)[]
+  interface ToolContext
+    onUpdate?: ((partialResult: unknown) => void) | undefined
+    requireEnv?: ((signal?: AbortSignal) => Promise<ExecutionEnv>) | undefined
+    sessionId?: string | undefined
+    signal?: AbortSignal | undefined
+    toolCallId?: string | undefined
+  interface ToolDefinition
+    activeByDefault?: false | undefined
+    annotations?: ToolAnnotations | undefined
+    channel?: string | true | undefined
+    description: string
+    execute: (input: any, context?: ToolContext) => Promise<unknown>
+    executionMode?: ToolExecutionMode | undefined
+    exposure?: ToolExposure | undefined
+    hostedOnly?: true | undefined
+    inputSchema: ToolInputSchema<any>
+    maxResultChars?: number | undefined
+    name: string
+    namespace?: ToolNamespace | undefined
+    promptGuidelines?: readonly string[] | undefined
+    promptSnippet?: string | undefined
+    replay?: "safe" | "unsafe" | undefined
+    searchHint?: string | undefined
+  type ToolExecutionMode = 'sequential' | 'parallel'
+  class ToolExecutionResult
+    readonly content?: ToolContent | undefined
+    readonly execution: ExecutionMetadata
+    readonly text: string
+    readonly value: unknown
+  type ToolExposure = 'direct' | 'model-only' | 'deferred' | 'hidden'
+  type ToolInputSchema<T = any> = | z.ZodType<T>
+      | z.core.$ZodType<T>
+      | {
+      readonly _def: unknown
+      safeParseAsync(
+      data: unknown,
+      ): Promise<{ success: true; data: T } | { success: false; error: Error }>
+      }
+      | VelaJsonSchema<T>
+  interface ToolNamespace
+    description?: string | undefined
+    instructions?: string | undefined
+    name: string
+  type ToolResultContentItem = | TextContent
+      | ImageContent
+      | {
+      type: 'file'
+      mediaType: string
+      data: { type: 'data'; data: string } | { type: 'url'; url: string }
+      }
+      | {
+      type: 'custom'
+      providerOptions?: ProviderOptions
+      }
+  interface ToolResultEvent
+    content?: ToolContent | undefined
+    input: unknown
+    isError?: boolean | undefined
+    output: string
+    toolCallId: string | undefined
+    toolName: string
+    type: "tool_result"
+  interface ToolResultEventResult
+    content?: ToolContent | undefined
+    output?: string | undefined
+  type ToolResultOutput = | { type: 'text'; value: string }
+      | { type: 'json'; value: unknown }
+      | { type: 'error-text'; value: string }
+      | { type: 'error-json'; value: unknown }
+      | { type: 'execution-denied'; reason?: string }
+      | {
+      type: 'content'
+      isError?: boolean
+      value: ToolResultContentItem[]
+      }
+  interface TreePreparation
+    commonAncestorId: string | null
+    entriesToSummarize: SessionEntry[]
+    focus?: string | undefined
+    label?: string | undefined
+    oldLeafId: string | null
+    targetId: string
+    userWantsSummary: boolean
+  interface UsageTotals
+    baselineCost?: number | undefined
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    cost?: number | undefined
+    hitRate: number
+    inputTokens: number
+    outputTokens: number
+    savedCost?: number | undefined
+    steps: number
+  type VelaEvent = | { type: 'agent_start'; input: string }
+      | { type: 'turn_start'; turn: number }
+      | {
+      type: 'message_start'
+      message: ModelMessage
+      custom?: CustomMessageInfo
+      }
+      | {
+      type: 'message_update'
+      message: AssistantModelMessage
+      assistantMessageEvent: AssistantMessageEvent
+      }
+      | {
+      type: 'message_end'
+      message: ModelMessage
+      stopReason?: StopReason
+      errorMessage?: string
+      custom?: CustomMessageInfo
+      }
+      | {
+      type: 'tool_execution_start'
+      toolCallId: string
+      toolName: string
+      args: unknown
+      }
+      | {
+      type: 'tool_execution_update'
+      toolCallId: string
+      toolName: string
+      args: unknown
+      partialResult: unknown
+      }
+      | {
+      type: 'tool_execution_end'
+      toolCallId: string
+      toolName: string
+      result: unknown
+      isError: boolean
+      details?: unknown
+      durationMs?: number
+      }
+      | {
+      type: 'auto_retry_start'
+      attempt: number
+      maxAttempts: number
+      delayMs: number
+      errorMessage: string
+      }
+      | {
+      type: 'auto_retry_end'
+      success: boolean
+      attempt: number
+      finalError?: string
+      }
+      | {
+      type: 'usage'
+      modelId: string
+      usage: StepUsage
+      record?: StepRecord
+      }
+      | {
+      type: 'turn_end'
+      turn: number
+      message: AssistantModelMessage
+      toolResults: ToolResultPart[]
+      }
+      | {
+      type: 'agent_end'
+      messages: ModelMessage[]
+      reason: 'done' | 'aborted' | 'error' | 'waiting_human'
+      error?: unknown
+      errorKind?: AgentErrorKind
+      }
+      | { type: 'queue_update'; steering: string[] }
+      | {
+      type: 'approval_requested'
+      approvalId: string
+      toolCallId: string
+      toolName: string
+      summary: string
+      input?: Record<string, unknown>
+      }
+      | { type: 'agent_settled' }
+      | { type: 'bash_execution_update'; id?: string; delta: string }
+      | { type: 'compaction_start'; reason: CompactionReason }
+      | {
+      type: 'compaction_end'
+      reason: CompactionReason
+      result?: CompactionResult
+      aborted: boolean
+      willRetry: boolean
+      errorMessage?: string
+      }
+      | { type: 'audit'; toolName: string; path: string }
+      | { type: 'notify'; message: string; level: 'info' | 'warning' | 'error' }
+  type VelaExtension = (vela: ExtensionAPI) => void | Promise<void>
+  interface VelaJsonSchema
+    readonly __velaJsonSchema: true
+    readonly jsonSchema: JsonSchemaObject | PromiseLike<JsonSchemaObject>
+    readonly validate?: ((value: unknown) => { success: true; value: T; } | { success: false; error: Error; } | Promise<{ success: true; value: T; } | { success: false; error: Error; }>) | undefined
+  interface VelaLogger
+    debug: (message: string) => void
+    error: (message: string) => void
+    info: (message: string) => void
+    warn: (message: string) => void
+  type VelaMessage = | VelaSystemMessage
+      | VelaUserMessage
+      | VelaAssistantMessage
+      | VelaToolMessage
+  type VelaPart = | TextPart
+      | ThinkingPart
+      | ImageContent
+      | FilePart
+      | ReasoningFilePart
+      | CustomProviderPart
+      | ToolCallPart
+      | ToolResultPart
+      | ToolApprovalRequestPart
+      | ToolApprovalResponsePart

@@ -1,7 +1,7 @@
 /**
  * Generates the public API report of each package: every name exported from its
  * export-map entries, with its type. packages/<name>/test/public-api.test.ts compares it
- * with packages/<name>/api/public-api.txt; after changing the public surface, run
+ * with packages/<name>/api/public-api*.txt; after changing the public surface, run
  * `bun run api:update` to refresh the snapshots so the API change shows up in the PR.
  * `@internal`, private and protected members are not part of the public surface.
  */
@@ -33,7 +33,7 @@ const FLAGS =
   ts.TypeFormatFlags.UseFullyQualifiedType |
   ts.TypeFormatFlags.WriteArrowStyleSignature
 
-export function apiReport(key = 'vela'): string {
+export function apiReports(key = 'vela'): Map<string, string> {
   const ENTRIES = entriesFor(key)
   const config = ts.readConfigFile(join(ROOT, 'tsconfig.json'), ts.sys.readFile)
   const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, ROOT)
@@ -117,16 +117,26 @@ export function apiReport(key = 'vela'): string {
     ]
   }
 
-  const out: string[] = []
+  const reports = new Map<string, string[]>()
   for (const [entry, file] of ENTRIES) {
     const source = program.getSourceFile(join(ROOT, file))
     if (!source) throw new Error(`Cannot find ${file}`)
     const module = checker.getSymbolAtLocation(source)
     if (!module) throw new Error(`${file} is not a module`)
-    out.push(`# ${entry}`, '')
     for (const symbol of checker
       .getExportsOfModule(module)
       .sort((a, b) => a.name.localeCompare(b.name))) {
+      // Keep declarations together and snapshot boundaries stable when new exports are added.
+      const initial = symbol.name[0]!.toUpperCase()
+      const section =
+        entry.split('/')[2] ??
+        (initial < 'I' ? '' : initial < 'R' ? 'i-q' : 'r-z')
+      const filename = section ? `public-api-${section}.txt` : 'public-api.txt'
+      let out = reports.get(filename)
+      if (!out) {
+        out = [`# ${entry}`, '']
+        reports.set(filename, out)
+      }
       const target =
         symbol.flags & ts.SymbolFlags.Alias
           ? checker.getAliasedSymbol(symbol)
@@ -141,15 +151,18 @@ export function apiReport(key = 'vela'): string {
         out.push('  @experimental')
       out.push(...describe(symbol.name, symbol))
     }
-    out.push('')
   }
-  return out.join('\n')
+  return new Map(
+    [...reports].map(([name, lines]) => [name, `${lines.join('\n')}\n`]),
+  )
 }
 
 if (import.meta.main) {
   for (const key of PACKAGES) {
-    const path = join(ROOT, 'packages', key, 'api/public-api.txt')
-    await Bun.write(path, apiReport(key))
-    console.log(`Wrote ${path}`)
+    for (const [name, report] of apiReports(key)) {
+      const path = join(ROOT, 'packages', key, 'api', name)
+      await Bun.write(path, report)
+      console.log(`Wrote ${path}`)
+    }
   }
 }

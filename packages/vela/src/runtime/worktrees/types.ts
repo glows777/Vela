@@ -31,4 +31,7 @@ export interface WorktreeRecord {
 
 export interface WorktreeStatus {
   changedPaths: string[]
+  atRiskLocalFiles: string[]
+  /** Compared to the locally available base ref. Destructive operations verify branch retention separately. */
+  mergeState: 'merged' | 'unmerged' | 'unknown'
 }
