@@ -1,6 +1,5 @@
 import { AnimatePresence } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import type { ThinkingLevel } from '../../shared/bridge.ts'
 import { Composer } from '../components/composer.tsx'
 import {
   ComposerControls,
@@ -9,6 +8,7 @@ import {
 import { Conversation } from '../components/conversation.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   groupStandaloneSessions,
@@ -89,34 +89,14 @@ export function QuickChatPage({
     }
   }, [panel.open, panel.sessionId, active, onPanel])
 
-  const workspaceDefaultModel = normalizedTarget
-    ? (workspacePreferences?.[normalizedTarget]?.defaultModel ??
-      (workspaceCwd
-        ? workspacePreferences?.[workspaceCwd]?.defaultModel
-        : undefined))
+  const pref = normalizedTarget
+    ? workspacePreferences?.[normalizedTarget]
     : undefined
-  const scopeKey = workspaceCwd ?? ''
-  const [pendingOverrides, setPendingOverrides] = useState<{
-    scope: string
-    model?: string
-    thinking?: ThinkingLevel
-  }>({ scope: '' })
-  const pendingModel =
-    pendingOverrides.scope === scopeKey ? pendingOverrides.model : undefined
-  const pendingThinking =
-    pendingOverrides.scope === scopeKey ? pendingOverrides.thinking : undefined
-  const setPendingModel = (model: string | undefined) =>
-    setPendingOverrides((cur) => ({
-      scope: scopeKey,
-      model,
-      thinking: cur.scope === scopeKey ? cur.thinking : undefined,
-    }))
-  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
-    setPendingOverrides((cur) => ({
-      scope: scopeKey,
-      model: cur.scope === scopeKey ? cur.model : undefined,
-      thinking,
-    }))
+  const draft = useEngineDraft(workspaceCwd ?? '', {
+    driver: pref?.defaultDriver ?? 'vela',
+    model: pref?.defaultModel,
+    thinkingLevel: pref?.defaultThinkingLevel,
+  })
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
@@ -143,11 +123,6 @@ export function QuickChatPage({
         .catch((cause) => reportPageError('quick', cause))
     },
   }
-
-  const effectiveModel =
-    pendingModel ?? workspaceDefaultModel ?? snapshot.settings?.model
-  const effectiveThinking =
-    pendingThinking ?? snapshot.settings?.thinkingLevel ?? 'medium'
 
   const activeWorkspaceName = workspaceCwd
     ? workspaceDisplayName(workspaceCwd, workspacePreferences)
@@ -217,8 +192,8 @@ export function QuickChatPage({
                       onOpenModelsSettings,
                       onOpenLarkSettings,
                       onOpenInspector,
-                      onSetPendingModel: setPendingModel,
-                      onSetPendingThinking: setPendingThinking,
+                      onSetPendingModel: draft.setModel,
+                      onSetPendingThinking: draft.setThinking,
                     })
                   }
                   renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
@@ -227,13 +202,10 @@ export function QuickChatPage({
                       slashOpen={slashOpen}
                       onToggleSlash={toggleSlash}
                       workspaceSelector={workspaceSelector}
-                      settings={snapshot.settings}
-                      model={effectiveModel}
+                      engine={draft.value}
+                      onEngineChange={draft.set}
                       modelTriggerRef={modelTriggerRef}
-                      onModelChange={setPendingModel}
-                      thinkingLevel={effectiveThinking}
                       thinkingTriggerRef={thinkingTriggerRef}
-                      onThinkingChange={setPendingThinking}
                     />
                   )}
                   onSend={(text, attachments) =>
@@ -245,8 +217,7 @@ export function QuickChatPage({
                       workspaceCwd,
                       {
                         attachments,
-                        model: pendingModel,
-                        thinkingLevel: pendingThinking,
+                        ...draft.choice,
                       },
                     )
                   }

@@ -163,7 +163,12 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
  */
 export function listRuntimeSessionMessages(
   db: VelaDatabase,
-  input: { sessionId: string; cursor?: string; limit?: number },
+  input: {
+    sessionId: string
+    cursor?: string
+    limit?: number
+    recent?: boolean
+  },
 ): RuntimeMessagePage {
   const session = db.get<{ id: string; leaf_message_id: string | null }>(
     'SELECT id, leaf_message_id FROM sessions WHERE id = ?',
@@ -178,6 +183,8 @@ export function listRuntimeSessionMessages(
   const limit = Math.max(1, Math.min(500, Math.trunc(rawLimit)))
   let afterSeq = -1
   if (input.cursor !== undefined) {
+    if (input.recent)
+      throw Error('Recent messages cannot be combined with a pagination cursor')
     if (!/^\d+$/.test(input.cursor)) {
       throw new Error(`Invalid messages cursor: "${input.cursor}"`)
     }
@@ -209,7 +216,7 @@ export function listRuntimeSessionMessages(
      FROM branch
      WHERE seq > ?
        AND kind IN ('message', 'custom_message', 'bash_execution', 'compaction', 'branch_summary')
-     ORDER BY seq ASC
+     ORDER BY seq ${input.recent ? 'DESC' : 'ASC'}
      LIMIT ?`,
     input.sessionId,
     session.leaf_message_id,
@@ -220,6 +227,7 @@ export function listRuntimeSessionMessages(
   const hasMore = rows.length > limit
   const pageRows = hasMore ? rows.slice(0, limit) : rows
   const messages = pageRows.map(rowToRuntimeMessage)
+  if (input.recent) return { messages: messages.reverse() }
   return {
     messages,
     ...(hasMore && messages.length > 0

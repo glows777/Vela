@@ -567,8 +567,14 @@ export async function listRuntimeOrChannelMessages(
   sessions: SessionStoreControl,
   bindings: ChannelBindingStore,
   channels: ReadonlyMap<string, ChannelAdapter>,
-  input: { sessionId: string; cursor?: string; limit?: number },
+  input: {
+    sessionId: string
+    cursor?: string
+    limit?: number
+    recent?: boolean
+  },
 ): Promise<RuntimeMessagePage> {
+  if (input.recent === true) return listRuntimeSessionMessages(db, input)
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
   const binding = resolveSessionChannelBinding(db, bindings, session)

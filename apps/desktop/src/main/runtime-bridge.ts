@@ -15,7 +15,6 @@ import type {
   PendingApproval,
   Request,
   Session,
-  ThinkingLevel,
 } from '../shared/bridge.ts'
 import { probeLocalProjectChecks } from './project-checks.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
@@ -66,6 +65,8 @@ function mapSessionState(
   return 'done'
 }
 
+import { projectEngines } from './engine-selection.ts'
+
 export function toDesktopSession(
   session: SessionRecord,
   ownership: SessionOwnership,
@@ -105,6 +106,12 @@ export function toDesktopSession(
   return {
     channel: ownership.channel,
     sessionId: session.id,
+    engine: {
+      driver: session.driver,
+      model: session.model ?? undefined,
+      thinkingLevel: session.thinkingLevel ?? undefined,
+    },
+    blank: session.leafMessageId === null && session.externalSessionId === null,
     chatId: ownership.chatId,
     chatKind: ownership.chatKind,
     projectId: ownership.projectId,
@@ -217,7 +224,8 @@ export async function createDesktopSession(
     name?: string
     cwd?: string
     model?: string
-    thinkingLevel?: ThinkingLevel
+    driver?: string
+    thinkingLevel?: string
     environment?: string
   },
 ): Promise<Session> {
@@ -235,12 +243,11 @@ export async function createDesktopSession(
     const created = await runtime.sessions.create({
       projectId: project.id,
       kind: 'work',
+      driver: input.driver,
+      thinkingLevel: input.thinkingLevel,
       ...(model ? { model } : {}),
       ...(name ? { name } : {}),
     })
-    if (input.thinkingLevel) {
-      await runtime.sessions.setThinkingLevel(created.id, input.thinkingLevel)
-    }
     return toDesktopSession(created, {
       channel: 'local',
       chatId: project.id,
@@ -266,12 +273,11 @@ export async function createDesktopSession(
             }
             return { environment, cwd: '/workspace' }
           })(),
+    driver: input.driver,
+    thinkingLevel: input.thinkingLevel,
     ...(model ? { model } : {}),
     ...(name ? { name } : {}),
   })
-  if (input.thinkingLevel) {
-    await runtime.sessions.setThinkingLevel(created.id, input.thinkingLevel)
-  }
   return toDesktopSession(created, {
     channel: 'local',
     chatId: null,
@@ -500,11 +506,10 @@ export async function submitDesktopMessage(
           environment: 'local',
           cwd: resolveWorkspaceCwd(msg.cwd),
         },
+        driver: msg.driver,
+        thinkingLevel: msg.thinkingLevel,
         ...(msg.model?.trim() ? { model: msg.model.trim() } : {}),
       })
-      if (msg.thinkingLevel) {
-        await runtime.sessions.setThinkingLevel(session.id, msg.thinkingLevel)
-      }
     }
 
     const stored = await storeDesktopAttachments(runtime, {
@@ -716,6 +721,7 @@ export async function openLocalDesktopProject(
           ? { checks: probeLocalProjectChecks(effectiveCwd) }
           : {}),
         ...(record.hubSessionId ? { hubSessionId: record.hubSessionId } : {}),
+        ...projectEngines(record),
         ...(record.defaultModel ? { defaultModel: record.defaultModel } : {}),
         ...(record.defaultThinkingLevel
           ? { defaultThinkingLevel: record.defaultThinkingLevel }

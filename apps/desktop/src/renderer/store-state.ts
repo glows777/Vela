@@ -6,7 +6,6 @@ import type {
   Project,
   Session,
   SettingsState,
-  ThinkingLevel,
 } from '../shared/bridge.ts'
 import type { SessionProgress } from './session/progress.ts'
 import {
@@ -533,7 +532,7 @@ export async function submitLocalFlow(params: {
   text: string
   attachments?: ComposerAttachment[]
   model?: string
-  thinkingLevel?: ThinkingLevel
+  thinkingLevel?: string
   getSnapshot: () => Snapshot
   publish: (change: Partial<Snapshot>) => void
   mergeMessages: (sessionId: string, incoming: Message[]) => void

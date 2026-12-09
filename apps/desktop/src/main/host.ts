@@ -596,12 +596,11 @@ export async function startHost(options?: {
               ? resolveWorkspaceSessionDefaults(userDataDir, request.input.cwd)
               : {}
           return createDesktopSession(rt, {
+            ...(!request.input.driver ||
+            request.input.driver === (wsDefaults.driver ?? 'vela')
+              ? wsDefaults
+              : {}),
             ...request.input,
-            ...(request.input.model
-              ? {}
-              : wsDefaults.model
-                ? { model: wsDefaults.model }
-                : {}),
           })
         }
         case 'renameSession':

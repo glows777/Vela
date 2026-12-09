@@ -5,6 +5,8 @@ interface MacSegmentedOption<T extends string> {
   value: T
   label: string
   icon?: ReactNode
+  disabled?: boolean
+  title?: string
 }
 
 export interface MacSegmentedProps<T extends string> {
@@ -37,10 +39,11 @@ export function MacSegmented<T extends string>({
         return (
           <label
             key={option.value}
+            title={option.title}
             className={[
               styles.option,
               active ? styles.active : undefined,
-              disabled ? styles.disabled : undefined,
+              disabled || option.disabled ? styles.disabled : undefined,
             ]
               .filter(Boolean)
               .join(' ')}
@@ -50,7 +53,7 @@ export function MacSegmented<T extends string>({
               name={groupName}
               value={option.value}
               checked={active}
-              disabled={disabled}
+              disabled={disabled || option.disabled}
               className={styles.input}
               onChange={() => onChange(option.value)}
             />

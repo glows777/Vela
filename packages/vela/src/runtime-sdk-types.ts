@@ -277,6 +277,8 @@ export interface VelaRuntime {
     reset(id: string): Promise<SessionRecord>
     status(id: string): Promise<SessionStatusInfo>
     messages(input: {
+      /** Read the latest persisted branch rows in chronological order, without paging the channel. */
+      recent?: boolean
       sessionId: string
       cursor?: string
       limit?: number
@@ -288,7 +290,7 @@ export interface VelaRuntime {
     setDriver(
       sessionId: string,
       driver: string,
-      options?: { model?: string; thinkingLevel?: string },
+      options?: { model?: string | null; thinkingLevel?: string | null },
     ): Promise<SessionRecord>
     setModel(sessionId: string, modelRef: string): Promise<ModelInfo>
     setMode(sessionId: string, mode: string): Promise<string>

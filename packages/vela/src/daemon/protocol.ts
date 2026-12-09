@@ -363,6 +363,14 @@ const channelSubmitSchema = z
         newTopic: z
           .object({
             title: z.string().trim().min(1),
+            engine: z
+              .object({
+                driver: z.string().trim().min(1).optional(),
+                model: z.string().trim().min(1).optional(),
+                thinkingLevel: z.string().trim().min(1).optional(),
+              })
+              .strict()
+              .optional(),
           })
           .strict()
           .optional(),
