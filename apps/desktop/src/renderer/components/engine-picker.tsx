@@ -56,7 +56,7 @@ export function EnginePicker({
   triggerRef?: Ref<HTMLButtonElement>
   thinkingRef?: Ref<HTMLButtonElement>
 }) {
-  const popover = useRef<HTMLDivElement>(null)
+  const popover = useRef<HTMLDialogElement>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
@@ -163,11 +163,10 @@ export function EnginePicker({
           </button>
         )}
       </span>
-      <div
+      <dialog
         ref={popover}
         id={id}
         popover="auto"
-        role={open ? 'dialog' : undefined}
         aria-label={label}
         className={`${styles.popover} ${compact ? styles.above : ''}`}
         onToggle={(e) => {
@@ -277,7 +276,7 @@ export function EnginePicker({
             {handoff || 'Apply'}
           </Button>
         </footer>
-      </div>
+      </dialog>
     </>
   )
 }
