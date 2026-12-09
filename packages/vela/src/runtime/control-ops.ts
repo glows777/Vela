@@ -140,6 +140,8 @@ export async function startProjectSession(
     callerSessionId: string
     callerRunId?: string
     title: string
+    driver?: string
+    model?: string
     worktree?: boolean
     brief: string
     replyToMessageId?: string
@@ -208,6 +210,8 @@ export async function startProjectSession(
       projectId: project.id,
       kind: childKind,
       name: title,
+      driver: input.driver,
+      model: input.model,
       parentSessionId: caller.id,
       worktree: input.worktree,
     }

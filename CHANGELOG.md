@@ -7,6 +7,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - SDK and daemon clients can run Claude Code and Codex through their official ACP adapters and pi through native RPC. External sessions stream replies, accept steering and cancellation, and resume from a saved native session. Clients can query model and thinking choices, change ACP modes, fork or clone pi sessions, and select an owner default driver. [#726](https://github.com/glows777/Vela/issues/726)
+- External project hubs can start workers on another driver and choose their model and worktree. Hubs and workers receive role-scoped Runtime Control tools through MCP. [#726](https://github.com/glows777/Vela/issues/726)
 - Local SDK and daemon clients can list, inspect, create, archive, restore, remove and request status for managed Git worktrees. Local branch and HEAD metadata follow Git ref changes without an idle Git process. [#725](https://github.com/glows777/Vela/issues/725)
 
 ### Breaking Changes

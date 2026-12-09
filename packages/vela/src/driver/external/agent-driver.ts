@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { getBoundChannelForSession } from '../../runtime/channel-binding-lookup.ts'
 import type { AgentDriver, DriverTurnRequest } from '../../runtime/driver.ts'
 import { externalDriverLocation } from '../../runtime/external-driver-location.ts'
@@ -21,7 +22,8 @@ import {
 
 interface Entry {
   key: string
-  process: ReturnType<typeof startExternalProcess>
+  lifetime: AbortController
+  process?: ReturnType<typeof startExternalProcess>
   ready: Promise<ExternalPeer>
   users: number
   timer?: ReturnType<typeof setTimeout>
@@ -36,6 +38,12 @@ export function createExternalAgentDriver(
   launcher: (channel: boolean) => { launch: Launcher; generation: number },
   createChild: CreateChildSession,
   log: VelaLogger,
+  openBridge: (
+    id: string,
+    driver: ExternalDriverId,
+    signal: AbortSignal,
+    activeRun: () => DriverTurnRequest | undefined,
+  ) => Promise<{ url: string; token: string } | undefined>,
 ): AgentDriver {
   const entries = new Map<string, Entry>()
   const draining = new Set<Promise<void>>()
@@ -70,7 +78,8 @@ export function createExternalAgentDriver(
     clearTimeout(entry.timer)
     clearTimeout(entry.cancelTimer)
     if (entries.get(id) === entry) entries.delete(id)
-    const done = entry.process.close()
+    entry.lifetime.abort(Error('External driver closed'))
+    const done = entry.process?.close() ?? Promise.resolve()
     draining.add(done)
     void done.then(
       () => draining.delete(done),
@@ -87,7 +96,11 @@ export function createExternalAgentDriver(
     }, 300_000)
     entry.timer.unref?.()
   }
-  function open(id: string, ctx: ReturnType<typeof context>) {
+  function open(
+    id: string,
+    ctx: ReturnType<typeof context>,
+    openingRun?: DriverTurnRequest,
+  ) {
     const { cwd, session, launch, key } = ctx
     const previous = session.externalSessionId
     const args =
@@ -100,23 +113,47 @@ export function createExternalAgentDriver(
             ...(previous ? ['--session', previous] : []),
           ]
         : []
-    const process = startExternalProcess(launch, cwd, args)
-    const ready = withSignal(
-      name === 'pi'
-        ? openPi(process.child, previous)
-        : openAcp(process.child, cwd, previous),
-      AbortSignal.any([process.ended, AbortSignal.timeout(30_000)]),
-    )
-    const entry: Entry = { key, process, ready, users: 0 }
-    entries.set(id, entry)
-    process.ended.addEventListener(
-      'abort',
-      () => {
-        if (entries.get(id) === entry)
-          void close(id, entry).catch((error) => log.error(String(error)))
+    const lifetime = new AbortController()
+    const ready = openBridge(id, name, lifetime.signal, () => entry.run).then(
+      (control) => {
+        lifetime.signal.throwIfAborted()
+        if (context(id, entry.run ?? openingRun).key !== key)
+          throw Error('External driver launch context changed before spawn')
+        let config = launch
+        if (name === 'pi' && control) {
+          args.push(
+            '--extension',
+            fileURLToPath(
+              new URL('../../../pi/runtime-control.mjs', import.meta.url),
+            ),
+          )
+          config = {
+            ...launch,
+            env: {
+              ...launch.env,
+              VELA_RUNTIME_CONTROL_URL: control.url,
+              VELA_RUNTIME_CONTROL_TOKEN: control.token,
+            },
+          }
+        }
+        const process = startExternalProcess(config, cwd, args)
+        entry.process = process
+        process.ended.addEventListener(
+          'abort',
+          () => {
+            lifetime.abort(process.ended.reason)
+            if (entries.get(id) === entry)
+              void close(id, entry).catch((error) => log.error(String(error)))
+          },
+          { once: true },
+        )
+        return name === 'pi'
+          ? openPi(process.child, previous)
+          : openAcp(process.child, cwd, previous, control)
       },
-      { once: true },
     )
+    const entry: Entry = { key, lifetime, ready, users: 0 }
+    entries.set(id, entry)
     entry.ready = ready.then(async (peer) => {
       if (!peer.id || entries.get(id) !== entry)
         throw Error('External session closed during initialization')
@@ -153,13 +190,13 @@ export function createExternalAgentDriver(
         await close(id, previous)
         continue
       }
-      const entry = previous ?? open(id, ctx)
+      const entry = previous ?? open(id, ctx, run)
       entry.users++
       clearTimeout(entry.timer)
       try {
         const signal = run
-          ? AbortSignal.any([run.abortSignal, entry.process.ended])
-          : entry.process.ended
+          ? AbortSignal.any([run.abortSignal, entry.lifetime.signal])
+          : entry.lifetime.signal
         let peer: ExternalPeer
         try {
           peer = await withSignal(
@@ -176,8 +213,11 @@ export function createExternalAgentDriver(
         }
         signal.throwIfAborted()
         const operation = run
-          ? entry.process.ended
-          : AbortSignal.any([entry.process.ended, AbortSignal.timeout(30_000)])
+          ? entry.lifetime.signal
+          : AbortSignal.any([
+              entry.lifetime.signal,
+              AbortSignal.timeout(30_000),
+            ])
         try {
           return await withSignal(fn(peer, entry, ctx.cwd), operation)
         } catch (error) {
