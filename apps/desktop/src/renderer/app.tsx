@@ -218,15 +218,6 @@ export function App() {
     [openQuickChat],
   )
 
-  const newProjectThread = useCallback((projectId: string) => {
-    void createSession(projectId)
-      .then((created) => {
-        setFullViewState(undefined)
-        setPanel({ open: true, sessionId: created.sessionId })
-      })
-      .catch((cause) => reportPageError(`project:${projectId}`, cause))
-  }, [])
-
   const newWorkspaceSession = useCallback(
     (cwd: string) => {
       void createSession(null, { cwd })
@@ -244,12 +235,10 @@ export function App() {
   const newContextualSession = useCallback(() => {
     if (view.name === 'quick' && view.workspaceCwd) {
       newWorkspaceSession(view.workspaceCwd)
-    } else if (project?.channel === 'local') {
-      newProjectThread(project.id)
     } else {
       newSession()
     }
-  }, [view, project, newWorkspaceSession, newProjectThread, newSession])
+  }, [view, newWorkspaceSession, newSession])
 
   const standaloneWorkspaceFor = useCallback(
     (
@@ -478,14 +467,12 @@ export function App() {
     canInspect: Boolean(inspectableSession),
     isQuickView: view.name === 'quick',
     activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
-    activeLocalProjectId: project?.channel === 'local' ? project.id : undefined,
     onTogglePalette: () => setPaletteOpen((open) => !open),
     onToggleSidebar: toggleSidebar,
     onOpenGeneralSettings: openGeneralSettings,
     onToggleInspector: () => setInspectorOpen((cur) => !cur),
     onTogglePanel: toggleThreadsPanel,
     onNewWorkspaceSession: newWorkspaceSession,
-    onNewProjectThread: newProjectThread,
     onNewSession: newSession,
   })
 

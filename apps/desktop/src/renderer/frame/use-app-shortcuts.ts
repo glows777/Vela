@@ -10,14 +10,12 @@ export function useAppShortcuts({
   canInspect,
   isQuickView,
   activeWorkspaceCwd,
-  activeLocalProjectId,
   onTogglePalette,
   onToggleSidebar,
   onOpenGeneralSettings,
   onToggleInspector,
   onTogglePanel,
   onNewWorkspaceSession,
-  onNewProjectThread,
   onNewSession,
 }: {
   ready: boolean
@@ -27,14 +25,12 @@ export function useAppShortcuts({
   canInspect: boolean
   isQuickView: boolean
   activeWorkspaceCwd?: string
-  activeLocalProjectId?: string
   onTogglePalette: () => void
   onToggleSidebar: () => void
   onOpenGeneralSettings: () => void
   onToggleInspector: () => void
   onTogglePanel: () => void
   onNewWorkspaceSession: (cwd: string) => void
-  onNewProjectThread: (projectId: string) => void
   onNewSession: () => void
 }) {
   useEffect(() => {
@@ -98,8 +94,6 @@ export function useAppShortcuts({
         event.preventDefault()
         if (isQuickView && activeWorkspaceCwd) {
           onNewWorkspaceSession(activeWorkspaceCwd)
-        } else if (activeLocalProjectId) {
-          onNewProjectThread(activeLocalProjectId)
         } else {
           onNewSession()
         }
@@ -115,14 +109,12 @@ export function useAppShortcuts({
     canInspect,
     isQuickView,
     activeWorkspaceCwd,
-    activeLocalProjectId,
     onTogglePalette,
     onToggleSidebar,
     onOpenGeneralSettings,
     onToggleInspector,
     onTogglePanel,
     onNewWorkspaceSession,
-    onNewProjectThread,
     onNewSession,
   ])
 }

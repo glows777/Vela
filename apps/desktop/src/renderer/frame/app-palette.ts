@@ -223,12 +223,7 @@ export function buildAppPaletteItems({
     {
       id: 'cmd:new-session',
       group: 'Commands',
-      label:
-        activeProject?.channel === 'local'
-          ? 'New thread'
-          : activeWorkspaceCwd
-            ? 'New session in workspace'
-            : 'New session',
+      label: activeWorkspaceCwd ? 'New session in workspace' : 'New session',
       shortcut: `${mod}N`,
       iconKind: 'new',
       keywords: 'create compose chat thread',
