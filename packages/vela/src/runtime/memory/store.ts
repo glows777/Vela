@@ -93,6 +93,7 @@ export class MemoryStore {
     readonly memoryDir: string,
     private logger?: VelaLogger,
     private readonly projectDir = '.',
+    private readonly sourcePath?: (candidate: string) => string,
   ) {}
 
   private get indexPath(): string {
@@ -370,7 +371,9 @@ export class MemoryStore {
   lintAsync(
     pathExists: (candidate: string) => Promise<boolean>,
   ): Promise<ValidationReport<MemoryEntry>[]> {
-    return lintAllAsync(this.list(), pathExists)
+    return lintAllAsync(this.list(), (candidate) =>
+      pathExists(this.sourcePath?.(candidate) ?? candidate),
+    )
   }
 
   /** The changing part: count and index; null when the store is empty (the fixed rules explain how to save). */

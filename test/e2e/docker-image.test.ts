@@ -23,6 +23,7 @@ import {
 } from '../../packages/vela/src/runtime/docker/container.ts'
 import { createCredentialIdentity } from '../../packages/vela/src/runtime/docker/credential-identity.ts'
 import { prepareDocker } from '../../packages/vela/src/runtime/docker/lifecycle.ts'
+import { WorktreeManager } from '../../packages/vela/src/runtime/worktrees/manager.ts'
 import { buildDockerGuest } from '../../scripts/build-docker-guest.ts'
 import { checkDockerOperations } from '../support/docker-conformance.ts'
 
@@ -98,6 +99,65 @@ describe.skipIf(!image)('prepared Docker image', () => {
     const b = await open('beta')
     expect(b.id).not.toBe(a.id)
     expect(await b.exists('page')).toEqual({ ok: true, value: false })
+  }, 240000)
+
+  test('managed worktree keeps its Git admin pointers and private copy across container recreation', async () => {
+    const name = 'worktree'
+    const db = openDatabase({ path: ':memory:' })
+    const manager = new WorktreeManager(db, undefined, {
+      trustScope: dir.path,
+      settings: () => ({ sharedDirectories: ['node_modules'] }),
+    })
+    try {
+      const env = await open(name)
+      expect(
+        await env.exec(
+          [
+            'sh',
+            '-ec',
+            `git init -q -b main
+             printf '.env\\nnode_modules/\\n' > .gitignore
+             git add .gitignore
+             git -c user.name=Fixture -c user.email=test@example.invalid commit -qm init
+             printf fixture > .env
+             printf '.env\\n' > .worktreeinclude
+             mkdir node_modules && printf main > node_modules/sentinel`,
+          ],
+          {},
+        ),
+      ).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      const child = await manager.create({
+        env,
+        environment: name,
+        title: 'child',
+      })
+      expect(child.path).toStartWith('/workspace/.worktrees/workspace/')
+      expect(await env.readTextFile(`${child.path}/.env`)).toMatchObject({
+        ok: true,
+        value: 'fixture',
+      })
+      await env.writeFile(`${child.path}/.env`, 'changed')
+      expect(await env.readTextFile('/workspace/.env')).toMatchObject({
+        ok: true,
+        value: 'fixture',
+      })
+      await env.cleanup()
+      const id = await lookup(owner(name))
+      expect(id).toMatch(/^[a-f0-9]{64}$/)
+      await docker(['rm', '-fv', id])
+      const reopened = await open(name)
+      expect(await lookup(owner(name))).not.toBe(id)
+      expect(await manager.status(child.id, reopened, name)).toEqual([])
+      expect(
+        await reopened.readTextFile(`${child.path}/node_modules/sentinel`),
+      ).toMatchObject({ ok: true, value: 'main' })
+      expect(await reopened.readTextFile(`${child.path}/.env`)).toMatchObject({
+        ok: true,
+        value: 'changed',
+      })
+    } finally {
+      db.close()
+    }
   }, 240000)
 
   test('SDK owner env reaches guest commands and a changed host value refuses reuse', async () => {

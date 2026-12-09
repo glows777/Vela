@@ -1,5 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
@@ -146,6 +152,9 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
   const projects = await handle.runtime.projects.list()
   const chatProject = projects.find((p) => p.name === 'oc_chat_a')
   expect(chatProject).toBeDefined()
+  expect(chatProject?.dataDir).toBe(
+    join(realpathSync(agentDir), 'channels', 'lark', 'oc_chat_a'),
+  )
   expect(chatProject?.defaultModel).toBe('eval/main-model')
   expect(chatProject?.defaultThinkingLevel).toBe('medium')
   expect(chatProject?.defaultTools).toEqual(['read', 'grep'])

@@ -1,9 +1,9 @@
-import { isAbsolute, join, posix } from 'node:path'
 import { z } from 'zod'
 import { savedTrust } from './db/trust.ts'
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import type { ProjectRecord } from './runtime/domain-types.ts'
 import type { MemoryRegistry } from './runtime/memory/index.ts'
+import { projectWorkspace } from './runtime/project-workspace.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import type { ProjectUsage, VelaRuntime } from './runtime-sdk-types.ts'
 import type { Result } from './shared/execution.ts'
@@ -34,24 +34,7 @@ export function createProjectSettings(
     return record
   }
   function location(record: ProjectRecord) {
-    const hub = record.hubSessionId
-      ? engine.sessions.get(record.hubSessionId)
-      : undefined
-    const saved =
-      record.defaultLocation ??
-      (hub?.projectId === record.id ? hub.location : null)
-    if (saved && saved.environment !== 'local') return saved
-    const groupDir =
-      record.dataDir &&
-      engine.bindings
-        .list({ projectId: record.id })
-        .some((binding) => binding.kind === 'group')
-        ? record.dataDir
-        : null
-    const cwd = groupDir
-      ? join(groupDir, 'workspace')
-      : (saved?.cwd ?? record.cwd)
-    return cwd && isAbsolute(cwd) ? { environment: 'local', cwd } : undefined
+    return projectWorkspace(db, record.id)
   }
   async function workspace(record: ProjectRecord) {
     const target = location(record)
@@ -93,11 +76,7 @@ export function createProjectSettings(
   function store(id?: string | null) {
     if (id === undefined || id === null) return registry.global(agentDir)
     const target = location(project(id))
-    return registry.forSession(
-      agentDir,
-      id,
-      target?.environment === 'local' ? target.cwd : agentDir,
-    ).local
+    return registry.forProject(agentDir, id, target)
   }
   const memory: VelaRuntime['memory'] = {
     list: async (id) => store(id).list(),
@@ -116,9 +95,7 @@ export function createProjectSettings(
       const remote = location(record)
       if (!remote || remote.environment === 'local') return selected.lint()
       const { env } = await workspace(record)
-      return selected.lintAsync(async (path) =>
-        unwrap(await env.exists(posix.resolve(remote.cwd, path))),
-      )
+      return selected.lintAsync(async (path) => unwrap(await env.exists(path)))
     },
   }
   return {
