@@ -38,6 +38,7 @@ export async function openAcp(
   child: ChildProcessWithoutNullStreams,
   cwd: string,
   previous: string | null,
+  control?: { url: string; token: string },
 ): Promise<ExternalPeer> {
   let id = previous
   let options: SessionConfigOption[] = []
@@ -67,7 +68,25 @@ export async function openAcp(
   })
   if (init.protocolVersion !== 1)
     throw Error(`Expected ACP v1, received ${init.protocolVersion}`)
-  const params = { cwd, mcpServers: [] }
+  if (control && !init.agentCapabilities?.mcpCapabilities?.http)
+    throw Error(
+      'This project session requires an ACP adapter with HTTP MCP support',
+    )
+  const params: NewSessionRequest = {
+    cwd,
+    mcpServers: control
+      ? [
+          {
+            name: 'vela_runtime',
+            type: 'http',
+            url: control.url,
+            headers: [
+              { name: 'Authorization', value: `Bearer ${control.token}` },
+            ],
+          },
+        ]
+      : [],
+  }
   if (previous) {
     if (!init.agentCapabilities?.sessionCapabilities?.resume)
       throw Error(

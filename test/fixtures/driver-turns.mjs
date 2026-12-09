@@ -28,6 +28,7 @@ let identity = args.includes('--session')
     ? join(process.cwd(), `pi-${process.pid}.jsonl`)
     : `acp-${process.pid}`
 let held
+let control
 const configOptions = ['model', 'thought_level', 'mode'].map((category, i) => ({
   category,
   id: `choice-${i}`,
@@ -74,13 +75,18 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize')
     acp(req.id, {
       protocolVersion: 1,
-      agentCapabilities: { sessionCapabilities: { resume: {}, options: {} } },
+      agentCapabilities: {
+        mcpCapabilities: { http: true },
+        sessionCapabilities: { resume: {}, options: {} },
+      },
       authMethods: [],
       _meta: { steering: { supported: true } },
     })
-  else if (method === 'session/new')
+  else if (method === 'session/new') {
+    control = req.params.mcpServers[0]
     acp(req.id, { sessionId: identity, configOptions })
-  else if (method === 'session/resume') {
+  } else if (method === 'session/resume') {
+    control = req.params.mcpServers[0]
     identity = req.params.sessionId
     acp(req.id, { configOptions })
   } else if (method === 'session/options') acp(req.id, { configOptions })
@@ -102,6 +108,14 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (pi) {
       response(req, { disposition: text === 'handled' ? 'handled' : 'started' })
       if (text === 'handled') continue
+    }
+    if (text.startsWith('bridge-')) {
+      try {
+        const { exerciseBridge } = await import('./driver-bridge.mjs')
+        record({ bridge: await exerciseBridge(driver, args, control, text) })
+      } catch (error) {
+        record({ bridgeError: String(error) })
+      }
     }
     update('thinking_delta', 'thought')
     update('text_delta', '🌱')

@@ -117,6 +117,8 @@ Key `VelaRuntime` namespaces and methods:
 
 Use `prompt`, `steer` and `stop` with the Vela session ID. The runtime saves the native session identity before sending the prompt and resumes it after process eviction or daemon restart. Use `sessions.setModel` and `sessions.setThinkingLevel` for all three external drivers. ACP sessions also support `sessions.setMode(id, mode)` with an advertised mode ID. Pi supports `sessions.clone` and `sessions.fork` before a native user-message entry. Each operation returns a new Vela session ID and preserves the parent’s branch. Idle processes close after five minutes. Channel-bound Claude sessions use a separate process launched with `--hide-claude-auth`.
 
+External project sessions receive Runtime Control tools over a loopback MCP connection. The hub can use `session_start`, `session_list`, `session_read`, `session_message` and `session_forward`. Topic and work sessions can use `subscriptions`, `timers`, `send_file` and `wait_for_input`. `session_start` accepts optional `driver`, `model` and `worktree` fields alongside `title` and `brief`. For example, a Claude hub can start a pi worker in a managed checkout by passing `driver: "pi"`, a pi model ID and `worktree: true`. Each child process gets a new credential. Closing or replacing the process revokes its access.
+
 ### Owner configuration and inspection
 
 Use `memory.list(projectId?)`, `get(filename, projectId?)`, `delete(filename, projectId?)`, and `lint(projectId?)` on the same store. Omit the project ID or pass `null` for global memory. An explicit ID must identify an existing project. Save returns the note's basename. Keep it when editing the note's title or type.

@@ -128,7 +128,7 @@ function requireRun(deps: RuntimeToolDeps, ctx?: ToolContext) {
  * Creates the platform-agnostic Runtime control-plane tools (`session_*`, `timers`,
  * `subscriptions`, `wait_for_input`, `send_file`) plus channel-only `skip_reply`.
  */
-function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
+export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
   const controlCtx = {
     createChild: deps.createChild,
     db: deps.db,
@@ -148,6 +148,18 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
         .object({
           title: z.string().trim().min(1).max(200),
           brief: z.string().trim().min(1),
+          driver: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Driver ID for the child session.'),
+          model: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe('Model ID for the selected driver.'),
           worktree: z
             .boolean()
             .optional()
@@ -161,7 +173,15 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           title,
           brief,
           worktree,
-        }: { title: string; brief: string; worktree?: boolean },
+          driver,
+          model,
+        }: {
+          title: string
+          brief: string
+          worktree?: boolean
+          driver?: string
+          model?: string
+        },
         ctx,
       ) => {
         const run = requireRun(deps, ctx)
@@ -171,6 +191,9 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           title,
           brief,
           worktree,
+          driver,
+          model,
+          currentHandoffDepth: run.handoffDepth,
           replyToMessageId: run.replyToMessageId,
           attachments: run.attachments,
         })
@@ -196,6 +219,7 @@ function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           callerSessionId: run.sessionId,
           targetSessionId: session_id,
           text,
+          currentHandoffDepth: run.handoffDepth,
           replyToMessageId: run.replyToMessageId,
           humanProvenance: run.humanProvenance,
         })
