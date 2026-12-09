@@ -3489,8 +3489,13 @@ const uxPolishJourney = async (page: Page) => {
     exact: true,
   })
   await slashMenu.waitFor()
-  await slashMenu.getByRole('option', { name: /\/compact/ }).waitFor()
-  await slashMenu.getByRole('option', { name: /\/status/ }).waitFor()
+  await slashMenu.getByRole('option', { name: /\/model/ }).waitFor()
+  await slashMenu.getByRole('option', { name: /\/thinking/ }).waitFor()
+  assert.equal(
+    await slashMenu.getByRole('option', { name: /\/compact/ }).count(),
+    0,
+    'Empty workspace composer hides session-only slash commands',
+  )
   await snapshot(page, 'ux-polish-slash-and-attach')
 
   const composer = page.getByRole('textbox', {

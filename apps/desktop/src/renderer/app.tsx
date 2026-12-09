@@ -132,12 +132,10 @@ export function App() {
   }, [snapshot.settings?.sidebarCollapsed])
 
   const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev
-      void savePreferences({ sidebarCollapsed: next })
-      return next
-    })
-  }, [])
+    const next = !sidebarCollapsed
+    setSidebarCollapsed(next)
+    void savePreferences({ sidebarCollapsed: next })
+  }, [sidebarCollapsed])
 
   const navigate = useCallback((next: View) => {
     setErrorView(
