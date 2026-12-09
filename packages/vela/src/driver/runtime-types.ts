@@ -276,7 +276,7 @@ export interface ActiveRunMeta {
 
 export type RuntimeSummaryListOptions = {
   cwd?: string
-  projectId?: string
+  projectId?: string | null
   includeArchived?: boolean
   excludeChannels?: boolean
 }

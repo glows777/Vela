@@ -25,6 +25,10 @@ import {
   toDesktopMessage,
   toDesktopSession,
 } from '../src/main/runtime-bridge.ts'
+import {
+  listDesktopSessions,
+  resolveSessionOwnershipFresh,
+} from '../src/main/runtime-listing.ts'
 import { handleDesktopRoutineRequest } from '../src/main/runtime-routines.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -100,6 +104,34 @@ test('openLocalDesktopProject deduplicates concurrent opens and creates sessions
   ).toBe(true)
   expect(await removeDesktopProject(runtime, { projectId: a.id })).toBe(true)
   expect((await runtime.projects.list()).length).toBe(0)
+})
+
+test('Desktop lists workspace conversations and delivers their live events only while the folder is added', async () => {
+  const { runtime } = await openTestRuntime()
+  const cwd = realpathSync(tempDir('vela-workspace-'))
+  const project = await openLocalDesktopProject(runtime, { cwd })
+  const chat = await runtime.sessions.create({
+    location: { environment: 'local', cwd },
+  })
+  const quick = await createDesktopSession(runtime, {})
+  const homeChat = await runtime.sessions.create({ location: quick.location! })
+  const ids = async (folders: string[]) =>
+    (await listDesktopSessions(runtime, 'local', undefined, folders)).map(
+      (s) => s.sessionId,
+    )
+  expect(await ids([])).toEqual(
+    expect.arrayContaining([quick.sessionId, project.hubSessionId]),
+  )
+  expect(await ids([])).not.toContain(chat.id)
+  expect(await ids([])).not.toContain(homeChat.id)
+  expect(
+    await resolveSessionOwnershipFresh(runtime, chat.id, []),
+  ).toBeUndefined()
+  expect(await ids([cwd])).toContain(chat.id)
+  expect(
+    await resolveSessionOwnershipFresh(runtime, chat.id, [cwd]),
+  ).toMatchObject({ projectId: null })
+  expect(await ids([])).not.toContain(chat.id)
 })
 
 test('Quick Chat creates and deletes projectless sessions', async () => {

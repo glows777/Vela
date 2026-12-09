@@ -25,7 +25,7 @@ import {
 import type { LoadedSessionContext } from './options.ts'
 
 export interface SessionListFilter {
-  projectId?: string
+  projectId?: string | null
   cwd?: string
   excludeChannels?: boolean
 }
@@ -66,21 +66,22 @@ export function listSessionSummariesFromDb(
   includeArchived = false,
   filter?: SessionListFilter,
 ): SessionSummary[] {
-  const sessions = filter?.projectId
-    ? db.all<SessionRow>(
-        `SELECT * FROM sessions
-         WHERE project_id = ?${includeArchived ? '' : ' AND archived = 0'}
+  const sessions =
+    filter?.projectId !== undefined
+      ? db.all<SessionRow>(
+          `SELECT * FROM sessions
+         WHERE project_id IS ?${includeArchived ? '' : ' AND archived = 0'}
          ORDER BY updated_at DESC`,
-        filter.projectId,
-      )
-    : db.all<SessionRow>(
-        `SELECT * FROM sessions
+          filter.projectId,
+        )
+      : db.all<SessionRow>(
+          `SELECT * FROM sessions
          ${includeArchived ? '' : 'WHERE archived = 0'}
          ORDER BY updated_at DESC`,
-      )
+        )
   const targetCwd = filter?.cwd ? canonicalLocalPath(filter.cwd) : undefined
   const matchingProjectIds = new Set<string>()
-  if (targetCwd && !filter?.projectId) {
+  if (targetCwd && filter?.projectId === undefined) {
     const projects = db.all<{ id: string; cwd: string | null }>(
       'SELECT id, cwd FROM projects WHERE cwd IS NOT NULL',
     )

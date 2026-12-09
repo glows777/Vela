@@ -12,7 +12,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runPrintMode } from '../../src/cli/print-mode.ts'
-import { ensureCliProject } from '../../src/cli/runtime-client.ts'
 import {
   approvePendingCommand,
   promptToolApprovalInTui,
@@ -795,10 +794,6 @@ test('hubless Local Project default routine never hijacks a user session named R
   })
   cleanups.push(() => rt.dispose())
   await rt.ready()
-
-  const cliProjId = await ensureCliProject(rt, dir)
-  const cliProj = await rt.projects.get(cliProjId)
-  expect(cliProj?.config?.cliImplicit).toBe(true)
 
   const localProj = await rt.projects.create({
     name: 'LocalNoHub',
