@@ -3917,7 +3917,7 @@ async function firstRunJourney() {
       await dialog
         .getByRole('combobox', { name: 'Thinking level', exact: true })
         .innerText(),
-      'Keep current',
+      'High',
     )
     await dialog.getByRole('button', { name: 'Verify and save' }).click()
     await dialog.waitFor({ state: 'hidden' })
