@@ -700,16 +700,16 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
-test.skipIf(process.platform === 'win32')(
-  'a number drafted before a menu remains an ordinary reply',
-  async () => {
+test.skipIf(process.platform === 'win32').each(['kept', 'erased'] as const)(
+  'Enter binds the correct answer when a numeric draft from before the picker is %s',
+  async (draft) => {
     const question = 'Which route?'
     const ask = fauxToolCall('wait_for_input', {
       question,
       options: [{ id: 'north', label: 'North' }],
     })
     const model = createFauxModel({
-      responses: [ask, fauxText(question), fauxText('Numeric prompt received')],
+      responses: [ask, fauxText(question), fauxText('Route recorded')],
     })
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -735,16 +735,21 @@ test.skipIf(process.platform === 'win32')(
       const from = pane.output().length
       pane.write('1')
       await pane.waitFor('1', from)
+      if (draft === 'erased') pane.write('\x7f')
       release.resolve()
-      await pane.waitFor('1. North')
+      await pane.waitFor('→ 1. North')
       pane.write('\r')
-      await pane.waitFor('Numeric prompt received')
+      await pane.waitFor('Route recorded')
       const events = await daemon.runtime.events.list({ sessionId: id })
       expect(
         events
           .filter((e) => e.type === 'approval_resolved')
           .map((e) => [e.reason, e.optionId]),
-      ).toEqual([['1', undefined]])
+      ).toEqual(draft === 'erased' ? [['North', 'north']] : [['1', undefined]])
+      const ordinaryNumber = model.calls.some(
+        (call) => call.lastUserText === '1',
+      )
+      expect(ordinaryNumber).toBe(draft === 'kept')
       expect(await daemon.runtime.approvals.list(id)).toEqual([])
     } finally {
       release.resolve()

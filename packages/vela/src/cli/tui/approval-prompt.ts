@@ -296,7 +296,7 @@ export async function submitQuestionChoice(
   const question =
     session.draftQuestion === undefined
       ? session.displayedQuestion
-      : session.draftQuestion
+      : session.draftQuestion.question
   session.draftQuestion = undefined
   if (!question || (!question.customAnswer && !/^[+-]?\d+$/.test(text)))
     return false

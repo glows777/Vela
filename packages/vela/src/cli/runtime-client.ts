@@ -175,8 +175,8 @@ export class CliSessionClient {
   disconnected = false
   trackSubmissions = false
   displayedQuestion?: QuestionPicker
-  // null pins a draft that began before any menu was visible.
-  draftQuestion?: QuestionPicker | null
+  // A typed draft can begin before any question is visible.
+  draftQuestion?: { source: 'editor' | 'picker'; question?: QuestionPicker }
 
   constructor(
     public runtime: VelaRuntime,

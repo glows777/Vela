@@ -49,16 +49,22 @@ export function wireInteractiveKeys(
   const { editor } = host
   editor.onSubmit = submit
   editor.getQuestion = () => host.getSession()?.displayedQuestion
-  editor.pinQuestion = (question) => {
+  editor.pinQuestion = (question, submitting) => {
     const session = host.getSession()
-    if (session) session.draftQuestion = question
+    if (!session) return
+    // Enter keeps a prior arrow selection bound to the question it came from.
+    if (submitting && session.draftQuestion?.source === 'picker') return
+    session.draftQuestion = { source: 'picker', question }
   }
   let bashMode = false
   let editing = false
   editor.onChange = (text) => {
     const session = host.getSession()
     if (!editing && text && session)
-      session.draftQuestion = session.displayedQuestion ?? null
+      session.draftQuestion = {
+        source: 'editor',
+        question: session.displayedQuestion,
+      }
     editing = Boolean(text)
     editor.pauseSubmission(!!host.submissionPaused?.(), text)
     const next = text.trimStart().startsWith('!')

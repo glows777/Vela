@@ -94,7 +94,7 @@ export class VelaEditor extends Editor {
   readonly actions = new Map<AppAction, () => void>()
   reconnectIfOffline?: () => boolean
   getQuestion?: () => QuestionPicker | undefined
-  pinQuestion?: (question: QuestionPicker) => void
+  pinQuestion?: (question: QuestionPicker, submitting: boolean) => void
   private renderedQuestion?: QuestionPicker
 
   override render(width: number): string[] {
@@ -120,8 +120,11 @@ export class VelaEditor extends Editor {
       !this.isShowingAutocomplete() &&
       question.handleInput(
         data,
-        () => this.pinQuestion?.(question),
-        (number) => this.onSubmit?.(number),
+        () => this.pinQuestion?.(question, false),
+        (number) => {
+          this.pinQuestion?.(question, true)
+          this.onSubmit?.(number)
+        },
       )
     )
       return
