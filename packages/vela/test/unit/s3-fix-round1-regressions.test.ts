@@ -218,7 +218,7 @@ test('P1-2: SessionStore.appendCompaction discards stale compaction after concur
   db.close()
 })
 
-test('P1-3: openDatabase repairs legacy v1 inbox_events FK and duplicate subscriptions while keeping SCHEMA_VERSION = 1', () => {
+test('P1-3: openDatabase repairs legacy v1 inbox_events FK and duplicate subscriptions on the current schema', () => {
   const dir = tempDir('vela-r1-p1-3-')
   const dbPath = join(dir, 'vela.db')
 

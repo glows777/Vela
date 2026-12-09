@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { tempDir } from '../../../../../test/support/vela.ts'
+import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
+import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
+import { WorktreeManager } from '../../../src/runtime/worktrees/manager.ts'
+
+let dir: ReturnType<typeof tempDir>
+let root: string
+let repo: string
+let db: VelaDatabase
+let manager: WorktreeManager
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+
+beforeEach(() => {
+  dir = tempDir('vela-worktree-allocation-')
+  root = realpathSync(dir.path)
+  repo = join(root, 'app')
+  mkdirSync(repo)
+  git(repo, 'init', '-b', 'main')
+  git(
+    repo,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'initial',
+  )
+  db = openDatabase({ path: ':memory:' })
+  manager = new WorktreeManager(db)
+})
+afterEach(() => {
+  db?.close()
+  dir?.cleanup()
+})
+
+function addRemote() {
+  const remote = join(root, 'origin.git')
+  git(root, 'init', '--bare', remote)
+  git(repo, 'remote', 'add', 'origin', remote)
+  git(repo, 'push', 'origin', 'main')
+}
+
+function options() {
+  return {
+    env: createLocalExecutionEnv({ cwd: repo }),
+    environment: 'local',
+    worktreeBasePath: join(root, 'allocations'),
+    title: 'Fix docs',
+  }
+}
+
+test('allocates from a fetched remote base with an independent user-named branch', async () => {
+  addRemote()
+  const result = await manager.create({ ...options(), branch: 'feat/docs' })
+  expect(result.notice).toBeUndefined()
+  expect(result.path).toMatch(/[/\\]app[/\\]fix-docs-[a-z0-9]{6}$/)
+  expect(git(result.path, 'branch', '--show-current')).toBe('feat/docs')
+  expect(
+    git(
+      result.path,
+      'for-each-ref',
+      '--format=%(upstream)',
+      'refs/heads/feat/docs',
+    ),
+  ).toBe('')
+  expect(git(repo, 'config', 'branch.feat/docs.base')).toBe('origin/main')
+  expect(git(repo, 'config', 'push.autoSetupRemote')).toBe('true')
+  expect(git(repo, 'branch', '--show-current')).toBe('main')
+  expect(
+    db.get(
+      'SELECT id,repo_root,environment,path,branch_user_chosen,base_ref,status,preserve_branch_on_delete,meta_json FROM worktrees',
+    ),
+  ).toEqual({
+    id: result.id,
+    repo_root: repo,
+    environment: 'local',
+    path: result.path,
+    branch_user_chosen: 1,
+    base_ref: 'origin/main',
+    status: 'active',
+    preserve_branch_on_delete: 0,
+    meta_json: null,
+  })
+})
+
+test('offline and absent remotes select local main with a notice', async () => {
+  const first = await manager.create(options())
+  expect(first.baseRef).toBe('main')
+  expect(first.notice).toContain('No remote')
+  expect(git(first.path, 'rev-parse', 'HEAD')).toBe(
+    git(repo, 'rev-parse', 'main'),
+  )
+  git(repo, 'remote', 'add', 'origin', join(root, 'offline.git'))
+  const next = await manager.create(options())
+  expect(next.notice).toContain('Fetch of origin failed')
+  expect(next.path).not.toBe(first.path)
+  expect(
+    db.get('SELECT branch_user_chosen FROM worktrees WHERE id=?', next.id)
+      ?.branch_user_chosen,
+  ).toBe(0)
+})
+
+test('uses a local branch as the configured base without requiring a remote', async () => {
+  git(repo, 'branch', 'release')
+  const result = await manager.create({
+    ...options(),
+    baseRef: 'refs/heads/release',
+  })
+  expect(result.baseRef).toBe('refs/heads/release')
+  expect(result.notice).toBeUndefined()
+})
+
+test('concurrent allocations share a fetch and concurrent claims have one winner', async () => {
+  addRemote()
+  const opts = options()
+  const exec = opts.env.exec.bind(opts.env)
+  let fetches = 0
+  opts.env.exec = async (cmd, ...args) => {
+    if (Array.isArray(cmd) && cmd.includes('fetch')) {
+      fetches++
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    return exec(cmd, ...args)
+  }
+  const results = await Promise.allSettled([
+    manager.create({ ...opts, branch: 'topic' }),
+    manager.create({ ...opts, branch: 'topic' }),
+  ])
+  expect(fetches).toBe(1)
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+  expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1)
+  expect(db.all('SELECT id FROM worktrees')).toHaveLength(1)
+})
+
+test('preserves existing branches and refuses branches held in other checkouts', async () => {
+  git(repo, 'branch', 'existing')
+  git(repo, 'branch', '-m', 'trunk')
+  const result = await manager.create({ ...options(), branch: 'existing' })
+  expect(git(result.path, 'branch', '--show-current')).toBe('existing')
+  expect(
+    db.get('SELECT preserve_branch_on_delete FROM worktrees')
+      ?.preserve_branch_on_delete,
+  ).toBe(1)
+  await expect(
+    manager.create({ ...options(), branch: 'trunk' }),
+  ).rejects.toThrow()
+  expect(git(repo, 'branch', '--show-current')).toBe('trunk')
+  expect(db.all('SELECT id FROM worktrees')).toHaveLength(1)
+})
+
+test('concurrent children with distinct branches both complete repo-local configuration', async () => {
+  const children = await Promise.all(
+    ['one', 'two', 'three', 'four'].map((branch) =>
+      manager.create({ ...options(), branch }),
+    ),
+  )
+  for (const child of children)
+    expect(git(repo, 'config', `branch.${child.branch}.base`)).toBe('main')
+})
+
+test('retries archived database paths and occupied directories without reusing either', async () => {
+  const suffixes = ['000001', '000001', '000002', '000003']
+  manager = new WorktreeManager(db, () => suffixes.shift()!)
+  const opts = options()
+  const first = await manager.create(opts)
+  git(repo, 'worktree', 'remove', first.path)
+  db.run(
+    "UPDATE worktrees SET status='archived',archived_at=updated_at WHERE id=?",
+    first.id,
+  )
+  mkdirSync(join(opts.worktreeBasePath, 'app', 'fix-docs-000002'))
+  const next = await manager.create(opts)
+  expect(next.path).toEndWith('fix-docs-000003')
+  expect(db.all('SELECT path FROM worktrees ORDER BY path')).toEqual([
+    { path: first.path },
+    { path: next.path },
+  ])
+})

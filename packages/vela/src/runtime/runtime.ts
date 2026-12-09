@@ -79,6 +79,8 @@ import {
   stopSessionInRuntime,
 } from './worker.ts'
 
+import { WorktreeManager } from './worktrees/manager.ts'
+
 export type { VelaRuntimeEngineOptions }
 
 /**
@@ -92,6 +94,7 @@ export class VelaRuntimeEngine {
   readonly agentDir: string
   readonly blobs: BlobStore
   readonly environments: EnvironmentRegistry
+  readonly worktrees: WorktreeManager
   readonly projects: ProjectStore
   readonly sessions: SessionStoreControl
   readonly bindings: ChannelBindingStore
@@ -138,6 +141,7 @@ export class VelaRuntimeEngine {
       options.environments ??
       new EnvironmentRegistry({ dataDir: this.agentDir })
     this.environments.setSkillAgentDir(this.agentDir)
+    this.worktrees = new WorktreeManager(this.db)
     this.projects = new ProjectStore(this.db, () => this.syncWakeTimer())
     this.sessions = new SessionStoreControl(this.db, () => this.syncWakeTimer())
     this.bindings = new ChannelBindingStore(this.db)

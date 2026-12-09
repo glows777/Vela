@@ -1,4 +1,10 @@
-# Upgrading to Vela v0.9
+# Upgrading Vela
+
+## v0.10.x to v0.11.0
+
+The first writable open of `vela.db` applies schema version 2 in one transaction. Existing sessions retain their history and execution locations. The new `sessions.worktree_id` starts empty. To keep the option of returning to v0.10.x, take a consistent SQLite backup before upgrading. The older runtime rejects a newer schema.
+
+## Upgrading to Vela v0.9
 
 Vela v0.9 simplifies configuration, aligns core tool names with `pi`, and removes implicit engine workarounds. Follow this guide when moving from v0.8.
 

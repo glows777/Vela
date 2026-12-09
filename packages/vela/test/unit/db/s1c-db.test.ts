@@ -48,9 +48,10 @@ const EXPECTED_TABLES = [
   'usage_records',
   'vela_messages',
   'vela_tool_calls',
+  'worktrees',
 ]
 
-test('openDatabase initializes WAL, pragmas, 0700/0600 permissions without mutating existing parent dir, and all 19 tables', () => {
+test('openDatabase initializes WAL, pragmas, 0700/0600 permissions without mutating existing parent dir, and all runtime tables', () => {
   const parentDir = tempDir('vela-s1c-existing-')
   cleanup.push({ dir: parentDir })
   if (process.platform !== 'win32') {
@@ -103,7 +104,10 @@ test('openDatabase initializes WAL, pragmas, 0700/0600 permissions without mutat
   const migrations = db.all<{ version: number; name: string }>(
     'SELECT version, name FROM schema_migrations',
   )
-  expect(migrations).toEqual([{ version: 1, name: '001_initial' }])
+  expect(migrations).toEqual([
+    { version: 1, name: '001_initial' },
+    { version: 2, name: '002_worktrees' },
+  ])
   expect(Object.getPrototypeOf(migrations[0])).toBe(Object.prototype)
 
   db.close()
@@ -489,7 +493,7 @@ test('Node.js and Bun independently initialize WAL DBs, cross-reopen each other,
     sync: 1,
     timeout: 5000,
     fk: 1,
-    tables: 19,
+    tables: EXPECTED_TABLES.length,
     version: SCHEMA_VERSION,
   }
   expect(JSON.parse(nodeInit.stdout.trim())).toEqual(expected)
@@ -632,10 +636,9 @@ test('s1c audit schema fixes: oauth_registrations, ON DELETE SET NULL, run trigg
   expect(() => applyMigrations(db)).toThrow(/newer/i)
 })
 
-test('fresh v1 database includes s2b columns (owner_token, tool_call_row_id, choice_json, location_json)', () => {
+test('fresh database includes s2b columns (owner_token, tool_call_row_id, choice_json, location_json)', () => {
   const { db } = openTempDb('v1-s2b-columns.db')
-  expect(db.schemaVersion).toBe(1)
-  expect(SCHEMA_VERSION).toBe(1)
+  expect(db.schemaVersion).toBe(SCHEMA_VERSION)
   expect(INITIAL_SCHEMA_SQL).toContain('owner_token')
   const now = '2026-11-24T00:00:00Z'
   db.run(
@@ -700,7 +703,7 @@ test('openDatabase repairs legacy v1 channel_bindings UNIQUE(channel, external_i
 
   const db = openDatabase({ path: dbPath })
   cleanup.push({ dir, db })
-  expect(db.schemaVersion).toBe(1)
+  expect(db.schemaVersion).toBe(SCHEMA_VERSION)
   expect(() =>
     db.run(
       "INSERT INTO channel_bindings (id, channel, external_id, thread_id, kind, enabled, created_at, updated_at) VALUES ('topic-1', 'lark', 'oc_chat', 'omt_1', 'group', 1, ?, ?)",

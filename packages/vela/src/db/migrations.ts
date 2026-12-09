@@ -29,11 +29,41 @@ const MIGRATIONS: readonly Migration[] = [
       db.exec(INITIAL_SCHEMA_SQL)
     },
   },
+  {
+    version: 2,
+    name: '002_worktrees',
+    migrate(db) {
+      db.exec(`
+        CREATE TABLE worktrees (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+          repo_root TEXT NOT NULL,
+          environment TEXT NOT NULL,
+          path TEXT NOT NULL,
+          branch TEXT NOT NULL,
+          branch_user_chosen INTEGER NOT NULL DEFAULT 0 CHECK (branch_user_chosen IN (0, 1)),
+          base_ref TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('active', 'archived', 'removing')),
+          preserve_branch_on_delete INTEGER NOT NULL DEFAULT 0 CHECK (preserve_branch_on_delete IN (0, 1)),
+          linked_pr_url TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          archived_at TEXT,
+          meta_json TEXT,
+          UNIQUE (environment, path)
+        );
+        CREATE UNIQUE INDEX idx_worktrees_active_branch ON worktrees (environment, repo_root, branch)
+          WHERE status = 'active';
+        ALTER TABLE sessions ADD COLUMN worktree_id TEXT REFERENCES worktrees(id) ON DELETE SET NULL;
+        CREATE INDEX idx_sessions_worktree ON sessions (worktree_id) WHERE worktree_id IS NOT NULL;
+      `)
+    },
+  },
 ]
 
 export function applyMigrations(
   db: MigrationDatabase,
-  options: { readonly?: boolean } = {},
+  options: { readonly?: boolean; minimumReadVersion?: number } = {},
 ): void {
   const current = db.schemaVersion
   if (current > SCHEMA_VERSION) {
@@ -45,6 +75,11 @@ export function applyMigrations(
   if (pending.length === 0) return
 
   if (options.readonly) {
+    if (
+      options.minimumReadVersion !== undefined &&
+      current >= options.minimumReadVersion
+    )
+      return
     throw new Error(
       `Database "${db.path}" is at schema version ${current} (requires ${SCHEMA_VERSION}) and cannot be migrated in read-only mode`,
     )
