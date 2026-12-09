@@ -19,6 +19,13 @@
   --vela-white: #ffffff;
   --vela-paper: #fffef9;
   --vela-sidebar: #f8f8f3;
+  --vela-sidebar-glass: rgba(250, 250, 245, 0.84);
+  --vela-glass-edge: rgba(20, 60, 62, 0.10);
+  --vela-sidebar-hover: rgba(20, 60, 62, 0.05);
+  --vela-sidebar-selected: rgba(20, 60, 62, 0.09);
+  --vela-fill-quiet: rgba(20, 60, 62, 0.055);
+  --vela-group-bg: #fbfbf7;
+  --vela-hairline: rgba(20, 60, 62, 0.10);
   --vela-surface-subtle: #f4f7f5;
   --vela-surface-active: #e2efe7;
   --vela-paper-edge: #d7e5dc;
@@ -90,7 +97,7 @@
   --vela-space-10: 40px;
   --vela-space-12: 48px;
   --vela-sidebar-width: 232px;
-  --vela-header-height: 48px;
+  --vela-header-height: 52px;
   --vela-context-width: 320px;
   --vela-chat-max: 720px;
   --vela-home-max: 760px;
@@ -118,6 +125,7 @@
   --vela-text-base: 15px;
   --vela-text-lg: 20px;
   --vela-text-title: 28px;
+  --vela-text-page-title: 22px;
   --vela-text-display: 48px;
   --vela-leading-body: 1.6;
   --vela-tracking-display: -0.02em;
@@ -130,6 +138,7 @@
   --vela-duration-quick: 0.2s;
   --vela-duration-base: 0.3s;
   --vela-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --vela-ease-standard: cubic-bezier(0.32, 0.72, 0, 1);
   --vela-ease-snap: cubic-bezier(0.2, 1.5, 0.35, 1);
 }
 
@@ -137,6 +146,13 @@
   --vela-white: #0f2c2a;
   --vela-paper: #143532;
   --vela-sidebar: #0b211f;
+  --vela-sidebar-glass: rgba(10, 32, 30, 0.62);
+  --vela-glass-edge: rgba(255, 255, 255, 0.10);
+  --vela-sidebar-hover: rgba(242, 238, 223, 0.06);
+  --vela-sidebar-selected: rgba(242, 238, 223, 0.11);
+  --vela-fill-quiet: rgba(242, 238, 223, 0.07);
+  --vela-group-bg: #123330;
+  --vela-hairline: rgba(255, 255, 255, 0.09);
   --vela-surface-subtle: #13312e;
   --vela-surface-active: #22514d;
   --vela-paper-edge: #214945;
@@ -198,6 +214,13 @@
   --vela-white: #ffffff;
   --vela-paper: #ffffff;
   --vela-sidebar: #ffffff;
+  --vela-sidebar-glass: #ffffff;
+  --vela-glass-edge: #4a6965;
+  --vela-sidebar-hover: #dcebe4;
+  --vela-sidebar-selected: #cbe3d7;
+  --vela-fill-quiet: #eef3f0;
+  --vela-group-bg: #ffffff;
+  --vela-hairline: #4a6965;
   --vela-surface-subtle: #eef3f0;
   --vela-surface-active: #cbe3d7;
   --vela-paper-edge: #4a6965;
@@ -260,6 +283,13 @@
   --vela-white: #0f2c2a;
   --vela-paper: #143532;
   --vela-sidebar: #0b211f;
+  --vela-sidebar-glass: rgba(10, 32, 30, 0.62);
+  --vela-glass-edge: rgba(255, 255, 255, 0.10);
+  --vela-sidebar-hover: rgba(242, 238, 223, 0.06);
+  --vela-sidebar-selected: rgba(242, 238, 223, 0.11);
+  --vela-fill-quiet: rgba(242, 238, 223, 0.07);
+  --vela-group-bg: #123330;
+  --vela-hairline: rgba(255, 255, 255, 0.09);
   --vela-surface-subtle: #13312e;
   --vela-surface-active: #22514d;
   --vela-paper-edge: #214945;
@@ -323,6 +353,13 @@
   --vela-white: #ffffff;
   --vela-paper: #ffffff;
   --vela-sidebar: #ffffff;
+  --vela-sidebar-glass: #ffffff;
+  --vela-glass-edge: #4a6965;
+  --vela-sidebar-hover: #dcebe4;
+  --vela-sidebar-selected: #cbe3d7;
+  --vela-fill-quiet: #eef3f0;
+  --vela-group-bg: #ffffff;
+  --vela-hairline: #4a6965;
   --vela-surface-subtle: #eef3f0;
   --vela-surface-active: #cbe3d7;
   --vela-paper-edge: #4a6965;

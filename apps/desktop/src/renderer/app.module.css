@@ -6,8 +6,11 @@
   overflow: hidden;
   background: var(--vela-white);
   color: var(--vela-ink);
-  transition: grid-template-columns var(--vela-duration-quick)
-    var(--vela-ease-out);
+  transition: grid-template-columns 280ms var(--vela-ease-standard);
+}
+
+:global(:root[data-platform="mac"]) .app {
+  background: transparent;
 }
 
 .app[data-sidebar-collapsed="true"] {

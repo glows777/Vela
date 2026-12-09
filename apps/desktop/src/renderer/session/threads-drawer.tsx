@@ -47,9 +47,9 @@ const groupTone = (label: string) => {
 }
 
 /**
- * Pure v10 right `Threads` drawer for Local Projects:
+ * Pure v10 right `Threads` drawer for Local and Lark Projects:
  * List mode (`Waiting on you`, `Working`, `Ready for review`, collapsed `Resolved`)
- * with push/pop drill-in transitions, `Resolve` / `Reopen`, and `Full view`.
+ * with push/pop drill-in transitions, optional `Resolve` / `Reopen`, and `Full view`.
  */
 export function ThreadsDrawer({
   snapshot,
@@ -58,6 +58,7 @@ export function ThreadsDrawer({
   open,
   activeThreadId,
   hint,
+  emptyCopy,
   onSelectThread,
   onBackToList,
   onNewThread,
@@ -65,6 +66,10 @@ export function ThreadsDrawer({
   onOpenFullView,
   onClose,
   onUpdateKey,
+  onNewSession,
+  onOpenPalette,
+  onOpenModelsSettings,
+  onOpenLarkSettings,
 }: {
   snapshot: Snapshot
   project: Project
@@ -72,13 +77,18 @@ export function ThreadsDrawer({
   open: boolean
   activeThreadId?: string
   hint?: ReactNode
+  emptyCopy?: string
   onSelectThread: (sessionId: string) => void
   onBackToList: () => void
-  onNewThread: () => void
-  onToggleArchive: (sessionId: string, archived: boolean) => void
+  onNewThread?: () => void
+  onToggleArchive?: (sessionId: string, archived: boolean) => void
   onOpenFullView: (sessionId: string) => void
   onClose: () => void
   onUpdateKey?: () => void
+  onNewSession?: () => void
+  onOpenPalette?: () => void
+  onOpenModelsSettings?: () => void
+  onOpenLarkSettings?: () => void
 }) {
   const reduced = useReducedMotion()
   const drawerId = useId()
@@ -174,17 +184,21 @@ export function ThreadsDrawer({
     const action = await vela.showContextMenu([
       { id: 'open', label: 'Open thread' },
       { id: 'full', label: 'Open full view' },
-      {
-        id: 'archive',
-        label: thread.archived ? 'Reopen thread' : 'Resolve thread',
-      },
+      ...(onToggleArchive
+        ? [
+            {
+              id: 'archive',
+              label: thread.archived ? 'Reopen thread' : 'Resolve thread',
+            },
+          ]
+        : []),
       { type: 'separator' },
       { id: 'copy-title', label: 'Copy title' },
     ])
     if (action === 'open') onSelectThread(thread.sessionId)
     else if (action === 'full') onOpenFullView(thread.sessionId)
     else if (action === 'archive') {
-      onToggleArchive(thread.sessionId, !thread.archived)
+      onToggleArchive?.(thread.sessionId, !thread.archived)
     } else if (action === 'copy-title') {
       void vela.copyMessageCode(title)
     }
@@ -294,28 +308,30 @@ export function ThreadsDrawer({
                 </span>
               </div>
               <div className={styles.actions}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={
-                    activeThread.archived ? 'Reopen thread' : 'Resolve thread'
-                  }
-                  title={activeThread.archived ? 'Reopen' : 'Resolve'}
-                  onClick={() =>
-                    onToggleArchive(
-                      activeThread.sessionId,
-                      !activeThread.archived,
-                    )
-                  }
-                >
-                  {activeThread.archived ? (
-                    <RotateCcw size={13} aria-hidden="true" />
-                  ) : (
-                    <Check size={13} aria-hidden="true" />
-                  )}
-                  <span>{activeThread.archived ? 'Reopen' : 'Resolve'}</span>
-                </Button>
+                {onToggleArchive ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label={
+                      activeThread.archived ? 'Reopen thread' : 'Resolve thread'
+                    }
+                    title={activeThread.archived ? 'Reopen' : 'Resolve'}
+                    onClick={() =>
+                      onToggleArchive(
+                        activeThread.sessionId,
+                        !activeThread.archived,
+                      )
+                    }
+                  >
+                    {activeThread.archived ? (
+                      <RotateCcw size={13} aria-hidden="true" />
+                    ) : (
+                      <Check size={13} aria-hidden="true" />
+                    )}
+                    <span>{activeThread.archived ? 'Reopen' : 'Resolve'}</span>
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="ghost"
@@ -344,16 +360,18 @@ export function ThreadsDrawer({
                 <span className={styles.count}>{activeCount}</span>
               </div>
               <div className={styles.actions}>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="New thread"
-                  title="New thread"
-                  onClick={onNewThread}
-                >
-                  <Plus size={15} aria-hidden="true" />
-                </Button>
+                {onNewThread ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label="New thread"
+                    title="New thread"
+                    onClick={onNewThread}
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="ghost"
@@ -418,6 +436,10 @@ export function ThreadsDrawer({
                   emptyCopy="Ask Vela in this thread. Progress updates sync live."
                   onDeleted={onBackToList}
                   onUpdateKey={onUpdateKey}
+                  onNewSession={onNewSession}
+                  onOpenPalette={onOpenPalette}
+                  onOpenModelsSettings={onOpenModelsSettings}
+                  onOpenLarkSettings={onOpenLarkSettings}
                 />
               </motion.div>
             ) : (
@@ -451,8 +473,8 @@ export function ThreadsDrawer({
                     </span>
                     <p className={styles.emptyHeading}>No threads yet</p>
                     <p className={styles.emptySubtle}>
-                      Ask the coordinator to split work or click + to start a
-                      thread.
+                      {emptyCopy ??
+                        'Ask the coordinator to split work or click + to start a thread.'}
                     </p>
                   </div>
                 ) : (

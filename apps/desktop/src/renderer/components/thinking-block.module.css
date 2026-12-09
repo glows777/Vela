@@ -36,7 +36,7 @@
 }
 
 .chevron {
-  transition: transform var(--vela-duration-quick) var(--vela-ease-out);
+  transition: transform 200ms var(--vela-ease-standard);
 }
 
 .chevronOpen {
@@ -46,10 +46,11 @@
 .body {
   margin: 0;
   padding: var(--vela-space-2) var(--vela-space-3);
-  border: 1px solid var(--vela-rule-soft);
   border-radius: var(--vela-radius-inner);
-  background: var(--vela-paper);
+  background: var(--vela-group-bg);
+  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
   color: var(--vela-muted);
+  animation: vela-reveal-down 180ms var(--vela-ease-standard);
   font-family: var(--vela-family-sans);
   font-size: var(--vela-text-sm);
   line-height: 1.5;
@@ -83,4 +84,22 @@
     transition-property: opacity;
     transition-duration: var(--vela-duration-quick);
   }
+}
+
+/* While the model reasons, the label carries a slow light sweep instead of a spinner. */
+.wrap[data-thinking-active="true"] .label {
+  background:
+    linear-gradient(
+      90deg,
+      var(--vela-muted) 0%,
+      var(--vela-muted) 40%,
+      var(--vela-ink) 50%,
+      var(--vela-muted) 60%,
+      var(--vela-muted) 100%
+    )
+    0 0 / 200% 100%;
+  color: transparent;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: vela-shimmer 1.8s linear infinite;
 }

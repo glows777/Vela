@@ -17,9 +17,8 @@
   border-radius: 6px;
   background: transparent;
   color: var(--vela-muted);
-  font-family: var(--vela-family-mono);
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: var(--vela-text-sm);
+  font-weight: 500;
   cursor: default;
   transition:
     background-color var(--vela-duration-micro) var(--vela-ease-out),
@@ -27,16 +26,16 @@
 }
 
 .iconBtn:hover:not(:disabled) {
-  background: var(--vela-menu-hover);
+  background: var(--vela-fill-quiet);
   color: var(--vela-ink);
 }
 
 .iconBtn:active:not(:disabled) {
-  background: var(--vela-surface-active);
+  background: var(--vela-sidebar-selected);
 }
 
 .iconBtn[aria-pressed="true"] {
-  background: var(--vela-menu-hover);
+  background: var(--vela-fill-quiet);
   color: var(--vela-ink);
 }
 

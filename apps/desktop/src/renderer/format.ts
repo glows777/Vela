@@ -26,10 +26,16 @@ export const larkStartHint = (name: string) =>
 export const projectTag = (project?: Project) =>
   project?.channel === 'lark' ? 'Lark' : 'Local'
 
+/**
+ * A Lark group Vela cannot name (Lark is off, or the bot cannot read it) shows a short label
+ * that still tells groups apart; the full chat ID stays in tooltips and Settings.
+ */
 export const projectName = (project: Project) =>
-  project.channel === 'lark' ? (project.name ?? project.id) : project.name
+  project.channel === 'lark'
+    ? (project.name ?? `Lark group ${project.id.slice(-6)}`)
+    : project.name
 
-export const projectNameIsId = (project: Project) =>
+export const projectIsUnnamed = (project: Project) =>
   project.channel === 'lark' && !project.name
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path
@@ -117,27 +123,6 @@ export function visibleMessages(
   return (snapshot.messages[sessionId] ?? []).filter(
     (message) => !snapshot.hidden[message.id],
   )
-}
-
-export function groupSessions(sessions: Session[]) {
-  return [
-    {
-      label: 'Needs you',
-      sessions: sessions.filter((session) => session.state === 'waiting'),
-    },
-    {
-      label: 'Working',
-      sessions: sessions.filter(
-        (session) => session.state === 'running' || session.state === 'queued',
-      ),
-    },
-    {
-      label: 'Done',
-      sessions: sessions.filter(
-        (session) => session.state === 'done' || session.state === 'stopped',
-      ),
-    },
-  ].filter((group) => group.sessions.length > 0)
 }
 
 export function groupThreads(threads: readonly Session[]) {

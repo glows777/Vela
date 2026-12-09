@@ -473,7 +473,7 @@ export function Composer({
               aria-label="Stop"
               onClick={onStop}
             >
-              <Square size={14} fill="currentColor" aria-hidden="true" />
+              <Square size={11} fill="currentColor" aria-hidden="true" />
             </button>
           ) : (
             <button
@@ -482,7 +482,7 @@ export function Composer({
               aria-label="Send"
               disabled={!canSend}
             >
-              <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
+              <ArrowUp size={16} strokeWidth={2.5} aria-hidden="true" />
             </button>
           )}
         </div>

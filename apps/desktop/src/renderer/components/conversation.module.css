@@ -12,3 +12,22 @@
 .centered {
   padding: 20px max(24px, calc((100% - 720px) / 2));
 }
+
+/* A turn made of several assistant steps reads as one reply: label it once. */
+.conversation
+> :global(article[data-role="assistant"] + article[data-role="assistant"]) {
+  margin-top: -10px;
+}
+
+.conversation
+  > :global(article[data-role="assistant"] + article[data-role="assistant"])
+  :global([data-turn-header]) {
+  display: none;
+}
+
+/* A sent message and a reply that starts streaming arrive with a short rise. The finished
+   reply replaces the live turn in place, so it does not animate a second time. */
+.conversation > :global([data-role="user"]:last-of-type),
+.conversation > :global([data-streaming="true"]) {
+  animation: vela-message-in 240ms var(--vela-ease-standard);
+}

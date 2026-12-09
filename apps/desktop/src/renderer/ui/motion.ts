@@ -10,5 +10,7 @@ export const velaMotion = {
   ease: {
     out: [0.16, 1, 0.3, 1] as const,
     snap: [0.2, 1.5, 0.35, 1] as const,
+    /** AppKit-like ease for disclosure, list insertion, and panel slides. */
+    standard: [0.32, 0.72, 0, 1] as const,
   },
 } as const

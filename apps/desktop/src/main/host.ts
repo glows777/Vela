@@ -4,11 +4,9 @@ import {
   BrowserWindow,
   clipboard,
   ipcMain,
-  nativeTheme,
   shell,
   type WebContents,
 } from 'electron'
-import tokens from '../../design/tokens.json'
 import {
   EVENT,
   type Event,
@@ -88,23 +86,10 @@ import {
   startDesktopTrayHost,
   TRAY_REFRESH_METHODS,
 } from './tray-host.ts'
+import { applyWindowTheme } from './window-material.ts'
 
 const larkChatLink = (chatId: string) =>
   `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
-
-const canvasColors = tokens.tokens['vela-white']
-
-function resolveCanvasColor(theme: ThemePreference): string {
-  const resolved =
-    theme !== 'system'
-      ? theme
-      : nativeTheme.shouldUseHighContrastColors
-        ? 'high-contrast'
-        : nativeTheme.shouldUseDarkColors
-          ? 'dark'
-          : 'light'
-  return canvasColors[resolved]
-}
 
 export interface DesktopHostController {
   readonly userDataDir: string
@@ -561,10 +546,7 @@ export async function startHost(options?: {
         }
         case 'savePreferences': {
           const saved = savePreferences(request.input, userDataDir)
-          const bg = resolveCanvasColor(saved.theme)
-          for (const win of BrowserWindow.getAllWindows()) {
-            if (!win.isDestroyed()) win.setBackgroundColor(bg)
-          }
+          applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
           return withPreferences(await rt.settings.get())
         }
         case 'pinWorkspace': {

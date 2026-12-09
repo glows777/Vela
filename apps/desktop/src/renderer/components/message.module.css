@@ -20,13 +20,12 @@
 .bubble {
   max-width: 78%;
   margin: 0;
-  padding: 10px 15px;
-  border-radius: var(--vela-radius-bubble) var(--vela-radius-bubble)
-    var(--vela-radius-sm) var(--vela-radius-bubble);
+  padding: 8px 14px;
+  border-radius: var(--vela-radius-bubble);
   background: var(--vela-bubble);
   color: var(--vela-ink);
-  font-size: var(--vela-text-base);
-  line-height: 1.5;
+  font-size: var(--vela-text-md);
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
@@ -59,9 +58,9 @@
 }
 
 .time {
-  color: var(--vela-muted);
-  font-family: var(--vela-family-mono);
+  color: var(--vela-subtle);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .personBubble {
@@ -102,8 +101,8 @@
 .text {
   margin: 0;
   color: var(--vela-ink);
-  font-size: var(--vela-text-base);
-  line-height: var(--vela-leading-body);
+  font-size: var(--vela-text-md);
+  line-height: 1.55;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
@@ -152,9 +151,9 @@
 
 .codeBlock {
   position: relative;
-  border: 1px solid var(--vela-paper-edge);
-  background: var(--vela-paper);
-  border-radius: var(--vela-radius-paper);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-group-bg);
+  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
   padding: 10px 14px;
 }
 
@@ -165,7 +164,7 @@
 
 .codeBlock pre {
   margin: 0;
-  font-size: var(--vela-text-sm);
+  font-size: var(--vela-text-xs);
   line-height: 1.55;
   white-space: pre;
 }
@@ -173,19 +172,29 @@
 .copy {
   display: block;
   margin-inline-start: auto;
-  margin-bottom: 4px;
+  position: absolute;
+  top: 6px;
+  right: 6px;
   padding: 2px 8px;
-  border: 1px solid var(--vela-line);
+  border: 0;
   border-radius: var(--vela-radius-sm);
-  background: var(--vela-white);
-  color: var(--vela-muted);
+  background: transparent;
+  color: var(--vela-subtle);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
+  opacity: 0;
+  transition:
+    opacity 140ms var(--vela-ease-standard),
+    background-color 120ms var(--vela-ease-standard);
+}
+
+.codeBlock:hover .copy,
+.copy:focus-visible {
+  opacity: 1;
 }
 
 .copy:hover {
-  border-color: var(--vela-border-strong);
-  background: var(--vela-menu-hover);
+  background: var(--vela-fill-quiet);
   color: var(--vela-ink);
 }
 
@@ -213,4 +222,10 @@
   font-size: var(--vela-text-sm);
   user-select: text;
   -webkit-user-select: text;
+}
+
+.sender {
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
 }

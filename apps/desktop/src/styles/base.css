@@ -106,23 +106,30 @@ html.theme-switching:root *::after {
   animation: none;
 }
 
-::-webkit-scrollbar {
+/* macOS keeps its native overlay scrollbars; other platforms get a thin themed bar. */
+:root:not([data-platform="mac"]) ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
 
-::-webkit-scrollbar-track {
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: var(--vela-radius-pill);
   background: color-mix(in oklab, var(--vela-ink) 18%, transparent);
   background-clip: content-box;
 }
 
-::-webkit-scrollbar-thumb:hover {
+:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in oklab, var(--vela-ink) 32%, transparent);
   background-clip: content-box;
+}
+
+/* The window material shows through the page on macOS; content panes paint their own canvas. */
+:root[data-platform="mac"],
+:root[data-platform="mac"] body {
+  background: transparent;
 }

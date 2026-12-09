@@ -10,13 +10,13 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 28px 20px;
+  padding: 20px 28px 20px;
 }
 
 .column {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 22px;
   width: 100%;
   max-width: var(--vela-home-max);
   margin: 0 auto;
@@ -25,188 +25,196 @@
 .hero {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.hero::before {
-  content: "";
-  width: 32px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--vela-accent);
+  gap: 4px;
+  padding-top: 8px;
 }
 
 .heroTitle {
   margin: 0;
   color: var(--vela-ink);
-  font-family: var(--vela-family-display);
-  font-size: var(--vela-text-display);
-  font-weight: 800;
-  letter-spacing: var(--vela-tracking-display);
-  line-height: 0.94;
+  font-size: var(--vela-text-page-title);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+.heroMeta {
+  margin: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .sectionBar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
-.label,
-.dockLabel {
+.label {
   margin: 0;
-  color: var(--vela-muted);
-  font-size: var(--vela-text-label);
-  font-weight: 700;
-  letter-spacing: var(--vela-tracking-label);
-  text-transform: uppercase;
+  padding-left: 2px;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 600;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
   border-radius: var(--vela-radius-pill);
   background: var(--vela-accent);
   color: var(--vela-on-accent);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .emptyLine {
   margin: 0;
-  padding: 14px 16px;
-  border: 1px solid var(--vela-paper-edge);
-  border-radius: var(--vela-radius-paper);
-  background: var(--vela-paper);
+  padding: 11px 14px;
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-group-bg);
+  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
   color: var(--vela-muted);
-  font-size: var(--vela-text-md);
+  font-size: var(--vela-text-sm);
 }
 
-.attentionList {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.attention {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 76px;
-  padding: 16px 18px;
-  border: 1px solid var(--vela-border-strong);
-  border-left: 3px solid var(--vela-accent);
-  border-radius: var(--vela-radius-lg);
-  background: var(--vela-paper);
-  color: var(--vela-ink);
-  box-shadow: var(--vela-paper-shadow);
-  text-align: left;
-}
-
-.attention:hover {
-  background: var(--vela-menu-hover);
-}
-
-.glyph {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--vela-radius-round);
-  background: var(--vela-accent-ink);
-  color: var(--vela-on-accent);
-  font-family: var(--vela-family-mincho);
-  font-size: 13px;
-  font-weight: 800;
-}
-
-.what {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.attentionMeta {
-  color: var(--vela-muted);
-  font-size: var(--vela-text-label);
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.question {
-  color: var(--vela-ink);
-  font-size: var(--vela-text-base);
-  font-weight: 600;
-  line-height: 1.45;
-}
-
-.go {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--vela-control-lg);
-  padding: 0 16px;
-  border-radius: var(--vela-radius-paper);
-  background: var(--vela-button);
-  color: var(--vela-on-button);
-  font-size: var(--vela-text-md);
-  font-weight: 600;
-}
-
-.attention:hover .go {
-  background: var(--vela-button-hover);
-}
-
-.listCard {
+/* Grouped inset list, the System Settings / Mail pattern: one rounded container, inset rules. */
+.group {
   display: flex;
   flex-direction: column;
   margin: 0;
   padding: 0;
   overflow: hidden;
   list-style: none;
-  border: 1px solid var(--vela-paper-edge);
-  border-radius: var(--vela-radius-lg);
-  background: var(--vela-paper);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-group-bg);
+  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
 }
 
-.listItem + .listItem {
-  border-top: 1px solid var(--vela-rule-list);
+.groupItem {
+  position: relative;
 }
 
+.groupItem + .groupItem::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 34px;
+  border-top: 0.5px solid var(--vela-hairline);
+}
+
+.attention,
 .row {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  min-height: 58px;
-  padding: 10px 16px;
   border: 0;
   background: transparent;
   color: var(--vela-ink);
   text-align: left;
+  transition: background-color 120ms var(--vela-ease-standard);
 }
 
+.attention {
+  align-items: flex-start;
+  padding: 11px 14px;
+}
+
+.row {
+  min-height: 48px;
+  padding: 7px 14px;
+}
+
+.attention:hover,
 .row:hover {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
+}
+
+.attention:active,
+.row:active {
+  background: var(--vela-sidebar-selected);
+}
+
+.what {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.attentionTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 600;
+}
+
+.attentionMeta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.question {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* A regular push button: no hover change, darker when pressed. */
+.go {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: var(--vela-radius-md);
+  background: var(--vela-white);
+  box-shadow:
+    0 0 0 0.5px var(--vela-glass-edge),
+    0 1px 1.5px rgba(0, 0, 0, 0.08);
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  font-weight: 500;
+}
+
+.attention:active .go {
+  background: var(--vela-surface-subtle);
 }
 
 .dot {
@@ -216,12 +224,17 @@
   border-radius: var(--vela-radius-round);
 }
 
+.attention .dot {
+  margin-top: 5px;
+}
+
 .dotWaiting {
   background: var(--vela-accent);
 }
 
 .dotRunning {
-  background: var(--vela-live);
+  background: var(--vela-live-dot);
+  animation: vela-live-pulse 2.2s ease-in-out infinite;
 }
 
 .dotIdle {
@@ -232,57 +245,38 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.rowTop {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 2px;
   min-width: 0;
 }
 
 .rowTitle {
-  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
-  font-weight: 600;
+  font-size: var(--vela-text-sm);
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .time {
   flex: none;
-  color: var(--vela-muted);
-  font-family: var(--vela-family-mono);
+  color: var(--vela-subtle);
   font-size: var(--vela-text-xs);
-}
-
-.rowSub {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .meta {
-  color: var(--vela-muted);
+  overflow: hidden;
+  color: var(--vela-subtle);
   font-size: var(--vela-text-xs);
-}
-
-.word {
-  color: var(--vela-teal);
-  font-size: var(--vela-text-xs);
-  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dock {
   flex: none;
-  padding: 12px 28px 20px;
+  padding: 8px 28px 18px;
   background: var(--vela-white);
 }
 
