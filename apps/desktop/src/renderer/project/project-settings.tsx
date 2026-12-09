@@ -200,13 +200,14 @@ export function ProjectSettingsDialog({
     defaultModel?: string
     defaultThinking?: string
   }>({ projectId: '' })
+  const [instructionsDirty, setInstructionsDirty] = useState(false)
   const [memoryDirty, setMemoryDirty] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState<{
     proceed: () => void
     trigger?: HTMLButtonElement | null
   }>()
   const activeTabDirty =
-    (tab === 'instructions' && instructionsCanSave) ||
+    (tab === 'instructions' && instructionsDirty) ||
     (tab === 'memory' && memoryDirty)
   const guardDiscard = (
     proceed: () => void,
@@ -363,6 +364,7 @@ export function ProjectSettingsDialog({
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
           guardDiscard(() => {
+            setInstructionsDirty(false)
             setMemoryDirty(false)
             onOpenChange(false)
           })
@@ -437,6 +439,7 @@ export function ProjectSettingsDialog({
                         onClick={(event) => {
                           if (tab === item.id) return
                           guardDiscard(() => {
+                            setInstructionsDirty(false)
                             setMemoryDirty(false)
                             setTab(item.id)
                           }, event.currentTarget)
@@ -734,6 +737,7 @@ export function ProjectSettingsDialog({
                           projectId={activeProject.id}
                           onSavingChange={setInstructionsSaving}
                           onCanSaveChange={setInstructionsCanSave}
+                          onDirtyChange={setInstructionsDirty}
                           onSavedFlash={() => triggerSavedFlash('instructions')}
                         />
                       ) : tab === 'environment' ? (
