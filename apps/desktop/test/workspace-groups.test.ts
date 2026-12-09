@@ -33,7 +33,7 @@ test('normalizeWorkspacePath and workspaceDisplayName trim trailing slashes clea
   expect(workspaceDisplayName('/')).toBe('/')
 })
 
-test('groupStandaloneSessions separates pinned/discovered Workspaces from homeDir quick chats and ignores project sessions', () => {
+test('groupStandaloneSessions shows added local folders, home quick chats and remote workspaces', () => {
   const home = '/Users/liam'
   const sessions: Session[] = [
     makeSession('s-home', {
@@ -55,6 +55,9 @@ test('groupStandaloneSessions separates pinned/discovered Workspaces from homeDi
       location: { environment: 'local', cwd: '/Users/liam/code/beta' },
       updatedAt: '2026-12-07T12:00:00.000Z',
     }),
+    makeSession('s-docker', {
+      location: { environment: 'docker', cwd: '/workspace' },
+    }),
     makeSession('s-project', {
       chatId: 'proj-1',
       chatKind: 'direct',
@@ -72,7 +75,7 @@ test('groupStandaloneSessions separates pinned/discovered Workspaces from homeDi
   expect(grouped.workspaces.map((ws) => ws.name)).toEqual([
     'empty-pinned',
     'alpha',
-    'beta',
+    'workspace',
   ])
   expect(grouped.workspaces[0]).toMatchObject({
     cwd: '/Users/liam/code/empty-pinned',
@@ -84,7 +87,8 @@ test('groupStandaloneSessions separates pinned/discovered Workspaces from homeDi
     's-alpha-old',
   ])
   expect(grouped.workspaces[2]).toMatchObject({
-    cwd: '/Users/liam/code/beta',
+    cwd: '/workspace',
+    sessions: [expect.objectContaining({ sessionId: 's-docker' })],
     pinned: false,
   })
   expect(grouped.quickChats.map((s) => s.sessionId)).toEqual([
