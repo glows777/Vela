@@ -7,10 +7,13 @@ import {
   type ExecutionError,
   executionEnvOs,
   type FileError,
+  hydrateWorktree,
   type InternalExecutionEnv,
+  inspectWorktreeLinks,
   type Result,
   type ShellExecOptions,
   type WorkspaceInventorySnapshot,
+  type WorktreeHydration,
   workspaceDiscovery,
 } from '../../shared/execution.ts'
 
@@ -218,6 +221,24 @@ export function dockerOperations(
     }
     const env: ScopedDockerExecutionEnv = {
       [executionEnvOs]: 'linux',
+      async [inspectWorktreeLinks](checkout, links) {
+        const result = await file<string[]>('inspectWorktreeLinks', [
+          checkout,
+          links,
+        ])
+        if (!result.ok) throw result.error
+        return result.value
+      },
+      async [hydrateWorktree](repo, checkout, shared, setup) {
+        const result = await file<WorktreeHydration>('hydrateWorktree', [
+          repo,
+          checkout,
+          shared,
+          setup,
+        ])
+        if (!result.ok) throw result.error
+        return result.value
+      },
       async [checkGitRepo](path, signal) {
         const result = await file<boolean>('insideGitRepo', [path], signal)
         if (!result.ok) throw result.error

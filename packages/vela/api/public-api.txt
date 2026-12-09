@@ -1538,6 +1538,7 @@
     waitForIdle: (sessionId?: string) => Promise<void>
   interface VelaSettings
     autoCompaction?: boolean | undefined
+    baseRef?: string | undefined
     dataDir?: string | undefined
     enabledModels?: string[] | undefined
     environments?: Record<string, unknown> | undefined
@@ -1552,12 +1553,16 @@
     model?: string | undefined
     prompts?: string[] | undefined
     providers?: Record<string, ProviderConfig> | undefined
+    sharedDirectories?: string[] | undefined
     shellPath?: string | undefined
     skills?: string[] | undefined
     thinkingLevel?: ThinkingLevel | undefined
     tools?: string[] | undefined
     web?: Record<string, unknown> | undefined
     webhooks?: Record<string, unknown> | undefined
+    worktreeBasePath?: string | undefined
+    worktreeSetup?: string | undefined
+    worktreeSetupApprovals?: { environment: string; repoRoot: string; sha256: string; }[] | undefined
   type WebhookReceiverConfig = z.infer<typeof webhookReceiverConfigSchema>
 
 # @glows777/vela/extension-api

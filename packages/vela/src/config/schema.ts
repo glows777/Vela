@@ -55,6 +55,20 @@ export interface VelaSettings {
   shellPath?: string
   /** Project data directory, relative to cwd; default `<agentDir>/projects/<encoded cwd>` */
   dataDir?: string
+  /** Parent for local managed Git worktrees. */
+  worktreeBasePath?: string
+  /** Git base for new worktree branches. Defaults to origin/main. */
+  baseRef?: string
+  /** Ignored main checkout directories to link into managed worktrees. */
+  sharedDirectories?: string[]
+  /** Shell source for post-hydration setup. Execution requires owner approval of the exact bytes. */
+  worktreeSetup?: string
+  /** Owner-only approvals scoped to an execution environment and canonical main checkout. */
+  worktreeSetupApprovals?: {
+    environment: string
+    repoRoot: string
+    sha256: string
+  }[]
   /** Extra skill directories or files (relative to this config file) */
   skills?: string[]
   /** Extra prompt template directories or files (relative to this config file) */
@@ -79,6 +93,7 @@ export const PROJECT_PRIVILEGED_KEYS = [
   'lark',
   'webhooks',
   'eventDefaultTarget',
+  'worktreeSetupApprovals',
 ] as const
 
 const RESERVED_EXTENSION_SECTIONS = new Map<string, string | null>([
@@ -293,6 +308,19 @@ const configObjectSchema = z.strictObject({
   autoCompaction: z.boolean().optional(),
   shellPath: z.string().optional(),
   dataDir: z.string().optional(),
+  worktreeBasePath: z.string().min(1).optional(),
+  baseRef: z.string().min(1).optional(),
+  sharedDirectories: z.array(z.string().min(1)).optional(),
+  worktreeSetup: z.string().optional(),
+  worktreeSetupApprovals: z
+    .array(
+      z.strictObject({
+        environment: z.string().min(1),
+        repoRoot: z.string().min(1),
+        sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      }),
+    )
+    .optional(),
   skills: z.array(z.string()).optional(),
   prompts: z.array(z.string()).optional(),
   extensions: z.array(z.string()).optional(),

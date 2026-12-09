@@ -3,6 +3,8 @@ import { readdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
+import { hydrateCheckout } from '../../runtime/worktrees/hydrate.ts'
+import { intactLinks } from '../../runtime/worktrees/preflight.ts'
 import {
   type GuestCredentialConfig,
   prepareGuestCredentials,
@@ -141,6 +143,15 @@ async function main() {
     } else {
       const signal = cancel.signal
       switch (op) {
+        case 'inspectWorktreeLinks':
+          reply({ ok: true, value: await intactLinks(args[0], args[1]) })
+          break
+        case 'hydrateWorktree':
+          reply({
+            ok: true,
+            value: await hydrateCheckout(args[0], args[1], args[2], args[3]),
+          })
+          break
         case 'discoverWorkspace':
           try {
             reply({

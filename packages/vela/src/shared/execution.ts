@@ -183,6 +183,12 @@ export const executionEnvOs = Symbol.for('vela.private.executionEnvOs')
 /** @internal Private symbol allowing a remote environment to check `.git` ancestry in one call. */
 export const checkGitRepo = Symbol.for('vela.private.checkGitRepo')
 
+/** @internal Execute hydration entirely in the owning Docker filesystem. */
+export const hydrateWorktree = Symbol.for('vela.private.hydrateWorktree')
+export const inspectWorktreeLinks = Symbol.for(
+  'vela.private.inspectWorktreeLinks',
+)
+
 /** @internal Structural shape of batched workspace inventory returned via `workspaceDiscovery`. */
 export interface WorkspaceInventorySnapshot {
   contextFiles: { path: string; content: string }[]
@@ -203,8 +209,28 @@ export interface WorkspaceInventorySnapshot {
   diagnostics: { message: string; path: string }[]
 }
 
+export interface WorktreeHydration {
+  privateRoots: string[]
+  registeredLinks: {
+    path: string
+    target: string
+    inode: string
+    ctimeNs: string
+  }[]
+}
+
 /** @internal ExecutionEnv augmented with optional private runtime fast-path symbols. */
 export type InternalExecutionEnv = ExecutionEnv & {
+  [inspectWorktreeLinks]?: (
+    checkout: string,
+    links: WorktreeHydration['registeredLinks'],
+  ) => Promise<string[]>
+  [hydrateWorktree]?: (
+    repo: string,
+    checkout: string,
+    shared: readonly string[],
+    setup?: { admin: string; script: string },
+  ) => Promise<WorktreeHydration>
   [envInstanceId]?: string
   [executionEnvOs]?: string
   [checkGitRepo]?: (path: string, signal?: AbortSignal) => Promise<boolean>

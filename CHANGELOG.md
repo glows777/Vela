@@ -8,6 +8,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - The runtime upgrades `vela.db` to schema 2 for managed Git worktrees. Existing sessions keep their execution locations and history. [#725](https://github.com/glows777/Vela/issues/725)
 
+- Managed worktree allocation hydrates ignored private files, links configured shared directories, and runs setup after owner approval of the script digest. Project memory resolves relative sources from the hub workspace. [#725](https://github.com/glows777/Vela/issues/725)
+
 ## [0.10.1] - 2026-12-09
 
 ### Changed

@@ -195,6 +195,14 @@ When a project is not trusted, Vela prints a `[trust]` notice and runs with the 
 
 Trust only controls what loads at startup. It does not limit what tools can do afterwards, and it does not make a project's files safe to read; see [Security](security.md#project-trust).
 
+## Managed worktree settings
+
+The runtime allocator reads `baseRef`, `worktreeBasePath`, `sharedDirectories`, and `worktreeSetup` from owner config and the trusted main checkout's `.vela/config.json`. Project values take precedence. `baseRef` defaults to `origin/main`. For local projects, the default parent is `~/vela/worktrees/<repo>`. Local Lark groups use their group data directory, and Docker environments use `/workspace/.worktrees/<repo>` inside the container.
+
+List private files or directories in `.worktreeinclude` in the main checkout, one literal relative path per line. Entries must exist and be ignored by Git. Copies are independent, with a combined limit of 2 GiB and 50,000 files. Use `sharedDirectories` for ignored directories whose contents should be shared, such as `node_modules`. Changes made through a shared link are visible in the main checkout.
+
+`worktreeSetup` contains shell source. A skipped setup reports its SHA-256 digest. To approve it, review the source and add a `worktreeSetupApprovals` entry in the owner's `config.json` with `environment`, `repoRoot` (the canonical main checkout path in that environment), and `sha256`. Changing any of those values requires a matching approval. The runner receives `VELA_ROOT_PATH` and `VELA_WORKTREE_PATH` and starts in the new checkout.
+
 ## Context files
 
 Like pi, Vela puts project instructions from `AGENTS.md` or `CLAUDE.md` into the system prompt. It looks in `~/.vela/` first, then in every directory from the filesystem root down to the working folder, and takes at most one file per directory, the first of `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`. Files closer to the working folder come later, so their instructions read as more specific. In a git worktree nested inside its main checkout, the main checkout's file is skipped when the worktree has its own.
