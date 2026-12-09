@@ -59,6 +59,16 @@ test('worker defaults follow the effective engine, legacy keys and explicit choi
       })
     }
     projects.update(project.id, {
+      config: {
+        threadDriver: 'codex',
+        topicModel: 'legacy-vela-model',
+        topicThinkingLevel: 'high',
+      },
+    })
+    expect(
+      sessions.create({ projectId: project.id, kind: 'topic' }),
+    ).toMatchObject({ driver: 'codex', model: null, thinkingLevel: null })
+    projects.update(project.id, {
       config: { topicModel: 'legacy-model', topicThinkingLevel: 'high' },
     })
     expect(

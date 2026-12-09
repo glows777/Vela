@@ -18,11 +18,12 @@ export function sessionDefaults(
   const config = worker ? project.config : null
   const slotDriver = value(config, 'threadDriver') ?? project.defaultDriver
   const driver = input.driver ?? slotDriver
+  const matchesMain = driver === project.defaultDriver
   const workerValue = (key: string, legacy: string) =>
     driver === slotDriver
-      ? (value(config, key) ?? value(config, legacy))
+      ? (value(config, key) ??
+        (matchesMain ? value(config, legacy) : undefined))
       : undefined
-  const matchesMain = driver === project.defaultDriver
   return {
     driver,
     model:
