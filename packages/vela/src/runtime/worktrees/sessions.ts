@@ -42,7 +42,6 @@ export class WorktreeSessions {
   private get lifecycle() {
     return this.manager.lifecycle
   }
-  private readonly changing = new Set<string>()
   constructor(
     private readonly db: VelaDatabase,
     private readonly manager: WorktreeManager,
@@ -96,51 +95,88 @@ export class WorktreeSessions {
     )
       throw Error(`Worktree session ${id} has active writers`)
   }
-  async setArchived(
-    id: string,
-    archived: boolean,
-    forRemoval = false,
-    force = false,
-  ) {
+  async setArchived(id: string, archived: boolean) {
     const worktreeId = this.attached(id)
     if (!worktreeId) return this.store.setArchived(id, archived)
     if (typeof archived !== 'boolean') throw Error('archived must be a boolean')
-    if (this.changing.has(id))
-      throw Error('Worktree lifecycle operation in progress')
+    await this.transition(worktreeId, archived ? 'archive' : 'restore', {
+      sessionId: id,
+    })
+    return this.store.get(id)!
+  }
+  async transition(
+    worktreeId: string,
+    action: 'archive' | 'restore' | 'remove',
+    options: { sessionId?: string; force?: boolean } = {},
+  ) {
+    const { sessionId: expectedSession, force = false } = options
     const release = acquireWorktreeLease(this.db, worktreeId, 'operationOwner')
-    this.changing.add(id)
-    this.controls.admission.enterStop(id)
+    const id = this.db.get<{ id: string }>(
+      'SELECT id FROM sessions WHERE worktree_id=?',
+      worktreeId,
+    )?.id
+    if (expectedSession && expectedSession !== id) {
+      release()
+      throw Error('Session changed during worktree operation')
+    }
+    if (id) this.controls.admission.enterStop(id)
     try {
       const row = this.lifecycle.row(worktreeId)
-      const env = await this.resolveEnv(id, {
+      const meta = JSON.parse(row.meta_json ?? '{}')
+      if (meta.removed || meta.supersededBy)
+        throw Error(`Worktree ${row.id} is unavailable`)
+      const env = await this.resolveEnv(id ?? worktreeId, {
         environment: row.environment,
         cwd: row.repo_root,
       })
-      if (archived) {
-        if (forRemoval) {
+      if (action !== 'restore') {
+        if (action === 'remove' && id) {
           await this.controls.stop(id)
           await this.controls.close(id)
         }
-        this.assertIdle(id)
+        if (id) this.assertIdle(id)
         await this.lifecycle.archive(
           env,
           row.id,
           force,
-          () => this.store.setArchived(id, true),
+          () => {
+            if (id) this.store.setArchived(id, true)
+          },
           (e) => this.controls.error(`Worktree cleanup ${row.id}: ${e}`),
         )
-        if (forRemoval) await this.lifecycle.finish(env, row.id)
+        this.manager.watches.forget(row.id)
+        if (action === 'remove') {
+          await this.lifecycle.finish(env, row.id)
+          this.db.transaction(() => {
+            if (id)
+              this.db.run(
+                'UPDATE sessions SET worktree_id=NULL,location_json=? WHERE id=? AND worktree_id=?',
+                JSON.stringify({
+                  environment: row.environment,
+                  cwd: row.repo_root,
+                }),
+                id,
+                row.id,
+              )
+            this.db.run(
+              "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.removed',1) WHERE id=?",
+              row.id,
+            )
+          })
+        }
       } else if (row.status !== 'active') {
         if (row.status === 'removing')
           await this.lifecycle.archive(
             env,
             row.id,
             false,
-            () => this.store.setArchived(id, true),
+            () => {
+              if (id) this.store.setArchived(id, true)
+            },
             (e) => this.controls.error(String(e)),
           )
         await this.lifecycle.finish(env, row.id)
-        checkReopenSubscriptions(this.db, id, row.project_id)
+        if (id) checkReopenSubscriptions(this.db, id, row.project_id)
         const previous = this.db.get<{
           id: string
           path: string
@@ -217,6 +253,19 @@ export class WorktreeSessions {
           }))
         await checkoutAdmin(env, row.environment, row.repo_root, restored.path)
         this.db.transaction(() => {
+          if (id) checkReopenSubscriptions(this.db, id, row.project_id)
+          this.db.run(
+            "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.supersededBy',?) WHERE id=?",
+            restored.id,
+            row.id,
+          )
+          if (!id) {
+            this.db.run(
+              "UPDATE worktrees SET meta_json=json_set(meta_json,'$.standalone',1) WHERE id=?",
+              restored.id,
+            )
+            return
+          }
           const res = this.db.run(
             'UPDATE sessions SET worktree_id=?,location_json=? WHERE id=? AND worktree_id=?',
             restored.id,
@@ -231,52 +280,48 @@ export class WorktreeSessions {
             throw Error('Session changed during worktree restore')
           this.store.setArchived(id, false)
         })
-      } else this.store.setArchived(id, false)
-      return this.store.get(id)!
+        return restored.id
+      } else if (id) this.store.setArchived(id, false)
+      return row.id
     } finally {
       release()
-      this.changing.delete(id)
-      this.controls.admission.leaveStop(id)
+      if (id) this.controls.admission.leaveStop(id)
     }
   }
   async remove(id: string, force = false) {
     if (typeof force !== 'boolean') throw Error('force must be a boolean')
-    if (!this.attached(id)) {
+    const worktreeId = this.attached(id)
+    if (!worktreeId) {
       await this.controls.close(id).catch(() => {})
       return this.store.delete(id)
     }
     this.controls.admission.enterStop(id)
     try {
-      await this.setArchived(id, true, true, force)
+      await this.transition(worktreeId, 'remove', { sessionId: id, force })
       return this.store.delete(id)
     } finally {
       this.controls.admission.leaveStop(id)
     }
   }
-  async prepareProjectRemoval(id: string, deleteSessions: boolean) {
-    const attached = this.db.all<{ id: string; worktree_id: string }>(
-      'SELECT id,worktree_id FROM sessions WHERE project_id=? AND worktree_id IS NOT NULL',
+  async prepareProjectRemoval(id: string) {
+    const attached = this.db.all<{ id: string | null; worktree_id: string }>(
+      `SELECT s.id,w.id AS worktree_id FROM worktrees w LEFT JOIN sessions s ON s.worktree_id=w.id
+       WHERE w.project_id=? AND (s.id IS NOT NULL OR json_extract(w.meta_json,'$.standalone')=1)
+       AND json_extract(w.meta_json,'$.removed') IS NULL AND json_extract(w.meta_json,'$.supersededBy') IS NULL`,
       id,
     )
     for (const session of attached) {
       const row = this.lifecycle.row(session.worktree_id)
-      const env = await this.resolveEnv(session.id, {
+      const env = await this.resolveEnv(session.id ?? row.id, {
         environment: row.environment,
         cwd: row.repo_root,
       })
       await this.lifecycle.preflight(env, row.id)
     }
-    for (const session of attached) {
-      await this.setArchived(session.id, true, true)
-      if (!deleteSessions) {
-        const row = this.lifecycle.row(session.worktree_id)
-        this.db.run(
-          'UPDATE sessions SET worktree_id=NULL,location_json=? WHERE id=?',
-          JSON.stringify({ environment: row.environment, cwd: row.repo_root }),
-          session.id,
-        )
-      }
-    }
+    for (const session of attached)
+      await this.transition(session.worktree_id, 'remove', {
+        sessionId: session.id ?? undefined,
+      })
   }
   async ensureWake(id: string) {
     const session = this.store.get(id)
@@ -335,7 +380,17 @@ export class WorktreeSessions {
     }
   }
   drain() {
+    this.manager.watches.close()
     return this.lifecycle.drain()
+  }
+
+  groupDataDir(projectId?: string | null) {
+    return projectId
+      ? (this.db.get<{ data_dir: string | null }>(
+          `SELECT data_dir FROM projects p WHERE id=? AND EXISTS (SELECT 1 FROM channel_bindings WHERE project_id=p.id AND kind='group' AND channel='lark')`,
+          projectId,
+        )?.data_dir ?? undefined)
+      : undefined
   }
 
   readonly create: CreateChildSession = async (input, publish) => {
@@ -367,18 +422,12 @@ export class WorktreeSessions {
         throw Error('A Git checkout is required for a worktree')
       return publish(input)
     }
-    const group = input.projectId
-      ? this.db.get<{ data_dir: string | null }>(
-          `SELECT data_dir FROM projects p WHERE id=? AND EXISTS (SELECT 1 FROM channel_bindings WHERE project_id=p.id AND kind='group' AND channel='lark')`,
-          input.projectId,
-        )
-      : undefined
     const allocation = await this.manager.create({
       env,
       environment: location.environment,
       title: input.name ?? input.kind ?? 'work',
       projectId: input.projectId ?? undefined,
-      groupDataDir: group?.data_dir ?? undefined,
+      groupDataDir: this.groupDataDir(input.projectId),
     })
     try {
       const result = publish(

@@ -366,6 +366,12 @@
     projectId?: string | null | undefined
     thinkingLevel?: string | null | undefined
     worktree?: boolean | undefined
+  interface CreateWorktreeInput
+    baseRef?: string | undefined
+    branch?: string | undefined
+    location?: ExecutionLocation | undefined
+    projectId?: string | undefined
+    title?: string | undefined
   type Credential = ApiKeyCredential | OAuthCredential
   interface CredentialStore
     delete: (provider: string) => Promise<void>
@@ -704,6 +710,7 @@
     readonly subscriptions: { list(filter?: { sessionId?: string; projectId?: string; source?: string; }): Promise<SubscriptionRecord[]>; create(input: { id?: string; source: string; eventKey: string; projectId?: string | null; sessionId: string; creatorId?: string | null; creatorName?: string | null; }): Promise<SubscriptionRecord>; remove(id: string): Promise<boolean>; }
     readonly timers: { list(filter?: { projectId?: string; sessionId?: string; kind?: TimerKind; enabledOnly?: boolean; }): Promise<TimerRecord[]>; createRoutine(input: { id?: string; projectId?: string | null; sessionId?: string | null; channel?: string | null; target?: TimerTarget; creatorId?: string | null; creatorName?: string | null; message: string; schedule: RoutineSchedule; timezone?: string; nowMs?: number; }): Promise<TimerRecord>; createFollowup(input: { id?: string; sessionId: string; projectId?: string | null; channel?: string | null; target?: TimerTarget; message: string; fireAt: string; creatorId?: string | null; creatorName?: string | null; }): Promise<TimerRecord>; update(id: string, patch: { message?: string; schedule?: RoutineSchedule; timezone?: string; enabled?: boolean; nowMs?: number; }): Promise<TimerRecord | undefined>; delete(id: string, filter?: { projectId?: string; kind?: TimerKind; }): Promise<boolean>; }
     readonly trust: { check(location: string | ExecutionLocation): Promise<boolean | undefined>; approve(location: string | ExecutionLocation, trusted: boolean): Promise<void>; }
+    readonly worktrees: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<WorktreeRecord[]>; get(id: string): Promise<WorktreeRecord | undefined>; create(input: CreateWorktreeInput): Promise<WorktreeRecord>; archive(id: string): Promise<WorktreeRecord>; restore(id: string): Promise<WorktreeRecord>; remove(id: string, options?: { force?: boolean; }): Promise<boolean>; status(id: string): Promise<WorktreeStatus>; }
     ready: () => Promise<void>
     recover: () => Promise<RuntimeRecoverySummary>
     registerChannel: (adapter: ChannelAdapter) => Promise<void>
@@ -1270,6 +1277,7 @@
     thinkingLevel: string | null
     updatedAt: string
     waitingReason: string | null
+    worktreeId: string | null
   type SessionState = 'idle' | 'running' | 'waiting_human' | 'stopped'
   interface SessionStatusInfo
     activeRunId: string | null
@@ -1531,6 +1539,7 @@
     readonly subscriptions: { list(filter?: { sessionId?: string; projectId?: string; source?: string; }): Promise<SubscriptionRecord[]>; create(input: { id?: string; source: string; eventKey: string; projectId?: string | null; sessionId: string; creatorId?: string | null; creatorName?: string | null; }): Promise<SubscriptionRecord>; remove(id: string): Promise<boolean>; }
     readonly timers: { list(filter?: { projectId?: string; sessionId?: string; kind?: TimerKind; enabledOnly?: boolean; }): Promise<TimerRecord[]>; createRoutine(input: { id?: string; projectId?: string | null; sessionId?: string | null; channel?: string | null; target?: TimerTarget; creatorId?: string | null; creatorName?: string | null; message: string; schedule: RoutineSchedule; timezone?: string; nowMs?: number; }): Promise<TimerRecord>; createFollowup(input: { id?: string; sessionId: string; projectId?: string | null; channel?: string | null; target?: TimerTarget; message: string; fireAt: string; creatorId?: string | null; creatorName?: string | null; }): Promise<TimerRecord>; update(id: string, patch: { message?: string; schedule?: RoutineSchedule; timezone?: string; enabled?: boolean; nowMs?: number; }): Promise<TimerRecord | undefined>; delete(id: string, filter?: { projectId?: string; kind?: TimerKind; }): Promise<boolean>; }
     readonly trust: { check(location: string | ExecutionLocation): Promise<boolean | undefined>; approve(location: string | ExecutionLocation, trusted: boolean): Promise<void>; }
+    readonly worktrees: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<WorktreeRecord[]>; get(id: string): Promise<WorktreeRecord | undefined>; create(input: CreateWorktreeInput): Promise<WorktreeRecord>; archive(id: string): Promise<WorktreeRecord>; restore(id: string): Promise<WorktreeRecord>; remove(id: string, options?: { force?: boolean; }): Promise<boolean>; status(id: string): Promise<WorktreeStatus>; }
     ready: () => Promise<void>
     recover: () => Promise<RuntimeRecoverySummary>
     reloadConfig: () => Promise<void>
@@ -1565,6 +1574,27 @@
     worktreeSetup?: string | undefined
     worktreeSetupApprovals?: { environment: string; repoRoot: string; sha256: string; }[] | undefined
   type WebhookReceiverConfig = z.infer<typeof webhookReceiverConfigSchema>
+  interface WorktreeRecord
+    archivedAt: string | null
+    baseRef: string
+    branch: string
+    branchUserChosen: boolean
+    createdAt: string
+    currentBranch: string | null
+    environment: string
+    head: string | null
+    id: string
+    linkedPrUrl: string | null
+    notice?: string | undefined
+    path: string
+    preserveBranchOnDelete: boolean
+    projectId: string | null
+    repoRoot: string
+    sessionId: string | null
+    status: "active" | "archived" | "removing"
+    updatedAt: string
+  interface WorktreeStatus
+    changedPaths: string[]
 
 # @glows777/vela/extension-api
 

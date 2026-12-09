@@ -232,13 +232,16 @@ export function createRuntime(
 
     const {
       sessions: worktreeSessions,
+      worktrees,
       removeProject,
-    }: ReturnType<typeof createWorktreeSessionControl> =
-      createWorktreeSessionControl(engine, () => velaDriver.control, logger)
+    }: ReturnType<
+      typeof createWorktreeSessionControl
+    > = createWorktreeSessionControl(engine, () => velaDriver.control, logger)
     const memoryRegistry = new MemoryRegistry(logger)
     const projectSettings = createProjectSettings(engine, memoryRegistry)
     const velaDriver = createVelaAgentDriver({
       memoryRegistry,
+      worktreeMetadata: (id) => worktrees.get(id),
       createChild: worktreeSessions.create,
       db,
       agentDir,
@@ -444,6 +447,7 @@ export function createRuntime(
       reloadConfig: () => reloadConfigInternal(true),
       environments: createEnvironmentSettings(engine, memoryRegistry, options),
       memory: projectSettings.memory,
+      worktrees,
       projects: {
         ...projectSettings.projects,
         list: async (opts) => engine.projects.list(opts),

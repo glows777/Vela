@@ -24,6 +24,7 @@ let dir: ReturnType<typeof tempDir>
 let repo: string
 let rt: ReturnType<typeof createRuntime>
 let projectId: string
+let model: ReturnType<typeof createFauxModel>
 function git(cwd: string, ...args: string[]) {
   return execFileSync(
     'git',
@@ -51,12 +52,13 @@ beforeEach(async () => {
     join(owner, 'config.json'),
     JSON.stringify({ worktreeBasePath: join(dir.path, 'trees') }),
   )
+  model = createFauxModel({
+    responses: [fauxText('first response'), fauxText('second response')],
+  })
   rt = createRuntime({
     agentDir: owner,
     offline: true,
-    defaultModel: createFauxModel({
-      responses: [fauxText('first response'), fauxText('second response')],
-    }),
+    defaultModel: model,
   })
   projectId = (await rt.projects.create({ name: 'project', cwd: repo })).id
 })
@@ -147,6 +149,28 @@ test('wake restores before admission, preserves history, and reports a missing m
   } finally {
     db.close()
   }
+})
+
+test('managed checkout HEAD and restored location change only the turn message across real model requests', async () => {
+  const child = await rt.sessions.create({ projectId, kind: 'work' })
+  const path = child.location!.cwd
+  const firstHead = git(path, 'rev-parse', 'HEAD')
+  await rt.prompt(child.id, { text: 'first turn' })
+  await rt.waitForIdle(child.id)
+  git(path, 'commit', '--allow-empty', '-qm', 'advance')
+  const secondHead = git(path, 'rev-parse', 'HEAD')
+  await rt.worktrees.archive(child.worktreeId!)
+  const fresh = await rt.worktrees.restore(child.worktreeId!)
+  await rt.prompt(child.id, { text: 'second turn' })
+  await rt.waitForIdle(child.id)
+  expect(model.calls.length).toBe(2)
+  const [first, second] = model.calls
+  expect(first!.lastUserText).toContain(firstHead)
+  expect(second!.lastUserText).toContain(secondHead)
+  expect(second!.lastUserText).toContain(fresh.path)
+  expect(first!.system).toBe(second!.system)
+  expect(first!.system).not.toContain(path)
+  expect(first!.system).not.toContain(firstHead)
 })
 
 test('parallel same-PR subscriptions derive the actual project and recheck ownership on reopen', async () => {
@@ -442,12 +466,22 @@ test('project removal preflights all checkouts and relocates surviving sessions'
     rt.sessions.create({ projectId, kind: 'work' }),
     rt.sessions.create({ projectId, kind: 'work' }),
   ])
+  const standalone = await rt.worktrees.create({
+    projectId,
+    title: 'unattached',
+  })
   const dirty = join(b.location!.cwd, 'edit')
   writeFileSync(dirty, 'edit')
   await expect(rt.projects.remove(projectId)).rejects.toThrow('Git changes')
   expect(existsSync(a.location!.cwd)).toBe(true)
   unlinkSync(dirty)
+  const pending = join(standalone.path, 'untracked')
+  writeFileSync(pending, 'change')
+  await expect(rt.projects.remove(projectId)).rejects.toThrow('Git changes')
+  expect(existsSync(a.location!.cwd)).toBe(true)
+  unlinkSync(pending)
   await rt.projects.remove(projectId)
+  expect(existsSync(standalone.path)).toBe(false)
   expect((await rt.sessions.get(a.id))?.location?.cwd).toBe(repo)
   expect((await rt.sessions.get(b.id))?.archived).toBe(true)
   expect(existsSync(a.location!.cwd)).toBe(false)

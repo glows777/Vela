@@ -4,6 +4,14 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Local SDK and daemon clients can list, inspect, create, archive, restore, remove and request status for managed Git worktrees. Local branch and HEAD metadata follow Git ref changes without an idle Git process. [#725](https://github.com/glows777/Vela/issues/725)
+
+### Breaking Changes
+
+- Daemon protocol v6 adds the worktree methods. Update manually managed clients and daemons together. [Upgrade guide](docs/upgrading.md#v010x-to-v0110)
+
 ### Changed
 
 - The runtime upgrades `vela.db` to schema 2 for managed Git worktrees. Existing sessions keep their execution locations and history. [#725](https://github.com/glows777/Vela/issues/725)

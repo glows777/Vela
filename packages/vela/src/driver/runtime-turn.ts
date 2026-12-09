@@ -441,6 +441,11 @@ export function resolveRunSilenceAndDepth(
 
 /** Commits pre-user `[memory]` custom message (if active/changed) and incoming turn user message. */
 export async function prepareRuntimeTurnMessages(options: {
+  worktreeMetadata?: (
+    id: string,
+  ) => Promise<
+    { head: string | null; currentBranch: string | null } | undefined
+  >
   db: VelaDatabase
   blobs: BlobStore
   store: SessionStore
@@ -660,7 +665,12 @@ export async function prepareRuntimeTurnMessages(options: {
     `SELECT w.id AS worktreeId,w.path AS cwd,w.branch,w.status FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=?`,
     request.sessionId,
   )
-  if (worktree) lines.unshift(`[Managed worktree] ${JSON.stringify(worktree)}`)
+  if (worktree) {
+    const metadata = await options.worktreeMetadata?.(worktree.worktreeId)
+    lines.unshift(
+      `[Managed worktree] ${JSON.stringify({ ...worktree, ...(metadata && { head: metadata.head, currentBranch: metadata.currentBranch }) })}`,
+    )
+  }
   const dreamHumanText = humanLines.join('\n\n')
   const combinedText = lines.join('\n\n')
   const rawUserMsg: ModelMessage =

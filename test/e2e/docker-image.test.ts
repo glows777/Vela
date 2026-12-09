@@ -1,7 +1,7 @@
 // Opt in with an owner-provided local image containing node, bash, rg and fd. Never pulls.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer, globalAgent } from 'node:https'
 import { join } from 'node:path'
 import {
@@ -179,6 +179,68 @@ describe.skipIf(!image)('prepared Docker image', () => {
       ).toMatchObject({ ok: true, value: 'main' })
     } finally {
       db.close()
+    }
+  }, 240000)
+
+  test('managed worktree RPCs inspect a Docker checkout on demand and preserve its environment', async () => {
+    const { name, dataDir, guestPath, network, image } = config('worktree-api')
+    const agentDir = join(dir.path, 'worktree-api-owner')
+    await mkdir(agentDir)
+    await writeFile(
+      join(agentDir, 'config.json'),
+      JSON.stringify({ environments: { [name]: { image, network } } }),
+    )
+    const registry = new EnvironmentRegistry({
+      dataDir,
+      guestPath,
+      dockerHost,
+      environments: { [name]: { image, network } },
+    })
+    const rt = createRuntime({
+      agentDir,
+      environments: registry,
+      offline: true,
+    })
+    const location = { environment: name, cwd: '/workspace' }
+    try {
+      const env = (await registry.resolve({ sessionId: 'fixture', location }))!
+      expect(
+        await env.exec(
+          [
+            'sh',
+            '-ec',
+            'git init -q -b main && git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm initial',
+          ],
+          {},
+        ),
+      ).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      const tree = await rt.worktrees.create({ location, title: 'Docker API' })
+      expect(tree).toMatchObject({
+        environment: name,
+        head: null,
+        currentBranch: null,
+      })
+      expect(tree.path).toStartWith('/workspace/.worktrees/workspace/')
+      await expect(rt.environments.delete(name)).rejects.toThrow(
+        `Remove worktree ${tree.id}`,
+      )
+      expect(
+        (await rt.worktrees.list({ projectId: null })).map((row) => row.id),
+      ).toEqual([tree.id])
+      expect(
+        await env.writeFile(`${tree.path}/edited`, 'local change'),
+      ).toMatchObject({ ok: true })
+      expect((await rt.worktrees.status(tree.id)).changedPaths).toEqual([
+        'edited',
+      ])
+      await expect(rt.worktrees.archive(tree.id)).rejects.toThrow('Git changes')
+      expect(await rt.worktrees.remove(tree.id, { force: true })).toBe(true)
+      expect(await env.exists(tree.path)).toMatchObject({
+        ok: true,
+        value: false,
+      })
+    } finally {
+      await rt.dispose()
     }
   }, 240000)
 

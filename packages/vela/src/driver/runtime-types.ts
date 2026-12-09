@@ -190,6 +190,11 @@ export interface RuntimeReloadableConfig {
 }
 
 export interface VelaAgentDriverOptions {
+  worktreeMetadata?: (
+    id: string,
+  ) => Promise<
+    { head: string | null; currentBranch: string | null } | undefined
+  >
   createChild?: import('../runtime/worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   agentDir: string

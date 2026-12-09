@@ -102,6 +102,7 @@ Key `VelaRuntime` namespaces and methods:
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
 | Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove,getInstructions,saveInstructions,usage}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
+| Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
 | Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
@@ -127,7 +128,7 @@ await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targ
 
 `environments.list()` includes the built-in local environment and named owner definitions. Each credential reports its name, host-variable reference, allowed origins and whether its host variable is present. Edit credentials in the owner's `config.json`. `environments.catalog()` lists owner skills, MCP server names and transport kinds, prompt names and built-in tools for allowlist selection. The catalog resolves host variables for enabled owner MCP servers and reports configuration errors without exposing their values. Disabled servers remain visible even when their host variables are unset.
 
-`environments.save(name, definition, { force? })` replaces the editable Docker definition and preserves existing credentials. A changed, open sandbox is replaced before the new config is published, including a container that survived a daemon restart. `environments.restart(name, { force? })` releases the selected sandbox so the next use opens a fresh instance. Both operations report active runs and background jobs before interrupting work. Passing `force: true` stops the selected environment's runs and interrupts its jobs. Other environments continue running. `environments.delete(name)` requires a named definition without credentials, project defaults, unarchived session references or active work. During container removal, the owner runtime refuses new references to that environment.
+`environments.save(name, definition, { force? })` replaces the editable Docker definition and preserves existing credentials. A changed, open sandbox is replaced before the new config is published, including a container that survived a daemon restart. `environments.restart(name, { force? })` releases the selected sandbox so the next use opens a fresh instance. Both operations report active runs and background jobs before interrupting work. Passing `force: true` stops the selected environment's runs and interrupts its jobs. Other environments continue running. `environments.delete(name)` requires a named definition without credentials, project defaults, unarchived session references, managed checkout dependencies or active work. During container removal, the owner runtime refuses new references to that environment.
 
 `settings.get().logPath` and `getDaemonStatus().logPath` point to the owner's resolved daemon log file.
 
@@ -167,11 +168,27 @@ To answer in your own words, call `runtime.prompt(sessionId, { text })`. Ordinar
 
 Use `await runtime.projects.ensureHub(id)` when opening a project. It returns the project (or `undefined` for an unknown ID) and links a coordinator for an eligible legacy Local Project. Archived, channel-bound, implicit CLI and opted-out projects retain their current configuration. The `list`, `get` and `getByCwd` reads never create a hub.
 
+## Git worktrees
+
+`SessionRecord.worktreeId` identifies the checkout attached to a managed session. To create a checkout independently of a session, supply a `projectId` or an absolute `location` with `environment` and `cwd`. Read `notice` on the creation result for offline fallback or pending setup approval.
+
+```ts
+const tree = await runtime.worktrees.create({ projectId, branch: 'docs-update' })
+const { changedPaths } = await runtime.worktrees.status(tree.id)
+await runtime.worktrees.archive(tree.id)
+const restored = await runtime.worktrees.restore(tree.id)
+await runtime.worktrees.remove(restored.id)
+```
+
+`list({ projectId, includeArchived })` and `get(id)` read checkout metadata. `branch` is the managed branch. On active local checkouts `currentBranch` and `head` report the observed Git state. A detached HEAD has a null `currentBranch`. Unavailable metadata is null. Call `status(id)` to run Git status in the checkout's environment and get changed paths. Archive and removal also check private files.
+
+`archive` keeps an attached session and its history. `restore` returns the new checkout ID and path and updates that session. `remove` retires the checkout, archives any attached session and resets its location to the main checkout. It returns `false` for an unknown or retired ID. `{ force: true }` discards uncommitted changes after writer and ownership checks. See [managed worktree settings](settings.md#managed-worktree-settings).
+
 ## Sessions
 
 Use `runtime.sessions.*` to create, inspect, list, rename, delete, reset, pause/resume (`waitForIdle`), configure (`model`, `thinkingLevel`, `tools`, `cwd`), and export sessions backed by `vela.db`.
 
-Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history and active runs. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its coordinator. To archive a whole project, use `projects.update(projectId, { archived: true })`.
+Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history. For a managed checkout, an active writer must finish before archive. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its coordinator. To archive a whole project, use `projects.update(projectId, { archived: true })`.
 
 Use `sessions.list({ projectId, includeArchived: true })` for all project threads. `sessions.listSummaries` accepts the same options and returns sessions with saved messages. Its optional `lastMessage` previews up to 160 characters of the latest visible user or assistant text on the active branch.
 
