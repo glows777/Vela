@@ -1,13 +1,15 @@
 import { join } from 'node:path'
 import type { VelaDatabase } from '../db/index.ts'
-import { savedTrust } from '../db/trust.ts'
+import { canonicalLocalPath, savedTrust } from '../db/trust.ts'
 import type {
   MemoryDirs,
   MemoryRegistry,
   MemoryStore,
 } from '../runtime/memory/index.ts'
 import { resolveMemoryDirs } from '../runtime/memory/index.ts'
+import { projectWorkspace } from '../runtime/project-workspace.ts'
 import type { MaterializedSkillLocation } from '../runtime/skill-materializer.ts'
+import { checkoutAdmin } from '../runtime/worktrees/identity.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
 import { readLocalSystemFile } from './config/runtime-resources.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
@@ -28,6 +30,7 @@ import {
   loadPromptTemplates,
   type PromptTemplate,
 } from './prompt/templates.ts'
+import type { RuntimeSessionOverride } from './runtime-types.ts'
 import type { SessionStore } from './session/index.ts'
 import { messageText } from './session/message-queue.ts'
 import { canonicalEnvironmentPath } from './session/project-config.ts'
@@ -51,6 +54,66 @@ export interface TrustedRuntimeResources {
   contextFiles: ContextFile[]
   skills: SkillDefinition[]
   promptTemplates: PromptTemplate[]
+}
+
+export async function sessionTrustOverride(
+  location: ExecutionLocation,
+  override?: RuntimeSessionOverride,
+  host?: (
+    location: ExecutionLocation,
+  ) => boolean | undefined | Promise<boolean | undefined>,
+) {
+  if (
+    override?.approve === false ||
+    (override?.approve === true &&
+      (!override.approveLocation ||
+        (location.environment === 'local' &&
+          canonicalLocalPath(location.cwd) ===
+            canonicalLocalPath(override.approveLocation))))
+  )
+    return override.approve
+  return host?.(location)
+}
+
+export async function sessionTrust(
+  db: VelaDatabase,
+  sessionId: string,
+  location: ExecutionLocation,
+  scope: string,
+  resolveEnv: () => Promise<ExecutionEnv>,
+) {
+  const direct = savedTrust(db, location, scope)
+  const row = db.get<{
+    repo_root: string
+    path: string
+    environment: string
+    status: string
+  }>(
+    `SELECT w.repo_root,w.path,w.environment,w.status FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND w.project_id IS s.project_id`,
+    sessionId,
+  )
+  if (!row) return { saved: direct, managed: false }
+  if (
+    direct === false ||
+    row.environment !== location.environment ||
+    row.path !== location.cwd ||
+    row.status !== 'active'
+  )
+    return { saved: false, managed: true }
+  const inherited = savedTrust(
+    db,
+    { environment: row.environment, cwd: row.repo_root },
+    scope,
+  )
+  if (inherited === false || !(direct || inherited))
+    return { saved: false, managed: true }
+  await checkoutAdmin(
+    await resolveEnv(),
+    row.environment,
+    row.repo_root,
+    row.path,
+  )
+  return { saved: true, managed: true }
 }
 
 /**
@@ -271,14 +334,20 @@ export function resolveRuntimeMemoryStores(options: {
   registry: MemoryRegistry
   agentDir: string
   projectId: string | null
+  db: VelaDatabase
   cwd: string
 }): { local: MemoryStore; global: MemoryStore; dirs: MemoryDirs } {
   const dirs = resolveMemoryDirs(options.agentDir, options.projectId)
-  const { local, global } = options.registry.forSession(
+  const target = options.projectId
+    ? projectWorkspace(options.db, options.projectId)
+    : undefined
+  const global = options.registry.global(
     options.agentDir,
-    options.projectId,
-    options.cwd,
+    options.projectId ? '.' : options.cwd,
   )
+  const local = options.projectId
+    ? options.registry.forProject(options.agentDir, options.projectId, target)
+    : global
   return { local, global, dirs }
 }
 

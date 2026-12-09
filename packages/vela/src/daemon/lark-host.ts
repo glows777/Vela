@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   type LarkChat,
   larkChatBindingConfig,
@@ -18,11 +18,20 @@ export interface DaemonLarkConfig {
   disabledByExtension?: boolean
 }
 
-function resolveChatWorkspace(agentDir: string, chat: LarkChat): string {
+function resolveChatWorkspace(
+  agentDir: string,
+  chat: LarkChat,
+  savedDataDir?: string | null,
+): string {
   const envName = chat.environment ?? 'local'
   if (envName !== 'local') return '/workspace'
   const safeId = chat.id.replace(/[^A-Za-z0-9._-]/g, '_') || 'chat'
-  const dir = join(agentDir, 'channels', 'lark', safeId, 'workspace')
+  if (safeId === '.' || safeId === '..')
+    throw Error('Invalid Lark chat directory')
+  const dir = join(
+    savedDataDir ?? join(agentDir, 'channels', 'lark', safeId),
+    'workspace',
+  )
   mkdirSync(dir, { recursive: true })
   return dir
 }
@@ -153,7 +162,16 @@ export class DaemonLarkHost {
     const activeChatIds = new Set(chats.map((c) => c.id))
 
     for (const chat of chats) {
-      const cwd = resolveChatWorkspace(this.options.agentDir, chat)
+      const existing = rootBindingsByChat.get(chat.id)
+      const existingProject = existing?.projectId
+        ? await this.runtime.projects.get(existing.projectId)
+        : null
+      let projectId = existingProject?.id ?? null
+      const cwd = resolveChatWorkspace(
+        this.options.agentDir,
+        chat,
+        existingProject?.dataDir,
+      )
       const environment = chat.environment ?? 'local'
       const desiredLocation = { environment, cwd }
       const desiredTools = chat.tools ? [...chat.tools] : null
@@ -174,61 +192,61 @@ export class DaemonLarkHost {
         managed: true,
         synced: desiredSemanticConfig,
       }
-      const existing = rootBindingsByChat.get(chat.id)
-      let projectId = existing?.projectId ?? null
-
-      if (projectId) {
-        const existingProject = await this.runtime.projects.get(projectId)
-        if (!existingProject) {
-          projectId = null
-        } else {
-          const locationChanged =
-            existingProject.cwd !== cwd ||
-            existingProject.defaultLocation?.environment !==
-              desiredLocation.environment ||
-            existingProject.defaultLocation?.cwd !== desiredLocation.cwd
-          const modelChanged =
-            (existingProject.defaultModel ?? undefined) !==
-            (chat.model ?? undefined)
-          const thinkingChanged =
-            (existingProject.defaultThinkingLevel ?? undefined) !==
-            (chat.thinkingLevel ?? undefined)
-          const topicModelChanged =
-            (existingProject.config?.topicModel ?? undefined) !==
-            (chat.topicModel ?? undefined)
-          const topicThinkingChanged =
-            (existingProject.config?.topicThinkingLevel ?? undefined) !==
-            (chat.topicThinkingLevel ?? undefined)
-          const toolsChanged =
-            stableJson(existingProject.defaultTools ?? null) !==
-            stableJson(desiredTools)
-          const configChanged =
-            stableJson(existingProject.config ?? null) !==
-            stableJson(desiredProjectConfig)
-          const reconcileFields = {
-            location: locationChanged,
-            model: modelChanged,
-            thinkingLevel: thinkingChanged,
-            topicModel: topicModelChanged || modelChanged,
-            topicThinkingLevel: topicThinkingChanged || thinkingChanged,
-          }
-          const hasSessionDefaultChange =
-            Object.values(reconcileFields).some(Boolean)
-          if (hasSessionDefaultChange || toolsChanged || configChanged) {
-            await this.runtime.projects.update(projectId, {
-              cwd,
-              defaultLocation: desiredLocation,
-              defaultModel: chat.model ?? null,
-              defaultThinkingLevel: chat.thinkingLevel ?? null,
-              defaultTools: desiredTools,
-              config: desiredProjectConfig,
-            })
-            if (hasSessionDefaultChange) {
-              await this.runtime.reconcileProjectSessions?.(
-                projectId,
-                reconcileFields,
-              )
-            }
+      const dataDir =
+        environment === 'local' ? dirname(cwd) : existingProject?.dataDir
+      if (existingProject && projectId) {
+        const locationChanged =
+          existingProject.cwd !== cwd ||
+          existingProject.defaultLocation?.environment !==
+            desiredLocation.environment ||
+          existingProject.defaultLocation?.cwd !== desiredLocation.cwd
+        const modelChanged =
+          (existingProject.defaultModel ?? undefined) !==
+          (chat.model ?? undefined)
+        const thinkingChanged =
+          (existingProject.defaultThinkingLevel ?? undefined) !==
+          (chat.thinkingLevel ?? undefined)
+        const topicModelChanged =
+          (existingProject.config?.topicModel ?? undefined) !==
+          (chat.topicModel ?? undefined)
+        const topicThinkingChanged =
+          (existingProject.config?.topicThinkingLevel ?? undefined) !==
+          (chat.topicThinkingLevel ?? undefined)
+        const toolsChanged =
+          stableJson(existingProject.defaultTools ?? null) !==
+          stableJson(desiredTools)
+        const configChanged =
+          stableJson(existingProject.config ?? null) !==
+          stableJson(desiredProjectConfig)
+        const reconcileFields = {
+          location: locationChanged,
+          model: modelChanged,
+          thinkingLevel: thinkingChanged,
+          topicModel: topicModelChanged || modelChanged,
+          topicThinkingLevel: topicThinkingChanged || thinkingChanged,
+        }
+        const hasSessionDefaultChange =
+          Object.values(reconcileFields).some(Boolean)
+        if (
+          hasSessionDefaultChange ||
+          toolsChanged ||
+          configChanged ||
+          (dataDir && !existingProject.dataDir)
+        ) {
+          await this.runtime.projects.update(projectId, {
+            cwd,
+            dataDir,
+            defaultLocation: desiredLocation,
+            defaultModel: chat.model ?? null,
+            defaultThinkingLevel: chat.thinkingLevel ?? null,
+            defaultTools: desiredTools,
+            config: desiredProjectConfig,
+          })
+          if (hasSessionDefaultChange) {
+            await this.runtime.reconcileProjectSessions?.(
+              projectId,
+              reconcileFields,
+            )
           }
         }
       }
@@ -240,6 +258,7 @@ export class DaemonLarkHost {
           name: chat.id,
           cwd,
           hubSessionId: true,
+          dataDir,
           defaultLocation: desiredLocation,
           ...(chat.model ? { defaultModel: chat.model } : {}),
           ...(chat.thinkingLevel

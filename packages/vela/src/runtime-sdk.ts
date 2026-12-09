@@ -196,6 +196,8 @@ export function createRuntime(
       db,
       agentDir,
       environments,
+      ownerWorktreeSettings: () =>
+        isEphemeral ? {} : loadOwnerRuntimeConfig(agentDir, hostEnv).settings,
       drivers: options.drivers,
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),

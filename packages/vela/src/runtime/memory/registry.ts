@@ -1,4 +1,5 @@
-import { join, resolve } from 'node:path'
+import { join, posix, resolve } from 'node:path'
+import type { ExecutionLocation } from '../../shared/execution.ts'
 import type { VelaLogger } from '../../shared/logger.ts'
 import { assertSafePathSegment } from '../driver.ts'
 import { MemoryStore } from './store.ts'
@@ -50,6 +51,32 @@ export class MemoryRegistry {
     let store = this.stores.get(key)
     if (!store) {
       store = new MemoryStore(normalizedDir, this.logger, normalizedProject)
+      this.stores.set(key, store)
+    }
+    return store
+  }
+
+  /** SDK and driver use the same source namespace for every session in this project. */
+  forProject(
+    agentDir: string,
+    projectId: string,
+    workspace?: ExecutionLocation,
+  ): MemoryStore {
+    const dir = resolveMemoryDirs(agentDir, projectId).localDir
+    const key = JSON.stringify([dir, workspace?.environment, workspace?.cwd])
+    let store = this.stores.get(key)
+    if (!store) {
+      const local = workspace?.environment === 'local'
+      const anchor =
+        workspace &&
+        ((candidate: string) =>
+          (local ? resolve : posix.resolve)(workspace.cwd, candidate))
+      store = new MemoryStore(
+        dir,
+        this.logger,
+        local ? workspace.cwd : agentDir,
+        anchor,
+      )
       this.stores.set(key, store)
     }
     return store

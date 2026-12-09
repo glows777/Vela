@@ -111,6 +111,7 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
     'lark',
     'webhooks',
     'eventDefaultTarget',
+    'worktreeSetupApprovals',
   ])
   const loaded = loadConfig({ cwd, agentDir, trusted: true })
   expect(loaded.settings.thinkingLevel).toBe('high')

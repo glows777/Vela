@@ -1,3 +1,4 @@
+import type { VelaSettings } from '../config/schema.ts'
 import type { VelaDatabase } from '../db/index.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import type { AgentDriver } from './driver.ts'
@@ -7,6 +8,7 @@ export interface VelaRuntimeEngineOptions {
   db: VelaDatabase
   agentDir: string
   environments?: EnvironmentRegistry
+  ownerWorktreeSettings?: () => VelaSettings
   drivers?: AgentDriver[]
   ignoredChannels?: readonly string[]
   onRestartSession?: (sessionId: string) => Promise<void> | void

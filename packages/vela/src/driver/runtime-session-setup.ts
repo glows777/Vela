@@ -55,6 +55,8 @@ import {
 import {
   loadTrustedRuntimeResources,
   resolveRuntimeMemoryStores,
+  sessionTrust,
+  sessionTrustOverride,
   type TrustedRuntimeResources,
 } from './runtime-resources.ts'
 import {
@@ -75,7 +77,6 @@ import { ToolRegistry } from './tools/registry.ts'
 export type { DriverSharedState }
 
 import { join } from 'node:path'
-import { canonicalLocalPath, savedTrust } from '../db/trust.ts'
 
 export interface PreparedSessionEnv {
   location: ExecutionLocation
@@ -229,33 +230,30 @@ export async function prepareSessionSetup(params: {
     await resolveEnv()
 
   const memoryStores = resolveRuntimeMemoryStores({
+    db: state.db,
     registry: state.memoryRegistry,
     agentDir: state.options.agentDir,
     projectId,
     cwd: location.cwd,
   })
 
-  const approveApplies =
-    override?.approve === false ||
-    (override?.approve === true &&
-      (!override.approveLocation ||
-        (location.environment === 'local' &&
-          canonicalLocalPath(location.cwd) ===
-            canonicalLocalPath(override.approveLocation))))
-  const trustOverride = approveApplies
-    ? override!.approve
-    : state.options.trustOverride
-      ? await state.options.trustOverride(location)
-      : undefined
-  const savedTrustState = savedTrust(
+  const trustOverride = await sessionTrustOverride(
+    location,
+    override,
+    state.options.trustOverride,
+  )
+  const { saved: savedTrustState, managed } = await sessionTrust(
     state.db,
+    sessionId,
     location,
     state.options.environments.dataDir,
+    resolveEnv,
   )
   const policy = state.options.environments.policyFor(location.environment)
   const resourceSnapshotKey = JSON.stringify([
     location.environment,
     location.cwd,
+    managed,
     savedTrustState ?? null,
     trustOverride ?? null,
     policy?.skills ?? null,
@@ -287,8 +285,11 @@ export async function prepareSessionSetup(params: {
       hostPromptTemplates: state.options.promptTemplates,
       promptAllowlist: policy?.prompts,
       hostEnv: effectiveEnv,
-      trustOverride,
-      loadUntrustedContextFiles: override?.loadUntrustedContextFiles,
+      trustOverride: managed
+        ? savedTrustState && trustOverride !== false
+        : trustOverride,
+      loadUntrustedContextFiles:
+        !managed && override?.loadUntrustedContextFiles,
     })
     if (override?.noContextFiles) {
       resources.contextFiles = []

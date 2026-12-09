@@ -141,7 +141,10 @@ export class VelaRuntimeEngine {
       options.environments ??
       new EnvironmentRegistry({ dataDir: this.agentDir })
     this.environments.setSkillAgentDir(this.agentDir)
-    this.worktrees = new WorktreeManager(this.db)
+    this.worktrees = new WorktreeManager(this.db, undefined, {
+      settings: options.ownerWorktreeSettings,
+      trustScope: this.environments.dataDir,
+    })
     this.projects = new ProjectStore(this.db, () => this.syncWakeTimer())
     this.sessions = new SessionStoreControl(this.db, () => this.syncWakeTimer())
     this.bindings = new ChannelBindingStore(this.db)

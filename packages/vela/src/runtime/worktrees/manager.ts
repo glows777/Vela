@@ -1,13 +1,22 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { basename, join, posix } from 'node:path'
+import { parseConfig, type VelaSettings } from '../../config/schema.ts'
 import type { VelaDatabase } from '../../db/index.ts'
-import type { ExecutionEnv } from '../../shared/execution.ts'
+import { savedTrust } from '../../db/trust.ts'
+import {
+  type ExecutionEnv,
+  hydrateWorktree,
+  type InternalExecutionEnv,
+} from '../../shared/execution.ts'
 import {
   BaseResolver,
   git,
   localBranchExists,
   mainCheckout,
 } from './git-ops.ts'
+import { hydrateCheckout } from './hydrate.ts'
+import { checkoutAdmin } from './identity.ts'
+import { changedPaths } from './preflight.ts'
 
 interface CreateOptions {
   env: ExecutionEnv
@@ -28,18 +37,62 @@ export class WorktreeManager {
   constructor(
     private readonly db: VelaDatabase,
     private readonly suffix = () => randomBytes(3).toString('hex'),
+    private readonly owner?: {
+      settings?: () => VelaSettings
+      trustScope: string
+    },
   ) {}
+
+  async status(id: string, env: ExecutionEnv, environment: string) {
+    const row = this.db.get<{
+      path: string
+      repo_root: string
+      meta_json: string | null
+    }>(
+      "SELECT path,repo_root,meta_json FROM worktrees WHERE id=? AND environment=? AND status='active'",
+      id,
+      environment,
+    )
+    if (!row) throw Error(`No active worktree ${id} in ${environment}`)
+    await checkoutAdmin(env, environment, row.repo_root, row.path)
+    return changedPaths(
+      env,
+      environment,
+      row.path,
+      row.meta_json ? (JSON.parse(row.meta_json).registeredLinks ?? []) : [],
+    )
+  }
 
   async create(options: CreateOptions) {
     const { env, environment } = options
     const repoRoot = await mainCheckout(env)
+    const ownerSettings = this.owner?.settings?.() ?? {}
+    let settings: VelaSettings = ownerSettings
+    if (
+      savedTrust(
+        this.db,
+        { environment, cwd: repoRoot },
+        this.owner?.trustScope,
+      ) === true
+    ) {
+      const config = `${repoRoot}/.vela/config.json`
+      const text = await env.readTextFile(config)
+      if (text.ok)
+        settings = {
+          ...ownerSettings,
+          ...parseConfig(text.value, config, undefined, { layer: 'project' }),
+        }
+      else if (text.error.code !== 'not_found') throw text.error
+    }
     const local = environment === 'local'
     let parent: string
     if (local) {
       parent = options.groupDataDir
         ? join(options.groupDataDir, 'worktrees')
         : join(
-            options.worktreeBasePath ?? '~/vela/worktrees',
+            options.worktreeBasePath ??
+              settings.worktreeBasePath ??
+              '~/vela/worktrees',
             basename(repoRoot),
           )
     } else {
@@ -78,7 +131,7 @@ export class WorktreeManager {
     const existing =
       requested !== undefined &&
       (await localBranchExists(env, repoRoot, requested))
-    const baseRef = options.baseRef ?? 'origin/main'
+    const baseRef = options.baseRef ?? settings.baseRef ?? 'origin/main'
     const base = existing
       ? { baseRef, commit: undefined, notice: undefined }
       : await this.bases.resolve(env, environment, repoRoot, baseRef)
@@ -93,11 +146,73 @@ export class WorktreeManager {
       () => {},
     )
     this.writers.set(key, settled)
-    try {
-      return await next
-    } finally {
+    const allocation = await next.finally(() => {
       if (this.writers.get(key) === settled) this.writers.delete(key)
+    })
+    try {
+      const notice = await this.hydrate(options, repoRoot, allocation, settings)
+      return {
+        ...allocation,
+        notice: [base.notice, notice].filter(Boolean).join(' ') || undefined,
+      }
+    } catch (cause) {
+      throw Error(
+        `Worktree ${allocation.id} at ${allocation.path} could not be hydrated: ${cause instanceof Error ? cause.message : String(cause)}. Inspect the retained checkout before retrying.`,
+        { cause },
+      )
     }
+  }
+
+  private async hydrate(
+    { env, environment }: CreateOptions,
+    repoRoot: string,
+    { id, path }: { id: string; path: string },
+    settings: VelaSettings,
+  ) {
+    const admin = await checkoutAdmin(env, environment, repoRoot, path)
+    const hydrate =
+      environment === 'local'
+        ? hydrateCheckout
+        : (env as InternalExecutionEnv)[hydrateWorktree]
+    if (!hydrate)
+      throw Error('Worktree hydration unavailable in this environment')
+    const setup = settings.worktreeSetup
+    const sha256 = setup && createHash('sha256').update(setup).digest('hex')
+    const approved =
+      setup &&
+      settings.worktreeSetupApprovals?.some(
+        (entry) =>
+          entry.environment === environment &&
+          entry.repoRoot === repoRoot &&
+          entry.sha256 === sha256,
+      )
+    const meta = await hydrate(
+      repoRoot,
+      path,
+      settings.sharedDirectories ?? [],
+      approved ? { admin, script: setup } : undefined,
+    )
+    if (meta.privateRoots.length || meta.registeredLinks.length)
+      this.db.run(
+        'UPDATE worktrees SET meta_json=? WHERE id=?',
+        JSON.stringify(meta),
+        id,
+      )
+    if (!setup) return
+    if (!approved)
+      return `Skipped worktree setup. Owner approval required for ${environment} ${repoRoot} SHA-256 ${sha256}.`
+    // Execute the approved in-memory bytes. Reopening the staged path here would allow substitution.
+    const run = await env.exec(
+      ['sh', '-c', setup, `${admin}/vela/setup-runner.sh`],
+      {
+        cwd: path,
+        timeout: 300,
+        env: { VELA_ROOT_PATH: repoRoot, VELA_WORKTREE_PATH: path },
+      },
+    )
+    if (!run.ok) throw run.error
+    if (run.value.exitCode !== 0)
+      throw Error(`Worktree setup exited with status ${run.value.exitCode}`)
   }
 
   private async allocate(
@@ -206,11 +321,11 @@ export class WorktreeManager {
             'true',
           )
         }
-        return { id, path, branch, baseRef: base.baseRef, notice: base.notice }
+        return { id, path, branch, baseRef: base.baseRef }
       } catch (cause) {
         if (added)
           throw Error(
-            `Worktree ${id} was created at ${path} but configuration failed. Inspect the retained checkout before retrying.`,
+            `Worktree ${id} was created at ${path} but provisioning failed: ${cause instanceof Error ? cause.message : String(cause)}. Inspect the retained checkout before retrying.`,
             { cause },
           )
         const leftover = await env.fileInfo(path)
