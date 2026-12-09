@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import type { SettingsState, ThemePreference } from '../../shared/bridge.ts'
-import { Field } from '../components/field.tsx'
 import { savePreferences } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
@@ -37,42 +36,54 @@ export function General({ settings }: { settings: SettingsState }) {
         />
       </dl>
       <p className={styles.groupLabel}>Appearance</p>
-      <div className={styles.heading}>
-        <Field
-          label="Theme"
-          htmlFor="general-theme"
-          note="Follows your system appearance by default. Saved in desktop-preferences.json."
-        >
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <label className={styles.cardTitle} htmlFor="general-theme">
+              Theme
+            </label>
+            <span className={styles.cardSub}>
+              Follows your system appearance by default. Saved in
+              desktop-preferences.json.
+            </span>
+          </div>
           <Select
             id="general-theme"
             label="Theme"
             value={settings.theme}
             disabled={pending}
             options={THEME_OPTIONS}
+            hideDot
+            className={styles.rowControl}
             onChange={(theme) => {
               setPending(true)
               void savePreferences({ theme }).finally(() => setPending(false))
             }}
           />
-        </Field>
+        </div>
       </div>
       <p className={styles.groupLabel}>Lifecycle</p>
-      <div className={styles.heading}>
-        <Switch
-          label="Stop background service when quitting Vela"
-          checked={settings.stopDaemonOnQuit}
-          disabled={pending}
-          onCheckedChange={(stopDaemonOnQuit) => {
-            setPending(true)
-            void savePreferences({ stopDaemonOnQuit }).finally(() =>
-              setPending(false),
-            )
-          }}
-        />
-        <p className={styles.note}>
-          Off by default so Lark groups and scheduled routines keep running when
-          you close this window.
-        </p>
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              label="Stop background service when quitting Vela"
+              checked={settings.stopDaemonOnQuit}
+              disabled={pending}
+              onCheckedChange={(stopDaemonOnQuit) => {
+                setPending(true)
+                void savePreferences({ stopDaemonOnQuit }).finally(() =>
+                  setPending(false),
+                )
+              }}
+            />
+            <span className={styles.cardSub}>
+              Off by default so Lark groups and scheduled routines keep running
+              when you close this window.
+            </span>
+          </div>
+        </div>
       </div>
     </>
   )

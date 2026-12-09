@@ -10,6 +10,7 @@ import { HeaderBar } from './frame/header-bar.tsx'
 import { NewProjectDialog } from './frame/new-project.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
+import { useViewFade } from './frame/use-view-fade.ts'
 import { Wordmark } from './frame/wordmark.tsx'
 import {
   findPinnedHomeWorkspace,
@@ -78,6 +79,8 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
+  const appRef = useRef<HTMLDivElement>(null)
+  useViewFade(appRef, view, panel.sessionId)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [fullViewState, setFullViewState] = useState<{
     projectId: string
@@ -608,6 +611,7 @@ export function App() {
 
   return (
     <div
+      ref={appRef}
       className={styles.app}
       data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
     >

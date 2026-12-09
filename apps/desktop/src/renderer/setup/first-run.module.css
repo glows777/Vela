@@ -25,10 +25,9 @@
 .title {
   margin: 0;
   color: var(--vela-ink);
-  font-family: var(--vela-family-display);
   font-size: 40px;
-  font-weight: 800;
-  letter-spacing: 0.01em;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   line-height: 1.05;
 }
 

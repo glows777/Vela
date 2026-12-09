@@ -1,6 +1,5 @@
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Wordmark } from '../frame/wordmark.tsx'
 import type { LiveStreamState } from '../session/stream-state.ts'
 import styles from './live-turn.module.css'
 import { CodeBlock, httpLink, MessageLink } from './message.tsx'
@@ -35,8 +34,8 @@ export function LiveStreamTurn({
       data-role="assistant"
       data-streaming="true"
     >
-      <div className={styles.head} aria-hidden="true">
-        <Wordmark small />
+      <div className={styles.head} aria-hidden="true" data-turn-header>
+        <span className={styles.sender}>Vela</span>
         {group ? <span className={styles.liveTag}>Live</span> : null}
       </div>
       {stream.thinking || stream.thinkingActive ? (

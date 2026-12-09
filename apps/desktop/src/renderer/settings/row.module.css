@@ -3,28 +3,29 @@
   grid-template-columns: minmax(120px, 180px) minmax(0, 1fr) auto;
   gap: var(--vela-space-3);
   align-items: baseline;
-  padding: var(--vela-space-3) 0;
-  border-top: 1px solid var(--vela-rule-list);
+  padding: 11px 14px;
+}
+
+.row + .row {
+  border-top: 0.5px solid var(--vela-hairline);
 }
 
 .label {
   color: var(--vela-ink);
   font-size: var(--vela-text-sm);
-  font-weight: 600;
 }
 
 .value {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
-  color: var(--vela-ink);
+  color: var(--vela-muted);
   font-family: var(--vela-family-mono);
   font-size: var(--vela-text-xs);
 }
 
 .file {
   margin: 0;
-  color: var(--vela-muted);
-  font-family: var(--vela-family-mono);
+  color: var(--vela-subtle);
   font-size: var(--vela-text-xs);
 }

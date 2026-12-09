@@ -19,8 +19,8 @@
 .text {
   margin: 0;
   color: var(--vela-ink);
-  font-size: var(--vela-text-base);
-  line-height: var(--vela-leading-body);
+  font-size: var(--vela-text-md);
+  line-height: 1.55;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
@@ -81,4 +81,10 @@
   .caret {
     animation: none;
   }
+}
+
+.sender {
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
 }

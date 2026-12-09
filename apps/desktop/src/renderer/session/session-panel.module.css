@@ -149,10 +149,8 @@
 
 .label {
   margin: 2px 0 4px 8px;
-  font-size: var(--vela-text-label);
-  font-weight: 700;
-  letter-spacing: var(--vela-tracking-label);
-  text-transform: uppercase;
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
 }
 
 .labelWaiting {

@@ -1,48 +1,102 @@
 .sidebar {
   display: flex;
-  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-right: 1px solid var(--vela-line);
-  background: var(--vela-sidebar);
   color: var(--vela-ink);
 }
 
-.sidebar[data-collapsed="true"] {
-  border-right-width: 0;
+.panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: var(--vela-sidebar-width);
+  min-height: 0;
+  border-right: 1px solid var(--vela-line);
+  background: var(--vela-sidebar);
+  transition:
+    transform 280ms var(--vela-ease-standard),
+    opacity 200ms var(--vela-ease-standard),
+    visibility 0s linear 0s;
+}
+
+.sidebar[data-collapsed="true"] .panel {
+  opacity: 0;
+  transform: translateX(-24px);
   visibility: hidden;
+  transition:
+    transform 280ms var(--vela-ease-standard),
+    opacity 160ms var(--vela-ease-standard),
+    visibility 0s linear 280ms;
+}
+
+/* macOS: a floating glass panel over the window material, like Finder and Settings on Tahoe.
+   The spread shadow paints the content canvas around the panel so only the panel is glass. */
+:global(:root[data-platform="mac"]) .sidebar {
+  padding: 8px 0 8px 8px;
+}
+
+:global(:root[data-platform="mac"]) .panel {
+  min-width: calc(var(--vela-sidebar-width) - 8px);
+  border-right: 0;
+  border-radius: 14px;
+  background: var(--vela-sidebar-glass);
+  box-shadow:
+    inset 0 0 0 0.5px var(--vela-glass-edge),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 8px 24px -8px rgba(0, 0, 0, 0.1),
+    0 0 0 64px var(--vela-white);
+}
+
+:global(:root[data-platform="mac"]) .sidebar[data-collapsed="true"] .panel {
+  transform: translateX(calc(-100% - 16px));
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel,
+  .sidebar[data-collapsed="true"] .panel {
+    transition: none;
+  }
 }
 
 .windowDrag {
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 4px;
   height: var(--vela-header-height);
   padding: 0 8px 0 80px;
-  border-bottom: 1px solid var(--vela-line);
   -webkit-app-region: drag;
+}
+
+:global(:root[data-platform="mac"]) .windowDrag {
+  height: calc(var(--vela-header-height) - 16px);
 }
 
 .collapseBtn {
   display: grid;
   flex: none;
   place-items: center;
-  width: var(--vela-control-sm);
-  height: var(--vela-control-sm);
+  width: 30px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--vela-radius-md);
   background: transparent;
   color: var(--vela-muted);
+  transition: background-color 120ms var(--vela-ease-standard);
   -webkit-app-region: no-drag;
 }
 
 .collapseBtn:hover {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
   color: var(--vela-ink);
+}
+
+.collapseBtn:active {
+  background: var(--vela-sidebar-selected);
 }
 
 .controls {
@@ -50,7 +104,7 @@
   flex: none;
   align-items: center;
   gap: 6px;
-  padding: 10px 10px 8px;
+  padding: 6px 10px 10px;
 }
 
 .searchTrigger {
@@ -60,12 +114,12 @@
   gap: 7px;
   min-width: 0;
   height: var(--vela-control-xs);
-  padding: 0 8px 0 9px;
-  border: 1px solid var(--vela-line);
-  border-radius: var(--vela-radius-control);
-  background: var(--vela-white);
-  color: var(--vela-muted);
-  font-size: 12.5px;
+  padding: 0 10px 0 10px;
+  border: 0;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-fill-quiet);
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-sm);
   text-align: left;
   cursor: default;
   transition:
@@ -74,11 +128,11 @@
 }
 
 .searchTrigger:hover {
-  border-color: var(--vela-border-strong);
+  background: var(--vela-sidebar-selected);
 }
 
 .searchTrigger:active {
-  background: var(--vela-surface-active);
+  background: var(--vela-sidebar-selected);
 }
 
 .searchLabel {
@@ -92,8 +146,7 @@
 .searchShortcut {
   flex: none;
   color: var(--vela-subtle);
-  font-family: var(--vela-family-mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .newIconBtn {
@@ -103,23 +156,21 @@
   width: var(--vela-control-xs);
   height: var(--vela-control-xs);
   padding: 0;
-  border: 1px solid var(--vela-line);
-  border-radius: var(--vela-radius-control);
-  background: var(--vela-white);
-  color: var(--vela-ink);
+  border: 0;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-fill-quiet);
+  color: var(--vela-muted);
   cursor: default;
-  transition:
-    border-color 110ms var(--vela-ease-out),
-    background-color 110ms var(--vela-ease-out);
+  transition: background-color 110ms var(--vela-ease-standard);
 }
 
 .newIconBtn:hover {
-  border-color: var(--vela-border-strong);
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-selected);
+  color: var(--vela-ink);
 }
 
 .newIconBtn:active {
-  background: var(--vela-surface-active);
+  background: var(--vela-sidebar-selected);
 }
 
 .inner {
@@ -140,25 +191,24 @@
 .projects {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-height: 0;
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .sectionHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 4px 4px 10px;
+  min-height: 24px;
+  padding: 0 4px 0 10px;
 }
 
 .label {
   margin: 0;
-  color: var(--vela-muted);
-  font-size: var(--vela-text-label);
-  font-weight: 700;
-  letter-spacing: var(--vela-tracking-label);
-  text-transform: uppercase;
+  color: var(--vela-subtle);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .add {
@@ -170,17 +220,26 @@
   border: 0;
   border-radius: var(--vela-radius-control);
   background: transparent;
-  color: var(--vela-muted);
+  color: var(--vela-subtle);
   cursor: default;
+  opacity: 0;
+  transition:
+    opacity 140ms var(--vela-ease-standard),
+    background-color 120ms var(--vela-ease-standard);
+}
+
+.sectionHead:hover .add,
+.add:focus-visible {
+  opacity: 1;
 }
 
 .add:hover {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
   color: var(--vela-ink);
 }
 
 .add:active {
-  background: var(--vela-surface-active);
+  background: var(--vela-sidebar-selected);
 }
 
 .list {
@@ -195,9 +254,9 @@
 .row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 10px;
   border: 0;
   border-radius: var(--vela-radius-control);
@@ -206,20 +265,20 @@
   font-size: var(--vela-text-sm);
   text-align: left;
   cursor: default;
-  transition: background-color 90ms var(--vela-ease-out);
+  transition: background-color 120ms var(--vela-ease-standard);
 }
 
 .row:hover:not(:disabled) {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
 }
 
-.row:active:not(:disabled) {
-  background: var(--vela-surface-active);
+.row:active:not(:disabled),
+.row[aria-current="page"] {
+  background: var(--vela-sidebar-selected);
 }
 
 .row[aria-current="page"] {
-  background: var(--vela-surface-active);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .row:disabled {
@@ -229,8 +288,7 @@
 .rowHint {
   flex: none;
   color: var(--vela-subtle);
-  font-family: var(--vela-family-mono);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .projectItem {
@@ -268,11 +326,7 @@
 .icon {
   display: inline-flex;
   flex: none;
-  color: var(--vela-muted);
-}
-
-.row[aria-current="page"] .icon {
-  color: var(--vela-ink);
+  color: var(--vela-teal);
 }
 
 .badge {
@@ -280,14 +334,15 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 5px;
   border-radius: var(--vela-radius-pill);
   background: var(--vela-accent);
   color: var(--vela-on-accent);
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .dot {
@@ -304,10 +359,11 @@
 
 .dot_running {
   background: var(--vela-live-dot);
+  animation: vela-live-pulse 2.2s ease-in-out infinite;
 }
 
 .dot_idle {
-  background: var(--vela-line);
+  background: transparent;
 }
 
 .rowLabel {
@@ -352,8 +408,7 @@
   flex-direction: column;
   gap: 2px;
   margin-top: auto;
-  padding: 8px 10px 10px;
-  border-top: 1px solid var(--vela-line);
+  padding: 6px 10px 10px;
 }
 
 .larkRow {
@@ -371,12 +426,12 @@
   text-align: left;
   cursor: default;
   transition:
-    background-color 90ms var(--vela-ease-out),
-    color 90ms var(--vela-ease-out);
+    background-color 120ms var(--vela-ease-standard),
+    color 120ms var(--vela-ease-standard);
 }
 
 .larkRow:hover {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
   color: var(--vela-ink);
 }
 
@@ -399,8 +454,7 @@
 }
 
 .larkText {
-  font-family: var(--vela-family-mono);
-  font-size: 11.5px;
+  font-size: var(--vela-text-xs);
   white-space: nowrap;
 }
 
@@ -422,9 +476,8 @@
   white-space: nowrap;
 }
 
-.mono {
-  font-family: var(--vela-family-mono);
-  font-size: var(--vela-text-xs);
+.unnamed {
+  color: var(--vela-muted);
 }
 
 .workspaceList {
@@ -443,18 +496,18 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  min-height: 28px;
+  min-height: 30px;
   padding: 0 4px 0 2px;
   border-radius: var(--vela-radius-control);
-  transition: background-color 90ms var(--vela-ease-out);
+  transition: background-color 120ms var(--vela-ease-standard);
 }
 
 .workspaceRow:hover {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
 }
 
 .workspaceRow[data-current="true"] {
-  background: var(--vela-surface-active);
+  background: var(--vela-sidebar-selected);
 }
 
 .chevronBtn {
@@ -475,6 +528,14 @@
   color: var(--vela-ink);
 }
 
+.chevron {
+  transition: transform 200ms var(--vela-ease-standard);
+}
+
+.chevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
 .workspaceOpen {
   display: flex;
   flex: 1;
@@ -487,14 +548,14 @@
   background: transparent;
   color: var(--vela-ink);
   font-size: var(--vela-text-sm);
-  font-weight: 550;
+  font-weight: 500;
   text-align: left;
   cursor: default;
 }
 
 .workspaceIcon {
   flex: none;
-  color: var(--vela-muted);
+  color: var(--vela-teal);
 }
 
 .workspaceCount {
@@ -514,9 +575,10 @@
   border: 0;
   border-radius: var(--vela-radius-control);
   background: transparent;
-  color: var(--vela-muted);
-  opacity: 0.72;
+  color: var(--vela-subtle);
+  opacity: 0;
   cursor: default;
+  transition: opacity 140ms var(--vela-ease-standard);
 }
 
 .workspaceRow:hover .workspaceAdd,
@@ -525,7 +587,7 @@
 }
 
 .workspaceAdd:hover {
-  background: var(--vela-white);
+  background: var(--vela-sidebar-selected);
   color: var(--vela-ink);
 }
 
@@ -533,9 +595,8 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 1px 0 4px 12px;
-  padding: 0 0 0 8px;
-  border-left: 1px solid var(--vela-line);
+  margin: 1px 0 4px 0;
+  padding: 0;
   list-style: none;
 }
 
@@ -544,27 +605,32 @@
   align-items: center;
   gap: 7px;
   width: 100%;
-  min-height: 26px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 0 8px 0 30px;
   border: 0;
   border-radius: var(--vela-radius-control);
   background: transparent;
-  color: var(--vela-muted);
-  font-size: 12.5px;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
   text-align: left;
   cursor: default;
-  transition:
-    background-color 90ms var(--vela-ease-out),
-    color 90ms var(--vela-ease-out);
+  transition: background-color 120ms var(--vela-ease-standard);
 }
 
 .treeRow:hover {
-  background: var(--vela-menu-hover);
-  color: var(--vela-ink);
+  background: var(--vela-sidebar-hover);
 }
 
 .treeRow[aria-current="page"] {
-  background: var(--vela-surface-active);
-  color: var(--vela-ink);
-  font-weight: 600;
+  background: var(--vela-sidebar-selected);
+  font-weight: 500;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

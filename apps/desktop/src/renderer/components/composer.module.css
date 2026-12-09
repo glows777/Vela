@@ -58,27 +58,34 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  border: 1px solid var(--vela-paper-edge);
-  border-radius: var(--vela-radius-xl);
+  border: 0;
+  border-radius: 18px;
   background: var(--vela-paper);
-  box-shadow: var(--vela-paper-shadow);
-  transition:
-    border-color var(--vela-duration-quick) var(--vela-ease-out),
-    box-shadow var(--vela-duration-quick) var(--vela-ease-out);
+  box-shadow:
+    0 0 0 0.5px var(--vela-glass-edge),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 8px 24px -12px rgba(10, 34, 36, 0.16);
+  transition: box-shadow 180ms var(--vela-ease-standard);
 }
 
-.running,
-.dragOver {
-  border-color: var(--vela-border-strong);
+.running {
+  box-shadow:
+    0 0 0 0.5px var(--vela-border-strong),
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 8px 24px -12px rgba(10, 34, 36, 0.16);
 }
 
 .dragOver {
-  box-shadow: 0 0 0 2.5px var(--vela-focus-ring);
+  box-shadow:
+    0 0 0 2.5px var(--vela-focus-ring),
+    0 8px 24px -12px rgba(10, 34, 36, 0.16);
 }
 
 .composer:has(:focus-visible) {
-  border-color: var(--vela-border-strong);
-  box-shadow: 0 0 0 2.5px var(--vela-focus-ring);
+  box-shadow:
+    0 0 0 0.5px var(--vela-border-strong),
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 10px 28px -12px rgba(10, 34, 36, 0.22);
 }
 
 :root[data-theme="high-contrast"] .composer:has(:focus-visible) {
@@ -150,13 +157,13 @@
 .text {
   field-sizing: content;
   width: 100%;
-  min-height: 46px;
+  min-height: 40px;
   max-height: 12rem;
-  padding: 13px 16px 4px;
+  padding: 11px 15px 2px;
   border: 0;
   background: transparent;
   color: var(--vela-ink);
-  font-size: var(--vela-text-base);
+  font-size: var(--vela-text-md);
   line-height: 1.5;
   overflow-y: auto;
   resize: none;
@@ -164,8 +171,7 @@
 }
 
 .text::placeholder {
-  color: var(--vela-muted);
-  opacity: 0.72;
+  color: var(--vela-subtle);
 }
 
 .tools {
@@ -173,7 +179,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px 10px 10px;
+  padding: 4px 8px 8px 8px;
 }
 
 .hint {
@@ -181,9 +187,8 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: var(--vela-muted);
-  font-size: 11.5px;
-  opacity: 0.75;
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -201,24 +206,30 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: var(--vela-control-lg);
-  height: var(--vela-control-lg);
+  width: 28px;
+  height: 28px;
   margin-left: auto;
   padding: 0;
   border: 0;
-  border-radius: var(--vela-radius-paper);
+  border-radius: var(--vela-radius-round);
   background: var(--vela-button);
   color: var(--vela-on-button);
   transition:
-    background-color var(--vela-duration-quick) var(--vela-ease-out),
-    opacity var(--vela-duration-quick) var(--vela-ease-out);
+    background-color 160ms var(--vela-ease-standard),
+    color 160ms var(--vela-ease-standard),
+    transform 160ms var(--vela-ease-standard);
 }
 
-.send:hover:not(:disabled) {
-  background: var(--vela-button-hover);
+.send:active:not(:disabled) {
+  background: var(--vela-button-active);
+  transform: scale(0.94);
 }
 
 .send:disabled {
-  opacity: 0.25;
-  cursor: not-allowed;
+  background: var(--vela-fill-quiet);
+  color: var(--vela-subtle);
+}
+
+.send {
+  animation: vela-pop-in 180ms var(--vela-ease-standard);
 }

@@ -62,9 +62,7 @@ export function HeaderBar({
 }) {
   const fullDetail =
     project?.channel === 'lark'
-      ? project.name
-        ? project.id
-        : undefined
+      ? project.id
       : (project?.cwd ?? workspaceSwitcher?.activeCwd)
   const detail = project
     ? project.channel === 'local'
@@ -74,7 +72,7 @@ export function HeaderBar({
             ? homeDir
             : undefined,
         )
-      : fullDetail
+      : undefined
     : workspaceSwitcher?.activeCwd
       ? shortHomePath(workspaceSwitcher.activeCwd, homeDir)
       : undefined

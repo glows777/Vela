@@ -4,14 +4,13 @@
   align-items: center;
   gap: 10px;
   height: var(--vela-header-height);
-  padding: 0 14px 0 18px;
-  border-bottom: 1px solid var(--vela-line);
+  padding: 0 14px 0 20px;
   background: var(--vela-white);
   -webkit-app-region: drag;
 }
 
 .bar[data-sidebar-collapsed="true"][data-mac="true"] {
-  padding-left: 82px;
+  padding-left: 92px;
 }
 
 .noDrag {
@@ -42,32 +41,21 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  padding: 0 8px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: var(--vela-radius-pill);
-  font-family: var(--vela-family-mono);
+  background: var(--vela-fill-quiet);
+  color: var(--vela-muted);
   font-size: 11px;
-  font-weight: 600;
-}
-
-.tagLocal {
-  background: var(--vela-diff-remove);
-  color: var(--vela-teal);
-}
-
-.tagLark {
-  background: var(--vela-mint);
-  color: var(--vela-on-mint);
+  font-weight: 500;
 }
 
 .path {
   flex: 1 1 8ch;
   min-inline-size: 6ch;
   overflow: hidden;
-  color: var(--vela-muted);
-  font-family: var(--vela-family-mono);
+  color: var(--vela-subtle);
   font-size: var(--vela-text-xs);
-  opacity: 0.78;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -99,17 +87,15 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: 22px;
   margin: 0;
   padding: 0 9px;
-  border: 1px solid var(--vela-accent);
   border-radius: var(--vela-radius-pill);
-  background: var(--vela-paper);
+  background: var(--vela-accent-soft);
   color: var(--vela-accent-ink);
-  font-size: var(--vela-text-label);
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+  animation: vela-popover-in 200ms var(--vela-ease-standard);
 }
 
 .dot {
@@ -122,17 +108,25 @@
 .toggle {
   display: grid;
   place-items: center;
-  width: var(--vela-control-sm);
-  height: var(--vela-control-sm);
+  width: 30px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--vela-radius-md);
   background: transparent;
   color: var(--vela-muted);
+  transition:
+    background-color 120ms var(--vela-ease-standard),
+    color 120ms var(--vela-ease-standard);
 }
 
-.toggle:hover,
+.toggle:hover {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
+
+.toggle:active,
 .toggle[aria-pressed="true"] {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-selected);
   color: var(--vela-ink);
 }

@@ -712,7 +712,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
 
   await page.reload()
-  await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+  await page.getByRole('navigation', { name: 'Pages' }).waitFor()
   await page
     .getByLabel('Sidebar')
     .getByRole('button', { name: 'Alpha Local' })
@@ -2863,7 +2863,7 @@ async function development() {
       await snapshot(page, 'stale-model')
       return
     }
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await rendererSafety(page)
     await noOverflow(page)
     await snapshot(page, 'shell-development')
@@ -3151,21 +3151,28 @@ const m2Pr2Journey = async (page: Page) => {
   await page.getByRole('button', { name: 'Toggle Inspector' }).click()
   const inspector = page.getByRole('complementary', { name: 'Inspector' })
   await inspector.waitFor()
+  // The toolbars share one 52px rule; the inset sidebar panel's header centres on the same
+  // line, which is where the traffic lights sit.
   const assertFlushTopRule = async (rightHead: Locator, label: string) => {
-    const sidebarBox = await sidebar.locator('> div').first().boundingBox()
+    const sidebarBox = await sidebar
+      .locator('> div > div')
+      .first()
+      .boundingBox()
     const centerBox = await page.getByRole('banner').boundingBox()
     const rightBox = await rightHead.boundingBox()
     assert.ok(sidebarBox && centerBox && rightBox, `${label} bounds exist`)
+    const middle = (box: { y: number; height: number }) =>
+      box.y + box.height / 2
     assert.ok(
-      Math.abs(sidebarBox.y) <= 1 && Math.abs(sidebarBox.height - 48) <= 1,
-      `Sidebar topbar is 48px at y=0 (${label})`,
+      Math.abs(middle(sidebarBox) - 26) <= 1,
+      `Sidebar header centres on the 52px toolbar line (${label})`,
     )
     assert.ok(
-      Math.abs(centerBox.y) <= 1 && Math.abs(centerBox.height - 48) <= 1,
-      `Center topbar is 48px at y=0 (${label})`,
+      Math.abs(centerBox.y) <= 1 && Math.abs(centerBox.height - 52) <= 1,
+      `Center topbar is 52px at y=0 (${label})`,
     )
     assert.ok(
-      Math.abs(rightBox.y) <= 1 && Math.abs(rightBox.height - 48) <= 1,
+      Math.abs(rightBox.y) <= 1 && Math.abs(rightBox.height - 52) <= 1,
       `${label} topbar aligns at y=0 (${rightBox.y}..${rightBox.y + rightBox.height})`,
     )
   }
@@ -4203,7 +4210,7 @@ async function larkJourneys() {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(new URL('index.html', page.url()).href)
     await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     const sidebar = page.getByLabel('Sidebar')
     const panel = page.getByRole('complementary', { name: 'Sessions' })
     const projectButton = sidebar.getByRole('button', {
@@ -4220,9 +4227,17 @@ async function larkJourneys() {
     await page.getByRole('heading', { name: 'Vela dev', exact: true }).waitFor()
     const banner = page.getByRole('banner')
     assert.equal(await banner.getByText('Lark', { exact: true }).count(), 1)
+    // The raw chat ID stays out of the toolbar text; the title tooltip carries it.
+    assert.equal(
+      await banner
+        .getByRole('heading', { name: 'Vela dev', exact: true })
+        .getAttribute('title'),
+      larkProject,
+      'The header title tooltip names the chat id',
+    )
     assert(
-      (await banner.textContent())?.includes(larkProject),
-      'The header names the chat id',
+      !(await banner.textContent())?.includes(larkProject),
+      'The header text does not show the raw chat id',
     )
     await page.getByText('Alice', { exact: true }).first().waitFor()
     await page.getByText('Morning, everyone.', { exact: true }).waitFor()
@@ -5236,13 +5251,17 @@ async function larkOffJourney() {
     await page.goto(new URL('index.html', page.url()).href)
     await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
     await page.getByText('Lark · off', { exact: true }).waitFor()
-    // With no connection the group has no readable name, so it shows its chat id.
+    // With no connection the group has no readable name, so it shows a short label from its chat id.
     const group = page
       .getByLabel('Sidebar')
-      .getByRole('button', { name: `${larkProject} Lark` })
+      .getByRole('button', { name: `Lark group ${larkProject.slice(-6)} Lark` })
     await group.waitFor()
+    assert.equal(
+      await group.locator('[title]').first().getAttribute('title'),
+      larkProject,
+    )
     checks.push(
-      'A configured group with Lark off stays listed by its chat id, and the sidebar says Lark · off.',
+      'A configured group with Lark off stays listed under a short label from its chat id (full id in the tooltip), and the sidebar says Lark · off.',
     )
     await group.click()
     await page.getByText('Lark is off.', { exact: true }).waitFor()
@@ -5287,7 +5306,7 @@ async function larkOffJourney() {
     await pick(
       page,
       page.getByRole('combobox', { name: 'Project', exact: true }),
-      `${larkProject} · Lark`,
+      `Lark group ${larkProject.slice(-6)} · Lark`,
     )
     const homeComposer = page.getByLabel('Message Vela', { exact: true })
     await homeComposer.fill('A question while Lark is off')
@@ -5548,7 +5567,7 @@ async function packagedLarkProject(executablePath: string) {
     const page = await app.firstWindow({ timeout: 30_000 })
     page.setDefaultTimeout(30_000)
     watch(page)
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     const observed = await page.evaluate(async () => ({
       settings: await window.vela.settings(),
       connection: await window.vela.connection('lark'),
@@ -5599,7 +5618,7 @@ async function packaged(appPath: string) {
     page.setDefaultTimeout(30_000)
     watch(page)
     await page.waitForLoadState('networkidle')
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await rendererSafety(page)
     const settings = await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]!

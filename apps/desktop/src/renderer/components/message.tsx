@@ -3,7 +3,6 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message } from '../../shared/bridge.ts'
 import { formatClock } from '../format.ts'
-import { Wordmark } from '../frame/wordmark.tsx'
 import { vela } from '../vela.ts'
 import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
@@ -112,8 +111,8 @@ export function MessageView({
   }
   return (
     <article className={styles.assistant} data-role="assistant">
-      <div className={styles.turnHeader} aria-hidden="true">
-        <Wordmark small />
+      <div className={styles.turnHeader} aria-hidden="true" data-turn-header>
+        <span className={styles.sender}>Vela</span>
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
       {message.thinking ? (
