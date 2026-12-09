@@ -3,6 +3,7 @@ import {
   ProjectSettingsDialog,
   type ProjectSettingsTab,
 } from '../project/project-settings.tsx'
+import { UndoBar } from '../ui/undo-bar.tsx'
 import { AddWorkspaceDialog } from './add-workspace.tsx'
 import { CommandPalette } from './command-palette.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -120,6 +121,7 @@ export function AppDialogs({
           if (!nextOpen) onCloseRenameSession()
         }}
       />
+      <UndoBar />
     </>
   )
 }

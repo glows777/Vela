@@ -159,7 +159,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       formatError: errorMessage,
     })
 
-  const submitLark = (
+  const submitLark = async (
     input: LarkSubmit,
     opts?: {
       onAccepted?: (notice: string) => void
@@ -167,7 +167,33 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     },
   ): Promise<boolean> => {
     const snapshot = deps.getSnapshot()
-    return submitLarkFlow({
+    const targetSessionId =
+      'sessionId' in input
+        ? input.sessionId
+        : snapshot.projects.find(
+            (item): item is Extract<Project, { channel: 'lark' }> =>
+              item.channel === 'lark' && item.id === input.chatId,
+          )?.sessionId
+    const optimisticId = targetSessionId
+      ? `optimistic-lark-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      : undefined
+    if (targetSessionId && optimisticId) {
+      const existing = snapshot.messages[targetSessionId] ?? []
+      const optimisticMsg: Message = {
+        id: optimisticId,
+        sessionId: targetSessionId,
+        role: 'user',
+        text: input.text,
+        createdAt: new Date().toISOString(),
+      }
+      deps.publish({
+        messages: {
+          ...snapshot.messages,
+          [targetSessionId]: [...existing, optimisticMsg],
+        },
+      })
+    }
+    const ok = await submitLarkFlow({
       input,
       projects: snapshot.projects,
       sessions: snapshot.sessions,
@@ -180,6 +206,19 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       report: opts?.report ?? deps.pageError(),
       formatError: errorMessage,
     })
+    if (targetSessionId && optimisticId) {
+      const latest = deps.getSnapshot()
+      const list = latest.messages[targetSessionId]
+      if (list?.some((m) => m.id === optimisticId)) {
+        deps.publish({
+          messages: {
+            ...latest.messages,
+            [targetSessionId]: list.filter((m) => m.id !== optimisticId),
+          },
+        })
+      }
+    }
+    return ok
   }
 
   const sendInProject = async (
@@ -228,6 +267,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       report(errorMessage(cause))
       return false
     }
+    onCreated(created.sessionId)
     const outcome = await sendLocal(
       projectId,
       created.sessionId,
@@ -241,7 +281,6 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       })
       return false
     }
-    onCreated(created.sessionId)
     return true
   }
 

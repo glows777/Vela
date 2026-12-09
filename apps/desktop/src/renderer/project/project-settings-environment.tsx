@@ -123,6 +123,12 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
       ...selectedDef,
       [kind]: toggleList(selectedDef[kind] ?? [], item),
     }
+    const prevEnvs = environments
+    setEnvironments((cur) =>
+      cur.map((env) =>
+        env.name === selectedEnv.name ? { ...env, definition: nextDef } : env,
+      ),
+    )
     setPending(true)
     setSavedNotice('')
     setError('')
@@ -132,6 +138,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
       await loadData()
       setSavedNotice('✓ Saved')
     } catch (cause) {
+      setEnvironments(prevEnvs)
       const msg = errorMessage(cause)
       setError(msg)
       if (isForceRetryableError(msg)) {

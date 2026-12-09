@@ -15,7 +15,15 @@ const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
 
 /** General paths, appearance, and desktop lifecycle preferences. */
 export function General({ settings }: { settings: SettingsState }) {
-  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const updatePref = (
+    patch: Partial<Pick<SettingsState, 'theme' | 'stopDaemonOnQuit'>>,
+  ) => {
+    setError('')
+    void savePreferences(patch).catch((cause) =>
+      setError(cause instanceof Error ? cause.message : String(cause)),
+    )
+  }
   return (
     <>
       <div className={styles.panelHead}>
@@ -26,6 +34,11 @@ export function General({ settings }: { settings: SettingsState }) {
           </p>
         </div>
       </div>
+      {error ? (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      ) : null}
       <p className={styles.groupLabel}>Files</p>
       <dl className={styles.rows}>
         <Row label="Vela folder" value={settings.folder} file="VELA_DIR" />
@@ -43,22 +56,17 @@ export function General({ settings }: { settings: SettingsState }) {
               Theme
             </label>
             <span className={styles.cardSub}>
-              Follows your system appearance by default. Saved in
-              desktop-preferences.json.
+              Follows your system appearance by default.
             </span>
           </div>
           <Select
             id="general-theme"
             label="Theme"
             value={settings.theme}
-            disabled={pending}
             options={THEME_OPTIONS}
             hideDot
             className={styles.rowControl}
-            onChange={(theme) => {
-              setPending(true)
-              void savePreferences({ theme }).finally(() => setPending(false))
-            }}
+            onChange={(theme) => updatePref({ theme })}
           />
         </div>
       </div>
@@ -70,13 +78,9 @@ export function General({ settings }: { settings: SettingsState }) {
               className={styles.rowSwitch}
               label="Stop background service when quitting Vela"
               checked={settings.stopDaemonOnQuit}
-              disabled={pending}
-              onCheckedChange={(stopDaemonOnQuit) => {
-                setPending(true)
-                void savePreferences({ stopDaemonOnQuit }).finally(() =>
-                  setPending(false),
-                )
-              }}
+              onCheckedChange={(stopDaemonOnQuit) =>
+                updatePref({ stopDaemonOnQuit })
+              }
             />
             <span className={styles.cardSub}>
               Off by default so Lark groups and scheduled routines keep running

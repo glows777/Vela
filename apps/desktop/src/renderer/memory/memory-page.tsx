@@ -17,6 +17,8 @@ import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { Select } from '../ui/select.tsx'
+import { showUndo } from '../ui/undo-bar.tsx'
+import { MemoryLintBanner } from './memory-lint-banner.tsx'
 import {
   collectSettledMemoryScopes,
   filterMemoryNotes,
@@ -27,6 +29,7 @@ import {
   memoryNoteKey,
   shouldSyncMemoryDraft,
 } from './memory-model.ts'
+import { MemoryNoteEditor } from './memory-note-editor.tsx'
 import styles from './memory-page.module.css'
 
 const CATEGORY_TABS: ReadonlyArray<{
@@ -83,9 +86,9 @@ export function MemoryPage({
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [error, setError] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState<{
-    note: MemoryNote
-    trigger: HTMLButtonElement
+  const [confirmDiscard, setConfirmDiscard] = useState<{
+    proceed: () => void
+    trigger?: HTMLButtonElement | null
   }>()
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -314,10 +317,18 @@ export function MemoryPage({
         projectId: submittedProjectId,
         filename: savedFilename,
       })
+      const targetScope: MemoryScopeFilter = submittedProjectId ?? 'global'
       const affectsActiveScope =
         activeScopeRef.current === submittedScope ||
         activeScopeRef.current === 'all' ||
-        activeScopeRef.current === (submittedProjectId ?? 'global')
+        activeScopeRef.current === targetScope
+      if (
+        activeScopeRef.current !== 'all' &&
+        activeScopeRef.current !== targetScope
+      ) {
+        activeScopeRef.current = targetScope
+        setScope(targetScope)
+      }
       if (affectsActiveScope) {
         setNotes((cur) => {
           const existing = cur.find((item) => {
@@ -398,23 +409,39 @@ export function MemoryPage({
     const submittedScope = activeScopeRef.current
     const deletingKey = memoryNoteKey(note)
     setError('')
+    const prevNotes = notes
+    setNotes((cur) => cur.filter((n) => memoryNoteKey(n) !== deletingKey))
+    setLintReports((cur) =>
+      cur.filter((report) => memoryNoteKey(report.entry) !== deletingKey),
+    )
+    if (
+      draftTokenRef.current === submittedToken &&
+      draftKeyRef.current === deletingKey
+    ) {
+      draftKeyRef.current = undefined
+      draftTokenRef.current += 1
+      dirtyRef.current = false
+      editRevisionRef.current += 1
+      setSelectedKey(undefined)
+      setDraft(undefined)
+    }
     try {
       await deleteMemoryNote(note.filename, note.projectId)
-      setNotes((cur) => cur.filter((n) => memoryNoteKey(n) !== deletingKey))
-      setLintReports((cur) =>
-        cur.filter((report) => memoryNoteKey(report.entry) !== deletingKey),
-      )
-      if (
-        draftTokenRef.current === submittedToken &&
-        draftKeyRef.current === deletingKey
-      ) {
-        draftKeyRef.current = undefined
-        draftTokenRef.current += 1
-        dirtyRef.current = false
-        editRevisionRef.current += 1
-        setSelectedKey(undefined)
-        setDraft(undefined)
-      }
+      showUndo({
+        message: `Deleted memory note “${note.name}”.`,
+        onUndo: async () => {
+          await saveMemoryNote(
+            {
+              name: note.name,
+              type: note.type,
+              description: note.description,
+              content: note.content,
+            },
+            { projectId: note.projectId, targetFilename: note.filename },
+          )
+          await loadScope(activeScopeRef.current)
+        },
+      })
       if (
         activeScopeRef.current === submittedScope ||
         activeScopeRef.current === 'all' ||
@@ -423,6 +450,7 @@ export function MemoryPage({
         await loadScope(activeScopeRef.current)
       }
     } catch (cause) {
+      setNotes(prevNotes)
       setError(errorMessage(cause))
     }
   }
@@ -435,7 +463,7 @@ export function MemoryPage({
   const scopeOptions = useMemo(
     () => [
       { value: 'all', label: 'All projects' },
-      { value: 'global', label: 'Global (~/.vela/memory)' },
+      { value: 'global', label: 'Global (all projects)' },
       ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
     ],
     [projects],
@@ -443,11 +471,22 @@ export function MemoryPage({
 
   const targetScopeOptions = useMemo(
     () => [
-      { value: '__global__', label: 'Global (~/.vela/memory)' },
+      { value: '__global__', label: 'Global (all projects)' },
       ...projects.map((p) => ({ value: p.id, label: projectName(p) })),
     ],
     [projects],
   )
+
+  const guardDiscard = (
+    proceed: () => void,
+    trigger?: HTMLButtonElement | null,
+  ) => {
+    if (!dirtyRef.current) {
+      proceed()
+      return
+    }
+    setConfirmDiscard({ proceed, trigger })
+  }
 
   const canSave = Boolean(
     draft && draft.name.trim().length > 0 && draft.content.trim().length > 0,
@@ -470,23 +509,26 @@ export function MemoryPage({
               value={scope}
               options={scopeOptions}
               onChange={(next) => {
-                activeScopeRef.current = next
-                loadRequestIdRef.current += 1
-                draftKeyRef.current = undefined
-                draftTokenRef.current += 1
-                dirtyRef.current = false
-                editRevisionRef.current += 1
-                setCreatingNew(false)
-                setSelectedKey(undefined)
-                setDraft(undefined)
-                setScope(next)
+                guardDiscard(() => {
+                  activeScopeRef.current = next
+                  loadRequestIdRef.current += 1
+                  draftKeyRef.current = undefined
+                  draftTokenRef.current += 1
+                  dirtyRef.current = false
+                  editRevisionRef.current += 1
+                  setCreatingNew(false)
+                  setSelectedKey(undefined)
+                  setScope(next)
+                })
               }}
             />
             <Button
               type="button"
               variant="primary"
               size="sm"
-              onClick={startNewNote}
+              onClick={(event) =>
+                guardDiscard(startNewNote, event.currentTarget)
+              }
             >
               <Plus size={14} aria-hidden="true" />
               New note
@@ -550,18 +592,31 @@ export function MemoryPage({
           </p>
         ) : null}
 
-        {lintIssues.length > 0 ? (
-          <div className={styles.lintNote} role="status">
-            <strong>Memory lint ({lintIssues.length})</strong>
-            <ul className={styles.lintList}>
-              {lintIssues.slice(0, 5).map((issue) => (
-                <li key={issue.key}>
-                  <code>{issue.name}</code>: {issue.message}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+        <MemoryLintBanner
+          issues={lintIssues}
+          onSelectNote={(name) => {
+            const match = notes.find((n) => n.name === name)
+            if (!match) return
+            const key = memoryNoteKey(match)
+            guardDiscard(() => {
+              setSavedFlash(false)
+              draftKeyRef.current = key
+              draftTokenRef.current += 1
+              dirtyRef.current = false
+              editRevisionRef.current += 1
+              setCreatingNew(false)
+              setSelectedKey(key)
+              setDraft({
+                targetFilename: match.filename,
+                projectId: match.projectId,
+                name: match.name,
+                type: match.type,
+                description: match.description,
+                content: match.content,
+              })
+            })
+          }}
+        />
 
         <div className={styles.grid}>
           <div className={styles.card}>
@@ -569,7 +624,11 @@ export function MemoryPage({
               {loading && notes.length === 0 ? (
                 <li className={styles.emptyRow}>Loading memory notes…</li>
               ) : filtered.length === 0 ? (
-                <li className={styles.emptyRow}>No matching memory notes.</li>
+                <li className={styles.emptyRow}>
+                  {notes.length === 0
+                    ? 'No memory notes yet.'
+                    : 'No matching memory notes.'}
+                </li>
               ) : (
                 filtered.map((note) => {
                   const key = memoryNoteKey(note)
@@ -583,22 +642,25 @@ export function MemoryPage({
                         type="button"
                         className={styles.noteItem}
                         aria-current={active ? 'true' : undefined}
-                        onClick={() => {
-                          setSavedFlash(false)
-                          draftKeyRef.current = key
-                          draftTokenRef.current += 1
-                          dirtyRef.current = false
-                          editRevisionRef.current += 1
-                          setCreatingNew(false)
-                          setSelectedKey(key)
-                          setDraft({
-                            targetFilename: note.filename,
-                            projectId: note.projectId,
-                            name: note.name,
-                            type: note.type,
-                            description: note.description,
-                            content: note.content,
-                          })
+                        onClick={(event) => {
+                          if (draftKeyRef.current === key) return
+                          guardDiscard(() => {
+                            setSavedFlash(false)
+                            draftKeyRef.current = key
+                            draftTokenRef.current += 1
+                            dirtyRef.current = false
+                            editRevisionRef.current += 1
+                            setCreatingNew(false)
+                            setSelectedKey(key)
+                            setDraft({
+                              targetFilename: note.filename,
+                              projectId: note.projectId,
+                              name: note.name,
+                              type: note.type,
+                              description: note.description,
+                              content: note.content,
+                            })
+                          }, event.currentTarget)
                         }}
                       >
                         <span className={styles.noteTitle}>{note.name}</span>
@@ -621,170 +683,52 @@ export function MemoryPage({
 
           <div className={styles.card}>
             {draft ? (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  if (canSave) void saveDraft()
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    (isMac ? event.metaKey : event.ctrlKey) &&
-                    !event.altKey &&
-                    !event.shiftKey &&
-                    event.key.toLowerCase() === 's'
-                  ) {
-                    event.preventDefault()
-                    if (canSave) void saveDraft()
-                  }
-                }}
-              >
-                <div className={styles.editorHead}>
-                  <div>
-                    <div className={styles.editorEyebrow}>
-                      {draft.type} ·{' '}
-                      {formatMemoryScopeLabel(draft.projectId, projects)}
-                    </div>
-                    <div className={styles.editorTitle}>
-                      {draft.targetFilename ?? 'New memory note'}
-                    </div>
-                  </div>
-                  <div className={styles.editorActions}>
-                    {draft.targetFilename && selectedNote ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={saving}
-                        onClick={(event) =>
-                          setConfirmDelete({
-                            note: selectedNote,
-                            trigger: event.currentTarget,
-                          })
-                        }
-                      >
-                        Delete
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      disabled={!canSave || saving}
-                      onClick={() => void saveDraft()}
-                    >
-                      {saving
-                        ? 'Saving…'
-                        : savedFlash
-                          ? '✓ Saved'
-                          : `Save  ${isMac ? '⌘S' : 'Ctrl+S'}`}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className={styles.metaGrid}>
-                  <input
-                    type="text"
-                    className={styles.metaInput}
-                    aria-label="Note name"
-                    placeholder="Note name (e.g. Testing conventions)"
-                    value={draft.name}
-                    onChange={(event) => {
-                      markDirty()
-                      setDraft((cur) =>
-                        cur ? { ...cur, name: event.target.value } : undefined,
+              <MemoryNoteEditor
+                draft={draft}
+                draftNote={
+                  draft.targetFilename
+                    ? notes.find(
+                        (n) =>
+                          n.filename === draft.targetFilename &&
+                          n.projectId === draft.projectId,
                       )
-                    }}
-                  />
-                  <Select
-                    label="Note type"
-                    compact
-                    value={draft.type}
-                    options={NOTE_TYPE_OPTIONS}
-                    onChange={(type) => {
-                      markDirty()
-                      setDraft((cur) => (cur ? { ...cur, type } : undefined))
-                    }}
-                  />
-                  {!draft.targetFilename && projects.length > 0 ? (
-                    <div className={styles.metaFull}>
-                      <Select
-                        label="Target scope"
-                        compact
-                        value={draft.projectId ?? '__global__'}
-                        options={targetScopeOptions}
-                        onChange={(value) => {
-                          markDirty()
-                          setDraft((cur) =>
-                            cur
-                              ? {
-                                  ...cur,
-                                  projectId:
-                                    value === '__global__' ? null : value,
-                                }
-                              : undefined,
-                          )
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                  <input
-                    type="text"
-                    className={`${styles.metaInput} ${styles.metaFull}`}
-                    aria-label="Note description"
-                    placeholder="Short one-line summary for MEMORY.md index"
-                    value={draft.description}
-                    onChange={(event) => {
-                      markDirty()
-                      setDraft((cur) =>
-                        cur
-                          ? { ...cur, description: event.target.value }
-                          : undefined,
-                      )
-                    }}
-                  />
-                </div>
-
-                <textarea
-                  className={`${styles.textarea} selectable`}
-                  aria-label="Note content"
-                  placeholder="Write durable facts, decisions, or preferences…"
-                  value={draft.content}
-                  onChange={(event) => {
-                    markDirty()
-                    setDraft((cur) =>
-                      cur ? { ...cur, content: event.target.value } : undefined,
-                    )
-                  }}
-                />
-                <div className={styles.editorFoot}>
-                  <span>
-                    Stored in 0600 markdown file under{' '}
-                    {draft.projectId
-                      ? 'project memory directory'
-                      : '~/.vela/memory'}
-                    .
-                  </span>
-                </div>
-              </form>
+                    : undefined
+                }
+                projects={projects}
+                noteTypeOptions={NOTE_TYPE_OPTIONS}
+                targetScopeOptions={targetScopeOptions}
+                canSave={canSave}
+                saving={saving}
+                savedFlash={savedFlash}
+                isMac={isMac}
+                onChangeDraft={(updater) => {
+                  markDirty()
+                  setDraft(updater)
+                }}
+                onSave={() => void saveDraft()}
+                onDelete={(note) => void removeNote(note)}
+              />
             ) : (
               <div className={styles.emptyRow}>
-                Select a memory note to inspect or create a new note.
+                {notes.length === 0
+                  ? 'Create a memory note to save durable context for Vela.'
+                  : 'Select a memory note to inspect or create a new note.'}
               </div>
             )}
           </div>
         </div>
       </div>
 
-      {confirmDelete ? (
+      {confirmDiscard ? (
         <ConfirmDialog
-          title="Delete memory note"
-          description={`Delete “${confirmDelete.note.name}” (${confirmDelete.note.filename})?`}
-          trigger={confirmDelete.trigger}
-          onCancel={() => setConfirmDelete(undefined)}
+          title="Discard unsaved changes"
+          description="You have unsaved edits to this memory note."
+          trigger={confirmDiscard.trigger}
+          onCancel={() => setConfirmDiscard(undefined)}
           onConfirm={() => {
-            const target = confirmDelete.note
-            setConfirmDelete(undefined)
-            void removeNote(target)
+            const proceed = confirmDiscard.proceed
+            setConfirmDiscard(undefined)
+            proceed()
           }}
         />
       ) : null}

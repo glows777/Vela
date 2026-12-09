@@ -191,13 +191,29 @@ export function SessionView({
     return prefs[key]?.defaultModel ?? prefs[cwd]?.defaultModel
   })()
 
-  const hasVerifiedInspection = !lark && Boolean(inspection)
-  const activeModel = inspection
-    ? (inspection.modelLabel ??
-      workspaceDefaultModel ??
-      snapshot.settings?.model)
-    : undefined
-  const activeThinking = inspection?.thinkingLevel
+  const [optimisticConfig, setOptimisticConfig] = useState<{
+    sessionId: string
+    model?: string
+    thinking?: ThinkingLevel
+  }>({ sessionId: '' })
+  const optimisticModel =
+    optimisticConfig.sessionId === session.sessionId
+      ? optimisticConfig.model
+      : undefined
+  const optimisticThinking =
+    optimisticConfig.sessionId === session.sessionId
+      ? optimisticConfig.thinking
+      : undefined
+  const activeModel =
+    optimisticModel ??
+    inspection?.modelLabel ??
+    workspaceDefaultModel ??
+    snapshot.settings?.model
+  const activeThinking =
+    optimisticThinking ??
+    inspection?.thinkingLevel ??
+    snapshot.settings?.thinkingLevel ??
+    'medium'
   const running = session.state === 'running'
   const stopRunId = running
     ? session.runId
@@ -532,31 +548,75 @@ export function SessionView({
               onToggleSlash={toggleSlash}
               workspaceSelector={workspaceSelector}
               settings={snapshot.settings}
-              model={hasVerifiedInspection ? activeModel : undefined}
+              model={!lark ? activeModel : undefined}
               modelTriggerRef={modelTriggerRef}
               onModelChange={
-                hasVerifiedInspection
+                !lark
                   ? (modelRef) => {
                       setNotice('')
+                      setOptimisticConfig((cur) => ({
+                        sessionId: session.sessionId,
+                        model: modelRef,
+                        thinking:
+                          cur.sessionId === session.sessionId
+                            ? cur.thinking
+                            : undefined,
+                      }))
                       void setDesktopSessionModel(session.sessionId, modelRef)
-                        .then(() => notifyConfigChanged())
-                        .catch((cause) => setNotice(errorMessage(cause)))
+                        .then(() => {
+                          setOptimisticConfig((cur) =>
+                            cur.sessionId === session.sessionId
+                              ? { ...cur, model: undefined }
+                              : cur,
+                          )
+                          notifyConfigChanged()
+                        })
+                        .catch((cause) => {
+                          setOptimisticConfig((cur) =>
+                            cur.sessionId === session.sessionId
+                              ? { ...cur, model: undefined }
+                              : cur,
+                          )
+                          setNotice(errorMessage(cause))
+                        })
                     }
                   : undefined
               }
-              thinkingLevel={hasVerifiedInspection ? activeThinking : undefined}
+              thinkingLevel={!lark ? activeThinking : undefined}
               availableThinkingLevels={inspection?.availableThinkingLevels}
               thinkingTriggerRef={thinkingTriggerRef}
               onThinkingChange={
-                hasVerifiedInspection
+                !lark
                   ? (level: ThinkingLevel) => {
                       setNotice('')
+                      setOptimisticConfig((cur) => ({
+                        sessionId: session.sessionId,
+                        model:
+                          cur.sessionId === session.sessionId
+                            ? cur.model
+                            : undefined,
+                        thinking: level,
+                      }))
                       void setDesktopSessionThinkingLevel(
                         session.sessionId,
                         level,
                       )
-                        .then(() => notifyConfigChanged())
-                        .catch((cause) => setNotice(errorMessage(cause)))
+                        .then(() => {
+                          setOptimisticConfig((cur) =>
+                            cur.sessionId === session.sessionId
+                              ? { ...cur, thinking: undefined }
+                              : cur,
+                          )
+                          notifyConfigChanged()
+                        })
+                        .catch((cause) => {
+                          setOptimisticConfig((cur) =>
+                            cur.sessionId === session.sessionId
+                              ? { ...cur, thinking: undefined }
+                              : cur,
+                          )
+                          setNotice(errorMessage(cause))
+                        })
                     }
                   : undefined
               }

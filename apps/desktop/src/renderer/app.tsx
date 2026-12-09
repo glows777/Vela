@@ -4,12 +4,12 @@ import styles from './app.module.css'
 import { needsYou, sessionProjectId } from './format.ts'
 import { AppDialogs } from './frame/app-dialogs.tsx'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
+import { BootScreen } from './frame/boot-screen.tsx'
 import type { CommandPaletteItem } from './frame/command-palette-model.ts'
 import { HeaderBar } from './frame/header-bar.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
-import { Wordmark } from './frame/wordmark.tsx'
 import {
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
@@ -37,6 +37,7 @@ import {
   loadProject,
   loadQuickChats,
   onNavigateSession,
+  pinWorkspace,
   refresh,
   removeProject,
   reportPageError,
@@ -45,6 +46,7 @@ import {
   start,
   useStore,
 } from './store.ts'
+import { showUndo } from './ui/undo-bar.tsx'
 
 const isMac = navigator.platform.startsWith('Mac')
 
@@ -286,21 +288,29 @@ export function App() {
       const next = pinnedWorkspaces.filter(
         (item) => normalizeWorkspacePath(item) !== target,
       )
-      void savePreferences({ pinnedWorkspaces: next }).then(() => {
-        if (
-          view.name === 'quick' &&
-          view.workspaceCwd &&
-          normalizeWorkspacePath(view.workspaceCwd) === target
-        ) {
-          const fallbackCwd = findPinnedHomeWorkspace(next, homeDir)
-          navigate({
-            name: 'quick',
-            ...(fallbackCwd ? { workspaceCwd: fallbackCwd } : {}),
+      if (
+        view.name === 'quick' &&
+        view.workspaceCwd &&
+        normalizeWorkspacePath(view.workspaceCwd) === target
+      ) {
+        const fallbackCwd = findPinnedHomeWorkspace(next, homeDir)
+        navigate({
+          name: 'quick',
+          ...(fallbackCwd ? { workspaceCwd: fallbackCwd } : {}),
+        })
+        setPanel((cur) => ({ open: cur.open }))
+        void loadQuickChats()
+      }
+      void savePreferences({ pinnedWorkspaces: next })
+        .then(() => {
+          showUndo({
+            message: 'Removed workspace from sidebar.',
+            onUndo: async () => {
+              await pinWorkspace(cwd)
+            },
           })
-          setPanel((cur) => ({ open: cur.open }))
-          void loadQuickChats()
-        }
-      })
+        })
+        .catch((cause) => reportPageError('quick', cause))
     },
     [pinnedWorkspaces, homeDir, view, navigate],
   )
@@ -562,38 +572,22 @@ export function App() {
   const allNeeds = needsYou(snapshot)
   const waiting = project
     ? allNeeds.some(
-        (session) =>
-          sessionProjectId(session) === project.id &&
-          session.channel === project.channel,
+        (s) =>
+          sessionProjectId(s) === project.id && s.channel === project.channel,
       )
-    : view.name === 'quick'
-      ? allNeeds.some((session) => {
-          if (session.chatKind !== 'quick') return false
-          const sessionWs = standaloneWorkspaceFor(session).workspaceCwd
-          if (view.workspaceCwd) {
-            return (
-              sessionWs !== undefined &&
-              normalizeWorkspacePath(sessionWs) ===
+    : view.name === 'quick' &&
+      allNeeds.some((s) => {
+        if (s.chatKind !== 'quick') return false
+        const ws = standaloneWorkspaceFor(s).workspaceCwd
+        return view.workspaceCwd
+          ? ws !== undefined &&
+              normalizeWorkspacePath(ws) ===
                 normalizeWorkspacePath(view.workspaceCwd)
-            )
-          }
-          return sessionWs === undefined
-        })
-      : false
+          : ws === undefined
+      })
 
   if (!snapshot.settings)
-    return snapshot.error ? (
-      <main className={styles.hostError}>
-        <Wordmark heading />
-        <p role="alert">{snapshot.error}</p>
-        <p className={styles.hint}>
-          Fix that file and restart Vela. Settings › General shows the folder
-          once it opens.
-        </p>
-      </main>
-    ) : (
-      <div className={styles.booting} aria-busy="true" />
-    )
+    return <BootScreen error={snapshot.error} onRetry={() => void refresh()} />
   if (snapshot.settings.setup.required)
     return <FirstRun settings={snapshot.settings} />
 
@@ -780,10 +774,10 @@ export function App() {
         onPaletteOpenChange={setPaletteOpen}
         creatingProject={creating}
         onCreatingProjectChange={setCreating}
-        onProjectCreated={(projectId) => openProjectPage(projectId)}
+        onProjectCreated={(id) => openProjectPage(id)}
         addingWorkspace={addingWorkspace}
         onAddingWorkspaceChange={setAddingWorkspace}
-        onWorkspaceAdded={(cwd) => openWorkspace(cwd)}
+        onWorkspaceAdded={openWorkspace}
         editingWorkspaceCwd={editingWorkspaceCwd}
         pinnedWorkspaces={pinnedWorkspaces}
         settings={snapshot.settings}
@@ -792,11 +786,8 @@ export function App() {
         projectSettingsTarget={projectSettingsTarget}
         projects={snapshot.projects}
         onCloseProjectSettings={() => setProjectSettingsTarget(undefined)}
-        onOpenMemoryPage={(projectId) => {
-          setMemoryScopeRequest((prev) => ({
-            scope: projectId,
-            seq: prev.seq + 1,
-          }))
+        onOpenMemoryPage={(scope) => {
+          setMemoryScopeRequest((p) => ({ scope, seq: p.seq + 1 }))
           navigate({ name: 'memory' })
         }}
         onRemoveProject={handleRemoveProject}

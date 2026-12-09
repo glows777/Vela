@@ -9,18 +9,18 @@ import {
 } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { Select } from '../ui/select.tsx'
+import { showUndo } from '../ui/undo-bar.tsx'
 import styles from './project-settings.module.css'
 
 const NOTE_TYPE_OPTIONS: ReadonlyArray<{
   value: MemoryNoteType
   label: string
 }> = [
-  { value: 'project', label: 'project' },
-  { value: 'feedback', label: 'feedback' },
-  { value: 'user', label: 'user' },
-  { value: 'reference', label: 'reference' },
+  { value: 'project', label: 'Project · conventions & architecture' },
+  { value: 'feedback', label: 'Feedback · corrections & preferences' },
+  { value: 'user', label: 'User · role & working style' },
+  { value: 'reference', label: 'Reference · external docs & links' },
 ]
 
 type ModalDraft = {
@@ -31,7 +31,13 @@ type ModalDraft = {
   content: string
 }
 
-export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
+export function ProjectSettingsMemory({
+  projectId,
+  onDirtyChange,
+}: {
+  projectId: string
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   const [notes, setNotes] = useState<MemoryNote[]>([])
   const [selectedKey, setSelectedKey] = useState<string | undefined>()
   const [creatingNew, setCreatingNew] = useState(false)
@@ -40,10 +46,6 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [error, setError] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState<{
-    note: MemoryNote
-    trigger: HTMLButtonElement
-  }>()
 
   const loadReqRef = useRef(0)
   const activeProjectRef = useRef(projectId)
@@ -56,6 +58,7 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
   const markDirty = () => {
     setSavedFlash(false)
     dirtyRef.current = true
+    onDirtyChange?.(true)
     editRevisionRef.current += 1
   }
 
@@ -264,24 +267,43 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
     const deletingKey = memoryNoteKey(note)
     const targetProject = activeProjectRef.current
     setError('')
+    const prevNotes = notes
+    setNotes((cur) => cur.filter((n) => memoryNoteKey(n) !== deletingKey))
+    if (
+      draftTokenRef.current === submittedToken &&
+      draftKeyRef.current === deletingKey
+    ) {
+      draftKeyRef.current = undefined
+      draftTokenRef.current += 1
+      editRevisionRef.current += 1
+      dirtyRef.current = false
+      setSelectedKey(undefined)
+      setDraft(undefined)
+    }
     try {
       await deleteMemoryNote(note.filename, note.projectId)
-      setNotes((cur) => cur.filter((n) => memoryNoteKey(n) !== deletingKey))
-      if (
-        draftTokenRef.current === submittedToken &&
-        draftKeyRef.current === deletingKey
-      ) {
-        draftKeyRef.current = undefined
-        draftTokenRef.current += 1
-        editRevisionRef.current += 1
-        dirtyRef.current = false
-        setSelectedKey(undefined)
-        setDraft(undefined)
-      }
+      showUndo({
+        message: `Deleted note “${note.name}”.`,
+        onUndo: async () => {
+          await saveMemoryNote(
+            {
+              name: note.name,
+              type: note.type,
+              description: note.description,
+              content: note.content,
+            },
+            { projectId: note.projectId, targetFilename: note.filename },
+          )
+          if (activeProjectRef.current === targetProject) {
+            await refreshNotes(targetProject)
+          }
+        },
+      })
       if (activeProjectRef.current === targetProject) {
         await refreshNotes(targetProject)
       }
     } catch (cause) {
+      setNotes(prevNotes)
       setError(errorMessage(cause))
     }
   }
@@ -381,7 +403,7 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
               >
                 <div className={styles.memEditorHead}>
                   <span className={styles.noteTitle}>
-                    {draft.targetFilename ?? 'New project note'}
+                    {draft.name.trim() || 'New project note'}
                   </span>
                   <div className={styles.rowControl}>
                     {draft.targetFilename && selectedNote ? (
@@ -390,12 +412,7 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
                         variant="ghost"
                         size="sm"
                         aria-label="Delete project memory note"
-                        onClick={(event) =>
-                          setConfirmDelete({
-                            note: selectedNote,
-                            trigger: event.currentTarget,
-                          })
-                        }
+                        onClick={() => void removeNote(selectedNote)}
                       >
                         <Trash2 size={13} aria-hidden="true" />
                       </Button>
@@ -473,20 +490,6 @@ export function ProjectSettingsMemory({ projectId }: { projectId: string }) {
           </div>
         </div>
       </div>
-
-      {confirmDelete ? (
-        <ConfirmDialog
-          title="Delete note"
-          description={`Remove “${confirmDelete.note.name}” from project memory?`}
-          trigger={confirmDelete.trigger}
-          onCancel={() => setConfirmDelete(undefined)}
-          onConfirm={() => {
-            const target = confirmDelete.note
-            setConfirmDelete(undefined)
-            void removeNote(target)
-          }}
-        />
-      ) : null}
     </div>
   )
 }

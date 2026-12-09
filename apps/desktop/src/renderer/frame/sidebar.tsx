@@ -286,7 +286,16 @@ export function Sidebar({
     if (action === 'open') onOpenStandaloneSession(session)
     else if (action === 'rename') setRenamingSession(session)
     else if (action === 'copy-title') void vela.copyMessageCode(title)
-    else if (action === 'delete') setConfirmDeleteSession({ session, trigger })
+    else if (action === 'delete') {
+      const isEmptyUnnamed = !session.task?.trim() && session.state === 'done'
+      if (isEmptyUnnamed) {
+        void deleteSession(session.sessionId).then((deleted) => {
+          if (deleted) onSessionDeleted?.(session.sessionId)
+        })
+      } else {
+        setConfirmDeleteSession({ session, trigger })
+      }
+    }
   }
 
   const handleProjectContextMenu = async (

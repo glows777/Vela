@@ -97,6 +97,7 @@ export function ProjectPage({
   useEffect(() => watchLarkProject(project), [project])
 
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
+  const creatingThreadRef = useRef(false)
   const [pendingOverrides, setPendingOverrides] = useState<{
     scope: string
     model?: string
@@ -465,6 +466,8 @@ export function ProjectPage({
               onPanel({ open: panel.open })
             }}
             onNewThread={() => {
+              if (creatingThreadRef.current) return
+              creatingThreadRef.current = true
               void createSession(project.id)
                 .then((created) => {
                   setFullViewSessionId(undefined)
@@ -473,6 +476,9 @@ export function ProjectPage({
                 .catch((cause) =>
                   reportPageError(`project:${project.id}`, cause),
                 )
+                .finally(() => {
+                  creatingThreadRef.current = false
+                })
             }}
             onToggleArchive={(sessionId, archived) => {
               void setSessionArchived(sessionId, archived).catch((cause) =>
