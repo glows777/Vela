@@ -5,7 +5,6 @@ import type {
   Project,
   Session,
   SubmitReceipt,
-  ThinkingLevel,
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import {
@@ -99,9 +98,10 @@ async function submitLarkFlow(params: {
 }
 
 type SendPayloadOptions = {
+  driver?: string
   attachments?: ComposerAttachment[]
   model?: string
-  thinkingLevel?: ThinkingLevel
+  thinkingLevel?: string
 }
 
 type SubmitActionsDeps = {
@@ -120,9 +120,10 @@ type SubmitActionsDeps = {
     projectId: string | null,
     opts?: {
       name?: string
+      driver?: string
       cwd?: string
       model?: string
-      thinkingLevel?: ThinkingLevel
+      thinkingLevel?: string
     },
   ) => Promise<Session>
   deleteSession: (
@@ -257,6 +258,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     try {
       created = await deps.createSession(projectId, {
         name: fallbackTitle.slice(0, 60),
+        ...(options?.driver ? { driver: options.driver } : {}),
         cwd,
         ...(options?.model ? { model: options.model } : {}),
         ...(options?.thinkingLevel
@@ -328,7 +330,18 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     return submitLark(
       {
         chatId: destination.id,
-        newTopic: { title: topicTitle(fallbackTitle) },
+        newTopic: {
+          title: topicTitle(fallbackTitle),
+          ...(options?.driver
+            ? {
+                engine: {
+                  driver: options.driver,
+                  model: options.model,
+                  thinkingLevel: options.thinkingLevel,
+                },
+              }
+            : {}),
+        },
         text: body,
         ...(attachments?.length ? { attachments } : {}),
       },

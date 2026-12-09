@@ -44,6 +44,8 @@ export interface ChannelInboundAttachment {
 
 /** Normalized inbound event pushed by a `ChannelAdapter` into `Runtime` `inbox_events`. */
 export interface ChannelInboundMessage {
+  /** Engine selection supplied by a host creating a new topic. */
+  topicEngine?: { driver?: string; model?: string; thinkingLevel?: string }
   channel: string
   dedupeKey: string
   externalChatId: string
@@ -144,7 +146,7 @@ export interface ChannelHostSubmitInput {
   text: string
   author: { id: string; name: string }
   sessionId?: string
-  newTopic?: { title: string }
+  newTopic?: { title: string; engine?: ChannelInboundMessage['topicEngine'] }
   /** Client correlation token persisted on the committed user message; not an idempotency key. */
   clientMessageId?: string
   attachments?: ChannelHostSubmitAttachment[]

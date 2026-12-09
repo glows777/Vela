@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Composer and Settings share an engine and model picker for Vela, Claude Code, Codex and pi. Projects can set separate Main Session and Worker Thread defaults. Pinned workspaces apply their saved choices to new sessions. Switching engines after a conversation starts opens a new Thread or Session with a bounded excerpt from the source transcript. [#727](https://github.com/glows777/Vela/issues/727)
+
 ## [0.10.2] - 2026-12-09
 
 - **Keyboard, slash commands, and context awareness**: `/approve` without arguments no longer auto-approves; selecting argument-taking slash commands inserts `/cmd ` for argument entry; slash menu resets highlight on filter change and filters commands by session/Lark context; unified `⌘I` (Inspector) and `⇧⌘I` (Threads drawer) with `Escape` support in ThreadsDrawer; `⌘N` creates contextually in the active workspace or project; `⌘K` prioritizes current-context actions and adds direct `Settings: Models`, `Settings: Lark`, and session rename/delete entries; `ApprovalCard` supports `Enter` to approve with live pending labels.

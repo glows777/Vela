@@ -1,7 +1,8 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import type { Project, ThinkingLevel } from '../../shared/bridge.ts'
+import type { Project } from '../../shared/bridge.ts'
+import { workerChoice } from '../../shared/engine.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
@@ -10,6 +11,7 @@ import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   larkGroupComposer,
@@ -26,6 +28,7 @@ import { visibleStream } from '../session/stream-state.ts'
 import { ThreadsDrawer } from '../session/threads-drawer.tsx'
 import type { Snapshot } from '../store.ts'
 import {
+  applyEngine,
   createSession,
   loadEarlierLark,
   reportPageError,
@@ -98,29 +101,10 @@ export function ProjectPage({
 
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
   const creatingThreadRef = useRef(false)
-  const [pendingOverrides, setPendingOverrides] = useState<{
-    scope: string
-    model?: string
-    thinking?: ThinkingLevel
-  }>({ scope: '' })
-  const pendingModel =
-    pendingOverrides.scope === project.id ? pendingOverrides.model : undefined
-  const pendingThinking =
-    pendingOverrides.scope === project.id
-      ? pendingOverrides.thinking
-      : undefined
-  const setPendingModel = (model: string | undefined) =>
-    setPendingOverrides((cur) => ({
-      scope: project.id,
-      model,
-      thinking: cur.scope === project.id ? cur.thinking : undefined,
-    }))
-  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
-    setPendingOverrides((cur) => ({
-      scope: project.id,
-      model: cur.scope === project.id ? cur.model : undefined,
-      thinking,
-    }))
+  const draft = useEngineDraft(
+    project.id,
+    project.channel === 'local' ? workerChoice(project) : {},
+  )
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
   const slashCommands = useMemo(
@@ -330,6 +314,9 @@ export function ProjectPage({
                 session={hubSession}
                 project={project}
                 hint={formatLoc(hubSession.location ?? projectLoc)}
+                onOpenSession={(sessionId) =>
+                  onPanel({ open: true, sessionId })
+                }
                 composerLabel="Message Vela in this project"
                 hideTitle
                 emptyState={activeThreads.length === 0 ? readyCard : undefined}
@@ -370,8 +357,8 @@ export function ProjectPage({
                         onOpenModelsSettings,
                         onOpenLarkSettings,
                         onOpenInspector,
-                        onSetPendingModel: setPendingModel,
-                        onSetPendingThinking: setPendingThinking,
+                        onSetPendingModel: draft.setModel,
+                        onSetPendingThinking: draft.setThinking,
                       })
                     }
                     renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
@@ -379,22 +366,11 @@ export function ProjectPage({
                         onAttachFiles={pickFiles}
                         slashOpen={slashOpen}
                         onToggleSlash={toggleSlash}
-                        settings={snapshot.settings}
-                        model={
-                          pendingModel ??
-                          project.defaultModel ??
-                          snapshot.settings?.model
-                        }
+                        engine={draft.value}
+                        onEngineChange={draft.set}
+                        environment={project.location?.environment}
                         modelTriggerRef={modelTriggerRef}
-                        onModelChange={setPendingModel}
-                        thinkingLevel={
-                          pendingThinking ??
-                          project.defaultThinkingLevel ??
-                          snapshot.settings?.thinkingLevel ??
-                          'medium'
-                        }
                         thinkingTriggerRef={thinkingTriggerRef}
-                        onThinkingChange={setPendingThinking}
                       />
                     )}
                     onSend={(text, attachments) =>
@@ -406,8 +382,7 @@ export function ProjectPage({
                         undefined,
                         {
                           attachments,
-                          model: pendingModel,
-                          thinkingLevel: pendingThinking,
+                          ...draft.choice,
                         },
                       )
                     }
@@ -531,6 +506,10 @@ export function ProjectPage({
               place={`project:${project.id}`}
               session={fullViewTopic}
               project={project}
+              onOpenSession={(sessionId) => {
+                setFullViewSessionId(sessionId)
+                onPanel({ open: true, sessionId })
+              }}
               onBack={() => {
                 setFullViewSessionId(undefined)
                 onPanel({ open: true, sessionId: fullViewTopic.sessionId })
@@ -681,6 +660,31 @@ export function ProjectPage({
                     onAttachFiles={pickFiles}
                     slashOpen={slashOpen}
                     onToggleSlash={toggleSlash}
+                    engine={
+                      groupSession?.engine ?? {
+                        driver: project.defaultDriver ?? 'vela',
+                        model: project.defaultModel ?? undefined,
+                        thinkingLevel:
+                          project.defaultThinkingLevel ?? undefined,
+                      }
+                    }
+                    sessionId={project.sessionId}
+                    environment={project.location?.environment}
+                    handoffLabel={
+                      groupSession?.blank === false
+                        ? 'Start new Thread with summary'
+                        : undefined
+                    }
+                    onEngineChange={async (choice) => {
+                      const target = await applyEngine(
+                        project.sessionId,
+                        choice,
+                        groupSession?.blank === false &&
+                          choice.driver !== groupSession.engine?.driver,
+                      )
+                      if (target.sessionId !== project.sessionId)
+                        onPanel({ open: true, sessionId: target.sessionId })
+                    }}
                   />
                 )}
                 onStop={

@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  Session,
-  ThinkingLevel,
-  WorkspacePreference,
-} from '../../shared/bridge.ts'
+import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
+import { workerChoice } from '../../shared/engine.ts'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   defaultHomePick,
@@ -117,27 +115,6 @@ export function Home({
   const [picked, setPicked] = useState(() =>
     snapshot.ready ? defaultHomePick(snapshot) : '',
   )
-  const [pendingOverrides, setPendingOverrides] = useState<{
-    scope: string
-    model?: string
-    thinking?: ThinkingLevel
-  }>({ scope: '' })
-  const pendingModel =
-    pendingOverrides.scope === picked ? pendingOverrides.model : undefined
-  const pendingThinking =
-    pendingOverrides.scope === picked ? pendingOverrides.thinking : undefined
-  const setPendingModel = (model: string | undefined) =>
-    setPendingOverrides((cur) => ({
-      scope: picked,
-      model,
-      thinking: cur.scope === picked ? cur.thinking : undefined,
-    }))
-  const setPendingThinking = (thinking: ThinkingLevel | undefined) =>
-    setPendingOverrides((cur) => ({
-      scope: picked,
-      model: cur.scope === picked ? cur.model : undefined,
-      thinking,
-    }))
   const picker = useRef<HTMLButtonElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
@@ -185,26 +162,17 @@ export function Home({
     [isLarkTarget],
   )
   const workspacePrefs = snapshot.settings?.workspacePreferences
-  const workspaceDefaultModel = pickedWorkspaceCwd
-    ? (workspacePrefs?.[normalizeWorkspacePath(pickedWorkspaceCwd)]
-        ?.defaultModel ?? workspacePrefs?.[pickedWorkspaceCwd]?.defaultModel)
+  const pref = pickedWorkspaceCwd
+    ? workspacePrefs?.[normalizeWorkspacePath(pickedWorkspaceCwd)]
     : undefined
-  const localDefaultModel =
-    project?.channel === 'local'
-      ? (project.defaultModel ?? undefined)
-      : workspaceDefaultModel
-  const localDefaultThinking =
-    project?.channel === 'local'
-      ? (project.defaultThinkingLevel ?? undefined)
-      : undefined
-  const effectiveModel =
-    pendingModel ?? localDefaultModel ?? snapshot.settings?.model
-  const effectiveThinking =
-    pendingThinking ??
-    localDefaultThinking ??
-    snapshot.settings?.thinkingLevel ??
-    'medium'
-
+  const defaults = project
+    ? workerChoice(project)
+    : {
+        driver: pref?.defaultDriver ?? 'vela',
+        model: pref?.defaultModel,
+        thinkingLevel: pref?.defaultThinkingLevel,
+      }
+  const draft = useEngineDraft(activePick, defaults)
   if (!snapshot.ready)
     return (
       <div className={styles.page} aria-busy="true">
@@ -413,8 +381,8 @@ export function Home({
                 onOpenPalette,
                 onOpenModelsSettings,
                 onOpenLarkSettings,
-                onSetPendingModel: setPendingModel,
-                onSetPendingThinking: setPendingThinking,
+                onSetPendingModel: draft.setModel,
+                onSetPendingThinking: draft.setThinking,
               })
             }
             renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
@@ -422,15 +390,16 @@ export function Home({
                 onAttachFiles={pickFiles}
                 slashOpen={slashOpen}
                 onToggleSlash={toggleSlash}
-                settings={snapshot.settings}
-                model={!isLarkTarget ? effectiveModel : undefined}
-                modelTriggerRef={modelTriggerRef}
-                onModelChange={!isLarkTarget ? setPendingModel : undefined}
-                thinkingLevel={!isLarkTarget ? effectiveThinking : undefined}
-                thinkingTriggerRef={thinkingTriggerRef}
-                onThinkingChange={
-                  !isLarkTarget ? setPendingThinking : undefined
+                engine={draft.value}
+                sessionId={
+                  project?.channel === 'lark'
+                    ? project.sessionId
+                    : project?.hubSessionId
                 }
+                onEngineChange={draft.set}
+                environment={project?.location?.environment}
+                modelTriggerRef={modelTriggerRef}
+                thinkingTriggerRef={thinkingTriggerRef}
               />
             )}
             onSend={(text, attachments) =>
@@ -448,8 +417,7 @@ export function Home({
                 },
                 {
                   attachments,
-                  model: !isLarkTarget ? pendingModel : undefined,
-                  thinkingLevel: !isLarkTarget ? pendingThinking : undefined,
+                  ...draft.choice,
                 },
               )
             }

@@ -96,6 +96,8 @@ export function normalizeWorkspacePreferences(
     const candidate = rawPref as {
       name?: unknown
       defaultModel?: unknown
+      defaultDriver?: unknown
+      defaultThinkingLevel?: unknown
     }
     const clean: WorkspacePreference = {}
     if (typeof candidate.name === 'string' && candidate.name.trim()) {
@@ -106,6 +108,10 @@ export function normalizeWorkspacePreferences(
       candidate.defaultModel.trim()
     ) {
       clean.defaultModel = candidate.defaultModel.trim()
+    }
+    for (const key of ['defaultDriver', 'defaultThinkingLevel'] as const) {
+      const value = candidate[key]
+      if (typeof value === 'string' && value.trim()) clean[key] = value.trim()
     }
     if (Object.keys(clean).length > 0) {
       out[key] = clean

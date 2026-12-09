@@ -263,8 +263,18 @@
   width: 210px;
 }
 
-.selectBox {
-  width: 220px;
+.engineSlots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 12px;
+  gap: 12px;
+  border-bottom: 0.5px solid var(--vela-hairline);
+}
+.engineSlots > div {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
 }
 
 .activeBadge {

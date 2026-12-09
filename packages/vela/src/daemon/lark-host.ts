@@ -203,12 +203,21 @@ export class DaemonLarkHost {
           existingProject.defaultLocation?.environment !==
             desiredLocation.environment ||
           existingProject.defaultLocation?.cwd !== desiredLocation.cwd
-        const modelChanged =
-          (existingProject.defaultModel ?? undefined) !==
-          (chat.model ?? undefined)
+        // Reapply an owner setting when the chat config changes. An unrelated reload must preserve choices made in Project Settings.
+        const synced = existing?.config?.synced as
+          | Record<string, unknown>
+          | undefined
+        const desiredModel =
+          synced && synced.model === chat.model
+            ? existingProject.defaultModel
+            : (chat.model ?? null)
+        const desiredThinking =
+          synced && synced.thinkingLevel === chat.thinkingLevel
+            ? existingProject.defaultThinkingLevel
+            : (chat.thinkingLevel ?? null)
+        const modelChanged = existingProject.defaultModel !== desiredModel
         const thinkingChanged =
-          (existingProject.defaultThinkingLevel ?? undefined) !==
-          (chat.thinkingLevel ?? undefined)
+          existingProject.defaultThinkingLevel !== desiredThinking
         const topicModelChanged =
           (existingProject.config?.topicModel ?? undefined) !==
           (chat.topicModel ?? undefined)
@@ -240,8 +249,8 @@ export class DaemonLarkHost {
             cwd,
             dataDir,
             defaultLocation: desiredLocation,
-            defaultModel: chat.model ?? null,
-            defaultThinkingLevel: chat.thinkingLevel ?? null,
+            defaultModel: desiredModel,
+            defaultThinkingLevel: desiredThinking,
             defaultTools: desiredTools,
             config: desiredProjectConfig,
           })

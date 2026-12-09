@@ -4,7 +4,6 @@ import type {
   Project,
   Session,
   SessionInspectionSummary,
-  ThinkingLevel,
 } from '../../shared/bridge.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
@@ -26,15 +25,10 @@ import {
   visibleMessages,
 } from '../format.ts'
 import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
-import { normalizeWorkspacePath } from '../frame/workspace-groups.ts'
-import {
-  inspectDesktopSession,
-  resolveDesktopApproval,
-  setDesktopSessionModel,
-  setDesktopSessionThinkingLevel,
-} from '../owner-api.ts'
+import { inspectDesktopSession, resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import {
+  applyEngine,
   deleteSession,
   dismissPageError,
   errorMessage,
@@ -147,7 +141,8 @@ export function SessionView({
   const localConnected = snapshot.connections.local?.connected !== false
 
   useEffect(() => {
-    if (lark) {
+    if (lark || (session.engine?.driver && session.engine.driver !== 'vela')) {
+      inspectSeqRef.current++
       setInspection(undefined)
       setInspectionError('')
       return
@@ -172,7 +167,13 @@ export function SessionView({
           )
         }
       })
-  }, [lark, localConnected, session.sessionId, localConfigSeq])
+  }, [
+    lark,
+    localConnected,
+    session.sessionId,
+    session.engine?.driver,
+    localConfigSeq,
+  ])
 
   const slashCommands = useMemo(
     () =>
@@ -183,37 +184,6 @@ export function SessionView({
     [inspection, lark],
   )
 
-  const workspaceDefaultModel = (() => {
-    const cwd = session.location?.cwd?.trim()
-    const prefs = snapshot.settings?.workspacePreferences
-    if (!cwd || !prefs) return undefined
-    const key = normalizeWorkspacePath(cwd)
-    return prefs[key]?.defaultModel ?? prefs[cwd]?.defaultModel
-  })()
-
-  const [optimisticConfig, setOptimisticConfig] = useState<{
-    sessionId: string
-    model?: string
-    thinking?: ThinkingLevel
-  }>({ sessionId: '' })
-  const optimisticModel =
-    optimisticConfig.sessionId === session.sessionId
-      ? optimisticConfig.model
-      : undefined
-  const optimisticThinking =
-    optimisticConfig.sessionId === session.sessionId
-      ? optimisticConfig.thinking
-      : undefined
-  const activeModel =
-    optimisticModel ??
-    inspection?.modelLabel ??
-    workspaceDefaultModel ??
-    snapshot.settings?.model
-  const activeThinking =
-    optimisticThinking ??
-    inspection?.thinkingLevel ??
-    snapshot.settings?.thinkingLevel ??
-    'medium'
   const running = session.state === 'running'
   const stopRunId = running
     ? session.runId
@@ -547,79 +517,36 @@ export function SessionView({
               slashOpen={slashOpen}
               onToggleSlash={toggleSlash}
               workspaceSelector={workspaceSelector}
-              settings={snapshot.settings}
-              model={!lark ? activeModel : undefined}
+              engine={{
+                driver: session.engine?.driver ?? 'vela',
+                model: session.engine?.model ?? inspection?.modelLabel,
+                thinkingLevel:
+                  session.engine?.thinkingLevel ?? inspection?.thinkingLevel,
+              }}
               modelTriggerRef={modelTriggerRef}
-              onModelChange={
-                !lark
-                  ? (modelRef) => {
-                      setNotice('')
-                      setOptimisticConfig((cur) => ({
-                        sessionId: session.sessionId,
-                        model: modelRef,
-                        thinking:
-                          cur.sessionId === session.sessionId
-                            ? cur.thinking
-                            : undefined,
-                      }))
-                      void setDesktopSessionModel(session.sessionId, modelRef)
-                        .then(() => {
-                          setOptimisticConfig((cur) =>
-                            cur.sessionId === session.sessionId
-                              ? { ...cur, model: undefined }
-                              : cur,
-                          )
-                          notifyConfigChanged()
-                        })
-                        .catch((cause) => {
-                          setOptimisticConfig((cur) =>
-                            cur.sessionId === session.sessionId
-                              ? { ...cur, model: undefined }
-                              : cur,
-                          )
-                          setNotice(errorMessage(cause))
-                        })
-                    }
-                  : undefined
-              }
-              thinkingLevel={!lark ? activeThinking : undefined}
-              availableThinkingLevels={inspection?.availableThinkingLevels}
               thinkingTriggerRef={thinkingTriggerRef}
-              onThinkingChange={
-                !lark
-                  ? (level: ThinkingLevel) => {
-                      setNotice('')
-                      setOptimisticConfig((cur) => ({
-                        sessionId: session.sessionId,
-                        model:
-                          cur.sessionId === session.sessionId
-                            ? cur.model
-                            : undefined,
-                        thinking: level,
-                      }))
-                      void setDesktopSessionThinkingLevel(
-                        session.sessionId,
-                        level,
-                      )
-                        .then(() => {
-                          setOptimisticConfig((cur) =>
-                            cur.sessionId === session.sessionId
-                              ? { ...cur, thinking: undefined }
-                              : cur,
-                          )
-                          notifyConfigChanged()
-                        })
-                        .catch((cause) => {
-                          setOptimisticConfig((cur) =>
-                            cur.sessionId === session.sessionId
-                              ? { ...cur, thinking: undefined }
-                              : cur,
-                          )
-                          setNotice(errorMessage(cause))
-                        })
-                    }
+              sessionId={session.sessionId}
+              environment={
+                session.location?.environment ?? project?.location?.environment
+              }
+              handoffLabel={
+                session.blank === false
+                  ? `Start new ${session.projectId ? 'Thread' : 'Session'} with summary`
                   : undefined
               }
+              onEngineChange={async (choice) => {
+                const handoff =
+                  session.blank === false &&
+                  choice.driver !== session.engine?.driver
+                const updated = await applyEngine(
+                  session.sessionId,
+                  choice,
+                  handoff,
+                )
+                if (updated.sessionId !== session.sessionId)
+                  onOpenSession?.(updated.sessionId)
+                else notifyConfigChanged()
+              }}
             />
           )}
           onStop={

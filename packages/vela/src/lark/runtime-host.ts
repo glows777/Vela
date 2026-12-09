@@ -415,6 +415,7 @@ export async function submitLarkRuntimeHostMessage(params: {
     const ingestPayload = {
       channel: 'lark',
       dedupeKey: `lark:${dedupeId}`,
+      ...(input.newTopic?.engine ? { topicEngine: input.newTopic.engine } : {}),
       externalChatId: chatId,
       kind: 'group' as const,
       ...(threadId ? { threadId } : {}),

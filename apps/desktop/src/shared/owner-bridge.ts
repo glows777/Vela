@@ -84,6 +84,8 @@ export type ProjectUsage = {
 }
 
 export type ProjectUpdatePatch = {
+  defaultDriver?: string
+  workerEngine?: import('./engine.ts').EngineChoice
   name?: string
   defaultModel?: string | null
   defaultThinkingLevel?: string | null
@@ -142,6 +144,8 @@ export type SessionInspectionSummary = {
 }
 
 export type WorkspacePreference = {
+  defaultDriver?: string
+  defaultThinkingLevel?: string
   name?: string
   defaultModel?: string
 }

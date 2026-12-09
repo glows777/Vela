@@ -80,6 +80,11 @@ const api: DesktopBridge = {
   inspectSession: (sessionId) => ask({ method: 'inspectSession', sessionId }),
   compactSession: (sessionId, instructions) =>
     ask({ method: 'compactSession', sessionId, instructions }),
+  listDrivers: () => ask({ method: 'listDrivers' }),
+  driverModels: (driver, sessionId) =>
+    ask({ method: 'driverModels', driver, sessionId }),
+  applySessionEngine: (sessionId, choice, handoff) =>
+    ask({ method: 'applySessionEngine', sessionId, choice, handoff }),
   setSessionModel: (sessionId, modelRef) =>
     ask({ method: 'setSessionModel', sessionId, modelRef }),
   setSessionThinkingLevel: (sessionId, level) =>

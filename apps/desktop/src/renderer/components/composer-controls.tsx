@@ -1,18 +1,15 @@
 import { Paperclip } from 'lucide-react'
 import type { Ref } from 'react'
-import {
-  type SettingsState,
-  THINKING_LEVELS,
-  type ThinkingLevel,
-  type WorkspacePreference,
-} from '../../shared/bridge.ts'
+import type { WorkspacePreference } from '../../shared/bridge.ts'
+import type { EngineChoice } from '../../shared/engine.ts'
 import { shortHomePath } from '../format.ts'
 import {
   type WorkspaceGroup,
   workspaceDisplayName,
 } from '../frame/workspace-groups.ts'
-import { Select, type SelectOption } from '../ui/select.tsx'
+import { Select } from '../ui/select.tsx'
 import styles from './composer-controls.module.css'
+import { EnginePicker } from './engine-picker.tsx'
 
 const QUICK_OPTION = '__quick__'
 const CHOOSE_FOLDER_OPTION = '__choose_folder__'
@@ -26,30 +23,6 @@ export type ComposerWorkspaceSelector = {
   onChooseFolder: () => void
 }
 
-function buildAvailableModelOptions(
-  settings: SettingsState | undefined,
-  currentModel?: string,
-): SelectOption<string>[] {
-  const seen = new Set<string>()
-  const opts: SelectOption<string>[] = []
-  if (settings) {
-    const activeProvider = settings.model?.split('/')[0]
-    for (const provider of settings.providers) {
-      if (!provider.credential && provider.name !== activeProvider) continue
-      for (const model of provider.models) {
-        const ref = `${provider.name}/${model.id}`
-        if (seen.has(ref)) continue
-        seen.add(ref)
-        opts.push({ value: ref, label: ref })
-      }
-    }
-  }
-  if (currentModel && !seen.has(currentModel)) {
-    opts.unshift({ value: currentModel, label: currentModel })
-  }
-  return opts
-}
-
 /**
  * Direct bottom-toolbar controls for the composer: attach files, open `/` commands,
  * optional workspace switcher, model selector, and thinking-level selector.
@@ -60,40 +33,27 @@ export function ComposerControls({
   slashOpen = false,
   onToggleSlash,
   workspaceSelector,
-  settings,
-  model,
-  onModelChange,
+  engine,
+  onEngineChange,
   modelTriggerRef,
-  thinkingLevel,
-  availableThinkingLevels,
-  onThinkingChange,
   thinkingTriggerRef,
+  environment,
+  sessionId,
+  handoffLabel,
 }: {
   onAttachFiles?: () => void
   attachDisabled?: boolean
   slashOpen?: boolean
   onToggleSlash?: () => void
   workspaceSelector?: ComposerWorkspaceSelector
-  settings?: SettingsState
-  model?: string
-  onModelChange?: (modelRef: string) => void
+  engine?: EngineChoice
+  onEngineChange?: (choice: EngineChoice) => Promise<void> | void
   modelTriggerRef?: Ref<HTMLButtonElement>
-  thinkingLevel?: string
-  availableThinkingLevels?: readonly string[]
-  onThinkingChange?: (level: ThinkingLevel) => void
   thinkingTriggerRef?: Ref<HTMLButtonElement>
+  environment?: string
+  sessionId?: string
+  handoffLabel?: string
 }) {
-  const modelOptions = onModelChange
-    ? buildAvailableModelOptions(settings, model)
-    : []
-  const thinkingOptions: SelectOption<ThinkingLevel>[] = (
-    availableThinkingLevels?.length ? availableThinkingLevels : THINKING_LEVELS
-  )
-    .filter((lvl): lvl is ThinkingLevel =>
-      (THINKING_LEVELS as readonly string[]).includes(lvl),
-    )
-    .map((lvl) => ({ value: lvl, label: lvl }))
-
   const wsDisplay = workspaceSelector
     ? workspaceSelector.activeCwd
       ? workspaceDisplayName(
@@ -169,36 +129,19 @@ export function ComposerControls({
           />
         </div>
       ) : null}
-      {onModelChange && modelOptions.length > 0 ? (
-        <div className={styles.picker}>
-          <Select
-            compact
-            dropUp
-            triggerRef={modelTriggerRef}
-            label="Model"
-            value={model ?? modelOptions[0]!.value}
-            options={modelOptions}
-            onChange={onModelChange}
-          />
-        </div>
-      ) : null}
-      {onThinkingChange && thinkingOptions.length > 0 ? (
-        <Select
+      {engine && onEngineChange && (
+        <EnginePicker
           compact
-          dropUp
-          hideDot
-          triggerRef={thinkingTriggerRef}
-          label="Thinking level"
-          displayPrefix="Thinking:"
-          value={
-            thinkingOptions.some((o) => o.value === thinkingLevel)
-              ? (thinkingLevel as ThinkingLevel)
-              : 'medium'
-          }
-          options={thinkingOptions}
-          onChange={onThinkingChange}
+          label="Engine and model"
+          value={engine}
+          sessionId={sessionId}
+          environment={environment}
+          triggerRef={modelTriggerRef}
+          thinkingRef={thinkingTriggerRef}
+          handoffLabel={handoffLabel}
+          onChange={onEngineChange}
         />
-      ) : null}
+      )}
     </div>
   )
 }

@@ -187,7 +187,7 @@
     author: { id: string; name: string; }
     chatId: string
     clientMessageId?: string | undefined
-    newTopic?: { title: string; } | undefined
+    newTopic?: { title: string; engine?: ChannelInboundMessage["topicEngine"]; } | undefined
     sessionId?: string | undefined
     text: string
   interface ChannelHostSubmitResult
@@ -224,6 +224,7 @@
     threadId?: string | undefined
     threadRootId?: string | undefined
     timestamp: string
+    topicEngine?: { driver?: string; model?: string; thinkingLevel?: string; } | undefined
     wake?: boolean | undefined
   interface ChannelIngestReceipt
     admitted: boolean

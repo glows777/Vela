@@ -7,12 +7,22 @@ import type {
   MemoryNote,
   Request,
 } from '../shared/bridge.ts'
+import type { EngineChoice } from '../shared/engine.ts'
+import {
+  applySessionEngine,
+  projectEngines,
+  workerConfig,
+} from './engine-selection.ts'
 import { loadPreferences, normalizeWorkspacePathKey } from './preferences.ts'
 import {
   listDesktopApprovals,
   resolveDesktopApproval,
 } from './runtime-approvals.ts'
-import { getLarkProjectIds, probeLocalProjectChecks } from './runtime-bridge.ts'
+import {
+  getLarkProjectIds,
+  probeLocalProjectChecks,
+  toDesktopSession,
+} from './runtime-bridge.ts'
 import {
   cloneDesktopSession,
   exportDesktopSession,
@@ -47,6 +57,9 @@ export type OwnerRequest = Extract<
       | 'updateProject'
       | 'inspectSession'
       | 'compactSession'
+      | 'listDrivers'
+      | 'driverModels'
+      | 'applySessionEngine'
       | 'setSessionModel'
       | 'setSessionThinkingLevel'
       | 'runSessionCommand'
@@ -76,6 +89,9 @@ export function isOwnerRequestMethod(method: Request['method']): boolean {
     case 'updateProject':
     case 'inspectSession':
     case 'compactSession':
+    case 'listDrivers':
+    case 'driverModels':
+    case 'applySessionEngine':
     case 'setSessionModel':
     case 'setSessionThinkingLevel':
     case 'runSessionCommand':
@@ -202,7 +218,7 @@ async function resolveAllowedRevealPath(
 export function resolveWorkspaceSessionDefaults(
   userDataDir: string,
   cwd: string | undefined,
-): { model?: string } {
+): EngineChoice {
   if (!cwd?.trim()) return {}
   const prefs = loadPreferences(userDataDir).workspacePreferences
   if (!prefs) return {}
@@ -210,6 +226,10 @@ export function resolveWorkspaceSessionDefaults(
   const match = (key ? prefs[key] : undefined) ?? prefs[cwd.trim()]
   if (!match) return {}
   return {
+    ...(match.defaultDriver ? { driver: match.defaultDriver } : {}),
+    ...(match.defaultThinkingLevel
+      ? { thinkingLevel: match.defaultThinkingLevel }
+      : {}),
     ...(match.defaultModel && match.defaultModel !== 'default'
       ? { model: match.defaultModel }
       : {}),
@@ -269,6 +289,7 @@ function toLocalProject(
       ? { checks: probeLocalProjectChecks(cwd) }
       : {}),
     ...(project.hubSessionId ? { hubSessionId: project.hubSessionId } : {}),
+    ...projectEngines(project),
     ...(project.defaultModel ? { defaultModel: project.defaultModel } : {}),
     ...(project.defaultThinkingLevel
       ? { defaultThinkingLevel: project.defaultThinkingLevel }
@@ -355,8 +376,20 @@ export async function handleDesktopOwnerRequest(
       return rt.projects.usage(runtimePid)
     }
     case 'updateProject': {
-      const project = await requireLocalProject(rt, request.projectId)
+      const runtimeId = await resolveOwnerProjectId(rt, request.projectId)
+      const lark = runtimeId !== request.projectId
       const patch = request.patch
+      if (
+        lark &&
+        (patch.name !== undefined ||
+          patch.archived !== undefined ||
+          patch.defaultEnvironment !== undefined)
+      )
+        throw Error('Lark manages the group identity and environment')
+      const project = lark
+        ? await rt.projects.get(runtimeId)
+        : await requireLocalProject(rt, runtimeId)
+      if (!project) throw Error('Unknown project')
       let trimmedName: string | undefined
       if (patch.name !== undefined) {
         trimmedName = patch.name.trim()
@@ -389,6 +422,10 @@ export async function handleDesktopOwnerRequest(
         }
       }
       const updated = await rt.projects.update(project.id, {
+        ...(patch.defaultDriver ? { defaultDriver: patch.defaultDriver } : {}),
+        ...(patch.workerEngine
+          ? { config: workerConfig(project, patch.workerEngine) }
+          : {}),
         ...(trimmedName !== undefined ? { name: trimmedName } : {}),
         ...(patch.defaultModel !== undefined
           ? { defaultModel: patch.defaultModel }
@@ -401,6 +438,30 @@ export async function handleDesktopOwnerRequest(
           : {}),
         ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
       })
+      if (patch.defaultDriver && updated.hubSessionId) {
+        const hub = await rt.sessions.get(updated.hubSessionId)
+        if (
+          hub &&
+          hub.leafMessageId === null &&
+          hub.externalSessionId === null &&
+          hub.state === 'idle'
+        ) {
+          await rt.sessions.setDriver(hub.id, patch.defaultDriver, {
+            model: updated.defaultModel,
+            thinkingLevel: updated.defaultThinkingLevel,
+          })
+        }
+      }
+      if (lark)
+        return {
+          id: request.projectId,
+          channel: 'lark',
+          sessionId: updated.hubSessionId,
+          ...projectEngines(updated),
+          defaultModel: updated.defaultModel,
+          defaultThinkingLevel: updated.defaultThinkingLevel,
+          location: updated.defaultLocation,
+        }
       return toLocalProject(updated)
     }
     case 'inspectSession':
@@ -412,6 +473,19 @@ export async function handleDesktopOwnerRequest(
         request.instructions,
       )
       return Boolean(result)
+    }
+    case 'listDrivers':
+      return rt.drivers.list()
+    case 'driverModels':
+      return rt.drivers.models(request.driver, { sessionId: request.sessionId })
+    case 'applySessionEngine': {
+      const result = await applySessionEngine(
+        rt,
+        request.sessionId,
+        request.choice,
+        request.handoff,
+      )
+      return toDesktopSession(result.record, result.ownership)
     }
     case 'setSessionModel':
       return setDesktopSessionModel(rt, request.sessionId, request.modelRef)
