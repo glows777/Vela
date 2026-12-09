@@ -294,6 +294,23 @@ test('lazy heavy imports inside owning layers pass cold-start checks', async () 
   ).toEqual([])
 })
 
+test('ACP connections require a deferred import of the v1 unstable entrypoint', async () => {
+  for (const spec of [
+    "import('@agentclientprotocol/sdk')",
+    "import { ClientApp } from '@agentclientprotocol/sdk/unstable'",
+  ]) {
+    expect(
+      (await errors({ 'packages/vela/src/driver/acp.ts': spec })).join('\n'),
+    ).toContain('deferred import')
+  }
+  expect(
+    await errors({
+      'packages/vela/src/driver/acp.ts':
+        "export const connect = () => import('@agentclientprotocol/sdk/unstable')",
+    }),
+  ).toEqual([])
+})
+
 test('light builtin cannot access an internal member through extension-api', async () => {
   expect(
     (

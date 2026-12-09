@@ -85,12 +85,6 @@ import { WorktreeManager } from './worktrees/manager.ts'
 
 export type { VelaRuntimeEngineOptions }
 
-/**
- * Agent-agnostic Runtime control plane over a single `<agentDir>/vela.db`.
- * Coordinates `Project` / `Session` / `ChannelBinding`, single-active per-session workers,
- * `inbox_events` ingress, `approvals` suspension, `outbox`, `timers`, `subscriptions`,
- * `background_jobs`, `blobs`, and direct `!` control shortcuts.
- */
 export class VelaRuntimeEngine {
   readonly db: VelaDatabase
   readonly agentDir: string
@@ -122,8 +116,6 @@ export class VelaRuntimeEngine {
   private readonly inFlightDeliveries = new Set<string>()
   private readonly activeOwners = new Set<string>()
   private transientBlobDir?: string
-  private readonly onRestartSession?: (sid: string) => Promise<void> | void
-  private readonly trySteerInboxEvent?: VelaRuntimeEngineOptions['trySteerInboxEvent']
   private nextWakeTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
 
@@ -132,8 +124,6 @@ export class VelaRuntimeEngine {
     this.agentDir = resolve(options.agentDir)
     this.logger = options.logger ?? silentLogger
     this.ignoredChannels = new Set(options.ignoredChannels ?? [])
-    this.onRestartSession = options.onRestartSession
-    this.trySteerInboxEvent = options.trySteerInboxEvent
     if (options.db.path === ':memory:') {
       this.blobs = new BlobStore(this.db, () => this.transientBlobsRoot())
     } else {
@@ -147,8 +137,13 @@ export class VelaRuntimeEngine {
       settings: options.ownerWorktreeSettings,
       trustScope: this.environments.dataDir,
     })
-    this.projects = new ProjectStore(this.db, () => this.syncWakeTimer())
-    this.sessions = new SessionStoreControl(this.db, () => this.syncWakeTimer())
+    const storeArgs = [
+      this.db,
+      () => this.syncWakeTimer(),
+      options.defaultDriver,
+    ] as const
+    this.projects = new ProjectStore(...storeArgs)
+    this.sessions = new SessionStoreControl(...storeArgs)
     this.bindings = new ChannelBindingStore(this.db)
     this.eventBus = new RuntimeEventBus(this.db)
     this.channelStatuses = createChannelStatusTracker(this.eventBus)
@@ -187,6 +182,10 @@ export class VelaRuntimeEngine {
     this.drivers.set(driver.name, driver)
   }
 
+  registeredDrivers() {
+    return this.drivers.values()
+  }
+
   getDriver(name: string): AgentDriver | undefined {
     return this.drivers.get(name)
   }
@@ -215,7 +214,7 @@ export class VelaRuntimeEngine {
         },
         trySteerSession: (sid, t, images) =>
           this.steerSession(sid, t, images, true),
-        trySteerInboxEvent: this.trySteerInboxEvent,
+        trySteerInboxEvent: this.options.trySteerInboxEvent,
       },
       this.channelStatuses,
     )
@@ -431,7 +430,7 @@ export class VelaRuntimeEngine {
       await this.stopSession(sessionId, 'Session restarted')
       assertNoLiveRun(this.db, sessionId, this.activeOwners)
       this.timers.cancelFollowupsForSession(sessionId)
-      await this.onRestartSession?.(sessionId)
+      await this.options.onRestartSession?.(sessionId)
       const resetSession = this.sessions.reset(sessionId)
       this.eventBus.append({
         sessionId,

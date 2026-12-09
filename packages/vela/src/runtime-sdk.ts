@@ -35,6 +35,8 @@ import {
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
+import { driverSessionControls } from './runtime-sdk-driver-controls.ts'
+import { createDriverCatalog } from './runtime-sdk-drivers.ts'
 import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
 import {
   checkPendingLarkOutboxDeliveries,
@@ -151,6 +153,7 @@ export function createRuntime(
     }
 
     const initial = computeConfigState()
+    let defaultDriver = initial.ownerConfig.defaultDriver ?? 'vela'
     if (
       !isEphemeral &&
       initial.ownerConfig.lark?.runInApp === false &&
@@ -202,6 +205,7 @@ export function createRuntime(
       createChild: (input, publish) => worktreeSessions.create(input, publish),
       ensureWorktreeWake: (id) => worktreeSessions.ensureWake(id),
       drivers: options.drivers,
+      defaultDriver: () => defaultDriver,
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
       trySteerInboxEvent: (sid, inboxEventId, text, images): Promise<boolean> =>
@@ -236,7 +240,7 @@ export function createRuntime(
       removeProject,
     }: ReturnType<
       typeof createWorktreeSessionControl
-    > = createWorktreeSessionControl(engine, () => velaDriver.control, logger)
+    > = createWorktreeSessionControl(engine, logger)
     const memoryRegistry = new MemoryRegistry(logger)
     const projectSettings = createProjectSettings(engine, memoryRegistry)
     const velaDriver = createVelaAgentDriver({
@@ -301,7 +305,17 @@ export function createRuntime(
       logger,
     })
     engine.registerDriver(velaDriver)
-    closeDriverSession = (sid) => velaDriver.control.closeSession(sid)
+    const driverCatalog = createDriverCatalog(
+      engine,
+      initial.ownerConfig,
+      hostEnv,
+      models,
+    )
+    closeDriverSession = async (sid) => {
+      await engine
+        .getDriver(engine.sessions.get(sid)?.driver ?? 'vela')
+        ?.control?.closeSession?.(sid)
+    }
     trySteerDriverInboxEvent = (sid, inboxEventId, text, images) =>
       velaDriver.control.steerInboxEvent(sid, inboxEventId, text, images)
 
@@ -353,6 +367,8 @@ export function createRuntime(
               updated.ownerConfig.environments,
             )
           }
+          driverCatalog.reload(updated.ownerConfig)
+          defaultDriver = updated.ownerConfig.defaultDriver ?? 'vela'
           currentWebhookConfig = {
             webhooks: updated.ownerConfig.webhooks,
             eventDefaultTarget: updated.ownerConfig.eventDefaultTarget,
@@ -445,6 +461,16 @@ export function createRuntime(
         return velaDriver.control.extensionErrors()
       },
       reloadConfig: () => reloadConfigInternal(true),
+      drivers: {
+        list: async () => {
+          await maybeRefreshConfig()
+          return driverCatalog.list()
+        },
+        models: async (id, opts) => {
+          await maybeRefreshConfig()
+          return driverCatalog.models(id, opts)
+        },
+      },
       environments: createEnvironmentSettings(engine, memoryRegistry, options),
       memory: projectSettings.memory,
       worktrees,
@@ -483,10 +509,7 @@ export function createRuntime(
           worktreeSessions.setArchived(id, archived),
         rename: async (id, name) => engine.sessions.rename(id, name),
         delete: (id, opts) => worktreeSessions.remove(id, opts?.force),
-        reset: async (id) => {
-          await velaDriver.control.closeSession(id).catch(() => {})
-          return engine.restartSession(id)
-        },
+        reset: (id) => engine.restartSession(id),
         status: async (id) => engine.sessions.status(id),
         messages: (input) => engine.listSessionMessages(input),
         configure: async (sessionId, override) => {
@@ -496,14 +519,7 @@ export function createRuntime(
           }
           await velaDriver.control.configure(sessionId, override)
         },
-        setModel: async (sessionId, modelRef) => {
-          await maybeRefreshConfig()
-          return velaDriver.control.setModel(sessionId, modelRef)
-        },
-        setThinkingLevel: async (sessionId, level) => {
-          await maybeRefreshConfig()
-          return velaDriver.control.setThinkingLevel(sessionId, level)
-        },
+        ...driverSessionControls(engine, maybeRefreshConfig),
         compact: async (sessionId, instructions) => {
           await maybeRefreshConfig()
           return velaDriver.control.compact(sessionId, instructions)
@@ -513,9 +529,6 @@ export function createRuntime(
           velaDriver.control.navigateTree(sessionId, targetId, opts),
         setLabel: (sessionId, entryId, label) =>
           velaDriver.control.setLabel(sessionId, entryId, label),
-        fork: (sessionId, entryId, opts) =>
-          velaDriver.control.fork(sessionId, entryId, opts),
-        clone: (sessionId, opts) => velaDriver.control.clone(sessionId, opts),
         inspect: async (sessionId, opts) => {
           await maybeRefreshConfig()
           return velaDriver.control.inspect(sessionId, opts)
@@ -748,6 +761,7 @@ export function createRuntime(
           }
           try {
             await reloadQueue.catch(() => {})
+            driverCatalog.dispose()
             await worktreeSessions.drain()
             await engine.dispose()
           } finally {

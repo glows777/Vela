@@ -33,6 +33,7 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.13.2",
     "@ai-sdk/anthropic": "^4.0.102",
     "@ai-sdk/openai": "^4.0.115",
     "@ai-sdk/provider": "^4.0.37",

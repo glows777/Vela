@@ -102,6 +102,7 @@ Key `VelaRuntime` namespaces and methods:
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
 | Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove,getInstructions,saveInstructions,usage}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
+| Driver discovery | `drivers.list()`, `drivers.models(id, { sessionId?, refresh? })` |
 | Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
 | Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
@@ -111,6 +112,8 @@ Key `VelaRuntime` namespaces and methods:
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
 
 `LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `ingestWebhookEvent(event, defaultTarget?)`, `getWebhookConfig()`, and `getLarkConfig()`.
+
+`drivers.list()` reports registered SDK drivers and installed launchers for `claude-code`, `codex` and `pi`. An external launcher's availability means its executable was found. The `registered` flag and capabilities describe turn support in the current runtime. Running turns requires a registered `AgentDriver`. `drivers.models()` probes available model IDs and thinking choices. Pass the session ID to use its checkout and channel credential policy. Results identify live or cached discovery. `refresh: true` requests a fresh probe. Both methods work over daemon protocol v6.
 
 ### Owner configuration and inspection
 

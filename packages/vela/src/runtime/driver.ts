@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentErrorKind } from '../shared/provider-types.ts'
+import type {
+  AgentErrorKind,
+  ModelSpec,
+  ThinkingLevel,
+} from '../shared/provider-types.ts'
 import type { RuntimeEventPayload, StreamDeltaFrame } from './events.ts'
 
 export type RunTrigger =
@@ -140,10 +144,36 @@ export interface DriverTurnResult {
   committedInTx?: boolean
 }
 
+interface DriverBranchResult {
+  cancelled: boolean
+  sessionId?: string
+  selectedText?: string
+}
+
 /** Driver-agnostic execution seam hosted by `VelaRuntimeEngine`. */
 export interface AgentDriver {
   readonly name: string
   readonly capabilities: AgentDriverCapabilities
+  readonly control?: {
+    setModel?(
+      id: string,
+      ref: string,
+    ): Promise<ModelSpec & { provider: string; ref: string }>
+    setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>
+    fork?(
+      id: string,
+      entryId: string,
+      options?: { position?: 'before' | 'at'; sessionId?: string },
+    ): Promise<DriverBranchResult>
+    clone?(
+      id: string,
+      options?: { sessionId?: string },
+    ): Promise<DriverBranchResult>
+    hasWorktreeWriter?(id: string): boolean
+    stopWorktreeWriters?(id: string): Promise<void>
+    closeSession?(id: string): Promise<void>
+    invalidateSessionResources?(id: string): void
+  }
   runTurn(request: DriverTurnRequest): Promise<DriverTurnResult>
   steer?(
     sessionId: string,

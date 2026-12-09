@@ -67,6 +67,10 @@ import type {
   UpdateProjectInput,
   UpsertChannelBindingInput,
 } from './runtime/index.ts'
+import type {
+  DriverInfo,
+  DriverModelOptions,
+} from './shared/external-drivers.ts'
 import type { VelaLimits } from './shared/limits.ts'
 import type { VelaLogger } from './shared/logger.ts'
 import type { OAuthRegistration } from './shared/oauth-registration.ts'
@@ -181,6 +185,13 @@ export interface RuntimeRecoverySummary {
  * unsubscribe functions over the daemon stream, and `logout` supports `AbortSignal`.
  */
 export interface VelaRuntime {
+  readonly drivers: {
+    list(): Promise<DriverInfo[]>
+    models(
+      id: string,
+      options?: { sessionId?: string; refresh?: boolean },
+    ): Promise<DriverModelOptions>
+  }
   readonly worktrees: {
     list(options?: {
       projectId?: string | null

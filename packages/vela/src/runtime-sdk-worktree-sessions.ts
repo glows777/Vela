@@ -7,14 +7,10 @@ import type { VelaLogger } from './shared/logger.ts'
 
 export function createWorktreeSessionControl(
   engine: VelaRuntimeEngine,
-  driver: () => {
-    hasWorktreeWriter(id: string): boolean
-    stopWorktreeWriters(id: string): Promise<void>
-    closeSession(id: string): Promise<void>
-    invalidateSessionResources(id: string): void
-  },
   logger: VelaLogger,
 ) {
+  const driverControl = (id: string) =>
+    engine.getDriver(engine.sessions.get(id)?.driver ?? 'vela')?.control
   const resolveEnv = async (sessionId: string, location: ExecutionLocation) => {
     if (location.environment === 'local')
       return createLocalExecutionEnv({ cwd: location.cwd })
@@ -30,12 +26,14 @@ export function createWorktreeSessionControl(
     engine.sessions,
     {
       admission: engine.admission,
-      busy: (id) => driver().hasWorktreeWriter(id),
+      busy: (id) => driverControl(id)?.hasWorktreeWriter?.(id) ?? false,
       stop: async (id) => {
         await engine.stopSession(id, 'Worktree removed', undefined, true)
-        await driver().stopWorktreeWriters(id)
+        await driverControl(id)?.stopWorktreeWriters?.(id)
       },
-      close: (id) => driver().closeSession(id),
+      close: async (id) => {
+        await driverControl(id)?.closeSession?.(id)
+      },
       error: (message) => logger.error(message),
       notify: (sessionId, message, level) =>
         engine.eventBus.append({
@@ -66,10 +64,13 @@ export function createWorktreeSessionControl(
       if (removed)
         for (const child of children) {
           if (options?.deleteSessions)
-            await driver()
-              .closeSession(child.id)
-              .catch(() => {})
-          else driver().invalidateSessionResources(child.id)
+            await engine
+              .getDriver(child.driver)
+              ?.control?.closeSession?.(child.id)
+          else
+            engine
+              .getDriver(child.driver)
+              ?.control?.invalidateSessionResources?.(child.id)
         }
       return removed
     },
