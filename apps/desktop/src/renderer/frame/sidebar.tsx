@@ -288,7 +288,7 @@ export function Sidebar({
     else if (action === 'copy-title') void vela.copyMessageCode(title)
     else if (action === 'delete') {
       const isEmptyUnnamed = !session.task?.trim() && session.state === 'done'
-      if (isEmptyUnnamed) {
+      if (isEmptyUnnamed || session.worktreeId) {
         void deleteSession(session.sessionId).then((deleted) => {
           if (deleted) onSessionDeleted?.(session.sessionId)
         })

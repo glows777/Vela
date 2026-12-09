@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { connectRuntime, stopDaemon, type VelaRuntime } from '@glows777/vela'
+import type { Page } from 'playwright'
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
+async function repository(cwd: string) {
+  await mkdir(cwd, { recursive: true })
+  git(cwd, 'init', '-q', '-b', 'main')
+  await writeFile(join(cwd, '.gitignore'), '.env*\n')
+  git(cwd, 'add', '.gitignore')
+  git(
+    cwd,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '-qm',
+    'Initial commit',
+  )
+}
+async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
+  const limit = Date.now() + 25000
+  while (Date.now() < limit) {
+    const value = await read()
+    if (value) return value
+    await Bun.sleep(100)
+  }
+  throw Error(`Timed out waiting for ${read}`)
+}
+
+async function parallelTopics(
+  rt: VelaRuntime,
+  agentDir: string,
+  chatId: string,
+  scenario: string,
+) {
+  const root = (await rt.bindings.list({ channel: 'lark' })).find(
+    (b) => b.externalId === chatId && !b.threadId,
+  )
+  assert(root?.projectId)
+  const project = await rt.projects.get(root.projectId)
+  assert(
+    project?.cwd && project.dataDir && project.cwd.startsWith(`${agentDir}/`),
+  )
+  await repository(project.cwd)
+  await writeFile(
+    scenario,
+    JSON.stringify({
+      responses: [
+        ...Array.from({ length: 2 }, () => ({
+          toolCalls: [
+            {
+              name: 'bash',
+              input: {
+                command: 'git branch --show-current > review.txt && sleep 2',
+              },
+            },
+          ],
+        })),
+        { hang: true },
+        { hang: true },
+      ],
+    }),
+  )
+  const opened = await Promise.all(
+    ['Review parser', 'Review renderer'].map((title) =>
+      rt.channels.submit('lark', {
+        chatId,
+        author: { id: 'reviewer', name: 'Reviewer' },
+        text: `to:vela · status:ready · ${title}`,
+        newTopic: { title },
+      }),
+    ),
+  )
+  const ids = opened.map((result) => {
+    assert(result.topic && result.sessionId)
+    return result.sessionId
+  })
+  assert.equal(new Set(ids).size, 2)
+  await until(
+    async () =>
+      (await Promise.all(ids.map((id) => rt.sessions.status(id)))).every(
+        (s) => s.activeRunId,
+      ) || undefined,
+  )
+  const trees = await rt.worktrees.list({ projectId: project.id })
+  assert.equal(trees.length, 2)
+  assert.equal(new Set(trees.map((t) => t.branch)).size, 2)
+  for (const tree of trees) {
+    assert(ids.includes(tree.sessionId!))
+    assert.equal(dirname(tree.path), join(project.dataDir, 'worktrees'))
+    assert.equal(git(tree.path, 'branch', '--show-current'), tree.branch)
+    await until(
+      async () =>
+        (
+          await readFile(join(tree.path, 'review.txt'), 'utf8').catch(() => '')
+        ).trim() === tree.branch || undefined,
+    )
+  }
+  assert.deepEqual(
+    await Promise.all(
+      trees.map(async (t) =>
+        (await readFile(join(t.path, 'review.txt'), 'utf8')).trim(),
+      ),
+    ),
+    trees.map((t) => t.branch),
+  )
+  assert.equal(git(project.cwd, 'branch', '--show-current'), 'main')
+  assert.equal(git(project.cwd, 'status', '--porcelain'), '')
+  await Promise.all(ids.map((id) => rt.stop(id, 'End acceptance fixture')))
+  console.log(
+    `Parallel Lark acceptance: two active topics, ${trees.map((t) => t.branch).join(' and ')}, clean main`,
+  )
+}
+
+export async function verifyWorktreeJourney(
+  scratch: string,
+  launch: (
+    env: Record<string, string>,
+  ) => Promise<{ page: Page; close(): Promise<void> }>,
+  themes: (page: Page, name: string) => Promise<void>,
+  send: (page: Page, label: string, text: string) => Promise<void>,
+) {
+  const dir = await mkdtemp(join(scratch, 'worktree-acceptance-'))
+  const agentDir = join(dir, 'owner'),
+    transport = join(dir, 'transport'),
+    repo = join(dir, 'Atlas'),
+    scenario = join(dir, 'model.json'),
+    chatId = 'oc_parallel'
+  await Promise.all([mkdir(agentDir), mkdir(transport), repository(repo)])
+  const fixture = resolve(
+    import.meta.dir,
+    '../../../test/fixtures/driver-turns.mjs',
+  )
+  await writeFile(
+    join(agentDir, 'config.json'),
+    JSON.stringify({
+      worktreeBasePath: join(dir, 'trees'),
+      baseRef: 'main',
+      drivers: {
+        codex: {
+          command: process.execPath,
+          args: [fixture, 'codex', join(dir, 'driver.log')],
+        },
+      },
+      lark: { chats: [chatId] },
+    }),
+  )
+  await writeFile(
+    join(transport, 'seed.json'),
+    JSON.stringify({ chats: { [chatId]: { name: 'Parallel review' } } }),
+  )
+  await writeFile(
+    scenario,
+    JSON.stringify({ responses: [{ text: 'Checkout ready.' }] }),
+  )
+  const app = await launch({
+    VELA_DIR: agentDir,
+    VELA_MODEL: `faux:${scenario}`,
+    VELA_DESKTOP_PREFERENCES_PATH: join(dir, 'preferences.json'),
+    VELA_DESKTOP_LARK: 'fake',
+    VELA_DESKTOP_LARK_DIR: transport,
+    LARK_APP_ID: 'cli_desktop_fake',
+    LARK_APP_SECRET: 'fixture-only',
+  })
+  let rt: VelaRuntime | undefined
+  try {
+    const page = app.page
+    await page.setViewportSize({ width: 1360, height: 880 })
+    await page.goto(new URL('index.html', page.url()).href)
+    const sidebar = page.getByLabel('Sidebar'),
+      dialog = page.getByRole('dialog'),
+      button = (name: string) => page.getByRole('button', { name, exact: true })
+    await sidebar
+      .getByRole('button', { name: 'Parallel review Lark' })
+      .waitFor()
+    rt = await connectRuntime({ agentDir, autoStart: false })
+    await sidebar.getByRole('button', { name: 'Add workspace' }).click()
+    await dialog.getByLabel('Folder path').fill(repo)
+    await dialog.getByRole('button', { name: 'Add workspace' }).click()
+    await button('Workspace Settings').click()
+    await button('Workspace engine and model').click()
+    await page.getByRole('radiogroup', { name: 'Engine' }).waitFor()
+    await themes(page, 'd2-workspace-defaults')
+    await page.keyboard.press('Escape')
+    await page
+      .getByRole('dialog', { name: /Atlas · Workspace Settings/ })
+      .waitFor()
+    await button('Close dialog').click()
+    await button('New session in Atlas').click()
+    const pill = button('⎇ Worktree')
+    await pill.click()
+    await pill.click()
+    assert.equal((await rt.worktrees.list()).length, 0)
+    await pill.click()
+    await themes(page, 'd2-worktree-toggle')
+    await send(page, 'Message Vela', 'Prepare checkout')
+    await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
+    await page
+      .locator('[data-role="user"]')
+      .getByText('Prepare checkout', { exact: true })
+      .waitFor()
+    assert.equal(
+      await page
+        .locator('[data-role="user"]')
+        .filter({ hasText: '[Managed worktree]' })
+        .count(),
+      0,
+    )
+    const tree = await until(
+      async () => (await rt!.worktrees.list({ projectId: null }))[0],
+    )
+    assert.equal(tree.workspaceCwd, repo)
+    await button('Engine and model').click()
+    const picker = page.getByRole('dialog', { name: 'Engine and model' })
+    await picker.getByRole('listbox', { name: 'Thinking level' }).waitFor()
+    await themes(page, 'd2-engine-picker')
+    await picker.getByText('Codex', { exact: true }).click()
+    await picker
+      .getByRole('button', { name: 'Start new Session with summary' })
+      .waitFor()
+    await themes(page, 'd2-engine-handoff')
+    await picker
+      .getByRole('button', { name: 'Start new Session with summary' })
+      .click()
+    await page
+      .locator('[data-role="assistant"]')
+      .filter({ hasText: '🌱' })
+      .last()
+      .waitFor()
+    const target = (await rt.sessions.list({ projectId: null })).find(
+      (s) => s.driver === 'codex',
+    )
+    assert(target?.worktreeId && target.worktreeId !== tree.id)
+    const transcript = await rt.sessions.messages({
+      sessionId: target.id,
+      limit: 32,
+    })
+    assert(
+      transcript.messages.some(
+        (m) =>
+          m.text.includes(tree.sessionId!) &&
+          m.text.includes('Checkout ready.'),
+      ),
+    )
+    await sidebar.getByRole('button', { name: 'New project' }).click()
+    await dialog.getByLabel('Folder path').fill(repo)
+    await dialog.getByLabel('Name').fill('Atlas project')
+    await dialog.getByRole('button', { name: 'Create project' }).click()
+    await button('Project Settings').click()
+    await button('Worker Threads engine and model').waitFor()
+    await themes(page, 'd2-project-slots')
+    await button('Close dialog').click()
+    await dialog.waitFor({ state: 'hidden' })
+    const panel = page.getByRole('complementary', { name: 'Threads' })
+    if (await button('Show threads').isVisible())
+      await button('Show threads').click()
+    await panel.waitFor()
+    await panel.getByRole('button', { name: 'New thread' }).click()
+    const local = await until(async () =>
+      (await rt!.worktrees.list()).find((t) => t.projectId),
+    )
+    git(
+      local.path,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'Pending integration',
+    )
+    await writeFile(join(local.path, 'review.txt'), 'draft')
+    await writeFile(join(local.path, '.env.local'), 'fixture only')
+    await rt.subscriptions.create({
+      projectId: local.projectId,
+      sessionId: local.sessionId!,
+      source: 'github',
+      eventKey: 'github:fixture/atlas#pr/27',
+    })
+    await panel
+      .getByText(/Dirty.*PR #27/)
+      .first()
+      .waitFor({ timeout: 30000 })
+    await themes(page, 'd2-thread-detail')
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
+    const row = panel.getByRole('button').filter({ hasText: local.branch })
+    await row.waitFor()
+    await themes(page, 'd2-thread-list')
+    await row.click()
+    await panel.getByRole('button', { name: 'Resolve thread' }).click()
+    await dialog.getByText('.env.local', { exact: true }).waitFor()
+    assert(
+      await dialog.getByRole('button', { name: 'Resolve thread' }).isDisabled(),
+    )
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await panel.getByRole('button', { name: 'Delete session' }).click()
+    await dialog.getByText('.env.local', { exact: true }).waitFor()
+    await dialog.getByText('review.txt', { exact: true }).waitFor()
+    await dialog.getByText(/commits outside main/).waitFor()
+    await themes(page, 'd2-delete-risk')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    assert.equal(
+      await readFile(join(local.path, 'review.txt'), 'utf8'),
+      'draft',
+    )
+    await parallelTopics(rt, agentDir, chatId, scenario)
+  } finally {
+    await rt?.dispose()
+    await app.close()
+    await stopDaemon({ agentDir }).catch(() => {})
+  }
+}

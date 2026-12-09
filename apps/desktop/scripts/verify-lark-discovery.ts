@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stopDaemon } from '@glows777/vela'
 import type { Page } from 'playwright'
+import { verifyWorktreeJourney } from './verify-worktrees.ts'
 
 // A bridge read is asynchronous. Playwright's DOM predicate checks the returned
 // promise for truthiness, so poll the value after the IPC reply instead.
@@ -441,4 +442,5 @@ export async function verifyLarkDiscovery(
     await app.close()
     await stopDaemon({ agentDir: dir }).catch(() => {})
   }
+  await verifyWorktreeJourney(scratch, launch, themes, send)
 }

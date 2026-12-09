@@ -30,6 +30,15 @@ async function getLarkContext(rt: VelaRuntime) {
 
 export type LarkContext = Awaited<ReturnType<typeof getLarkContext>>
 
+export async function standaloneWorkspace(
+  rt: VelaRuntime,
+  record: SessionRecord,
+) {
+  if (record.projectId || !record.worktreeId) return undefined
+  const tree = await rt.worktrees.get(record.worktreeId)
+  return tree?.workspaceCwd ?? tree?.repoRoot
+}
+
 export async function buildDesktopSession(
   recordOrId: SessionRecord | string,
   context: LarkContext | undefined,
@@ -43,12 +52,14 @@ export async function buildDesktopSession(
       : recordOrId
   if (!record) return undefined
   const ctx = context ?? (await getLarkContext(rt))
+  const workspaceCwd = await standaloneWorkspace(rt, record)
   const ownership = resolveSessionOwnership(
     record,
     ctx.bindings,
     ctx.larkProjectIds,
     ctx.projectsById,
     pinnedWorkspaces,
+    workspaceCwd,
   )
   if (!ownership) return undefined
   const isArchivedLocalThread =
@@ -90,17 +101,20 @@ export async function buildDesktopSession(
     hasActivity = (firstMsg?.messages.length ?? 0) > 0
   }
   return {
-    session: toDesktopSession(
-      record,
-      ownership,
-      status,
-      fallbackTask,
-      lastRunSummary,
-      waitingRunId,
-      waitingApproval?.summary,
-      hasActivity,
-      waitingApproval ? toPendingApproval(waitingApproval) : undefined,
-    ),
+    session: {
+      workspaceCwd,
+      ...toDesktopSession(
+        record,
+        ownership,
+        status,
+        fallbackTask,
+        lastRunSummary,
+        waitingRunId,
+        waitingApproval?.summary,
+        hasActivity,
+        waitingApproval ? toPendingApproval(waitingApproval) : undefined,
+      ),
+    },
     chatId: ownership.chatId,
     channel: ownership.channel,
     isUnusedLarkHub:
@@ -128,6 +142,7 @@ export async function resolveSessionOwnershipFresh(
     ctx.larkProjectIds,
     ctx.projectsById,
     pinnedWorkspaces,
+    await standaloneWorkspace(rt, record),
   )
 }
 
@@ -174,7 +189,7 @@ export async function listDesktopSessions(
         ctx.bindings,
         ctx.larkProjectIds,
         ctx.projectsById,
-        pinnedWorkspaces,
+        record.worktreeId ? undefined : pinnedWorkspaces,
       )
       if (ownership?.channel !== 'local') return false
       if (!chatId) return true

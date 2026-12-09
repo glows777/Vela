@@ -6,6 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- A standalone worktree record exposes its original `workspaceCwd` so clients can group the session under its pinned directory after first send and restore. [#727](https://github.com/glows777/Vela/issues/727)
 - Project workers can inherit their own engine, model and thinking level. SDK and daemon clients can change a blank session’s engine, attach a standalone worktree on first send, and preview changes at risk before checkout removal. [#727](https://github.com/glows777/Vela/issues/727)
 - SDK and daemon clients can run Claude Code and Codex through their official ACP adapters and pi through native RPC. External sessions stream replies, accept steering and cancellation, and resume from a saved native session. Clients can query model and thinking choices, change ACP modes, fork or clone pi sessions, and select an owner default driver. [#726](https://github.com/glows777/Vela/issues/726)
 - External project hubs can start workers on another driver and choose their model and worktree. Hubs and workers receive role-scoped Runtime Control tools through MCP. [#726](https://github.com/glows777/Vela/issues/726)

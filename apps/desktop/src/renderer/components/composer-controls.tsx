@@ -1,5 +1,5 @@
 import { Paperclip } from 'lucide-react'
-import type { Ref } from 'react'
+import type { ReactNode, Ref } from 'react'
 import type { WorkspacePreference } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
 import { shortHomePath } from '../format.ts'
@@ -33,6 +33,7 @@ export function ComposerControls({
   slashOpen = false,
   onToggleSlash,
   workspaceSelector,
+  worktreeControl,
   engine,
   onEngineChange,
   modelTriggerRef,
@@ -46,6 +47,7 @@ export function ComposerControls({
   slashOpen?: boolean
   onToggleSlash?: () => void
   workspaceSelector?: ComposerWorkspaceSelector
+  worktreeControl?: ReactNode
   engine?: EngineChoice
   onEngineChange?: (choice: EngineChoice) => Promise<void> | void
   modelTriggerRef?: Ref<HTMLButtonElement>
@@ -129,6 +131,7 @@ export function ComposerControls({
           />
         </div>
       ) : null}
+      {worktreeControl}
       {engine && onEngineChange && (
         <EnginePicker
           compact

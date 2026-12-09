@@ -46,6 +46,10 @@ export function buildRuntimePromptSections(options: {
       } else if (has('session_forward')) {
         parts.push('Forward follow-ups to child sessions with session_forward.')
       }
+      if (has('session_start'))
+        parts.push(
+          'Independent repository tasks can run concurrently. Start each in its own worker with worktree: true, and keep the hub checkout on its base branch.',
+        )
       const inspectTools = ['session_list', 'session_read'].filter(has)
       if (inspectTools.length > 0) {
         parts.push(
@@ -54,7 +58,10 @@ export function buildRuntimePromptSections(options: {
       }
       sections.projectSession = parts.join(' ')
     } else if (options.kind === 'topic' || options.kind === 'work') {
-      const parts = [CHILD_BASE]
+      const parts = [
+        CHILD_BASE,
+        'For repository work in a managed worktree, make changes and run tests in the assigned checkout. Other workers may be editing their own branches concurrently.',
+      ]
       if (has('wait_for_input')) {
         parts.push(
           'When you need a decision from the user, call wait_for_input with the question and include options when there are meaningful choices. Ask one clear question in your reply and end the run.',

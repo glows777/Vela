@@ -127,7 +127,7 @@ export function EnginePicker({
       : driver === 'vela'
         ? THINKING_LEVELS
         : [])
-  const handoff = handoffLabel && driver !== current
+  const handoff = driver !== current ? handoffLabel : undefined
   return (
     <>
       <span className={styles.triggerGroup}>

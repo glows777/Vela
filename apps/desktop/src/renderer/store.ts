@@ -11,6 +11,7 @@ import type {
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
+import { confirmCheckout } from './session/checkout-confirmation.ts'
 import { applyStreamEvent } from './session/stream-state.ts'
 import {
   clearLarkCursors,
@@ -145,7 +146,15 @@ function replaceMessages(
 
 function mergeSessions(sessions: Session[]) {
   const merged = { ...snapshot.sessions }
-  for (const session of sessions) merged[session.sessionId] = session
+  for (const session of sessions) {
+    const previous = merged[session.sessionId]
+    merged[session.sessionId] =
+      session.worktreeId &&
+      session.worktreeId === previous?.worktreeId &&
+      !session.workspaceCwd
+        ? { ...session, workspaceCwd: previous.workspaceCwd }
+        : session
+  }
   publish({
     sessions: merged,
     ...reconcileFailures(sessions, snapshot.failures, snapshot.hidden),
@@ -514,6 +523,8 @@ export async function setSessionArchived(
   archived: boolean,
 ): Promise<Session | undefined> {
   const prev = snapshot.sessions[sessionId]
+  if (prev?.worktreeId && archived && !(await confirmCheckout(prev, 'Resolve')))
+    return prev
   if (prev) {
     mergeSessions([{ ...prev, archived }])
   }
@@ -531,6 +542,11 @@ export async function deleteSession(
   sessionId: string,
   report = pageError(),
 ): Promise<boolean> {
+  const target = snapshot.sessions[sessionId]
+  const confirmed = target?.worktreeId
+    ? await confirmCheckout(target, 'Delete')
+    : undefined
+  if (target?.worktreeId && !confirmed) return false
   const prevSessions = snapshot.sessions
   const prevMessages = snapshot.messages
   const hadSession = Boolean(prevSessions[sessionId])
@@ -538,7 +554,10 @@ export async function deleteSession(
     publish(deleteSessionSnapshotState(snapshot, sessionId))
   }
   try {
-    const deleted = await vela.deleteSession({ sessionId })
+    const deleted = await vela.deleteSession({
+      sessionId,
+      ...(confirmed ? { confirmed } : {}),
+    })
     if (deleted) {
       clearLocalSessionState(sessionId)
       publish(deleteSessionSnapshotState(snapshot, sessionId))
