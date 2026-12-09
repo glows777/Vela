@@ -7,6 +7,7 @@ import {
   type ExecutionLocation,
   type InternalExecutionEnv,
 } from '../../shared/execution.ts'
+import { requireBlankSession } from '../blank-session.ts'
 import type { CreateSessionInput, SessionStoreControl } from '../domain.ts'
 import { assertSafePathSegment, isOwnerLive } from '../driver.ts'
 import { externalDriverLocation } from '../external-driver-location.ts'
@@ -394,7 +395,68 @@ export class WorktreeSessions {
       : undefined
   }
 
-  readonly create: CreateChildSession = async (input, publish) => {
+  async firstPrompt<T extends { inserted: boolean }>(
+    id: string,
+    submit: () => T,
+    invalidate: () => void,
+  ) {
+    const session = this.store.get(id)
+    if (
+      !session ||
+      session.projectId ||
+      !session.location ||
+      session.kind === 'hub'
+    )
+      throw Error('A standalone workspace session is required')
+    if (session.worktreeId) return submit()
+    requireBlankSession(this.db, session)
+    this.assertIdle(id)
+    return this.allocate(
+      {
+        id,
+        location: session.location,
+        driver: session.driver,
+        name: session.name,
+        worktree: true,
+      },
+      (prepared, tree) =>
+        this.db.transaction(() => {
+          const current = requireBlankSession(this.db, this.store.get(id))
+          if (
+            !tree ||
+            current.worktreeId ||
+            current.projectId ||
+            current.driver !== session.driver ||
+            current.location?.cwd !== session.location?.cwd ||
+            current.location?.environment !== session.location?.environment
+          )
+            throw Error('Session workspace changed before first send')
+          this.assertIdle(id)
+          this.db.run(
+            'UPDATE sessions SET worktree_id=?,location_json=?,updated_at=? WHERE id=?',
+            tree,
+            JSON.stringify(prepared.location),
+            new Date().toISOString(),
+            id,
+          )
+          this.db.afterCommit(invalidate)
+          const result = submit()
+          if (!result.inserted)
+            throw Error('First prompt was already submitted')
+          return result
+        }),
+      true,
+    )
+  }
+
+  readonly create: CreateChildSession = (input, publish) =>
+    this.allocate(input, publish, false)
+
+  private async allocate<T>(
+    input: CreateSessionInput,
+    publish: (prepared: CreateSessionInput, worktreeId?: string) => T,
+    attachExisting: boolean,
+  ) {
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean')
       throw Error('worktree must be a boolean')
     if (
@@ -408,7 +470,8 @@ export class WorktreeSessions {
       return publish(input)
     const id = input.id ?? randomUUID()
     assertSafePathSegment(id, 'sessionId')
-    if (this.store.get(id)) throw Error(`Session ${id} already exists`)
+    if (!attachExisting && this.store.get(id))
+      throw Error(`Session ${id} already exists`)
     const location =
       input.location ??
       (input.projectId ? projectWorkspace(this.db, input.projectId) : undefined)
@@ -417,14 +480,7 @@ export class WorktreeSessions {
         throw Error('A workspace location is required for a worktree')
       return publish(input)
     }
-    const driver =
-      input.driver ??
-      (input.projectId &&
-        this.db.get<{ default_driver: string }>(
-          'SELECT default_driver FROM projects WHERE id=?',
-          input.projectId,
-        )?.default_driver) ??
-      this.store.ownerDriver()
+    const { driver } = this.store.defaults(input)
     externalDriverLocation(this.db, driver, input.projectId, location)
     const env = await this.resolveEnv(id, location)
     if (!(await inRepository(env))) {

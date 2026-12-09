@@ -13,11 +13,14 @@ import {
   git,
   localBranchExists,
   mainCheckout,
+  runGit,
 } from './git-ops.ts'
 import { hydrateCheckout } from './hydrate.ts'
 import { checkoutAdmin } from './identity.ts'
 import { WorktreeLifecycle } from './lifecycle.ts'
 import { changedPaths } from './preflight.ts'
+import { privateChanges } from './private-changes.ts'
+import type { WorktreeStatus } from './types.ts'
 import { WorktreeWatches } from './watch.ts'
 
 interface CreateOptions {
@@ -76,6 +79,32 @@ export class WorktreeManager {
       row.path,
       row.meta_json ? (JSON.parse(row.meta_json).registeredLinks ?? []) : [],
     )
+  }
+
+  async preview(
+    id: string,
+    env: ExecutionEnv,
+    environment: string,
+  ): Promise<WorktreeStatus> {
+    const row = this.lifecycle.row(id)
+    const dirty = await this.status(id, env, environment)
+    const roots = JSON.parse(row.meta_json ?? '{}').privateRoots ?? []
+    const atRiskLocalFiles = await privateChanges(
+      env,
+      row.repo_root,
+      row.path,
+      roots,
+    )
+    // Read local ancestry only. W1 does fresh remote/squash verification before branch removal.
+    const merge = await runGit(env, row.path, [
+      'merge-base',
+      '--is-ancestor',
+      'HEAD',
+      row.base_ref,
+    ])
+    const mergeState =
+      merge.code === 0 ? 'merged' : merge.code === 1 ? 'unmerged' : 'unknown'
+    return { changedPaths: dirty, atRiskLocalFiles, mergeState }
   }
 
   async create(options: CreateOptions) {

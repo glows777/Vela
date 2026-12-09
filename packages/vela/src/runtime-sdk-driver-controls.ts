@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { requireBlankSession } from './runtime/blank-session.ts'
 import type { AgentDriver } from './runtime/driver.ts'
 import { externalDriverLocation } from './runtime/external-driver-location.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
@@ -11,7 +13,7 @@ type SessionControls = Pick<
 export function driverSessionControls(
   engine: VelaRuntimeEngine,
   refresh: () => Promise<void>,
-): SessionControls {
+): SessionControls & Pick<VelaRuntime['sessions'], 'setDriver'> {
   const method = <K extends keyof SessionControls>(id: string, name: K) => {
     const session = engine.sessions.get(id)
     if (!session) throw Error(`Session ${id} not found`)
@@ -30,6 +32,41 @@ export function driverSessionControls(
     >
   }
   return {
+    async setDriver(id, driver, options = {}) {
+      const text = z.string().trim().min(1)
+      const choice = z
+        .object({ model: text.optional(), thinkingLevel: text.optional() })
+        .strict()
+        .parse(options)
+      if (!engine.getDriver(driver)) throw Error(`Unknown driver ${driver}`)
+      return engine.db.transaction(() => {
+        const session = requireBlankSession(engine.db, engine.sessions.get(id))
+        externalDriverLocation(
+          engine.db,
+          driver,
+          session.projectId,
+          session.location,
+        )
+        const previous = engine.getDriver(session.driver)?.control
+        if (
+          engine.isSessionBusy(id) ||
+          engine.admission.isPreparingFirstPrompt(id) ||
+          previous?.hasWorktreeWriter?.(id)
+        )
+          throw Error('Session is busy')
+        const same = session.driver === driver
+        engine.db.run(
+          'UPDATE sessions SET driver=?,model=?,thinking_level=?,updated_at=? WHERE id=?',
+          driver,
+          choice.model ?? (same ? session.model : null),
+          choice.thinkingLevel ?? (same ? session.thinkingLevel : null),
+          new Date().toISOString(),
+          id,
+        )
+        engine.db.afterCommit(() => previous?.invalidateSessionResources?.(id))
+        return engine.sessions.get(id)!
+      })
+    },
     async setModel(id, ref) {
       await refresh()
       return method(id, 'setModel')(id, ref)

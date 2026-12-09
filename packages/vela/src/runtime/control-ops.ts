@@ -142,6 +142,7 @@ export async function startProjectSession(
     title: string
     driver?: string
     model?: string
+    thinkingLevel?: string
     worktree?: boolean
     brief: string
     replyToMessageId?: string
@@ -212,6 +213,7 @@ export async function startProjectSession(
       name: title,
       driver: input.driver,
       model: input.model,
+      thinkingLevel: input.thinkingLevel,
       parentSessionId: caller.id,
       worktree: input.worktree,
     }

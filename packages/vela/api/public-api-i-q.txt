@@ -1,0 +1,322 @@
+# @glows777/vela
+
+  interface ImageContent
+    data: string
+    mimeType: string
+    providerOptions?: ProviderOptions | undefined
+    type: "image"
+  interface LarkCard
+    body: { elements: { tag: "markdown" | "column_set"; content?: string; columns?: { tag: "column"; width: "weighted"; weight: number; elements: { tag: "button"; text: { tag: "plain_text"; content: string; }; type: "primary" | "default" | "danger"; behaviors: { type: "callback"; value: { action: string; token: string; choice?: string; }; }[]; }[]; }[]; }[]; }
+    config?: { update_multi: true; } | undefined
+    header: { title: { tag: "plain_text"; content: string; }; }
+    schema: "2.0"
+  interface LarkCardAction
+    action?: { value?: unknown; } | undefined
+    context?: { open_chat_id?: string; open_message_id?: string; } | undefined
+    operator?: { open_id?: string; name?: string; } | undefined
+  interface LarkCardResponse
+    toast: { type: "success" | "info"; content: string; }
+  class LarkChannelAdapter
+    announce: (input: ChannelAnnouncementInput) => Promise<ChannelAnnouncementResult | undefined>
+    deliver: (message: ChannelOutboundMessage) => Promise<ChannelDeliveryResult>
+    fetchAttachment: (ref: string, signal?: AbortSignal) => Promise<Uint8Array>
+    getTools: (binding: ChannelBinding) => readonly ChannelToolSpec[]
+    listChats: () => Promise<ChannelChatInfo[]>
+    listMessages: (input: { sessionId: string; externalChatId: string; threadId?: string | null; kind: "group" | "direct"; cursor?: string; limit?: number; }) => Promise<RuntimeMessagePage>
+    onDeliverySettled: (info: { outboxId: string; runId?: string; kind: string; status: "sent" | "failed"; }) => void
+    readonly description: "Lark bot message channel (long-connection mode)"
+    readonly name: "lark"
+    readonly timezone?: string | undefined
+    start: (ctx: ChannelAdapterContext) => Promise<void>
+    status: () => ChannelConnectionState
+    stop: () => Promise<void>
+    submitFromHost: (input: ChannelHostSubmitInput) => Promise<ChannelHostSubmitResult>
+  interface LarkChannelAdapterOptions
+    appId?: string | undefined
+    appSecret?: string | undefined
+    chats?: unknown
+    hostEnv?: Record<string, string | undefined> | undefined
+    logger?: VelaLogger | undefined
+    owners?: string | readonly string[] | undefined
+    timezone?: unknown
+    transport?: LarkTransport | undefined
+  const larkConfig: ExtensionConfigDefinition
+  interface LarkHistoryMessage
+    body?: { content?: string; } | undefined
+    create_time?: string | undefined
+    deleted?: boolean | undefined
+    mentions?: { key: string; }[] | undefined
+    message_id?: string | undefined
+    msg_type?: string | undefined
+    sender?: { id?: string; sender_type?: string; } | undefined
+  interface LarkMessageEvent
+    message: { message_id?: string; root_id?: string; thread_id?: string; create_time?: string; chat_id: string; chat_type?: string; message_type: string; content: string; mentions?: { key: string; id?: { open_id?: string; }; }[]; }
+    sender: { sender_id?: { open_id?: string; }; sender_type: string; }
+  interface LarkSentMessage
+    createTime: string
+    messageId: string
+  interface LarkTransport
+    addReaction: (messageId: string, emoji: "OnIt" | "DONE" | "CrossMark") => Promise<string>
+    forward: (messageId: string, threadId: string, uuid?: string) => Promise<LarkSentMessage>
+    getBotId: () => Promise<string>
+    getResource: (messageId: string, key: string, type: "image" | "file") => Promise<Readable>
+    getSenderName: (openId: string) => Promise<string | undefined>
+    listMessages: (chatId: string, options: { before?: string; limit: number; }) => Promise<LarkHistoryMessage[]>
+    listTopicMessages: (threadId: string, pageToken?: string) => Promise<{ items: LarkHistoryMessage[]; pageToken?: string; }>
+    patchCard: (messageId: string, card: LarkCard) => Promise<void>
+    removeReaction: (messageId: string, reactionId: string) => Promise<void>
+    reply: (messageId: string, text: string, uuid?: string) => Promise<LarkSentMessage>
+    searchMessages: (chatId: string, options: { startTime: string; endTime: string; limit: number; pageToken?: string; }) => Promise<{ items: LarkHistoryMessage[]; pageToken?: string; }>
+    send: (chatId: string, text: string, uuid?: string) => Promise<void | LarkSentMessage>
+    sendCard: (chatId: string, card: LarkCard, replyToId?: string, uuid?: string, replyInThread?: boolean) => Promise<string>
+    sendFile?: ((chatId: string, file: { kind: "image" | "file"; name: string; bytes: Uint8Array; }, options?: { replyToId?: string; replyInThread?: boolean; uuid?: string; }) => Promise<LarkSentMessage>) | undefined
+    start: (onMessage: (event: LarkMessageEvent) => void, onAction: (event: LarkCardAction) => LarkCardResponse) => Promise<void>
+    startTopic: (messageId: string, title: string, uuid?: string) => Promise<LarkSentMessage & { rootId: string; threadId: string; }>
+    stop: () => void
+  interface LineScan
+    end: number
+    firstLineBytes: number
+    firstLineEnd: number
+    lastLineStart: number
+    newlines: number
+    selectedBytes: number
+    start: number
+  function loadConfig: (options?: LoadConfigOptions) => VelaConfig
+  interface LoadConfigOptions
+    agentDir?: string | undefined
+    builtins?: readonly string[] | undefined
+    cwd?: string | undefined
+    defaultOffBuiltins?: readonly string[] | undefined
+    env?: Record<string, string | undefined> | undefined
+    extensionConfigs?: readonly ExtensionConfigDefinition[] | undefined
+    homeDir?: string | undefined
+    trusted?: boolean | undefined
+  function loadModels: (options: { agentDir: string; env?: Env; providers?: Record<string, ProviderConfig>; overrides?: Record<string, ProviderConfig>; }) => Record<string, ProviderDefinition>
+  interface LocalVelaRuntime
+    dispose: () => Promise<void>
+    extensionErrors: () => Promise<string[]>
+    getLarkConfig: () => { lark?: Record<string, unknown>; larkError?: string; disabledByExtension?: boolean; }
+    getWebhookConfig: () => { webhooks?: Record<string, unknown>; eventDefaultTarget?: { channel: string; chatId: string; }; }
+    ingestWebhookEvent: (event: RuntimeWebhookEvent, defaultTarget?: { channel: string; chatId: string; }) => Promise<{ matchedSessionIds: string[]; defaultTargetSessionId?: string; enqueuedCount: number; }>
+    login: (provider: string, method: "oauth" | "api_key", interaction: AuthInteraction, options?: LoginOptions) => Promise<void>
+    loginProviders: () => Promise<LoginProvider[]>
+    logout: (provider: string, options?: LogoutOptions) => Promise<LogoutResult>
+    models: (options?: { all?: boolean; channel?: string; env?: Record<string, string | undefined>; }) => Promise<ModelInfo[]>
+    prompt: (sessionId: string, input: RuntimePromptInput) => Promise<{ eventId: string; inserted: boolean; }>
+    readonly agentDir: string
+    readonly approvals: { list(sessionId?: string): Promise<ApprovalRecord[]>; resolve(input: { approvalId: string; decision: "approved" | "denied" | "cancelled"; optionId?: string; reason?: string; decidedBy?: string; }): Promise<{ approval: ApprovalRecord; shouldWake: boolean; }>; }
+    readonly bindings: { list(filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }): Promise<ChannelBinding[]>; get(id: string): Promise<ChannelBinding | undefined>; upsert(input: UpsertChannelBindingInput): Promise<ChannelBinding>; setEnabled(id: string, enabled: boolean): Promise<ChannelBinding | undefined>; remove(id: string): Promise<boolean>; }
+    readonly blobs: { get(id: string): Promise<BlobRecord | undefined>; list(sessionId: string, direction?: BlobDirection): Promise<BlobRecord[]>; read(id: string): Promise<Uint8Array>; storeInbound(input: { id?: string; sessionId?: string | null; projectId?: string | null; messageId?: string | null; filename: string; mimeType?: string; bytes?: Uint8Array; hostPath?: string; }): Promise<BlobRecord>; }
+    readonly channels: { list(): Promise<ChannelStatusInfo[]>; setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>; chats(channel: string): Promise<ChannelChatInfo[]>; submit(channel: string, input: ChannelHostSubmitInput): Promise<ChannelHostSubmitResult>; subscribe(listener: ChannelRuntimeEventListener): () => void; }
+    readonly drivers: { list(): Promise<DriverInfo[]>; models(id: string, options?: { sessionId?: string; refresh?: boolean; }): Promise<DriverModelOptions>; }
+    readonly environments: { list(): Promise<OwnerEnvironment[]>; save(name: string, definition: OwnerEnvironmentInput, options?: { force?: boolean; }): Promise<void>; delete(name: string): Promise<void>; restart(name: string, options?: { force?: boolean; }): Promise<void>; catalog(): Promise<HostAssetCatalog>; }
+    readonly events: { list(options?: { sessionId?: string; projectId?: string; afterSeq?: number; limit?: number; }): Promise<RuntimeEvent[]>; bufferedDeltas(sessionId: string, afterSeq?: number): Promise<StreamDeltaEvent[]>; subscribe(listener: RuntimeEventListener): () => void; subscribeDeltas(listener: StreamDeltaListener): () => void; }
+    readonly jobs: { list(sessionId?: string): Promise<BackgroundTask[]>; stop(sessionId: string, jobId: string): Promise<BackgroundSnapshot>; promoteForeground(sessionId: string, toolCallId?: string): Promise<string[]>; }
+    readonly memory: { list(projectId?: string | null): Promise<MemoryEntry[]>; get(filename: string, projectId?: string | null): Promise<MemoryEntry | null>; save(entry: Pick<MemoryEntry, "name" | "type" | "description" | "content" | "sources">, options?: { projectId?: string | null; targetFilename?: string; }): Promise<string>; delete(filename: string, projectId?: string | null): Promise<boolean>; lint(projectId?: string | null): Promise<MemoryReport[]>; }
+    readonly oauthRegistrations: { get(provider: string): Promise<OAuthRegistration | undefined>; set(provider: string, registration: OAuthRegistration): Promise<void>; delete(provider: string): Promise<boolean>; }
+    readonly projects: { getInstructions(id: string): Promise<ProjectInstructions>; saveInstructions(id: string, content: string): Promise<ProjectInstructions>; usage(id: string): Promise<ProjectUsage>; list(options?: { includeArchived?: boolean; }): Promise<ProjectRecord[]>; get(id: string): Promise<ProjectRecord | undefined>; ensureHub(id: string): Promise<ProjectRecord | undefined>; getByCwd(cwd: string): Promise<ProjectRecord | undefined>; create(input: CreateProjectInput): Promise<ProjectRecord>; update(id: string, patch: UpdateProjectInput): Promise<ProjectRecord>; remove(id: string, options?: { deleteSessions?: boolean; }): Promise<boolean>; }
+    readonly sessions: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<SessionRecord[]>; listSummaries(options?: RuntimeSummaryListOptions): Promise<RuntimeSummary[]>; get(id: string): Promise<SessionRecord | undefined>; create(input?: CreateSessionInput): Promise<SessionRecord>; setArchived(id: string, archived: boolean): Promise<SessionRecord>; rename(id: string, name: string | null): Promise<SessionRecord>; delete(id: string, options?: { force?: boolean; }): Promise<boolean>; reset(id: string): Promise<SessionRecord>; status(id: string): Promise<SessionStatusInfo>; messages(input: { sessionId: string; cursor?: string; limit?: number; }): Promise<RuntimeMessagePage>; configure(sessionId: string, override: RuntimeSessionOverride): Promise<void>; setDriver(sessionId: string, driver: string, options?: { model?: string; thinkingLevel?: string; }): Promise<SessionRecord>; setModel(sessionId: string, modelRef: string): Promise<ModelInfo>; setMode(sessionId: string, mode: string): Promise<string>; setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<ThinkingLevel>; compact(sessionId: string, instructions?: string): Promise<CompactionResult | undefined>; tree(sessionId: string): Promise<{ tree: SessionTreeNode[]; branch: SessionEntry[]; entries: SessionEntry[]; leafId: string | null; }>; navigateTree(sessionId: string, targetId: string, options?: NavigateTreeOptions): Promise<{ editorText?: string; cancelled: boolean; branch: SessionEntry[]; }>; setLabel(sessionId: string, entryId: string, label: string | undefined): Promise<void>; fork(sessionId: string, entryId: string, options?: ForkOptions): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; clone(sessionId: string, options?: Omit<ForkOptions, "position">): Promise<{ cancelled: boolean; sessionId?: string; selectedText?: string; }>; inspect(sessionId: string, options?: { previewPrompt?: boolean; includeEntries?: boolean; }): Promise<RuntimeSessionInspection>; execBash(sessionId: string, command: string, options?: { excludeFromContext?: boolean; id?: string; }): Promise<BashResult>; abortBash(sessionId: string): Promise<void>; runCommand(sessionId: string, input: string): Promise<{ handled: boolean; }>; clearQueue(sessionId: string): Promise<{ steering: string[]; }>; export(sessionId: string, format: "jsonl" | "html", outputPath?: string, baseCwd?: string): Promise<string>; }
+    readonly settings: { get(): Promise<RuntimeSettingsState>; saveModel(input: RuntimeModelSetupInput): Promise<RuntimeSettingsState>; saveLark(input: RuntimeLarkSetupInput): Promise<RuntimeSettingsState>; discoverLarkGroup(options?: { signal?: AbortSignal; }): Promise<RuntimeLarkDiscoveryGroup | undefined>; confirmLarkGroup(chatId: string): Promise<void>; cancelLarkSetup(): Promise<void>; }
+    readonly subscriptions: { list(filter?: { sessionId?: string; projectId?: string; source?: string; }): Promise<SubscriptionRecord[]>; create(input: { id?: string; source: string; eventKey: string; projectId?: string | null; sessionId: string; creatorId?: string | null; creatorName?: string | null; }): Promise<SubscriptionRecord>; remove(id: string): Promise<boolean>; }
+    readonly timers: { list(filter?: { projectId?: string; sessionId?: string; kind?: TimerKind; enabledOnly?: boolean; }): Promise<TimerRecord[]>; createRoutine(input: { id?: string; projectId?: string | null; sessionId?: string | null; channel?: string | null; target?: TimerTarget; creatorId?: string | null; creatorName?: string | null; message: string; schedule: RoutineSchedule; timezone?: string; nowMs?: number; }): Promise<TimerRecord>; createFollowup(input: { id?: string; sessionId: string; projectId?: string | null; channel?: string | null; target?: TimerTarget; message: string; fireAt: string; creatorId?: string | null; creatorName?: string | null; }): Promise<TimerRecord>; update(id: string, patch: { message?: string; schedule?: RoutineSchedule; timezone?: string; enabled?: boolean; nowMs?: number; }): Promise<TimerRecord | undefined>; delete(id: string, filter?: { projectId?: string; kind?: TimerKind; }): Promise<boolean>; }
+    readonly trust: { check(location: string | ExecutionLocation): Promise<boolean | undefined>; approve(location: string | ExecutionLocation, trusted: boolean): Promise<void>; }
+    readonly worktrees: { list(options?: { projectId?: string | null; includeArchived?: boolean; }): Promise<WorktreeRecord[]>; get(id: string): Promise<WorktreeRecord | undefined>; create(input: CreateWorktreeInput): Promise<WorktreeRecord>; archive(id: string): Promise<WorktreeRecord>; restore(id: string): Promise<WorktreeRecord>; remove(id: string, options?: { force?: boolean; }): Promise<boolean>; status(id: string): Promise<WorktreeStatus>; }
+    ready: () => Promise<void>
+    recover: () => Promise<RuntimeRecoverySummary>
+    registerChannel: (adapter: ChannelAdapter) => Promise<void>
+    registerDriver: (driver: AgentDriver) => void
+    reloadConfig: () => Promise<void>
+    steer: (sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => Promise<void>
+    stop: (sessionId: string, reason?: string, options?: { expectedRunId?: string; }) => Promise<boolean>
+    unregisterChannel: (name: string) => Promise<void>
+    waitForIdle: (sessionId?: string) => Promise<void>
+  interface LoginOptions
+    accountMode?: "reuse" | "switch" | undefined
+    agentName?: string | undefined
+    getDeviceId?: (() => string) | undefined
+  interface LoginProvider
+    apiKey: boolean
+    hasRegistration?: boolean | undefined
+    oauth?: string | undefined
+    provider: string
+    source?: string | undefined
+  interface LogoutOptions
+    forget?: boolean | undefined
+    signal?: AbortSignal | undefined
+  interface LogoutResult
+    forgotten?: boolean | undefined
+    notice?: string | undefined
+    removed: boolean
+  type McpExposure = 'direct' | 'deferred' | 'hidden'
+  interface McpHttpServerConfig
+    description?: string | undefined
+    enabled?: boolean | undefined
+    exposure?: McpExposure | undefined
+    headers?: Record<string, string> | undefined
+    timeout?: number | undefined
+    toolExposure?: Record<string, McpExposure> | undefined
+    type?: "http" | "streamable-http" | undefined
+    url: string
+  type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig
+  interface McpServersFile
+    errors: string[]
+    servers: Record<string, unknown>
+    sources: Record<string, string>
+  interface McpStdioServerConfig
+    args?: string[] | undefined
+    command: string
+    cwd?: string | undefined
+    description?: string | undefined
+    enabled?: boolean | undefined
+    env?: Record<string, string> | undefined
+    exposure?: McpExposure | undefined
+    timeout?: number | undefined
+    toolExposure?: Record<string, McpExposure> | undefined
+    type?: "stdio" | undefined
+  function memoryCredentialStore: (initial?: Record<string, Credential>) => CredentialStore
+  interface ModelCompat
+    deepseekReasoningStream?: boolean | undefined
+    hostedTools?: "web_search"[] | undefined
+    includeWebSearchSources?: boolean | undefined
+    store?: boolean | undefined
+    supportsDeveloperRole?: boolean | undefined
+  interface ModelHandle
+    readonly modelId: string
+    readonly provider: string
+    readonly specificationVersion: string
+  interface ModelInfo
+    compat?: ModelCompat | undefined
+    contextWindow?: number | undefined
+    cost?: ModelPricing | undefined
+    id: string
+    input?: string[] | undefined
+    maxTokens?: number | undefined
+    name?: string | undefined
+    planLabel?: string | undefined
+    provider: string
+    reasoning?: boolean | undefined
+    ref: string
+    thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>> | undefined
+  type ModelInput = string | ModelHandle
+  interface ModelPricing
+    cacheRead: number
+    cacheWrite: number
+    input: number
+    output: number
+  interface ModelSpec
+    compat?: ModelCompat | undefined
+    contextWindow?: number | undefined
+    cost?: ModelPricing | undefined
+    id: string
+    input?: string[] | undefined
+    maxTokens?: number | undefined
+    name?: string | undefined
+    reasoning?: boolean | undefined
+    thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>> | undefined
+  interface NavigateTreeOptions
+    focus?: string | undefined
+    label?: string | undefined
+    summarize?: boolean | undefined
+  interface OAuthCredential
+    access: string
+    expires: number
+    refresh: string
+    type: "oauth"
+  interface OAuthLogin
+    isSubscription?: boolean | undefined
+    localOnly?: boolean | undefined
+    login: (interaction: AuthInteraction, options: LoginOptions & { previous?: Credential; registration?: OAuthRegistration; }) => Promise<Credential>
+    logout?: ((credential: OAuthCredential, signal: AbortSignal) => Promise<void>) | undefined
+    name: string
+    planLabel?: string | undefined
+    refresh?: ((credential: OAuthCredential, signal: AbortSignal) => Promise<OAuthCredential>) | undefined
+    usageUrl?: string | undefined
+  interface OAuthRegistration
+    clientId: string
+    hostId?: string | undefined
+    subject?: string | undefined
+  interface OwnerEnvironment
+    credentials: { name: string; reference: string; origins: string[]; present: boolean; }[]
+    definition: OwnerEnvironmentInput | null
+    name: string
+  interface OwnerEnvironmentInput
+    allow?: string[] | undefined
+    env?: Record<string, string> | undefined
+    image: string
+    mcp?: string[] | undefined
+    network?: "off" | "on" | "restricted" | undefined
+    prompts?: string[] | undefined
+    skills?: string[] | undefined
+    type?: "docker" | undefined
+  interface ProjectInstructions
+    content: string
+    environment: string
+    exists: boolean
+    path: string
+    trusted: boolean
+  interface ProjectRecord
+    archived: boolean
+    config: Record<string, unknown> | null
+    createdAt: string
+    cwd: string | null
+    dataDir: string | null
+    defaultDriver: string
+    defaultLocation: ExecutionLocation | null
+    defaultModel: string | null
+    defaultThinkingLevel: string | null
+    defaultTools: string[] | null
+    hubSessionId: string | null
+    id: string
+    name: string
+    updatedAt: string
+  interface ProjectUsage
+    cacheReadTokens: number
+    cacheWriteTokens: number
+    inputTokens: number
+    knownCostUsd: number | null
+    outputTokens: number
+    records: number
+    runs: number
+    unknownCostRecords: number
+  interface PromptTemplate
+    argumentHint?: string | undefined
+    content: string
+    description: string
+    filePath: string
+    name: string
+  type ProviderApi = | 'openai-completions'
+      | 'openai-responses'
+      | 'anthropic-messages'
+  interface ProviderConfig
+    api?: ProviderApi | undefined
+    apiKey?: string | undefined
+    baseUrl?: string | undefined
+    compat?: ModelCompat | undefined
+    headers?: Record<string, string> | undefined
+    models?: ModelSpec[] | undefined
+  interface ProviderContext
+    channel: () => string | undefined
+    credential: () => Promise<Credential | undefined>
+    provider: string
+  interface ProviderDefinition
+    apiKeyLogin?: boolean | undefined
+    authSource?: ((credential: Credential | undefined) => string | undefined) | undefined
+    createModel: (id: string, ctx: ProviderContext) => ModelInput | HostedToolModel
+    defaultModel?: string | undefined
+    models?: ModelSpec[] | undefined
+    oauth?: OAuthLogin | undefined
+  type ProviderOptions = Record<string, Record<string, unknown>>
+  type ProviderRequestParams = Record<string, unknown> & {
+      prompt?: unknown[]
+      tools?: unknown[]
+      headers?: Record<string, string | undefined>
+      includeRawChunks?: boolean
+      providerOptions?: ProviderOptions
+      }
+  interface ProviderUsage
+    inputTokenDetails?: { noCacheTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; } | undefined
+    inputTokens?: number | undefined
+    outputTokenDetails?: { textTokens?: number; reasoningTokens?: number; } | undefined
+    outputTokens?: number | undefined
+    raw?: unknown
+    totalTokens?: number | undefined

@@ -215,7 +215,13 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
         }
       }
     }
-    const velaRuntimeKeys = extractInterfaceKeys(publicApi, 'VelaRuntime')
+    const runtimeSnapshot = join(root, 'packages/vela/api/public-api-r-z.txt')
+    const velaRuntimeKeys = extractInterfaceKeys(
+      existsSync(runtimeSnapshot)
+        ? await readFile(runtimeSnapshot, 'utf8')
+        : publicApi,
+      'VelaRuntime',
+    )
     const runtimeSection = extractMarkdownSection(
       sdkDoc,
       '## connectRuntime() and VelaRuntime\n',

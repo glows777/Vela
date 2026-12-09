@@ -214,6 +214,13 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
   expect(bB?.enabled).toBe(true)
   expect(fake.getStarts()).toBe(2)
 
+  const workerConfig = {
+    threadDriver: 'pi',
+    threadModel: 'worker',
+    threadThinkingLevel: 'high',
+  }
+  await client.projects.update(bB!.projectId!, { config: workerConfig })
+
   // 3. Invalid Lark config surfaces lastError in channel status without crashing
   writeFileSync(
     join(agentDir, 'config.json'),
@@ -245,6 +252,9 @@ test('DaemonLarkHost syncs config/env into projects+bindings, supports hot-reloa
     (await client.channels.list()).find((c) => c.name === 'lark')?.connected,
   ).toBe(true)
 
+  expect((await client.projects.get(bB!.projectId!))?.config).toMatchObject(
+    workerConfig,
+  )
   const afterDisable = await client.channels.setEnabled('lark', false)
   expect(afterDisable.enabled).toBe(false)
   expect(afterDisable.connected).toBe(false)
