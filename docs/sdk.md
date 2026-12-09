@@ -163,7 +163,7 @@ To answer in your own words, call `runtime.prompt(sessionId, { text })`. Ordinar
 
 ### Local project coordinators
 
-`projects.create({ name, cwd })` creates a coordinator hub. If the CLI already created an implicit project for that directory, explicit creation promotes it and keeps its sessions. Pass `hubSessionId: false` or `null` to keep the project hubless. Updating `hubSessionId` to `null` also persists that choice.
+`projects.create({ name, cwd })` creates a Project with a coordinator hub. CLI conversations in the same folder belong to the Workspace and keep their session IDs and history when a Project is created. Pass `hubSessionId: false` or `null` to keep the project hubless. Updating `hubSessionId` to `null` also persists that choice.
 
 Use `await runtime.projects.ensureHub(id)` when opening a project. It returns the project (or `undefined` for an unknown ID) and links a coordinator for an eligible legacy Local Project. Archived, channel-bound, implicit CLI and opted-out projects retain their current configuration. The `list`, `get` and `getByCwd` reads never create a hub.
 

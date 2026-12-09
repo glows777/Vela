@@ -150,7 +150,8 @@ export function createTreeControl(deps: TreeControlDeps) {
             resolveSourceEnv: () => prepared.resolveEnv(),
           },
         )
-        const childKind = row.project_id ? 'work' : 'chat'
+        const childKind =
+          row.project_id || row.kind === 'work' ? 'work' : 'chat'
         state.db.transaction(() => {
           const existingTarget = state.db.get<{ id: string }>(
             'SELECT id FROM sessions WHERE id = ?',

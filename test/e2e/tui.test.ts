@@ -1270,19 +1270,22 @@ test('/name, /new and /resume switch between saved sessions', async () => {
   expect(tui.screen()).toContain('Hi there')
 })
 
-test('-r picks a saved session before the chat starts', async () => {
-  const t = createTestVela({ responses: [fauxText('old answer')] })
+test('-r picks a saved workspace session and excludes Project threads in the same folder', async () => {
+  const t = createTestVela({
+    responses: [fauxText('old answer'), fauxText('project answer')],
+  })
   await t.ready()
-  const proj = await t.runtime.projects.getByCwd(t.cwd)
   await t.runtime.sessions.create({
     id: 'old',
-    projectId: proj?.id ?? null,
     location: { environment: 'local', cwd: t.cwd },
   })
   await t.runtime.prompt('old', { text: 'old question' })
   await t.runtime.waitForIdle('old')
+  await t.runtime.prompt(t.sessionId, { text: 'project-only question' })
+  await t.runtime.waitForIdle(t.sessionId)
   const tui = await startTui(t, { pick: true })
   await tui.until('Resume Session')
+  expect(tui.screen()).not.toContain('project-only question')
   tui.terminal.press(KEYS.enter)
   await tui.started
   await tui.until('old answer')
