@@ -12,6 +12,8 @@ export interface OpenDatabaseOptions {
   path: string
   /** Open an existing database read-only (disables WAL setup and schema upgrades). */
   readonly?: boolean
+  /** A read-only caller querying tables already present in this schema may opt into older versions. */
+  minimumReadVersion?: number
   /** Require an existing database file on disk without creating one if absent. */
   mustExist?: boolean
 }
@@ -407,7 +409,10 @@ function initializeOpenedDatabase(
     db.exec('PRAGMA foreign_keys = ON')
     db.exec('PRAGMA temp_store = MEMORY')
 
-    applyMigrations(db, { readonly })
+    applyMigrations(db, {
+      readonly,
+      minimumReadVersion: options.minimumReadVersion,
+    })
     if (!readonly) {
       repairChannelBindingsPartialIndexes(db)
       repairV1InboxAndSubscriptions(db)
