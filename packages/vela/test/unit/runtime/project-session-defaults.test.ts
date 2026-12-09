@@ -5,6 +5,35 @@ import {
   SessionStoreControl,
 } from '../../../src/runtime/domain.ts'
 
+import { TimerScheduler } from '../../../src/runtime/timers.ts'
+
+test('a hubless project routine creates its work session with Worker defaults', () => {
+  const db = openDatabase({ path: ':memory:' })
+  try {
+    const project = new ProjectStore(db).create({
+      name: 'Scheduled',
+      hubSessionId: false,
+      defaultModel: 'main-only',
+      config: { threadDriver: 'pi' },
+    })
+    const timers = new TimerScheduler(db)
+    const at = Date.parse('2026-11-29T00:00:00Z')
+    timers.createRoutine({
+      projectId: project.id,
+      message: 'Check',
+      schedule: { time: '00:00' },
+      timezone: 'UTC',
+      nowMs: at - 1000,
+    })
+    timers.tick(at)
+    expect(
+      new SessionStoreControl(db).list({ projectId: project.id }),
+    ).toMatchObject([{ kind: 'work', driver: 'pi', model: null }])
+  } finally {
+    db.close()
+  }
+})
+
 test('worker defaults follow the effective engine, legacy keys and explicit choices', () => {
   const db = openDatabase({ path: ':memory:' })
   try {
