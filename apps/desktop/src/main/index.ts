@@ -1,7 +1,6 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, nativeTheme, screen, session } from 'electron'
-import tokens from '../../design/tokens.json'
 import { EVENT, type ThemePreference } from '../shared/bridge.ts'
 import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
@@ -13,19 +12,13 @@ import {
   MIN_WINDOW_WIDTH,
   resolveWindowBounds,
 } from './window-bounds.ts'
+import {
+  applyWindowTheme,
+  resolveTheme,
+  windowMaterialOptions,
+} from './window-material.ts'
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
-const canvas = tokens.tokens['vela-white']
-
-type ResolvedTheme = keyof typeof canvas
-
-function resolveTheme(
-  preferredTheme: ThemePreference = 'system',
-): ResolvedTheme {
-  if (preferredTheme !== 'system') return preferredTheme
-  if (nativeTheme.shouldUseHighContrastColors) return 'high-contrast'
-  return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
-}
 
 let hostController: DesktopHostController | undefined
 /** The pre-listen trace is what the verification scripts read; keep the wording stable. */
@@ -44,6 +37,7 @@ const createWindow = (
   hostError = false,
   preferredTheme: ThemePreference = 'system',
 ) => {
+  applyWindowTheme([], preferredTheme)
   const theme = resolveTheme(preferredTheme)
   const isMac = process.platform === 'darwin'
   const iconPath = isMac ? undefined : resolveAppIconPath(mainDir)
@@ -58,12 +52,12 @@ const createWindow = (
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
-    backgroundColor: canvas[theme],
+    ...windowMaterialOptions(theme),
     ...(iconPath ? { icon: iconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
-          trafficLightPosition: { x: 16, y: 17 },
+          trafficLightPosition: { x: 20, y: 19 },
         }
       : {}),
     webPreferences: {
@@ -182,10 +176,10 @@ void app.whenReady().then(async () => {
   )
   nativeTheme.on('updated', () => {
     const preferred = loadPreferences(hostController?.userDataDir).theme
-    const bg = canvas[resolveTheme(preferred)]
-    for (const window of BrowserWindow.getAllWindows()) {
+    const windows = BrowserWindow.getAllWindows()
+    applyWindowTheme(windows, preferred, { syncThemeSource: false })
+    for (const window of windows) {
       if (window.isDestroyed()) continue
-      window.setBackgroundColor(bg)
       window.webContents.send(EVENT, { type: 'system_theme_changed' })
     }
   })

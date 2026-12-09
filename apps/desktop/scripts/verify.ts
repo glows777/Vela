@@ -712,7 +712,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
 
   await page.reload()
-  await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+  await page.getByRole('navigation', { name: 'Pages' }).waitFor()
   await page
     .getByLabel('Sidebar')
     .getByRole('button', { name: 'Alpha Local' })
@@ -2863,7 +2863,7 @@ async function development() {
       await snapshot(page, 'stale-model')
       return
     }
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await rendererSafety(page)
     await noOverflow(page)
     await snapshot(page, 'shell-development')
@@ -3151,21 +3151,28 @@ const m2Pr2Journey = async (page: Page) => {
   await page.getByRole('button', { name: 'Toggle Inspector' }).click()
   const inspector = page.getByRole('complementary', { name: 'Inspector' })
   await inspector.waitFor()
+  // The toolbars share one 52px rule; the inset sidebar panel's header centres on the same
+  // line, which is where the traffic lights sit.
   const assertFlushTopRule = async (rightHead: Locator, label: string) => {
-    const sidebarBox = await sidebar.locator('> div').first().boundingBox()
+    const sidebarBox = await sidebar
+      .locator('> div > div')
+      .first()
+      .boundingBox()
     const centerBox = await page.getByRole('banner').boundingBox()
     const rightBox = await rightHead.boundingBox()
     assert.ok(sidebarBox && centerBox && rightBox, `${label} bounds exist`)
+    const middle = (box: { y: number; height: number }) =>
+      box.y + box.height / 2
     assert.ok(
-      Math.abs(sidebarBox.y) <= 1 && Math.abs(sidebarBox.height - 48) <= 1,
-      `Sidebar topbar is 48px at y=0 (${label})`,
+      Math.abs(middle(sidebarBox) - 26) <= 1,
+      `Sidebar header centres on the 52px toolbar line (${label})`,
     )
     assert.ok(
-      Math.abs(centerBox.y) <= 1 && Math.abs(centerBox.height - 48) <= 1,
-      `Center topbar is 48px at y=0 (${label})`,
+      Math.abs(centerBox.y) <= 1 && Math.abs(centerBox.height - 52) <= 1,
+      `Center topbar is 52px at y=0 (${label})`,
     )
     assert.ok(
-      Math.abs(rightBox.y) <= 1 && Math.abs(rightBox.height - 48) <= 1,
+      Math.abs(rightBox.y) <= 1 && Math.abs(rightBox.height - 52) <= 1,
       `${label} topbar aligns at y=0 (${rightBox.y}..${rightBox.y + rightBox.height})`,
     )
   }
@@ -4203,9 +4210,9 @@ async function larkJourneys() {
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(new URL('index.html', page.url()).href)
     await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     const sidebar = page.getByLabel('Sidebar')
-    const panel = page.getByRole('complementary', { name: 'Sessions' })
+    const panel = page.getByRole('complementary', { name: 'Threads' })
     const projectButton = sidebar.getByRole('button', {
       name: 'Vela dev Lark',
     })
@@ -4220,9 +4227,17 @@ async function larkJourneys() {
     await page.getByRole('heading', { name: 'Vela dev', exact: true }).waitFor()
     const banner = page.getByRole('banner')
     assert.equal(await banner.getByText('Lark', { exact: true }).count(), 1)
+    // The raw chat ID stays out of the toolbar text; the title tooltip carries it.
+    assert.equal(
+      await banner
+        .getByRole('heading', { name: 'Vela dev', exact: true })
+        .getAttribute('title'),
+      larkProject,
+      'The header title tooltip names the chat id',
+    )
     assert(
-      (await banner.textContent())?.includes(larkProject),
-      'The header names the chat id',
+      !(await banner.textContent())?.includes(larkProject),
+      'The header text does not show the raw chat id',
     )
     await page.getByText('Alice', { exact: true }).first().waitFor()
     await page.getByText('Morning, everyone.', { exact: true }).waitFor()
@@ -4556,14 +4571,11 @@ async function larkJourneys() {
       'lark',
     )
     await card.click()
-    const larkMain = page.locator('main')
-    await larkMain
-      .getByRole('heading', { name: 'Check the deploy script', exact: true })
+    await panel
+      .locator('header')
+      .getByText('Check the deploy script', { exact: true })
       .waitFor()
-    await larkMain
-      .locator('span')
-      .getByText('Working', { exact: true })
-      .waitFor()
+    await panel.locator('span').getByText('Working', { exact: true }).waitFor()
     await waitForSessionState(
       page,
       larkProject,
@@ -4572,17 +4584,17 @@ async function larkJourneys() {
       30_000,
       'lark',
     )
-    await larkMain.locator('span').getByText('Done', { exact: true }).waitFor()
-    await larkMain
+    await panel.locator('span').getByText('Done', { exact: true }).waitFor()
+    await panel
       .getByText('I will read the deploy script first.', { exact: true })
       .waitFor({ timeout: 30_000 })
     checks.push(
-      'Starting a session from Home opens a topic: the view shows it working and then done, with its reply.',
+      'Starting a session from Home opens a topic in the right Threads drawer: the view shows it working and then done, with its reply.',
     )
 
     await waitForIdle(page, topic.sessionId, 30_000, 'lark')
     await sendIn(page, 'Message Vela in this topic', 'What does it deploy?')
-    await larkMain
+    await panel
       .getByText('The deploy script still points at staging.', { exact: true })
       .waitFor({ timeout: 30_000 })
     const settled = await waitForSessionState(
@@ -4606,7 +4618,7 @@ async function larkJourneys() {
     checks.push(
       'A reply sent in the app continues the same topic and opens no second one.',
     )
-    await larkMain
+    await panel
       .getByRole('button', { name: 'Open the group in Lark' })
       .waitFor()
     await themes(page, 'lark-journey-topic')
@@ -4619,7 +4631,7 @@ async function larkJourneys() {
         larkProject,
       )
     ).find((session) => session.sessionId === topic.sessionId)!.topic!
-    await larkMain.getByRole('button', { name: 'Back to group chat' }).click()
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
     await larkSays({
       op: 'setTopicHistoryFailure',
       threadId: threadIdent.threadId,
@@ -4629,7 +4641,7 @@ async function larkJourneys() {
     const topicHistoryError = page.getByRole('alert').filter({
       hasText: 'Fake Lark denied the topic history',
     })
-    await larkMain
+    await panel
       .getByRole('alert')
       .and(topicHistoryError)
       .waitFor({ timeout: 30_000 })
@@ -4638,7 +4650,7 @@ async function larkJourneys() {
       1,
       'A topic history error is isolated to that topic view',
     )
-    await larkMain.getByRole('button', { name: 'Back to group chat' }).click()
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
     await topicHistoryError.waitFor({ state: 'hidden' })
     await larkSays({
       op: 'setTopicHistoryFailure',
@@ -4646,7 +4658,7 @@ async function larkJourneys() {
       active: false,
     })
     await panel.getByRole('button', { name: /Check the deploy script/ }).click()
-    await larkMain
+    await panel
       .getByText('I will read the deploy script first.', { exact: true })
       .waitFor({ timeout: 30_000 })
     checks.push(
@@ -4661,13 +4673,13 @@ async function larkJourneys() {
       threadId: threadIdent.threadId,
       after: 'Check the deploy script',
     })
-    await larkMain.getByRole('button', { name: 'Back to group chat' }).click()
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
     await panel.getByRole('button', { name: /Check the deploy script/ }).click()
-    await larkMain
+    await panel
       .getByText('The deploy script still points at staging.', { exact: true })
       .waitFor({ timeout: 30_000 })
     assert.equal(
-      await larkMain.getByText('progress', { exact: true }).count(),
+      await panel.getByText('progress', { exact: true }).count(),
       0,
       'A card is not shown as text',
     )
@@ -4678,14 +4690,14 @@ async function larkJourneys() {
       op: 'recall',
       text: 'The deploy script still points at staging.',
     })
-    await larkMain.getByRole('button', { name: 'Back to group chat' }).click()
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
     await panel.getByRole('button', { name: /Check the deploy script/ }).click()
-    await larkMain
+    await panel
       .locator('[data-role="assistant"]')
       .getByText('The deploy script still points at staging.', { exact: true })
       .waitFor({ state: 'detached', timeout: 30_000 })
     checks.push('A message recalled in Lark leaves the topic on the next read.')
-    await larkMain.getByRole('button', { name: 'Back to group chat' }).click()
+    await panel.getByRole('button', { name: 'Back to threads' }).click()
 
     // A topic that cannot start after the signed message reached Lark: re-read and say
     // so, restore nothing, and never resend on its own.
@@ -4811,10 +4823,10 @@ async function larkJourneys() {
       'lark',
     )
     await panel
-      .getByRole('region', { name: 'Needs you' })
+      .getByRole('region', { name: 'Waiting on you' })
       .getByRole('button', { name: /Ask me which colour to use/ })
       .waitFor()
-    checks.push('The panel lists the waiting Lark topic under Needs you.')
+    checks.push('The panel lists the waiting Lark topic under Waiting on you.')
     await page.getByRole('button', { name: 'Home', exact: true }).click()
     const need = page.getByRole('button', {
       name: /Which colour should I use\?/,
@@ -4829,19 +4841,19 @@ async function larkJourneys() {
     )
     await need.click()
     await page.getByRole('heading', { name: 'Vela dev', exact: true }).waitFor()
-    const topicMain = page.locator('main')
-    await topicMain
-      .getByRole('heading', { name: 'Ask me which colour to use', exact: true })
+    await panel
+      .locator('header')
+      .getByText('Ask me which colour to use', { exact: true })
       .waitFor()
-    await topicMain
+    await panel
       .locator('span')
       .getByText('Needs you', { exact: true })
       .waitFor()
-    await topicMain
+    await panel
       .getByText('Which colour should I use?', { exact: true })
       .waitFor()
     checks.push(
-      'Opening it from Home shows the question full-width in its topic.',
+      'Opening it from Home shows the question in the right Threads drawer.',
     )
     await waitForIdle(
       page,
@@ -4859,7 +4871,7 @@ async function larkJourneys() {
       'lark',
     )
     await sendIn(page, 'Message Vela in this topic', 'Blue')
-    await topicMain
+    await panel
       .getByText('Blue it is.', { exact: true })
       .waitFor({ timeout: 30_000 })
     await waitForSessionState(
@@ -5061,13 +5073,12 @@ async function larkJourneys() {
     await page.evaluate(() => {
       Object.assign(window, { switchedWithoutReload: true })
     })
-    const switchMain = page.locator('main')
     await sidebar.getByRole('button', { name: 'Vela dev Lark' }).click()
     await page
       .getByText('The retry test now covers a 429.', { exact: true })
       .waitFor()
     await panel.getByRole('button', { name: /Check the deploy script/ }).click()
-    await switchMain
+    await panel
       .getByText('I will read the deploy script first.', { exact: true })
       .waitFor()
     await sidebar.getByRole('button', { name: 'New project' }).click()
@@ -5096,7 +5107,7 @@ async function larkJourneys() {
       .getByText('The retry test now covers a 429.', { exact: true })
       .waitFor()
     await panel.getByRole('button', { name: /Check the deploy script/ }).click()
-    await switchMain
+    await panel
       .getByText('I will read the deploy script first.', { exact: true })
       .waitFor()
     await sidebar.getByRole('button', { name: 'Local side Local' }).click()
@@ -5148,12 +5159,12 @@ async function larkJourneys() {
     )
     await sendIn(page, 'Message Vela', 'Release sign-off check')
     await page.getByRole('heading', { name: 'Vela dev', exact: true }).waitFor()
-    const showSessions = page.getByRole('button', {
-      name: 'Show sessions',
+    const showThreads = page.getByRole('button', {
+      name: 'Show threads',
       exact: true,
     })
-    if (await showSessions.isVisible()) {
-      await showSessions.click()
+    if (await showThreads.isVisible()) {
+      await showThreads.click()
     }
     await panel.waitFor()
     const signoffTopic = panel.getByRole('button', {
@@ -5161,9 +5172,9 @@ async function larkJourneys() {
     })
     await signoffTopic.waitFor({ timeout: 30_000 })
     await signoffTopic.click()
-    const larkCard = page.getByRole('region', { name: 'Question from Vela' })
+    const larkCard = panel.getByRole('region', { name: 'Question from Vela' })
     await larkCard.waitFor({ timeout: 30_000 })
-    await page
+    await larkCard
       .getByText('Ready to ship the release build?', { exact: true })
       .waitFor()
     await larkCard.getByRole('button', { name: /Ship now/ }).waitFor()
@@ -5236,13 +5247,17 @@ async function larkOffJourney() {
     await page.goto(new URL('index.html', page.url()).href)
     await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
     await page.getByText('Lark · off', { exact: true }).waitFor()
-    // With no connection the group has no readable name, so it shows its chat id.
+    // With no connection the group has no readable name, so it shows a short label from its chat id.
     const group = page
       .getByLabel('Sidebar')
-      .getByRole('button', { name: `${larkProject} Lark` })
+      .getByRole('button', { name: `Lark group ${larkProject.slice(-6)} Lark` })
     await group.waitFor()
+    assert.equal(
+      await group.locator('[title]').first().getAttribute('title'),
+      larkProject,
+    )
     checks.push(
-      'A configured group with Lark off stays listed by its chat id, and the sidebar says Lark · off.',
+      'A configured group with Lark off stays listed under a short label from its chat id (full id in the tooltip), and the sidebar says Lark · off.',
     )
     await group.click()
     await page.getByText('Lark is off.', { exact: true }).waitFor()
@@ -5287,7 +5302,7 @@ async function larkOffJourney() {
     await pick(
       page,
       page.getByRole('combobox', { name: 'Project', exact: true }),
-      `${larkProject} · Lark`,
+      `Lark group ${larkProject.slice(-6)} · Lark`,
     )
     const homeComposer = page.getByLabel('Message Vela', { exact: true })
     await homeComposer.fill('A question while Lark is off')
@@ -5337,7 +5352,7 @@ async function restartJourney() {
     await page.goto(new URL('index.html', page.url()).href)
     await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
     const sidebar = page.getByLabel('Sidebar')
-    const panel = page.getByRole('complementary', { name: 'Sessions' })
+    const panel = page.getByRole('complementary', { name: 'Threads' })
     for (const name of ['Alpha', 'Beta'])
       await sidebar.getByRole('button', { name: `${name} Local` }).waitFor()
     await sidebar.getByRole('button', { name: 'Beta Local' }).click()
@@ -5548,7 +5563,7 @@ async function packagedLarkProject(executablePath: string) {
     const page = await app.firstWindow({ timeout: 30_000 })
     page.setDefaultTimeout(30_000)
     watch(page)
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     const observed = await page.evaluate(async () => ({
       settings: await window.vela.settings(),
       connection: await window.vela.connection('lark'),
@@ -5599,7 +5614,7 @@ async function packaged(appPath: string) {
     page.setDefaultTimeout(30_000)
     watch(page)
     await page.waitForLoadState('networkidle')
-    await page.getByRole('heading', { name: 'VELA', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await rendererSafety(page)
     const settings = await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]!

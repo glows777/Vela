@@ -7,6 +7,10 @@ import { Wordmark } from './frame/wordmark.tsx'
 import { applyStoredTheme, installSystemThemeSync } from './theme.ts'
 import { vela } from './vela.ts'
 
+// macOS paints the window material behind the page; styles opt into it with this flag.
+document.documentElement.dataset.platform = navigator.platform.startsWith('Mac')
+  ? 'mac'
+  : 'other'
 applyStoredTheme()
 installSystemThemeSync(vela?.onEvent)
 

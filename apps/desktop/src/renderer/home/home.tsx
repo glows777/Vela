@@ -1,4 +1,3 @@
-import { ArrowRight } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   Session,
@@ -53,10 +52,24 @@ function standaloneSessionLabel(
 }
 
 function homeHeadline(projectCount: number, needsCount: number): string {
-  if (projectCount === 0) return 'Give Vela a task.'
-  const projectsLabel = `${projectCount} ${projectCount === 1 ? 'project' : 'projects'}.`
-  if (needsCount === 0) return `${projectsLabel} All clear.`
-  return `${projectsLabel} ${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you.`
+  if (projectCount === 0 && needsCount === 0) return 'Give Vela a task'
+  if (needsCount === 0) return 'All clear'
+  return `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${count === 1 ? word : `${word}s`}`
+}
+
+function homeSummary(snapshot: Snapshot, workspaceCount: number): string {
+  const lark = snapshot.connections.lark
+  return [
+    plural(snapshot.projects.length, 'project'),
+    plural(workspaceCount, 'workspace'),
+    lark ? `Lark ${lark.connected ? 'connected' : 'off'}` : undefined,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 const WORKSPACE_PREFIX = 'ws:'
@@ -175,16 +188,19 @@ export function Home({
       <div className={styles.scroll}>
         <div className={styles.column}>
           <header className={styles.hero}>
-            <p className={styles.heroTitle}>
+            <h1 className={styles.heroTitle}>
               {homeHeadline(snapshot.projects.length, needs.length)}
+            </h1>
+            <p className={styles.heroMeta}>
+              {homeSummary(snapshot, workspaces.length)}
             </p>
           </header>
 
           <section className={styles.section} aria-labelledby="needs-you">
             <div className={styles.sectionBar}>
-              <h3 id="needs-you" className={styles.label}>
+              <h2 id="needs-you" className={styles.label}>
                 Needs you
-              </h3>
+              </h2>
               {needs.length > 0 ? (
                 <span className={styles.count}>{needs.length}</span>
               ) : null}
@@ -192,11 +208,11 @@ export function Home({
             {needs.length === 0 ? (
               <p className={styles.emptyLine}>Nothing needs you right now.</p>
             ) : (
-              <ul className={styles.attentionList}>
+              <ul className={styles.group}>
                 {needs.map((session) => {
                   const owner = projectOf(snapshot, session)
                   return (
-                    <li key={session.sessionId}>
+                    <li key={session.sessionId} className={styles.groupItem}>
                       <button
                         type="button"
                         className={styles.attention}
@@ -207,32 +223,36 @@ export function Home({
                           )
                         }
                       >
-                        <span className={styles.glyph} aria-hidden="true">
-                          待
-                        </span>
+                        <span
+                          className={[styles.dot, styles.dotWaiting].join(' ')}
+                          aria-hidden="true"
+                        />
                         <span className={styles.what}>
-                          <span className={styles.attentionMeta}>
-                            {[
-                              session.pendingApproval?.kind === 'tool_approval'
-                                ? `Approval · ${session.pendingApproval.toolName}`
-                                : session.pendingApproval?.kind === 'question'
-                                  ? 'Question for you'
-                                  : 'Waiting for you',
-                              owner
-                                ? projectName(owner)
-                                : standaloneSessionLabel(
-                                    session,
-                                    snapshot.settings?.pinnedWorkspaces ?? [],
-                                    snapshot.settings?.workspacePreferences,
-                                    snapshot.settings?.homeDir,
-                                  ),
-                              owner ? projectTag(owner) : undefined,
-                              session.isHub
-                                ? 'Main session'
-                                : session.task || 'New session',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
+                          <span className={styles.attentionTitle}>
+                            {session.isHub
+                              ? 'Main session'
+                              : session.task || 'New session'}
+                            <span className={styles.attentionMeta}>
+                              {[
+                                session.pendingApproval?.kind ===
+                                'tool_approval'
+                                  ? `Approval · ${session.pendingApproval.toolName}`
+                                  : session.pendingApproval?.kind === 'question'
+                                    ? 'Question for you'
+                                    : 'Waiting for you',
+                                owner
+                                  ? projectName(owner)
+                                  : standaloneSessionLabel(
+                                      session,
+                                      snapshot.settings?.pinnedWorkspaces ?? [],
+                                      snapshot.settings?.workspacePreferences,
+                                      snapshot.settings?.homeDir,
+                                    ),
+                                owner ? projectTag(owner) : undefined,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
                           </span>
                           <span className={styles.question}>
                             {session.pendingApproval?.question ||
@@ -240,10 +260,7 @@ export function Home({
                               session.waitingReason}
                           </span>
                         </span>
-                        <span className={styles.go}>
-                          Open
-                          <ArrowRight size={15} aria-hidden="true" />
-                        </span>
+                        <span className={styles.go}>Review</span>
                       </button>
                     </li>
                   )
@@ -253,18 +270,18 @@ export function Home({
           </section>
 
           <section className={styles.section} aria-labelledby="recent">
-            <h3 id="recent" className={styles.label}>
+            <h2 id="recent" className={styles.label}>
               Recent sessions
-            </h3>
+            </h2>
             {recent.length === 0 ? (
               <p className={styles.emptyLine}>No sessions yet.</p>
             ) : (
-              <ul className={styles.listCard}>
+              <ul className={styles.group}>
                 {recent.map((session) => {
                   const owner = projectOf(snapshot, session)
                   const when = formatShortTime(session.updatedAt)
                   return (
-                    <li key={session.sessionId} className={styles.listItem}>
+                    <li key={session.sessionId} className={styles.groupItem}>
                       <button
                         type="button"
                         className={styles.row}
@@ -288,32 +305,27 @@ export function Home({
                           aria-hidden="true"
                         />
                         <span className={styles.rowBody}>
-                          <span className={styles.rowTop}>
-                            <span className={styles.rowTitle}>
-                              {session.isHub
-                                ? 'Main session'
-                                : session.task || 'New session'}
-                            </span>
-                            {when ? (
-                              <span className={styles.time}>{when}</span>
-                            ) : null}
+                          <span className={styles.rowTitle}>
+                            {session.isHub
+                              ? 'Main session'
+                              : session.task || 'New session'}
                           </span>
-                          <span className={styles.rowSub}>
-                            <span className={styles.meta}>
-                              {owner
-                                ? `${projectName(owner)} · ${projectTag(owner)}`
-                                : standaloneSessionLabel(
-                                    session,
-                                    snapshot.settings?.pinnedWorkspaces ?? [],
-                                    snapshot.settings?.workspacePreferences,
-                                    snapshot.settings?.homeDir,
-                                  )}
-                            </span>
-                            <span className={styles.word}>
-                              {stateWord[session.state]}
-                            </span>
+                          <span className={styles.meta}>
+                            {owner
+                              ? `${projectName(owner)} · ${projectTag(owner)}`
+                              : standaloneSessionLabel(
+                                  session,
+                                  snapshot.settings?.pinnedWorkspaces ?? [],
+                                  snapshot.settings?.workspacePreferences,
+                                  snapshot.settings?.homeDir,
+                                )}
+                            {' · '}
+                            {stateWord[session.state]}
                           </span>
                         </span>
+                        {when ? (
+                          <span className={styles.time}>{when}</span>
+                        ) : null}
                       </button>
                     </li>
                   )
@@ -326,9 +338,9 @@ export function Home({
 
       <section className={styles.dock} aria-labelledby="start">
         <div className={styles.dockInner}>
-          <h3 id="start" className={styles.dockLabel}>
-            Or start a session
-          </h3>
+          <h2 id="start" className={styles.visuallyHidden}>
+            Start a session
+          </h2>
           <Composer
             key={activePick}
             label="Message Vela"

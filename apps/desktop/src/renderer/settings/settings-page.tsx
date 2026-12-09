@@ -46,7 +46,7 @@ export function SettingsPage({
   return (
     <div className={styles.page}>
       <div className={styles.column}>
-        <h1 className={styles.title}>Settings.</h1>
+        <h1 className={styles.title}>Settings</h1>
         <div className={styles.body}>
           <nav className={styles.nav} aria-label="Settings sections">
             {SECTIONS.map((item) => (

@@ -21,10 +21,8 @@
 .eyebrow {
   margin: 0;
   color: var(--vela-accent-ink);
-  font-size: var(--vela-text-label);
-  font-weight: 700;
-  letter-spacing: var(--vela-tracking-label);
-  text-transform: uppercase;
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
 }
 
 .toolChip {

@@ -2,8 +2,8 @@
   width: 100%;
   height: 100%;
   overflow-y: auto;
-  padding: var(--vela-space-8) var(--vela-space-6) var(--vela-space-10);
-  background: var(--vela-sidebar);
+  padding: 20px 28px 40px;
+  background: var(--vela-white);
 }
 
 .column {
@@ -26,11 +26,10 @@
 .headline {
   margin: 0;
   color: var(--vela-ink);
-  font-family: var(--vela-family-display);
-  font-size: var(--vela-text-title);
-  font-weight: 800;
-  letter-spacing: var(--vela-tracking-heading);
-  line-height: 1.05;
+  font-size: var(--vela-text-page-title);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
 }
 
 .sub {
@@ -160,9 +159,9 @@
 
 .card {
   overflow: hidden;
-  border: 1px solid var(--vela-paper-edge);
-  border-radius: var(--vela-radius-paper);
-  background: var(--vela-paper);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-group-bg);
+  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
 }
 
 .noteList {
@@ -176,7 +175,7 @@
 }
 
 .noteListItem + .noteListItem {
-  border-top: 1px solid var(--vela-rule-list);
+  border-top: 0.5px solid var(--vela-hairline);
 }
 
 .noteItem {
@@ -238,10 +237,8 @@
 }
 
 .editorEyebrow {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: var(--vela-text-xs);
+  font-weight: 600;
   color: var(--vela-subtle);
   margin-bottom: 2px;
 }

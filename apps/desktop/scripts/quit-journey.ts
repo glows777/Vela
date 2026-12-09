@@ -220,9 +220,7 @@ export async function runQuitJourney(
     await run.page.waitForLoadState('networkidle')
     // Home is the screen a window with no projects opens on; reaching it means the host is up.
     try {
-      await run.page
-        .getByRole('heading', { name: 'VELA', exact: true })
-        .waitFor()
+      await run.page.getByRole('navigation', { name: 'Pages' }).waitFor()
     } catch (error) {
       // A window that never reached a product screen is the failure worth seeing.
       await run.page
