@@ -63,7 +63,12 @@ export function ModelForm({
   const [api, setApi] = useState<ProviderApi>('openai-completions')
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState(initial.model)
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | ''>('')
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | ''>(() =>
+    settings.thinkingLevel &&
+    (THINKING_LEVELS as readonly string[]).includes(settings.thinkingLevel)
+      ? (settings.thinkingLevel as ThinkingLevel)
+      : '',
+  )
   const [key, setKey] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')

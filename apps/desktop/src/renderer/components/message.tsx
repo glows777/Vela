@@ -11,6 +11,9 @@ import { ToolCard } from './tool-card.tsx'
 export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   const [copy, setCopy] = useState('Copy')
   const block = useRef<HTMLPreElement>(null)
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  )
   return (
     <div className={styles.codeBlock}>
       <button
@@ -18,9 +21,16 @@ export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
         className={styles.copy}
         onClick={() => {
           const text = block.current?.textContent ?? ''
+          if (resetTimer.current) clearTimeout(resetTimer.current)
           void vela.copyMessageCode(text.replace(/\n$/, '')).then(
-            () => setCopy('Copied'),
-            () => setCopy('Could not copy'),
+            () => {
+              setCopy('Copied')
+              resetTimer.current = setTimeout(() => setCopy('Copy'), 1800)
+            },
+            () => {
+              setCopy('Could not copy')
+              resetTimer.current = setTimeout(() => setCopy('Copy'), 2200)
+            },
           )
         }}
       >

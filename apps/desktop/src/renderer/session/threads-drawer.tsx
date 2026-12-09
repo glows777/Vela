@@ -109,7 +109,35 @@ export function ThreadsDrawer({
     initialSaved.error,
   )
   const [dragging, setDragging] = useState(false)
+  const asideRef = useRef<HTMLElement>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing)
+        return
+      if (document.querySelector('[role="dialog"][data-state="open"]')) return
+      const target = event.target as HTMLElement | null
+      const insideDrawer = Boolean(target && asideRef.current?.contains(target))
+      const inOtherInput =
+        !insideDrawer &&
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      if (inOtherInput) return
+      event.preventDefault()
+      if (activeThread) {
+        onBackToList()
+      } else {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, activeThread, onBackToList, onClose])
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth)
@@ -253,6 +281,7 @@ export function ThreadsDrawer({
     <AnimatePresence>
       {open ? (
         <motion.aside
+          ref={asideRef}
           className={styles.panel}
           style={isOverlay ? undefined : { width: resolvedWidth }}
           aria-label="Threads"

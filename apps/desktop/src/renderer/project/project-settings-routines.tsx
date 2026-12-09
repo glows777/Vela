@@ -5,7 +5,7 @@ import { projectName } from '../format.ts'
 import { RoutineDialog } from '../routines/routine-dialog.tsx'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import styles from './project-settings.module.css'
 
@@ -26,10 +26,6 @@ export function ProjectSettingsRoutines({
   const [dialogTarget, setDialogTarget] = useState<{
     targets: Project[]
     editing?: { project: Project; routine: Routine }
-  }>()
-  const [confirmDelete, setConfirmDelete] = useState<{
-    routine: Routine
-    trigger: HTMLButtonElement
   }>()
   const reqSeqRef = useRef(0)
   const projectRef = useRef(project)
@@ -67,10 +63,28 @@ export function ProjectSettingsRoutines({
 
   const removeRoutine = async (routine: Routine) => {
     setError('')
+    const prev = routines
+    setRoutines((cur) => cur.filter((r) => r.id !== routine.id))
     try {
       await vela.cancelRoutine(project.channel, project.id, routine.id)
+      showUndo({
+        message: `Deleted routine “${routine.message}”.`,
+        onUndo: async () => {
+          const schedule =
+            'at' in routine.schedule
+              ? { at: routine.scheduleText.slice(0, 16).replace(' ', 'T') }
+              : routine.schedule
+          await vela.createRoutine(
+            project.channel,
+            { chatId: project.id },
+            { message: routine.message, schedule },
+          )
+          await refresh()
+        },
+      })
       await refresh()
     } catch (cause) {
+      setRoutines(prev)
       setError(errorMessage(cause))
     }
   }
@@ -130,12 +144,7 @@ export function ProjectSettingsRoutines({
                     variant="ghost"
                     size="sm"
                     aria-label={`Delete routine: ${routine.message}`}
-                    onClick={(event) =>
-                      setConfirmDelete({
-                        routine,
-                        trigger: event.currentTarget,
-                      })
-                    }
+                    onClick={() => void removeRoutine(routine)}
                   >
                     <Trash2 size={13} aria-hidden="true" />
                   </Button>
@@ -160,20 +169,6 @@ export function ProjectSettingsRoutines({
           void refresh()
         }}
       />
-
-      {confirmDelete ? (
-        <ConfirmDialog
-          title="Delete routine"
-          description={`Cancel scheduled prompt “${confirmDelete.routine.message}”?`}
-          trigger={confirmDelete.trigger}
-          onCancel={() => setConfirmDelete(undefined)}
-          onConfirm={() => {
-            const target = confirmDelete.routine
-            setConfirmDelete(undefined)
-            void removeRoutine(target)
-          }}
-        />
-      ) : null}
     </div>
   )
 }

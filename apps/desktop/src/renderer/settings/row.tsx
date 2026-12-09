@@ -13,7 +13,7 @@ export function Row({
   return (
     <div className={styles.row}>
       <dt className={styles.label}>{label}</dt>
-      <dd className={styles.value}>{value}</dd>
+      <dd className={`${styles.value} selectable`}>{value}</dd>
       <dd className={styles.file}>{file}</dd>
     </div>
   )

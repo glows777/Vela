@@ -32,7 +32,9 @@ export function ApprovalCard({
 }) {
   const [replyText, setReplyText] = useState('')
   const [noteText, setNoteText] = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  const [submittingAction, setSubmittingAction] = useState<
+    'approved' | 'denied' | null
+  >(null)
   const [error, setError] = useState('')
 
   const isQuestion = approval.kind === 'question'
@@ -50,21 +52,21 @@ export function ApprovalCard({
   const payloadPreview = isQuestion
     ? null
     : formatPayloadPreview(approval.input)
-  const busy = disabled || submitting
+  const busy = disabled || submittingAction !== null
 
   const submitResolution = async (input: ResolveApprovalInput) => {
     if (busy) return
-    setSubmitting(true)
+    setSubmittingAction(input.decision === 'denied' ? 'denied' : 'approved')
     setError('')
     try {
       const resolved = await onResolve(input)
       if (!resolved) {
         setError('This request was already resolved.')
-        setSubmitting(false)
+        setSubmittingAction(null)
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
-      setSubmitting(false)
+      setSubmittingAction(null)
     }
   }
 
@@ -154,12 +156,21 @@ export function ApprovalCard({
               variant={approval.options?.length ? 'secondary' : 'primary'}
               disabled={busy || replyText.trim().length === 0}
             >
-              Send reply
+              {submittingAction === 'approved' ? 'Sending…' : 'Send reply'}
             </Button>
           </form>
         </>
       ) : (
-        <>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void submitResolution({
+              approvalId: approval.id,
+              decision: 'approved',
+              ...(noteText.trim() ? { reason: noteText.trim() } : {}),
+            })
+          }}
+        >
           {payloadPreview ? (
             <pre className={styles.payload}>{payloadPreview}</pre>
           ) : null}
@@ -167,25 +178,14 @@ export function ApprovalCard({
             type="text"
             className={styles.textInput}
             aria-label="Optional note"
-            placeholder="Optional note for Vela…"
+            placeholder="Optional note for Vela… (Enter to approve)"
             value={noteText}
             disabled={busy}
             onChange={(event) => setNoteText(event.target.value)}
           />
           <div className={styles.actions}>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={busy}
-              onClick={() =>
-                void submitResolution({
-                  approvalId: approval.id,
-                  decision: 'approved',
-                  ...(noteText.trim() ? { reason: noteText.trim() } : {}),
-                })
-              }
-            >
-              Approve
+            <Button type="submit" variant="primary" disabled={busy}>
+              {submittingAction === 'approved' ? 'Approving…' : 'Approve'}
             </Button>
             <Button
               type="button"
@@ -199,10 +199,10 @@ export function ApprovalCard({
                 })
               }
             >
-              Deny
+              {submittingAction === 'denied' ? 'Denying…' : 'Deny'}
             </Button>
           </div>
-        </>
+        </form>
       )}
 
       {error ? (

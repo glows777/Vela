@@ -2075,26 +2075,25 @@ const journeyFive = async (page: Page) => {
     name: 'Delete routine: Review the report',
   })
   await deleteRoutine.click()
-  const cancelDelete = dialog.getByRole('button', {
-    name: 'Cancel',
+  await alphaGroup
+    .getByText('Review the report', { exact: true })
+    .waitFor({ state: 'detached' })
+  const undoRoutineBtn = page.getByRole('button', {
+    name: 'Undo',
     exact: true,
   })
-  await cancelDelete.waitFor()
-  assert(await cancelDelete.evaluate((node) => node === document.activeElement))
-  await cancelDelete.click()
-  await dialog.waitFor({ state: 'hidden' })
+  await undoRoutineBtn.waitFor()
+  await undoRoutineBtn.click()
+  await alphaGroup.getByText('Review the report', { exact: true }).waitFor()
   assert.equal((await routinesIn(page, alpha.id)).routines.length, 2)
   await deleteRoutine.click()
-  await dialog
-    .getByRole('button', { name: 'Delete routine', exact: true })
-    .click()
   await alphaGroup
     .getByText('Review the report', { exact: true })
     .waitFor({ state: 'detached' })
   await alphaGroup.getByText('Check the CI log', { exact: true }).waitFor()
   assert.equal((await routinesIn(page, alpha.id)).routines.length, 1)
   checks.push(
-    'Cancel preserves the routine; confirming deletion removes it and leaves the other one.',
+    'Undo restores a deleted routine; deleting again removes it and leaves the other one.',
   )
 
   // A real rejection: yesterday's 09:00 is in the past, so the host refuses it.
@@ -2993,9 +2992,11 @@ const m2Pr1Journey = async (page: Page) => {
     .waitFor()
   await themes(page, 'm2-memory-page')
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
-  const confirmDel = page.getByRole('dialog')
-  await confirmDel.getByRole('button', { name: 'Delete memory note' }).click()
-  await confirmDel.waitFor({ state: 'hidden' })
+  await page
+    .getByRole('list', { name: 'Memory notes' })
+    .getByRole('button', { name: /M2 verification note/ })
+    .waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: 'Undo', exact: true }).waitFor()
 
   // #699 & Workspace Settings (520px warm modal).
   const wsFolder = resolve(scratch, 'm2-workspace')
@@ -3088,12 +3089,13 @@ const m2Pr2Journey = async (page: Page) => {
     'Project Settings Instructions saves AGENTS.md to disk',
   )
 
-  // Environment tab (separate Skills vs MCP/Prompts cards).
+  // Environment tab (Local projects disclose Docker-only asset controls on demand).
   await projDlg
     .getByRole('button', { name: 'Environment', exact: true })
     .click()
-  await projDlg.getByText(/Allowed Skills/).waitFor()
-  await projDlg.getByText(/Allowed MCP Servers & Host Prompts/).waitFor()
+  await projDlg
+    .getByText(/Local runs inherit all host skills, MCP servers, and prompts/i)
+    .waitFor()
 
   // Memory tab + Open Memory page scoped jump.
   await projDlg.getByRole('button', { name: 'Memory', exact: true }).click()
@@ -3487,8 +3489,13 @@ const uxPolishJourney = async (page: Page) => {
     exact: true,
   })
   await slashMenu.waitFor()
-  await slashMenu.getByRole('option', { name: /\/compact/ }).waitFor()
-  await slashMenu.getByRole('option', { name: /\/status/ }).waitFor()
+  await slashMenu.getByRole('option', { name: /\/model/ }).waitFor()
+  await slashMenu.getByRole('option', { name: /\/thinking/ }).waitFor()
+  assert.equal(
+    await slashMenu.getByRole('option', { name: /\/compact/ }).count(),
+    0,
+    'Empty workspace composer hides session-only slash commands',
+  )
   await snapshot(page, 'ux-polish-slash-and-attach')
 
   const composer = page.getByRole('textbox', {
@@ -3910,7 +3917,7 @@ async function firstRunJourney() {
       await dialog
         .getByRole('combobox', { name: 'Thinking level', exact: true })
         .innerText(),
-      'Keep current',
+      'High',
     )
     await dialog.getByRole('button', { name: 'Verify and save' }).click()
     await dialog.waitFor({ state: 'hidden' })

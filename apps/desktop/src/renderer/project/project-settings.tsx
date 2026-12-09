@@ -39,6 +39,7 @@ import {
 } from './project-settings-instructions.tsx'
 import { ProjectSettingsMemory } from './project-settings-memory.tsx'
 import { ProjectSettingsRoutines } from './project-settings-routines.tsx'
+import { ProjectSettingsUsage } from './project-settings-usage.tsx'
 
 export type ProjectSettingsTab =
   | 'general'
@@ -73,12 +74,6 @@ function navIcon(tab: ProjectSettingsTab) {
     case 'routines':
       return <Clock size={14} aria-hidden="true" />
   }
-}
-
-function formatCompactCount(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-  return String(value)
 }
 
 /** 860×600 warm Project Settings modal with 5 real-RPC sections. */
@@ -183,8 +178,11 @@ export function ProjectSettingsDialog({
     setNameInput(currentTitle)
   }, [open, projectId, currentTitle])
 
+  const [usageReloadSeq, setUsageReloadSeq] = useState(0)
+
   useEffect(() => {
     if (!open || !projectId) return
+    void usageReloadSeq
     const seq = ++usageReqRef.current
     setUsageError('')
     void getProjectUsage(projectId)
@@ -194,12 +192,45 @@ export function ProjectSettingsDialog({
       .catch((cause) => {
         if (usageReqRef.current === seq) setUsageError(errorMessage(cause))
       })
-  }, [open, projectId])
+  }, [open, projectId, usageReloadSeq])
 
   const localProject = project?.channel === 'local' ? project : undefined
-  const currentDefaultModel = localProject?.defaultModel ?? GLOBAL_DEFAULT
+  const [optimisticDefaults, setOptimisticDefaults] = useState<{
+    projectId: string
+    defaultModel?: string
+    defaultThinking?: string
+  }>({ projectId: '' })
+  const [instructionsDirty, setInstructionsDirty] = useState(false)
+  const [memoryDirty, setMemoryDirty] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState<{
+    proceed: () => void
+    trigger?: HTMLButtonElement | null
+  }>()
+  const activeTabDirty =
+    (tab === 'instructions' && instructionsDirty) ||
+    (tab === 'memory' && memoryDirty)
+  const guardDiscard = (
+    proceed: () => void,
+    trigger?: HTMLButtonElement | null,
+  ) => {
+    if (!activeTabDirty) {
+      proceed()
+      return
+    }
+    setConfirmDiscard({ proceed, trigger })
+  }
+  const currentDefaultModel =
+    (optimisticDefaults.projectId === localProject?.id
+      ? optimisticDefaults.defaultModel
+      : undefined) ??
+    localProject?.defaultModel ??
+    GLOBAL_DEFAULT
   const currentDefaultThinking =
-    localProject?.defaultThinkingLevel ?? GLOBAL_DEFAULT
+    (optimisticDefaults.projectId === localProject?.id
+      ? optimisticDefaults.defaultThinking
+      : undefined) ??
+    localProject?.defaultThinkingLevel ??
+    GLOBAL_DEFAULT
 
   const modelOptions = useMemo(() => {
     const opts: Array<{ value: string; label: string }> = [
@@ -270,6 +301,21 @@ export function ProjectSettingsDialog({
     patch: Parameters<typeof updateProjectSettings>[1],
   ) => {
     if (!localProject || generalPending) return
+    setOptimisticDefaults((cur) => ({
+      projectId: localProject.id,
+      defaultModel:
+        'defaultModel' in patch
+          ? (patch.defaultModel ?? GLOBAL_DEFAULT)
+          : cur.projectId === localProject.id
+            ? cur.defaultModel
+            : undefined,
+      defaultThinking:
+        'defaultThinkingLevel' in patch
+          ? (patch.defaultThinkingLevel ?? GLOBAL_DEFAULT)
+          : cur.projectId === localProject.id
+            ? cur.defaultThinking
+            : undefined,
+    }))
     setGeneralPending(true)
     setGeneralError('')
     try {
@@ -278,6 +324,7 @@ export function ProjectSettingsDialog({
     } catch (cause) {
       setGeneralError(errorMessage(cause))
     } finally {
+      setOptimisticDefaults({ projectId: '' })
       setGeneralPending(false)
     }
   }
@@ -312,7 +359,20 @@ export function ProjectSettingsDialog({
   const mod = navigator.platform.startsWith('Mac') ? '⌘S' : 'Ctrl+S'
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          guardDiscard(() => {
+            setInstructionsDirty(false)
+            setMemoryDirty(false)
+            onOpenChange(false)
+          })
+          return
+        }
+        onOpenChange(true)
+      }}
+    >
       <AnimatePresence>
         {open ? (
           <DialogPrimitive.Portal key="project-settings" forceMount>
@@ -376,7 +436,14 @@ export function ProjectSettingsDialog({
                         type="button"
                         className={styles.navBtn}
                         aria-current={tab === item.id ? 'page' : undefined}
-                        onClick={() => setTab(item.id)}
+                        onClick={(event) => {
+                          if (tab === item.id) return
+                          guardDiscard(() => {
+                            setInstructionsDirty(false)
+                            setMemoryDirty(false)
+                            setTab(item.id)
+                          }, event.currentTarget)
+                        }}
                       >
                         {navIcon(item.id)}
                         <span>{item.label}</span>
@@ -658,62 +725,11 @@ export function ProjectSettingsDialog({
                             </div>
                           ) : null}
 
-                          <div>
-                            <div className={styles.groupLabel}>Usage</div>
-                            {usageError ? (
-                              <p className={styles.errorBanner} role="alert">
-                                {usageError}
-                              </p>
-                            ) : (
-                              <div className={styles.usageGrid}>
-                                <div className={styles.usageCell}>
-                                  <span className={styles.usageNum}>
-                                    {usage ? String(usage.runs) : '—'}
-                                  </span>
-                                  <span className={styles.usageLabel}>
-                                    Runs
-                                  </span>
-                                </div>
-                                <div className={styles.usageCell}>
-                                  <span className={styles.usageNum}>
-                                    {usage
-                                      ? formatCompactCount(
-                                          usage.inputTokens +
-                                            usage.outputTokens,
-                                        )
-                                      : '—'}
-                                  </span>
-                                  <span className={styles.usageLabel}>
-                                    Tokens
-                                  </span>
-                                </div>
-                                <div className={styles.usageCell}>
-                                  <span className={styles.usageNum}>
-                                    {usage
-                                      ? formatCompactCount(
-                                          usage.cacheReadTokens,
-                                        )
-                                      : '—'}
-                                  </span>
-                                  <span className={styles.usageLabel}>
-                                    Cache read
-                                  </span>
-                                </div>
-                                <div className={styles.usageCell}>
-                                  <span className={styles.usageNum}>
-                                    {usage
-                                      ? usage.knownCostUsd !== null
-                                        ? `$${usage.knownCostUsd.toFixed(4)}`
-                                        : '—'
-                                      : '—'}
-                                  </span>
-                                  <span className={styles.usageLabel}>
-                                    Known cost
-                                  </span>
-                                </div>
-                              </div>
-                            )}
-                          </div>
+                          <ProjectSettingsUsage
+                            usage={usage}
+                            error={usageError}
+                            onRetry={() => setUsageReloadSeq((cur) => cur + 1)}
+                          />
                         </div>
                       ) : tab === 'instructions' ? (
                         <ProjectSettingsInstructions
@@ -721,12 +737,16 @@ export function ProjectSettingsDialog({
                           projectId={activeProject.id}
                           onSavingChange={setInstructionsSaving}
                           onCanSaveChange={setInstructionsCanSave}
+                          onDirtyChange={setInstructionsDirty}
                           onSavedFlash={() => triggerSavedFlash('instructions')}
                         />
                       ) : tab === 'environment' ? (
                         <ProjectSettingsEnvironment project={activeProject} />
                       ) : tab === 'memory' ? (
-                        <ProjectSettingsMemory projectId={activeProject.id} />
+                        <ProjectSettingsMemory
+                          projectId={activeProject.id}
+                          onDirtyChange={setMemoryDirty}
+                        />
                       ) : (
                         <ProjectSettingsRoutines
                           project={activeProject}
@@ -753,6 +773,19 @@ export function ProjectSettingsDialog({
             setConfirmRemove(undefined)
             onOpenChange(false)
             void onRemoveProject(id)
+          }}
+        />
+      ) : null}
+      {confirmDiscard ? (
+        <ConfirmDialog
+          title="Discard unsaved changes"
+          description="You have unsaved edits in this tab."
+          trigger={confirmDiscard.trigger}
+          onCancel={() => setConfirmDiscard(undefined)}
+          onConfirm={() => {
+            const proceed = confirmDiscard.proceed
+            setConfirmDiscard(undefined)
+            proceed()
           }}
         />
       ) : null}

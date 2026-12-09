@@ -4,7 +4,7 @@ import type { Project, Routine } from '../../shared/bridge.ts'
 import { projectName, projectTag } from '../format.ts'
 import { errorMessage, type Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import { RoutineDialog } from './routine-dialog.tsx'
 import styles from './routines-page.module.css'
@@ -39,12 +39,6 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
   const [editing, setEditing] = useState<{
     project: Project
     routine: Routine
-  }>()
-
-  const [deleting, setDeleting] = useState<{
-    group: Group
-    routine: Routine
-    trigger: HTMLButtonElement
   }>()
   const genRef = useRef(new Map<string, number>())
   const mountedRef = useRef(true)
@@ -172,21 +166,38 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
 
   const remove = async (group: Group, routine: Routine) => {
     bumpGen(group.project.id)
-    const clear = () =>
-      setGroups((current) =>
-        current.map((item) =>
-          item.project.id === group.project.id
-            ? { ...item, actionError: undefined }
-            : item,
-        ),
-      )
-    clear()
+    setGroups((current) =>
+      current.map((item) =>
+        item.project.id === group.project.id
+          ? {
+              ...item,
+              actionError: undefined,
+              routines: item.routines?.filter((r) => r.id !== routine.id),
+            }
+          : item,
+      ),
+    )
     try {
       await vela.cancelRoutine(
         group.project.channel,
         group.project.id,
         routine.id,
       )
+      showUndo({
+        message: `Deleted routine “${routine.message}”.`,
+        onUndo: async () => {
+          const schedule =
+            'at' in routine.schedule
+              ? { at: routine.scheduleText.slice(0, 16).replace(' ', 'T') }
+              : routine.schedule
+          await vela.createRoutine(
+            group.project.channel,
+            { chatId: group.project.id },
+            { message: routine.message, schedule },
+          )
+          await refresh([group.project.id])
+        },
+      })
     } catch (cause) {
       const actionError = errorMessage(cause)
       setGroups((current) =>
@@ -196,6 +207,7 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
             : item,
         ),
       )
+      await refresh([group.project.id])
       return
     }
     await refresh([group.project.id])
@@ -207,7 +219,11 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
   )
 
   if (!loaded || !snapshot.ready) {
-    return <div className={styles.page} aria-busy="true" />
+    return (
+      <div className={styles.page} aria-busy="true">
+        <p className={styles.note}>Loading routines…</p>
+      </div>
+    )
   }
 
   return (
@@ -290,13 +306,7 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
                       variant="ghost"
                       size="sm"
                       aria-label={`Delete routine: ${routine.message}`}
-                      onClick={(event) =>
-                        setDeleting({
-                          group,
-                          routine,
-                          trigger: event.currentTarget,
-                        })
-                      }
+                      onClick={() => void remove(group, routine)}
                     >
                       <Trash2 size={16} aria-hidden="true" />
                     </Button>
@@ -309,18 +319,6 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
           </section>
         ))}
       </div>
-      {deleting ? (
-        <ConfirmDialog
-          title="Delete routine"
-          description={`“${deleting.routine.message}” will no longer run.`}
-          trigger={deleting.trigger}
-          onCancel={() => setDeleting(undefined)}
-          onConfirm={() => {
-            setDeleting(undefined)
-            void remove(deleting.group, deleting.routine)
-          }}
-        />
-      ) : null}
       <RoutineDialog
         open={creating || editing !== undefined}
         targets={targets}

@@ -37,10 +37,11 @@ export const ProjectSettingsInstructions = forwardRef<
     projectId: string
     onSavingChange: (saving: boolean) => void
     onCanSaveChange: (canSave: boolean) => void
+    onDirtyChange?: (dirty: boolean) => void
     onSavedFlash: () => void
   }
 >(function ProjectSettingsInstructions(
-  { projectId, onSavingChange, onCanSaveChange, onSavedFlash },
+  { projectId, onSavingChange, onCanSaveChange, onDirtyChange, onSavedFlash },
   ref,
 ) {
   const [path, setPath] = useState('')
@@ -72,6 +73,7 @@ export const ProjectSettingsInstructions = forwardRef<
         setContent(res.content)
         contentRef.current = res.content
         setLoaded(true)
+        onDirtyChange?.(false)
       })
       .catch((cause) => {
         if (
@@ -91,7 +93,7 @@ export const ProjectSettingsInstructions = forwardRef<
           setLoading(false)
         }
       })
-  }, [projectId])
+  }, [onDirtyChange, projectId])
 
   useEffect(() => {
     loadInstructions()
@@ -118,6 +120,7 @@ export const ProjectSettingsInstructions = forwardRef<
       if (editRevRef.current === submittedRev) {
         setContent(updated.content)
         contentRef.current = updated.content
+        onDirtyChange?.(false)
         onSavedFlash()
       }
     } catch (cause) {
@@ -127,7 +130,7 @@ export const ProjectSettingsInstructions = forwardRef<
     } finally {
       onSavingChange(false)
     }
-  }, [loaded, loading, onSavedFlash, onSavingChange])
+  }, [loaded, loading, onDirtyChange, onSavedFlash, onSavingChange])
 
   useImperativeHandle(ref, () => ({ save }), [save])
 
@@ -179,6 +182,7 @@ export const ProjectSettingsInstructions = forwardRef<
               editRevRef.current += 1
               contentRef.current = next
               setContent(next)
+              onDirtyChange?.(true)
             }}
             onKeyDown={(event) => {
               if (

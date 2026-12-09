@@ -45,15 +45,26 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
     }
   }, [settings])
 
+  const [savedNotice, setSavedNotice] = useState(false)
+  const [optimisticEnabled, setOptimisticEnabled] = useState<
+    boolean | undefined
+  >()
+
   async function save(input: LarkSetup) {
     setError('')
+    setSavedNotice(false)
+    if ('enabled' in input) setOptimisticEnabled(input.enabled)
     setPending(true)
     try {
       await saveLark(input)
-      if ('appId' in input) setSecret('')
+      if ('appId' in input) {
+        setSecret('')
+        setSavedNotice(true)
+      }
     } catch (cause) {
       setError(errorMessage(cause))
     } finally {
+      setOptimisticEnabled(undefined)
       setPending(false)
     }
   }
@@ -79,7 +90,7 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
       <div className={styles.heading}>
         <Switch
           label="Enable Lark connection on this computer"
-          checked={settings.enabled}
+          checked={optimisticEnabled ?? settings.enabled}
           disabled={pending}
           onCheckedChange={(enabled) => void save({ enabled })}
         />
@@ -128,6 +139,11 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
           <Button type="submit" variant="secondary" disabled={pending}>
             Save credentials
           </Button>
+          {savedNotice ? (
+            <span className={styles.note} role="status">
+              Saved
+            </span>
+          ) : null}
         </div>
       </form>
       {error && (
@@ -137,11 +153,10 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
       )}
       <p className={styles.groupLabel}>Enabled chats</p>
       <div className={styles.heading}>
-        <h3 className={styles.subHeading}>Enabled chats</h3>
         <p className={styles.note}>
           {settings.envExpression
             ? 'These chats use an environment expression. Edit it in config.json.'
-            : 'Removing a chat updates config.json.'}
+            : 'Add groups from Projects › + (Lark tab). Removing a chat updates config.json.'}
         </p>
       </div>
       {settings.chats.length ? (
