@@ -1,16 +1,21 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { isAbsolute } from 'node:path'
+import { z } from 'zod'
 import type { DriverTurnResult } from '../../runtime/driver.ts'
+import type { AskExternal } from './decisions.ts'
 import { piWire } from './pi-wire.ts'
+import { piDialog } from './questions.ts'
 import { type ExternalPeer, withSignal } from './transport.ts'
 
 export async function openPi(
   child: ChildProcessWithoutNullStreams,
   previous: string | null,
+  ask?: AskExternal,
 ): Promise<ExternalPeer> {
   let active:
     | {
         delta: Parameters<ExternalPeer['prompt']>[1]
+        tool: Parameters<ExternalPeer['prompt']>[2]
         settled: (result: DriverTurnResult) => void
         error?: string
         text: string
@@ -28,11 +33,42 @@ export async function openPi(
       frame.type === 'extension_ui_request' &&
       ['select', 'confirm', 'input', 'editor'].includes(frame.method ?? '')
     ) {
-      child.stdin.write(
-        `${JSON.stringify({ type: 'extension_ui_response', id: frame.id, cancelled: true })}\n`,
-      )
+      const send = (value: Record<string, unknown>) => {
+        if (!wire.ended.aborted && !child.stdin.destroyed)
+          child.stdin.write(
+            `${JSON.stringify({ ...value, type: 'extension_ui_response', id: frame.id })}\n`,
+          )
+      }
+      void piDialog(
+        {
+          ...frame,
+          message:
+            typeof frame.message === 'string' ? frame.message : undefined,
+        },
+        ask,
+      ).then(send, () => send({ cancelled: true }))
     }
     if (!active) return
+    const message =
+      typeof frame.message === 'object' ? frame.message : undefined
+    if (
+      frame.type === 'tool_execution_start' ||
+      frame.type === 'tool_execution_end'
+    ) {
+      if (frame.toolCallId)
+        active.tool?.({
+          id: frame.toolCallId,
+          name: frame.toolName ?? '',
+          status:
+            frame.type === 'tool_execution_start'
+              ? 'in_progress'
+              : frame.isError
+                ? 'failed'
+                : 'completed',
+          input: frame.args,
+          output: frame.result,
+        })
+    }
     const part = frame.assistantMessageEvent
     if (
       frame.type === 'message_update' &&
@@ -42,15 +78,15 @@ export async function openPi(
       if (part.type === 'text_delta') active.text += part.delta
       active.delta(part.type, part.delta, part.contentIndex)
     }
-    if (frame.type === 'message_start' && frame.message?.role === 'assistant') {
+    if (frame.type === 'message_start' && message?.role === 'assistant') {
       active.error = undefined
       active.text = ''
     }
-    if (frame.type === 'message_end' && frame.message?.role === 'assistant') {
-      if (frame.message.stopReason === 'error')
-        active.error = frame.message.errorMessage || 'Pi inference failed'
-      if (Array.isArray(frame.message.content))
-        active.text = frame.message.content
+    if (frame.type === 'message_end' && message?.role === 'assistant') {
+      if (message.stopReason === 'error')
+        active.error = message.errorMessage || 'Pi inference failed'
+      if (Array.isArray(message.content))
+        active.text = message.content
           .filter((block) => block.type === 'text')
           .map((block) => block.text)
           .join('')
@@ -68,23 +104,47 @@ export async function openPi(
       active = undefined
     }
   })
+  let model: string | undefined
   const file = async () => {
-    const { sessionFile } = await wire.request('get_state')
+    const { sessionFile, model: selection } = await wire.request('get_state')
+    const parsed = z
+      .object({ provider: z.string(), id: z.string() })
+      .safeParse(selection)
+    if (parsed.success) model = `${parsed.data.provider}/${parsed.data.id}`
     if (typeof sessionFile !== 'string' || !isAbsolute(sessionFile))
       throw Error('Pi did not return an absolute session file')
     return sessionFile
+  }
+  const stats = async () => {
+    const data = await wire.request('get_session_stats')
+    const count = z.number().int().nonnegative()
+    const parsed = z
+      .object({
+        tokens: z.object({
+          input: count,
+          output: count,
+          cacheRead: count,
+          cacheWrite: count,
+        }),
+        cost: z.number().nonnegative().optional(),
+      })
+      .safeParse(data)
+    return parsed.success
+      ? { ...parsed.data.tokens, cost: parsed.data.cost }
+      : undefined
   }
   const id = await file()
   if (previous && id !== previous)
     throw Error('Pi resumed a different session file')
   return {
     id,
-    async prompt(input, delta) {
+    async prompt(input, delta, tool) {
       let resolve!: (result: DriverTurnResult) => void
       const settled = new Promise<DriverTurnResult>((done) => {
         resolve = done
       })
-      active = { delta, text: '', settled: resolve }
+      const before = await stats()
+      active = { delta, tool, text: '', settled: resolve }
       try {
         const result = await wire.request('prompt', {
           message: input.text,
@@ -96,7 +156,10 @@ export async function openPi(
           throw Error(`Unexpected pi prompt disposition: ${result.disposition}`)
         const resultAfterRetries = await withSignal(settled, wire.ended)
         await steering
-        return resultAfterRetries
+        return {
+          ...resultAfterRetries,
+          report: { model, before, stats: await stats() },
+        }
       } finally {
         active = undefined
       }
@@ -151,6 +214,7 @@ export async function openPi(
         provider: value.slice(0, slash),
         modelId: value.slice(slash + 1),
       })
+      model = value
     },
     async branch(entry) {
       const response =

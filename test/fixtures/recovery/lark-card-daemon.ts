@@ -100,7 +100,7 @@ const transport: LarkTransport = {
   listMessages: async () => [],
 }
 const responses = JSON.parse(script) as FauxResponse[]
-await startDaemonServer({
+const daemon = await startDaemonServer({
   agentDir,
   hostEnv: { LARK_APP_ID: 'fixture', LARK_APP_SECRET: 'fixture' },
   enableWebhooks: false,
@@ -113,6 +113,10 @@ await startDaemonServer({
     }),
   }),
 })
+if (behavior === 'kill-on-decision')
+  daemon.runtime.events.subscribe((e) => {
+    if (e.type === 'approval_resolved') process.kill(process.pid, 'SIGKILL')
+  })
 process.on(
   'message',
   (command: { message?: LarkMessageEvent; click?: LarkCardAction }) => {

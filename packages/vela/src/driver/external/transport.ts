@@ -8,6 +8,35 @@ export interface ExternalPrompt {
   images: ImageContent[]
 }
 
+export interface NativeToolUpdate {
+  id: string
+  name: string
+  status?: string
+  input?: unknown
+  output?: unknown
+  content?: unknown
+}
+export interface NativeReport {
+  model?: string
+  usage?: {
+    inputTokens: number
+    outputTokens: number
+    totalTokens: number
+    cachedReadTokens?: number | null
+    cachedWriteTokens?: number | null
+    thoughtTokens?: number | null
+  }
+  cost?: { amount: number; currency: string }
+  costBefore?: { amount: number; currency: string }
+  stats?: {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    cost?: number
+  }
+  before?: NativeReport['stats']
+}
 export interface ExternalPeer {
   id: string
   prompt(
@@ -17,7 +46,8 @@ export interface ExternalPeer {
       text: string,
       index: number,
     ) => void,
-  ): Promise<DriverTurnResult>
+    tool?: (update: NativeToolUpdate) => void,
+  ): Promise<DriverTurnResult & { report?: NativeReport }>
   steer(input: ExternalPrompt): Promise<boolean>
   cancel(): Promise<void>
   set(

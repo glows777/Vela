@@ -1,4 +1,9 @@
-import { appendFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -28,6 +33,14 @@ let identity = args.includes('--session')
     ? join(process.cwd(), `pi-${process.pid}.jsonl`)
     : `acp-${process.pid}`
 let held
+let decisionRequest
+const countFile = (id) =>
+  join(process.cwd(), `usage-${Buffer.from(id).toString('base64url')}.json`)
+const loadCount = () =>
+  existsSync(countFile(identity))
+    ? Number(readFileSync(countFile(identity), 'utf8'))
+    : 0
+let completed = loadCount()
 let control
 const configOptions = ['model', 'thought_level', 'mode'].map((category, i) => ({
   category,
@@ -64,15 +77,62 @@ function update(type, text) {
     })
 }
 function finish(req, aborted = false) {
+  completed++
+  writeFileSync(countFile(identity), String(completed))
+  if (!pi)
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: identity,
+        update: {
+          sessionUpdate: 'usage_update',
+          used: 7000,
+          size: 20000,
+          cost: { amount: completed * 0.01, currency: 'USD' },
+        },
+      },
+    })
   if (pi) send({ type: 'agent_settled', aborted })
-  else acp(req.id, { stopReason: aborted ? 'cancelled' : 'end_turn' })
+  else
+    acp(req.id, {
+      stopReason: aborted ? 'cancelled' : 'end_turn',
+      usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
+    })
   held = undefined
 }
 for await (const line of createInterface({ input: process.stdin })) {
   const req = JSON.parse(line)
   record({ req })
   const method = req.method ?? req.type
-  if (method === 'initialize')
+  if (
+    decisionRequest &&
+    req.id === 'dialog-1' &&
+    (!method || method === 'extension_ui_response')
+  ) {
+    const { id, type, ...answer } = req
+    record({ decision: pi ? answer : req.result })
+    if (
+      (
+        decisionRequest.message ?? decisionRequest.params?.prompt?.[0]?.text
+      )?.includes('hold acknowledgement')
+    )
+      continue
+    update('text_delta', 'decision received')
+    finish(decisionRequest)
+    decisionRequest = undefined
+  } else if (method === 'get_session_stats')
+    response(req, {
+      sessionFile: identity,
+      tokens: {
+        input: 12 * completed,
+        output: 3 * completed,
+        cacheRead: 0,
+        cacheWrite: 0,
+      },
+      cost: 0.01 * completed,
+    })
+  else if (method === 'initialize')
     acp(req.id, {
       protocolVersion: 1,
       agentCapabilities: {
@@ -88,6 +148,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'session/resume') {
     control = req.params.mcpServers[0]
     identity = req.params.sessionId
+    completed = loadCount()
     acp(req.id, { configOptions })
   } else if (method === 'session/options') acp(req.id, { configOptions })
   else if (method === 'session/set_config_option') {
@@ -109,6 +170,64 @@ for await (const line of createInterface({ input: process.stdin })) {
       response(req, { disposition: text === 'handled' ? 'handled' : 'started' })
       if (text === 'handled') continue
     }
+    if (text.includes('native decision') && !text.includes('continuation')) {
+      decisionRequest = req
+      if (pi)
+        send({
+          type: 'extension_ui_request',
+          id: 'dialog-1',
+          method: 'select',
+          title: 'Choose the route',
+          options: ['once', 'other'],
+        })
+      else if (driver === 'codex')
+        send({
+          jsonrpc: '2.0',
+          id: 'dialog-1',
+          method: 'elicitation/create',
+          params: {
+            sessionId: identity,
+            mode: 'form',
+            message: 'Choose the route',
+            requestedSchema: {
+              type: 'object',
+              properties: {
+                choice: { type: 'string', enum: ['once', 'other'] },
+                ...(text.includes('two fields') && {
+                  quantity: {
+                    type: 'integer',
+                    minimum: 1,
+                    maximum: 5,
+                    title: 'Quantity',
+                  },
+                }),
+              },
+              required: text.includes('two fields')
+                ? ['choice', 'quantity']
+                : ['choice'],
+            },
+          },
+        })
+      else
+        send({
+          jsonrpc: '2.0',
+          id: 'dialog-1',
+          method: 'session/request_permission',
+          params: {
+            sessionId: identity,
+            toolCall: {
+              toolCallId: 'call-1',
+              title: 'Choose permission',
+              rawInput: { path: 'fixture' },
+            },
+            options: [
+              { optionId: 'once', name: 'Once', kind: 'allow_once' },
+              { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+            ],
+          },
+        })
+      continue
+    }
     if (text.startsWith('bridge-')) {
       try {
         const { exerciseBridge } = await import('./driver-bridge.mjs')
@@ -116,6 +235,42 @@ for await (const line of createInterface({ input: process.stdin })) {
       } catch (error) {
         record({ bridgeError: String(error) })
       }
+    }
+    if (text.startsWith('accounting')) {
+      const details = { path: 'fixture.txt' }
+      if (pi) {
+        send({
+          type: 'tool_execution_start',
+          toolCallId: 'read-1',
+          toolName: 'read',
+          args: details,
+        })
+        send({
+          type: 'tool_execution_end',
+          toolCallId: 'read-1',
+          toolName: 'read',
+          result: { text: 'done' },
+        })
+      } else
+        for (const [sessionUpdate, status] of [
+          ['tool_call', 'in_progress'],
+          ['tool_call_update', 'completed'],
+        ])
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: identity,
+              update: {
+                sessionUpdate,
+                toolCallId: 'read-1',
+                title: 'read',
+                status,
+                rawInput: details,
+                rawOutput: 'done',
+              },
+            },
+          })
     }
     update('thinking_delta', 'thought')
     update('text_delta', '🌱')
