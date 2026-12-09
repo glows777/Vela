@@ -14,6 +14,8 @@ export interface WorktreeRecord {
   projectId: string | null
   sessionId: string | null
   repoRoot: string
+  /** Original pinned directory for standalone first-send attachment. */
+  workspaceCwd?: string | null
   environment: string
   path: string
   branch: string

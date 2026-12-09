@@ -27,7 +27,8 @@ const listInput = z
   .strict()
 const removeOptions = z.object({ force: z.boolean().optional() }).strict()
 const records = `SELECT w.id, w.project_id AS projectId, s.id AS sessionId,
-       w.repo_root AS repoRoot, w.environment, w.path, w.branch, w.status,
+       w.repo_root AS repoRoot, json_extract(w.meta_json,'$.workspaceCwd') AS workspaceCwd,
+       w.environment, w.path, w.branch, w.status,
        w.branch_user_chosen AS branchUserChosen, w.base_ref AS baseRef,
        w.preserve_branch_on_delete AS preserveBranchOnDelete, w.linked_pr_url AS linkedPrUrl,
        w.created_at AS createdAt, w.updated_at AS updatedAt, w.archived_at AS archivedAt

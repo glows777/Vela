@@ -26,6 +26,7 @@ import type { Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
+import { CheckoutBadge } from './checkout-controls.tsx'
 import {
   loadSavedRailWidth,
   maxRailWidth,
@@ -117,7 +118,12 @@ export function ThreadsDrawer({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing)
         return
-      if (document.querySelector('[role="dialog"][data-state="open"]')) return
+      if (
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [popover]:popover-open',
+        )
+      )
+        return
       const target = event.target as HTMLElement | null
       const insideDrawer = Boolean(target && asideRef.current?.contains(target))
       const inOtherInput =
@@ -265,6 +271,7 @@ export function ThreadsDrawer({
           </span>
           <span id={metaId} className={styles.rowMeta}>
             <span>{isResolved ? 'Resolved' : stateWord[thread.state]}</span>
+            <CheckoutBadge session={thread} />
             {when ? (
               <>
                 <span aria-hidden="true">·</span>
@@ -335,6 +342,7 @@ export function ThreadsDrawer({
                 <span className={styles.detailTitle} title={activeThread.task}>
                   {activeThread.task || 'New thread'}
                 </span>
+                <CheckoutBadge session={activeThread} />
               </div>
               <div className={styles.actions}>
                 {onToggleArchive ? (

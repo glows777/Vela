@@ -25,6 +25,7 @@ import { ProjectPage } from './project/project-page.tsx'
 import type { ProjectSettingsTab } from './project/project-settings.tsx'
 import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
+import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
 import {
   SettingsPage,
   type SettingsSection,
@@ -242,7 +243,7 @@ export function App() {
     (
       session: Session,
     ): { workspaceCwd?: string; preserveNoWorkspace: boolean } => {
-      const rawCwd = session.location?.cwd?.trim()
+      const rawCwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
       if (!rawCwd) return { preserveNoWorkspace: true }
       const norm = normalizeWorkspacePath(rawCwd)
       const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
@@ -512,7 +513,8 @@ export function App() {
       onRenameSession: (target) => setRenamingSession(target),
       onDeleteSession: (target) => {
         void deleteSession(target.sessionId)
-          .then(() => {
+          .then((deleted) => {
+            if (!deleted) return
             setPanel((cur) =>
               cur.sessionId === target.sessionId ? { open: cur.open } : cur,
             )
@@ -634,6 +636,7 @@ export function App() {
       className={styles.app}
       data-sidebar-collapsed={sidebarCollapsed ? 'true' : undefined}
     >
+      <CheckoutConfirmationHost />
       <Sidebar
         projects={snapshot.projects}
         sessions={snapshot.sessions}

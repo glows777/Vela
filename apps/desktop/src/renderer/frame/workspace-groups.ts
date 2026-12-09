@@ -151,7 +151,7 @@ export function groupStandaloneSessions(
     if (session.channel !== 'local' || sessionProjectId(session) !== null) {
       continue
     }
-    const rawCwd = session.location?.cwd?.trim()
+    const rawCwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
     const key = rawCwd ? normalizeWorkspacePath(rawCwd) : ''
     if (key && pinnedMap.has(key)) {
       pinnedMap.get(key)?.sessions.push(session)

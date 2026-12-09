@@ -45,6 +45,13 @@ jobs:
       - run: bun run desktop:check
       - run: bun test ./test/unit/desktop-drafts.test.ts
       - run: bun run desktop:verify
+        env:
+          VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-worktree-screenshots
+          path: ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+          if-no-files-found: error
       - run: bun run desktop:package
       - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
 

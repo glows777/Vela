@@ -527,6 +527,7 @@ function formatOptimisticUserText(
 }
 
 export async function submitLocalFlow(params: {
+  worktree?: boolean
   projectId: string | null
   sessionId: string
   text: string
@@ -556,6 +557,7 @@ export async function submitLocalFlow(params: {
   ])
   try {
     await params.submit('local', {
+      ...(params.worktree ? { worktree: true } : {}),
       projectId,
       sessionId,
       text,

@@ -84,6 +84,7 @@ export function resolveSessionOwnership(
   larkProjectIds: ReadonlySet<string>,
   projectsById?: ReadonlyMap<string, ProjectRecord>,
   pinnedWorkspaces?: readonly string[],
+  workspaceCwd?: string,
 ): SessionOwnership | undefined {
   const scope = resolveLarkSessionScope(session, bindings, larkProjectIds)
   if (scope?.type === 'binding') {
@@ -121,7 +122,7 @@ export function resolveSessionOwnership(
     pinnedWorkspaces &&
     session.location?.environment === 'local'
   ) {
-    const cwd = normalizeWorkspacePathKey(session.location.cwd)
+    const cwd = normalizeWorkspacePathKey(workspaceCwd ?? session.location.cwd)
     // Desktop quick chats are standalone work sessions opened in the home directory.
     const quick =
       session.kind === 'work' &&

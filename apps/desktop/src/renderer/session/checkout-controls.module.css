@@ -1,0 +1,56 @@
+.badge {
+  display: inline-block;
+  overflow: hidden;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--vela-line);
+  border-radius: 6px;
+  color: var(--vela-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.preview {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  max-height: 45vh;
+  overflow: auto;
+  background: var(--vela-group-bg);
+  border: 1px solid var(--vela-line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.preview p,
+.preview ul {
+  margin: 0;
+}
+.preview ul {
+  padding-inline-start: 18px;
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.pill {
+  min-height: 28px;
+  padding: 0 8px;
+  white-space: nowrap;
+  color: var(--vela-muted);
+  font: inherit;
+  border-radius: 999px;
+  border: 1px solid var(--vela-line);
+  background: transparent;
+  transition: background 150ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.pill[aria-pressed="true"] {
+  background: var(--vela-sidebar-selected);
+  color: var(--vela-ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pill {
+    transition: none;
+  }
+}

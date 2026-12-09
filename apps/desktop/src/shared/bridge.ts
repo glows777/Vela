@@ -38,6 +38,9 @@ export type SessionFailure = {
 }
 
 export type Session = {
+  worktreeId?: string
+  workspaceCwd?: string
+  canAttachWorktree?: boolean
   /** The channel that owns it: `local` or `lark`. */
   channel: string
   sessionId: string
@@ -162,6 +165,7 @@ export type LarkSubmit =
     }
 
 export type LocalSubmit = {
+  worktree?: boolean
   projectId?: string | null
   sessionId?: string
   cwd?: string
@@ -505,7 +509,13 @@ export interface DesktopBridge {
     sessionId: string
     name: string
   }): Promise<Session | undefined>
-  deleteSession(input: { sessionId: string }): Promise<boolean>
+  deleteSession(input: {
+    sessionId: string
+    confirmed?: import('./worktree.ts').CheckoutPreview
+  }): Promise<boolean>
+  previewWorktree(
+    sessionId: string,
+  ): Promise<import('./worktree.ts').CheckoutPreview>
   setSessionArchived(input: {
     sessionId: string
     archived: boolean
@@ -654,7 +664,14 @@ export type Request =
       }
     }
   | { method: 'renameSession'; input: { sessionId: string; name: string } }
-  | { method: 'deleteSession'; input: { sessionId: string } }
+  | {
+      method: 'deleteSession'
+      input: {
+        sessionId: string
+        confirmed?: import('./worktree.ts').CheckoutPreview
+      }
+    }
+  | { method: 'previewWorktree'; sessionId: string }
   | {
       method: 'setSessionArchived'
       input: { sessionId: string; archived: boolean }

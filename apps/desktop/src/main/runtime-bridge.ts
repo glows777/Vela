@@ -16,6 +16,7 @@ import type {
   Request,
   Session,
 } from '../shared/bridge.ts'
+import type { CheckoutPreview } from '../shared/worktree.ts'
 import { probeLocalProjectChecks } from './project-checks.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import { storeDesktopAttachments } from './runtime-attachments.ts'
@@ -35,6 +36,7 @@ import {
   resolveSessionOwnership,
   type SessionOwnership,
 } from './runtime-session-scope.ts'
+import { checkCheckoutConfirmation } from './session-worktree.ts'
 
 export {
   DesktopClientIdTracker,
@@ -112,6 +114,17 @@ export function toDesktopSession(
       thinkingLevel: session.thinkingLevel ?? undefined,
     },
     blank: session.leafMessageId === null && session.externalSessionId === null,
+    ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}),
+    ...(!session.projectId &&
+    !session.worktreeId &&
+    !session.leafMessageId &&
+    !session.externalSessionId &&
+    session.location?.environment === 'local'
+      ? {
+          canAttachWorktree: probeLocalProjectChecks(session.location.cwd)
+            .hasGit,
+        }
+      : {}),
     chatId: ownership.chatId,
     chatKind: ownership.chatKind,
     projectId: ownership.projectId,
@@ -413,9 +426,14 @@ export async function ensureLocalProjectHub(
 
 export async function deleteDesktopSession(
   runtime: VelaRuntime,
-  input: { sessionId: string },
+  input: { sessionId: string; confirmed?: CheckoutPreview },
 ): Promise<boolean> {
   const session = await requireLocalSession(runtime, input.sessionId)
+  if (session.worktreeId && !input.confirmed)
+    throw Error('Review the worktree before deleting this session.')
+  const force = input.confirmed
+    ? await checkCheckoutConfirmation(runtime, session.id, input.confirmed)
+    : false
   const status = await runtime.sessions
     .status(session.id)
     .catch(() => undefined)
@@ -426,7 +444,7 @@ export async function deleteDesktopSession(
       status?.activeRunId ? { expectedRunId: status.activeRunId } : undefined,
     )
   }
-  return runtime.sessions.delete(session.id)
+  return runtime.sessions.delete(session.id, { force })
 }
 
 export async function removeDesktopProject(
@@ -544,6 +562,7 @@ export async function submitDesktopMessage(
     }
 
     const res = await runtime.prompt(session.id, {
+      ...(msg.worktree ? { worktree: true } : {}),
       text,
       ...(stored.promptAttachments.length > 0
         ? { attachments: stored.promptAttachments }

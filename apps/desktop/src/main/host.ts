@@ -53,8 +53,8 @@ import {
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
 import {
-  hasBackgroundNotePrefix,
   lookupPersistedMessageMeta,
+  needsVisibleUserText,
 } from './runtime-history.ts'
 import {
   buildDesktopSession,
@@ -311,9 +311,7 @@ export async function startHost(options?: {
                 info.channel === 'local' &&
                 event.type === 'message_committed' &&
                 event.message.role === 'user' &&
-                hasBackgroundNotePrefix(
-                  extractMessageText(event.message.content),
-                )
+                needsVisibleUserText(extractMessageText(event.message.content))
               ) {
                 try {
                   persistedMeta = await lookupPersistedMessageMeta(

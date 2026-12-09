@@ -85,13 +85,16 @@ export type BridgedMessage = {
   createdAt: string
 }
 
-/**
- * Replaces raw `[Background note]` merged input text only when persisted `details.dreamHumanText`
- * provenance is present, so a human user message that literally starts with `[Background note]` is
- * preserved verbatim.
- */
-function visibleUserMessageText(text: string, details?: unknown): string {
-  if (!hasBackgroundNotePrefix(text)) return text
+/** Runtime may add model context to these user inputs. Fetch the persisted human text for display. */
+export function needsVisibleUserText(text: string): boolean {
+  return text.startsWith('[Managed worktree] ') || hasBackgroundNotePrefix(text)
+}
+
+export function visibleUserMessageText(
+  text: string,
+  details?: unknown,
+): string {
+  if (!needsVisibleUserText(text)) return text
   if (typeof details === 'object' && details !== null) {
     const dreamHumanText = (details as { dreamHumanText?: unknown })
       .dreamHumanText
