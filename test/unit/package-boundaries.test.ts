@@ -304,6 +304,15 @@ test('ACP connections require a deferred import of the v1 unstable entrypoint', 
     ).toContain('deferred import')
   }
   expect(
+    (
+      await errors({
+        'packages/vela/src/daemon/server.ts': "import '../driver/acp.ts'",
+        'packages/vela/src/driver/acp.ts':
+          "import '@agentclientprotocol/sdk/unstable'",
+      })
+    ).join('\n'),
+  ).toContain('eagerly reachable from daemon/server.ts')
+  expect(
     await errors({
       'packages/vela/src/driver/acp.ts':
         "export const connect = () => import('@agentclientprotocol/sdk/unstable')",

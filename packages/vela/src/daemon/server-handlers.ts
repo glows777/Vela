@@ -178,6 +178,7 @@ export function createDaemonHandlers(deps: {
         sessionOverrideOwners.set(p.sessionId, client)
         client.configuredSessions.add(p.sessionId)
       }),
+    'sessions.setMode': (p) => runtime.sessions.setMode(p.sessionId, p.mode),
     'sessions.setModel': (p) =>
       runtime.sessions.setModel(p.sessionId, p.modelRef),
     'sessions.setThinkingLevel': (p) =>
