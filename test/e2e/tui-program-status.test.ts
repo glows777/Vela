@@ -525,11 +525,11 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
-  'CLI binds a numbered draft to its displayed question, accepts free text and open-ended numbers',
+  'CLI binds drafts to their question and accepts arrow keys, custom answers and open-ended numbers',
   async () => {
     const options = [
       { id: 'first', label: 'Early', recommended: true },
-      { id: 'last', label: 'Late' },
+      { id: 'last', label: 'Late', description: 'After noon' },
     ]
     const model = createFauxModel({
       responses: [
@@ -539,6 +539,10 @@ test.skipIf(process.platform === 'win32')(
         fauxText('Second slot?'),
         fauxToolCall('wait_for_input', { question: 'Third slot?', options }),
         fauxText('Third slot?'),
+        fauxToolCall('wait_for_input', { question: 'Fourth slot?', options }),
+        fauxText('Fourth slot?'),
+        fauxToolCall('wait_for_input', { question: 'Last slot?', options }),
+        fauxText('Last slot?'),
         fauxToolCall('wait_for_input', { reason: 'How many?' }),
         fauxText('How many?'),
         fauxText('Slots saved'),
@@ -566,9 +570,9 @@ test.skipIf(process.platform === 'win32')(
       await pane.waitFor('Enter a number from 1 to 2')
       const [first] = await daemon.runtime.approvals.list(id)
       expect(first?.summary).toBe('First slot?')
-      const draftAt = pane.output().length
-      pane.write('1')
-      await pane.waitFor('1', draftAt)
+      pane.write('\x1b[B')
+      await pane.waitFor('→ 2. Late')
+      await pane.waitFor('After noon')
       await daemon.runtime.approvals.resolve({
         approvalId: first!.id,
         decision: 'approved',
@@ -577,11 +581,22 @@ test.skipIf(process.platform === 'win32')(
       })
       await pane.waitFor('[Waiting for input] Second slot?')
       pane.write('\r')
-      await pane.waitFor('already approved')
+      await pane.waitFor('Check the current question before replying.')
       const [second] = await daemon.runtime.approvals.list(id)
       expect(second?.summary).toBe('Second slot?')
-      pane.write('2\r')
+      const moveAt = pane.output().length
+      pane.write('\x1b[B')
+      await pane.waitFor('→ 2. Late', moveAt)
+      pane.write('\r')
       await pane.waitFor('[Waiting for input] Third slot?')
+      pane.write('\x1b[A')
+      await pane.waitFor('→ Type another answer…')
+      pane.write('\r')
+      await pane.waitFor('Type your answer and press Enter.')
+      pane.write('2\r')
+      await pane.waitFor('[Waiting for input] Fourth slot?')
+      pane.write('1\r')
+      await pane.waitFor('[Waiting for input] Last slot?')
       pane.write('After lunch\r')
       await pane.waitFor('[Waiting for input] How many?')
       const [open] = await daemon.runtime.approvals.list(id)
@@ -601,6 +616,8 @@ test.skipIf(process.platform === 'win32')(
       expect(decisions.map((e) => [e.reason, e.optionId])).toEqual([
         ['Late afternoon', 'last'],
         ['Late', 'last'],
+        ['2', undefined],
+        ['Early', 'first'],
         ['After lunch', undefined],
         ['17', undefined],
       ])
@@ -648,7 +665,7 @@ test.skipIf(process.platform === 'win32')(
       await client.waitForIdle(id)
       const [wait] = await client.approvals.list(id)
       const pane = launch(['--session', id], '')
-      await pane.waitFor('1. North')
+      await pane.waitFor('→ 1. North')
       await pane.waitFor('2. South')
       const draftAt = pane.output().length
       pane.write('1')
@@ -662,7 +679,9 @@ test.skipIf(process.platform === 'win32')(
         }),
       ])
       await pane.waitFor(
-        rpc!.status === 'fulfilled' ? 'already approved' : 'Selected: North',
+        rpc!.status === 'fulfilled'
+          ? 'Check the current question before replying.'
+          : 'Selected: North',
       )
       await pane.waitFor('Route saved')
       await client.waitForIdle(id)
@@ -681,16 +700,16 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
-test.skipIf(process.platform === 'win32')(
-  'a number drafted before a menu remains an ordinary reply',
-  async () => {
+test.skipIf(process.platform === 'win32').each(['kept', 'erased'] as const)(
+  'Enter binds the correct answer when a numeric draft from before the picker is %s',
+  async (draft) => {
     const question = 'Which route?'
     const ask = fauxToolCall('wait_for_input', {
       question,
       options: [{ id: 'north', label: 'North' }],
     })
     const model = createFauxModel({
-      responses: [ask, fauxText(question), fauxText('Numeric prompt received')],
+      responses: [ask, fauxText(question), fauxText('Route recorded')],
     })
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -716,16 +735,21 @@ test.skipIf(process.platform === 'win32')(
       const from = pane.output().length
       pane.write('1')
       await pane.waitFor('1', from)
+      if (draft === 'erased') pane.write('\x7f')
       release.resolve()
-      await pane.waitFor('1. North')
+      await pane.waitFor('→ 1. North')
       pane.write('\r')
-      await pane.waitFor('Numeric prompt received')
+      await pane.waitFor('Route recorded')
       const events = await daemon.runtime.events.list({ sessionId: id })
       expect(
         events
           .filter((e) => e.type === 'approval_resolved')
           .map((e) => [e.reason, e.optionId]),
-      ).toEqual([['1', undefined]])
+      ).toEqual(draft === 'erased' ? [['North', 'north']] : [['1', undefined]])
+      const ordinaryNumber = model.calls.some(
+        (call) => call.lastUserText === '1',
+      )
+      expect(ordinaryNumber).toBe(draft === 'kept')
       expect(await daemon.runtime.approvals.list(id)).toEqual([])
     } finally {
       release.resolve()

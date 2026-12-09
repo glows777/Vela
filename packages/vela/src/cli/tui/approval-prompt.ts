@@ -6,6 +6,7 @@ import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { copyToClipboard } from '../clipboard.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
 import { errorMessage, lastAnswer, oneLine, sanitize } from './components.ts'
+import { QuestionPicker } from './question-picker.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveApprovalHost {
@@ -295,13 +296,23 @@ export async function submitQuestionChoice(
   const question =
     session.draftQuestion === undefined
       ? session.displayedQuestion
-      : session.draftQuestion
+      : session.draftQuestion.question
   session.draftQuestion = undefined
-  if (!question || !/^[+-]?\d+$/.test(text)) return false
-  const id = question.optionIds[Number(text) - 1]
-  if (!id) {
+  if (!question || (!question.customAnswer && !/^[+-]?\d+$/.test(text)))
+    return false
+  if (question.approvalId !== session.displayedQuestion?.approvalId) {
     addNotice(
-      `Enter a number from 1 to ${question.optionIds.length}, or type your own answer.`,
+      'That question has closed. Check the current question before replying.',
+      'warning',
+    )
+    return true
+  }
+  const optionId = question.customAnswer
+    ? undefined
+    : question.options[Number(text) - 1]?.id
+  if (!question.customAnswer && !optionId) {
+    addNotice(
+      `Enter a number from 1 to ${question.options.length}, or type your own answer.`,
       'warning',
     )
     return true
@@ -310,11 +321,11 @@ export async function submitQuestionChoice(
     const result = await session.runtime.approvals.resolve({
       approvalId: question.approvalId,
       decision: 'approved',
-      optionId: id,
+      ...(optionId ? { optionId } : { reason: text }),
     })
     if (signal?.aborted) return true
     addNotice(
-      `Selected: ${cleanText(result.approval.decisionReason ?? id)}`,
+      `${optionId ? 'Selected' : 'Replied'}: ${cleanText(result.approval.decisionReason ?? text)}`,
       'dim',
     )
     if (session.displayedQuestion === question)
@@ -361,21 +372,16 @@ function showQuestion(
     addNotice(`${heading} (reply in the editor, or press Esc to cancel)`, 'dim')
     return
   }
-  session.displayedQuestion = {
-    approvalId: item.id,
-    optionIds: options.map((option) => option.id),
-  }
-  const choices = options.map((option, index) => {
-    const recommended = option.recommended ? ' (Recommended)' : ''
-    const description = option.description
-      ? ` — ${cleanText(option.description)}`
-      : ''
-    return `${index + 1}. ${cleanText(option.label)}${recommended}${description}`
-  })
-  addNotice(
-    [heading, ...choices, 'Enter a number or type your own answer.'].join('\n'),
-    'dim',
+  if (session.displayedQuestion?.approvalId === item.id) return
+  session.displayedQuestion = new QuestionPicker(
+    item.id,
+    options.map((option) => ({
+      ...option,
+      label: cleanText(option.label),
+      description: option.description && cleanText(option.description),
+    })),
   )
+  addNotice(heading, 'dim')
 }
 
 export async function notifyWaitingHumanInTui(
