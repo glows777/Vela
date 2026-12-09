@@ -35,7 +35,7 @@ export function driverSessionControls(
     async setDriver(id, driver, options = {}) {
       const text = z.string().trim().min(1)
       const choice = z
-        .object({ model: text.optional(), thinkingLevel: text.optional() })
+        .object({ model: text.nullish(), thinkingLevel: text.nullish() })
         .strict()
         .parse(options)
       if (!engine.getDriver(driver)) throw Error(`Unknown driver ${driver}`)
@@ -58,8 +58,12 @@ export function driverSessionControls(
         engine.db.run(
           'UPDATE sessions SET driver=?,model=?,thinking_level=?,updated_at=? WHERE id=?',
           driver,
-          choice.model ?? (same ? session.model : null),
-          choice.thinkingLevel ?? (same ? session.thinkingLevel : null),
+          choice.model === undefined && same
+            ? session.model
+            : (choice.model ?? null),
+          choice.thinkingLevel === undefined && same
+            ? session.thinkingLevel
+            : (choice.thinkingLevel ?? null),
           new Date().toISOString(),
           id,
         )

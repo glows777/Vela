@@ -8,7 +8,6 @@ import type {
   ProjectUpdatePatch,
   Session,
   SettingsState,
-  ThinkingLevel,
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
@@ -454,6 +453,16 @@ export async function removeProject(projectId: string): Promise<boolean> {
   }
 }
 
+export async function applyEngine(
+  sessionId: string,
+  choice: import('../shared/engine.ts').EngineChoice,
+  handoff: boolean,
+) {
+  const updated = await vela.applySessionEngine(sessionId, choice, handoff)
+  mergeSessions([updated])
+  return updated
+}
+
 export async function createSession(
   projectId: string | null,
   opts?:
@@ -461,8 +470,9 @@ export async function createSession(
     | {
         name?: string
         cwd?: string
+        driver?: string
         model?: string
-        thinkingLevel?: ThinkingLevel
+        thinkingLevel?: string
       },
 ): Promise<Session> {
   const input =

@@ -1,5 +1,10 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 import type {
+  EngineAvailability,
+  EngineChoice,
+  EngineModels,
+} from './engine.ts'
+import type {
   AppInfo,
   ComposerAttachment,
   HostAssetCatalog,
@@ -44,6 +49,8 @@ export type Session = {
   topic?: { rootId: string; threadId: string }
   /** True when this Local session is a Coordinator Main session hub. */
   isHub?: boolean
+  engine?: EngineChoice
+  blank?: boolean
   /** Persisted history/run indicator so unnamed Main sessions stay in Home after restart. */
   hasActivity?: boolean
   /** Execution environment and working directory when present on the session. */
@@ -76,6 +83,8 @@ export type LocalProject = {
   location?: { environment: string; cwd: string }
   checks?: LocalProjectChecks
   hubSessionId?: string
+  defaultDriver?: string
+  workerEngine?: EngineChoice
   defaultModel?: string | null
   defaultThinkingLevel?: string | null
   name: string
@@ -85,6 +94,10 @@ export type LocalProject = {
 type LarkProject = {
   id: string
   channel: 'lark'
+  defaultDriver?: string
+  defaultModel?: string | null
+  defaultThinkingLevel?: string | null
+  workerEngine?: EngineChoice
   name?: string
   sessionId: string
   location?: { environment: string; cwd: string }
@@ -142,7 +155,7 @@ export type LarkSubmit =
     }
   | {
       chatId: string
-      newTopic: { title: string }
+      newTopic: { title: string; engine?: EngineChoice }
       text: string
       attachments?: ComposerAttachment[]
       clientMessageId?: string
@@ -152,8 +165,9 @@ export type LocalSubmit = {
   projectId?: string | null
   sessionId?: string
   cwd?: string
+  driver?: string
   model?: string
-  thinkingLevel?: ThinkingLevel
+  thinkingLevel?: string
   text: string
   images?: { type: 'image'; data: string; mimeType: string }[]
   attachments?: ComposerAttachment[]
@@ -482,8 +496,9 @@ export interface DesktopBridge {
     projectId?: string | null
     name?: string
     cwd?: string
+    driver?: string
     model?: string
-    thinkingLevel?: ThinkingLevel
+    thinkingLevel?: string
     environment?: string
   }): Promise<Session>
   renameSession(input: {
@@ -579,12 +594,16 @@ export interface DesktopBridge {
     content: string,
   ): Promise<ProjectInstructions>
   getProjectUsage(projectId: string): Promise<ProjectUsage>
-  updateProject(
-    projectId: string,
-    patch: ProjectUpdatePatch,
-  ): Promise<LocalProject>
+  updateProject(projectId: string, patch: ProjectUpdatePatch): Promise<Project>
   inspectSession(sessionId: string): Promise<SessionInspectionSummary>
   compactSession(sessionId: string, instructions?: string): Promise<boolean>
+  listDrivers(): Promise<EngineAvailability[]>
+  driverModels(driver: string, sessionId?: string): Promise<EngineModels>
+  applySessionEngine(
+    sessionId: string,
+    choice: EngineChoice,
+    handoff: boolean,
+  ): Promise<Session>
   setSessionModel(
     sessionId: string,
     modelRef: string,
@@ -628,8 +647,9 @@ export type Request =
         projectId?: string | null
         name?: string
         cwd?: string
+        driver?: string
         model?: string
-        thinkingLevel?: ThinkingLevel
+        thinkingLevel?: string
         environment?: string
       }
     }
@@ -718,6 +738,14 @@ export type Request =
   | { method: 'updateProject'; projectId: string; patch: ProjectUpdatePatch }
   | { method: 'inspectSession'; sessionId: string }
   | { method: 'compactSession'; sessionId: string; instructions?: string }
+  | { method: 'listDrivers' }
+  | { method: 'driverModels'; driver: string; sessionId?: string }
+  | {
+      method: 'applySessionEngine'
+      sessionId: string
+      choice: EngineChoice
+      handoff: boolean
+    }
   | { method: 'setSessionModel'; sessionId: string; modelRef: string }
   | {
       method: 'setSessionThinkingLevel'

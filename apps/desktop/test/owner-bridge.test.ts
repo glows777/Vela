@@ -311,6 +311,20 @@ test('handleDesktopOwnerRequest resolves Lark root externalId bindings for memor
     enabled: true,
   })
 
+  await handleDesktopOwnerRequest(
+    rt,
+    userDataDir,
+    {
+      method: 'updateProject',
+      projectId: 'oc_lark_mem_1',
+      patch: { workerEngine: { driver: 'pi', model: 'worker-native' } },
+    },
+    () => {},
+  )
+  expect((await rt.projects.get(proj.id))?.config).toMatchObject({
+    threadDriver: 'pi',
+    threadModel: 'worker-native',
+  })
   const savedFilename = (await handleDesktopOwnerRequest(
     rt,
     userDataDir,

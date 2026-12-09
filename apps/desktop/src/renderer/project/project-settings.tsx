@@ -15,13 +15,13 @@ import {
   type Transition,
   useReducedMotion,
 } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  type Project,
-  type ProjectUsage,
-  type SettingsState,
-  THINKING_LEVELS,
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type {
+  Project,
+  ProjectUsage,
+  SettingsState,
 } from '../../shared/bridge.ts'
+import { EnginePicker } from '../components/engine-picker.tsx'
 import { Input } from '../components/field.tsx'
 import { projectName, shortHomePath } from '../format.ts'
 import { getProjectUsage, revealDesktopPath } from '../owner-api.ts'
@@ -29,7 +29,6 @@ import { errorMessage, updateProjectSettings } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
-import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
 import styles from './project-settings.module.css'
 import { ProjectSettingsEnvironment } from './project-settings-environment.tsx'
@@ -47,8 +46,6 @@ export type ProjectSettingsTab =
   | 'environment'
   | 'memory'
   | 'routines'
-
-const GLOBAL_DEFAULT = '__default__'
 
 const NAV_ITEMS: ReadonlyArray<{
   id: ProjectSettingsTab
@@ -195,11 +192,6 @@ export function ProjectSettingsDialog({
   }, [open, projectId, usageReloadSeq])
 
   const localProject = project?.channel === 'local' ? project : undefined
-  const [optimisticDefaults, setOptimisticDefaults] = useState<{
-    projectId: string
-    defaultModel?: string
-    defaultThinking?: string
-  }>({ projectId: '' })
   const [instructionsDirty, setInstructionsDirty] = useState(false)
   const [memoryDirty, setMemoryDirty] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState<{
@@ -219,65 +211,6 @@ export function ProjectSettingsDialog({
     }
     setConfirmDiscard({ proceed, trigger })
   }
-  const currentDefaultModel =
-    (optimisticDefaults.projectId === localProject?.id
-      ? optimisticDefaults.defaultModel
-      : undefined) ??
-    localProject?.defaultModel ??
-    GLOBAL_DEFAULT
-  const currentDefaultThinking =
-    (optimisticDefaults.projectId === localProject?.id
-      ? optimisticDefaults.defaultThinking
-      : undefined) ??
-    localProject?.defaultThinkingLevel ??
-    GLOBAL_DEFAULT
-
-  const modelOptions = useMemo(() => {
-    const opts: Array<{ value: string; label: string }> = [
-      {
-        value: GLOBAL_DEFAULT,
-        label: settings.model
-          ? `Default (${settings.model})`
-          : 'Default (global)',
-      },
-    ]
-    const seen = new Set<string>()
-    for (const provider of settings.providers) {
-      if (
-        !provider.credential &&
-        provider.name !== settings.model?.split('/')[0]
-      ) {
-        continue
-      }
-      for (const model of provider.models) {
-        const ref = `${provider.name}/${model.id}`
-        if (seen.has(ref)) continue
-        seen.add(ref)
-        opts.push({ value: ref, label: ref })
-      }
-    }
-    if (
-      currentDefaultModel !== GLOBAL_DEFAULT &&
-      !seen.has(currentDefaultModel)
-    ) {
-      opts.push({ value: currentDefaultModel, label: currentDefaultModel })
-    }
-    return opts
-  }, [settings.model, settings.providers, currentDefaultModel])
-
-  const thinkingOptions = useMemo(
-    () => [
-      {
-        value: GLOBAL_DEFAULT,
-        label: settings.thinkingLevel
-          ? `Default (${settings.thinkingLevel})`
-          : 'Default (global)',
-      },
-      ...THINKING_LEVELS.map((level) => ({ value: level, label: level })),
-    ],
-    [settings.thinkingLevel],
-  )
-
   const handleRenameSave = async () => {
     if (!localProject || generalPending) return
     const trimmed = nameInput.trim()
@@ -300,31 +233,15 @@ export function ProjectSettingsDialog({
   const handleProjectDefaultPatch = async (
     patch: Parameters<typeof updateProjectSettings>[1],
   ) => {
-    if (!localProject || generalPending) return
-    setOptimisticDefaults((cur) => ({
-      projectId: localProject.id,
-      defaultModel:
-        'defaultModel' in patch
-          ? (patch.defaultModel ?? GLOBAL_DEFAULT)
-          : cur.projectId === localProject.id
-            ? cur.defaultModel
-            : undefined,
-      defaultThinking:
-        'defaultThinkingLevel' in patch
-          ? (patch.defaultThinkingLevel ?? GLOBAL_DEFAULT)
-          : cur.projectId === localProject.id
-            ? cur.defaultThinking
-            : undefined,
-    }))
+    if (!activeProject || generalPending) return
     setGeneralPending(true)
     setGeneralError('')
     try {
-      await updateProjectSettings(localProject.id, patch)
+      await updateProjectSettings(activeProject.id, patch)
       triggerSavedFlash('general')
     } catch (cause) {
       setGeneralError(errorMessage(cause))
     } finally {
-      setOptimisticDefaults({ projectId: '' })
       setGeneralPending(false)
     }
   }
@@ -645,85 +562,105 @@ export function ProjectSettingsDialog({
                             </div>
                           </div>
 
-                          {localProject ? (
+                          {
                             <div>
                               <div className={styles.groupLabel}>
                                 Defaults &amp; Visibility
                               </div>
                               <div className={styles.card}>
-                                <div className={styles.row}>
-                                  <div className={styles.rowText}>
+                                <div className={styles.engineSlots}>
+                                  <div>
                                     <span className={styles.rowTitle}>
-                                      Default model
+                                      Main Session
                                     </span>
-                                    <span className={styles.rowSub}>
-                                      Inherited by Main session and new Threads
-                                    </span>
-                                  </div>
-                                  <div className={styles.selectBox}>
-                                    <Select
-                                      id="proj-settings-model"
-                                      label="Default model"
-                                      compact
-                                      disabled={generalPending}
-                                      value={currentDefaultModel}
-                                      options={modelOptions}
-                                      onChange={(val) =>
-                                        void handleProjectDefaultPatch({
-                                          defaultModel:
-                                            val === GLOBAL_DEFAULT ? null : val,
-                                        })
+                                    <EnginePicker
+                                      label="Main Session engine and model"
+                                      value={{
+                                        driver:
+                                          activeProject.defaultDriver ?? 'vela',
+                                        model:
+                                          activeProject.defaultModel ??
+                                          undefined,
+                                        thinkingLevel:
+                                          activeProject.defaultThinkingLevel ??
+                                          undefined,
+                                      }}
+                                      sessionId={
+                                        activeProject.channel === 'local'
+                                          ? activeProject.hubSessionId
+                                          : activeProject.sessionId
                                       }
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className={styles.row}>
-                                  <span className={styles.rowTitle}>
-                                    Default thinking
-                                  </span>
-                                  <div className={styles.selectBox}>
-                                    <Select
-                                      id="proj-settings-thinking"
-                                      label="Default thinking"
-                                      compact
+                                      environment={
+                                        activeProject.location?.environment ??
+                                        'local'
+                                      }
                                       disabled={generalPending}
-                                      value={currentDefaultThinking}
-                                      options={thinkingOptions}
-                                      onChange={(val) =>
-                                        void handleProjectDefaultPatch({
+                                      onChange={(choice) =>
+                                        handleProjectDefaultPatch({
+                                          defaultDriver: choice.driver,
+                                          defaultModel: choice.model ?? null,
                                           defaultThinkingLevel:
-                                            val === GLOBAL_DEFAULT ? null : val,
+                                            choice.thinkingLevel ?? null,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                  <div>
+                                    <span className={styles.rowTitle}>
+                                      Worker Threads
+                                    </span>
+                                    <EnginePicker
+                                      label="Worker Threads engine and model"
+                                      value={activeProject.workerEngine ?? {}}
+                                      inheritLabel="Use Main Session"
+                                      inheritDriver={
+                                        activeProject.defaultDriver
+                                      }
+                                      sessionId={
+                                        activeProject.channel === 'local'
+                                          ? activeProject.hubSessionId
+                                          : activeProject.sessionId
+                                      }
+                                      environment={
+                                        activeProject.location?.environment ??
+                                        'local'
+                                      }
+                                      disabled={generalPending}
+                                      onChange={(choice) =>
+                                        handleProjectDefaultPatch({
+                                          workerEngine: choice,
                                         })
                                       }
                                     />
                                   </div>
                                 </div>
-
-                                <div className={styles.row}>
-                                  <div className={styles.rowText}>
-                                    <span className={styles.rowTitle}>
+                                {localProject && (
+                                  <div className={styles.row}>
+                                    <div className={styles.rowText}>
+                                      <span className={styles.rowTitle}>
+                                        Remove project
+                                      </span>
+                                      <span className={styles.rowSub}>
+                                        Remove from Vela and delete its Vela
+                                        chat history (files on disk stay
+                                        untouched)
+                                      </span>
+                                    </div>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={(event) =>
+                                        setConfirmRemove(event.currentTarget)
+                                      }
+                                    >
                                       Remove project
-                                    </span>
-                                    <span className={styles.rowSub}>
-                                      Remove from Vela and delete its Vela chat
-                                      history (files on disk stay untouched)
-                                    </span>
+                                    </Button>
                                   </div>
-                                  <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="sm"
-                                    onClick={(event) =>
-                                      setConfirmRemove(event.currentTarget)
-                                    }
-                                  >
-                                    Remove project
-                                  </Button>
-                                </div>
+                                )}
                               </div>
                             </div>
-                          ) : null}
+                          }
 
                           <ProjectSettingsUsage
                             usage={usage}

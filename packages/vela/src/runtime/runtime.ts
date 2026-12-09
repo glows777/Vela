@@ -244,6 +244,7 @@ export class VelaRuntimeEngine {
   }
 
   listSessionMessages(input: {
+    recent?: boolean
     sessionId: string
     cursor?: string
     limit?: number

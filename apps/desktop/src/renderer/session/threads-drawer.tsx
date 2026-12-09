@@ -464,6 +464,7 @@ export function ThreadsDrawer({
                   hint={hint}
                   emptyCopy="Ask Vela in this thread. Progress updates sync live."
                   onDeleted={onBackToList}
+                  onOpenSession={onSelectThread}
                   onUpdateKey={onUpdateKey}
                   onNewSession={onNewSession}
                   onOpenPalette={onOpenPalette}

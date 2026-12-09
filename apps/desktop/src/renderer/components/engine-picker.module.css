@@ -1,0 +1,119 @@
+.triggerGroup {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 7px;
+  background: var(--vela-surface-subtle);
+}
+.trigger,
+.thinkingTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--vela-ink);
+  font: inherit;
+  font-size: var(--vela-text-xs);
+}
+.trigger span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.trigger svg {
+  flex: none;
+}
+.thinkingTrigger {
+  color: var(--vela-muted);
+}
+.trigger:hover,
+.thinkingTrigger:hover,
+.option:hover,
+.level:hover {
+  background: var(--vela-menu-hover);
+}
+.popover {
+  position: fixed;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks:
+    flip-block,
+    flip-inline,
+    flip-block flip-inline;
+  justify-self: start;
+  width: min(335px, calc(100dvw - 20px));
+  max-height: min(400px, 52dvh);
+  margin: 4px 0;
+  padding: 10px;
+  border: 1px solid var(--vela-line);
+  border-radius: 10px;
+  background: var(--vela-popover-bg);
+  color: var(--vela-ink);
+  box-shadow: var(--vela-popover-shadow);
+  overflow: auto;
+  overscroll-behavior: contain;
+  animation: vela-popover-in 150ms var(--vela-ease-standard);
+}
+.above {
+  position-area: block-start span-inline-end;
+}
+.popover p,
+.heading {
+  margin: 9px 0 4px;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+.list {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  max-height: 124px;
+  overflow: auto;
+  background: var(--vela-group-bg);
+  border-radius: 7px;
+}
+.option,
+.level {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--vela-text-xs);
+  text-align: left;
+}
+.option {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.level[aria-selected="true"],
+.option[aria-pressed="true"] {
+  background: var(--vela-sidebar-selected);
+}
+.popover footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover {
+    animation: none;
+  }
+}

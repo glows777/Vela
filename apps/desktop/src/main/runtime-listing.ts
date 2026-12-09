@@ -200,6 +200,8 @@ export async function listDesktopSessions(
   throw new Error(`Unknown channel: ${channel}`)
 }
 
+import { projectEngines } from './engine-selection.ts'
+
 export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
   const ctx = await getLarkContext(rt)
   const allProjects = await rt.projects.list({ includeArchived: false })
@@ -221,6 +223,7 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
         ? { checks: probeLocalProjectChecks(effectiveCwd) }
         : {}),
       ...(p.hubSessionId ? { hubSessionId: p.hubSessionId } : {}),
+      ...projectEngines(p),
       ...(p.defaultModel ? { defaultModel: p.defaultModel } : {}),
       ...(p.defaultThinkingLevel
         ? { defaultThinkingLevel: p.defaultThinkingLevel }
@@ -243,6 +246,9 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
       larkProjects.push({
         id: root.externalId,
         channel: 'lark',
+        ...projectEngines(project),
+        defaultModel: project.defaultModel,
+        defaultThinkingLevel: project.defaultThinkingLevel,
         ...(chatMeta?.name ? { name: chatMeta.name } : {}),
         sessionId,
         ...(project.defaultLocation

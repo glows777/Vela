@@ -228,6 +228,9 @@ async function resolveChannelTargetInDb(params: {
   const input: CreateSessionInput = {
     projectId: root.projectId,
     kind: 'topic',
+    driver: msg.topicEngine?.driver,
+    model: msg.topicEngine?.model,
+    thinkingLevel: msg.topicEngine?.thinkingLevel,
     name: (msg.rawText ?? msg.text).trim().slice(0, 60) || 'Topic',
   }
   const publish = (child: CreateSessionInput, worktreeId?: string) =>

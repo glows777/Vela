@@ -53,6 +53,29 @@ test('preferences canonicalize, deduplicate, preserve other fields, and unpin Wo
   expect(repinned.cwd).toBe(realOne)
   expect(repinned.preferences.pinnedWorkspaces).toEqual([realOne, realTwo])
 
+  savePreferences(
+    {
+      workspacePreferences: {
+        [realOne]: {
+          defaultDriver: 'pi',
+          defaultModel: 'native/model',
+          defaultThinkingLevel: 'high',
+        },
+        [realTwo]: { defaultModel: 'legacy/model' },
+      },
+    },
+    dir,
+  )
+  expect(loadPreferences(dir).workspacePreferences).toEqual({
+    [realOne]: {
+      defaultDriver: 'pi',
+      defaultModel: 'native/model',
+      defaultThinkingLevel: 'high',
+    },
+    [realTwo]: { defaultModel: 'legacy/model' },
+  })
+  savePreferences({ workspacePreferences: {} }, dir)
+
   // Unrelated preference writes preserve pinnedWorkspaces.
   savePreferences({ stopDaemonOnQuit: true }, dir)
   expect(loadPreferences(dir).pinnedWorkspaces).toEqual([realOne, realTwo])

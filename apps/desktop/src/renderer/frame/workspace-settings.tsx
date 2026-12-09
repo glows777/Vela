@@ -1,19 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SettingsState, WorkspacePreference } from '../../shared/bridge.ts'
+import type { EngineChoice } from '../../shared/engine.ts'
+import { EnginePicker } from '../components/engine-picker.tsx'
 import { Input } from '../components/field.tsx'
 import { shortHomePath } from '../format.ts'
 import { revealDesktopPath, updateWorkspacePreference } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
-import { Select } from '../ui/select.tsx'
 import {
   normalizeWorkspacePath,
   workspaceDisplayName,
 } from './workspace-groups.ts'
 import styles from './workspace-settings.module.css'
-
-const GLOBAL_DEFAULT_MODEL = '__default__'
 
 /** Compact 520px warm modal for editing a Workspace's display name and default model. */
 export function WorkspaceSettingsDialog({
@@ -39,47 +38,21 @@ export function WorkspaceSettingsDialog({
   const savedPref = key ? settings.workspacePreferences[key] : undefined
   const defaultFolderName = activeCwd ? workspaceDisplayName(activeCwd) : ''
   const [displayName, setDisplayName] = useState('')
-  const [defaultModel, setDefaultModel] = useState(GLOBAL_DEFAULT_MODEL)
+  const [choice, setChoice] = useState<EngineChoice>({})
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (!open || !cwd) return
     setDisplayName(savedPref?.name ?? defaultFolderName)
-    setDefaultModel(savedPref?.defaultModel ?? GLOBAL_DEFAULT_MODEL)
+    setChoice({
+      driver: savedPref?.defaultDriver,
+      model: savedPref?.defaultModel,
+      thinkingLevel: savedPref?.defaultThinkingLevel,
+    })
     setError('')
     setPending(false)
   }, [open, cwd, savedPref, defaultFolderName])
-
-  const modelOptions = useMemo(() => {
-    const opts: Array<{ value: string; label: string }> = [
-      {
-        value: GLOBAL_DEFAULT_MODEL,
-        label: settings.model
-          ? `Default (${settings.model})`
-          : 'Default (global)',
-      },
-    ]
-    const seen = new Set<string>()
-    for (const provider of settings.providers) {
-      if (
-        !provider.credential &&
-        provider.name !== settings.model?.split('/')[0]
-      ) {
-        continue
-      }
-      for (const model of provider.models) {
-        const ref = `${provider.name}/${model.id}`
-        if (seen.has(ref)) continue
-        seen.add(ref)
-        opts.push({ value: ref, label: ref })
-      }
-    }
-    if (defaultModel !== GLOBAL_DEFAULT_MODEL && !seen.has(defaultModel)) {
-      opts.push({ value: defaultModel, label: defaultModel })
-    }
-    return opts
-  }, [settings.model, settings.providers, defaultModel])
 
   if (!activeCwd) return null
 
@@ -95,9 +68,10 @@ export function WorkspaceSettingsDialog({
       if (trimmedName && trimmedName !== defaultFolderName) {
         nextPref.name = trimmedName
       }
-      if (defaultModel !== GLOBAL_DEFAULT_MODEL) {
-        nextPref.defaultModel = defaultModel
-      }
+      if (choice.driver) nextPref.defaultDriver = choice.driver
+      if (choice.model) nextPref.defaultModel = choice.model
+      if (choice.thinkingLevel)
+        nextPref.defaultThinkingLevel = choice.thinkingLevel
       await updateWorkspacePreference(
         key,
         settings.workspacePreferences,
@@ -149,16 +123,14 @@ export function WorkspaceSettingsDialog({
               </div>
             </div>
             <div className={styles.row}>
-              <span className={styles.label}>Default model</span>
+              <span className={styles.label}>Default engine and model</span>
               <div className={styles.control}>
-                <Select
-                  id="ws-default-model"
-                  label="Default model"
-                  compact
-                  value={defaultModel}
+                <EnginePicker
+                  label="Workspace engine and model"
+                  value={choice}
+                  inheritLabel="Use global default"
                   disabled={pending}
-                  options={modelOptions}
-                  onChange={setDefaultModel}
+                  onChange={setChoice}
                 />
               </div>
             </div>
