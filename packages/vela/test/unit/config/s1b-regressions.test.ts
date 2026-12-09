@@ -105,6 +105,8 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
     },
   )
   expect(PROJECT_PRIVILEGED_KEYS).toEqual([
+    'drivers',
+    'defaultDriver',
     'environments',
     'location',
     'providers',

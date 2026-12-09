@@ -101,6 +101,8 @@ export function createDaemonHandlers(deps: {
     'memory.save': (p) => runtime.memory.save(p.entry, p.options),
     'memory.delete': (p) => runtime.memory.delete(p.filename, p.projectId),
     'memory.lint': (p) => runtime.memory.lint(p.projectId),
+    'drivers.list': () => runtime.drivers.list(),
+    'drivers.models': (p) => runtime.drivers.models(p.id, p.options),
     'environments.list': () => runtime.environments.list(),
     'environments.save': (p) =>
       runtime.environments.save(p.name, p.definition, p.options),

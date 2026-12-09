@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import {
+  type ExternalDriverId,
+  externalDriverIds,
+} from '../shared/external-drivers.ts'
+import {
   deepMerge,
   interpolateDeep,
   isPlainObject,
@@ -37,6 +41,14 @@ export interface VelaSettings {
   providers?: Record<string, ProviderConfig>
   /** MCP server configurations keyed by server name. */
   mcpServers?: Record<string, unknown>
+  /** Owner-defined external driver launchers. */
+  drivers?: Partial<
+    Record<
+      ExternalDriverId,
+      { command?: string; args?: string[]; env?: Record<string, string> }
+    >
+  >
+  defaultDriver?: string
   /** Host-owned execution environment definitions (e.g. Docker containers). */
   environments?: Record<string, unknown>
   /** Host-owned default execution location (reserved for future CLI default placement; not yet applied at startup). */
@@ -87,6 +99,8 @@ export const RESOURCE_KEYS = ['extensions', 'skills', 'prompts'] as const
 
 /** Host-level privileged keys that `<cwd>/.vela/config.json` must never override. */
 export const PROJECT_PRIVILEGED_KEYS = [
+  'drivers',
+  'defaultDriver',
   'environments',
   'location',
   'providers',
@@ -294,6 +308,17 @@ const configObjectSchema = z.strictObject({
   tools: z.array(z.string()).optional(),
   providers: z.record(z.string(), z.unknown()).optional(),
   mcpServers: z.record(z.string(), z.unknown()).optional(),
+  drivers: z
+    .partialRecord(
+      z.enum(externalDriverIds),
+      z.strictObject({
+        command: z.string().trim().min(1).optional(),
+        args: z.array(z.string()).optional(),
+        env: z.record(z.string(), z.string()).optional(),
+      }),
+    )
+    .optional(),
+  defaultDriver: z.string().trim().min(1).optional(),
   environments: z.record(z.string(), z.unknown()).optional(),
   location: z
     .strictObject({

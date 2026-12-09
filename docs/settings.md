@@ -40,7 +40,7 @@ Project settings are applied on top of user settings:
 - `mcpServers` entries follow replacement/override semantics: a project entry with `command`, `url`, or `type` replaces the owner entry of that name outright; an entry without those keys overrides only `enabled`, `exposure`, and `toolExposure` (missing `${VAR}` references in `mcpServers` fail strict validation rather than expanding to empty strings; see [MCP servers](mcp.md)).
 - `extensions`, `skills` and `prompts` lists are concatenated: user entries first, then project entries.
 - `tools` with plain names replaces the user list; a list of only `+name` / `-name` entries is appended, and an empty list replaces it with no tools (see [tools](#tools)).
-- Host-owned keys (`environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) are stripped from `<project>/.vela/config.json` before merging.
+- Host-owned keys (`drivers`, `defaultDriver`, `environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) are stripped from `<project>/.vela/config.json` before merging.
 - Every other value is replaced by the project's value.
 
 Relative paths in `extensions`, `skills` and `prompts` resolve from the directory of the config file that lists them. `~` expands to the home directory.
@@ -70,6 +70,8 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 | `tools` | string[] | `read`, `write`, `edit`, `bash` | Tools a new CLI session starts with. Plain names (or `*` patterns) select exactly those; `+name` / `-name` entries turn default tools on or off. See [tools](#tools). |
 | `providers` | object | `{}` | Host-only custom model providers and overrides (see [Models](models.md#providers)). |
 | `mcpServers` | object | `{}` | MCP server definitions (see [MCP servers](mcp.md)). |
+| `drivers` | object | auto-detected | Owner launcher overrides keyed by `claude-code`, `codex` or `pi`. Each accepts `command` (an executable name or absolute path), optional `args` and literal `env` values. |
+| `defaultDriver` | string | `vela` | Driver ID for new projects and standalone sessions. Children inherit the saved project default unless created with an explicit driver. |
 | `environments`, `location` | object | none | Host-only execution environments (such as Docker containers) and reserved default location (not yet applied by CLI startup). |
 | `lark` | object | `{}` | Host-only built-in Lark channel settings (`appId`, `appSecret`, `owners`, `chats`, `timezone`). |
 | `web` | object | `{}` | Built-in web search configuration (`tavilyKey`, `serperKey`). |

@@ -9,6 +9,7 @@ import {
 } from '../../shared/execution.ts'
 import type { CreateSessionInput, SessionStoreControl } from '../domain.ts'
 import { assertSafePathSegment, isOwnerLive } from '../driver.ts'
+import { externalDriverLocation } from '../external-driver-location.ts'
 import { checkReopenSubscriptions } from '../pr-ownership.ts'
 import { projectWorkspace } from '../project-workspace.ts'
 import type { TurnAdmission } from '../turn-admission.ts'
@@ -416,6 +417,15 @@ export class WorktreeSessions {
         throw Error('A workspace location is required for a worktree')
       return publish(input)
     }
+    const driver =
+      input.driver ??
+      (input.projectId &&
+        this.db.get<{ default_driver: string }>(
+          'SELECT default_driver FROM projects WHERE id=?',
+          input.projectId,
+        )?.default_driver) ??
+      this.store.ownerDriver()
+    externalDriverLocation(this.db, driver, input.projectId, location)
     const env = await this.resolveEnv(id, location)
     if (!(await inRepository(env))) {
       if (input.worktree)

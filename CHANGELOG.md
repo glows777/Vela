@@ -6,6 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- SDK and daemon clients can discover installed Claude Code and Codex ACP adapters and pi, query their model and thinking options, and select an owner default driver for new sessions. [#726](https://github.com/glows777/Vela/issues/726)
 - Local SDK and daemon clients can list, inspect, create, archive, restore, remove and request status for managed Git worktrees. Local branch and HEAD metadata follow Git ref changes without an idle Git process. [#725](https://github.com/glows777/Vela/issues/725)
 
 ### Breaking Changes
