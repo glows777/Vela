@@ -48,6 +48,11 @@ export function wireInteractiveKeys(
 ): void {
   const { editor } = host
   editor.onSubmit = submit
+  editor.getQuestion = () => host.getSession()?.displayedQuestion
+  editor.pinQuestion = (question) => {
+    const session = host.getSession()
+    if (session) session.draftQuestion = question
+  }
   let bashMode = false
   let editing = false
   editor.onChange = (text) => {

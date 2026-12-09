@@ -1,4 +1,5 @@
 import { Editor, type KeyId, matchesKey } from '@earendil-works/pi-tui'
+import type { QuestionPicker } from './question-picker.ts'
 
 /** App-level keybindings (pi's defaults). */
 export type AppAction =
@@ -92,6 +93,17 @@ export function keyLabel(
 export class VelaEditor extends Editor {
   readonly actions = new Map<AppAction, () => void>()
   reconnectIfOffline?: () => boolean
+  getQuestion?: () => QuestionPicker | undefined
+  pinQuestion?: (question: QuestionPicker) => void
+  private renderedQuestion?: QuestionPicker
+
+  override render(width: number): string[] {
+    this.renderedQuestion = this.getQuestion?.()
+    const lines = super.render(width)
+    if (this.renderedQuestion)
+      lines.push(...this.renderedQuestion.render(width))
+    return lines
+  }
 
   pauseSubmission(offline: boolean, text = this.getText()): void {
     this.disableSubmit =
@@ -99,6 +111,20 @@ export class VelaEditor extends Editor {
   }
 
   override handleInput(data: string): void {
+    // Only the picker actually rendered for this question may consume a key.
+    const question = this.renderedQuestion
+    if (
+      question &&
+      question === this.getQuestion?.() &&
+      !this.getText() &&
+      !this.isShowingAutocomplete() &&
+      question.handleInput(
+        data,
+        () => this.pinQuestion?.(question),
+        (number) => this.onSubmit?.(number),
+      )
+    )
+      return
     if (
       matchesKey(data, 'enter') &&
       this.getLines().at(-1)?.trim() === '/reconnect' &&

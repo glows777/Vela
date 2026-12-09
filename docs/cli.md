@@ -146,7 +146,9 @@ Text you send while the agent is running is a steering message: it is inserted a
 
 When a project has untrusted configuration, Vela asks once at startup whether to trust it. See [Project trust](settings.md#project-trust).
 
-When a session pauses for a question with choices, the editor shows a numbered list. Enter a number to select that choice, or type your own answer. A recommended choice is marked `(Recommended)`. If a number is out of range, enter one of the listed numbers. A number selects from the menu visible when you started typing. If that question has since closed, check the current question and enter a fresh answer. Numbers started before a menu appears, after it closes, or during an open-ended question are sent as ordinary text.
+When a session pauses for a question with choices, the CLI shows a keyboard picker in the editor area. Use Up and Down to highlight a choice and read its description, then press Enter to submit. The first choice is highlighted initially. Recommended choices carry a `(Recommended)` label. You can also type a listed number and press Enter, or type a reply directly. Choose `Type another answer…` to send a literal answer such as `2` or `/help`. Esc stops the waiting run.
+
+Reopening the session restores a pending picker. Answering in Desktop or another client closes it. A numbered draft or a choice highlighted with the arrow keys stays tied to its original question. Numbers started before the picker appears, after it closes, or during an open-ended question are ordinary text.
 
 ### Terminal session status
 

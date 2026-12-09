@@ -18,11 +18,7 @@ import type {
 } from '../runtime-sdk-types.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import type { CliArgs } from './setup.ts'
-
-interface NumberedQuestion {
-  approvalId: string
-  optionIds: string[]
-}
+import type { QuestionPicker } from './tui/question-picker.ts'
 
 export interface SubmissionDraft {
   text: string
@@ -178,9 +174,9 @@ export class CliSessionClient {
   >()
   disconnected = false
   trackSubmissions = false
-  displayedQuestion?: NumberedQuestion
+  displayedQuestion?: QuestionPicker
   // null pins a draft that began before any menu was visible.
-  draftQuestion?: NumberedQuestion | null
+  draftQuestion?: QuestionPicker | null
 
   constructor(
     public runtime: VelaRuntime,
