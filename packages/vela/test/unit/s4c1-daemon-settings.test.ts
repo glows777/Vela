@@ -8,7 +8,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ensureCliProject } from '../../src/cli/runtime-client.ts'
+import { createCliSession } from '../../src/cli/runtime-client.ts'
 import { ensureDaemonRunning } from '../../src/daemon/launcher.ts'
 import { larkStartupDiagnostic } from '../../src/daemon/settings-service.ts'
 import { openDatabase } from '../../src/db/index.ts'
@@ -292,7 +292,7 @@ await new Promise((resolve) => {
   expect(readFileSync(markerPath, 'utf8')).toBe('from-daemon-command')
 })
 
-test('ensureCliProject reuses project using canonical path', async () => {
+test('CLI sessions persist the canonical workspace path across directory aliases', async () => {
   const dir = tempDir('vela-s4c1-cli-')
   const projDir = tempDir('vela-s4c1-projdir-')
   const socketPath = join(dir, 'daemon.sock')
@@ -315,9 +315,11 @@ test('ensureCliProject reuses project using canonical path', async () => {
   })
   await client.ready()
 
-  const first = await ensureCliProject(client, projDir)
-  const second = await ensureCliProject(client, `${projDir}/./`)
-  expect(first).toBe(second)
+  const first = await createCliSession(client, 'one', projDir)
+  const second = await createCliSession(client, 'two', `${projDir}/./`)
+  expect(first.location?.cwd).toBe(realpathSync(projDir))
+  expect(second.location).toEqual(first.location)
+  expect(await client.projects.list()).toEqual([])
 })
 
 test('larkStartupDiagnostic maps config errors to fixed diagnostic copy', () => {

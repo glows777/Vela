@@ -59,6 +59,42 @@ const MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  {
+    version: 3,
+    name: '003_cli_workspace_sessions',
+    migrate(db) {
+      db.exec(`
+        CREATE TEMP TABLE legacy_cli_projects AS
+          SELECT id, cwd FROM projects p
+          WHERE json_type(config_json, '$.cliImplicit') = 'true'
+            AND hub_session_id IS NULL
+            AND NOT EXISTS (SELECT 1 FROM channel_bindings b WHERE b.project_id = p.id
+              OR b.session_id IN (SELECT id FROM sessions WHERE project_id = p.id));
+      `)
+      for (const table of [
+        'inbox_events',
+        'runs',
+        'events',
+        'timers',
+        'subscriptions',
+        'blobs',
+        'usage_records',
+      ]) {
+        db.exec(`UPDATE ${table} SET project_id = NULL
+          WHERE project_id IN (SELECT id FROM legacy_cli_projects)
+            AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = ${table}.session_id AND s.project_id = ${table}.project_id)`)
+      }
+      db.exec(`
+        UPDATE sessions SET
+          location_json = COALESCE(location_json, (SELECT json_object('environment', 'local', 'cwd', cwd)
+            FROM legacy_cli_projects WHERE id = sessions.project_id AND cwd IS NOT NULL)),
+          project_id = NULL, kind = 'chat'
+          WHERE project_id IN (SELECT id FROM legacy_cli_projects);
+        UPDATE projects SET archived = 1 WHERE id IN (SELECT id FROM legacy_cli_projects);
+        DROP TABLE legacy_cli_projects;
+      `)
+    },
+  },
 ]
 
 export function applyMigrations(

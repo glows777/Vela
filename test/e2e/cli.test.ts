@@ -8,7 +8,10 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
-import { stopDaemon } from '../../packages/vela/src/daemon/index.ts'
+import {
+  connectRuntime,
+  stopDaemon,
+} from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { saveTrust } from '../../packages/vela/src/db/trust.ts'
 import { tempDir } from '../support/vela.ts'
@@ -1534,6 +1537,43 @@ test.concurrent('extensions are discovered in ~/.vela/extensions and configured 
   expect(readFileSync(join(agentDir, 'daemon.log'), 'utf8')).toContain(
     '[greet] loaded {"token":"t0k"}',
   )
+})
+
+test.concurrent('new CLI conversations belong to their workspace even when a Project uses the same folder', async () => {
+  const home = tempDir('vela-cli-owner-')
+  const workspace = tempDir('vela-cli-workspace-')
+  dirs.push(home, workspace)
+  const options = { agentDir: home.path, cwd: workspace.path, model: 'mock' }
+  expect((await cli(['--session', 'first', '-p', 'hello'], options)).code).toBe(
+    0,
+  )
+  const rt = await connectRuntime({ agentDir: home.path, autoStart: false })
+  try {
+    expect(await rt.projects.list()).toEqual([])
+    const project = await rt.projects.create({
+      name: 'Separate',
+      cwd: workspace.path,
+    })
+    expect(
+      (await cli(['--session', 'second', '-p', 'hello'], options)).code,
+    ).toBe(0)
+    expect((await rt.sessions.get('second'))?.projectId).toBeNull()
+    const hub = project.hubSessionId!
+    await rt.prompt(hub, { text: 'Project activity' })
+    await rt.waitForIdle(hub)
+    const before = await rt.sessions.messages({ sessionId: hub })
+    expect(
+      (await cli(['-c', '-p', 'continue in workspace'], options)).code,
+    ).toBe(0)
+    expect(await rt.sessions.messages({ sessionId: hub })).toEqual(before)
+    expect(
+      (await rt.sessions.messages({ sessionId: 'second' })).messages.some(
+        (m) => m.text === 'continue in workspace',
+      ),
+    ).toBe(true)
+  } finally {
+    await rt.dispose()
+  }
 })
 
 test.concurrent('a resumed CLI session uses the saved trust of its own workspace', async () => {
