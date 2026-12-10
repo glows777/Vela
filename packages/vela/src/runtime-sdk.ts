@@ -14,7 +14,6 @@ import { openDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
 import { defaultAgentDir } from './driver/config/paths.ts'
 import { createVelaAgentDriver } from './driver/runtime-adapter.ts'
-import { listSessionSummariesFromDb } from './driver/session/db-queries.ts'
 import {
   fileCredentialStore,
   memoryCredentialStore,
@@ -52,6 +51,7 @@ import {
   trySteerSessionInboxEvent,
 } from './runtime-sdk-helpers.ts'
 import { createProjectSettings } from './runtime-sdk-project-settings.ts'
+import { createSessionQueries } from './runtime-sdk-session-queries.ts'
 import type {
   CreateRuntimeOptions,
   LocalVelaRuntime,
@@ -502,10 +502,9 @@ export function createRuntime(
         delete: async (provider) => registrations.delete(provider),
       },
       sessions: {
+        ...createSessionQueries(engine),
         diff,
         list: async (opts) => engine.sessions.list(opts),
-        listSummaries: async (opts) =>
-          listSessionSummariesFromDb(db, opts?.includeArchived ?? false, opts),
         get: async (id) => engine.sessions.get(id),
         create: (input) =>
           worktreeSessions.create(input ?? {}, (child, id) =>
@@ -517,7 +516,6 @@ export function createRuntime(
         delete: (id, opts) => worktreeSessions.remove(id, opts?.force),
         reset: (id) => engine.restartSession(id),
         status: async (id) => engine.sessions.status(id),
-        messages: (input) => engine.listSessionMessages(input),
         configure: async (sessionId, override) => {
           const isClearing = !override || Object.keys(override).length === 0
           if (!isClearing) {

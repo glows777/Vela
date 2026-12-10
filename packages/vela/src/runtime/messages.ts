@@ -1,3 +1,4 @@
+import { activeBranch } from '../db/active-branch.ts'
 import type { VelaDatabase } from '../db/index.ts'
 import {
   legacyWorktreeDisplay,
@@ -183,6 +184,7 @@ export function listRuntimeSessionMessages(
     cursor?: string
     limit?: number
     recent?: boolean
+    aroundMessageId?: string
   },
 ): RuntimeMessagePage {
   const session = db.get<{ id: string; leaf_message_id: string | null }>(
@@ -206,35 +208,47 @@ export function listRuntimeSessionMessages(
     afterSeq = Number(input.cursor)
   }
 
-  if (session.leaf_message_id === null) {
-    return { messages: [] }
+  const branchRows = `${activeBranch('?')}, visible AS (
+    SELECT m.* FROM branch JOIN vela_messages m ON m.session_id=? AND m.id=branch.id
+    WHERE m.kind IN ('message','custom_message','bash_execution','compaction','branch_summary')
+  )`
+  if (input.aroundMessageId !== undefined) {
+    if (input.cursor !== undefined || input.recent !== undefined)
+      throw Error('aroundMessageId cannot be combined with cursor or recent')
+    if (typeof input.aroundMessageId !== 'string' || !input.aroundMessageId)
+      throw Error('Expected a non-empty aroundMessageId')
+    const rows = db.all<RawMessageRow & { n: number; total: number }>(
+      `${branchRows}, numbered AS (
+        SELECT id,seq,row_number() OVER (ORDER BY seq) AS n,count(*) OVER () AS total FROM visible
+      ), bounds AS (
+        SELECT max(1,min(n-?,total-?+1)) AS start FROM numbered WHERE id=?
+      )
+      SELECT v.*,p.n,p.total FROM bounds JOIN numbered p ON p.n>=start AND p.n<start+?
+      JOIN visible v ON v.id=p.id ORDER BY p.n`,
+      input.sessionId,
+      input.sessionId,
+      input.sessionId,
+      Math.floor((limit - 1) / 2),
+      limit,
+      input.aroundMessageId,
+      limit,
+    )
+    if (!rows.length)
+      throw Error(
+        'This message is no longer on the active session branch. Search again.',
+      )
+    const last = rows.at(-1)!
+    return {
+      messages: rows.map(rowToRuntimeMessage),
+      ...(last.n < last.total && { nextCursor: String(last.seq) }),
+    }
   }
-
+  if (session.leaf_message_id === null) return { messages: [] }
   const rows = db.all<RawMessageRow>(
-    `WITH RECURSIVE branch(
-       session_id, id, parent_id, seq, run_id, kind, role, content_json,
-       stop_reason, produced_by, details_json, created_at, path
-     ) AS (
-       SELECT session_id, id, parent_id, seq, run_id, kind, role, content_json,
-              stop_reason, produced_by, details_json, created_at, ',' || id || ','
-       FROM vela_messages
-       WHERE session_id = ? AND id = ?
-       UNION ALL
-       SELECT m.session_id, m.id, m.parent_id, m.seq, m.run_id, m.kind, m.role, m.content_json,
-              m.stop_reason, m.produced_by, m.details_json, m.created_at, b.path || m.id || ','
-       FROM vela_messages m
-       JOIN branch b ON m.session_id = b.session_id AND m.id = b.parent_id
-       WHERE instr(b.path, ',' || m.id || ',') = 0
-     )
-     SELECT id, session_id, run_id, seq, kind, role, content_json, stop_reason,
-            produced_by, details_json, created_at
-     FROM branch
-     WHERE seq > ?
-       AND kind IN ('message', 'custom_message', 'bash_execution', 'compaction', 'branch_summary')
-     ORDER BY seq ${input.recent ? 'DESC' : 'ASC'}
-     LIMIT ?`,
+    `${branchRows} SELECT * FROM visible WHERE seq>? ORDER BY seq ${input.recent ? 'DESC' : 'ASC'} LIMIT ?`,
     input.sessionId,
-    session.leaf_message_id,
+    input.sessionId,
+    input.sessionId,
     afterSeq,
     limit + 1,
   )

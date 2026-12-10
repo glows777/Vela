@@ -3,9 +3,9 @@ import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
 import { needsYou, sessionProjectId } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
+import { useAppNavigation } from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
-import type { CommandPaletteItem } from './frame/command-palette-model.ts'
 import { HeaderBar } from './frame/header-bar.tsx'
 import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
@@ -26,10 +26,8 @@ import type { ProjectSettingsTab } from './project/project-settings.tsx'
 import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
 import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
-import {
-  InspectorNavigation,
-  useInspectorNavigation,
-} from './session/inspector-navigation.ts'
+import { InspectorNavigation } from './session/inspector-navigation.ts'
+import { MessageSearchSession } from './session/message-search-session.tsx'
 import {
   SettingsPage,
   type SettingsSection,
@@ -47,7 +45,6 @@ import {
   removeProject,
   reportPageError,
   savePreferences,
-  setErrorView,
   start,
   useStore,
 } from './store.ts'
@@ -55,18 +52,9 @@ import { showUndo } from './ui/undo-bar.tsx'
 
 const isMac = navigator.platform.startsWith('Mac')
 
-type View =
-  | { name: 'home' }
-  | { name: 'quick'; workspaceCwd?: string }
-  | { name: 'routines' }
-  | { name: 'memory' }
-  | { name: 'settings' }
-  | { name: 'project'; projectId: string }
-
 /** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
 export function App() {
   const snapshot = useStore()
-  const [view, setView] = useState<View>({ name: 'home' })
   const [creating, setCreating] = useState(false)
   const [addingWorkspace, setAddingWorkspace] = useState(false)
   const [editingWorkspaceCwd, setEditingWorkspaceCwd] = useState<
@@ -85,16 +73,15 @@ export function App() {
   const [panel, setPanel] = useState<Panel>({ open: true })
   const appRef = useRef<HTMLDivElement>(null)
   const {
+    view,
+    navigate,
     inspectorOpen,
     setInspectorOpen,
     fullViewSessionId,
     setFullViewState,
     setProjectFullViewSession,
     navigation,
-  } = useInspectorNavigation(
-    view.name === 'project' ? view.projectId : undefined,
-    setPanel,
-  )
+  } = useAppNavigation(setPanel)
   useViewFade(
     appRef,
     view,
@@ -148,17 +135,6 @@ export function App() {
     setSidebarCollapsed(next)
     void savePreferences({ sidebarCollapsed: next })
   }, [sidebarCollapsed])
-
-  const navigate = useCallback(
-    (next: View) => {
-      setErrorView(
-        next.name === 'project' ? `project:${next.projectId}` : next.name,
-      )
-      setInspectorOpen(false)
-      setView(next)
-    },
-    [setInspectorOpen],
-  )
 
   const newSession = useCallback(() => {
     navigate({ name: 'home' })
@@ -318,9 +294,9 @@ export function App() {
   )
 
   const openSession = useCallback(
-    (projectId: string | null, sessionId: string) => {
+    (projectId: string | null, sessionId: string, resolved?: Session) => {
       if (!projectId) {
-        const session = snapshot.sessions[sessionId]
+        const session = snapshot.sessions[sessionId] ?? resolved
         const target = session
           ? standaloneWorkspaceFor(session)
           : { preserveNoWorkspace: false }
@@ -495,7 +471,7 @@ export function App() {
     [removeSession],
   )
 
-  const paletteItems = useMemo<CommandPaletteItem[]>(() => {
+  const paletteItems = useMemo(() => {
     const mod = isMac ? '⌘' : 'Ctrl+'
     const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
     return buildAppPaletteItems({
@@ -691,7 +667,17 @@ export function App() {
         onNewProject={() => setCreating(true)}
       />
       <InspectorNavigation.Provider value={navigation}>
-        {view.name === 'quick' ? (
+        {view.name === 'history' ? (
+          <div className={styles.main}>
+            {headerBar}
+            <MessageSearchSession
+              key={JSON.stringify(view.target)}
+              target={view.target}
+              projects={snapshot.projects}
+              onContinue={openSession}
+            />
+          </div>
+        ) : view.name === 'quick' ? (
           <QuickChatPage
             snapshot={snapshot}
             workspaceCwd={view.workspaceCwd}
@@ -768,6 +754,12 @@ export function App() {
       <AppDialogs
         paletteOpen={paletteOpen}
         paletteItems={paletteItems}
+        messageSearch={{
+          projectId:
+            (view.name === 'history' ? view.target.projectId : project?.id) ??
+            undefined,
+          onMessage: (target) => navigate({ name: 'history', target }),
+        }}
         onPaletteOpenChange={setPaletteOpen}
         creatingProject={creating}
         onCreatingProjectChange={setCreating}

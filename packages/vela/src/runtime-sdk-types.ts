@@ -68,6 +68,10 @@ import type {
   UpsertChannelBindingInput,
 } from './runtime/index.ts'
 import type {
+  MessageSearchInput,
+  MessageSearchResult,
+} from './runtime/message-search.ts'
+import type {
   DriverInfo,
   DriverModelOptions,
 } from './shared/external-drivers.ts'
@@ -278,7 +282,9 @@ export interface VelaRuntime {
     delete(id: string, options?: { force?: boolean }): Promise<boolean>
     reset(id: string): Promise<SessionRecord>
     status(id: string): Promise<SessionStatusInfo>
+    searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>
     messages(input: {
+      aroundMessageId?: string
       /** Read the latest persisted branch rows in chronological order, without paging the channel. */
       recent?: boolean
       sessionId: string

@@ -30,11 +30,17 @@ import {
   filterPaletteItems,
 } from './command-palette-model.ts'
 
+import {
+  type PaletteMessageProps,
+  usePaletteMessages,
+} from './palette-message-search.tsx'
+
 const GROUP_ORDER: readonly CommandPaletteGroup[] = [
   'Projects',
   'Workspaces',
   'Sessions',
   'Commands',
+  'Messages',
 ]
 
 function itemIcon(kind: CommandPaletteIconKind) {
@@ -75,9 +81,11 @@ function toneClass(tone: CommandPaletteItem['tone']): string {
 export function CommandPalette({
   open,
   items,
+  messageSearch,
   onOpenChange,
 }: {
   open: boolean
+  messageSearch: PaletteMessageProps
   items: readonly CommandPaletteItem[]
   onOpenChange: (open: boolean) => void
 }) {
@@ -102,6 +110,7 @@ export function CommandPalette({
     [items, query],
   )
 
+  const messages = usePaletteMessages(open, query, messageSearch)
   const orderedSections = useMemo(() => {
     const sections: Array<{
       group: CommandPaletteGroup
@@ -109,7 +118,10 @@ export function CommandPalette({
     }> = []
     let flatIndex = 0
     for (const group of GROUP_ORDER) {
-      const groupItems = filtered.filter((item) => item.group === group)
+      const groupItems =
+        group === 'Messages'
+          ? messages.items
+          : filtered.filter((item) => item.group === group)
       if (groupItems.length === 0) continue
       const entries = groupItems.map((item) => ({
         item,
@@ -118,7 +130,7 @@ export function CommandPalette({
       sections.push({ group, entries })
     }
     return sections
-  }, [filtered])
+  }, [filtered, messages.items])
 
   const flatItems = useMemo(
     () => orderedSections.flatMap((section) => section.entries),
@@ -181,6 +193,11 @@ export function CommandPalette({
       close()
       return
     }
+    if (
+      event.target instanceof HTMLInputElement &&
+      event.target.type === 'radio'
+    )
+      return
     if (flatItems.length === 0) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
@@ -233,7 +250,7 @@ export function CommandPalette({
             Command palette
           </DialogPrimitive.Title>
           <DialogPrimitive.Description className={styles.srOnly}>
-            Search projects, workspaces, sessions, and commands.
+            Search projects, workspaces, sessions, commands, and messages.
           </DialogPrimitive.Description>
           <div className={styles.head}>
             <Search
@@ -254,7 +271,7 @@ export function CommandPalette({
               }
               aria-label="Command palette search"
               className={styles.input}
-              placeholder="Jump to project, workspace, session, or command…"
+              placeholder="Search projects, sessions, commands, or messages…"
               value={query}
               onCompositionStart={() => {
                 composingRef.current = true
@@ -271,6 +288,18 @@ export function CommandPalette({
               Esc
             </span>
           </div>
+          {query.trim() && (
+            <div className={styles.searchScope}>
+              {messages.controls}
+              {messages.pending && (
+                <span role="status">Searching messages…</span>
+              )}
+              {messages.error && <span role="alert">{messages.error}</span>}
+              {!messages.pending &&
+                !messages.error &&
+                !messages.items.length && <span>No matching messages.</span>}
+            </div>
+          )}
           <div id={listId} role="listbox" className={styles.list}>
             {orderedSections.length === 0 ? (
               <p className={styles.empty}>

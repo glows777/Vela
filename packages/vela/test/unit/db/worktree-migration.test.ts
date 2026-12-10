@@ -170,3 +170,62 @@ test('an interrupted worktree migration leaves v1 intact', () => {
     dir.cleanup()
   }
 })
+
+test('upgrading a CLI project preserves workspace history and session timers, leaving explicit and channel projects alone', () => {
+  const dir = tempDir('vela-legacy-cli-')
+  const dbPath = join(dir.path, 'vela.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec(INITIAL_SCHEMA_SQL)
+  db.exec(`
+    PRAGMA user_version = 1;
+    INSERT INTO projects (id,name,cwd,config_json,created_at,updated_at) VALUES
+      ('implicit','CLI','/folder','{"cliImplicit":true}','1','1'),
+      ('explicit','Project','/folder',NULL,'1','1'),
+      ('bound','Group','/folder','{"cliImplicit":true}','1','1');
+    INSERT INTO sessions (id,project_id,kind,location_json,created_at,updated_at) VALUES
+      ('cli','implicit','chat','{"environment":"local","cwd":"/folder"}','1','1'),
+      ('project-thread','explicit','chat',NULL,'1','1'), ('group','bound','chat',NULL,'1','1');
+    INSERT INTO channel_bindings(id,channel,external_id,kind,project_id,session_id,created_at,updated_at)
+      VALUES ('binding','lark','group','group','bound','group','1','1');
+    INSERT INTO timers(id,kind,project_id,session_id,message,schedule_json,created_at,updated_at)
+      VALUES ('timer','followup','implicit','cli','Remember','{}','1','1');
+    INSERT INTO vela_messages(session_id,id,seq,kind,role,content_json,created_at)
+      VALUES ('cli','message',1,'message','user','{"content":"Keep this"}','1');
+  `)
+  db.close()
+  const reopened = openDatabase({ path: dbPath })
+  try {
+    expect(
+      reopened.get(
+        "SELECT project_id,location_json FROM sessions WHERE id='cli'",
+      ),
+    ).toEqual({
+      project_id: null,
+      location_json: '{"environment":"local","cwd":"/folder"}',
+    })
+    expect(
+      reopened.get(
+        "SELECT content_json FROM vela_messages WHERE session_id='cli'",
+      )?.content_json,
+    ).toContain('Keep this')
+    expect(
+      reopened.get("SELECT project_id FROM timers WHERE id='timer'")
+        ?.project_id,
+    ).toBeNull()
+    expect(
+      reopened.get("SELECT project_id FROM sessions WHERE id='project-thread'")
+        ?.project_id,
+    ).toBe('explicit')
+    expect(
+      reopened.get("SELECT project_id FROM sessions WHERE id='group'")
+        ?.project_id,
+    ).toBe('bound')
+    expect(
+      reopened.get("SELECT archived FROM projects WHERE id='implicit'")
+        ?.archived,
+    ).toBe(1)
+  } finally {
+    reopened.close()
+    dir.cleanup()
+  }
+})

@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stopDaemon } from '@glows777/vela'
 import type { Page } from 'playwright'
+import { verifyMessageSearchJourney } from './verify-message-search.ts'
 import { verifyWorktreeJourney } from './verify-worktrees.ts'
 
 // A bridge read is asynchronous. Playwright's DOM predicate checks the returned
@@ -24,7 +25,10 @@ export async function verifyLarkDiscovery(
   ) => Promise<{ page: Page; close(): Promise<void> }>,
   themes: (page: Page, name: string) => Promise<void>,
   send: (page: Page, label: string, text: string) => Promise<void>,
+  checks: string[],
 ) {
+  checks.push(await verifyMessageSearchJourney(scratch, launch))
+  if (process.env.VELA_DESKTOP_VERIFY_MESSAGE_SEARCH === '1') return
   const dir = await mkdtemp(join(scratch, 'group-setup-'))
   const transport = join(dir, 'transport')
   const discovery = join(transport, 'discovery')
@@ -443,4 +447,7 @@ export async function verifyLarkDiscovery(
     await stopDaemon({ agentDir: dir }).catch(() => {})
   }
   await verifyWorktreeJourney(scratch, launch, themes, send)
+  checks.push(
+    'Settings Off refuses discovery and preserves a running Local turn. After Settings On, New project lists enabled groups, cancels without writing, protects running sessions, and saves only the confirmed new group.',
+  )
 }

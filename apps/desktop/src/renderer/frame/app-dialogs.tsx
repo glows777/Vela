@@ -21,6 +21,7 @@ export type SessionDeleteTarget = {
 export function AppDialogs({
   paletteOpen,
   paletteItems,
+  messageSearch,
   onPaletteOpenChange,
   creatingProject,
   onCreatingProjectChange,
@@ -45,6 +46,7 @@ export function AppDialogs({
   onConfirmDeleteSession,
 }: {
   paletteOpen: boolean
+  messageSearch: import('./palette-message-search.tsx').PaletteMessageProps
   paletteItems: CommandPaletteItem[]
   onPaletteOpenChange: (open: boolean) => void
   creatingProject: boolean
@@ -78,6 +80,7 @@ export function AppDialogs({
       <CommandPalette
         open={paletteOpen}
         items={paletteItems}
+        messageSearch={messageSearch}
         onOpenChange={onPaletteOpenChange}
       />
       <NewProjectDialog

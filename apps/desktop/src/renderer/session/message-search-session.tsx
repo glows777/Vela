@@ -1,0 +1,114 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { DesktopBridge, Project, Session } from '../../shared/bridge.ts'
+import type { MessageTarget } from '../../shared/message-search.ts'
+import { Composer } from '../components/composer.tsx'
+import { MessageView } from '../components/message.tsx'
+import { errorMessage } from '../errors.ts'
+import { sendInSession } from '../store.ts'
+import { vela } from '../vela.ts'
+import styles from './message-search-session.module.css'
+
+type SearchWindow = Awaited<ReturnType<DesktopBridge['openMessage']>>
+
+/** A bounded persisted transcript. Viewing an archived session never puts it in the active lists. */
+export function MessageSearchSession({
+  target,
+  projects,
+  onContinue,
+}: {
+  target: MessageTarget
+  projects: readonly Project[]
+  onContinue: (
+    projectId: string | null,
+    sessionId: string,
+    resolved: Session,
+  ) => void
+}) {
+  const [page, setPage] = useState<SearchWindow>()
+  const [error, setError] = useState('')
+  const anchor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    let active = true
+    setPage(undefined)
+    setError('')
+    void vela
+      .openMessage(target)
+      .then((page) => {
+        if (active) setPage(page)
+      })
+      .catch((cause) => {
+        if (active) setError(errorMessage(cause))
+      })
+    return () => {
+      active = false
+    }
+  }, [target])
+  useLayoutEffect(() => {
+    if (!page || !anchor.current) return
+    const row = anchor.current
+    row.scrollIntoView({ block: 'center' })
+    row.dataset.highlighted = 'true'
+    const timer = setTimeout(() => delete row.dataset.highlighted, 2200)
+    return () => clearTimeout(timer)
+  }, [page])
+  const session = page?.session
+  const project = projects.find((p) => p.id === target.projectId)
+  return (
+    <main className={styles.page} aria-label="Session history">
+      <header>
+        <h1>
+          {session?.task ||
+            (session?.isHub ? 'Main session' : 'Session history')}
+        </h1>
+        {session?.archived && <span>Resolved · Read only</span>}
+      </header>
+      {error && <p role="alert">{error}</p>}
+      <section
+        className={styles.history}
+        aria-label="Session messages"
+        aria-busy={!page && !error}
+      >
+        {page?.messages.map((message) => (
+          <div
+            key={message.id}
+            ref={message.id === target.messageId ? anchor : undefined}
+            data-message-id={message.id}
+            className={styles.row}
+          >
+            <MessageView
+              message={message}
+              group={session?.channel === 'lark'}
+            />
+          </div>
+        ))}
+      </section>
+      {session && (
+        <div className={styles.dock}>
+          <Composer
+            draftKey={`session:${session.sessionId}`}
+            label={
+              session.archived
+                ? 'Send a message to reopen this session'
+                : 'Message Vela'
+            }
+            onSend={async (text, attachments) => {
+              if (session.channel === 'lark' && project?.channel !== 'lark') {
+                setError('This Lark project is no longer available.')
+                return false
+              }
+              const sent = await sendInSession(
+                project,
+                session,
+                text,
+                setError,
+                { attachments },
+              )
+              if (sent) onContinue(target.projectId, session.sessionId, session)
+              return sent
+            }}
+          />
+        </div>
+      )}
+    </main>
+  )
+}

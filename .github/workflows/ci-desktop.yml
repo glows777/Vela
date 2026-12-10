@@ -10,6 +10,7 @@ on:
       - 'packages/vela/package.json'
       - 'packages/vela/tsconfig*.json'
       - 'test/unit/desktop-drafts.test.ts'
+      - 'test/fixtures/message-search.mjs'
       - 'scripts/build*.ts'
       - 'docs/**'
       - '!docs/cli.md'
@@ -50,10 +51,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-worktree-screenshots
-          path: ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+          path: |
+            ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+            ${{ runner.temp }}/vela-desktop-evidence/u1b-*.png
           if-no-files-found: error
       - run: bun run desktop:package
       - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app
+      - run: bun test/fixtures/message-search.mjs
 
   linux-package:
     runs-on: ubuntu-24.04

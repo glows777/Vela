@@ -3527,7 +3527,7 @@ const uxPolishJourney = async (page: Page) => {
   await composer.press('Enter')
   const bannerStatus = page
     .getByRole('status')
-    .filter({ hasText: '⌘K Command palette' })
+    .filter({ hasText: /(?:⌘|Ctrl\+)K Command palette/ })
   await bannerStatus.waitFor()
   await page
     .getByRole('button', { name: 'Dismiss command output', exact: true })
@@ -5935,10 +5935,7 @@ async function packaged(appPath: string) {
   }
 }
 async function groupDiscoveryJourney() {
-  await verifyLarkDiscovery(scratch, launchDev, themes, sendIn)
-  checks.push(
-    'Settings Off refuses discovery and preserves a running Local turn. After Settings On, New project lists enabled groups, cancels without writing, protects running sessions, and saves only the confirmed new group.',
-  )
+  await verifyLarkDiscovery(scratch, launchDev, themes, sendIn, checks)
 }
 try {
   const option = process.argv.indexOf('--packaged')
@@ -5946,7 +5943,10 @@ try {
     const path = process.argv[option + 1]
     assert(path, 'Pass the packaged .app path')
     await packaged(resolve(root, '../..', path))
-  } else if (process.env.VELA_DESKTOP_VERIFY_LARK_DISCOVERY === '1') {
+  } else if (
+    process.env.VELA_DESKTOP_VERIFY_MESSAGE_SEARCH === '1' ||
+    process.env.VELA_DESKTOP_VERIFY_LARK_DISCOVERY === '1'
+  ) {
     await groupDiscoveryJourney()
   } else {
     await development()

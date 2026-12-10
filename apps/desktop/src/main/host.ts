@@ -21,6 +21,7 @@ import {
   createHydratedSenderTracker,
   createTargetStreamPublisher,
 } from './hydrated-senders.ts'
+import { desktopMessageSearch } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import {
   loadPreferences,
@@ -658,6 +659,9 @@ export async function startHost(options?: {
           ])
           return inspectPickedFilePaths(paths)
         }
+        case 'searchMessages':
+        case 'openMessage':
+          return desktopMessageSearch(rt, request, pinnedWorkspaces)
         case 'messages': {
           // Let commits and history notifications already queued for this session publish first,
           // so a read cannot return the row before the commit frame that ordered it.

@@ -572,8 +572,23 @@ export async function listRuntimeOrChannelMessages(
     cursor?: string
     limit?: number
     recent?: boolean
+    aroundMessageId?: string
   },
 ): Promise<RuntimeMessagePage> {
+  const windowCursor = 'persisted-window:'
+  if (
+    input.aroundMessageId !== undefined ||
+    input.cursor?.startsWith(windowCursor)
+  ) {
+    const cursor = input.cursor?.startsWith(windowCursor)
+      ? input.cursor.slice(windowCursor.length)
+      : input.cursor
+    const page = listRuntimeSessionMessages(db, { ...input, cursor })
+    return {
+      ...page,
+      ...(page.nextCursor && { nextCursor: windowCursor + page.nextCursor }),
+    }
+  }
   if (input.recent === true) return listRuntimeSessionMessages(db, input)
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)

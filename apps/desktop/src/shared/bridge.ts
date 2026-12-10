@@ -5,6 +5,7 @@ import type {
   EngineChoice,
   EngineModels,
 } from './engine.ts'
+import type * as MessageSearch from './message-search.ts'
 import type {
   AppInfo,
   ComposerAttachment,
@@ -489,6 +490,12 @@ export type ContextMenuItem =
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
 export interface DesktopBridge {
+  searchMessages(
+    input: MessageSearch.MessageSearchInput,
+  ): Promise<MessageSearch.DesktopMessageHit[]>
+  openMessage(
+    input: MessageSearch.MessageTarget,
+  ): Promise<{ session: Session; messages: Message[] }>
   channels(): Promise<{ name: string; description: string }[]>
   /** Vela's configuration, without the contents of config.json or auth.json. */
   settings(): Promise<SettingsState>
@@ -696,6 +703,7 @@ export type Request =
       runId: string
     }
   | { method: 'discoverLarkGroup' | 'confirmLarkGroup' | 'cancelLarkSetup' }
+  | MessageSearch.MessageSearchRequest
   | { method: 'projects' }
   | {
       method: 'openProject'
