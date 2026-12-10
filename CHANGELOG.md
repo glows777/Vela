@@ -10,6 +10,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- SDK and daemon clients can create a checkout on the same branch immediately after archiving its previous checkout. [#744](https://github.com/glows777/Vela/issues/744)
 - Managed worktree sessions show the original user input in message history, live events and HTML/JSONL exports. [#743](https://github.com/glows777/Vela/issues/743)
 
 ## [0.11.0] - 2026-12-10
