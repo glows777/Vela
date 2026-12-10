@@ -2,7 +2,7 @@
 
 ## Database backups and recovery
 
-Before a writable open migrates an existing database, Vela saves a consistent SQLite snapshot beside it as `vela.db.bak-<timestamp>-<id>-schema<old>`. The snapshot includes committed changes in the write-ahead log. If the backup fails, startup stops before applying the migration.
+Before a writable open migrates an existing database, Vela saves a consistent SQLite snapshot beside it as `vela.db.bak-<timestamp>-<id>-schema<old>`. Vela creates the snapshot in a private temporary directory on the same filesystem and publishes it with owner-only file permissions (`0600`). The snapshot includes committed changes in the write-ahead log. If the backup fails, startup stops before applying the migration.
 
 When running from source, use a separate directory such as `VELA_DIR=~/.vela-dev bun run start`. Source startup stops if it would upgrade an existing database in the default `~/.vela` directory.
 

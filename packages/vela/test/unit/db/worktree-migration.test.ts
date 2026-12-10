@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { tempDir } from '../../../../../test/support/vela.ts'
@@ -107,6 +108,33 @@ test('ephemeral sessions read owner trust and OAuth before the writable v1 upgra
     } finally {
       raw.close()
     }
+  } finally {
+    dir.cleanup()
+  }
+})
+
+test('a failed backup rename cleans up staging and leaves v1 intact', () => {
+  const dir = tempDir('vela-upgrade-backup-')
+  // The source and WAL names fit, but the timestamped backup exceeds NAME_MAX.
+  const filename = `${'x'.repeat(230)}.db`
+  const path = join(dir.path, filename)
+  try {
+    seedReleaseDatabase(path)
+    expect(() => openDatabase({ path })).toThrow(
+      /rename.*ENAMETOOLONG|ENAMETOOLONG.*rename/i,
+    )
+    const raw = new DatabaseSync(path, { readOnly: true })
+    try {
+      expect(raw.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+    } finally {
+      raw.close()
+    }
+    expect(
+      readdirSync(dir.path).filter(
+        (name) =>
+          ![filename, `${filename}-wal`, `${filename}-shm`].includes(name),
+      ),
+    ).toEqual([])
   } finally {
     dir.cleanup()
   }

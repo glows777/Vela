@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import {
-  closeSync,
+  chmodSync,
   existsSync,
-  openSync,
+  mkdtempSync,
   realpathSync,
   renameSync,
   rmSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { INITIAL_SCHEMA_SQL, SCHEMA_VERSION } from './schema.ts'
 
@@ -132,10 +132,11 @@ function backUpBeforeMigration(path: string, version: number): void {
     )
   }
   const backup = `${path}.bak-${Date.now()}-${randomUUID()}-schema${version}`
-  const temp = `${backup}.tmp`
   try {
-    closeSync(openSync(temp, 'wx', 0o600))
+    // Some SQLite builds require a fresh output path. mkdtemp keeps it private until publication.
+    const stagingDir = mkdtempSync(join(dirname(path), '.vela-bak-'))
     try {
+      const temp = join(stagingDir, 'backup.db')
       // VACUUM INTO needs its own connection outside the write transaction and includes committed WAL frames.
       const reader = new DatabaseSync(path, { readOnly: true })
       try {
@@ -143,10 +144,10 @@ function backUpBeforeMigration(path: string, version: number): void {
       } finally {
         reader.close()
       }
+      chmodSync(temp, 0o600)
       renameSync(temp, backup)
-    } catch (error) {
-      rmSync(temp, { force: true })
-      throw error
+    } finally {
+      rmSync(stagingDir, { recursive: true, force: true })
     }
   } catch (error) {
     throw new Error(

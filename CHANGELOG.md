@@ -15,6 +15,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- Database upgrades on macOS with Bun can now create their pre-migration backup when the system SQLite requires a new output file. [#780](https://github.com/glows777/Vela/issues/780)
 - The interactive CLI accepts `/compact` again once post-turn compaction finishes or is interrupted with Esc. [#776](https://github.com/glows777/Vela/issues/776)
 - The CLI keeps native permissions open when a reply does not match a listed option. Codex forms omit internal field names from headings and retain each answered field when a session resumes. [#752](https://github.com/glows777/Vela/issues/752)
 - SDK and daemon clients can create a checkout on the same branch immediately after archiving its previous checkout. [#744](https://github.com/glows777/Vela/issues/744)
