@@ -205,6 +205,7 @@ function seedReleaseDatabase(path: string): DatabaseSync {
   db.exec('PRAGMA journal_mode = WAL')
   db.exec(INITIAL_SCHEMA_SQL)
   db.exec('PRAGMA user_version = 1')
+  db.exec('PRAGMA wal_autocheckpoint = 0')
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
   db.exec("INSERT INTO trusted_paths VALUES ('/saved', 1, 'before')")
   return db
@@ -247,6 +248,9 @@ test('vela daemon start backs up the pre-migration schema and committed WAL data
     )
     const files = backups(agentDir)
     expect(files).toHaveLength(1)
+    expect(
+      readdirSync(agentDir).filter((name) => name.startsWith('.vela-bak-')),
+    ).toEqual([])
     const backupPath = join(agentDir, files[0]!)
     expect(statSync(backupPath).mode & 0o777).toBe(0o600)
     const recovered = new DatabaseSync(backupPath, { readOnly: true })
