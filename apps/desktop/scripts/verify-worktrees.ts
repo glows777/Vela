@@ -179,11 +179,11 @@ export async function verifyWorktreeJourney(
       responses: [
         {
           text: [
-            'Checkout ready.',
             ...Array.from(
               { length: 65 },
               (_, i) => `Source paragraph ${i + 1}.`,
             ),
+            'Checkout ready.',
           ].join('\n\n'),
         },
         {
