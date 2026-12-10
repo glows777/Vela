@@ -23,21 +23,45 @@ export function Conversation({
 }) {
   const box = useRef<HTMLElement>(null)
   const pinned = useRef(true)
+  const lastHeight = useRef(0)
+  const restore = useRef<number | undefined>(undefined)
   const [showJump, setShowJump] = useState(false)
 
   useLayoutEffect(() => {
     const node = box.current
     if (!node) return
     const saved = places.get(place)
+    restore.current = saved
     node.scrollTop = saved ?? node.scrollHeight
+    lastHeight.current = node.scrollHeight
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight
     pinned.current = saved === undefined || distance < 48
     setShowJump(saved !== undefined && distance > 160)
+    return () => {
+      places.set(place, restore.current ?? node.scrollTop)
+    }
   }, [place])
 
   useLayoutEffect(() => {
     const node = box.current
-    if (node && pinned.current) node.scrollTop = node.scrollHeight
+    if (!node) return
+    // History and inline actions can arrive in separate renders. Keep the saved
+    // offset until there is enough content to restore it.
+    if (restore.current !== undefined) {
+      node.scrollTop = restore.current
+      if (node.scrollTop + 1 >= restore.current) {
+        restore.current = undefined
+        pinned.current =
+          node.scrollHeight - node.scrollTop - node.clientHeight < 48
+      }
+    } else if (
+      pinned.current &&
+      lastHeight.current !== node.scrollHeight &&
+      lastHeight.current - node.scrollTop - node.clientHeight < 48
+    ) {
+      node.scrollTop = node.scrollHeight
+    }
+    lastHeight.current = node.scrollHeight
   })
 
   return (
