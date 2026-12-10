@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -16,6 +22,8 @@ import { listRuntimeSessionMessages } from '../../packages/vela/src/runtime/mess
 
 const dir = mkdtempSync(join(tmpdir(), 'vela-search-v3-'))
 const path = join(dir, 'vela.db')
+const backups = () =>
+  readdirSync(dir).filter((name) => name.endsWith('-schema3'))
 const bunNative = !!process.versions.bun
 const BunDatabase = bunNative ? (await import('bun:sqlite')).Database : null
 function fixtureDatabase(path) {
@@ -126,7 +134,7 @@ try {
   db.exec(
     "INSERT INTO sessions(id,name,project_id,leaf_message_id,created_at,updated_at) VALUES('s','Thread','p','bash','t','t'),('other',NULL,NULL,'root','t','t')",
   )
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+  db.exec('PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)')
   add(
     'root',
     null,
@@ -174,7 +182,9 @@ try {
     db.get("SELECT name FROM sqlite_schema WHERE name='vela_search_visible'"),
     undefined,
   )
-  const backup = readdirSync(dir).find((x) => x.includes('.bak-'))
+  assert(statSync(`${path}-wal`).size > 32)
+  assert.equal(backups().length, 1)
+  const [backup] = backups()
   assert(backup && (statSync(join(dir, backup)).mode & 0o777) === 0o600)
   const saved = new DatabaseSync(join(dir, backup), { readOnly: true })
   try {
@@ -305,15 +315,43 @@ try {
   assert.deepEqual(ids('privateId'), [])
   db.run("DELETE FROM sessions WHERE id='other'")
   assert.deepEqual(ids('甲乙'), [])
-  const before = readdirSync(dir).filter((x) => x.includes('.bak-')).length
+  // Restore the clean snapshot from the successful retry into its own directory,
+  // just as an operator restoring the old schema would do after stopping Vela.
+  assert.equal(backups().length, 2)
+  const retryBackup = backups().find((name) => name !== backup)
+  assert.equal(statSync(join(dir, retryBackup)).mode & 0o777, 0o600)
+  assert.deepEqual(
+    readdirSync(dir).filter((name) => name.startsWith('.vela-bak-')),
+    [],
+  )
+  const restoredPath = join(mkdtempSync(join(dir, 'restore-')), 'vela.db')
+  copyFileSync(join(dir, retryBackup), restoredPath)
+  const restored = fixtureDatabase(restoredPath)
+  try {
+    assert.equal(restored.schemaVersion, 3)
+    assert.equal(restored.get('PRAGMA integrity_check').integrity_check, 'ok')
+    assert.equal(
+      restored.get("SELECT leaf_message_id FROM sessions WHERE id='s'")
+        .leaf_message_id,
+      'bash',
+    )
+    assert.equal(restored.get('SELECT count(*) AS n FROM vela_messages').n, 6)
+    applyMigrations(restored)
+    assert.equal(restored.schemaVersion, 4)
+    assert.deepEqual(
+      searchSessionMessages(restored, { query: 'Public reply' }).map(
+        (hit) => hit.messageId,
+      ),
+      ['reply'],
+    )
+  } finally {
+    restored.close()
+  }
   const reopened = openDatabase({ path })
   reopened.close()
-  assert.equal(
-    readdirSync(dir).filter((x) => x.includes('.bak-')).length,
-    before,
-  )
+  assert.equal(backups().length, 2)
   console.log(
-    `${bunNative ? 'bun:sqlite ' + process.versions.bun : 'node:sqlite ' + process.versions.node} SQLite ${db.get('SELECT sqlite_version() AS v').v}: v3 WAL backup, failed migration/retry, trigram, short literals, branch and window assertions passed`,
+    `${engine} SQLite ${db.get('SELECT sqlite_version() AS v').v}: v3 WAL backup (0600), failed migration/retry, isolated v3 restore and upgrade, trigram, short literals, branch and window assertions passed`,
   )
 } finally {
   db.close()
