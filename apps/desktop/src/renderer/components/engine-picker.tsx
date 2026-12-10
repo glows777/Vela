@@ -214,27 +214,30 @@ export function EnginePicker({
           <>
             <div className={styles.heading}>Model</div>
             <fieldset className={styles.list} aria-label="Model">
-              {[{ id: '', name: 'Engine default' }, ...choices.models].map(
-                (m) => (
-                  <button
-                    type="button"
-                    key={m.id}
-                    className={styles.option}
-                    aria-pressed={(draft.model ?? '') === m.id}
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        driver,
-                        model: m.id || undefined,
-                        thinkingLevel: undefined,
-                      })
-                    }
-                  >
-                    {m.name}
-                    {(draft.model ?? '') === m.id && <Check size={13} />}
-                  </button>
-                ),
-              )}
+              {[
+                ...(!handoffLabel || handoff
+                  ? [{ id: '', name: 'Engine default' }]
+                  : []),
+                ...choices.models,
+              ].map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  className={styles.option}
+                  aria-pressed={(draft.model ?? '') === m.id}
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      driver,
+                      model: m.id || undefined,
+                      thinkingLevel: undefined,
+                    })
+                  }
+                >
+                  {m.name}
+                  {(draft.model ?? '') === m.id && <Check size={13} />}
+                </button>
+              ))}
             </fieldset>
             {levels.length > 0 && (
               <>

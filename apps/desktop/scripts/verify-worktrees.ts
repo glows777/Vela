@@ -219,11 +219,16 @@ export async function verifyWorktreeJourney(
     await button('Engine and model').click()
     const picker = page.getByRole('dialog', { name: 'Engine and model' })
     await picker.getByRole('listbox', { name: 'Thinking level' }).waitFor()
+    assert.equal(
+      await picker.getByRole('button', { name: 'Engine default' }).count(),
+      0,
+    )
     await themes(page, 'd2-engine-picker')
     await picker.getByText('Codex', { exact: true }).click()
     await picker
       .getByRole('button', { name: 'Start new Session with summary' })
       .waitFor()
+    await picker.getByRole('group', { name: 'Model' }).waitFor()
     await themes(page, 'd2-engine-handoff')
     await picker
       .getByRole('button', { name: 'Start new Session with summary' })
@@ -284,10 +289,14 @@ export async function verifyWorktreeJourney(
       source: 'github',
       eventKey: 'github:fixture/atlas#pr/27',
     })
-    await panel
-      .getByText(/Dirty.*PR #27/)
-      .first()
-      .waitFor({ timeout: 30000 })
+    const prBadge = panel.getByText(/PR #27/).first()
+    await prBadge.waitFor({ timeout: 30000 })
+    const prVisible = await prBadge.evaluate((el) => {
+      const rect = el.getBoundingClientRect()
+      const parent = el.parentElement?.getBoundingClientRect()
+      return rect.width > 0 && (!parent || rect.right <= parent.right + 1)
+    })
+    assert.equal(prVisible, true)
     await themes(page, 'd2-thread-detail')
     await panel.getByRole('button', { name: 'Back to threads' }).click()
     const row = panel.getByRole('button').filter({ hasText: local.branch })

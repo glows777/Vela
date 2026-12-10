@@ -64,9 +64,15 @@ export function CheckoutBadge({ session }: { session: Session }) {
       className={styles.badge}
       title={[preview.branch, preview.linkedPrUrl].filter(Boolean).join(' · ')}
     >
-      ⎇ {preview.branch}
-      {hasCheckoutChanges(preview) ? ' · Dirty' : ''}
-      {preview.linkedPrUrl ? ` · ${pr ? `PR #${pr}` : 'Linked PR'}` : ''}
+      <span className={styles.badgeBranch}>⎇ {preview.branch}</span>
+      {hasCheckoutChanges(preview) && (
+        <span className={styles.badgeMeta}>· Dirty</span>
+      )}
+      {preview.linkedPrUrl && (
+        <span className={styles.badgeMeta}>
+          · {pr ? `PR #${pr}` : 'Linked PR'}
+        </span>
+      )}
     </span>
   )
 }

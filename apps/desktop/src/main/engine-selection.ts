@@ -109,6 +109,12 @@ export async function applySessionEngine(
       ownership,
     }
   if (driver === source.driver) {
+    if (
+      !choice.model &&
+      source.model &&
+      (!choice.thinkingLevel || choice.thinkingLevel === source.thinkingLevel)
+    )
+      throw Error('Choose a specific model to change an active session')
     if (choice.model && choice.model !== source.model)
       await rt.sessions.setModel(id, choice.model)
     if (choice.thinkingLevel && choice.thinkingLevel !== source.thinkingLevel)
