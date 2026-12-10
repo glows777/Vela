@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
 import { needsYou, sessionProjectId } from './format.ts'
-import { AppDialogs } from './frame/app-dialogs.tsx'
+import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import type { CommandPaletteItem } from './frame/command-palette-model.ts'
@@ -75,6 +75,7 @@ export function App() {
   }>()
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [renamingSession, setRenamingSession] = useState<Session>()
+  const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
@@ -475,6 +476,27 @@ export function App() {
     onNewSession: newSession,
   })
 
+  const removeSession = useCallback((sessionId: string) => {
+    void deleteSession(sessionId)
+      .then((deleted) => {
+        if (deleted)
+          setPanel((cur) =>
+            cur.sessionId === sessionId ? { open: cur.open } : cur,
+          )
+      })
+      .catch((cause) => reportPageError('quick', cause))
+  }, [])
+  const requestDeleteSession = useCallback(
+    (session: Session, trigger?: HTMLButtonElement) => {
+      const emptyUnnamed =
+        session.blank && !session.task.trim() && session.state === 'done'
+      // Worktree deletion has its own checkout confirmation in the store.
+      if (emptyUnnamed || session.worktreeId) removeSession(session.sessionId)
+      else setDeleteTarget({ session, trigger })
+    },
+    [removeSession],
+  )
+
   const paletteItems = useMemo<CommandPaletteItem[]>(() => {
     const mod = isMac ? '⌘' : 'Ctrl+'
     const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
@@ -511,16 +533,7 @@ export function App() {
       openProjectSettings,
       openWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
       onRenameSession: (target) => setRenamingSession(target),
-      onDeleteSession: (target) => {
-        void deleteSession(target.sessionId)
-          .then((deleted) => {
-            if (!deleted) return
-            setPanel((cur) =>
-              cur.sessionId === target.sessionId ? { open: cur.open } : cur,
-            )
-          })
-          .catch((cause) => reportPageError('quick', cause))
-      },
+      onDeleteSession: requestDeleteSession,
       openGeneralSettings,
       openSettingsSection,
       setTheme: (theme) => {
@@ -548,6 +561,7 @@ export function App() {
     openSettingsSection,
     openWorkspace,
     project,
+    requestDeleteSession,
     activeStandaloneSession,
     standaloneWorkspaceFor,
     toggleSidebar,
@@ -662,11 +676,7 @@ export function App() {
         onNewWorkspaceSession={newWorkspaceSession}
         onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
         onOpenStandaloneSession={openStandaloneSession}
-        onSessionDeleted={(sessionId) => {
-          setPanel((cur) =>
-            cur.sessionId === sessionId ? { open: cur.open } : cur,
-          )
-        }}
+        onDeleteSession={requestDeleteSession}
         onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
         onAddWorkspace={() => setAddingWorkspace(true)}
         onUnpinWorkspace={unpinWorkspace}
@@ -781,6 +791,9 @@ export function App() {
         onRemoveProject={handleRemoveProject}
         renamingSession={renamingSession}
         onCloseRenameSession={() => setRenamingSession(undefined)}
+        deleteTarget={deleteTarget}
+        onCloseDeleteSession={() => setDeleteTarget(undefined)}
+        onConfirmDeleteSession={removeSession}
       />
     </div>
   )
