@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
@@ -5596,6 +5596,12 @@ async function packagedLarkProject(executablePath: string) {
 
 async function packaged(appPath: string) {
   const appRoot = resolve(appPath)
+  if (process.platform === 'darwin') {
+    execFileSync('codesign', ['--verify', '--deep', '--strict', appRoot])
+    checks.push(
+      'Packaged Vela.app passed deep, strict code signature verification.',
+    )
+  }
   const resources = resolve(
     appRoot,
     process.platform === 'darwin' ? 'Contents/Resources' : 'resources',
