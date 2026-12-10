@@ -21,7 +21,7 @@ The annotations are the tool's `annotations` hints (`readOnlyHint`, `destructive
 
 Each core tool also contributes its own line and rules to the system prompt: `promptSnippet` supplies the `- name: what it does` line in `<tools>`, and `promptGuidelines` supplies rules in `<rules>` (for example "Read a file before you change it." from `edit`). The builder reads the session's active tools, so a tool the session does not have — `grep` until `+grep` enables it, or `bash` in a top-level group chat — contributes neither. Extensions set the same two fields. See [The system prompt](settings.md#the-system-prompt).
 
-The default set is `read`, `write`, `edit` and `bash`, plus `tool_search`. `ls`, `grep` and `find` stay registered but off: the model neither sees them nor can call them until a session enables one with `--tools +grep` (or `+grep,+find,+ls`) or the [`tools`](settings.md#tools) setting. pi keeps `ls`, `grep` and `find` off in the same way.
+The default core tools are `read`, `write`, `edit` and `bash`. `tool_search` is declared when the session has eligible deferred tools, including a configured deferred MCP namespace whose tools are still connecting. Loading those tools preserves the `tool_search` declaration and system prompt. `ls`, `grep` and `find` stay registered but off: the model neither sees them nor can call them until a session enables one with `--tools +grep` (or `+grep,+find,+ls`) or the [`tools`](settings.md#tools) setting. pi keeps `ls`, `grep` and `find` off in the same way.
 
 Relative paths resolve against the session's working directory (`project.cwd` in `createRuntime()` or `runtime.sessions.configure(id, { cwd })`, defaulting to `<agentDir>`). Paths outside it are not blocked.
 

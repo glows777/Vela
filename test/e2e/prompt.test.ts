@@ -88,20 +88,25 @@ test('the prompt lists exactly the tools the session can call, and no rule names
   expect(system).not.toContain('Read a file before you change it.')
 })
 
-test('the intro claims no capability, and the tools that are present still describe theirs', async () => {
+test('the intro describes the file and shell capabilities of each session', async () => {
   const intro = (prompt: string) => prompt.split('\n\n')[0]!
   const narrow = createTestVela({ session: { tools: ['read'] } })
   const narrowed = await previewSystem(narrow)
-  expect(intro(narrowed)).toBe(
-    'You are Vela, an AI agent that helps users by calling the tools this session provides.',
-  )
+  expect(intro(narrowed)).toContain('inspect files')
+  expect(intro(narrowed)).not.toMatch(/run shell commands|modify files/)
   expect(toolsSection(narrowed)).toContain('- read:')
 
-  // A session with the execution tools keeps describing them, through `<tools>`
+  const empty = await previewSystem(
+    createTestVela({ session: { noTools: true } }),
+  )
+  expect(intro(empty)).toBe('You are Vela, an AI assistant.')
+  expect(toolsSection(empty)).toContain('(none)')
   const full = createTestVela()
   const system = await previewSystem(full)
-  expect(intro(system)).toBe(intro(narrowed))
-  expect(system).toContain('- bash: Run a shell command')
+  expect(intro(system)).toMatch(
+    /inspect files, run shell commands, and modify files/,
+  )
+  expect(system).toContain('- bash: Run shell commands (ls, rg, find)')
   expect(system).toContain('- edit: Make precise file edits')
   expect(system).toContain('- write: Create or overwrite a file')
 })
@@ -113,18 +118,29 @@ test('the default tools carry their own rules, and hiding one drops its rule', a
   await t.run('hello')
   const withDefaults = t.model.calls[0]!.system
   expect(withDefaults).toContain('- edit:')
-  expect(withDefaults).toContain('- tool_search:')
+  const request = t.model.calls[0]!
+  expect(request.tools).not.toContain('tool_search')
+  expect(withDefaults).not.toContain('tool_search')
+  for (const name of request.tools)
+    expect(toolsSection(withDefaults)).toContain(`- ${name}: `)
+  expect(withDefaults).toContain(
+    'Use todo to track multi-step edits or investigations',
+  )
+  expect(withDefaults.match(/<memory>(.*?)<\/memory>/s)?.[1]).not.toContain(
+    'grep',
+  )
   expect(withDefaults).toContain('- Read a file before you change it.')
   expect(withDefaults).toContain('- Use read instead of `cat` or `sed`')
 
   const other = createTestVela({
-    session: { tools: ['-edit'] },
+    session: { tools: ['-edit', '-todo'] },
     responses: [fauxText('ok')],
   })
   await other.run('hello')
   const withoutEdit = other.model.calls[0]!.system
   expect(toolsSection(withoutEdit)).not.toContain('edit')
   expect(withoutEdit).not.toContain('Read a file before you change it.')
+  expect(withoutEdit).not.toContain('Use todo')
   // write keeps its own rule
   expect(withoutEdit).toContain('- write:')
 })
@@ -148,6 +164,7 @@ test('deferred tools are named only while tool_search can load them', async () =
   expect(system).toContain('<deferred_tools>')
   expect(system).toContain('later_tool')
   expect(toolsSection(system)).toContain('- tool_search:')
+  expect(t.model.calls[0]!.tools).toContain('tool_search')
 
   const hidden = createTestVela({
     extensions: [deferred],

@@ -285,7 +285,7 @@ Templates load from `<project>/.vela/prompts/` (trusted projects only), the `pro
 
 The system prompt is built from named, tagged sections: the intro paragraph (untagged), `<tools>`, `<deferred_tools>`, `<rules>`, `<docs>`, `<addendum>`, `<project_context>`, `<skills>`, `<cwd>`, `<env>`, then one section per extension (for example `<memory>`). `/context` counts it as one part of the window, and `VELA_DEBUG=1` lists which sections are on. `<env>` names the operating system, the shell (host sessions only), and `Current date: YYYY-MM-DD` frozen at session creation (and restored across session resume) so the prompt stays stable across midnight rollovers. It does not name the time of day, the timezone or the git branch. `<docs>` is omitted when running off-host.
 
-`<tools>` names every tool this session can call that has a `promptSnippet`, and `<rules>` carries the rules those tools bring with them, so a session narrowed to `read` is never told to use `bash`, `write` or `edit`.
+The default intro describes the file and shell capabilities available for code and project work. Sessions with only conversational or other tools get a general introduction. `<tools>` names every tool this session can call that has a `promptSnippet`, and `<rules>` carries the rules those tools bring with them, so a session narrowed to `read` is never told to use `bash`, `write` or `edit`.
 
 The CLI resolves these two project files from the session’s working directory, including when resuming a saved session or opening another project through Local. Their contents are part of the session resource snapshot and stay stable across ordinary wakes.
 

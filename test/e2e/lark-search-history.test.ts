@@ -152,6 +152,13 @@ test('history search bounds pages, matches and characters and uses the logical g
     return fake.sent.at(-1)!.text.replace(/^<at[^>]*><\/at> /, '')
   }
   const scan = JSON.parse(await run())
+  const request = model.calls[0]!
+  const tools = request.system.split('<tools>')[1]!.split('</tools>')[0]!
+  for (const name of request.tools) expect(tools).toContain(`- ${name}: `)
+  expect(tools).toContain(
+    '- lark_search_history: Search group history by keyword or time range.',
+  )
+  expect(tools).not.toContain('matchCounts')
   expect(scan.scanned).toBe(250)
   expect(scan.matches).toHaveLength(1)
   expect(scan.matches[0].text).toBe('COBALT chosen')

@@ -46,7 +46,7 @@ async function requestTools(
   }
 }
 
-test('a session declares core file/shell tools, runtime control tools and tool_search by default', async () => {
+test('a standalone session declares its core file/shell and runtime control tools', async () => {
   expect(await requestTools()).toEqual([
     'read',
     'write',
@@ -56,7 +56,6 @@ test('a session declares core file/shell tools, runtime control tools and tool_s
     'subscriptions',
     'wait_for_input',
     'send_file',
-    'tool_search',
   ])
 })
 
@@ -71,7 +70,6 @@ test('`+name` turns a default-off tool back on and `-name` turns a default tool 
     'subscriptions',
     'wait_for_input',
     'send_file',
-    'tool_search',
   ])
   expect(await requestTools({ tools: ['-bash'] })).toEqual([
     'read',
@@ -81,7 +79,6 @@ test('`+name` turns a default-off tool back on and `-name` turns a default tool 
     'subscriptions',
     'wait_for_input',
     'send_file',
-    'tool_search',
   ])
 })
 

@@ -1,6 +1,12 @@
 import { join } from 'node:path'
 import type { VelaDatabase } from '../db/index.ts'
 import { canonicalLocalPath, savedTrust } from '../db/trust.ts'
+import { resolveProviderTools } from '../providers/index.ts'
+import {
+  type ResolvedModel,
+  reasoningOption,
+  type ThinkingLevel,
+} from '../providers/models/index.ts'
 import type {
   MemoryDirs,
   MemoryRegistry,
@@ -13,6 +19,7 @@ import { checkoutAdmin } from '../runtime/worktrees/identity.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
 import { readLocalSystemFile } from './config/runtime-resources.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
+import type { ExtensionRunner } from './extensions/runner.ts'
 import {
   serperSearchTool,
   tavilySearchTool,
@@ -42,7 +49,7 @@ import {
 import { parseSkill } from './skills/definition.ts'
 import { loadEnvironmentSkills } from './skills/environment-skills.ts'
 import { type SkillDefinition, SkillLoader } from './skills/loader.ts'
-import type { ToolDefinition } from './tools/registry.ts'
+import type { ToolDefinition, ToolRegistry } from './tools/registry.ts'
 
 const EMPTY_MEMORY_MESSAGE =
   '[memory] No memories stored yet. Use the memory tool to save important information.'
@@ -409,6 +416,29 @@ export function lastActiveCustomMessageText(options: {
     }
   }
   return undefined
+}
+
+/** Bind hosted-only capabilities (e.g. keyless web search) before building the session prompt. */
+export async function bindHostedTools(
+  registry: ToolRegistry,
+  runner: ExtensionRunner,
+  model: ResolvedModel | undefined,
+  thinking: ThinkingLevel,
+): Promise<void> {
+  const candidates = registry
+    .getAllTools()
+    .filter(
+      (tool) =>
+        tool.hostedOnly &&
+        !runner.hasHandlers('tool_call', tool.name, { scopedOnly: true }),
+    )
+  const hosted =
+    model && candidates.length
+      ? await resolveProviderTools(model.model, candidates, {
+          reasoning: reasoningOption(thinking, model.info),
+        })
+      : undefined
+  registry.setHostedTools(Object.keys(hosted?.sdkTools ?? {}))
 }
 
 /** Creates `web_fetch` and `web_search` tools for Runtime sessions. */

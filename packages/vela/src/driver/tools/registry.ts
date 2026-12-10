@@ -189,6 +189,11 @@ export class ToolRegistry {
   private defaultToolStates?: ReadonlyMap<string, boolean> // +name / -name overrides from --tools or defaultTools
   private channel?: string
   private restrictedNetwork = false
+  private hostedTools?: ReadonlySet<string>
+
+  setHostedTools(names: readonly string[]): void {
+    this.hostedTools = new Set(names)
+  }
   /** Only these tools are visible / callable by the model; undefined removes the limit */
   setSelection(names: Iterable<string> | undefined): void {
     const list = names ? [...names] : undefined
@@ -221,7 +226,21 @@ export class ToolRegistry {
   /** Whether tool selection and channel eligibility make a tool available in this session. */
   isAvailable(toolName: string): boolean {
     const tool = this.tools.get(toolName)
-    if (!tool) return false
+    if (!tool || !this.isSelected(tool)) return false
+    if (toolName !== 'tool_search') return true
+    // Include discovered tools and pending MCP namespaces so discovery keeps its prefix.
+    return (
+      this.getAllTools().some((candidate) => this.isSearchable(candidate)) ||
+      [...this.deferredNamespaces.keys()].some((ns) =>
+        this.isNamespaceReachable(ns),
+      )
+    )
+  }
+
+  private isSelected(tool: ToolDefinition): boolean {
+    const toolName = tool.name
+    if (tool.hostedOnly && this.hostedTools && !this.hostedTools.has(toolName))
+      return false
     if (
       tool.channel === true
         ? !this.channel
@@ -293,15 +312,16 @@ export class ToolRegistry {
     )
   }
 
-  /** Tools tool_search can load in this session: allowed deferred tools (not yet loaded, unless `loaded`). */
-  private searchableTools(loaded = false): ToolDefinition[] {
-    return this.getAllTools().filter(
-      (tool) =>
-        tool.exposure === 'deferred' &&
-        tool.name !== 'tool_search' &&
-        (loaded || !this.discoveredTools.has(tool.name)) &&
-        this.isAvailable(tool.name),
+  private isSearchable(tool: ToolDefinition): boolean {
+    return (
+      tool.exposure === 'deferred' &&
+      tool.name !== 'tool_search' &&
+      this.isSelected(tool)
     )
+  }
+
+  private searchableTools(): ToolDefinition[] {
+    return this.getAllTools().filter((tool) => this.isSearchable(tool))
   }
 
   private get deferredNamespaces(): Map<string, string> {
@@ -341,10 +361,7 @@ export class ToolRegistry {
     for (const tool of this.tools.values()) {
       if (tool.namespace?.name !== namespace) continue
       sawNamespaceTool = true
-      if (
-        (tool.exposure ?? 'direct') === 'deferred' &&
-        this.isAvailable(tool.name)
-      ) {
+      if (this.isSearchable(tool)) {
         return true
       }
     }
@@ -359,16 +376,13 @@ export class ToolRegistry {
         visibleNamespaces.set(ns, summary)
       }
     }
-    return formatDeferredToolSummary(
-      this.searchableTools(true),
-      visibleNamespaces,
-    )
+    return formatDeferredToolSummary(this.searchableTools(), visibleNamespaces)
   }
 
   /** Loads deferred tools (comma-separated exact names, or top `limit` BM25 matches). */
   async searchTools(query: string, limit = 8): Promise<ToolDefinition[]> {
     const results = await matchDeferredTools(
-      this.searchableTools(true),
+      this.searchableTools(),
       query,
       limit,
     )

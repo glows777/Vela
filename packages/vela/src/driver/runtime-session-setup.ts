@@ -53,6 +53,7 @@ import {
   runtimeToolModifiers,
 } from './runtime-prompt.ts'
 import {
+  bindHostedTools,
   loadTrustedRuntimeResources,
   resolveRuntimeMemoryStores,
   sessionTrust,
@@ -714,6 +715,13 @@ export async function prepareSessionSetup(params: {
     registry.discoveredTools = new Set(saved.discoveredTools)
   }
 
+  const effectiveThinking = clampThinkingLevel(
+    thinkingLevel,
+    resolved?.info ?? {},
+    THINKING_LEVELS,
+  )
+  await bindHostedTools(registry, extensionRunner, resolved, effectiveThinking)
+
   const pinnedDate = localDateString(
     new Date(sessionRow?.created_at ?? Date.now()),
   )
@@ -763,11 +771,7 @@ export async function prepareSessionSetup(params: {
     specialModel,
     resolved,
     modelError,
-    thinkingLevel: clampThinkingLevel(
-      thinkingLevel,
-      resolved?.info ?? {},
-      THINKING_LEVELS,
-    ),
+    thinkingLevel: effectiveThinking,
     spillDir,
     resolveEnv,
     resources,

@@ -46,6 +46,7 @@ export function createBackgroundTools(
   return [
     {
       name: 'output',
+      promptSnippet: 'Check a background command and read its latest output',
       executionMode: 'parallel',
       description:
         'Read a background command’s output so far: the last 2000 lines or 50KB. An unknown id means its result was already delivered or returned by a stop, or it ended with a restart or session close.',
@@ -59,6 +60,7 @@ export function createBackgroundTools(
     },
     {
       name: 'stop',
+      promptSnippet: 'Stop a background command and return its latest output',
       description:
         'Abort a background command through its execution environment. Returns its last output. An unknown id means its result was already delivered or returned by a stop, or it ended with a restart or session close.',
       inputSchema: stopSchema,

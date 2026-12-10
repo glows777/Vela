@@ -29,6 +29,10 @@ export type TodoList = z.infer<typeof todoInputSchema>
 export function createTodoTool(): ToolDefinition {
   return {
     name: 'todo',
+    promptSnippet: 'Update the task checklist',
+    promptGuidelines: [
+      'Use todo to track multi-step edits or investigations. Skip it for a single simple step.',
+    ],
     description:
       'Replace the task list for the current work. Send the complete list every time; it replaces the previous one. Use it for multi-step work, keep at most one item in_progress, and mark items done as soon as they are finished. Do not call it for a single simple step.',
     inputSchema: todoInputSchema,
