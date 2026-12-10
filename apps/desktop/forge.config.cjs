@@ -1,4 +1,5 @@
 const { VitePlugin } = require('@electron-forge/plugin-vite')
+const { execFileSync } = require('node:child_process')
 const { dirname, join } = require('node:path')
 
 module.exports = {
@@ -25,6 +26,21 @@ module.exports = {
     ],
     appBundleId: 'dev.vela.desktop',
     appCategoryType: 'public.app-category.developer-tools',
+  },
+  hooks: {
+    postPackage: async (_config, { platform, outputPaths }) => {
+      if (platform !== 'darwin') return
+      for (const outputPath of outputPaths) {
+        execFileSync('codesign', [
+          '--force',
+          '--deep',
+          '--sign',
+          '-',
+          '--preserve-metadata=entitlements',
+          join(outputPath, 'Vela.app'),
+        ])
+      }
+    },
   },
   plugins: [
     new VitePlugin({

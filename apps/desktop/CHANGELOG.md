@@ -5,6 +5,7 @@
 ### Fixed
 
 - Desktop asks for confirmation before the command palette deletes a named standalone session or one with messages, matching the sidebar. [#746](https://github.com/glows777/Vela/issues/746)
+- macOS packages now seal Vela.app with an ad-hoc signature and verify the bundle before release. [#762](https://github.com/glows777/Vela/issues/762)
 
 ## [0.11.0] - 2026-12-10
 
