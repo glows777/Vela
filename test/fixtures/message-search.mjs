@@ -127,7 +127,10 @@ try {
   // Force a mid-migration failure after the view is created. SQLite must roll back
   // every v4 object and keep the WAL-inclusive v3 backup independently readable.
   db.exec('CREATE TABLE vela_search_documents(blocker TEXT)')
-  assert.throws(() => applyMigrations(db), /already exists/)
+  assert.throws(
+    () => applyMigrations(db),
+    /table vela_search_documents already exists/,
+  )
   assert.equal(db.schemaVersion, 3)
   assert.equal(
     db.get("SELECT name FROM sqlite_schema WHERE name='vela_search_visible'"),
