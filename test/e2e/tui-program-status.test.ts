@@ -224,6 +224,26 @@ test.skipIf(process.platform === 'win32')(
       expect(db.all('SELECT id FROM runs WHERE session_id=?', id)).toHaveLength(
         4,
       )
+      const from = pane.output().length
+      pane.write('native decision\r')
+      await pane.waitFor('2. Reject', from)
+      pane.write('/unknown-command\r')
+      await pane.waitFor('Choose a listed permission option', from)
+      pane.write('/exit\r')
+      await pane.waitFor(report('clear'), from)
+      expect(await pane.exited).toBe(0)
+      expect(
+        db.all(
+          "SELECT id FROM approvals WHERE session_id=? AND status='pending'",
+          id,
+        ),
+      ).toHaveLength(1)
+      expect(
+        db.all(
+          "SELECT id FROM inbox_events WHERE session_id=? AND source='user' AND payload_json LIKE '%/unknown-command%'",
+          id,
+        ),
+      ).toHaveLength(0)
     } finally {
       db.close()
     }
