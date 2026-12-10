@@ -261,7 +261,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 | `/hooks` | Extension names with registered `tool_call` (pre) and `tool_result` (post) handlers, in dispatch order. |
 | `/cache on`, `/cache off` | Turn the prompt cache simulation of the demo model on or off (`VELA_MODEL=mock` only). |
 
-Two more kinds of `/` input are expanded by the session itself, so they also work in print, JSON and RPC mode: `/skill:<name> [instruction]` sends a skill, and `/<template> [args]` sends a prompt template. See [Skills](settings.md#skills) and [Prompt templates](settings.md#prompt-templates).
+Two more kinds of `/` input are expanded by the session itself, so they also work in print and JSON modes: `/skill:<name> [instruction]` sends a skill, and `/<template> [args]` sends a prompt template. See [Skills](settings.md#skills) and [Prompt templates](settings.md#prompt-templates).
 
 ### Built-in extension commands
 

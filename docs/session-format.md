@@ -1,6 +1,6 @@
 # Session format and export
 
-Vela persists active sessions in SQLite (`$VELA_DIR/vela.db` in the CLI, or `<agentDir>/vela.db` in `createRuntime({ agentDir })`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`) rather than per-session JSONL files on disk. The append-only JSONL tree layout below describes the **export format** written by `runtime.sessions.export(id, 'jsonl')` (compatible with pi's session format) and the logical entry tree stored in `vela_messages`.
+Vela persists active sessions in SQLite (`$VELA_DIR/vela.db` in the CLI, or `<agentDir>/vela.db` in `createRuntime({ agentDir })`, currently `SCHEMA_VERSION = 3`: `sessions`, `worktrees`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`, etc.) rather than per-session JSONL files on disk. The append-only JSONL tree layout below describes the **export format** written by `runtime.sessions.export(id, 'jsonl')` (compatible with pi's session format) and the logical entry tree stored in `vela_messages`.
 
 Like pi, entries form a tree: each entry names its `parentId`, and moving back to an earlier entry ([`/tree`](sessions.md#session-tree)) and continuing from there starts a new branch without deleting prior entries. A summary does not delete the messages it replaces; it adds a `compaction` entry, and the model context is rebuilt from the entries of the current branch when a session is resumed.
 
@@ -15,7 +15,7 @@ $VELA_DIR/vela.db                     CLI SQLite database (or SDK <agentDir>/vel
 <dataDir>/sessions/<id>/tool-results/ environment-allocated spilled tool outputs
 ```
 
-In the CLI, `vela.db` lives at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), while `<dataDir>` is the [project data directory](settings.md#data-directory) under `~/.vela/projects/` for spilled tool outputs and per-project memory. `<id>` is the session id (letters, digits, `.`, `_`, `-`; see [Sessions](sessions.md#session-ids-and-storage)). Opening and closing an empty session leaves no rows in `vela.db`; the first conversation entry or explicit location move persists the session row. Call `session.exportJsonl(path)` to write a single branch as an exported `.jsonl` file starting with a `SessionHeader` line.
+In the CLI, `vela.db` lives at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), while `<dataDir>` is the [project data directory](settings.md#data-directory) under `~/.vela/projects/` for spilled tool outputs and per-project memory. `<id>` is the session id (letters, digits, `.`, `_`, `-`; see [Sessions](sessions.md#session-ids-and-storage)). Opening and closing an empty session leaves no rows in `vela.db`; the first conversation entry or explicit location move persists the session row. Call `runtime.sessions.export(id, 'jsonl', path)` to write a single branch as an exported `.jsonl` file starting with a `SessionHeader` line.
 
 ## Header
 
@@ -50,13 +50,13 @@ In `vela_messages`, each row carries its tree `id`, `parent_id`, `seq`, `created
 | `type` | Fields | Description |
 |---|---|---|
 | `message` | `message`, `stopReason?`, `details?`, `producedBy?` | A message entered the conversation (user input, assistant reply, tool results). `message` is a Vela `ModelMessage` (see [Messages](#messages)). `stopReason` (`aborted` or `error`) marks an assistant message cut off while it streamed: kept in storage for inspection, never sent to the model again. `details` is on a tool message whose tools returned display data (`tool_execution_end`'s `details`, such as `edit`'s diff), by tool call id; not sent to the model. On a committed user message it also records `clientMessageIds` and channel `externalMessageIds`; on a delivered assistant message it records the outbox `delivery` receipt. `producedBy` is on an assistant message: the model that produced it (`provider/modelId`), so reasoning from another model is omitted on switch |
-| `bash_execution` | `command`, `output`, `exitCode?`, `cancelled`, `truncated`, `fullOutputPath?`, `excludeFromContext?`, `backgroundTaskId?` | A command the user ran with `!` / `!!` or `session.executeBash()`. `output` is the last 2,000 lines or 50 KB; when `truncated`, `fullOutputPath` has the whole output. The model gets it as a user message unless `excludeFromContext` (`!!`) is set |
+| `bash_execution` | `command`, `output`, `exitCode?`, `cancelled`, `truncated`, `fullOutputPath?`, `excludeFromContext?`, `backgroundTaskId?` | A command the user ran with `!` / `!!` or `runtime.sessions.execBash()`. `output` is the last 2,000 lines or 50 KB; when `truncated`, `fullOutputPath` has the whole output. The model gets it as a user message unless `excludeFromContext` (`!!`) is set |
 | `compaction` | `summary`, `firstKeptEntryId`, `tokensBefore` | Earlier history was summarized. The model context becomes the summary followed by entries from `firstKeptEntryId` onward |
-| `branch_summary` | `fromId`, `summary` | A summary of the branch the session left with `navigateTree(..., { summarize: true })` (`/tree` -> summarize), sent as `[Summary of the conversation branch you left]` |
-| `custom_message` | `customType`, `content`, `display`, `details?` | An extension's `session.sendMessage()` entry. Context gets it as a user message; `details` is stored verbatim in `vela_messages.details_json` |
-| `custom` | `customType`, `data?` | Extension state from `session.appendEntry()`. Not part of the model context |
+| `branch_summary` | `fromId`, `summary` | A summary of the branch the session left with `runtime.sessions.navigateTree(..., { summarize: true })` (`/tree` -> summarize), sent as `[Summary of the conversation branch you left]` |
+| `custom_message` | `customType`, `content`, `display`, `details?` | An extension's `ctx.sendMessage()` entry. Context gets it as a user message; `details` is stored verbatim in `vela_messages.details_json` |
+| `custom` | `customType`, `data?` | Extension state from `ctx.appendEntry()`. Not part of the model context |
 
-Metadata such as model choice, thinking level, display name, `archived`, `channel`, and active `leaf_message_id` live directly on the `sessions` table in `vela.db` (and per-entry model/thinking snapshots live in `vela_messages.choice_json`), while labels live on `vela_messages.label`.
+Metadata such as `project_id` (`NULL` for standalone CLI/Workspace sessions), `worktree_id` (FK to `worktrees`), `driver`, `external_session_id`, model choice, thinking level, display name, `archived`, and active `leaf_message_id` live directly on the `sessions` table in `vela.db` (and per-entry model/thinking snapshots live in `vela_messages.choice_json`), while labels live on `vela_messages.label`.
 
 ### Rebuilding the context
 
@@ -70,13 +70,13 @@ Model and thinking level restore from `sessions.model` / `sessions.thinking_leve
 
 ### Forks and clones
 
-`session.fork()`, `session.clone()` and `--fork` create a new session row in `vela.db` seeded from the selected branch: entries from the root to the fork point are re-chained, `sessions.parent_session_id` records the source session, `sessions.location_json` keeps the active location, completed `vela_tool_calls` rows on that branch are cloned into the new session, and spilled output files are copied safely into the new session's spill directory / environment. A fork takes the model and thinking level in effect at the fork point; a clone copies the current state, so it takes the source session's current choices, including a `setModel()` / `setThinkingLevel()` made after the last message.
+`runtime.sessions.fork()`, `runtime.sessions.clone()` and `--fork` create a new session row in `vela.db` seeded from the selected branch: entries from the root to the fork point are re-chained, `sessions.parent_session_id` records the source session, `sessions.location_json` keeps the active location, completed `vela_tool_calls` rows on that branch are cloned into the new session, and spilled output files are copied safely into the new session's spill directory / environment. A fork takes the model and thinking level in effect at the fork point; a clone copies the current state, so it takes the source session's current choices, including a `setModel()` / `setThinkingLevel()` made after the last message.
 
-`session.exportJsonl()` writes the current branch as an append-only JSONL file (header + entries), keeping `location`.
+`runtime.sessions.export(id, 'jsonl', path)` writes the current branch as an append-only JSONL file (header + entries), keeping `location`.
 
 ## Versions
 
-`SESSION_FORMAT_VERSION` is the version Vela writes for JSONL exports (`2`). Database schema migrations live in `packages/vela/src/db/migrations.ts` (`SCHEMA_VERSION`).
+`SESSION_FORMAT_VERSION` is the version Vela writes for JSONL exports (`2`). SQLite database migrations live in `packages/vela/src/db/migrations.ts` (currently `SCHEMA_VERSION = 3`: `001_initial`, `002_worktrees` adding `worktrees` + `sessions.worktree_id`, and `003_cli_workspace_sessions` converting legacy implicit CLI projects into standalone `project_id = NULL`, `kind = 'chat'` workspace sessions).
 
 ## Messages
 
@@ -140,4 +140,4 @@ An exported JSONL branch where the user asked one question and the model read a 
 
 ## Reading sessions from code
 
-Sessions are persisted in SQLite (`$VELA_DIR/vela.db` in the CLI, or `<agentDir>/vela.db` / `<dataDir>/vela.db` in the SDK). An open session returns its entries with `session.getEntries()`, its current branch with `session.getBranch()`, and the whole tree with `session.getTree()`; exported `.jsonl` branches can still be written with `session.exportJsonl(path)`.
+Sessions are persisted in SQLite (`$VELA_DIR/vela.db` in the CLI, or `<agentDir>/vela.db` in `createRuntime({ agentDir })`). Use `runtime.sessions.messages({ sessionId })`, `runtime.sessions.inspect(sessionId, { includeEntries: true })`, and `runtime.sessions.tree(sessionId)` to read saved entries and branches; exported `.jsonl` branches can be written with `runtime.sessions.export(sessionId, 'jsonl', path)`.

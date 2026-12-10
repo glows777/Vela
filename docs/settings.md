@@ -28,9 +28,9 @@ For sessions opened or resumed in another project, declared `skills` and `prompt
 
 Resources and defaults are prepared once for the session's location. Opening B between two turns in A does not rebuild A's prompt or tools. Editing A's settings leaves an already-prepared A session unchanged; a new A session reads the updated settings. This keeps normal wakes stable rather than inserting changing configuration into the system prompt.
 
-`dataDir` is a bootstrap exception: the host resolves its storage directory at startup, before it can locate saved sessions. It does not move when a session resumes elsewhere. `serve` continues to ignore project `tools`; channel tool selection retains its existing rules.
+`dataDir` is a bootstrap exception: the host resolves its storage directory at startup, before it can locate saved sessions. It does not move when a session resumes elsewhere. Channel sessions continue to ignore project `tools`; channel tool selection retains its existing rules.
 
-Project extension registrations and configuration-driven MCP connections also follow the prepared session location and configuration snapshot. Sessions at the same location and snapshot share an instance until the last session closes; new sessions see changed settings without mutating existing ones. User custom extensions remain host singletons with user configuration, and explicit SDK/CLI extension factories remain host-owned. Providers, credentials, `environments`, `location`, listeners (`lark`, `local`, `webhooks`, `eventDefaultTarget`) and `dataDir` remain host-level configuration. CLI `tools` and the model-cycling list (`enabledModels`) come from the prepared session’s user/project config, including after resume or RPC session switches. Explicit CLI tool flags still apply on top, and the unscoped model picker and `--list-models` still list the host’s available models. If a session switch finds an invalid project tool list, the CLI reports the problem and keeps the current session.
+Project extension registrations and configuration-driven MCP connections also follow the prepared session location and configuration snapshot. Sessions at the same location and snapshot share an instance until the last session closes; new sessions see changed settings without mutating existing ones. User custom extensions remain host singletons with user configuration, and explicit SDK/CLI extension factories remain host-owned. Providers, credentials, `drivers`, `defaultDriver`, `worktreeSetupApprovals`, `environments`, `location`, listeners (`lark`, `webhooks`, `eventDefaultTarget`) and `dataDir` remain host-level configuration. CLI `tools` and the model-cycling list (`enabledModels`) come from the prepared session’s user/project config, including after resume or session switches. Explicit CLI tool flags still apply on top, and the unscoped model picker and `--list-models` still list the host’s available models. If a session switch finds an invalid project tool list, the CLI reports the problem and keeps the current session.
 
 ## Merge rules
 
@@ -40,7 +40,7 @@ Project settings are applied on top of user settings:
 - `mcpServers` entries follow replacement/override semantics: a project entry with `command`, `url`, or `type` replaces the owner entry of that name outright; an entry without those keys overrides only `enabled`, `exposure`, and `toolExposure` (missing `${VAR}` references in `mcpServers` fail strict validation rather than expanding to empty strings; see [MCP servers](mcp.md)).
 - `extensions`, `skills` and `prompts` lists are concatenated: user entries first, then project entries.
 - `tools` with plain names replaces the user list; a list of only `+name` / `-name` entries is appended, and an empty list replaces it with no tools (see [tools](#tools)).
-- Host-owned keys (`drivers`, `defaultDriver`, `environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) are stripped from `<project>/.vela/config.json` before merging.
+- Host-owned keys (`drivers`, `defaultDriver`, `worktreeSetupApprovals`, `environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) are stripped from `<project>/.vela/config.json` before merging.
 - Every other value is replaced by the project's value.
 
 Relative paths in `extensions`, `skills` and `prompts` resolve from the directory of the config file that lists them. `~` expands to the home directory.
@@ -65,19 +65,23 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `model` | `"provider/id"` | none | Model for new sessions. A trusted project's `.vela/config.json` sets it for sessions started in that project. See [Models](models.md#selecting-a-model). |
-| `enabledModels` | string[] | none | Models Ctrl+P (and RPC `cycle_model`) cycles through, like pi's `enabledModels`. See [Enabled models](#enabled-models). |
+| `enabledModels` | string[] | none | Models Ctrl+P cycles through, like pi's `enabledModels`. See [Enabled models](#enabled-models). |
 | `thinkingLevel` | `off` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max` | `medium` | Thinking level for new sessions. Save the user default with Ctrl+S in `/thinking`. A trusted project's `.vela/config.json` can override it. |
 | `tools` | string[] | `read`, `write`, `edit`, `bash` | Tools a new CLI session starts with. Plain names (or `*` patterns) select exactly those; `+name` / `-name` entries turn default tools on or off. See [tools](#tools). |
 | `providers` | object | `{}` | Host-only custom model providers and overrides (see [Models](models.md#providers)). |
 | `mcpServers` | object | `{}` | MCP server definitions (see [MCP servers](mcp.md)). |
 | `drivers` | object | auto-detected | Owner launcher overrides keyed by `claude-code`, `codex` or `pi`. Each accepts `command` (an executable name or absolute path), optional `args` and literal `env` values. |
 | `defaultDriver` | string | `vela` | Driver ID for new projects and standalone sessions. Children inherit the saved project default unless created with an explicit driver. |
-| `environments`, `location` | object | none | Host-only execution environments (such as Docker containers) and reserved default location (not yet applied by CLI startup). |
+| `environments`, `location` | object | none | Host-only execution environments (Docker containers with `env`, `credentials`, `skills`, `mcp`, `prompts` and `allow` boundary controls; see [Docker](docker.md)) and reserved default location (not yet applied by CLI startup). |
+| `baseRef` | string | `origin/main` | Default base ref for new managed Git worktrees. See [Managed worktree settings](#managed-worktree-settings). |
+| `worktreeBasePath` | string | `~/vela/worktrees` | Parent directory for local managed Git worktrees (`<worktreeBasePath>/<repo>`). |
+| `sharedDirectories` | string[] | `[]` | Git-ignored directories symlinked from the main checkout into managed worktrees (such as `node_modules`). |
+| `worktreeSetup` | string | none | Optional shell script run when hydrating a new managed worktree (requires matching owner approval in `worktreeSetupApprovals`). |
+| `worktreeSetupApprovals` | array | `[]` | Host-only list of `{ environment, repoRoot, sha256 }` approvals authorizing `worktreeSetup` scripts. |
 | `lark` | object | `{}` | Host-only built-in Lark channel settings (`appId`, `appSecret`, `owners`, `chats`, `timezone`). |
 | `web` | object | `{}` | Built-in web search configuration (`tavilyKey`, `serperKey`). |
 | `memory` | object | `{}` | Built-in memory extension settings (`dream`). |
-| `webhooks` | object | none | Transitional host-only HTTP webhook receiver settings. |
-| `local` | object | none | Transitional host-only Local listener settings. |
+| `webhooks` | object | none | Host-only HTTP webhook receiver settings (for example GitHub webhook `secret`, `repositories`, `apps`, `issueLabels`). |
 | `dataDir` | string | under `~/.vela/projects/` | The project's data directory (see [Data directory](#data-directory)). A relative path resolves from the working folder. |
 | `eventDefaultTarget` | `{ channel: string, chatId: string }` | none (drop) | Host-only optional fallback for external events with no matching subscription. The top-level conversation must already exist and be enabled; it is never created implicitly. Both fields must be nonempty and surrounding whitespace is trimmed (also for the direct channel-aware SDK option). Matching disabled/unavailable subscriptions never fall through here. See [external events](channels-reference.md#external-event-subscriptions). |
 | `shellPath` | string | `bash` on `PATH`; Git for Windows Bash on Windows | Shell the `bash` tool runs commands with (`<shellPath> -c <command>`), like pi's `shellPath`. On Windows, Vela looks for Git for Windows at its standard install paths and on `PATH`, preferring `bin\\bash.exe` so a `bash.cmd` shim cannot shadow it. |
@@ -191,7 +195,7 @@ A project's `.vela/config.json`, `.vela/extensions/`, `.vela/prompts/`, `.vela/S
 | `--approve` / `--no-approve` | Trusted / not trusted for this run (`--approve` applies only to the startup local directory; nothing is saved). |
 | A decision is saved in `~/.vela/vela.db` (`trusted_paths`) | That decision is used. A decision for a directory also applies to the directories under it; the closest one wins. Non-local workspaces scope keys by owner `dataDir` and percent-encoded environment name (`env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>` or SDK `env:<encodedName>:<posixCwd>`, e.g. `env:team%2Fdev:/workspace`). |
 | Interactive mode, no saved decision | Vela asks `Trust this project and load it? (y/N)` and saves the answer. |
-| Print, JSON or RPC mode, no saved decision | Not trusted. A notice on stderr says to pass `--approve`. |
+| Print or JSON mode, no saved decision | Not trusted. A notice on stderr says to pass `--approve`. |
 
 When a project is not trusted, Vela prints a `[trust]` notice and runs with the user configuration only. Saved decisions live in the `trusted_paths` table of `~/.vela/vela.db` (or `$VELA_DIR/vela.db`), mapping canonical local paths (or owner-scoped `env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>` container keys, such as `env:team%2Fdev:/workspace` for an environment named `team/dev`) to `1` (`true`) or `0` (`false`).
 
@@ -219,7 +223,7 @@ Like pi, Vela puts project instructions from `AGENTS.md` or `CLAUDE.md` into the
 
 The files are read at startup and are not gated by project trust (same as pi): they are text for the model, which would read them anyway when it reads the project. Treat a folder's instructions as untrusted input even when you decline trust. `--no-context-files` turns them off. In the SDK, pass `contextFiles` to `createRuntime()`; see [SDK](sdk.md#createruntime-options).
 
-The CLI prints the paths it loaded. Print, JSON and RPC mode write one `[context]` line to stderr. Interactive mode writes that line into the chat log at startup, and `/status` lists the same paths after `Context files:`. A file in the working folder is shown relative to that folder (`AGENTS.md`). A file under the home directory is shown with `~`. A file under the agent directory that is outside the home directory is shown with `$VELA_DIR`. With `--no-context-files`, or when no file was found, there is no line.
+The CLI prints the paths it loaded. Print and JSON modes write one `[context]` line to stderr. Interactive mode writes that line into the chat log at startup, and `/status` lists the same paths after `Context files:`. A file in the working folder is shown relative to that folder (`AGENTS.md`). A file under the home directory is shown with `~`. A file under the agent directory that is outside the home directory is shown with `$VELA_DIR`. With `--no-context-files`, or when no file was found, there is no line.
 
 ## Skills
 
@@ -248,7 +252,7 @@ Read the diff with `git diff`, then go through checklist.md ...
 
 The system prompt lists each skill's name, description and the path of its `SKILL.md`, and tells the model to read the file with `read` when a task matches. The body is not in the system prompt. Sessions without `read` or `bash` get no list. Relative paths in a skill resolve against its directory.
 
-You can also send a skill yourself: `/skill:<name> [instruction]` sends the skill's body, wrapped in a `<skill>` block, followed by your instruction, as your message. This works in every mode and in the SDK's `session.prompt()`. `/skill` lists the skills.
+You can also send a skill yourself: `/skill:<name> [instruction]` sends the skill's body, wrapped in a `<skill>` block, followed by your instruction, as your message. This works in every CLI mode and through `runtime.prompt()`. `/skill` lists the skills.
 
 A directory that contains `SKILL.md` is one skill and is not searched further. Other directories are searched recursively, and a `.md` file with a `description` placed directly in a listed directory is a skill too. Names starting with `.` and `node_modules` are skipped. Skills are loaded at startup from these places; when two have the same name, the first one wins and the other is reported as a warning:
 
