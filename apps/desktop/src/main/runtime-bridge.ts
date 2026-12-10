@@ -522,7 +522,11 @@ export async function submitDesktopMessage(
       legacyImages: msg.images,
     })
 
-    if (session.kind !== 'hub' && !stored.hasNonImageFiles) {
+    if (
+      msg.expectedLeafId === undefined &&
+      session.kind !== 'hub' &&
+      !stored.hasNonImageFiles
+    ) {
       const status = await runtime.sessions
         .status(session.id)
         .catch(() => undefined)
@@ -547,6 +551,9 @@ export async function submitDesktopMessage(
     }
 
     const res = await runtime.prompt(session.id, {
+      ...(msg.expectedLeafId !== undefined && {
+        expectedLeafId: msg.expectedLeafId,
+      }),
       ...(msg.worktree ? { worktree: true } : {}),
       text,
       ...(stored.promptAttachments.length > 0

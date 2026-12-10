@@ -76,7 +76,9 @@ function emptyHistory(): SessionHistory {
 
 function applyEvent(history: SessionHistory, event: RuntimeEvent): void {
   switch (event.type) {
+    case 'branch_changed':
     case 'session_reset':
+      if (event.type === 'branch_changed' && !event.navigation) break
       history.summary = {}
       history.failuresById.clear()
       history.userTextByRunId.clear()

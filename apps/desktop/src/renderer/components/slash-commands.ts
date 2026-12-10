@@ -61,6 +61,20 @@ const BUILTIN_DESKTOP_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     localOnly: true,
   },
   {
+    name: 'tree',
+    description: 'Open the Branch Tree inspector',
+    category: 'session',
+    requiresSession: true,
+    localOnly: true,
+  },
+  {
+    name: 'fork',
+    description: 'Fork from a saved message',
+    category: 'session',
+    requiresSession: true,
+    localOnly: true,
+  },
+  {
     name: 'clone',
     description: 'Copy the current branch into a new session',
     category: 'session',

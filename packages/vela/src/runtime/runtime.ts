@@ -330,6 +330,8 @@ export class VelaRuntimeEngine {
     event: InboxEventRecord
     inserted: boolean
   } {
+    if (this.admission.isBranching(input.sessionId))
+      throw Error('Branch operation in progress. Retry after it finishes.')
     return submitPromptInRuntime({
       disposed: this.disposed,
       db: this.db,

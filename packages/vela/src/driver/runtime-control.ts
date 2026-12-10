@@ -127,6 +127,7 @@ export interface RuntimeControlHandle {
 
 export function createRuntimeControl(
   state: DriverSharedState,
+  workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces,
 ): RuntimeControlHandle {
   const controlQueues = new Map<string, Promise<unknown>>()
   const withSessionLock = <T>(
@@ -273,6 +274,7 @@ export function createRuntimeControl(
   let configProviderNames = new Set(Object.keys(state.options.providers ?? {}))
 
   const treeControl = createTreeControl({
+    workspaces,
     state,
     withSessionLock,
     assertIdle,

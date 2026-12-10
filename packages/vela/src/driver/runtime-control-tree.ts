@@ -1,5 +1,4 @@
 import { join } from 'node:path'
-import { appendThreadUpdateInTx } from '../runtime/thread-updates.ts'
 import type { ThinkingLevel } from '../shared/provider-types.ts'
 import type { ContextManager } from './context/manager.ts'
 import { resolveRequestSnapshot } from './context/request.ts'
@@ -21,6 +20,7 @@ import type { ForkOptions, NavigateTreeOptions } from './session/options.ts'
 import { newSessionId } from './session/session-id.ts'
 
 export interface TreeControlDeps {
+  workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces
   state: DriverSharedState
   withSessionLock: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>
   assertIdle: (sessionId: string, action: string) => void
@@ -129,79 +129,54 @@ export function createTreeControl(deps: TreeControlDeps) {
           saved?.thinkingLevel ??
           null
         const targetId = options.sessionId ?? newSessionId()
-        const targetStore = new SessionStore(targetId, state.db, {
-          blobsDir: () => state.options.blobs.rootDir,
-          location: prepared.location,
-          logger: state.logger,
-        })
-        if (forkModel) targetStore.setModelChoice(forkModel)
-        if (forkThinking) targetStore.setThinkingLevelChoice(forkThinking)
-        const spillBase =
-          state.options.spillRoot ?? join(state.options.agentDir, 'sessions')
-        const parentSpillDir = join(spillBase, sessionId, 'tool-results')
-        const targetSpillDir = join(spillBase, targetId, 'tool-results')
-        await targetStore.seedFrom(
-          branch,
-          { id: sessionId, store, location: prepared.location },
-          prepared.resolveEnv,
-          {
-            parentSpillDir,
-            spillDir: targetSpillDir,
-            resolveSourceEnv: () => prepared.resolveEnv(),
+        if (!deps.workspaces)
+          throw Error('Branch allocation requires a runtime owner')
+        return await deps.workspaces.run(
+          sessionId,
+          targetId,
+          options.expectedCheckout,
+          async (destination) => {
+            const location = destination.location ?? prepared.location
+            const targetStore = new SessionStore(targetId, state.db, {
+              blobsDir: () => state.options.blobs.rootDir,
+              location,
+              logger: state.logger,
+            })
+            if (forkModel) targetStore.setModelChoice(forkModel)
+            if (forkThinking) targetStore.setThinkingLevelChoice(forkThinking)
+            const spillBase =
+              state.options.spillRoot ??
+              join(state.options.agentDir, 'sessions')
+            await targetStore.seedFrom(
+              branch,
+              { id: sessionId, store, location: prepared.location },
+              destination.location
+                ? destination.resolveEnv
+                : prepared.resolveEnv,
+              {
+                parentSpillDir: join(spillBase, sessionId, 'tool-results'),
+                spillDir: join(spillBase, targetId, 'tool-results'),
+                resolveSourceEnv: () => prepared.resolveEnv(),
+                revalidate: destination.revalidate,
+                publish: () =>
+                  destination.publish({
+                    location,
+                    projectId: row.project_id,
+                    kind:
+                      row.project_id || row.kind === 'work' ? 'work' : 'chat',
+                    driver: row.driver,
+                    model: forkModel,
+                    thinkingLevel: forkThinking,
+                  }),
+              },
+            )
+            return {
+              cancelled: false,
+              sessionId: targetId,
+              selectedText: point.selectedText,
+            }
           },
         )
-        const childKind =
-          row.project_id || row.kind === 'work' ? 'work' : 'chat'
-        state.db.transaction(() => {
-          const existingTarget = state.db.get<{ id: string }>(
-            'SELECT id FROM sessions WHERE id = ?',
-            targetId,
-          )
-          if (!existingTarget) {
-            const now = new Date().toISOString()
-            state.db.run(
-              `INSERT INTO sessions (
-               id, project_id, kind, driver, parent_session_id, model, thinking_level, location_json, state, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)`,
-              targetId,
-              row.project_id,
-              childKind,
-              row.driver,
-              sessionId,
-              forkModel,
-              forkThinking,
-              JSON.stringify(prepared.location),
-              now,
-              now,
-            )
-          } else {
-            state.db.run(
-              `UPDATE sessions
-             SET project_id = ?, kind = ?, driver = ?, parent_session_id = ?, model = COALESCE(?, model), thinking_level = COALESCE(?, thinking_level)
-             WHERE id = ?`,
-              row.project_id,
-              childKind,
-              row.driver,
-              sessionId,
-              forkModel,
-              forkThinking,
-              targetId,
-            )
-          }
-          appendThreadUpdateInTx(state.db, targetId, {
-            reason: 'created',
-            state: 'idle',
-            archived: false,
-          })
-        })
-        await targetStore.flush()
-        return {
-          cancelled: false,
-          sessionId: targetId,
-          ...(point.selectedText === undefined
-            ? {}
-            : { selectedText: point.selectedText }),
-        }
       } finally {
         await prepared.releaseSession()
       }
@@ -240,6 +215,11 @@ export function createTreeControl(deps: TreeControlDeps) {
           throw new Error(`Entry ${targetId} is not in the session`)
         }
         const oldLeafId = store.getLeafId()
+        if (
+          options.expectedLeafId !== undefined &&
+          options.expectedLeafId !== oldLeafId
+        )
+          throw Error('The active branch changed. Refresh and try again.')
         const isUser =
           target.type === 'message' && target.message.role === 'user'
         if (targetId === oldLeafId && !isUser) {

@@ -84,6 +84,7 @@ export type VelaAgentDriverHandle = AgentDriver & {
  */
 export function createVelaAgentDriver(
   options: VelaAgentDriverOptions,
+  workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces,
 ): VelaAgentDriverHandle {
   const logger = options.logger ?? silentLogger
   const models =
@@ -108,7 +109,7 @@ export function createVelaAgentDriver(
     extensionConfig: options.extensionConfig ?? {},
   })
 
-  const control = createRuntimeControl(state)
+  const control = createRuntimeControl(state, workspaces)
 
   return {
     name: 'vela',

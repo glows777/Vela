@@ -28,6 +28,14 @@ const MAX_CLIENT_ATTACHMENT_BYTES = 20 * 1024 * 1024
 const drafts = new Map<string, string>()
 const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 
+export function seedComposerDraft(key: string, text: string) {
+  drafts.set(key, text)
+}
+export function discardComposerDraft(key: string) {
+  drafts.delete(key)
+  attachmentDrafts.delete(key)
+}
+
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`

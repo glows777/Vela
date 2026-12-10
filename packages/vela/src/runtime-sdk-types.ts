@@ -160,6 +160,7 @@ export interface HostAssetCatalog {
 }
 
 export interface RuntimePromptInput {
+  expectedLeafId?: string | null
   /** Attach an isolated checkout when submitting the first standalone prompt. */
   worktree?: boolean
   text: string
@@ -310,6 +311,12 @@ export interface VelaRuntime {
       sessionId: string,
       instructions?: string,
     ): Promise<CompactionResult | undefined>
+    branchInfo(
+      sessionId: string,
+    ): Promise<import('./shared/branching.ts').SessionBranchInfo>
+    forkPreview(
+      sessionId: string,
+    ): Promise<import('./shared/branching.ts').ForkCheckout | null>
     tree(sessionId: string): Promise<{
       tree: SessionTreeNode[]
       branch: SessionEntry[]

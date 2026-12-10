@@ -98,6 +98,7 @@ async function submitLarkFlow(params: {
 }
 
 type SendPayloadOptions = {
+  expectedLeafId?: string | null
   worktree?: boolean
   driver?: string
   attachments?: ComposerAttachment[]
@@ -142,6 +143,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     options?: SendPayloadOptions,
   ): Promise<LocalSendOutcome> =>
     submitLocalFlow({
+      expectedLeafId: options?.expectedLeafId,
       worktree: options?.worktree,
       projectId,
       sessionId,

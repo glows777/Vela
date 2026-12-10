@@ -188,6 +188,8 @@ export function createDaemonHandlers(deps: {
       runtime.sessions.setThinkingLevel(p.sessionId, p.level),
     'sessions.compact': (p) =>
       runtime.sessions.compact(p.sessionId, p.instructions),
+    'sessions.branchInfo': (p) => runtime.sessions.branchInfo(p.sessionId),
+    'sessions.forkPreview': (p) => runtime.sessions.forkPreview(p.sessionId),
     'sessions.tree': (p) => runtime.sessions.tree(p.sessionId),
     'sessions.navigateTree': (p) =>
       runtime.sessions.navigateTree(p.sessionId, p.targetId, p.options),

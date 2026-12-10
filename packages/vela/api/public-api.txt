@@ -4,7 +4,7 @@
     abort?: ((sessionId: string) => void | Promise<void>) | undefined
     dispose?: (() => void | Promise<void>) | undefined
     readonly capabilities: AgentDriverCapabilities
-    readonly control?: { setModel?(id: string, ref: string): Promise<ModelSpec & { provider: string; ref: string; }>; setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>; setMode?(id: string, mode: string): Promise<string>; fork?(id: string, entryId: string, options?: { position?: "before" | "at"; sessionId?: string; }): Promise<DriverBranchResult>; clone?(id: string, options?: { sessionId?: string; }): Promise<DriverBranchResult>; hasWorktreeWriter?(id: string): boolean; stopWorktreeWriters?(id: string): Promise<void>; closeSession?(id: string): Promise<void>; invalidateSessionResources?(id: string): void; } | undefined
+    readonly control?: { setModel?(id: string, ref: string): Promise<ModelSpec & { provider: string; ref: string; }>; setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>; setMode?(id: string, mode: string): Promise<string>; fork?(id: string, entryId: string, options?: ForkOptions): Promise<DriverBranchResult>; clone?(id: string, options?: Omit<ForkOptions, "position">): Promise<DriverBranchResult>; hasWorktreeWriter?(id: string): boolean; stopWorktreeWriters?(id: string): Promise<void>; closeSession?(id: string): Promise<void>; invalidateSessionResources?(id: string): void; } | undefined
     readonly name: string
     runTurn: (request: DriverTurnRequest) => Promise<DriverTurnResult>
     steer?: ((sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => boolean | Promise<boolean>) | undefined
@@ -102,6 +102,15 @@
     sha256: string
     sizeBytes: number
     storagePath: string
+  interface BranchEntrySummary
+    active: boolean
+    forkPosition?: "before" | "at" | undefined
+    id: string
+    label?: string | undefined
+    parentId: string | null
+    role: string
+    text: string
+    tipId: string
   interface BranchSummaryEntry
     fromId: string
     id: string
@@ -591,7 +600,13 @@
       | 'error'
       | 'other'
       | 'interrupted'
+  interface ForkCheckout
+    changedPaths: string[]
+    head: string
+    statusKey: string
+    worktreeId: string
   interface ForkOptions
+    expectedCheckout?: ForkCheckout | null | undefined
     position?: "before" | "at" | undefined
     sessionId?: string | undefined
   function getDaemonStatus: (options?: DaemonLifecycleOptions) => Promise<DaemonStatus>

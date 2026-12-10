@@ -26,6 +26,10 @@ export interface PromptOptions {
 
 /** Options for `session.navigateTree()` (like pi's). */
 export interface NavigateTreeOptions {
+  /** Select this exact entry, including a terminal user entry. */
+  exact?: boolean
+  /** Refuse a stale move. A null leaf represents the root before the first turn. */
+  expectedLeafId?: string | null
   /** Summarize the branch being left; the summary is attached where the session goes */
   summarize?: boolean
   /** What the summary should prefer to keep (pi's customInstructions) */
@@ -35,12 +39,7 @@ export interface NavigateTreeOptions {
 }
 
 /** Options for `session.fork()` / `clone()`. */
-export interface ForkOptions {
-  /** `before` (default): the new session ends before this user message; `at`: it includes the entry */
-  position?: 'before' | 'at'
-  /** Id of the new session; default a new time-based id like the CLI's */
-  sessionId?: string
-}
+export type { ForkOptions } from '../../shared/branching.ts'
 
 /** How `session.sendMessage()` delivers a custom message. */
 export interface SendMessageOptions {

@@ -216,6 +216,13 @@ export async function openPi(
       })
       model = value
     },
+    async forkMessages() {
+      const data = await wire.request('get_fork_messages')
+      return z
+        .array(z.object({ entryId: z.string() }))
+        .parse(data.messages)
+        .map((m) => m.entryId)
+    },
     async branch(entry) {
       const response =
         entry === undefined

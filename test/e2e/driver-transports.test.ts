@@ -23,6 +23,7 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         hostEnv: { HOME: dir, CLAUDE_CODE_OAUTH_TOKEN: 'fixture-only' },
       })
     let rt = start()
+    let forkedChild: string | undefined
     const records = () =>
       readFileSync(log, 'utf8')
         .trim()
@@ -116,17 +117,67 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       await rt.waitForIdle(id)
       expect((await finishes(id)).at(-1)).toBe('stopped')
       expect(records().filter((row) => row.launch)).toHaveLength(1)
-      if (driver === 'pi') {
+      if (driver === 'pi' || driver === 'codex') {
+        const info = await rt.sessions.branchInfo(id)
+        expect(info.native).toBe(false)
+        expect(info.canClone).toBe(true)
+        const point = info.entries.find(
+          (row) => row.role === 'user' && row.text === 'first',
+        )!
+        expect(point.forkPosition).toBe('before')
+        await expect(rt.sessions.fork(id, 'unknown-cursor')).rejects.toThrow()
         for (const result of [
           await rt.sessions.clone(id),
-          await rt.sessions.fork(id, 'native-entry'),
+          await rt.sessions.fork(id, point.id),
         ]) {
           expect(result.cancelled).toBe(false)
           const child = await rt.sessions.get(result.sessionId!)
+          forkedChild = child!.id
           expect(child?.parentSessionId).toBe(id)
           expect(child?.externalSessionId).not.toBe(identity)
         }
         expect((await rt.sessions.get(id))?.externalSessionId).toBe(identity)
+        if (driver === 'codex')
+          expect(
+            calls('session/fork').map((row) => row.req.params.cursorId),
+          ).toEqual([undefined, 'cursor-first'])
+        else expect(calls('fork').at(-1)?.req.entryId).toBe('native-first')
+        if (driver === 'codex') {
+          const sent = calls('session/fork').length
+          await send('revoke first')
+          await expect(rt.sessions.fork(id, point.id)).rejects.toThrow(
+            'No recorded forkable',
+          )
+          expect(calls('session/fork')).toHaveLength(sent)
+          await send('reject point')
+          const rejected = (await rt.sessions.branchInfo(id)).entries.find(
+            (r) => r.text === 'reject point',
+          )!
+          const children = await rt.sessions.list()
+          const refusal = await rt.sessions.fork(id, rejected.id).then(
+            () => undefined,
+            (error: Error) => error.message,
+          )
+          expect(refusal).toContain('Rejected fixture boundary')
+          expect(
+            calls('session/fork')
+              .slice(sent)
+              .map((row) => row.req.params.cursorId),
+          ).toEqual(['reject-point'])
+          expect((await rt.sessions.list()).map((s) => s.id).sort()).toEqual(
+            children.map((s) => s.id).sort(),
+          )
+        } else {
+          await send('first')
+          const repeated = (await rt.sessions.branchInfo(id)).entries.filter(
+            (row) => row.text === 'first',
+          )
+          expect(repeated).toHaveLength(2)
+          await rt.sessions.fork(id, repeated[1]!.id)
+          expect(calls('fork').at(-1)?.req.entryId).toMatch(
+            /^native-first-\d+$/,
+          )
+        }
       }
       if (driver === 'claude-code') {
         await rt.bindings.upsert({
@@ -161,10 +212,22 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         )
         expect(calls('session/new')).toHaveLength(1)
       }
+
       await send('exit')
       expect((await finishes(id)).at(-1)).toBe('failed')
       await send('retry')
       expect((await finishes(id)).at(-1)).toBe('completed')
+      if (forkedChild) {
+        const childIdentity = (await rt.sessions.get(forkedChild))!
+          .externalSessionId
+        await rt.prompt(forkedChild, { text: 'continue child' })
+        await rt.waitForIdle(forkedChild)
+        expect((await finishes(forkedChild)).at(-1)).toBe('completed')
+        expect((await rt.sessions.get(forkedChild))?.externalSessionId).toBe(
+          childIdentity,
+        )
+        expect((await rt.sessions.get(id))?.externalSessionId).toBe(identity)
+      }
     } finally {
       await rt.dispose()
       rmSync(dir, { recursive: true, force: true })

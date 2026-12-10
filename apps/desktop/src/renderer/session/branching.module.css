@@ -1,0 +1,68 @@
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--vela-text-xs);
+  color: var(--vela-muted);
+  margin-block: 4px 12px;
+}
+.actions button,
+.choices button,
+.treeNode {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border-radius: var(--vela-radius-md);
+  padding: 4px 8px;
+}
+.actions button:disabled,
+.treeNode:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.actions button:hover,
+.choices button:hover,
+.treeNode:hover {
+  background: var(--vela-menu-hover);
+}
+.choices {
+  display: grid;
+  gap: 4px;
+  max-height: 45vh;
+  overflow: auto;
+}
+.choices button,
+.treeNode {
+  display: grid;
+  text-align: start;
+}
+.choices button[aria-pressed="true"],
+.treeNode[aria-current="step"] {
+  color: var(--vela-teal);
+  background: var(--vela-menu-hover);
+}
+.tree {
+  overflow: auto;
+  padding: 12px;
+}
+.tree ul {
+  padding: 0;
+  list-style: none;
+}
+.tree li {
+  display: grid;
+  gap: 2px;
+  border-inline-start: 1px solid var(--vela-line);
+  padding: 4px 8px;
+}
+.tree input {
+  max-width: 100%;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-md);
+  padding: 3px 6px;
+}

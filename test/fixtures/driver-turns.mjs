@@ -32,6 +32,9 @@ let identity = args.includes('--session')
   : pi
     ? join(process.cwd(), `pi-${process.pid}.jsonl`)
     : `acp-${process.pid}`
+const entryFile = () => `${identity}.entries`
+const piMessages = () =>
+  existsSync(entryFile()) ? JSON.parse(readFileSync(entryFile(), 'utf8')) : []
 let held
 let decisionRequest
 const countFile = (id) =>
@@ -137,7 +140,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       protocolVersion: 1,
       agentCapabilities: {
         mcpCapabilities: { http: true },
-        sessionCapabilities: { resume: {}, options: {} },
+        sessionCapabilities: {
+          resume: {},
+          options: {},
+          ...(driver === 'codex' && { fork: {} }),
+        },
       },
       authMethods: [],
       _meta: { steering: { supported: true } },
@@ -150,7 +157,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     identity = req.params.sessionId
     completed = loadCount()
     acp(req.id, { configOptions })
-  } else if (method === 'session/options') acp(req.id, { configOptions })
+  } else if (method === 'session/fork') {
+    if (req.params.cursorId === 'reject-point')
+      send({
+        jsonrpc: '2.0',
+        id: req.id,
+        error: { code: -32602, message: 'Rejected fixture boundary' },
+      })
+    else acp(req.id, { sessionId: `child-${req.id}-${process.pid}` })
+  } else if (method === 'get_fork_messages')
+    response(req, { messages: piMessages() })
+  else if (method === 'session/options') acp(req.id, { configOptions })
   else if (method === 'session/set_config_option') {
     const item = configOptions.find((opt) => opt.id === req.params.configId)
     item.currentValue = req.params.value
@@ -162,9 +179,68 @@ for await (const line of createInterface({ input: process.stdin })) {
     response(req, {})
   else if (method === 'fork' || method === 'clone') {
     identity = join(process.cwd(), `child-${process.pid}-${method}.jsonl`)
+    writeFileSync(
+      identity,
+      JSON.stringify({ type: 'session', cwd: process.cwd(), id: identity }) +
+        '\n',
+    )
     response(req, { cancelled: false, text: 'selected' })
   } else if (method === 'session/prompt' || method === 'prompt') {
     const text = pi ? req.message : req.params.prompt[0].text
+    if (pi && !existsSync(identity))
+      writeFileSync(
+        identity,
+        JSON.stringify({ type: 'session', id: identity, cwd: process.cwd() }) +
+          '\n',
+      )
+    if (pi)
+      writeFileSync(
+        entryFile(),
+        JSON.stringify([
+          ...piMessages(),
+          {
+            entryId: piMessages().some((m) => m.text === text)
+              ? `native-${text}-${piMessages().length}`
+              : `native-${text}`,
+            text,
+          },
+        ]),
+      )
+    if (
+      driver === 'codex' &&
+      ['first', 'reject point', 'revoke first'].includes(text)
+    ) {
+      const notify = (update) =>
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: identity, update },
+        })
+      if (text === 'revoke first')
+        notify({
+          sessionUpdate: 'cursor_update',
+          cursorId: 'cursor-first',
+          capabilities: null,
+        })
+      const mid = `message-${text}`
+      const cursorId =
+        text === 'reject point' ? 'reject-point' : `cursor-${text}`
+      notify({
+        sessionUpdate: 'user_message_chunk',
+        messageId: mid,
+        content: { type: 'text', text },
+      })
+      notify({
+        sessionUpdate: 'cursor_update',
+        cursorId,
+        anchor: {
+          type: 'user_message',
+          messageId: mid,
+          position: 'before',
+        },
+        capabilities: { fork: {} },
+      })
+    }
     if (text === 'exit') process.exit(7)
     if (pi) {
       response(req, { disposition: text === 'handled' ? 'handled' : 'started' })

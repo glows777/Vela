@@ -21,6 +21,7 @@ export type RunEndStatus =
   | 'interrupted'
 
 export type RuntimeEventPayload =
+  | { type: 'branch_changed'; navigation: boolean }
   | {
       type: 'run_started'
       runId: string

@@ -28,6 +28,7 @@ import {
   requireLocalSession,
   resolveMessageSource,
 } from './runtime-session-scope.ts'
+import { handleBranchRequest } from './session-branching.ts'
 import { previewSessionCheckout } from './session-worktree.ts'
 
 type RuntimeMemoryEntry = Awaited<
@@ -38,6 +39,9 @@ export type OwnerRequest = Extract<
   Request,
   {
     method:
+      | 'branchInfo'
+      | 'forkPreview'
+      | 'branchAction'
       | 'listMemory'
       | 'getMemory'
       | 'saveMemory'
@@ -72,6 +76,9 @@ export type OwnerRequest = Extract<
 
 export function isOwnerRequestMethod(method: Request['method']): boolean {
   switch (method) {
+    case 'branchInfo':
+    case 'forkPreview':
+    case 'branchAction':
     case 'listMemory':
     case 'getMemory':
     case 'saveMemory':
@@ -281,6 +288,10 @@ export async function handleDesktopOwnerRequest(
   revealFile: (resolvedPath: string) => void,
 ): Promise<unknown> {
   switch (request.method) {
+    case 'branchInfo':
+    case 'forkPreview':
+    case 'branchAction':
+      return handleBranchRequest(rt, request)
     case 'sessionDiff':
       await resolveMessageSource(rt, request.sessionId)
       return rt.sessions.diff(request.sessionId, request.options)

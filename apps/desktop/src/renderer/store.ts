@@ -610,6 +610,26 @@ export async function openLarkChat(
 }
 
 function apply(value: Extract<Event, { type: 'local' }>['value']) {
+  if (value.type === 'branch_changed' && value.sessionId) {
+    const id = value.sessionId
+    if (value.data.navigation) {
+      applyLocalEventState({
+        value: { ...value, type: 'session_reset', data: {} },
+        snapshot,
+        attempts,
+        publish,
+        mergeSessions,
+        mergeMessages,
+        onSessionReset: clearLocalSessionState,
+      })
+      const view = [...visibleLocalSessions].find(
+        (item) => item.sessionId === id,
+      )
+      if (view) void loadLocalMessages(view.place, id)
+    }
+    window.dispatchEvent(new CustomEvent('vela-branch-changed', { detail: id }))
+    return
+  }
   applyLocalEventState({
     value,
     snapshot,

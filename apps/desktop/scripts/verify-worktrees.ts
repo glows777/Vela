@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { connectRuntime, stopDaemon, type VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
+import { verifyBranching } from './verify-branching.ts'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
@@ -160,6 +161,7 @@ export async function verifyWorktreeJourney(
     JSON.stringify({
       responses: [
         { text: 'Checkout ready.' },
+        { text: 'Alternate reply.' },
         { text: 'Thread review ready.' },
       ],
     }),
@@ -242,6 +244,10 @@ export async function verifyWorktreeJourney(
       'branch',
     )
     await button('Close inspector').click()
+    assert(tree.sessionId)
+    await rt.sessions.rename(tree.sessionId, 'Branching source')
+    await verifyBranching(page, rt, tree.sessionId)
+    await sidebar.getByTitle('Branching source', { exact: true }).click()
     await button('Engine and model').click()
     const picker = page.getByRole('dialog', { name: 'Engine and model' })
     await picker.getByRole('listbox', { name: 'Thinking level' }).waitFor()

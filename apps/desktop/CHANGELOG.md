@@ -4,6 +4,8 @@
 
 ### Added
 
+- Local conversations support inline sibling switching, Edit & resend, and the Branch Tree inspector. The fork dialog shows the checkout commit and local changes before creating a managed child. [#775](https://github.com/glows777/Vela/issues/775)
+
 - Inspector shows Git changes, line counts and selectable unified diffs. Clicking a checkout badge in a project thread opens its conversation and changes side by side. [#773](https://github.com/glows777/Vela/issues/773)
 
 ## [0.11.1] - 2026-12-10

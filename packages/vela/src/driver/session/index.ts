@@ -409,11 +409,7 @@ export class SessionStore {
     branch: SessionEntry[],
     parent: { id: string; store: SessionStore; location?: ExecutionLocation },
     resolveEnv: () => Promise<ExecutionEnv>,
-    spillOptions: {
-      parentSpillDir?: string
-      spillDir?: string
-      resolveSourceEnv?: (location?: ExecutionLocation) => Promise<ExecutionEnv>
-    } = {},
+    spillOptions: import('./seed-clone.ts').SeedOptions = {},
   ): Promise<void> {
     if (this.started)
       throw new Error('Only a new session can be seeded from another branch')
@@ -443,15 +439,20 @@ export class SessionStore {
       if (t !== undefined) this.entryThinking.set(entry.id, t)
       if (l !== undefined) this.entryLocations.set(entry.id, l)
     }
-    if (prepared.entries.some(startsConversationEntry)) {
-      this.runInTransaction(() => {
-        this.insertSessionAndBufferedEntries(prepared.messageUsage)
-        this.blobs.bindSession(prepared.blobIds, this.sessionId)
-        insertClonedToolCalls(this.db, this.sessionId, this.modelName, prepared)
-      })
-    } else if (prepared.blobIds.length) {
+    if (
+      !spillOptions.publish &&
+      !prepared.entries.some(startsConversationEntry)
+    ) {
       this.pendingBlobIds.push(...prepared.blobIds)
+      return
     }
+    await spillOptions.revalidate?.()
+    this.runInTransaction(() => {
+      spillOptions.publish?.()
+      this.insertSessionAndBufferedEntries(prepared.messageUsage)
+      this.blobs.bindSession(prepared.blobIds, this.sessionId)
+      insertClonedToolCalls(this.db, this.sessionId, this.modelName, prepared)
+    })
   }
 
   private replaceEntries(entries: SessionEntry[]): void {

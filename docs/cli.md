@@ -241,7 +241,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 | `/compact [focus]` | Summarize the conversation now, optionally telling the summary what to focus on. |
 | `/approve [yes\|no\|cancel]` | Review and resolve pending tool approvals on the current session. |
 | `/tree` | Move to another point in the session tree, optionally summarizing the branch you leave, or label an entry. See [Sessions](sessions.md#session-tree). |
-| `/fork` | Pick one of your earlier messages and continue in a new session from just before it (its text goes into the editor). |
+| `/fork` | Pick a verified fork point. Vela and Pi fork before a user message. ACP uses the adapter’s recorded boundary. The new session uses its own managed checkout when the source has one. |
 | `/clone` | Copy the current branch into a new session and switch to it. |
 | `/export [path]` | Write the current branch as HTML, or as JSONL when the path ends in `.jsonl`. |
 | `/copy` | Copy the last answer to the clipboard (`pbcopy`, PowerShell `Set-Clipboard` on Windows, `wl-copy`, `xclip` or `xsel`; over SSH or without a display, the terminal's OSC 52). Windows text is read from a UTF-8 temporary file to preserve Chinese and other Unicode. If none works, the error says what to install. |

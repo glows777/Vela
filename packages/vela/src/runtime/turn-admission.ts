@@ -9,6 +9,30 @@ export class TurnAdmission {
     private readonly resume: (id: string) => void,
   ) {}
 
+  private readonly branches = new Map<string, Promise<void>>()
+  private readonly deferredBranches = new Set<string>()
+  isBranching(id: string) {
+    return this.branches.has(id)
+  }
+  async withBranch<T>(id: string, action: () => Promise<T>) {
+    const previous = this.branches.get(id)
+    let release!: () => void
+    const pending = new Promise<void>((done) => {
+      release = done
+    })
+    this.branches.set(id, pending)
+    if (previous) await previous
+    try {
+      return await action()
+    } finally {
+      release()
+      if (this.branches.get(id) === pending) {
+        this.branches.delete(id)
+        if (this.deferredBranches.delete(id)) this.resume(id)
+      }
+    }
+  }
+
   isPreparingFirstPrompt(id: string) {
     return this.preparingFirstPrompt.has(id)
   }
@@ -19,6 +43,10 @@ export class TurnAdmission {
     prepare: () => Promise<T>,
     submit: () => T,
   ): Promise<T> {
+    if (this.isBranching(id))
+      throw Error(
+        'A branch operation is in progress. Retry the message afterwards.',
+      )
     const pending = this.preparingFirstPrompt.get(id)
     if (pending) {
       await pending
@@ -52,6 +80,10 @@ export class TurnAdmission {
   }
 
   deferWake(id: string) {
+    if (this.branches.has(id)) {
+      this.deferredBranches.add(id)
+      return true
+    }
     if (!this.paused.size) return false
     const deferred = this.paused.get(this.environmentOf(id))
     deferred?.add(id)

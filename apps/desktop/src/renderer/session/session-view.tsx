@@ -1,5 +1,12 @@
 import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type {
   Project,
   Session,
@@ -49,6 +56,7 @@ import {
   renameDraftFor,
   takeRenameDraft,
 } from './rename-draft.ts'
+import { useSessionBranchActions } from './session-branch-actions.tsx'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
 
@@ -149,6 +157,12 @@ export function SessionView({
 
   const lark = session.channel === 'lark'
   const localConnected = snapshot.connections.local?.connected !== false
+  const branching = useSessionBranchActions(
+    session,
+    localConnected,
+    setNotice,
+    onOpenSession,
+  )
 
   useEffect(() => {
     if (lark || (session.engine?.driver && session.engine.driver !== 'vela')) {
@@ -447,7 +461,10 @@ export function SessionView({
           )
         ) : (
           messages.map((message) => (
-            <MessageView key={message.id} message={message} group={lark} />
+            <Fragment key={message.id}>
+              <MessageView message={message} group={lark} />
+              {branching.row(message.id)}
+            </Fragment>
           ))
         )}
         {afterMessages}
@@ -498,109 +515,152 @@ export function SessionView({
           />
         ) : null}
       </Conversation>
+      {branching.dialog}
       <div className={styles.composerDock}>
-        <Composer
-          key={session.sessionId}
-          label={
-            composerLabel ??
-            (lark
-              ? 'Message Vela in this topic'
-              : session.isHub
-                ? 'Message Vela in this project'
-                : 'Message Vela')
-          }
-          draftKey={`session:${session.sessionId}`}
-          running={running}
-          hint={lark ? larkTopicComposer : hint}
-          slashCommands={slashCommands}
-          onSlashCommand={(rawText) =>
-            executeDesktopSlashCommand({
-              rawText,
-              session,
-              lastAssistantMessage,
-              modelTriggerRef,
-              thinkingTriggerRef,
-              onNewSession,
-              onOpenPalette,
-              onOpenModelsSettings,
-              onOpenLarkSettings,
-              onOpenInspector,
-              onOpenRenameDialog: () => setRenameDialogOpen(true),
-              onOpenSession,
-              onSessionConfigChanged: notifyConfigChanged,
-            })
-          }
-          renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
-            <ComposerControls
-              onAttachFiles={pickFiles}
-              slashOpen={slashOpen}
-              onToggleSlash={toggleSlash}
-              workspaceSelector={workspaceSelector}
-              worktreeControl={
-                canAttach ? (
-                  <button
-                    className={checkoutStyles.pill}
-                    type="button"
-                    aria-pressed={attach}
-                    title="Use a separate Git checkout for this session"
-                    onClick={() =>
-                      setWorktreeSession(attach ? undefined : session.sessionId)
-                    }
-                  >
-                    ⎇ Worktree
-                  </button>
-                ) : hideTopbar && session.worktreeId ? (
-                  <CheckoutBadge session={session} />
-                ) : undefined
-              }
-              engine={{
-                driver: session.engine?.driver ?? 'vela',
-                model: session.engine?.model ?? inspection?.modelLabel,
-                thinkingLevel:
-                  session.engine?.thinkingLevel ?? inspection?.thinkingLevel,
-              }}
-              modelTriggerRef={modelTriggerRef}
-              thinkingTriggerRef={thinkingTriggerRef}
-              sessionId={session.sessionId}
-              environment={
-                session.location?.environment ?? project?.location?.environment
-              }
-              handoffLabel={
-                session.blank === false
-                  ? `Start new ${session.projectId ? 'Thread' : 'Session'} with summary`
-                  : undefined
-              }
-              onEngineChange={async (choice) => {
-                const handoff =
-                  session.blank === false &&
-                  choice.driver !== session.engine?.driver
-                const updated = await applyEngine(
-                  session.sessionId,
-                  choice,
-                  handoff,
+        {branching.edit ? (
+          <>
+            <Composer
+              key={branching.edit.key}
+              label="Edit message"
+              draftKey={branching.edit.key}
+              focusSignal={1}
+              onSend={async (text, attachments) => {
+                if (branching.blocked || branching.pending || branching.stale) {
+                  setNotice(
+                    'The branch changed or is busy. Review before resending.',
+                  )
+                  return false
+                }
+                const sent = await sendInSession(
+                  project,
+                  session,
+                  text,
+                  setNotice,
+                  { attachments, expectedLeafId: branching.edit!.expectedLeaf },
                 )
-                if (updated.sessionId !== session.sessionId)
-                  onOpenSession?.(updated.sessionId)
-                else notifyConfigChanged()
+                if (sent) branching.forgetEdit()
+                return sent
               }}
             />
-          )}
-          onStop={
-            stopRunId
-              ? () => void stop(session, lark ? setNotice : undefined)
-              : undefined
-          }
-          onSend={(text, attachments) => {
-            setNotice('')
-            return sendInSession(project, session, text, setNotice, {
-              attachments,
-              worktree: attach,
-            }).then((sent) => {
-              if (sent) setWorktreeSession(undefined)
-              return sent
-            })
-          }}
-        />
+            <Button
+              disabled={branching.pending || branching.blocked}
+              onClick={
+                branching.stale ? branching.forgetEdit : branching.cancel
+              }
+            >
+              {branching.stale ? 'Discard edit' : 'Cancel edit'}
+            </Button>
+          </>
+        ) : (
+          <Composer
+            key={session.sessionId}
+            label={
+              composerLabel ??
+              (lark
+                ? 'Message Vela in this topic'
+                : session.isHub
+                  ? 'Message Vela in this project'
+                  : 'Message Vela')
+            }
+            draftKey={`session:${session.sessionId}`}
+            running={running}
+            hint={lark ? larkTopicComposer : hint}
+            slashCommands={slashCommands}
+            onSlashCommand={(rawText) =>
+              Promise.resolve(
+                branching.command(rawText) ??
+                  executeDesktopSlashCommand({
+                    rawText,
+                    session,
+                    lastAssistantMessage,
+                    modelTriggerRef,
+                    thinkingTriggerRef,
+                    onNewSession,
+                    onOpenPalette,
+                    onOpenModelsSettings,
+                    onOpenLarkSettings,
+                    onOpenInspector,
+                    onOpenRenameDialog: () => setRenameDialogOpen(true),
+                    onOpenSession,
+                    onSessionConfigChanged: notifyConfigChanged,
+                  }),
+              )
+            }
+            renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+              <ComposerControls
+                onAttachFiles={pickFiles}
+                slashOpen={slashOpen}
+                onToggleSlash={toggleSlash}
+                workspaceSelector={workspaceSelector}
+                worktreeControl={
+                  canAttach ? (
+                    <button
+                      className={checkoutStyles.pill}
+                      type="button"
+                      aria-pressed={attach}
+                      title="Use a separate Git checkout for this session"
+                      onClick={() =>
+                        setWorktreeSession(
+                          attach ? undefined : session.sessionId,
+                        )
+                      }
+                    >
+                      ⎇ Worktree
+                    </button>
+                  ) : hideTopbar && session.worktreeId ? (
+                    <CheckoutBadge session={session} />
+                  ) : undefined
+                }
+                engine={{
+                  driver: session.engine?.driver ?? 'vela',
+                  model: session.engine?.model ?? inspection?.modelLabel,
+                  thinkingLevel:
+                    session.engine?.thinkingLevel ?? inspection?.thinkingLevel,
+                }}
+                modelTriggerRef={modelTriggerRef}
+                thinkingTriggerRef={thinkingTriggerRef}
+                sessionId={session.sessionId}
+                environment={
+                  session.location?.environment ??
+                  project?.location?.environment
+                }
+                handoffLabel={
+                  session.blank === false
+                    ? `Start new ${session.projectId ? 'Thread' : 'Session'} with summary`
+                    : undefined
+                }
+                onEngineChange={async (choice) => {
+                  const handoff =
+                    session.blank === false &&
+                    choice.driver !== session.engine?.driver
+                  const updated = await applyEngine(
+                    session.sessionId,
+                    choice,
+                    handoff,
+                  )
+                  if (updated.sessionId !== session.sessionId)
+                    onOpenSession?.(updated.sessionId)
+                  else notifyConfigChanged()
+                }}
+              />
+            )}
+            onStop={
+              stopRunId
+                ? () => void stop(session, lark ? setNotice : undefined)
+                : undefined
+            }
+            onSend={(text, attachments) => {
+              setNotice('')
+              return sendInSession(project, session, text, setNotice, {
+                attachments,
+                worktree: attach,
+              }).then((sent) => {
+                if (sent) setWorktreeSession(undefined)
+                return sent
+              })
+            }}
+          />
+        )}
         {(lark ? notice : snapshot.error || notice || inspectionError) ? (
           <PageError
             message={

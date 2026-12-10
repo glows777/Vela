@@ -22,6 +22,7 @@ import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
+import { BranchTree } from './branch-tree.tsx'
 import changesStyles from './changes-view.module.css'
 import { ChangesView } from './changes-view.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
@@ -155,9 +156,15 @@ export function SessionInspector({
   return (
     <Tabs
       asChild
-      value={tab}
+      value={tab === 'Branch Tree' ? 'tree' : tab}
       onValueChange={(value) =>
-        navigation?.select(value === 'Changes' ? 'Changes' : 'Overview')
+        navigation?.select(
+          value === 'tree'
+            ? 'Branch Tree'
+            : value === 'Changes'
+              ? 'Changes'
+              : 'Overview',
+        )
       }
     >
       <motion.aside
@@ -190,7 +197,21 @@ export function SessionInspector({
         <TabsList className={changesStyles.tabs} aria-label="Inspector view">
           <TabsTrigger value="Overview">Overview</TabsTrigger>
           <TabsTrigger value="Changes">Changes</TabsTrigger>
+          {session.channel === 'local' && !session.archived && (
+            <TabsTrigger value="tree">Branch Tree</TabsTrigger>
+          )}
         </TabsList>
+        <TabsContent value="tree" className={changesStyles.content}>
+          {tab === 'Branch Tree' &&
+            session.channel === 'local' &&
+            !session.archived && (
+              <BranchTree
+                key={session.sessionId}
+                session={session}
+                connected={snapshot.connections.local?.connected !== false}
+              />
+            )}
+        </TabsContent>
         <TabsContent value="Changes" className={changesStyles.content}>
           <ChangesView
             key={`${session.sessionId}:${session.worktreeId ?? ''}`}

@@ -47,6 +47,7 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'runSessionCommand',
   'exportSession',
   'cloneSession',
+  'branchAction',
   'resolveApproval',
 ])
 

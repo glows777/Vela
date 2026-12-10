@@ -139,6 +139,7 @@ export async function executeTreeNavigation<S>(params: {
     summary,
     label,
     fromExtension,
+    options.exact ?? false,
   )
   await loadBranch(store.buildContext())
   await afterTree(session, event)
@@ -156,10 +157,11 @@ function selectTreeBranch(
   summary: string | undefined,
   label: string | undefined,
   fromExtension: boolean,
+  exact: boolean,
 ) {
   let newLeafId: string | null = target.id
   let editorText: string | undefined
-  if (target.type === 'message' && target.message.role === 'user') {
+  if (!exact && target.type === 'message' && target.message.role === 'user') {
     newLeafId = target.parentId
     editorText = messageText(target.message.content)
   }

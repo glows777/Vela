@@ -66,6 +66,14 @@ type ClonedMessageUsage = {
   durationMs?: number
 }
 
+export interface SeedOptions {
+  publish?: () => void
+  revalidate?: () => Promise<void>
+  parentSpillDir?: string
+  spillDir?: string
+  resolveSourceEnv?: (location?: ExecutionLocation) => Promise<ExecutionEnv>
+}
+
 export interface PreparedSeedBranch {
   entries: SessionEntry[]
   parentCalls: ClonedToolCallRow[]

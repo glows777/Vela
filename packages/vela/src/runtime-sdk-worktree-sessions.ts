@@ -1,6 +1,11 @@
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
+import { ForkWorkspaces } from './runtime/worktrees/fork.ts'
 import { WorktreeSessions } from './runtime/worktrees/sessions.ts'
+import {
+  assertEditableSession,
+  branchBusy,
+} from './runtime-sdk-branch-guards.ts'
 import { sessionDiffControl } from './runtime-sdk-session-diff.ts'
 import type { RuntimePromptInput } from './runtime-sdk-types.ts'
 import { worktreeControl } from './runtime-sdk-worktrees.ts'
@@ -47,6 +52,14 @@ export function createWorktreeSessionControl(
   )
   return {
     sessions,
+    forkWorkspaces: new ForkWorkspaces(
+      engine.db,
+      engine.worktrees,
+      (id) => engine.sessions.get(id),
+      (input, tree) => engine.sessions.create(input, tree),
+      resolveEnv,
+      (id) => sessions.groupDataDir(id),
+    ),
     diff: sessionDiffControl(engine, resolveEnv),
     async prompt(
       id: string,
@@ -55,6 +68,13 @@ export function createWorktreeSessionControl(
       if (typeof worktree !== 'boolean')
         throw Error('worktree must be a boolean')
       const submit = () => {
+        if (input.expectedLeafId !== undefined) {
+          assertEditableSession(engine, id)
+          if (branchBusy(engine, id))
+            throw Error('This session has pending work. Wait before resending.')
+          if (engine.sessions.get(id)?.leafMessageId !== input.expectedLeafId)
+            throw Error('The active branch changed. Refresh before resending.')
+        }
         const result = engine.submitPrompt({ ...input, sessionId: id })
         return { eventId: result.event.id, inserted: result.inserted }
       }

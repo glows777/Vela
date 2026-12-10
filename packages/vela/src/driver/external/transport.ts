@@ -54,8 +54,10 @@ export interface ExternalPeer {
     category: 'model' | 'thought_level' | 'mode',
     value: string,
   ): Promise<void>
+  forkMessages?(): Promise<string[]>
   branch?(
     entry?: string,
+    cwd?: string,
   ): Promise<{ cancelled: boolean; file?: string; selectedText?: string }>
 }
 

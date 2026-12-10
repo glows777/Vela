@@ -1,0 +1,178 @@
+import type { RuntimeControlHandle } from './driver/runtime-control.ts'
+import type { VelaRuntimeEngine } from './runtime/runtime.ts'
+import type { ForkWorkspaces } from './runtime/worktrees/fork.ts'
+import {
+  assertEditableSession,
+  branchBusy,
+} from './runtime-sdk-branch-guards.ts'
+import { driverSessionControls } from './runtime-sdk-driver-controls.ts'
+import type { VelaRuntime } from './runtime-sdk-types.ts'
+import type { BranchEntrySummary } from './shared/branching.ts'
+
+export function sessionBranchControls(
+  engine: VelaRuntimeEngine,
+  native: RuntimeControlHandle,
+  workspaces: ForkWorkspaces,
+  refresh: () => Promise<void>,
+) {
+  const drivers = driverSessionControls(engine, refresh)
+  function session(id: string) {
+    const s = engine.sessions.get(id)
+    if (!s) throw Error(`Session ${id} not found`)
+    return s
+  }
+  function nativeSession(id: string) {
+    if (session(id).driver !== 'vela')
+      throw Error('In-session branch navigation requires a Vela session')
+  }
+  function mutate<T>(
+    id: string,
+    task: () => Promise<T>,
+    inPlace = false,
+  ): Promise<T> {
+    return engine.admission.withBranch(id, async () => {
+      if (session(id).archived) throw Error('This session is archived')
+      if (inPlace) assertEditableSession(engine, id)
+      if (session(id).state === 'waiting_human')
+        throw Error(
+          'An unresolved human decision is waiting. Resolve it before branching.',
+        )
+      if (branchBusy(engine, id))
+        throw Error(
+          `Session ${id} is running or has pending work. Wait for it to finish before branching.`,
+        )
+      return task()
+    })
+  }
+  function changed(id: string, navigation: boolean) {
+    engine.eventBus.append({
+      sessionId: id,
+      projectId: session(id).projectId,
+      payload: { type: 'branch_changed', navigation },
+    })
+  }
+  const controls: Pick<
+    VelaRuntime['sessions'],
+    | 'tree'
+    | 'navigateTree'
+    | 'setLabel'
+    | 'fork'
+    | 'clone'
+    | 'branchInfo'
+    | 'forkPreview'
+  > = {
+    async tree(id) {
+      nativeSession(id)
+      return native.tree(id)
+    },
+    navigateTree: async (id, target, opts) =>
+      mutate(
+        id,
+        async () => {
+          const result = await native.navigateTree(id, target, opts)
+          if (!result.cancelled) changed(id, true)
+          return result
+        },
+        true,
+      ),
+    setLabel: async (id, entry, label) =>
+      mutate(
+        id,
+        async () => {
+          await native.setLabel(id, entry, label)
+          changed(id, false)
+        },
+        true,
+      ),
+    fork: async (id, entry, opts) =>
+      mutate(id, () => drivers.fork(id, entry, opts)),
+    clone: async (id, opts) => mutate(id, () => drivers.clone(id, opts)),
+    forkPreview: (id) => workspaces.preview(id),
+    async branchInfo(id) {
+      const source = session(id)
+      const isNative = source.driver === 'vela'
+      const acpFork =
+        !!source.externalSessionId &&
+        engine.db.get<{ value_json: string }>(
+          'SELECT value_json FROM kv_meta WHERE key=?',
+          `acp-fork:${id}`,
+        )?.value_json === JSON.stringify(source.externalSessionId)
+      const rows = engine.db.all<{
+        id: string
+        seq: number
+        parent_id: string | null
+        role: string | null
+        kind: string
+        label: string | null
+        text: string | null
+        piId: string | null
+        cursor: string | null
+        position: string | null
+      }>(
+        `SELECT m.id,m.seq,m.parent_id,m.role,m.kind,m.label,substr(v.text,1,140) AS text,
+        json_extract(m.details_json,'$.piEntryId') AS piId,json_extract(m.details_json,'$.acpFork.cursorId') AS cursor,
+        json_extract(m.details_json,'$.acpFork.position') AS position FROM vela_messages m LEFT JOIN vela_search_visible v ON v.session_id=m.session_id AND v.id=m.id WHERE m.session_id=? ORDER BY m.seq`,
+        id,
+      )
+      const byId = new Map(rows.map((row) => [row.id, row]))
+      const active = new Set<string>()
+      let tip = source.leafMessageId
+      while (tip && !active.has(tip)) {
+        active.add(tip)
+        tip = byId.get(tip)?.parent_id ?? null
+      }
+      const tips = new Map<string, string>()
+      for (const row of rows.toReversed()) {
+        const terminal = tips.get(row.id) ?? row.id
+        if (!row.parent_id) continue
+        const previous = tips.get(row.parent_id)
+        if (!previous || byId.get(previous)!.seq < byId.get(terminal)!.seq)
+          tips.set(row.parent_id, terminal)
+      }
+      const visibleParents = new Map<string, string | null>()
+      const entries: BranchEntrySummary[] = []
+      for (const row of rows) {
+        const parentId = row.parent_id
+          ? (visibleParents.get(row.parent_id) ?? null)
+          : null
+        const visible =
+          (row.kind === 'message' &&
+            (row.role === 'user' || row.role === 'assistant')) ||
+          !!row.label ||
+          row.kind === 'bash_execution' ||
+          row.kind === 'branch_summary'
+        visibleParents.set(row.id, visible ? row.id : parentId)
+        if (!visible) continue
+        const forkPosition =
+          acpFork && row.cursor
+            ? row.position === 'after'
+              ? 'at'
+              : 'before'
+            : row.role === 'user' &&
+                (isNative || (source.driver === 'pi' && row.piId))
+              ? 'before'
+              : undefined
+        entries.push({
+          id: row.id,
+          parentId,
+          tipId: tips.get(row.id) ?? row.id,
+          role: row.role ?? row.kind,
+          text: row.text || row.role || row.kind,
+          label: row.label ?? undefined,
+          active: active.has(row.id),
+          forkPosition,
+        })
+      }
+      return {
+        native: isNative,
+        leafId: source.leafMessageId,
+        canClone: isNative
+          ? entries.some((e) => e.active)
+          : !!source.externalSessionId && (source.driver === 'pi' || acpFork),
+        busy: branchBusy(engine, id) || engine.admission.isBranching(id),
+        entries,
+      }
+    },
+  }
+  return { ...drivers, ...controls }
+}
