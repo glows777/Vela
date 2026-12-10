@@ -159,7 +159,7 @@ A task checklist the model keeps up to date. The model sends the complete list o
 
 The model gets a one-line count summary back, not a copy of the list it just sent.
 
-**Prompt.** The tool description asks the model to use it for multi-step work, keep at most one item in progress, and skip it for a single simple step.
+**Prompt.** While `todo` is active, `<rules>` encourages tracking multi-step edits or investigations and skipping the checklist for a single simple step. The tool description asks the model to keep at most one item in progress.
 
 **Lark progress card.** The shared progress card shows the current list above the tool rows: `☐` pending, `◐` in progress, `☑` done. A new run in the same topic starts from the list stored in the session, so a follow-up that makes no `todo` call still shows it, including after a restart. More than ten items are cut off with `… and N more`; the full list stays in the session.
 

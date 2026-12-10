@@ -71,7 +71,9 @@ test('the model receives the system prompt, the tool list and the user message',
   expect(req!.lastUserText).toBe('What tools are there?')
   expect(req!.system.length).toBeGreaterThan(0)
   expect(req!.tools).toEqual(expect.arrayContaining(['read', 'bash', 'memory']))
-  expect(req!.system).toContain('Lead with the answer or result')
+  expect(req!.system).toContain(
+    'Report actions as complete only after they succeed.',
+  )
   expect(req!.system).toContain('<env>')
   expect(req!.system).toContain(`\nos: ${process.platform}\n`)
   expect(req!.system).toContain('\nshell: ')

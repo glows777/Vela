@@ -211,6 +211,7 @@ test('a tool_search-scoped hook does not disable hosted web_search', async () =>
   }
   const t = createTestVela({ model, extensions: ['builtin:web', extension] })
   await t.run('Search')
+  expect(model.calls[0]?.system).toContain('- web_search:')
   expect(request?.tools).toContainEqual(
     expect.objectContaining({ type: 'provider', name: 'web_search' }),
   )
@@ -235,6 +236,7 @@ test('a web_search-scoped blocking hook prevents hosted search', async () => {
   }
   const t = createTestVela({ model, extensions: ['builtin:web', extension] })
   await t.run('Search')
+  expect(model.calls[0]?.system).not.toContain('- web_search:')
   expect(
     request?.tools?.some(
       (tool) => tool.type === 'provider' && tool.name === 'web_search',
@@ -738,6 +740,8 @@ test('hosted-only search cannot be executed as a local tool on unsupported model
   })
   await t.run('Search example')
   expect(t.model.calls[0]?.tools).not.toContain('web_search')
+  expect(t.model.calls[0]?.system).not.toContain('- web_search:')
+  expect(t.model.calls[0]?.system).toContain('- web_fetch:')
   expect(JSON.stringify(t.model.calls[1]?.toolResults)).toContain('unavailable')
 })
 

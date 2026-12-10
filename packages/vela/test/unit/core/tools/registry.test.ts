@@ -189,6 +189,33 @@ test('exposure decides what the model sees and what tool_search finds (like pi)'
   expect(active()).toEqual(['model-only', 'deferred'])
 })
 
+test('tool_search follows session eligibility and stays declared after discovery', async () => {
+  const registry = makeRegistry()
+  registerToolSearchTool(registry)
+  registry.register(
+    tool('hidden', { exposure: 'hidden' }),
+    tool('later', { exposure: 'deferred', channel: 'lark' }),
+  )
+  const available = () => Object.keys(sdkTools(registry))
+  expect(available()).toEqual([])
+  expect(registry.isAvailable('tool_search')).toBe(false)
+  registry.setChannel('lark')
+  expect(available()).toEqual(['tool_search'])
+  await registry.searchTools('later')
+  expect(available()).toEqual(['tool_search', 'later'])
+  registry.setSelection(['tool_search'])
+  expect(available()).toEqual([])
+})
+
+test('a reachable configured namespace enables discovery before MCP connects', () => {
+  const registry = makeRegistry()
+  registerToolSearchTool(registry)
+  registry.registerDeferredNamespace('mcp__docs', '- mcp__docs')
+  expect(Object.keys(sdkTools(registry))).toEqual(['tool_search'])
+  registry.setSelection(['tool_search'])
+  expect(Object.keys(sdkTools(registry))).toEqual([])
+})
+
 test('the deferred tool summary lists each namespace once, not its tools (like pi)', () => {
   const registry = makeRegistry()
   const docs = {

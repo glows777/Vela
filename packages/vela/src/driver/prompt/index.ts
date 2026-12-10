@@ -7,26 +7,39 @@ export * from './environment.ts'
 export * from './system-prompt.ts'
 export type { DocsPaths }
 
-/**
- * The default intro paragraph (pi's preamble). It names no capability: a session's tools vary, and
- * `<tools>` and `<rules>` describe the ones it can actually call.
- */
-const PREAMBLE =
-  'You are Vela, an AI agent that helps users by calling the tools this session provides.'
+// Discovery appends tool schemas to requests. Its snippets and guidelines arrive in the
+// tool_search result, so loading a tool does not rewrite the system prompt.
+function promptTools(ctx: PromptContext) {
+  return (ctx.activeTools ?? []).filter((tool) => tool.exposure !== 'deferred')
+}
+
+function defaultPreamble(ctx: PromptContext): string {
+  const names = new Set(promptTools(ctx).map((tool) => tool.name))
+  const capabilities: string[] = []
+  if (names.has('read')) capabilities.push('inspect files')
+  else if (names.has('grep')) capabilities.push('search file contents')
+  else if (names.has('find') || names.has('ls'))
+    capabilities.push('locate files')
+  if (names.has('bash')) capabilities.push('run shell commands')
+  if (names.has('edit') || names.has('write')) capabilities.push('modify files')
+  if (!capabilities.length) return 'You are Vela, an AI assistant.'
+  return `You are Vela, an AI assistant for code and project work. You can ${new Intl.ListFormat('en').format(capabilities)}.`
+}
 
 /**
  * The untagged first section: the default intro, or the prompt that replaces it (SYSTEM.md,
  * `--system-prompt`, the SDK's `systemPrompt`, or a before_agent_start handler).
  */
 export function preamble(systemPrompt?: string): SectionRender {
-  return (ctx) => ctx.systemPromptOverride ?? systemPrompt ?? PREAMBLE
+  return (ctx) =>
+    ctx.systemPromptOverride ?? systemPrompt ?? defaultPreamble(ctx)
 }
 
 /** `<tools>`: one line per active tool that has a `promptSnippet`, like pi. */
 export function toolList(): SectionRender {
   return (ctx) => {
-    const lines = (ctx.activeTools ?? [])
-      .filter((tool) => tool.exposure !== 'deferred' && tool.promptSnippet)
+    const lines = promptTools(ctx)
+      .filter((tool) => tool.promptSnippet)
       .map((tool) => `- ${tool.name}: ${tool.promptSnippet}`)
     return lines.length ? lines.join('\n') : '(none)'
   }
@@ -53,11 +66,8 @@ const FACTS_RULE =
 /** Rules that hold in every session; tool-specific ones come from the active tools. */
 const STANDING_RULES: readonly string[] = [
   'Show file paths clearly when working with files.',
-  'Lead with the answer or result; no preamble, and no closing summary unless asked.',
-  "Keep responses concise and proportional to the task: focus on what matters, include concrete details or file paths when helpful, and don't close by restating the answer.",
-  "Don't restate the request or repeat what was already said; point back to it in one line if needed.",
-  "Don't add unrequested suggestions or next steps unless they matter.",
-  "Don't state unchecked things as fact. Say plainly when something failed, can't be done or is uncertain, and say something was saved, sent or done only after the tool call for it succeeded.",
+  'Keep responses concise and proportional to the task.',
+  'Distinguish verified facts from assumptions. State uncertainty and failures clearly. Report actions as complete only after they succeed.',
 ]
 
 /**
@@ -74,9 +84,16 @@ export function rules(): SectionRender {
       seen.add(text)
       lines.push(`- ${text}`)
     }
-    add(FACTS_RULE)
-    for (const tool of ctx.activeTools ?? []) {
-      if (tool.exposure === 'deferred') continue
+    const tools = promptTools(ctx)
+    if (tools.length) add(FACTS_RULE)
+    const names = new Set(tools.map((tool) => tool.name))
+    if (
+      names.has('bash') &&
+      !['grep', 'find', 'ls'].some((name) => names.has(name))
+    ) {
+      add('Use bash for file operations like ls, rg, find.')
+    }
+    for (const tool of tools) {
       for (const guideline of tool.promptGuidelines ?? []) add(guideline)
     }
     for (const rule of STANDING_RULES) add(rule)

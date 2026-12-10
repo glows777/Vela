@@ -16,6 +16,7 @@ type SearchInput = z.infer<typeof searchInputSchema>
 export function tavilySearchTool(apiKey: string): ToolDefinition {
   return {
     name: 'search',
+    promptSnippet: 'Search the web for current information',
     executionMode: 'parallel',
     description:
       'Search the web for up-to-date information. Returns titles, links and content summaries of relevant pages',
@@ -65,6 +66,7 @@ export function tavilySearchTool(apiKey: string): ToolDefinition {
 export function serperSearchTool(apiKey: string): ToolDefinition {
   return {
     name: 'search',
+    promptSnippet: 'Search the web for current information',
     executionMode: 'parallel',
     description:
       'Search the web for up-to-date information. Returns titles, links and snippets of Google search results',
@@ -145,6 +147,7 @@ const fetchInputSchema = z.object({
 
 export const webFetchTool: ToolDefinition = {
   name: 'fetch',
+  promptSnippet: 'Fetch a web page as Markdown',
   executionMode: 'parallel',
   description: 'Fetch the web page at a URL and convert it to Markdown',
   inputSchema: fetchInputSchema,

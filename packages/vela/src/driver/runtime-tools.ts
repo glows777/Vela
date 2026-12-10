@@ -141,6 +141,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
   return [
     {
       name: 'session_start',
+      promptSnippet: 'Start a child session with a title and task brief',
       executionMode: 'sequential',
       description:
         'Start a new child work or topic session in this project. Supply a short title (<=40 chars) and a clear brief with the requester goal and facts needed. Returns immediately after queuing.',
@@ -205,6 +206,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'session_forward',
+      promptSnippet: 'Forward a request to an existing child session',
       executionMode: 'sequential',
       description:
         'Forward a request or follow-up message to an existing active child session in this project.',
@@ -231,6 +233,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'session_list',
+      promptSnippet: 'List project sessions and their states',
       executionMode: 'parallel',
       annotations: { readOnlyHint: true },
       description:
@@ -255,6 +258,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'session_read',
+      promptSnippet: 'Read visible messages from another project session',
       executionMode: 'parallel',
       maxResultChars: 20_000,
       annotations: { readOnlyHint: true },
@@ -280,6 +284,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'session_message',
+      promptSnippet: 'Send a handoff note to another active project session',
       executionMode: 'sequential',
       description:
         'Send a handoff note to another active session in this project (or target="hub" for the project hub). Enforces a 3-hop depth limit.',
@@ -304,6 +309,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'timers',
+      promptSnippet: 'Schedule and manage wake-ups',
       executionMode: 'sequential',
       description:
         'Create, list, edit, or cancel scheduled wake-ups (`routine` with `schedule: { at }` or `{ time, days? }`, max 20/project; or `followup` one-shot self-wake with `fire_at` or `delay_seconds`, max 3 consecutive self-wakes without human input).',
@@ -475,6 +481,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'subscriptions',
+      promptSnippet: 'Subscribe to external events and manage subscriptions',
       executionMode: 'sequential',
       description:
         'Create, list, or remove external-event subscriptions for this session. Final events automatically remove matching subscriptions after enqueue.',
@@ -530,6 +537,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'wait_for_input',
+      promptSnippet: 'Mark the session as waiting for a human decision',
       executionMode: 'sequential',
       description:
         'Mark this session as waiting for required human input. Supply the question and, when useful, meaningful choices with distinct IDs and readable labels. Ask one clear question in your reply and end the run.',
@@ -544,6 +552,8 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'send_file',
+      promptSnippet:
+        'Snapshot a workspace file for delivery to the conversation',
       executionMode: 'sequential',
       replay: 'unsafe',
       activeByDefault: false,
@@ -570,6 +580,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'skip_reply',
+      promptSnippet: 'End the run silently when a channel reply is unnecessary',
       channel: true,
       executionMode: 'sequential',
       description:
@@ -651,6 +662,7 @@ export function adaptChannelTools(
   return tools.map((spec) => ({
     name: spec.name,
     description: spec.description,
+    promptSnippet: spec.description.trim().split('\n', 1)[0],
     inputSchema: spec.inputSchema,
     channel: binding.channel,
     executionMode: spec.readOnly ? 'parallel' : 'sequential',

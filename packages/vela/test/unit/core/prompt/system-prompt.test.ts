@@ -86,6 +86,34 @@ test('<tools> lists the active tools that have a snippet, and rules only carry t
   expect(prompt).not.toContain('write')
 })
 
+test.each([
+  [[], false],
+  [['read'], false],
+  [['bash'], true],
+  [['bash', 'grep'], false],
+  [['bash', 'find'], false],
+  [['bash', 'ls'], false],
+] as const)('bash file operations guidance for %j', (names, expected) => {
+  const prompt = builder().build({
+    ...context,
+    activeTools: names.map((name) => ({ name })),
+  })
+  expect(
+    prompt.includes('Use bash for file operations like ls, rg, find.'),
+  ).toBe(expected)
+})
+
+test('loading deferred tools does not change the preamble or rules', () => {
+  const activeTools = [{ name: 'bash' }]
+  const prompt = builder().build({ ...context, activeTools })
+  expect(
+    builder().build({
+      ...context,
+      activeTools: [...activeTools, { name: 'grep', exposure: 'deferred' }],
+    }),
+  ).toBe(prompt)
+})
+
 test('a tool that is off contributes neither a line nor a rule', () => {
   const prompt = builder().build({
     ...context,

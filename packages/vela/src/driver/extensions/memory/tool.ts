@@ -61,6 +61,7 @@ export function createMemoryTool(
 ): ToolDefinition {
   return {
     name: 'memory',
+    promptSnippet: 'Save, search and manage cross-session memories',
     description:
       'Manage cross-session memories. name is the logical memory name, while filename is the actual filename on disk. read and delete require the complete filename (including the type prefix and .md suffix), not name. For example, name=user_favorite_language maps to filename=user_user-favorite-language.md. Actions: save | list | search | read | delete',
     inputSchema: memoryToolParamSchema,

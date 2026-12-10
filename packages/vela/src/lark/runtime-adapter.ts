@@ -600,7 +600,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
         readOnly: true,
         maxResultChars: 20000,
         description:
-          'Search older messages in this group by keyword or time range (default last seven days). Chat listing includes topic roots, not every thread reply; absence does not establish indexing delay. Report the returned matchCounts, senderType, ISO UTC times, coverage and truncation accurately; use an earlier end_time to search further.',
+          'Search group history by keyword or time range.\nDefaults to the last seven days. Chat listing includes topic roots, not every thread reply; absence does not establish indexing delay. Report the returned matchCounts, senderType, ISO UTC times, coverage and truncation accurately; use an earlier end_time to search further.',
         inputSchema: historySearchSchema,
         execute: async (input, ctx) => {
           if (!this.transport) throw new Error('Lark is not connected')
