@@ -1,4 +1,8 @@
 import type { VelaDatabase } from '../db/index.ts'
+import {
+  legacyWorktreeDisplay,
+  worktreeTurnText,
+} from '../shared/managed-worktree-message.ts'
 import type {
   ChannelRuntimeEvent,
   RuntimeEvent,
@@ -21,8 +25,24 @@ interface EventRow {
   created_at: string
 }
 
-function rowToEvent(row: EventRow): RuntimeEvent {
+function rowToEvent(db: VelaDatabase, row: EventRow): RuntimeEvent {
   const payload = JSON.parse(row.payload_json) as RuntimeEventPayload
+  if (
+    payload.type === 'message_committed' &&
+    !payload.customType &&
+    worktreeTurnText(payload.message)
+  ) {
+    const source = db.get<{ details_json: string | null }>(
+      'SELECT details_json FROM vela_messages WHERE session_id = ? AND id = ?',
+      row.session_id,
+      payload.messageId,
+    )
+    if (source?.details_json)
+      payload.message = legacyWorktreeDisplay(
+        payload.message,
+        JSON.parse(source.details_json),
+      )
+  }
   return {
     ...payload,
     seq: row.seq,
@@ -153,7 +173,7 @@ export class RuntimeEventBus {
       sql,
       ...params,
     ) as unknown as EventRow[]
-    return rows.map(rowToEvent)
+    return rows.map((row) => rowToEvent(this.db, row))
   }
 
   emitDelta(delta: StreamDeltaFrame): StreamDeltaEvent {

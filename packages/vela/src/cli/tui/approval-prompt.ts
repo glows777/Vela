@@ -1,6 +1,10 @@
 import type { SelectItem, Terminal } from '@earendil-works/pi-tui'
 import type { ApprovalRecord } from '../../runtime/approvals.ts'
 import type { RuntimeEvent } from '../../runtime/events.ts'
+import {
+  externalQuestion,
+  PERMISSION_CHOICE_HINT,
+} from '../../runtime/external-question.ts'
 import { storedQuestionOptions } from '../../runtime/wait-for-input.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { copyToClipboard } from '../clipboard.ts'
@@ -298,7 +302,22 @@ export async function submitQuestionChoice(
       ? session.displayedQuestion
       : session.draftQuestion.question
   session.draftQuestion = undefined
-  if (!question || (!question.customAnswer && !/^[+-]?\d+$/.test(text)))
+  const numbered = /^[+-]?\d+$/.test(text)
+  if (
+    session.displayedQuestion?.permission &&
+    question !== session.displayedQuestion
+  ) {
+    addNotice(PERMISSION_CHOICE_HINT, 'warning')
+    return true
+  }
+  if (!question) return false
+  const matches = question.options.filter((option) => option.label === text)
+  if (
+    !numbered &&
+    !question.permission &&
+    !question.customAnswer &&
+    !(question.native && matches.length === 1)
+  )
     return false
   if (question.approvalId !== session.displayedQuestion?.approvalId) {
     addNotice(
@@ -307,12 +326,16 @@ export async function submitQuestionChoice(
     )
     return true
   }
-  const optionId = question.customAnswer
-    ? undefined
-    : question.options[Number(text) - 1]?.id
+  let optionId: string | undefined
+  if (!question.customAnswer) {
+    if (numbered) optionId = question.options[Number(text) - 1]?.id
+    else if (matches.length === 1) optionId = matches[0]!.id
+  }
   if (!question.customAnswer && !optionId) {
     addNotice(
-      `Enter a number from 1 to ${question.options.length}, or type your own answer.`,
+      question.permission
+        ? PERMISSION_CHOICE_HINT
+        : `Enter a number from 1 to ${question.options.length}, or type your own answer.`,
       'warning',
     )
     return true
@@ -380,6 +403,7 @@ function showQuestion(
       label: cleanText(option.label),
       description: option.description && cleanText(option.description),
     })),
+    externalQuestion(item.input)?.kind,
   )
   addNotice(heading, 'dim')
 }

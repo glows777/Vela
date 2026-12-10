@@ -1,4 +1,9 @@
 import type { VelaDatabase } from '../db/index.ts'
+import {
+  legacyWorktreeDisplay,
+  publicTurnDetails,
+} from '../shared/managed-worktree-message.ts'
+import type { ModelMessage } from '../shared/messages.ts'
 
 /** Receipt for the outbound delivery an assistant message became on its channel. */
 export interface RuntimeMessageDelivery {
@@ -114,9 +119,16 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
   let content: unknown = parsed
   let customType: string | undefined
   let display: boolean | undefined
+  const details =
+    row.details_json !== null
+      ? (JSON.parse(row.details_json) as unknown)
+      : undefined
   if (row.kind === 'message') {
-    content = parsed.content
-    text = extractText(parsed.content)
+    content = legacyWorktreeDisplay(
+      parsed as unknown as ModelMessage,
+      isRecord(details) ? details : undefined,
+    ).content
+    text = extractText(content)
   } else if (row.kind === 'custom_message') {
     content = parsed.content
     text = extractText(parsed.content)
@@ -127,10 +139,6 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
   } else if (row.kind === 'compaction' || row.kind === 'branch_summary') {
     text = String(parsed.summary ?? '')
   }
-  const details =
-    row.details_json !== null
-      ? (JSON.parse(row.details_json) as unknown)
-      : undefined
   const clientMessageIds = isRecord(details)
     ? parseClientMessageIds(details.clientMessageIds)
     : undefined
@@ -150,7 +158,14 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
     ...(display !== undefined ? { display } : {}),
     ...(row.stop_reason ? { stopReason: row.stop_reason } : {}),
     ...(row.produced_by ? { producedBy: row.produced_by } : {}),
-    ...(details !== undefined ? { details } : {}),
+    ...(details !== undefined
+      ? {
+          details:
+            row.kind === 'message' && row.role === 'user' && isRecord(details)
+              ? publicTurnDetails(details)
+              : details,
+        }
+      : {}),
     ...(clientMessageIds ? { clientMessageIds } : {}),
     ...(delivery ? { delivery } : {}),
     createdAt: row.created_at,
