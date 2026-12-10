@@ -6,6 +6,7 @@ import type { ExecutionEnv, ExecutionLocation } from '../../shared/execution.ts'
 import type { CreateSessionInput, SessionRecord } from '../domain.ts'
 import { assertSafePathSegment, isOwnerLive } from '../driver.ts'
 import { git, runGit } from './git-ops.ts'
+import { checkoutAdmin } from './identity.ts'
 import { acquireWorktreeLease } from './lease.ts'
 import type { WorktreeManager } from './manager.ts'
 
@@ -97,6 +98,20 @@ export class ForkWorkspaces {
     let env: ExecutionEnv | undefined
     let result: T | undefined
     let failure: { cause: unknown } | undefined
+    const verifyAllocation = async () => {
+      if (!allocation || !env) return
+      const row = this.manager.lifecycle.row(allocation.id)
+      await checkoutAdmin(env, row.environment, row.repo_root, row.path)
+      if (
+        row.status !== 'active' ||
+        (await git(env, row.path, 'symbolic-ref', 'HEAD')) !==
+          `refs/heads/${row.branch}` ||
+        (await git(env, row.path, 'rev-parse', 'HEAD')) !== allocation.head
+      )
+        throw Error(
+          `The child checkout at ${row.path} changed ownership or HEAD.`,
+        )
+    }
     try {
       if (
         tree &&
@@ -140,7 +155,7 @@ export class ForkWorkspaces {
         )
         location = { environment: row.environment, cwd: allocation.path }
       }
-      const revalidate = async () => {
+      const validateSource = () => {
         const now = this.session(sourceId)
         if (
           !now ||
@@ -152,6 +167,10 @@ export class ForkWorkspaces {
           !isDeepStrictEqual(now.location, source.location)
         )
           throw Error('The source session changed during the fork.')
+      }
+      const revalidate = async () => {
+        validateSource()
+        await verifyAllocation()
         if (
           preview &&
           !isDeepStrictEqual(await this.preview(sourceId), preview)
@@ -172,6 +191,7 @@ export class ForkWorkspaces {
           cleanup.push(clean)
         },
         publish: (input) => {
+          validateSource()
           if (this.session(childId))
             throw Error(`Session ${childId} already has saved history`)
           const child = this.create(
@@ -216,6 +236,7 @@ export class ForkWorkspaces {
         )
       ) {
         try {
+          await verifyAllocation()
           await this.manager.lifecycle.archive(
             env,
             allocation.id,

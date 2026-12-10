@@ -117,6 +117,7 @@ async function parallelTopics(
   console.log(
     `Parallel Lark acceptance: two active topics, ${trees.map((t) => t.branch).join(' and ')}, clean main`,
   )
+  return ids
 }
 
 export async function verifyWorktreeJourney(
@@ -387,7 +388,32 @@ export async function verifyWorktreeJourney(
       await readFile(join(local.path, 'review.txt'), 'utf8'),
       'draft',
     )
-    await parallelTopics(rt, agentDir, chatId, scenario)
+    const [topic] = await parallelTopics(rt, agentDir, chatId, scenario)
+    const refused = (id: string) =>
+      page.evaluate(async (sessionId) => {
+        try {
+          await window.vela.branchAction(sessionId, {
+            kind: 'label',
+            entryId: 'unused',
+            label: 'blocked',
+          })
+          return ''
+        } catch (error) {
+          return String(error)
+        }
+      }, id)
+    assert.match(await refused(topic!), /does not belong to Local/)
+    await writeFile(scenario, JSON.stringify({ responses: [{ hang: true }] }))
+    const busy = await rt.sessions.create({
+      location: { environment: 'local', cwd: dir },
+    })
+    await rt.prompt(busy.id, { text: 'Hold branch test' })
+    await until(
+      async () => (await rt!.sessions.status(busy.id)).activeRunId || undefined,
+    )
+    assert.match(await refused(busy.id), /running or has pending work/)
+    await rt.stop(busy.id)
+    await rt.waitForIdle(busy.id)
   } finally {
     await rt?.dispose()
     await app.close()

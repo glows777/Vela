@@ -55,6 +55,21 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   await tree.getByLabel('Bookmark for Prepare checkout').fill('original')
   await tree.getByLabel('Bookmark for Prepare checkout').press('Enter')
   await button('Close inspector').click()
+  const saved = await rt.sessions.branchInfo(id)
+  assert(
+    saved.entries.some(
+      (e) => e.text === 'Prepare checkout' && e.label === 'original',
+    ),
+  )
+  await composer.fill('/clone')
+  await composer.press('Enter')
+  const clone = page.getByRole('dialog', { name: 'Fork to new session' })
+  await clone
+    .getByRole('button', { name: 'Current tip', pressed: true })
+    .waitFor()
+  await clone.getByText(/uncommitted changes stay/i).waitFor()
+  await page.keyboard.press('Escape')
+  await clone.waitFor({ state: 'hidden' })
   await composer.fill('/fork')
   await composer.press('Enter')
   const dialog = page.getByRole('dialog', { name: 'Fork to new session' })

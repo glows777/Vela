@@ -68,7 +68,7 @@ In Desktop, **Edit & resend** opens a separate draft at a saved Vela user messag
 
 A managed fork or clone starts in its own worktree at the source checkout’s current commit. Uncommitted changes stay in the source. A plain session keeps its working directory. Pi offers forks before verified native user entries. ACP offers the current tip only when the adapter advertises fork, and earlier points only at recorded forkable cursors. An unavailable native boundary or failed adapter request leaves the source available.
 
-For Vela, `/fork` lists every user message of the session; the new session holds the branch up to just before the one you pick, and its text goes into the editor. `/clone` copies the current branch. Both switch to the new session (with a new id) and record the original as its `parentSession`; the original is kept as it was. `--fork <id>` does the same before interactive (or print) mode starts, copying a saved session.
+For Vela, `/fork` lists every user message of the session; the new session holds the branch up to just before the one you pick, and its text goes into the editor. `/clone` copies the current branch. Both require an idle source. Resolve pending human decisions before forking, including when the chosen message predates the decision. Both switch to the new session (with a new id) and record the original as its `parentSession`; the original is kept as it was. `--fork <id>` does the same before interactive (or print) mode starts, copying a saved session.
 
 Moving in the tree only changes what the model sees. Files the abandoned branch changed and commands it ran are not undone (pi doesn't either), and its tool calls stay in the session's tool call history.
 

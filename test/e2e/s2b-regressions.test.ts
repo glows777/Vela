@@ -292,7 +292,7 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
     choiceDir.cleanup()
   }
 
-  // R1 #12: fork/clone rejects unresolved/awaiting_approval branch, allows before suspended turn
+  // A parked owner blocks every fork until the decision is resolved, including a clean prefix.
   const tApp = createTestVela({
     extensions: [
       function appExt(api: ExtensionAPI) {
@@ -308,7 +308,11 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
         })
       },
     ],
-    responses: [fauxText('safe reply'), fauxToolCall('appExt_danger', {})],
+    responses: [
+      fauxText('safe reply'),
+      fauxToolCall('appExt_danger', {}),
+      fauxText('settled'),
+    ],
   })
   await tApp.run('safe turn')
   await tApp.run('unsafe turn')
@@ -325,6 +329,15 @@ test('R1 #10/#12/#14/#15: spill confinement + remote copy, fork/clone rejects wa
       sessionId: 'bad-fork',
     }),
   ).rejects.toThrow(/unresolved|awaiting-approval/i)
+  await expect(
+    tApp.runtime.sessions.fork(tApp.sessionId, unsafeUser.id),
+  ).rejects.toThrow(/human decision/i)
+  const [decision] = await tApp.runtime.approvals.list(tApp.sessionId)
+  await tApp.runtime.approvals.resolve({
+    approvalId: decision!.id,
+    decision: 'denied',
+  })
+  await tApp.runtime.waitForIdle(tApp.sessionId)
   const cleanFork = await tApp.runtime.sessions.fork(
     tApp.sessionId,
     unsafeUser.id,

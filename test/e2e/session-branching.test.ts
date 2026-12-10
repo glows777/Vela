@@ -151,7 +151,14 @@ test('SDK fork and clone isolate the current checkout commit, plain sessions kee
   const parent = await s.create({ projectId: project!.id, kind: 'work' })
   const cwd = parent.location!.cwd
   git(cwd, 'commit', '--allow-empty', '-qm', 'source-only')
-  await t.runtime.prompt(parent.id, { text: 'source question' })
+  const attachment = await t.runtime.blobs.storeInbound({
+    sessionId: parent.id,
+    filename: 'note.txt',
+    bytes: new TextEncoder().encode('only this attachment'),
+  })
+  await t.runtime.prompt(parent.id, {
+    text: `source question [file: note.txt, saved at ${attachment.storagePath}]`,
+  })
   await t.runtime.waitForIdle(parent.id)
   const entry = (await s.messages({ sessionId: parent.id })).messages.find(
     (m) => m.role === 'user',
@@ -165,6 +172,9 @@ test('SDK fork and clone isolate the current checkout commit, plain sessions kee
   try {
     const before = git(cwd, 'worktree', 'list', '--porcelain')
     const beforeRefs = git(cwd, 'for-each-ref', 'refs/heads')
+    const blobRows = () =>
+      db.all('SELECT id,session_id,storage_path FROM blobs ORDER BY id')
+    const beforeBlobs = blobRows()
     db.run(
       "CREATE TRIGGER reject_child BEFORE INSERT ON sessions WHEN NEW.id='reject-publish' BEGIN SELECT RAISE(ABORT,'injected publish failure'); END",
     )
@@ -176,6 +186,10 @@ test('SDK fork and clone isolate the current checkout commit, plain sessions kee
       )
     expect(failure).toContain('injected publish failure')
     expect(await s.get('reject-publish')).toBeUndefined()
+    expect(blobRows()).toEqual(beforeBlobs)
+    expect(await Bun.file(attachment.storagePath).text()).toBe(
+      'only this attachment',
+    )
     expect(git(cwd, 'worktree', 'list', '--porcelain')).toBe(before)
     expect(git(cwd, 'for-each-ref', 'refs/heads')).toBe(beforeRefs)
   } finally {
