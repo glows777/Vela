@@ -56,6 +56,8 @@ In `vela_messages`, each row carries its tree `id`, `parent_id`, `seq`, `created
 | `custom_message` | `customType`, `content`, `display`, `details?` | An extension's `ctx.sendMessage()` entry. Context gets it as a user message; `details` is stored verbatim in `vela_messages.details_json` |
 | `custom` | `customType`, `data?` | Extension state from `ctx.appendEntry()`. Not part of the model context |
 
+For a Vela turn in a managed worktree, `sessions.messages`, `message_committed` and both export formats show the human input. Vela records the model-facing text separately so resuming a turn uses the checkout details from when it ran. Existing prefixed user records use their saved human text for display.
+
 Metadata such as `project_id` (`NULL` for standalone CLI/Workspace sessions), `worktree_id` (FK to `worktrees`), `driver`, `external_session_id`, model choice, thinking level, display name, `archived`, and active `leaf_message_id` live directly on the `sessions` table in `vela.db` (and per-entry model/thinking snapshots live in `vela_messages.choice_json`), while labels live on `vela_messages.label`.
 
 ### Rebuilding the context

@@ -14,6 +14,7 @@ import {
 import { basename, join, sep } from 'node:path'
 import type { VelaDatabase } from '../../db/index.ts'
 import type { BlobStore } from '../../runtime/blobs.ts'
+import { replayTurnMessage } from '../../shared/managed-worktree-message.ts'
 import type { ExecutionEnv, ExecutionLocation } from '../execution/types.ts'
 import { parseRowLocation } from './db-store.ts'
 import {
@@ -141,7 +142,7 @@ export async function prepareSeedBranch(params: {
 
   const branchTexts = branch.flatMap((e) =>
     e.type === 'message' && e.message.role === 'user'
-      ? [messageText(e.message.content)]
+      ? [messageText(replayTurnMessage(e.message, e.details).content)]
       : [],
   )
   const { rewrites, blobIds } = await targetBlobs.inheritForFork({
