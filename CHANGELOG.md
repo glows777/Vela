@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-10
+
 ### Added
 
 - A standalone worktree record exposes its original `workspaceCwd` so clients can group the session under its pinned directory after first send and restore. [#727](https://github.com/glows777/Vela/issues/727)
