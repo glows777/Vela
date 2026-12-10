@@ -1579,7 +1579,11 @@ test.concurrent('new CLI conversations belong to their workspace even when a Pro
   const home = tempDir('vela-cli-owner-')
   const workspace = tempDir('vela-cli-workspace-')
   dirs.push(home, workspace)
-  const options = { agentDir: home.path, cwd: workspace.path, model: 'mock' }
+  const options = {
+    agentDir: home.path,
+    cwd: workspace.path,
+    model: `faux:${scenario('hello')}`,
+  }
   expect((await cli(['--session', 'first', '-p', 'hello'], options)).code).toBe(
     0,
   )

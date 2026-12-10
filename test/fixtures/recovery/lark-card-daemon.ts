@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import { startDaemonServer } from '../../../packages/vela/src/daemon/server.ts'
 import type {
   LarkCard,
@@ -39,6 +40,7 @@ const visible: Send[] = existsSync(wire)
   : []
 function record(event: object) {
   appendFileSync(wire, `${JSON.stringify(event)}\n`)
+  process.stdout.write('\n')
 }
 let message!: (e: LarkMessageEvent) => void
 let click!: (e: LarkCardAction) => LarkCardResponse
@@ -74,7 +76,14 @@ const transport: LarkTransport = {
   patchCard: async (id, card) => {
     if (!visible.some((row) => row.id === id))
       throw new Error('Unknown fixture message ID')
-    if (behavior === 'expired' && visible.find((row) => row.id === id)?.uuid) {
+    if (
+      behavior.startsWith('expired') &&
+      visible.find((row) => row.id === id)?.uuid
+    ) {
+      if (behavior === 'expired-restart' && !retryClockStarted) {
+        mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+        retryClockStarted = true
+      }
       record({ type: 'patchFailure', id })
       throw new Error('Fixture card expired')
     }
@@ -99,6 +108,8 @@ const transport: LarkTransport = {
   searchMessages: async () => ({ items: [] }),
   listMessages: async () => [],
 }
+// The first recovered retry fires on the real clock, then the parent drives subsequent deadlines.
+let retryClockStarted = false
 const responses = JSON.parse(script) as FauxResponse[]
 const daemon = await startDaemonServer({
   agentDir,
@@ -119,7 +130,13 @@ if (behavior === 'kill-on-decision')
   })
 process.on(
   'message',
-  (command: { message?: LarkMessageEvent; click?: LarkCardAction }) => {
+  (command: {
+    message?: LarkMessageEvent
+    click?: LarkCardAction
+    advanceTo?: number
+  }) => {
+    if (command.advanceTo !== undefined)
+      mock.timers.tick(Math.max(0, command.advanceTo - Date.now()))
     if (command.message) message(command.message)
     process.send?.(command.click ? click(command.click) : { ok: true })
   },

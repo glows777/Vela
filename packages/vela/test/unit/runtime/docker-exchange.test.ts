@@ -1,5 +1,6 @@
-import { expect, test } from 'bun:test'
+import { expect, jest, test } from 'bun:test'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { dockerOperations } from '../../../src/runtime/docker/operations.ts'
 
 for (const mode of [
@@ -33,6 +34,8 @@ for (const mode of [
       child.once('exit', (_, signal) => resolve(signal)),
     )
     const controller = new AbortController()
+    const stdinEnded = once(child.stdin, 'finish')
+    jest.useFakeTimers()
     try {
       const result = env.exec(
         'fixture',
@@ -44,13 +47,19 @@ for (const mode of [
       )
       await ready.promise
       if (mode === 'abort') controller.abort()
-      if (mode === 'cleanup') await env.cleanup()
+      const cleanup = mode === 'cleanup' ? env.cleanup() : undefined
+      // A reply or EOF is read asynchronously. Closing stdin signals that stop() armed its deadline.
+      if (mode === 'stop' || mode === 'premature EOF') await stdinEnded
+      // Cover both the host timeout and the following guest-stop grace period.
+      jest.advanceTimersByTime(4000)
+      await cleanup
       expect(await result).toMatchObject({
         ok: false,
         error: { code: mode === 'timeout' ? 'timeout' : 'aborted' },
       })
       expect(await exited).toBe('SIGKILL')
     } finally {
+      jest.useRealTimers()
       child.kill('SIGKILL')
       await env.cleanup()
     }

@@ -42,7 +42,9 @@ const final = 'Saved the decision'
 const script = fileURLToPath(
   new URL('../fixtures/recovery/lark-card-daemon.ts', import.meta.url),
 )
-async function until<T>(read: () => T | undefined, label: string) {
+
+// SQLite commits do not have a transport notification.
+async function untilStored<T>(read: () => T | undefined, label: string) {
   const end = Date.now() + 10_000
   while (Date.now() < end) {
     const result = read()
@@ -84,6 +86,18 @@ function fixture(approvalForRead = false) {
           .filter(Boolean)
           .map((line) => JSON.parse(line))
       : []
+  async function until<T>(read: () => T | undefined, label: string) {
+    const deadline = AbortSignal.timeout(10_000)
+    for (;;) {
+      const result = read()
+      if (result) return result
+      try {
+        await once(daemon!.stdout!, 'data', { signal: deadline })
+      } catch (cause) {
+        throw new Error(`Waiting for ${label}`, { cause })
+      }
+    }
+  }
   async function kill() {
     await client?.dispose()
     client = undefined
@@ -104,7 +118,7 @@ function fixture(approvalForRead = false) {
           HOME: dir.path,
           TMPDIR: process.env.TMPDIR,
         },
-        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       },
     )
     let diagnostic = ''
@@ -126,6 +140,7 @@ function fixture(approvalForRead = false) {
     return client
   }
   async function send(command: {
+    advanceTo?: number
     message?: LarkMessageEvent
     click?: LarkCardAction
   }) {
@@ -168,7 +183,17 @@ function fixture(approvalForRead = false) {
       dir.cleanup()
     }
   }
-  return { start, kill, close, wire, inbound, send, db, agentDir: dir.path }
+  return {
+    start,
+    kill,
+    close,
+    wire,
+    until,
+    inbound,
+    send,
+    db,
+    agentDir: dir.path,
+  }
 }
 
 function button(card: LarkCard, action: string, choice?: string) {
@@ -204,6 +229,7 @@ function rows(db: ReturnType<typeof openDatabase>) {
 
 test('a shared session sends and resolves the card only in the originating chat', async () => {
   const f = fixture()
+  const { until } = f
   try {
     const rpc = await f.start([ask, fauxText(question), fauxText(final)])
     const session = await rpc.sessions.create({ kind: 'chat' })
@@ -259,6 +285,7 @@ test.each(['create', 'reply'] as const)(
   'SIGKILL after interactive %s acceptance retries one row and patches the unclicked card',
   async (method) => {
     const f = fixture()
+    const { until } = f
     try {
       const client = await f.start(
         [ask, fauxText(question), fauxText(final)],
@@ -305,7 +332,10 @@ test.each(['create', 'reply'] as const)(
         await f.kill()
         const restarted = await f.start([fauxText(final)])
         if (method === 'create') {
-          await until(() => rows(db)[0]?.status === 'sent', 'recovered receipt')
+          await untilStored(
+            () => rows(db)[0]?.status === 'sent',
+            'recovered receipt',
+          )
           await restarted.approvals.resolve(answer)
         }
         await until(
@@ -357,6 +387,7 @@ test.each(['create', 'reply'] as const)(
 
 test('after SIGKILL a group member and authenticated RPC race for one decision and one continuation', async () => {
   const f = fixture()
+  const { until } = f
   try {
     await f.start([ask, fauxText(question)])
     await f.inbound('topic', 'Choose a day')
@@ -366,7 +397,7 @@ test('after SIGKILL a group member and authenticated RPC race for one decision a
     )
     const db = f.db()
     try {
-      await until(() => rows(db)[0]?.status === 'sent', 'stored receipt')
+      await untilStored(() => rows(db)[0]?.status === 'sent', 'stored receipt')
       const { session_id: sid } = rows(db)[0]!
       const value = button(visible.card, 'approval', 'fri')
       await f.kill()
@@ -442,6 +473,7 @@ test('after SIGKILL a group member and authenticated RPC race for one decision a
 
 test('DM decisions require an owner, open-ended waits and ordinary answers use text', async () => {
   const f = fixture()
+  const { until } = f
   try {
     await f.start([ask, fauxText(question)])
     await f.inbound('direct', 'Ask')
@@ -452,7 +484,7 @@ test('DM decisions require an owner, open-ended waits and ordinary answers use t
     const value = button(card.card, 'approval', 'fri')
     const db = f.db()
     try {
-      await until(() => rows(db)[0]?.status === 'sent', 'DM receipt')
+      await untilStored(() => rows(db)[0]?.status === 'sent', 'DM receipt')
       await f.kill()
       await f.start([
         fauxText(final),
@@ -506,6 +538,7 @@ test.each(['queue', 'steer', 'stop'] as const)(
   'an original %s button operates on its still-running turn after SIGKILL',
   async (action) => {
     const f = fixture()
+    const { until } = f
     try {
       await f.start([
         fauxToolCall('read', { path: 'missing-fixture-file' }),
@@ -532,7 +565,7 @@ test.each(['queue', 'steer', 'stop'] as const)(
               key,
             )?.value_json ?? 'null',
           )
-        const control = await until(
+        const control = await untilStored(
           () => state()?.cardMessageId && state(),
           'stored control receipt',
         )
@@ -589,6 +622,7 @@ test.each(['queue', 'steer', 'stop'] as const)(
 
 test('an expired unclicked card exhausts bounded patch retries across restart while its answer stays committed', async () => {
   const f = fixture()
+  const { until } = f
   try {
     const rpc = await f.start(
       [ask, fauxText(question), fauxText(final)],
@@ -602,7 +636,7 @@ test('an expired unclicked card exhausts bounded patch retries across restart wh
     const value = button(visible.card, 'approval', 'mon')
     const db = f.db()
     try {
-      await until(() => rows(db)[0]?.status === 'sent', 'receipt')
+      await untilStored(() => rows(db)[0]?.status === 'sent', 'receipt')
       await f.inbound('topic', 'Next Wednesday')
       await until(
         () => f.wire().find((r) => r.type === 'patchFailure'),
@@ -615,7 +649,6 @@ test('an expired unclicked card exhausts bounded patch retries across restart wh
       )
       expect(await rpc.approvals.list(rows(db)[0]!.session_id)).toHaveLength(0)
       await f.kill()
-      await f.start([], 'expired')
       const state = () =>
         JSON.parse(
           db.get<{ value_json: string }>(
@@ -623,7 +656,23 @@ test('an expired unclicked card exhausts bounded patch retries across restart wh
             `channel_state:lark:approval_card:${value.token}`,
           )!.value_json,
         )
-      await until(() => state().patch === 'failed', 'terminal patch error')
+      let previousDeadline = state().nextRetryAt
+      await f.start([], 'expired-restart')
+      for (let attempt = 2; attempt <= 3; attempt++) {
+        previousDeadline = await untilStored(() => {
+          const current = state()
+          return (
+            current.attempts === attempt &&
+            current.nextRetryAt > previousDeadline &&
+            current.nextRetryAt
+          )
+        }, `retry after attempt ${attempt}`)
+        await f.send({ advanceTo: previousDeadline })
+      }
+      await untilStored(
+        () => state().patch === 'failed',
+        'terminal patch error',
+      )
       expect(state()).toMatchObject({
         attempts: 4,
         error: 'Fixture card expired',
@@ -657,7 +706,7 @@ test.each(['decision', 'tool'] as const)(
       await f.inbound('topic', 'Consider this')
       const db = f.db()
       try {
-        const run = await until(
+        const run = await untilStored(
           () =>
             db.get<{ session_id: string }>(
               "SELECT session_id FROM runs WHERE status = 'waiting_human'",
@@ -690,6 +739,7 @@ test.each(['decision', 'tool'] as const)(
 
 test('a textless extension wait survives SIGKILL and a member approves the original card once', async () => {
   const f = fixture(true)
+  const { until } = f
   try {
     await f.start([
       fauxToolCall('read', { path: join(f.agentDir, 'fixture.txt') }),
@@ -701,7 +751,10 @@ test('a textless extension wait survives SIGKILL and a member approves the origi
     )
     const db = f.db()
     try {
-      await until(() => rows(db)[0]?.status === 'sent', 'tool card receipt')
+      await untilStored(
+        () => rows(db)[0]?.status === 'sent',
+        'tool card receipt',
+      )
       expect(rows(db)).toHaveLength(1)
       const [row] = rows(db)
       expect(JSON.parse(row!.payload_json)).toMatchObject({
