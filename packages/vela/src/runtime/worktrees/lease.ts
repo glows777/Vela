@@ -7,6 +7,8 @@ import {
   unregisterLiveOwner,
 } from '../driver.ts'
 
+export class WorktreeBusyError extends Error {}
+
 /** Serialize lifecycle I/O across engines without holding a SQLite transaction during Git calls. */
 export function acquireWorktreeLease(
   db: VelaDatabase,
@@ -31,7 +33,7 @@ export function acquireWorktreeLease(
         throw Error('Worktree is unavailable for writes')
     }
     if (isOwnerLive(row.owner))
-      throw Error(`Worktree ${id} has an operation in progress`)
+      throw new WorktreeBusyError(`Worktree ${id} has an operation in progress`)
     db.run(
       "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),?,?) WHERE id=?",
       path,
