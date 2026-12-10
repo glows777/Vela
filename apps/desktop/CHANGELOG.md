@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- macOS packages now seal Vela.app with an ad-hoc signature and verify the bundle before release. [#762](https://github.com/glows777/Vela/issues/762)
+
 ## [0.11.0] - 2026-12-10
 
 - Git workspace sessions can opt into a worktree on first send. Thread rows and headers show the branch, pending changes and linked PR. Resolve and Delete show checkout risks, including modified private files. [#727](https://github.com/glows777/Vela/issues/727)
