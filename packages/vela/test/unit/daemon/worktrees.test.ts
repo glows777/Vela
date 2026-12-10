@@ -12,6 +12,7 @@ import {
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { connectRuntime } from '../../../src/daemon/client.ts'
+import { DAEMON_PROTOCOL_VERSION } from '../../../src/daemon/protocol.ts'
 import { startDaemonServer } from '../../../src/daemon/server.ts'
 
 async function withWorktrees(
@@ -401,14 +402,18 @@ for (const mode of ['local', 'socket'] as const) {
         worktreeId: null,
         location: { cwd: repo },
       })
-      if (mode === 'socket')
+      if (mode === 'socket') {
+        const previousProtocol = DAEMON_PROTOCOL_VERSION - 1
         await expect(
           connectRuntime({
             agentDir: owner,
             autoStart: false,
-            protocolVersion: 7,
+            protocolVersion: previousProtocol,
           }),
-        ).rejects.toThrow('expected 7, got 8')
+        ).rejects.toThrow(
+          `expected ${previousProtocol}, got ${DAEMON_PROTOCOL_VERSION}`,
+        )
+      }
     })
   }, 20000)
 }
