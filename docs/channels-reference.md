@@ -21,7 +21,11 @@ const receipt = await runtime.channels.submit('lark', {
   chatId: 'oc_group',
   text: 'Please check the totals',
   author: { id: 'desktop-alex', name: 'Alex' },
-  newTopic: { title: 'Totals check' },
+  newTopic: {
+    title: 'Totals check',
+    // Optional engine override for the new topic:
+    // engine: { driver: 'codex', model: 'gpt-5', thinkingLevel: 'high' },
+  },
 })
 off()
 await runtime.dispose()

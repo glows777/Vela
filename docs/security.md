@@ -17,7 +17,7 @@ This page describes what Vela protects and what it does not. To report a vulnera
 
 **The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat and accepted webhook input reaches the same Vela daemon, extensions, and shared memory store. Unless a chat's sessions are bound to an isolated Docker execution environment (`environments` in `config.json`), members of chat A can also use local file and shell tools to read chat B's sessions, workspaces, and `~/.vela/auth.json` on the host; even with Docker tool isolation, extensions, global memory notes, and daemon host operations remain shared on the host. Separate transcripts, memory scopes and working directories organize data; they do not provide multi-tenant host isolation on their own.
 
-Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Local token checks and webhook authentication control admission, not what admitted input can make the agent access. Use separate OS users, containers or virtual machines when callers must not share trust.
+Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Webhook authentication and local daemon socket ownership checks control admission, not what admitted input can make the agent access. Use separate OS users, containers or virtual machines when callers must not share trust.
 
 ## Tools run as you (unless bound to a Docker environment)
 
@@ -44,6 +44,12 @@ A project directory can contain `.vela/config.json`, `.vela/extensions/`, prompt
 Interactive mode asks once per project and saves the answer in `~/.vela/vela.db` (`trusted_paths`); `--approve` and `--no-approve` decide for one run; print and JSON modes never ask and leave an untrusted project's config unloaded. The full rules are in [Settings](settings.md#project-trust).
 
 Project trust only controls what loads at startup. It does not limit what tools can do afterwards, and it does not make a project's files safe to read: a README or source comment can still try to steer the model.
+
+## Docker boundary valve, worktree setup & external drivers
+
+- **Docker `environments.<name>` boundary valve**: Non-local Docker environments do not inherit host `~/.vela/skills`, `~/.vela/AGENTS.md`, or workspace `.vela/config.json` MCP definitions. Every host resource crossing into a container (`env`, `credentials`, `skills`, `mcp`, `prompts`, and Linux `network: "restricted"` `allow` hosts) must be explicitly allowlisted in the owner's `~/.vela/config.json`. Secrets declared under `credentials` never enter the container: the guest receives opaque placeholders and routes authorized HTTPS origins through a host proxy. See [Docker execution environment](docker.md).
+- **Managed worktree setup scripts**: `worktreeSetup` shell source is never executed automatically from a repository config. Running it requires a matching owner-only `worktreeSetupApprovals` entry (`{ environment, repoRoot, sha256 }`) in `~/.vela/config.json`. Changing the script or repo path invalidates the approval. See [Managed worktree settings](settings.md#managed-worktree-settings).
+- **External agent drivers (`claude-code`, `codex`, `pi`)**: External CLIs manage their own tools and filesystem access (`executionEnv: 'self'`) and execute directly on the host. Vela therefore enforces strict mutual exclusion with Docker environments — external drivers refuse to run for any project or session bound to a Docker environment. For channel-bound `claude-code` sessions, Vela strips host Claude OAuth env vars and passes `--hide-claude-auth`. Project coordination tools (`session_start`, `wait_for_input`, etc.) are exposed only over a `127.0.0.1:0` loopback MCP endpoint gated by per-generation 32-byte bearer tokens and server-side session-role authorization.
 
 ## Channels and instance access
 

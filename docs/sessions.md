@@ -12,7 +12,7 @@ Every session has an id (`sessions.id`). Ids use letters, digits, `.`, `_` and `
 - Channel sessions get `<channel>-<conversationId>`, one shared session per chat (hashed when the ids have other characters). See [Channels](channels.md).
 - In the SDK, use `await runtime.sessions.create({ id, name })` to create a session. Creating a local project with `await runtime.projects.create({ name, cwd })` also creates its default hub session.
 
-In the CLI, Vela persists active sessions in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`: `sessions`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`), while spilled long tool outputs for a session live under `<dataDir>/sessions/<id>/tool-results/` inside the [project data directory](settings.md#data-directory). Opening and closing an empty session leaves no rows in `vela.db`; `--no-session` (`ephemeralSessions: true`) uses an in-memory SQLite database (`:memory:`) and a temporary spill directory removed when the session closes. Memory is unchanged.
+In the CLI, Vela persists active sessions in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`, `SCHEMA_VERSION = 3`: `sessions`, `worktrees`, `vela_messages`, `vela_tool_calls`, `runs`, `approvals`, `usage_records`), while spilled long tool outputs for a session live under `<dataDir>/sessions/<id>/tool-results/` inside the [project data directory](settings.md#data-directory). CLI runs create standalone workspace sessions (`project_id = NULL`, `kind = 'chat'`) without creating a Project; project child threads (`work`/`topic`) in Git repos automatically attach a managed checkout via `sessions.worktree_id`. Opening and closing an empty session leaves no rows in `vela.db`; `--no-session` (`ephemeralSessions: true`) uses an in-memory SQLite database (`:memory:`) and a temporary spill directory removed when the session closes. Memory is unchanged.
 
 Persistent session deletion is manual. Before deleting a session's rows from `vela.db` or removing `<dataDir>/sessions/<id>/`, record the exact session ID and the environments in its saved `location` metadata and branch entries. For each Docker environment the session used, match the container to that environment name and the same owner data directory. Inside that container, `~/.vela/uploads/<id>/` under the guest user's home is the cache for this session. A fork or clone has its own ID and cache.
 
@@ -22,7 +22,7 @@ In the SDK, `createRuntime({ agentDir })` stores sessions in `<agentDir>/vela.db
 
 ## Continue or switch sessions
 
-The CLI's `-c`, `-r`, `--session` and `--no-session` flags choose which session a run opens; see [CLI](cli.md#sessions). In print, JSON and RPC modes use `--session` or `-c`.
+The CLI's `-c`, `-r`, `--session` and `--no-session` flags choose which session a run opens; see [CLI](cli.md#sessions). In print and JSON modes use `--session` or `-c`.
 
 In interactive mode:
 
@@ -90,7 +90,7 @@ A session runs one agent loop at a time. Input that arrives while it runs can be
 |---|---|---|---|
 | steer | After the current tool call finishes, skipping remaining queued calls in the step before the next model request | Enter | `runtime.steer(sessionId, text)` |
 
-By default one queued message is taken at a time (`steeringMode` can be set to `all`). If the loop ends early (an error or loop detection), the remaining messages run in a new loop. After an abort the loop stops and the queue is kept (and stays paused across restarts until you submit a new run). An acknowledged `steer()` is persisted before it returns: if the daemon crashes before the active step consumes it, the steered input survives — startup recovery finishes the interrupted run first when it already had committed progress, or claims the requeued original input and steered input together when the crash happened before any progress committed — while unconfirmed image steers whose blobs did not finish writing are dropped.
+By default one queued message is taken at a time (`steeringMode` can be set to `all`). If the loop ends early on an error, the remaining messages run in a new loop. After an abort the loop stops and the queue is kept (and stays paused across restarts until you submit a new run). An acknowledged `steer()` is persisted before it returns: if the daemon crashes before the active step consumes it, the steered input survives — startup recovery finishes the interrupted run first when it already had committed progress, or claims the requeued original input and steered input together when the crash happened before any progress committed — while unconfirmed image steers whose blobs did not finish writing are dropped.
 
 In interactive mode the queue is shown above the editor. Alt+Up (macOS: Option+Up) moves queued messages back into the editor; Esc aborts the run and moves them back too.
 
@@ -162,7 +162,7 @@ The size estimate can be wrong. When the provider rejects a request because the 
 
 With Anthropic models, Vela marks the system prompt, the last tool definition and the last message as cache breakpoints (`cache_control: ephemeral`, the default 5-minute cache), like pi. Each model request in the agent loop then reads the prefix the previous one wrote. The summary request does not add these breakpoints. `/usage` shows the cache hit rate. Other providers ignore the markers (OpenAI caches automatically).
 
-The memory index and the RAG source list are sent as messages after the user message, so changing them appends to the prefix instead of rewriting the system prompt. The system prompt names no git branch, time of day or timezone. A checkout in the session's working tree would rewrite the whole prefix, so the model reads the branch with `git branch --show-current` when it needs it, as pi does. `<env>` names the operating system, the shell (host sessions only), and `Current date: YYYY-MM-DD` frozen when the session was created (and restored on resume) so requests after midnight keep an identical cached prefix; the model reads the live clock with `date` when needed. Loading a deferred tool with `tool_search` adds a tool definition and a `<tools>` line at the top of the request, which invalidates the cached prefix once. This is accepted rather than engineered away. A channel's system prompt is fixed per session kind, and each input carries its own kind: an untagged group message starts with a short marker in the text the model receives instead of changing the section.
+The memory index is sent as a message after the user message, so changing it appends to the prefix instead of rewriting the system prompt. The system prompt names no git branch, time of day or timezone. A checkout in the session's working tree would rewrite the whole prefix, so the model reads the branch with `git branch --show-current` when it needs it, as pi does. `<env>` names the operating system, the shell (host sessions only), and `Current date: YYYY-MM-DD` frozen when the session was created (and restored on resume) so requests after midnight keep an identical cached prefix; the model reads the live clock with `date` when needed. Loading a deferred tool with `tool_search` adds a tool definition and a `<tools>` line at the top of the request, which invalidates the cached prefix once. This is accepted rather than engineered away. A channel's system prompt is fixed per session kind, and each input carries its own kind: an untagged group message starts with a short marker in the text the model receives instead of changing the section.
 
 ## Usage
 
@@ -172,7 +172,7 @@ Every model request records input, output, cache-read and cache-write tokens and
 - `/usage` shows the session's totals, cache hit rate, the cost and what it would have cost without caching. The cost lines only appear when at least one request had a known price.
 - `/context` shows how the context window is filled: system prompt, tool definitions, memory, the skills index and messages, plus the autocompact buffer, the part of the window above `summaryThreshold`.
 - The footer in interactive mode shows the current context estimate as a percentage of the window.
-- `session.usage` in the SDK returns `{ tokens, percent, needsAction, totals }`.
+- `runtime.sessions.inspect(sessionId)` in the SDK returns `{ usage, context, ... }` with token totals, context percentage, and compaction state.
 - Each request records input, output, cache-read, cache-write tokens and cost in `usage_records` in `$VELA_DIR/vela.db` (or `<agentDir>/vela.db` in `createRuntime({ agentDir })`). `--no-session` keeps the same totals in memory without persisting to disk.
 
 `usage` events carry the same numbers per request. See [SDK](sdk.md#events).

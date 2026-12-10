@@ -27,7 +27,7 @@ const hello: VelaExtension = (vela) => {
 export default hello
 ```
 
-Start `vela` and run `/hello`. During development, load a file directly:
+Start `vela` and run `/hello`. If `vela daemon` is already running, restart it (`vela daemon stop` followed by `vela daemon start` or `vela`) after adding or editing files in `~/.vela/extensions/` so the daemon loads the updated module. During development, load a file directly:
 
 ```bash
 vela -e ./hello.ts
@@ -168,7 +168,7 @@ return new ToolExecutionResult({ source: 'screenshot' }, [
 
 The `.text` property remains the joined text caption. `.content` is present for an array result. Images are resized after `tool_result` hooks and stored inline in session messages; non-vision requests use placeholders without changing the stored images. Oversized captions have a separate text-only `modelTextPath` in tool history; native details remain in `output`. Failed image results keep their error status and images: vision-capable provider requests get an error-text tool result followed by a request-only user image message, because the AI SDK has no multimodal error-output variant.
 
-`ctx.onUpdate(partialResult)` reports partial output while the tool runs. Each call becomes a `tool_execution_update` event (pi's event and field names), so print, JSON and RPC modes see it; updates after the tool returned are ignored. `bash` sends `{ content: [{ type: 'text', text }] }` with the tail of its output.
+`ctx.onUpdate(partialResult)` reports partial output while the tool runs. Each call becomes a `tool_execution_update` event (pi's event and field names), so interactive, print and JSON modes see it; updates after the tool returned are ignored. `bash` sends `{ content: [{ type: 'text', text }] }` with the tail of its output.
 
 Tools are shared by all sessions, and an extension can register and unregister them at any time (the mcp extension does when a server connects or changes its tool list). The session's `tools` selection decides which of its tools the model can call (see [Security](security.md#limit-tools)). See [Tools](tools.md) for the built-in tools.
 
@@ -185,9 +185,9 @@ vela.registerCommand('todo', {
 })
 ```
 
-`session.prompt('/todo buy milk')` runs the handler with `args` set to `buy milk` (the text after the name, trimmed) instead of sending the text to the model. Commands run immediately, even while the session is busy. Names must match `[A-Za-z0-9][\w-]*`; a name already registered by another extension throws.
+`runtime.prompt(sessionId, { text: '/todo buy milk' })` (or `runtime.sessions.runCommand(sessionId, 'todo', 'buy milk')`) runs the handler with `args` set to `buy milk` (the text after the name, trimmed) instead of sending the text to the model. Commands run immediately, even while the session is busy. Names must match `[A-Za-z0-9][\w-]*`; a name already registered by another extension throws.
 
-In interactive mode, Vela's own commands (`/model`, `/extensions`, ...) are checked first, so an extension cannot override them. Extension commands appear in autocomplete. In print mode, `vela -p "/todo buy milk"` runs the command. In RPC mode, send commands with the `prompt` command.
+In interactive mode, Vela's own commands (`/model`, `/extensions`, ...) are checked first, so an extension cannot override them. Extension commands appear in autocomplete. In print mode, `vela -p "/todo buy milk"` runs the command.
 
 ### registerProvider
 
@@ -283,7 +283,7 @@ Some events let a handler change what happens; the rest are notifications.
 | `tool_result` | After a tool runs, before the model sees the result | Return `{ output }` to replace the caption, or `{ content }` to replace text/image blocks |
 | `session_before_tree` | Before `session.navigateTree()` (`/tree`) moves, and before it summarizes the branch being left | Return `{ cancel: true }` to stop it; `{ summary: { summary } }` to supply the branch summary (used when one was asked for, instead of the model call); `{ focus }` or `{ label }` to override the caller's. `event.preparation` has `targetId`, `oldLeafId`, `commonAncestorId`, `entriesToSummarize`, `userWantsSummary`, `focus`, `label`; `event.signal` aborts with the navigation |
 | `session_tree` | After `navigateTree()` moved | `event` has `newLeafId`, `oldLeafId`, `summaryEntry` and `fromExtension`. Handlers are awaited in order |
-| `session_before_fork` | Before `session.fork()` / `clone()` (`/fork`, `/clone`, `--fork`) creates a new session | Return `{ cancel: true }` to stop it. `event` has `entryId` and `position` (`before` or `at`) |
+| `session_before_fork` | Before `runtime.sessions.fork()` / `clone()` (`/fork`, `/clone`, `--fork`) creates a new session | Return `{ cancel: true }` to stop it. `event` has `entryId` and `position` (`before` or `at`) |
 | `session_shutdown` | When a session that has started closes (`session.close()`, `vela.dispose()`, CLI exit); a session never used gets no `session_shutdown` | Release per-session resources. Handlers are awaited in order |
 
 Details:
