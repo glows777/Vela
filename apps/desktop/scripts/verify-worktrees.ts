@@ -4,6 +4,10 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { connectRuntime, stopDaemon, type VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
+import {
+  verifyEarlierScroll,
+  verifyStreamFollow,
+} from './verify-branch-scroll.ts'
 import { verifyBranching } from './verify-branching.ts'
 
 const git = (cwd: string, ...args: string[]) =>
@@ -155,14 +159,42 @@ export async function verifyWorktreeJourney(
   )
   await writeFile(
     join(transport, 'seed.json'),
-    JSON.stringify({ chats: { [chatId]: { name: 'Parallel review' } } }),
+    JSON.stringify({
+      chats: {
+        [chatId]: {
+          name: 'Parallel review',
+          messages: Array.from({ length: 60 }, (_, i) => ({
+            sender: 'Reviewer',
+            text: `Scroll fixture ${i + 1}`,
+          })),
+        },
+      },
+    }),
   )
   await writeFile(
     scenario,
     JSON.stringify({
+      chunkSize: 8,
+      chunkDelayMs: 12,
       responses: [
-        { text: 'Checkout ready.' },
-        { text: 'Alternate reply.' },
+        {
+          text: [
+            'Checkout ready.',
+            ...Array.from(
+              { length: 65 },
+              (_, i) => `Source paragraph ${i + 1}.`,
+            ),
+          ].join('\n\n'),
+        },
+        {
+          text: [
+            ...Array.from(
+              { length: 110 },
+              (_, i) => `Alternate paragraph ${i + 1}.`,
+            ),
+            'Alternate reply.',
+          ].join('\n\n'),
+        },
         { text: 'Thread review ready.' },
       ],
     }),
@@ -188,6 +220,8 @@ export async function verifyWorktreeJourney(
       .getByRole('button', { name: 'Parallel review Lark' })
       .waitFor()
     rt = await connectRuntime({ agentDir, autoStart: false })
+    await sidebar.getByRole('button', { name: 'Parallel review Lark' }).click()
+    await verifyEarlierScroll(page)
     await sidebar.getByRole('button', { name: 'Add workspace' }).click()
     await dialog.getByLabel('Folder path').fill(repo)
     await dialog.getByRole('button', { name: 'Add workspace' }).click()
@@ -221,6 +255,7 @@ export async function verifyWorktreeJourney(
     await pill.click()
     await themes(page, 'd2-worktree-toggle')
     await send(page, 'Message Vela', 'Prepare checkout')
+    await verifyStreamFollow(page)
     await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
     await page
       .locator('[data-role="user"]')

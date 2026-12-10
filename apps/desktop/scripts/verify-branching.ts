@@ -3,12 +3,14 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
+import { verifyShortBranchScroll } from './verify-branch-scroll.ts'
 
 /** Exercise real owner IPC and daemon state while the managed standalone session is visible. */
 export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   const button = (name: string) =>
     page.getByRole('button', { name, exact: true })
   const composer = page.getByRole('textbox', { name: 'Message Vela' })
+  await rt.waitForIdle(id)
   const old = await rt.sessions.tree(id)
   await composer.fill('saved draft')
   await composer.evaluate((field) => {
@@ -35,9 +37,16 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   await edit.fill('Alternate root')
   await edit.press('Enter')
   await page.getByText('Alternate reply.', { exact: true }).waitFor()
-  await button('Previous branch').click()
+  await rt.waitForIdle(id)
+  await button('Previous branch').evaluate((button) =>
+    (button as HTMLButtonElement).click(),
+  )
   await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
   assert.equal(await composer.inputValue(), 'saved draft')
+  await verifyShortBranchScroll(page, async () => {
+    await rt.sessions.setLabel(id, old.leafId!, 'scroll check')
+    await rt.sessions.setLabel(id, old.leafId!, undefined)
+  })
   await button('Remove draft.txt').click()
   await composer.fill('/tree')
   await composer.press('Enter')

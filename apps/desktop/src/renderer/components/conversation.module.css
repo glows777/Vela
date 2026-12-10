@@ -6,8 +6,6 @@
   width: 100%;
   min-height: 0;
   overflow-y: auto;
-  /* Conversation restores the saved offset and handles following new turns. */
-  overflow-anchor: none;
   padding-block: var(--vela-space-2);
 }
 

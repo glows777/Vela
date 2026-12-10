@@ -4,6 +4,10 @@ import type { SessionBranchInfo } from '../../shared/session-branching.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 
+// Keep the action rows at their previous height when a cached transcript remounts.
+// Always revalidate before accepting a mutation.
+const recent = new Map<string, SessionBranchInfo>()
+
 export function useSessionBranches(session: Session, connected: boolean) {
   const id = session.sessionId
   const enabled = session.channel === 'local' && !session.archived && connected
@@ -18,7 +22,12 @@ export function useSessionBranches(session: Session, connected: boolean) {
     if (!enabled) return
     try {
       const info = await vela.branchInfo(id)
-      if (seq === generation.current) setResult({ id, info })
+      if (seq === generation.current) {
+        recent.delete(id)
+        recent.set(id, info)
+        if (recent.size > 12) recent.delete(recent.keys().next().value!)
+        setResult({ id, info })
+      }
     } catch (cause) {
       if (seq === generation.current)
         setResult({ id, error: errorMessage(cause) })
@@ -37,10 +46,12 @@ export function useSessionBranches(session: Session, connected: boolean) {
       window.removeEventListener('vela-branch-changed', change)
     }
   }, [refresh, id, session.updatedAt, session.state])
-  const info = enabled && result?.id === id ? result.info : undefined
+  const verified = enabled && result?.id === id ? result.info : undefined
+  const info =
+    verified ?? (enabled && !result?.error ? recent.get(id) : undefined)
   const blocked =
-    !info ||
-    info.busy ||
+    !verified ||
+    verified.busy ||
     session.state === 'running' ||
     session.state === 'waiting' ||
     session.state === 'queued'
