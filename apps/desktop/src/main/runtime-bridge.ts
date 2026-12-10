@@ -68,7 +68,6 @@ function mapSessionState(
   return 'done'
 }
 
-
 export function toDesktopSession(
   session: SessionRecord,
   ownership: SessionOwnership,
