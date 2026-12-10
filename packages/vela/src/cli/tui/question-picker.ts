@@ -5,6 +5,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
+import type { ExternalQuestion } from '../../runtime/external-question.ts'
 import type { WaitForInput } from '../../runtime/wait-for-input.ts'
 import { selectListTheme, theme } from './theme.ts'
 
@@ -16,13 +17,19 @@ export class QuestionPicker {
   constructor(
     readonly approvalId: string,
     readonly options: NonNullable<WaitForInput['options']>,
+    readonly native: ExternalQuestion['kind'] | undefined,
   ) {
     const items = options.map((option, index) => ({
       value: String(index + 1),
       label: `${index + 1}. ${option.label}${option.recommended ? ' (Recommended)' : ''}`,
     }))
-    items.push({ value: '', label: 'Type another answer…' })
+    if (!this.permission)
+      items.push({ value: '', label: 'Type another answer…' })
     this.list = new SelectList(items, 6, selectListTheme)
+  }
+
+  get permission() {
+    return this.native === 'permission'
   }
 
   render(width: number): string[] {
@@ -45,7 +52,9 @@ export class QuestionPicker {
       theme.fg(
         'dim',
         truncateToWidth(
-          '↑↓ navigate · Enter select · type a number or reply',
+          this.permission
+            ? '↑↓ navigate · Enter select · type a listed number or name'
+            : '↑↓ navigate · Enter select · type a number or reply',
           width,
         ),
       ),

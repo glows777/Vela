@@ -9,8 +9,10 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import {
   answerQuestion,
   externalQuestion,
+  PERMISSION_CHOICE_HINT,
   questionInput,
 } from './external-question.ts'
+import { appendExternalMessageInTx } from './external-transcript.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
@@ -342,6 +344,24 @@ export function resolveRuntimeApproval(
     })
 
     if (answer?.next) {
+      // Intermediate answers open another card without scheduling a driver turn.
+      if (reason)
+        appendExternalMessageInTx(
+          db,
+          {
+            sessionId: row.session_id,
+            runId: row.run_id,
+            onEvent: (payload) =>
+              eventBus.append({
+                sessionId: row.session_id,
+                projectId: sessionRow?.project_id ?? null,
+                runId: row.run_id,
+                payload,
+              }),
+          },
+          `external-answer-${row.id}`,
+          { role: 'user', content: reason },
+        )
       const next = questionInput(answer.next)
       const card = createApprovalRequest(db, eventBus, {
         sessionId: row.session_id,
@@ -538,6 +558,7 @@ export function resolveWaitForInputOnUserReplyInTx(
   input: {
     sessionId: string
     replyText: string
+    rejectPermissionReply?: boolean
     decidedBy?: string
     inboxEventId?: string
   },
@@ -554,10 +575,14 @@ export function resolveWaitForInputOnUserReplyInTx(
   }
   if (pending.some((item) => externalQuestion(item.input))) {
     if (
-      pending.length !== 1 ||
-      externalQuestion(pending[0]!.input)?.kind === 'permission'
-    )
+      pending.some(
+        (item) => externalQuestion(item.input)?.kind === 'permission',
+      )
+    ) {
+      if (input.rejectPermissionReply) throw new Error(PERMISSION_CHOICE_HINT)
       return false
+    }
+    if (pending.length !== 1) return false
     resolveRuntimeApproval(db, eventBus, {
       approvalId: pending[0]!.id,
       decision: 'approved',
