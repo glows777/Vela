@@ -11,6 +11,44 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
+import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
+
+test('hub session_start refuses an external child in a Docker project', async () => {
+  const model = createFauxModel({
+    responses: [
+      fauxToolCall('session_start', {
+        title: 'Worker',
+        brief: 'Run a turn',
+        driver: 'pi',
+      }),
+      fauxText('Done'),
+    ],
+  })
+  const rt = createRuntime({ ephemeral: true, defaultModel: model })
+  try {
+    const project = await rt.projects.create({
+      name: 'Docker guard',
+      cwd: rt.agentDir,
+    })
+    const hub = project.hubSessionId!
+    await rt.projects.update(project.id, {
+      defaultLocation: { environment: 'container', cwd: '/workspace' },
+    })
+    await rt.prompt(hub, { text: 'Start a worker' })
+    await rt.waitForIdle(hub)
+    expect(model.calls.at(-1)?.toolResults).toContainEqual(
+      expect.objectContaining({
+        toolName: 'session_start',
+        output: expect.stringMatching(/pi cannot run in Docker/),
+      }),
+    )
+    const options = { projectId: project.id, includeArchived: true }
+    expect((await rt.sessions.list(options)).map((s) => s.id)).toEqual([hub])
+    expect(await rt.worktrees.list(options)).toEqual([])
+  } finally {
+    await rt.dispose()
+  }
+})
 
 test('an ACP hub delegates over MCP to a pi worker in its own checkout', async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vela-bridge-')))
@@ -70,6 +108,14 @@ test('an ACP hub delegates over MCP to a pi worker in its own checkout', async (
     expect(report.denied.error).toContain('unavailable')
     expect(report.extra.error).toContain('callerSessionId')
     expect(report.foreign.error).toBeTruthy()
+    expect(report.unknown).toEqual({
+      error: expect.stringMatching(/gemini.*cannot run turns.*vela/i),
+    })
+    const options = { projectId: project.id, includeArchived: true }
+    expect((await rt.sessions.list(options)).map((s) => s.id).sort()).toEqual(
+      [hub, report.child.sessionId].sort(),
+    )
+    expect(await rt.worktrees.list(options)).toHaveLength(1)
     const id = report.child.sessionId
     await rt.waitForIdle(id)
     expect(records().filter((r) => r.bridgeError)).toEqual([])

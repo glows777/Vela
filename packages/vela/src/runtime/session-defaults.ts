@@ -5,6 +5,10 @@ function value(config: ProjectRecord['config'], key: string) {
   return typeof field === 'string' ? field.trim() || undefined : undefined
 }
 
+export function threadDriver(config?: ProjectRecord['config']) {
+  return value(config ?? null, 'threadDriver')
+}
+
 export function sessionDefaults(
   input: Partial<
     Pick<
@@ -16,7 +20,7 @@ export function sessionDefaults(
 ) {
   const worker = input.kind === 'work' || input.kind === 'topic'
   const config = worker ? project.config : null
-  const slotDriver = value(config, 'threadDriver') ?? project.defaultDriver
+  const slotDriver = threadDriver(config) ?? project.defaultDriver
   const driver = input.driver ?? slotDriver
   const matchesMain = driver === project.defaultDriver
   const workerValue = (key: string, legacy: string) =>

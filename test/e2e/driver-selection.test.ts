@@ -13,6 +13,64 @@ import { join } from 'node:path'
 import { connectRuntime, createRuntime, loadConfig } from '@glows777/vela'
 import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
 
+test('creation uses the live SDK driver registry for owner and project defaults', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-driver-default-'))
+  writeFileSync(
+    join(dir, 'config.json'),
+    JSON.stringify({ defaultDriver: 'team-runner' }),
+  )
+  const rt = createRuntime({ agentDir: dir })
+  try {
+    const unknown = /team-runner.*cannot run turns.*vela/i
+    await expect(rt.sessions.create()).rejects.toThrow(unknown)
+    await expect(
+      rt.projects.create({ name: 'invalid', hubSessionId: false }),
+    ).rejects.toThrow(unknown)
+    expect(await rt.sessions.list()).toEqual([])
+    expect(await rt.projects.list()).toEqual([])
+
+    rt.registerDriver({
+      name: 'team-runner',
+      capabilities: {
+        approval: false,
+        steer: false,
+        recovery: 'turn',
+        executionEnv: 'self',
+      },
+      async runTurn() {
+        return { status: 'completed' }
+      },
+    })
+    const project = await rt.projects.create({ name: 'registered' })
+    expect(project.defaultDriver).toBe('team-runner')
+    expect((await rt.sessions.get(project.hubSessionId!))?.driver).toBe(
+      'team-runner',
+    )
+    expect((await rt.sessions.create()).driver).toBe('team-runner')
+    const typo = /typo.*cannot run turns.*team-runner/i
+    await expect(
+      rt.sessions.create({ projectId: project.id, driver: 'typo' }),
+    ).rejects.toThrow(typo)
+    await expect(
+      rt.projects.update(project.id, { defaultDriver: 'typo' }),
+    ).rejects.toThrow(typo)
+    expect((await rt.projects.get(project.id))?.defaultDriver).toBe(
+      'team-runner',
+    )
+    await expect(
+      rt.projects.create({
+        name: 'invalid worker',
+        config: { threadDriver: 'typo' },
+      }),
+    ).rejects.toThrow(typo)
+    expect(await rt.projects.list()).toHaveLength(1)
+    expect(await rt.sessions.list()).toHaveLength(2)
+  } finally {
+    await rt.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 for (const mode of ['sdk', 'socket']) {
   test(`${mode} discovers owner drivers and persists selection on new sessions`, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vela-drivers-'))

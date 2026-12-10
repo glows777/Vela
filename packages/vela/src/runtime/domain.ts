@@ -10,7 +10,7 @@ import { externalDriverLocation } from './external-driver-location.ts'
 import { clearPendingBash } from './pending-bash.ts'
 import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
-import { sessionDefaults } from './session-defaults.ts'
+import { sessionDefaults, threadDriver } from './session-defaults.ts'
 import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 export { ChannelBindingStore, type UpsertChannelBindingInput }
@@ -172,7 +172,7 @@ export class ProjectStore {
   constructor(
     private readonly db: VelaDatabase,
     private readonly onScheduleChanged?: () => void,
-    private readonly defaultDriver?: () => string,
+    private readonly resolveDriver = (selected = 'vela') => selected,
   ) {}
 
   create(input: CreateProjectInput): ProjectRecord {
@@ -221,6 +221,8 @@ export class ProjectStore {
         }
       }
 
+      const worker = threadDriver(input.config)
+      if (worker) this.resolveDriver(worker)
       this.db.run(
         `INSERT INTO projects (
            id, name, cwd, data_dir, hub_session_id, default_driver,
@@ -234,7 +236,7 @@ export class ProjectStore {
         !implicit && typeof input.hubSessionId === 'string'
           ? input.hubSessionId
           : null,
-        input.defaultDriver ?? this.defaultDriver?.() ?? 'vela',
+        this.resolveDriver(input.defaultDriver),
         input.defaultLocation ? JSON.stringify(input.defaultLocation) : null,
         input.defaultModel ?? null,
         input.defaultThinkingLevel ?? null,
@@ -261,7 +263,7 @@ export class ProjectStore {
       const project = this.get(id)
       if (!project) return undefined
       return ensureProjectHubInTx(this.db, project, (hubId) => {
-        new SessionStoreControl(this.db).create({
+        new SessionStoreControl(this.db, undefined, this.resolveDriver).create({
           id: hubId,
           projectId: id,
           kind: 'hub',
@@ -300,6 +302,8 @@ export class ProjectStore {
       const existing = this.get(id)
       if (!existing) throw new Error(`Project ${id} not found`)
       const now = new Date().toISOString()
+      const worker = threadDriver(patch.config)
+      if (worker) this.resolveDriver(worker)
       const nextConfigJson =
         patch.config !== undefined
           ? patch.config
@@ -320,7 +324,9 @@ export class ProjectStore {
         patch.hubSessionId !== undefined
           ? patch.hubSessionId
           : existing.hubSessionId,
-        patch.defaultDriver ?? existing.defaultDriver,
+        patch.defaultDriver == null
+          ? existing.defaultDriver
+          : this.resolveDriver(patch.defaultDriver),
         patch.defaultLocation !== undefined
           ? patch.defaultLocation
             ? JSON.stringify(patch.defaultLocation)
@@ -432,17 +438,13 @@ export class SessionStoreControl {
   constructor(
     private readonly db: VelaDatabase,
     private readonly onScheduleChanged?: () => void,
-    private readonly defaultDriver?: () => string,
+    private readonly resolveDriver = (selected = 'vela') => selected,
   ) {}
-
-  ownerDriver() {
-    return this.defaultDriver?.() ?? 'vela'
-  }
 
   defaults(input: CreateSessionInput) {
     if (!input.projectId)
       return {
-        driver: input.driver ?? this.ownerDriver(),
+        driver: this.resolveDriver(input.driver),
         model: input.model ?? null,
         thinkingLevel: input.thinkingLevel ?? null,
         location: input.location ?? null,
@@ -452,7 +454,9 @@ export class SessionStoreControl {
       input.projectId,
     ) as ProjectRow | undefined
     if (!row) throw Error(`Project ${input.projectId} not found`)
-    return sessionDefaults(input, rowToProject(row))
+    const defaults = sessionDefaults(input, rowToProject(row))
+    this.resolveDriver(defaults.driver)
+    return defaults
   }
 
   create(input: CreateSessionInput = {}, worktreeId?: string): SessionRecord {

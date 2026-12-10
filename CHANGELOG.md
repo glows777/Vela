@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - The default prompt describes the session's file and shell capabilities, lists active built-in tools and gives brief guidance for multi-step work. Sessions expose `tool_search` when they have deferred tools to load. [#759](https://github.com/glows777/Vela/issues/759)
 
+### Fixed
+
+- Creating a project or session with an unregistered driver now identifies the invalid name and lists registered drivers. Hub `session_start` reports the error before allocating a worker checkout. [#754](https://github.com/glows777/Vela/issues/754) [#749](https://github.com/glows777/Vela/issues/749)
+
 ## [0.11.0] - 2026-12-10
 
 ### Added

@@ -958,6 +958,42 @@ test.concurrent('-p prints only the final answer to stdout and saves a new sessi
   expect(readSavedSession(dataDir, files[0]!)).toContain('faux replay')
 })
 
+for (const defaultDriver of ['pi', 'gemini']) {
+  test.concurrent(`-p uses the owner default driver ${defaultDriver} at creation`, async () => {
+    const owner = tempDir('vela-cli-driver-')
+    dirs.push(owner)
+    await Bun.write(
+      join(owner.path, 'config.json'),
+      JSON.stringify({
+        defaultDriver,
+        drivers: {
+          pi: {
+            command: process.execPath,
+            args: [
+              join(ROOT, 'test/fixtures/driver-turns.mjs'),
+              'pi',
+              join(owner.path, 'launch.jsonl'),
+            ],
+          },
+        },
+      }),
+    )
+    const result = await cli(['-p', 'hello'], {
+      agentDir: owner.path,
+      model: 'mock',
+    })
+    if (defaultDriver === 'pi') {
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('🌱')
+      expect(sessionFiles(owner.path)).toHaveLength(1)
+    } else {
+      expect(result.code).toBe(1)
+      expect(result.stderr).toMatch(/gemini.*cannot run turns.*vela/i)
+      expect(sessionFiles(owner.path)).toEqual([])
+    }
+  })
+}
+
 test.concurrent('-p executes tools from the scenario in the process working directory', async () => {
   const { stdout, code } = await cli(['-p', 'check notes.txt'], {
     model: `faux:${scenario('read-file')}`,

@@ -205,7 +205,8 @@ export function createRuntime(
       createChild: (input, publish) => worktreeSessions.create(input, publish),
       ensureWorktreeWake: (id) => worktreeSessions.ensureWake(id),
       drivers: options.drivers,
-      defaultDriver: () => defaultDriver,
+      resolveDriver: (selected = defaultDriver) =>
+        driverCatalog.resolve(selected),
       ignoredChannels: options.ignoredChannels,
       onRestartSession: (sid) => closeDriverSession?.(sid),
       trySteerInboxEvent: (sid, inboxEventId, text, images): Promise<boolean> =>

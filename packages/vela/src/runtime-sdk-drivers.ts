@@ -67,6 +67,18 @@ export function createDriverCatalog(
       launcherConfig = config
       cache.clear()
     },
+    resolve(name: string) {
+      if (!engine.getDriver(name)) {
+        const names = Array.from(
+          engine.registeredDrivers(),
+          (driver) => driver.name,
+        )
+        throw Error(
+          `Driver "${name}" cannot run turns in this runtime. Registered drivers: ${names.join(', ')}.`,
+        )
+      }
+      return name
+    },
     list(): DriverInfo[] {
       const list = new Map(discovered.list().map((info) => [info.id, info]))
       for (const driver of engine.registeredDrivers())
