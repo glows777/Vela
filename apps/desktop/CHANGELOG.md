@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop asks for confirmation before the command palette deletes a named standalone session or one with messages, matching the sidebar. [#746](https://github.com/glows777/Vela/issues/746)
 - The Memory editor in Project Settings clears its Saved confirmation after a moment. Opening a local project’s Main Session preserves its configured model and thinking level. [#730](https://github.com/glows777/Vela/issues/730)
 
 ## [0.11.0] - 2026-12-10

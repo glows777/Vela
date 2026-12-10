@@ -28,7 +28,6 @@ import {
   projectTag,
   sessionProjectId,
 } from '../format.ts'
-import { deleteSession } from '../store.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
@@ -172,7 +171,7 @@ export function Sidebar({
   onNewWorkspaceSession,
   onOpenQuickChatsGroup,
   onOpenStandaloneSession,
-  onSessionDeleted,
+  onDeleteSession,
   onOpenWorkspaceSettings,
   onAddWorkspace,
   onUnpinWorkspace,
@@ -209,7 +208,7 @@ export function Sidebar({
   onNewWorkspaceSession: (cwd: string) => void
   onOpenQuickChatsGroup?: () => void
   onOpenStandaloneSession: (session: Session) => void
-  onSessionDeleted?: (sessionId: string) => void
+  onDeleteSession: (session: Session, trigger: HTMLButtonElement) => void
   onOpenWorkspaceSettings?: (cwd: string) => void
   onAddWorkspace: () => void
   onUnpinWorkspace: (cwd: string) => void
@@ -238,10 +237,6 @@ export function Sidebar({
     trigger: HTMLButtonElement
   }>()
   const [renamingSession, setRenamingSession] = useState<Session | undefined>()
-  const [confirmDeleteSession, setConfirmDeleteSession] = useState<{
-    session: Session
-    trigger: HTMLButtonElement
-  }>()
 
   const normalizedActiveWorkspace = activeWorkspaceCwd
     ? normalizeWorkspacePath(activeWorkspaceCwd)
@@ -286,16 +281,7 @@ export function Sidebar({
     if (action === 'open') onOpenStandaloneSession(session)
     else if (action === 'rename') setRenamingSession(session)
     else if (action === 'copy-title') void vela.copyMessageCode(title)
-    else if (action === 'delete') {
-      const isEmptyUnnamed = !session.task?.trim() && session.state === 'done'
-      if (isEmptyUnnamed || session.worktreeId) {
-        void deleteSession(session.sessionId).then((deleted) => {
-          if (deleted) onSessionDeleted?.(session.sessionId)
-        })
-      } else {
-        setConfirmDeleteSession({ session, trigger })
-      }
-    }
+    else if (action === 'delete') onDeleteSession(session, trigger)
   }
 
   const handleProjectContextMenu = async (
@@ -770,21 +756,6 @@ export function Sidebar({
           if (!nextOpen) setRenamingSession(undefined)
         }}
       />
-      {confirmDeleteSession ? (
-        <ConfirmDialog
-          title="Delete session"
-          description={`Delete “${confirmDeleteSession.session.task || 'New session'}”? Its messages will be removed.`}
-          trigger={confirmDeleteSession.trigger}
-          onCancel={() => setConfirmDeleteSession(undefined)}
-          onConfirm={() => {
-            const targetId = confirmDeleteSession.session.sessionId
-            setConfirmDeleteSession(undefined)
-            void deleteSession(targetId).then((deleted) => {
-              if (deleted) onSessionDeleted?.(targetId)
-            })
-          }}
-        />
-      ) : null}
     </aside>
   )
 }
