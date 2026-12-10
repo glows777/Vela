@@ -111,13 +111,19 @@ test('openLocalDesktopProject creates a hub by default and ensureLocalProjectHub
   const legacy = await rt.projects.create({
     name: 'Legacy',
     cwd: legacyDir,
+    defaultModel: 'openai/gpt-5',
+    defaultThinkingLevel: 'high',
   })
   const staleHubId = legacy.hubSessionId!
   await rt.sessions.delete(staleHubId)
   expect(await rt.sessions.get(staleHubId)).toBeUndefined()
 
   const upgraded = await ensureLocalProjectHub(rt, { projectId: legacy.id })
-  expect(upgraded?.hubSessionId).toBe(staleHubId)
+  expect(upgraded).toMatchObject({
+    hubSessionId: staleHubId,
+    defaultModel: 'openai/gpt-5',
+    defaultThinkingLevel: 'high',
+  })
   const upgradedHub = await rt.sessions.get(upgraded!.hubSessionId!)
   expect(upgradedHub?.kind).toBe('hub')
 
