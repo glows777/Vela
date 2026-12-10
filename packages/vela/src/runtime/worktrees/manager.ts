@@ -173,6 +173,14 @@ export class WorktreeManager {
     const canonicalParent = await env.canonicalPath(parent)
     if (!canonicalParent.ok) throw canonicalParent.error
     const requested = options.branch
+    // Cleanup may release an existing branch or delete a proven merged tip.
+    if (requested !== undefined)
+      await this.lifecycle.finishBranchCleanup(
+        env,
+        environment,
+        repoRoot,
+        requested,
+      )
     const existing =
       requested !== undefined &&
       (await localBranchExists(env, repoRoot, requested))
@@ -384,7 +392,15 @@ export class WorktreeManager {
           )
         }
         return { id, path, branch, baseRef: base.baseRef }
-      } catch (cause) {
+      } catch (error) {
+        const cause =
+          !added &&
+          error instanceof Error &&
+          error.message.includes('.vela-trash-')
+            ? Error(
+                `Git could not check out branch ${branch}. Inspect the repository's registered worktrees before retrying.`,
+              )
+            : error
         if (added)
           throw Error(
             `Worktree ${id} was created at ${path} but provisioning failed: ${cause instanceof Error ? cause.message : String(cause)}. Inspect the retained checkout before retrying.`,

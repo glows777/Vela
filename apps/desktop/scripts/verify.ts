@@ -3532,7 +3532,7 @@ const uxPolishJourney = async (page: Page) => {
     .getByRole('button', { name: 'Dismiss command output', exact: true })
     .click()
 
-  // Sidebar right-click Rename… modal & Delete session.
+  // Rename the session before deleting it through the command palette.
   await setNextContextMenuChoice('Rename…')
   await sidebar
     .getByRole('button', { name: 'Attached file check', exact: true })
@@ -3553,20 +3553,75 @@ const uxPolishJourney = async (page: Page) => {
     .getByRole('button', { name: 'Renamed UX Session', exact: true })
     .waitFor()
 
-  await setNextContextMenuChoice('Delete session')
-  await sidebar
-    .getByRole('button', { name: 'Renamed UX Session', exact: true })
-    .click({ button: 'right' })
+  const deleteFromPalette = async (title: string) => {
+    await page.keyboard.press(
+      process.platform === 'darwin' ? 'Meta+k' : 'Control+k',
+    )
+    const palette = page.getByRole('dialog', { name: 'Command palette' })
+    const search = palette.getByRole('combobox', {
+      name: 'Command palette search',
+    })
+    await search.fill('Delete current session')
+    await palette
+      .getByRole('option', {
+        name: `Delete current session ${title}`,
+        exact: true,
+      })
+      .waitFor()
+    await search.press('Enter')
+  }
+  const confirmDelete = page.getByRole('dialog', { name: 'Delete session' })
+  const title = 'Renamed UX Session'
+  await deleteFromPalette(title)
+  await confirmDelete
+    .getByText(`Delete “${title}”? Its messages will be removed.`)
+    .waitFor()
+  await confirmDelete.getByRole('button', { name: 'Cancel' }).click()
+  const transcript = page.getByRole('region', { name: 'Session messages' })
+  await transcript
+    .getByText('Received attachment ok.', { exact: true })
+    .waitFor()
+  await sidebar.getByRole('button', { name: title, exact: true }).waitFor()
+
+  await deleteFromPalette(title)
   await clickThatCloses(
-    page
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Delete session', exact: true }),
+    confirmDelete.getByRole('button', { name: 'Delete session', exact: true }),
     'Delete session',
   )
-  await setNextContextMenuChoice(null)
   await sidebar
-    .getByRole('button', { name: 'Renamed UX Session', exact: true })
+    .getByRole('button', { name: title, exact: true })
     .waitFor({ state: 'detached' })
+  await composer.waitFor()
+
+  // An empty, unnamed session in the same workspace deletes in one step from either entry point.
+  const newSession = sidebar.getByRole('button', {
+    name: 'New session in ux-ws',
+  })
+  const emptyRow = sidebar
+    .getByTitle('New session', { exact: true })
+    .and(sidebar.locator('[aria-current="page"]'))
+  for (const entry of ['sidebar', 'palette']) {
+    await newSession.click()
+    await emptyRow.waitFor()
+    if (entry === 'sidebar') {
+      await setNextContextMenuChoice('Delete session')
+      await emptyRow.click({ button: 'right' })
+    } else {
+      await deleteFromPalette('New session')
+    }
+    await composer.waitFor()
+    await page.waitForFunction(
+      async (cwd) =>
+        !(await window.vela.sessions('local', 'quick')).some(
+          (session) => (session.workspaceCwd ?? session.location?.cwd) === cwd,
+        ),
+      uxWs,
+    )
+    await setNextContextMenuChoice(null)
+  }
+  checks.push(
+    'Palette deletion keeps the named session and its reply on Cancel, deletes on confirmation, and matches sidebar deletion for an empty unnamed session.',
+  )
 
   // Clean up pinned ux-ws before restartJourney.
   await page
@@ -3577,7 +3632,7 @@ const uxPolishJourney = async (page: Page) => {
   await unpinDlg.waitFor({ state: 'hidden' })
 
   checks.push(
-    'Standalone 2-col chat, collapsible sidebar + merged header switcher, Composer attachments/slash commands/model-thinking, and sidebar Rename modal + Delete session work end to end.',
+    'Standalone 2-col chat, collapsible sidebar + merged header switcher, Composer attachments/slash commands/model-thinking, and sidebar Rename modal work end to end.',
   )
 }
 

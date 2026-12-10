@@ -13,40 +13,97 @@ import { tempDir } from '../../../../../test/support/vela.ts'
 import { connectRuntime } from '../../../src/daemon/client.ts'
 import { startDaemonServer } from '../../../src/daemon/server.ts'
 
-for (const mode of ['local', 'socket'] as const)
-  test(`${mode} worktrees support creation, focused status and the full checkout lifecycle`, async () => {
-    const dir = tempDir('vela-rpc-')
-    const root = realpathSync(dir.path)
-    const repo = join(root, 'repo')
-    mkdirSync(repo)
-    const owner = join(root, 'owner')
-    mkdirSync(owner)
-    writeFileSync(
-      join(owner, 'config.json'),
-      JSON.stringify({ worktreeBasePath: join(root, 'trees') }),
-    )
-    execFileSync('git', ['init', '-q', '-b', 'main', repo])
-    execFileSync('git', [
-      '-C',
-      repo,
-      '-c',
-      'user.name=Fixture',
-      '-c',
-      'user.email=fixture@example.invalid',
-      'commit',
-      '--allow-empty',
-      '-qm',
-      'initial',
-    ])
-    const server = await startDaemonServer({
-      agentDir: owner,
-      registerSignalHandlers: false,
-      enableLark: false,
-      enableWebhooks: false,
+async function withWorktrees(
+  mode: 'local' | 'socket',
+  run: (fixture: {
+    rt: Awaited<ReturnType<typeof connectRuntime>>
+    root: string
+    repo: string
+    owner: string
+  }) => Promise<void>,
+) {
+  const dir = tempDir('vela-rpc-')
+  const root = realpathSync(dir.path)
+  const repo = join(root, 'repo')
+  mkdirSync(repo)
+  const owner = join(root, 'owner')
+  mkdirSync(owner)
+  writeFileSync(
+    join(owner, 'config.json'),
+    JSON.stringify({ worktreeBasePath: join(root, 'trees') }),
+  )
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+  execFileSync('git', [
+    '-C',
+    repo,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'initial',
+  ])
+  const server = await startDaemonServer({
+    agentDir: owner,
+    registerSignalHandlers: false,
+    enableLark: false,
+    enableWebhooks: false,
+  })
+  const remote = await connectRuntime({ agentDir: owner })
+  const rt = mode === 'local' ? server.runtime : remote
+  try {
+    await run({ rt, root, repo, owner })
+  } finally {
+    await remote.dispose()
+    await server.close()
+    dir.cleanup()
+  }
+}
+
+for (const mode of ['local', 'socket'] as const) {
+  test(`${mode} can immediately reuse an archived branch`, async () => {
+    await withWorktrees(mode, async ({ rt, root, repo }) => {
+      const project = await rt.projects.create({ name: 'repo', cwd: repo })
+      const input = { projectId: project.id, branch: 'topic' }
+      // Private files are rechecked during background cleanup of the archived checkout.
+      writeFileSync(join(repo, '.git/info/exclude'), 'private/\n')
+      writeFileSync(join(repo, '.worktreeinclude'), 'private/\n')
+      mkdirSync(join(repo, 'private'))
+      for (let i = 0; i < 32; i++)
+        writeFileSync(join(repo, 'private', String(i)), 'local')
+      let checkout = await rt.worktrees.create(input)
+      for (let i = 0; i < 5; i++) {
+        const archived = await rt.worktrees.archive(checkout.id)
+        expect(archived.status).toBe('archived')
+        checkout = await rt.worktrees.create(input)
+        expect(checkout.id).not.toBe(archived.id)
+        expect(checkout).toMatchObject({
+          status: 'active',
+          currentBranch: 'topic',
+        })
+      }
+      // Simulate a registered checkout that this owner has no removal intent for.
+      const held = join(root, '.vela-trash-held')
+      execFileSync('git', [
+        '-C',
+        repo,
+        'worktree',
+        'add',
+        '-q',
+        '-b',
+        'held',
+        held,
+      ])
+      const conflict = rt.worktrees.create({ ...input, branch: 'held' })
+      await expect(conflict).rejects.toThrow('check out branch held')
+      await expect(conflict).rejects.not.toThrow('.vela-trash-')
     })
-    const remote = await connectRuntime({ agentDir: owner })
-    const rt = mode === 'local' ? server.runtime : remote
-    try {
+  }, 30000)
+
+  test(`${mode} worktrees support creation, focused status and the full checkout lifecycle`, async () => {
+    await withWorktrees(mode, async ({ rt, root, repo, owner }) => {
       const project = await rt.projects.create({ name: 'repo', cwd: repo })
       const blank = await rt.sessions.create({
         kind: 'work',
@@ -195,14 +252,20 @@ for (const mode of ['local', 'socket'] as const)
       expect((await rt.sessions.get(child.id))?.archived).toBe(true)
       const restored = await rt.worktrees.restore(managed)
       expect((await rt.sessions.get(child.id))?.worktreeId).toBe(restored.id)
-      writeFileSync(join(restored.path, 'dirty'), 'keep')
+      await rt.worktrees.archive(restored.id)
+      const reopened = await rt.sessions.setArchived(child.id, false)
+      expect(reopened.archived).toBe(false)
+      expect(reopened.worktreeId).not.toBe(restored.id)
+      const active = (await rt.worktrees.get(reopened.worktreeId!))!
+      expect(active.branch).toBe(restored.branch)
+      writeFileSync(join(active.path, 'dirty'), 'keep')
       await expect(
-        rt.worktrees.remove(restored.id, {
+        rt.worktrees.remove(active.id, {
           force: 'true' as unknown as boolean,
         }),
       ).rejects.toThrow()
-      expect(existsSync(restored.path)).toBe(true)
-      await rt.worktrees.remove(restored.id, { force: true })
+      expect(existsSync(active.path)).toBe(true)
+      await rt.worktrees.remove(active.id, { force: true })
       expect(await rt.sessions.get(child.id)).toMatchObject({
         archived: true,
         worktreeId: null,
@@ -216,9 +279,6 @@ for (const mode of ['local', 'socket'] as const)
             protocolVersion: 6,
           }),
         ).rejects.toThrow('expected 6, got 7')
-    } finally {
-      await remote.dispose()
-      await server.close()
-      dir.cleanup()
-    }
+    })
   }, 20000)
+}
