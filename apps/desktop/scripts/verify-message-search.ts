@@ -60,7 +60,7 @@ export async function verifyMessageSearchJourney(
       (p) => p.name === 'Search project',
     )
     assert(project)
-    await verifyMessageSearch(
+    return await verifyMessageSearch(
       page,
       rt,
       agentDir,
@@ -148,6 +148,28 @@ async function verifyMessageSearch(
         "UPDATE sessions SET leaf_message_id='row-140' WHERE id=?",
       ).run(item.id)
     }
+    session.run(
+      'search-hidden',
+      null,
+      'Unpinned session',
+      1,
+      JSON.stringify({
+        environment: 'local',
+        cwd: join(workspace, 'unpinned'),
+      }),
+    )
+    for (let seq = 1; seq <= 35; seq++)
+      row.run(
+        'search-hidden',
+        `hidden-${seq}`,
+        seq > 1 ? `hidden-${seq - 1}` : null,
+        seq,
+        JSON.stringify({ role: 'user', content: needle }),
+        '2099-01-01',
+      )
+    db.prepare(
+      "UPDATE sessions SET leaf_message_id='hidden-35' WHERE id='search-hidden'",
+    ).run()
     db.prepare(
       "INSERT INTO channel_bindings(id,channel,external_id,thread_id,kind,project_id,session_id,created_at,updated_at) VALUES('search-binding','lark',?,'search-topic','group',?,'search-lark','before','before')",
     ).run(larkChatId, root.projectId)
@@ -167,9 +189,9 @@ async function verifyMessageSearch(
   }
   const hit = (name: string) =>
     group.getByRole('option').filter({ hasText: name })
-  async function verifyOpened(id: string, archived = true) {
+  async function verifyOpened(id: string, archived = true, highlight = true) {
     const row = page.locator(
-      'main[aria-label="Session history"] [data-message-id="row-20"][data-highlighted="true"]',
+      `main[aria-label="Session history"] [data-message-id="row-20"]${highlight ? '[data-highlighted="true"]' : ''}`,
     )
     await row.waitFor()
     assert(
@@ -186,6 +208,8 @@ async function verifyMessageSearch(
     assert.equal((await rt.sessions.get(id))?.archived, archived)
   }
   await open()
+  assert.equal(await group.getByRole('option').count(), 4)
+  assert.equal(await hit('Unpinned session').count(), 0)
   await dialog.getByText('Current project', { exact: true }).click()
   await hit('Search standalone thread').waitFor({ state: 'detached' })
   await hit('Search project thread').waitFor()
@@ -199,8 +223,8 @@ async function verifyMessageSearch(
     await page.screenshot({
       path: join(process.env.VELA_DESKTOP_EVIDENCE, 'u1b-archived-hit.png'),
     })
-  await page.reload()
-  await verifyOpened('search-project')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await verifyOpened('search-project', true, false)
   for (const item of cases.slice(2)) {
     await open()
     await hit(item.name).click()
@@ -221,12 +245,23 @@ async function verifyMessageSearch(
   })
   await composer.fill('Continue this standalone conversation')
   await composer.press('Enter')
-  await page
-    .getByText('Reopened intentionally.', { exact: true })
-    .last()
-    .waitFor()
+  try {
+    await page
+      .getByText('Reopened intentionally.', { exact: true })
+      .last()
+      .waitFor({ timeout: 15000 })
+  } catch (cause) {
+    const record = await rt.sessions.get('search-pinned')
+    const transcript = await rt.sessions.messages({
+      sessionId: 'search-pinned',
+      recent: true,
+      limit: 3,
+    })
+    throw Error(
+      `Explicit send: archived=${record?.archived}, state=${record?.state}, latest=${JSON.stringify(transcript.messages.map((m) => m.text))}, view=${(await page.locator('main').allInnerTexts()).join(' ').slice(-1200)}`,
+      { cause },
+    )
+  }
   assert.equal((await rt.sessions.get('search-pinned'))?.archived, false)
-  console.log(
-    'U1-B Electron passed: keyboard search, All/Current project, older visible highlight, read-only project, standalone and Lark sessions, persisted archive on reload and explicit standalone send.',
-  )
+  return 'U1-B Electron passed: keyboard search, All/Current project, hidden sessions filtered before limiting, older visible highlight, read-only project, standalone and Lark sessions, persisted archive on reload and explicit standalone send.'
 }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { DesktopBridge, Project } from '../../shared/bridge.ts'
+import type { DesktopBridge, Project, Session } from '../../shared/bridge.ts'
 import type { MessageTarget } from '../../shared/message-search.ts'
 import { Composer } from '../components/composer.tsx'
 import { MessageView } from '../components/message.tsx'
@@ -18,7 +18,11 @@ export function MessageSearchSession({
 }: {
   target: MessageTarget
   projects: readonly Project[]
-  onContinue: (projectId: string | null, sessionId: string) => void
+  onContinue: (
+    projectId: string | null,
+    sessionId: string,
+    resolved: Session,
+  ) => void
 }) {
   const [page, setPage] = useState<SearchWindow>()
   const [error, setError] = useState('')
@@ -99,7 +103,7 @@ export function MessageSearchSession({
                 setError,
                 { attachments },
               )
-              if (sent) onContinue(target.projectId, session.sessionId)
+              if (sent) onContinue(target.projectId, session.sessionId, session)
               return sent
             }}
           />

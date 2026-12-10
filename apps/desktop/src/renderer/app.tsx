@@ -294,9 +294,9 @@ export function App() {
   )
 
   const openSession = useCallback(
-    (projectId: string | null, sessionId: string) => {
+    (projectId: string | null, sessionId: string, resolved?: Session) => {
       if (!projectId) {
-        const session = snapshot.sessions[sessionId]
+        const session = snapshot.sessions[sessionId] ?? resolved
         const target = session
           ? standaloneWorkspaceFor(session)
           : { preserveNoWorkspace: false }

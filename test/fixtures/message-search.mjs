@@ -186,6 +186,28 @@ try {
   assert.throws(
     () =>
       listRuntimeSessionMessages(db, {
+        sessionId: 'other',
+        aroundMessageId: 'reply',
+      }),
+    /no longer/,
+  )
+  assert.equal(search('  ').length, 0)
+  assert.throws(() => search('reply', { limit: 0 }), /positive integer/)
+  assert.deepEqual(ids('public', { sessionIds: [] }), [])
+  assert.throws(
+    () =>
+      db.transaction(() => {
+        db.run("UPDATE sessions SET leaf_message_id='abandoned' WHERE id='s'")
+        assert.deepEqual(ids('old edit'), ['abandoned'])
+        throw Error('rollback the branch change')
+      }),
+    /rollback the branch change/,
+  )
+  assert.deepEqual(ids('old edit'), [])
+  assert.deepEqual(ids('Public reply'), ['reply'])
+  assert.throws(
+    () =>
+      listRuntimeSessionMessages(db, {
         sessionId: 's',
         aroundMessageId: 'root',
         recent: true,
