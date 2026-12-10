@@ -2,6 +2,10 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { DriverInboxItem, DriverTurnRequest } from '../runtime/driver.ts'
 import type { BlobStore } from '../runtime/index.ts'
 import type { MemoryStore } from '../runtime/memory/index.ts'
+import {
+  withTurnText,
+  worktreePrefix,
+} from '../shared/managed-worktree-message.ts'
 import type { ImageContent, UserContentPart } from '../shared/messages.ts'
 
 import type { ExecutionEnv } from './execution/types.ts'
@@ -569,6 +573,15 @@ export async function prepareRuntimeTurnMessages(options: {
       : { hasHumanText: false }
   }
 
+  const worktree = db.get<{
+    worktreeId: string
+    cwd: string
+    branch: string
+    status: string
+  }>(
+    `SELECT w.id AS worktreeId,w.path AS cwd,w.branch,w.status FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=?`,
+    request.sessionId,
+  )
   const lines: string[] = []
   const humanLines: string[] = []
   const imageParts: ImageContent[] = []
@@ -648,7 +661,20 @@ export async function prepareRuntimeTurnMessages(options: {
       }
     }
     if (line) lines.push(line)
-    if (formatted.humanText) humanLines.push(formatted.humanText)
+    if (
+      worktree &&
+      (item.source === 'user' ||
+        (item.source === 'channel' &&
+          !item.passive &&
+          item.payload.type !== 'session_forward'))
+    ) {
+      const raw =
+        (item.source === 'user' || item.payload.preformatted === true) &&
+        typeof item.payload.rawText === 'string'
+          ? item.payload.rawText
+          : item.payload.text
+      humanLines.push(String(raw ?? ''))
+    } else if (formatted.humanText) humanLines.push(formatted.humanText)
   }
   if (lines.length === 0 && imageParts.length === 0) {
     return onlyWaitForInput
@@ -656,23 +682,14 @@ export async function prepareRuntimeTurnMessages(options: {
       : { hasHumanText: false }
   }
 
-  const worktree = db.get<{
-    worktreeId: string
-    cwd: string
-    branch: string
-    status: string
-  }>(
-    `SELECT w.id AS worktreeId,w.path AS cwd,w.branch,w.status FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=?`,
-    request.sessionId,
-  )
+  const dreamHumanText = humanLines.join('\n\n')
+  const inputText = lines.join('\n\n')
+  let combinedText = inputText
   if (worktree) {
     const metadata = await options.worktreeMetadata?.(worktree.worktreeId)
-    lines.unshift(
-      `[Managed worktree] ${JSON.stringify({ ...worktree, ...(metadata && { head: metadata.head, currentBranch: metadata.currentBranch }) })}`,
-    )
+    const header = `${worktreePrefix}${JSON.stringify({ ...worktree, ...(metadata && { head: metadata.head, currentBranch: metadata.currentBranch }) })}`
+    combinedText = inputText ? `${header}\n\n${inputText}` : header
   }
-  const dreamHumanText = humanLines.join('\n\n')
-  const combinedText = lines.join('\n\n')
   const rawUserMsg: ModelMessage =
     imageParts.length > 0
       ? {
@@ -689,11 +706,16 @@ export async function prepareRuntimeTurnMessages(options: {
           content: combinedText,
         }
   const userMsg = await normalizeUserMessage(rawUserMsg)
+  const visibleMsg = worktree
+    ? withTurnText(userMsg, humanLines.length ? dreamHumanText : inputText)
+    : userMsg
   let userEntryId: string | undefined
   store.runInTransaction(() => {
-    const entry = store.appendMessage(userMsg, {
+    const entry = store.appendMessage(visibleMsg, {
       runId: request.runId,
+      contextMessage: userMsg,
       details: {
+        ...(worktree ? { managedWorktreeModelText: combinedText } : {}),
         ...(dreamHumanText ? { dreamHumanText } : {}),
         inboxEventIds: usableInputs.map((i) => i.id),
         ...(clientMessageIds.length > 0 ? { clientMessageIds } : {}),
@@ -705,7 +727,7 @@ export async function prepareRuntimeTurnMessages(options: {
       type: 'message_committed',
       runId: request.runId,
       messageId: entry.id,
-      message: userMsg,
+      message: visibleMsg,
     })
   })
   messages.push(userMsg)
