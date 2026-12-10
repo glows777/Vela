@@ -3,6 +3,11 @@
   justify-content: flex-end;
 }
 
+.user[data-actions] {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
 .appPost {
   display: flex;
   flex-direction: column;

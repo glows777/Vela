@@ -1,12 +1,5 @@
 import { ArrowLeft, ExternalLink, Pencil, Trash2 } from 'lucide-react'
-import {
-  Fragment,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   Project,
   Session,
@@ -461,10 +454,12 @@ export function SessionView({
           )
         ) : (
           messages.map((message) => (
-            <Fragment key={message.id}>
-              <MessageView message={message} group={lark} />
-              {branching.row(message.id)}
-            </Fragment>
+            <MessageView
+              key={message.id}
+              message={message}
+              group={lark}
+              actions={branching.row(message.id)}
+            />
           ))
         )}
         {afterMessages}
