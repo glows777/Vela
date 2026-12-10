@@ -3,6 +3,7 @@ import {
   ProjectSettingsDialog,
   type ProjectSettingsTab,
 } from '../project/project-settings.tsx'
+import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { UndoBar } from '../ui/undo-bar.tsx'
 import { AddWorkspaceDialog } from './add-workspace.tsx'
 import { CommandPalette } from './command-palette.tsx'
@@ -11,6 +12,11 @@ import { NewProjectDialog } from './new-project.tsx'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
 import { normalizeWorkspacePath } from './workspace-groups.ts'
 import { WorkspaceSettingsDialog } from './workspace-settings.tsx'
+
+export type SessionDeleteTarget = {
+  session: Session
+  trigger?: HTMLButtonElement
+}
 
 export function AppDialogs({
   paletteOpen,
@@ -34,6 +40,9 @@ export function AppDialogs({
   onRemoveProject,
   renamingSession,
   onCloseRenameSession,
+  deleteTarget,
+  onCloseDeleteSession,
+  onConfirmDeleteSession,
 }: {
   paletteOpen: boolean
   paletteItems: CommandPaletteItem[]
@@ -60,6 +69,9 @@ export function AppDialogs({
   onRemoveProject: (projectId: string) => Promise<void>
   renamingSession?: Session
   onCloseRenameSession: () => void
+  deleteTarget?: SessionDeleteTarget
+  onCloseDeleteSession: () => void
+  onConfirmDeleteSession: (sessionId: string) => void
 }) {
   return (
     <>
@@ -121,6 +133,18 @@ export function AppDialogs({
           if (!nextOpen) onCloseRenameSession()
         }}
       />
+      {deleteTarget ? (
+        <ConfirmDialog
+          title="Delete session"
+          description={`Delete “${deleteTarget.session.task || 'New session'}”? Its messages will be removed.`}
+          trigger={deleteTarget.trigger}
+          onCancel={onCloseDeleteSession}
+          onConfirm={() => {
+            onCloseDeleteSession()
+            onConfirmDeleteSession(deleteTarget.session.sessionId)
+          }}
+        />
+      ) : null}
       <UndoBar />
     </>
   )

@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+export const PERMISSION_CHOICE_HINT =
+  'Choose a listed permission option by name or number.'
+
 const choice = z.object({ id: z.string(), label: z.string() })
 const field = z.object({
   key: z.string(),

@@ -94,7 +94,7 @@ export async function elicit(
       type: p.type,
       question: [
         req.message,
-        p.title ?? key,
+        p.title,
         p.description,
         p.type === 'array' &&
           `Enter a JSON list of choices: ${options?.map((o) => o.id).join(', ')}`,

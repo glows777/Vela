@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop asks for confirmation before the command palette deletes a named standalone session or one with messages, matching the sidebar. [#746](https://github.com/glows777/Vela/issues/746)
+
 ## [0.11.0] - 2026-12-10
 
 - Git workspace sessions can opt into a worktree on first send. Thread rows and headers show the branch, pending changes and linked PR. Resolve and Delete show checkout risks, including modified private files. [#727](https://github.com/glows777/Vela/issues/727)

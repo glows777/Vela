@@ -39,6 +39,13 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       expect((await rt.sessions.get(id))?.state).toBe('waiting_human')
       const [card] = await rt.approvals.list(id)
       expect(card?.summary).toContain('Choose')
+      if (driver === 'claude-code') {
+        // A prompt can reach the daemon before the CLI has rendered its picker.
+        await expect(rt.prompt(id, { text: 'please allow' })).rejects.toThrow(
+          'Choose a listed permission option',
+        )
+        expect(await rt.approvals.list(id)).toEqual([card!])
+      }
       await rt.approvals.resolve({
         approvalId: card!.id,
         decision: 'approved',
@@ -89,6 +96,17 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         })
         const [quantity] = await rt.approvals.list(id)
         expect(quantity?.summary).toContain('Quantity')
+        const fieldAnswers = async () =>
+          (await rt.sessions.messages({ sessionId: id })).messages
+            .filter(
+              (message) =>
+                message.runId === choice!.runId && message.role === 'user',
+            )
+            .map((message) => message.text)
+        expect(await fieldAnswers()).toEqual([
+          'native decision two fields',
+          'other',
+        ])
         await expect(
           rt.approvals.resolve({
             approvalId: quantity!.id,
@@ -103,6 +121,11 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
           .split('\n')
           .map((l) => JSON.parse(l))
           .filter((r) => r.decision)
+        expect(await fieldAnswers()).toEqual([
+          'native decision two fields',
+          'other',
+          '3',
+        ])
         expect(answers.at(-1)?.decision).toEqual({
           action: 'accept',
           content: { choice: 'other', quantity: 3 },
