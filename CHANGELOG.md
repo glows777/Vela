@@ -11,6 +11,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- The interactive CLI accepts `/compact` again once post-turn compaction finishes or is interrupted with Esc. [#776](https://github.com/glows777/Vela/issues/776)
 - The CLI keeps native permissions open when a reply does not match a listed option. Codex forms omit internal field names from headings and retain each answered field when a session resumes. [#752](https://github.com/glows777/Vela/issues/752)
 - SDK and daemon clients can create a checkout on the same branch immediately after archiving its previous checkout. [#744](https://github.com/glows777/Vela/issues/744)
 - Creating a project or session with an unregistered driver now identifies the invalid name and lists registered drivers. Hub `session_start` reports the error before allocating a worker checkout. [#754](https://github.com/glows777/Vela/issues/754) [#749](https://github.com/glows777/Vela/issues/749)

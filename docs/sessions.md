@@ -117,6 +117,8 @@ The summary request uses the same model and system prompt as the main request. I
 
 ### Manual compaction
 
+In the interactive CLI, press Esc to interrupt automatic compaction after an answer. Once the session is idle, you can retry with `/compact`.
+
 `/compact [focus]` in interactive mode and `runtime.sessions.compact(sessionId, focus)` in the SDK summarize now, whatever the thresholds. `focus` tells the summary what to preserve. It emits `compaction_start` / `compaction_end` with `reason: 'manual'`. It can't run while the session is running. When the conversation fits within the recent-token keep budget (`canSummarize` is false, e.g. only the initial message), it fails with `Nothing to compact (session too small)`.
 
 ### Turning automatic compaction off

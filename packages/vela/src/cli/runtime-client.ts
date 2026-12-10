@@ -191,9 +191,20 @@ export class CliSessionClient {
       ) {
         this.displayedQuestion = undefined
       }
-      if (event.type === 'run_started' || event.type === 'run_finished') {
+      // A completed run can still be busy compacting its context.
+      const postTurnCompaction =
+        (event.type === 'compaction_started' ||
+          event.type === 'compaction_finished' ||
+          event.type === 'compaction_failed') &&
+        event.reason === 'threshold'
+      if (
+        event.type === 'run_started' ||
+        event.type === 'run_finished' ||
+        postTurnCompaction
+      ) {
         this.runRevision++
-        this._isRunning = event.type === 'run_started'
+        this._isRunning =
+          event.type === 'run_started' || event.type === 'compaction_started'
       }
     })
   }
