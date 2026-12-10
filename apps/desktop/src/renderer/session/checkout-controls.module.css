@@ -1,6 +1,8 @@
 .badge {
-  display: inline-block;
-  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   max-width: 100%;
   padding: 1px 6px;
   border: 1px solid var(--vela-line);
@@ -8,7 +10,14 @@
   color: var(--vela-muted);
   font-size: 11px;
   white-space: nowrap;
+}
+.badgeBranch {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+}
+.badgeMeta {
+  flex: none;
 }
 .preview {
   display: grid;

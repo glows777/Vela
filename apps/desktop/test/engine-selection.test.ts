@@ -52,6 +52,17 @@ test('a cross-engine handoff carries recent transcript text into a new thread wi
       driver: 'codex',
       model: 'test-model',
     })
+    const used = await rt.sessions.create({
+      projectId: project.id,
+      kind: 'work',
+      driver: 'codex',
+      model: 'test-model',
+      externalSessionId: 'native-used',
+    })
+    await expect(
+      applySessionEngine(rt, used.id, { driver: 'codex' }, false),
+    ).rejects.toThrow('specific model')
+    expect((await rt.sessions.get(used.id))?.model).toBe('test-model')
     expect(inputs).toHaveLength(1)
     expect(inputs[0]).toContain(id)
     expect(inputs[0]).toContain('Final detail.')

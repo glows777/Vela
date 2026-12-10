@@ -53,7 +53,7 @@
   padding: 10px;
   border: 1px solid var(--vela-line);
   border-radius: 10px;
-  background: var(--vela-popover-bg);
+  background: var(--vela-paper);
   color: var(--vela-ink);
   box-shadow: var(--vela-popover-shadow);
   overflow: auto;

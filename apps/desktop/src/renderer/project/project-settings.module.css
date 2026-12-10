@@ -241,11 +241,10 @@
 }
 
 .rowSub {
-  overflow: hidden;
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .mono {
