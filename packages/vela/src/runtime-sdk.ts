@@ -238,6 +238,7 @@ export function createRuntime(
     const {
       sessions: worktreeSessions,
       prompt: worktreePrompt,
+      diff,
       worktrees,
       removeProject,
     }: ReturnType<
@@ -501,6 +502,7 @@ export function createRuntime(
         delete: async (provider) => registrations.delete(provider),
       },
       sessions: {
+        diff,
         list: async (opts) => engine.sessions.list(opts),
         listSummaries: async (opts) =>
           listSessionSummariesFromDb(db, opts?.includeArchived ?? false, opts),

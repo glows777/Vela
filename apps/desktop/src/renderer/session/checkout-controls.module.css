@@ -1,4 +1,8 @@
 .badge {
+  cursor: default;
+  -webkit-app-region: no-drag;
+  background: transparent;
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -10,6 +14,10 @@
   color: var(--vela-muted);
   font-size: 11px;
   white-space: nowrap;
+}
+.badge:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
 }
 .badgeBranch {
   min-width: 0;

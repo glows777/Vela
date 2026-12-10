@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Inspector shows Git changes, line counts and selectable unified diffs. Clicking a checkout badge in a project thread opens its conversation and changes side by side. [#773](https://github.com/glows777/Vela/issues/773)
+
 ### Fixed
 
 - The Memory editor in Project Settings clears its Saved confirmation after a moment. Opening a local project’s Main Session preserves its configured model and thinking level. [#730](https://github.com/glows777/Vela/issues/730)

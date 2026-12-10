@@ -157,7 +157,12 @@ export async function verifyWorktreeJourney(
   )
   await writeFile(
     scenario,
-    JSON.stringify({ responses: [{ text: 'Checkout ready.' }] }),
+    JSON.stringify({
+      responses: [
+        { text: 'Checkout ready.' },
+        { text: 'Thread review ready.' },
+      ],
+    }),
   )
   const app = await launch({
     VELA_DIR: agentDir,
@@ -193,6 +198,19 @@ export async function verifyWorktreeJourney(
       .waitFor()
     await button('Close dialog').click()
     await button('New session in Atlas').click()
+    const inspector = page.getByRole('complementary', { name: 'Inspector' })
+    const patch = inspector.getByLabel('File diff').locator('pre')
+    await writeFile(join(repo, 'standalone.txt'), 'standalone review\n')
+    await page.keyboard.press(
+      process.platform === 'darwin' ? 'Meta+i' : 'Control+i',
+    )
+    await inspector.getByRole('tab', { name: 'Changes', exact: true }).click()
+    await inspector
+      .getByRole('button', { name: /standalone.txt.*\+1.*−0/ })
+      .click()
+    await patch.getByText('+standalone review', { exact: false }).waitFor()
+    assert.equal(await inspector.getByLabel('Diff scope').count(), 0)
+    await button('Close inspector').click()
     const pill = button('⎇ Worktree')
     await pill.click()
     await pill.click()
@@ -216,6 +234,14 @@ export async function verifyWorktreeJourney(
       async () => (await rt!.worktrees.list({ projectId: null }))[0],
     )
     assert.equal(tree.workspaceCwd, repo)
+    await writeFile(join(tree.path, 'checkout.txt'), 'workspace checkout\n')
+    await page.getByRole('button', { name: /^Show changes for/ }).click()
+    await patch.getByText('+workspace checkout', { exact: false }).waitFor()
+    assert.equal(
+      await inspector.getByLabel('Diff scope').inputValue(),
+      'branch',
+    )
+    await button('Close inspector').click()
     await button('Engine and model').click()
     const picker = page.getByRole('dialog', { name: 'Engine and model' })
     await picker.getByRole('listbox', { name: 'Thinking level' }).waitFor()
@@ -298,8 +324,44 @@ export async function verifyWorktreeJourney(
     })
     assert.equal(prVisible, true)
     await themes(page, 'd2-thread-detail')
+    const threadMessage = `Review checkout ${local.branch}`
+    const threadComposer = panel.getByRole('textbox', {
+      name: 'Message Vela',
+      exact: true,
+    })
+    await threadComposer.fill(threadMessage)
+    await threadComposer.press('Enter')
+    await panel.getByText(threadMessage, { exact: true }).waitFor()
+    await panel
+      .getByText('Thread review ready.', { exact: true })
+      .last()
+      .waitFor()
+    await panel.getByRole('button', { name: /^Show changes for/ }).click()
+    await panel.waitFor({ state: 'hidden' })
+    await page
+      .getByLabel('Session messages')
+      .getByText(threadMessage, { exact: true })
+      .waitFor()
+    await inspector.getByRole('button', { name: /review.txt.*\+1.*−0/ }).click()
+    await patch.getByText('+draft', { exact: false }).waitFor()
+    assert.equal(
+      await patch
+        .locator('code')
+        .evaluate((el) => getComputedStyle(el).userSelect),
+      'text',
+    )
+    await themes(page, 'u1a-thread-changes')
+    await button('Close inspector').click()
+    await page.getByRole('button', { name: /^Show changes for/ }).click()
+    await patch.getByText('+draft', { exact: false }).waitFor()
+    await button('Close inspector').click()
+    await button('Main session').click()
     await panel.getByRole('button', { name: 'Back to threads' }).click()
-    const row = panel.getByRole('button').filter({ hasText: local.branch })
+    const row = panel
+      .getByRole('listitem')
+      .filter({ hasText: local.branch })
+      .getByRole('button')
+      .first()
     await row.waitFor()
     await themes(page, 'd2-thread-list')
     await row.click()

@@ -24,7 +24,10 @@ import {
   setDesktopSessionModel,
   setDesktopSessionThinkingLevel,
 } from './runtime-session-actions.ts'
-import { requireLocalSession } from './runtime-session-scope.ts'
+import {
+  requireLocalSession,
+  resolveMessageSource,
+} from './runtime-session-scope.ts'
 import { previewSessionCheckout } from './session-worktree.ts'
 
 type RuntimeMemoryEntry = Awaited<
@@ -52,6 +55,7 @@ export type OwnerRequest = Extract<
       | 'inspectSession'
       | 'compactSession'
       | 'previewWorktree'
+      | 'sessionDiff'
       | 'listDrivers'
       | 'driverModels'
       | 'applySessionEngine'
@@ -85,6 +89,7 @@ export function isOwnerRequestMethod(method: Request['method']): boolean {
     case 'inspectSession':
     case 'compactSession':
     case 'previewWorktree':
+    case 'sessionDiff':
     case 'listDrivers':
     case 'driverModels':
     case 'applySessionEngine':
@@ -276,6 +281,9 @@ export async function handleDesktopOwnerRequest(
   revealFile: (resolvedPath: string) => void,
 ): Promise<unknown> {
   switch (request.method) {
+    case 'sessionDiff':
+      await resolveMessageSource(rt, request.sessionId)
+      return rt.sessions.diff(request.sessionId, request.options)
     case 'previewWorktree':
       return previewSessionCheckout(rt, request.sessionId)
     case 'listMemory': {

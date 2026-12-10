@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -21,6 +22,7 @@ async function withWorktrees(
     repo: string
     owner: string
   }) => Promise<void>,
+  sharedDirectories: string[] = [],
 ) {
   const dir = tempDir('vela-rpc-')
   const root = realpathSync(dir.path)
@@ -30,7 +32,10 @@ async function withWorktrees(
   mkdirSync(owner)
   writeFileSync(
     join(owner, 'config.json'),
-    JSON.stringify({ worktreeBasePath: join(root, 'trees') }),
+    JSON.stringify({
+      worktreeBasePath: join(root, 'trees'),
+      sharedDirectories,
+    }),
   )
   execFileSync('git', ['init', '-q', '-b', 'main', repo])
   execFileSync('git', [
@@ -63,6 +68,131 @@ async function withWorktrees(
 }
 
 for (const mode of ['local', 'socket'] as const) {
+  test(`${mode} reads net branch and working diffs with bounded selected patches`, async () => {
+    await withWorktrees(
+      mode,
+      async ({ rt, repo }) => {
+        const git = (cwd: string, ...args: string[]) =>
+          execFileSync('git', [
+            '-C',
+            cwd,
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            ...args,
+          ])
+        writeFileSync(join(repo, 'edit'), 'base\n')
+        git(repo, 'add', 'edit')
+        git(repo, 'commit', '-qm', 'tracked base')
+        writeFileSync(join(repo, '.git/info/exclude'), 'node_modules/\n')
+        mkdirSync(join(repo, 'node_modules'))
+        const location = { environment: 'local', cwd: repo }
+        const plain = await rt.sessions.create({ location })
+        await expect(
+          rt.sessions.diff(plain.id, { scope: 'branch' }),
+        ).rejects.toThrow('managed worktree')
+        const project = await rt.projects.create({ name: 'diff', cwd: repo })
+        const child = await rt.sessions.create({
+          projectId: project.id,
+          kind: 'work',
+        })
+        const cwd = child.location!.cwd
+        const diff = (scope: 'working' | 'branch', path?: string) =>
+          rt.sessions.diff(child.id, { scope, path })
+        writeFileSync(join(repo, 'upstream'), 'only on main\n')
+        git(repo, 'add', 'upstream')
+        git(repo, 'commit', '-qm', 'advance main')
+        writeFileSync(join(cwd, 'edit'), 'committed\n')
+        git(cwd, 'commit', '-qam', 'branch change')
+        writeFileSync(join(cwd, 'edit'), 'staged\n')
+        git(cwd, 'add', 'edit')
+        writeFileSync(join(cwd, 'edit'), 'working\n')
+        const odd = ':(glob)odd\tfile\nname'
+        writeFileSync(join(cwd, odd), 'draft\n')
+        writeFileSync(join(cwd, 'binary'), Buffer.from([0, 255, 10]))
+        writeFileSync(join(cwd, 'lines'), 'x\n'.repeat(1500))
+        writeFileSync(join(cwd, 'bytes'), '文'.repeat(30000))
+        writeFileSync(join(cwd, '.gitignore'), 'ignored\n')
+        writeFileSync(join(cwd, 'ignored'), 'local')
+        const files = (await diff('branch')).files
+        expect(files.map((f) => f.path).sort()).toEqual(
+          ['.gitignore', odd, 'binary', 'bytes', 'edit', 'lines'].sort(),
+        )
+        expect(files.find((f) => f.path === 'edit')).toMatchObject({
+          additions: 1,
+          deletions: 1,
+          untracked: false,
+        })
+        expect((await diff('branch', 'edit')).patch?.text).toContain(
+          '-base\n+working',
+        )
+        expect((await diff('working', 'edit')).patch?.text).toContain(
+          '-committed\n+working',
+        )
+        expect((await diff('branch', odd)).patch?.text).toContain('+draft')
+        expect((await diff('working', 'binary')).patch).toMatchObject({
+          binary: true,
+          text: '',
+        })
+        const lines = (await diff('working', 'lines')).patch!
+        expect(lines.truncated).toBe(true)
+        expect(lines.text.trimEnd().split('\n')).toHaveLength(1000)
+        const bytes = (await diff('working', 'bytes')).patch!
+        expect(bytes.truncated).toBe(true)
+        expect(Buffer.byteLength(bytes.text)).toBeLessThanOrEqual(65536)
+        expect(bytes.text).not.toContain('\uFFFD')
+        unlinkSync(join(cwd, 'node_modules'))
+        symlinkSync(join(repo, 'edit'), join(cwd, 'node_modules'))
+        expect((await diff('working', 'node_modules')).patch?.text).toContain(
+          repo,
+        )
+        await expect(diff('working', '../edit')).rejects.toThrow(
+          'repository-relative',
+        )
+        writeFileSync(join(repo, 'untracked'), 'standalone\n')
+        expect(
+          (
+            await rt.sessions.diff(plain.id, {
+              scope: 'working',
+              path: 'untracked',
+            })
+          ).patch?.text,
+        ).toContain('+standalone')
+        git(repo, 'rm', '--cached', 'edit')
+        writeFileSync(join(repo, 'edit'), 'replacement\n')
+        const replaced = await rt.sessions.diff(plain.id, {
+          scope: 'working',
+          path: 'edit',
+        })
+        expect(replaced.files).toHaveLength(1)
+        expect(replaced.patch?.text).toContain('-base\n+replacement')
+        const unborn = join(repo, 'new-repo')
+        mkdirSync(unborn)
+        git(unborn, 'init', '-qb', 'main')
+        writeFileSync(join(unborn, 'first'), 'staged\n')
+        git(unborn, 'add', 'first')
+        const fresh = await rt.sessions.create({
+          location: { ...location, cwd: unborn },
+        })
+        expect(
+          (
+            await rt.sessions.diff(fresh.id, {
+              scope: 'working',
+              path: 'first',
+            })
+          ).patch?.text,
+        ).toContain('+staged')
+        writeFileSync(join(cwd, 'edit'), Buffer.from([0, 42]))
+        expect((await diff('branch', 'edit')).patch).toMatchObject({
+          binary: true,
+          text: '',
+        })
+      },
+      ['node_modules'],
+    )
+  }, 60000)
+
   test(`${mode} can immediately reuse an archived branch`, async () => {
     await withWorktrees(mode, async ({ rt, root, repo }) => {
       const project = await rt.projects.create({ name: 'repo', cwd: repo })
@@ -276,9 +406,9 @@ for (const mode of ['local', 'socket'] as const) {
           connectRuntime({
             agentDir: owner,
             autoStart: false,
-            protocolVersion: 6,
+            protocolVersion: 7,
           }),
-        ).rejects.toThrow('expected 6, got 7')
+        ).rejects.toThrow('expected 7, got 8')
     })
   }, 20000)
 }

@@ -1,6 +1,7 @@
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import { WorktreeSessions } from './runtime/worktrees/sessions.ts'
+import { sessionDiffControl } from './runtime-sdk-session-diff.ts'
 import type { RuntimePromptInput } from './runtime-sdk-types.ts'
 import { worktreeControl } from './runtime-sdk-worktrees.ts'
 import type { ExecutionLocation } from './shared/execution.ts'
@@ -46,6 +47,7 @@ export function createWorktreeSessionControl(
   )
   return {
     sessions,
+    diff: sessionDiffControl(engine, resolveEnv),
     async prompt(
       id: string,
       { worktree = false, ...input }: RuntimePromptInput,

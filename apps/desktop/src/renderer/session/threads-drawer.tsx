@@ -242,12 +242,15 @@ export function ThreadsDrawer({
     const when = formatShortTime(thread.updatedAt)
     const metaId = `${drawerId}-${thread.sessionId}`
     return (
-      <li key={thread.sessionId}>
+      <li
+        key={thread.sessionId}
+        className={
+          isResolved ? `${styles.row} ${styles.rowResolved}` : styles.row
+        }
+      >
         <button
           type="button"
-          className={
-            isResolved ? `${styles.row} ${styles.rowResolved}` : styles.row
-          }
+          className={styles.rowOpen}
           aria-describedby={metaId}
           aria-current={
             thread.sessionId === activeThread?.sessionId ? 'true' : undefined
@@ -269,17 +272,17 @@ export function ThreadsDrawer({
               aria-hidden="true"
             />
           </span>
-          <span id={metaId} className={styles.rowMeta}>
-            <span>{isResolved ? 'Resolved' : stateWord[thread.state]}</span>
-            <CheckoutBadge session={thread} />
-            {when ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{when}</span>
-              </>
-            ) : null}
-          </span>
         </button>
+        <span id={metaId} className={styles.rowMeta}>
+          <span>{isResolved ? 'Resolved' : stateWord[thread.state]}</span>
+          <CheckoutBadge session={thread} />
+          {when ? (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{when}</span>
+            </>
+          ) : null}
+        </span>
       </li>
     )
   }

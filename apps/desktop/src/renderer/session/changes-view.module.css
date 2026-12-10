@@ -1,0 +1,105 @@
+.changes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--vela-space-2);
+  padding: var(--vela-space-3);
+  overflow: auto;
+  font-size: var(--vela-text-xs);
+}
+.changes button,
+.tools select {
+  border: 0;
+  border-radius: var(--vela-radius-control);
+  background: transparent;
+  color: var(--vela-ink);
+  font: inherit;
+  cursor: default;
+}
+.tools,
+.files button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+}
+.tabs {
+  margin: 10px 12px 0;
+}
+.tabs button {
+  flex: 1;
+  justify-content: center;
+}
+.content[data-state="active"] {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  margin-top: 0;
+}
+.tools select {
+  padding: 4px;
+  background: var(--vela-group-bg);
+}
+.tools button {
+  display: grid;
+  place-items: center;
+  padding: 5px;
+}
+.files {
+  flex: none;
+  max-height: 32%;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.files button {
+  width: 100%;
+  padding: 6px;
+  text-align: left;
+}
+.changes button:hover,
+.files button[aria-pressed="true"] {
+  background: var(--vela-menu-hover);
+}
+.path {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stats {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.stats span:first-child {
+  color: var(--vela-teal);
+}
+.stats span:last-child {
+  color: var(--vela-accent-ink);
+}
+.detail {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--vela-line);
+  padding-top: 8px;
+}
+.fileName {
+  overflow-wrap: anywhere;
+}
+.patch {
+  overflow: auto;
+  min-height: 0;
+  padding: 8px;
+  background: var(--vela-white);
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-control);
+}
+.patch,
+.patch code {
+  user-select: text;
+  cursor: text;
+  font: 12px / 1.5 var(--vela-family-mono);
+}

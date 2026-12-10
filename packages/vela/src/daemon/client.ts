@@ -439,6 +439,8 @@ function createSocketRuntimeClient(
         rpc('sessions.fork', { sessionId, entryId, options: opts }),
       clone: (sessionId, opts) =>
         rpc('sessions.clone', { sessionId, options: opts }),
+      diff: (sessionId, options) =>
+        rpc('sessions.diff', { sessionId, options }),
       inspect: (sessionId, opts) =>
         rpc('sessions.inspect', { sessionId, options: opts }),
       execBash: (sessionId, command, opts) =>

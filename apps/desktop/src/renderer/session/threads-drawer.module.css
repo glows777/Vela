@@ -253,6 +253,7 @@
 }
 
 .row {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -271,7 +272,24 @@
   background: var(--vela-menu-hover);
 }
 
-.row[aria-current="true"] {
+.rowOpen {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: default;
+  text-align: inherit;
+}
+.rowOpen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.rowMeta button {
+  position: relative;
+}
+.row:has(.rowOpen[aria-current="true"]) {
   background: var(--vela-surface-active);
 }
 

@@ -95,6 +95,8 @@ export type {
 
 import type {
   CreateWorktreeInput,
+  SessionDiff,
+  SessionDiffOptions,
   WorktreeRecord,
   WorktreeStatus,
 } from './runtime/worktrees/types.ts'
@@ -339,6 +341,7 @@ export interface VelaRuntime {
       sessionId?: string
       selectedText?: string
     }>
+    diff(sessionId: string, options: SessionDiffOptions): Promise<SessionDiff>
     inspect(
       sessionId: string,
       options?: { previewPrompt?: boolean; includeEntries?: boolean },

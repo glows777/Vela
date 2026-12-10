@@ -1,6 +1,13 @@
 import { X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type {
   Project,
   Session,
@@ -14,6 +21,10 @@ import type { Snapshot } from '../store.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
+import changesStyles from './changes-view.module.css'
+import { ChangesView } from './changes-view.tsx'
+import { InspectorNavigation } from './inspector-navigation.ts'
 import styles from './session-inspector.module.css'
 
 function formatTokenShort(value: number): string {
@@ -46,6 +57,8 @@ export function SessionInspector({
   onOpenProjectSettings?: (projectId: string) => void
   onBackToMain?: () => void
 }) {
+  const navigation = useContext(InspectorNavigation)
+  const tab = navigation?.tab ?? 'Overview'
   const reduced = useReducedMotion() ?? false
   const [info, setInfo] = useState<SessionInspectionSummary | undefined>()
   const [loading, setLoading] = useState(true)
@@ -88,10 +101,10 @@ export function SessionInspector({
       setInfo(undefined)
       setCompactNote('')
     }
-    if (refreshSignal) {
+    if (refreshSignal && tab === 'Overview' && session.channel === 'local') {
       void refresh()
     }
-  }, [refresh, session.sessionId, refreshSignal])
+  }, [refresh, session.sessionId, session.channel, refreshSignal, tab])
 
   const todos = useMemo(
     () =>
@@ -140,170 +153,207 @@ export function SessionInspector({
     : 0
 
   return (
-    <motion.aside
-      className={styles.inspector}
-      aria-label="Inspector"
-      initial={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
-      animate={{ opacity: 1, x: 0 }}
-      exit={{ opacity: 0 }}
-      transition={
-        reduced
-          ? { duration: 0 }
-          : {
-              duration: velaMotion.duration.quick,
-              ease: [...velaMotion.ease.out],
-            }
+    <Tabs
+      asChild
+      value={tab}
+      onValueChange={(value) =>
+        navigation?.select(value === 'Changes' ? 'Changes' : 'Overview')
       }
     >
-      <header className={styles.head}>
-        <h2 className={styles.title}>Inspector</h2>
-        <button
-          type="button"
-          className={styles.closeBtn}
-          aria-label="Close inspector"
-          onClick={onClose}
-        >
-          <X size={15} aria-hidden="true" />
-        </button>
-      </header>
+      <motion.aside
+        className={styles.inspector}
+        aria-label="Inspector"
+        initial={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
+        animate={{ opacity: 1, x: 0 }}
+        exit={{ opacity: 0 }}
+        transition={
+          reduced
+            ? { duration: 0 }
+            : {
+                duration: velaMotion.duration.quick,
+                ease: [...velaMotion.ease.out],
+              }
+        }
+      >
+        <header className={styles.head}>
+          <h2 className={styles.title}>Inspector</h2>
+          <button
+            type="button"
+            className={styles.closeBtn}
+            aria-label="Close inspector"
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </header>
 
-      <div className={styles.scroll}>
-        {error ? (
-          <p className={styles.error} role="alert">
-            {error}
-          </p>
-        ) : null}
-
-        <section className={styles.section} aria-label="Context window">
-          <div className={styles.secHead}>
-            <span className={styles.secTitle}>Context Window</span>
-            <span className={styles.secMetric}>
-              {info
-                ? `${formatTokenShort(info.usage.tokens)} / ${formatTokenShort(info.usage.contextWindow)}`
-                : loading
-                  ? 'Loading…'
-                  : '—'}
-            </span>
-          </div>
-          <div className={styles.barTrack} aria-hidden="true">
-            <div className={styles.barFill} style={{ width: `${pct}%` }} />
-          </div>
-          <div className={styles.actionRow}>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={compacting || !info}
-              onClick={() => void handleCompact()}
-            >
-              {compacting ? 'Compacting…' : 'Compact now'}
-            </Button>
-            {compactNote ? (
-              <span className={styles.notice}>{compactNote}</span>
-            ) : null}
-          </div>
-        </section>
-
-        {todos !== null && todos.length > 0 ? (
-          <section className={styles.section} aria-label="Session tasks">
-            <TodoCard items={todos} compact />
-          </section>
-        ) : null}
-
-        <section className={styles.section} aria-label="Session and boundary">
-          <span className={styles.secTitle}>Session &amp; Boundary</span>
-          <div className={styles.card}>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Model</span>
-              <span className={`${styles.v} ${styles.mono}`}>
-                {info?.modelLabel ?? 'Default'}
-              </span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Thinking</span>
-              <span className={styles.v}>{info?.thinkingLevel ?? '—'}</span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Environment</span>
-              <span className={styles.v}>{envLabel}</span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Path</span>
-              <span className={`${styles.v} ${styles.mono}`} title={info?.cwd}>
-                {info?.cwd ? shortHomePath(info.cwd, homeDir) : '—'}
-              </span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Skills</span>
-              <span className={styles.v}>
-                {info
-                  ? info.skills.length > 0
-                    ? info.skills.map((s) => s.name).join(', ')
-                    : 'none'
-                  : '—'}
-              </span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Tools</span>
-              <span className={styles.v}>
-                {info ? `${info.activeTools.length} active` : '—'}
-              </span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Running jobs</span>
-              <span className={styles.v}>
-                {info ? String(info.runningJobs.length) : '—'}
-              </span>
-            </div>
-            <div className={styles.kvRow}>
-              <span className={styles.k}>Cost</span>
-              <span className={`${styles.v} ${styles.mono}`}>
-                {info ? `$${info.usage.costTotal.toFixed(4)}` : '—'}
-              </span>
-            </div>
-          </div>
-        </section>
-
-        {(workspaceCwd && onOpenWorkspaceSettings) ||
-        (project && onOpenProjectSettings) ||
-        (inFullViewThread && onBackToMain) ? (
-          <section className={styles.section} aria-label="Quick actions">
-            <span className={styles.secTitle}>Actions</span>
-            <div className={styles.actionList}>
-              {inFullViewThread && onBackToMain ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={onBackToMain}
-                >
-                  Back to Main session
-                </Button>
+        <TabsList className={changesStyles.tabs} aria-label="Inspector view">
+          <TabsTrigger value="Overview">Overview</TabsTrigger>
+          <TabsTrigger value="Changes">Changes</TabsTrigger>
+        </TabsList>
+        <TabsContent value="Changes" className={changesStyles.content}>
+          <ChangesView
+            key={`${session.sessionId}:${session.worktreeId ?? ''}`}
+            session={session}
+          />
+        </TabsContent>
+        <TabsContent value="Overview" className={changesStyles.content}>
+          {session.channel === 'lark' ? (
+            <p className={styles.scroll}>
+              Session overview is available for local sessions.
+            </p>
+          ) : (
+            <div className={styles.scroll}>
+              {error ? (
+                <p className={styles.error} role="alert">
+                  {error}
+                </p>
               ) : null}
-              {project && onOpenProjectSettings ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onOpenProjectSettings(project.id)}
-                >
-                  Project Settings…
-                </Button>
+
+              <section className={styles.section} aria-label="Context window">
+                <div className={styles.secHead}>
+                  <span className={styles.secTitle}>Context Window</span>
+                  <span className={styles.secMetric}>
+                    {info
+                      ? `${formatTokenShort(info.usage.tokens)} / ${formatTokenShort(info.usage.contextWindow)}`
+                      : loading
+                        ? 'Loading…'
+                        : '—'}
+                  </span>
+                </div>
+                <div className={styles.barTrack} aria-hidden="true">
+                  <div
+                    className={styles.barFill}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className={styles.actionRow}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={compacting || !info}
+                    onClick={() => void handleCompact()}
+                  >
+                    {compacting ? 'Compacting…' : 'Compact now'}
+                  </Button>
+                  {compactNote ? (
+                    <span className={styles.notice}>{compactNote}</span>
+                  ) : null}
+                </div>
+              </section>
+
+              {todos !== null && todos.length > 0 ? (
+                <section className={styles.section} aria-label="Session tasks">
+                  <TodoCard items={todos} compact />
+                </section>
               ) : null}
-              {workspaceCwd && onOpenWorkspaceSettings ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => onOpenWorkspaceSettings(workspaceCwd)}
-                >
-                  Workspace Settings…
-                </Button>
+
+              <section
+                className={styles.section}
+                aria-label="Session and boundary"
+              >
+                <span className={styles.secTitle}>Session &amp; Boundary</span>
+                <div className={styles.card}>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Model</span>
+                    <span className={`${styles.v} ${styles.mono}`}>
+                      {info?.modelLabel ?? 'Default'}
+                    </span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Thinking</span>
+                    <span className={styles.v}>
+                      {info?.thinkingLevel ?? '—'}
+                    </span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Environment</span>
+                    <span className={styles.v}>{envLabel}</span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Path</span>
+                    <span
+                      className={`${styles.v} ${styles.mono}`}
+                      title={info?.cwd}
+                    >
+                      {info?.cwd ? shortHomePath(info.cwd, homeDir) : '—'}
+                    </span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Skills</span>
+                    <span className={styles.v}>
+                      {info
+                        ? info.skills.length > 0
+                          ? info.skills.map((s) => s.name).join(', ')
+                          : 'none'
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Tools</span>
+                    <span className={styles.v}>
+                      {info ? `${info.activeTools.length} active` : '—'}
+                    </span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Running jobs</span>
+                    <span className={styles.v}>
+                      {info ? String(info.runningJobs.length) : '—'}
+                    </span>
+                  </div>
+                  <div className={styles.kvRow}>
+                    <span className={styles.k}>Cost</span>
+                    <span className={`${styles.v} ${styles.mono}`}>
+                      {info ? `$${info.usage.costTotal.toFixed(4)}` : '—'}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              {(workspaceCwd && onOpenWorkspaceSettings) ||
+              (project && onOpenProjectSettings) ||
+              (inFullViewThread && onBackToMain) ? (
+                <section className={styles.section} aria-label="Quick actions">
+                  <span className={styles.secTitle}>Actions</span>
+                  <div className={styles.actionList}>
+                    {inFullViewThread && onBackToMain ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={onBackToMain}
+                      >
+                        Back to Main session
+                      </Button>
+                    ) : null}
+                    {project && onOpenProjectSettings ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onOpenProjectSettings(project.id)}
+                      >
+                        Project Settings…
+                      </Button>
+                    ) : null}
+                    {workspaceCwd && onOpenWorkspaceSettings ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onOpenWorkspaceSettings(workspaceCwd)}
+                      >
+                        Workspace Settings…
+                      </Button>
+                    ) : null}
+                  </div>
+                </section>
               ) : null}
             </div>
-          </section>
-        ) : null}
-      </div>
-    </motion.aside>
+          )}
+        </TabsContent>
+      </motion.aside>
+    </Tabs>
   )
 }
