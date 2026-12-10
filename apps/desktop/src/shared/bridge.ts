@@ -5,7 +5,7 @@ import type {
   EngineChoice,
   EngineModels,
 } from './engine.ts'
-import type { DesktopMessageHit, MessageTarget } from './message-search.ts'
+import type * as MessageSearch from './message-search.ts'
 import type {
   AppInfo,
   ComposerAttachment,
@@ -490,12 +490,11 @@ export type ContextMenuItem =
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
 export interface DesktopBridge {
-  searchMessages(input: {
-    query: string
-    projectId?: string
-  }): Promise<DesktopMessageHit[]>
+  searchMessages(
+    input: MessageSearch.MessageSearchInput,
+  ): Promise<MessageSearch.DesktopMessageHit[]>
   openMessage(
-    input: MessageTarget,
+    input: MessageSearch.MessageTarget,
   ): Promise<{ session: Session; messages: Message[] }>
   channels(): Promise<{ name: string; description: string }[]>
   /** Vela's configuration, without the contents of config.json or auth.json. */
@@ -704,11 +703,7 @@ export type Request =
       runId: string
     }
   | { method: 'discoverLarkGroup' | 'confirmLarkGroup' | 'cancelLarkSetup' }
-  | {
-      method: 'searchMessages'
-      input: Parameters<DesktopBridge['searchMessages']>[0]
-    }
-  | { method: 'openMessage'; input: MessageTarget }
+  | MessageSearch.MessageSearchRequest
   | { method: 'projects' }
   | {
       method: 'openProject'

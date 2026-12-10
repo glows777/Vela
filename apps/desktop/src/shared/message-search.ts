@@ -10,3 +10,9 @@ export type DesktopMessageHit = MessageTarget & {
   archived: boolean
   snippet: string
 }
+
+export type MessageSearchInput = { query: string; projectId?: string }
+
+export type MessageSearchRequest =
+  | { method: 'searchMessages'; input: MessageSearchInput }
+  | { method: 'openMessage'; input: MessageTarget }
