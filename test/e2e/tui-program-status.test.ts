@@ -267,18 +267,15 @@ test.skipIf(process.platform === 'win32')(
       registerSignalHandlers: false,
     }
     const first = await startDaemonServer(options)
-    const pane = launch([
-      '--session',
-      'restart-draft',
-      '--thinking',
-      'low',
-      '--tools',
-      'read',
-    ])
-    await pane.waitFor('mock/mock-model')
+    const pane = launch(
+      ['--session', 'restart-draft', '--thinking', 'low', '--tools', 'read'],
+      `faux:${resolve(import.meta.dir, '../fixtures/scenarios/read-file.json')}`,
+    )
+    await pane.waitFor('faux/faux')
     pane.write('/thinking high\r')
-    await pane.waitFor('mock/mock-model · high')
-    pane.write('read a.txt')
+    await pane.waitFor('faux/faux · high')
+    pane.write('read notes.txt')
+    await pane.waitFor('read notes.txt')
     await first.close()
     await pane.waitFor('Disconnected from Vela daemon')
     pane.write('\r')
@@ -286,7 +283,7 @@ test.skipIf(process.platform === 'win32')(
     try {
       await pane.waitFor('Reconnected to Vela daemon')
       const restored = await second.runtime.sessions.inspect('restart-draft')
-      expect(restored.modelInfo?.id).toBe('mock-model')
+      expect(restored.modelInfo?.id).toBe('faux')
       expect(restored.thinkingLevel).toBe('high')
       expect(restored.activeTools).toEqual(['read'])
       expect(
@@ -296,6 +293,14 @@ test.skipIf(process.platform === 'win32')(
       ).toHaveLength(0)
       pane.write('\r')
       await pane.waitFor('read 1 file')
+      const history = await second.runtime.sessions.messages({
+        sessionId: 'restart-draft',
+      })
+      expect(
+        history.messages
+          .filter((message) => message.role === 'user')
+          .map((message) => message.text),
+      ).toEqual(['read notes.txt'])
     } finally {
       await second.close()
     }
