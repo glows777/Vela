@@ -62,6 +62,7 @@ export async function changedPaths(
     await git(
       env,
       checkout,
+      '--no-optional-locks',
       'status',
       '--porcelain=v1',
       '-z',
