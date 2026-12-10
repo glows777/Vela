@@ -1,5 +1,6 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
 import type { ImageContent } from '../../driver/index.ts'
+import { PERMISSION_CHOICE_HINT } from '../../runtime/external-question.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import type { createCliDispatcher } from '../dispatcher.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
@@ -64,7 +65,14 @@ export async function submitInteractiveInput(
   host.editorAddHistory(text)
   host.editorSetText('')
 
-  if (
+  // Commands still work during a permission wait. An unknown command must not
+  // fall through to the prompt path, even if another client closes the card.
+  const permissionCommand =
+    (session.draftQuestion?.question?.permission ||
+      session.displayedQuestion?.permission) &&
+    (text.startsWith('/') || text.startsWith('!'))
+  if (permissionCommand) session.draftQuestion = undefined
+  else if (
     !images?.length &&
     (await submitQuestionChoice(
       session,
@@ -234,6 +242,20 @@ export async function submitInteractiveInput(
       host.updateBorder()
       return
     }
+  }
+
+  if (permissionCommand) {
+    try {
+      if (
+        text.startsWith('/') &&
+        (await host.runtime.sessions.runCommand(session.id, text)).handled
+      )
+        return
+      host.addNotice(PERMISSION_CHOICE_HINT, 'warning')
+    } catch (error) {
+      host.addNotice(host.describeError(error), 'error')
+    }
+    return
   }
 
   const cmdName = text.startsWith('/')

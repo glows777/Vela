@@ -653,6 +653,7 @@ export class SessionStore {
       stopReason?: 'aborted' | 'error'
       details?: Record<string, unknown>
       producedBy?: string
+      contextMessage?: ModelMessage
     } = {},
   ): SessionMessageEntry {
     const entry = this.append<SessionMessageEntry>(
@@ -669,7 +670,8 @@ export class SessionStore {
       },
       extra,
     )
-    if (!extra.stopReason) this.ids.set(message, entry.id)
+    if (!extra.stopReason)
+      this.ids.set(extra.contextMessage ?? message, entry.id)
     if (entry.producedBy) this.producers.set(message, entry.producedBy)
     return entry
   }
