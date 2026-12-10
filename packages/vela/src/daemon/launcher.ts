@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -26,10 +27,11 @@ import {
   isPidAlive,
   probeDaemonHello,
   probeReachableDaemon,
-  readLogTail,
   readOwnerRecord,
   readPidRecord,
+  readStartupLog,
   rpcOnce,
+  STARTUP_FAILURE,
   sleep,
 } from './probe.ts'
 import {
@@ -335,6 +337,7 @@ export async function ensureDaemonRunning(
   }
 
   const release = await acquireLock(paths.lockPath, timeoutMs)
+  let logFd: number | undefined
   try {
     let secondEndpoint = await probeReachableDaemon(
       paths,
@@ -463,7 +466,8 @@ export async function ensureDaemonRunning(
     removeStaleSocketFile(paths.socketPath)
     mkdirSync(paths.agentDir, { recursive: true, mode: 0o700 })
     ensurePrivateSocketDir(paths.socketPath)
-    const logFd = openSync(paths.logPath, 'a', 0o600)
+    logFd = openSync(paths.logPath, 'a+', 0o600)
+    const logStart = fstatSync(logFd).size
     const { command, args } = options.daemonCommand
       ? {
           command: options.daemonCommand.command,
@@ -496,7 +500,6 @@ export async function ensureDaemonRunning(
     child.on('exit', (code, signal) => {
       childExited = { code, signal }
     })
-    closeSync(logFd)
     child.unref()
 
     const deadline = Date.now() + timeoutMs
@@ -522,14 +525,22 @@ export async function ensureDaemonRunning(
         `Failed to spawn Vela daemon (${command}): ${spawnError.message}`,
       )
     }
-    const tail = readLogTail(paths.logPath)
+    const output = readStartupLog(logFd, logStart)
+    if (childExited) {
+      const lines = output.split('\n')
+      const fatal = lines.findLastIndex((line) =>
+        line.startsWith(STARTUP_FAILURE),
+      )
+      if (fatal !== -1) throw new Error(lines.slice(fatal).join('\n'))
+    }
     const reason = childExited
       ? `exited with code ${childExited.code ?? childExited.signal}`
       : `did not become ready within ${timeoutMs}ms`
     throw new Error(
-      `Vela daemon ${reason} (socket: ${paths.socketPath})${tail ? `\n${tail}` : ''}`,
+      `Vela daemon ${reason} (socket: ${paths.socketPath})${output ? `\n${output}` : ''}`,
     )
   } finally {
+    if (logFd !== undefined) closeSync(logFd)
     release()
   }
 }

@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Daemon startup identifies an incompatible CLI and database schema and shows how to recover. Vela backs up an existing database before applying schema migrations. Source runs stop before migrating the default release database. [#745](https://github.com/glows777/Vela/issues/745)
+
 ### Changed
 
 - The default prompt describes the session's file and shell capabilities, lists active built-in tools and gives brief guidance for multi-step work. Sessions expose `tool_search` when they have deferred tools to load. [#759](https://github.com/glows777/Vela/issues/759)

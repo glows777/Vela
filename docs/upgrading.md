@@ -1,5 +1,13 @@
 # Upgrading Vela
 
+## Database backups and recovery
+
+Before a writable open migrates an existing database, Vela saves a consistent SQLite snapshot beside it as `vela.db.bak-<timestamp>-<id>-schema<old>`. The snapshot includes committed changes in the write-ahead log. If the backup fails, startup stops before applying the migration.
+
+When running from source, use a separate directory such as `VELA_DIR=~/.vela-dev bun run start`. Source startup stops if it would upgrade an existing database in the default `~/.vela` directory.
+
+If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop the daemon and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
+
 ## v0.10.x to v0.11.0
 
 The first writable open of `vela.db` applies each pending migration in its own transaction. Schema 2 adds `sessions.worktree_id`, initially empty. Schema 3 moves conversations from implicit CLI projects into their working directories and archives those project records. Existing explicit Projects retain their threads. Session IDs, history and saved execution locations survive the upgrade. To keep the option of returning to v0.10.x, take a consistent SQLite backup before upgrading. The older runtime rejects a newer schema.
