@@ -3,6 +3,7 @@ export type CommandPaletteGroup =
   | 'Workspaces'
   | 'Sessions'
   | 'Commands'
+  | 'Messages'
 
 export type CommandPaletteIconKind =
   | 'local'

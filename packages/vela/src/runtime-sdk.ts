@@ -35,6 +35,7 @@ import {
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
+import { searchSessionMessages } from './runtime/message-search.ts'
 import { driverSessionControls } from './runtime-sdk-driver-controls.ts'
 import { createDriverCatalog } from './runtime-sdk-drivers.ts'
 import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
@@ -517,6 +518,7 @@ export function createRuntime(
         delete: (id, opts) => worktreeSessions.remove(id, opts?.force),
         reset: (id) => engine.restartSession(id),
         status: async (id) => engine.sessions.status(id),
+        searchMessages: async (input) => searchSessionMessages(db, input),
         messages: (input) => engine.listSessionMessages(input),
         configure: async (sessionId, override) => {
           const isClearing = !override || Object.keys(override).length === 0

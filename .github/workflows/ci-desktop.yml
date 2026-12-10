@@ -10,6 +10,8 @@ on:
       - 'packages/vela/package.json'
       - 'packages/vela/tsconfig*.json'
       - 'test/unit/desktop-drafts.test.ts'
+      - 'test/fixtures/message-search.mjs'
+      - 'test/fixtures/migration-backup-baseline.mjs'
       - 'scripts/build*.ts'
       - 'docs/**'
       - '!docs/cli.md'
@@ -32,6 +34,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos-migration:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [bun, node]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: matrix.engine == 'node'
+        with:
+          node-version: 24
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: bfa9705a9e79c746ae9b85345c470144f12d213a # Original schema-3 migration backup (#769)
+          path: v3-baseline
+          persist-credentials: false
+      - name: Test the unchanged schema-3 backup implementation
+        id: baseline
+        run: ${{ matrix.engine }} test/fixtures/migration-backup-baseline.mjs v3-baseline
+      - name: Record stock macOS SQLite and test the v3 backup boundary and v4 migration
+        if: success() || steps.baseline.outcome == 'failure'
+        run: |
+          sw_vers
+          /usr/bin/sqlite3 -version
+          ${{ matrix.engine }} test/fixtures/message-search.mjs
+
   desktop-package:
     runs-on: macos-15
     timeout-minutes: 15
@@ -50,7 +82,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-worktree-screenshots
-          path: ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+          path: |
+            ${{ runner.temp }}/vela-desktop-evidence/d2-*.png
+            ${{ runner.temp }}/vela-desktop-evidence/u1b-*.png
           if-no-files-found: error
       - run: bun run desktop:package
       - run: bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app

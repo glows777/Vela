@@ -46,6 +46,8 @@ const api: DesktopBridge = {
       return undefined
     }
   },
+  searchMessages: (input) => ask({ method: 'searchMessages', input }),
+  openMessage: (input) => ask({ method: 'openMessage', input }),
   messages: (input) => ask({ method: 'messages', input }),
   openLarkChat: (chatId) => ask({ method: 'openLarkChat', chatId }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),

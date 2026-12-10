@@ -7,6 +7,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - SDK and daemon clients can read Git change summaries and bounded per-file patches with `sessions.diff`, including changes in Docker-backed worktrees. [#773](https://github.com/glows777/Vela/issues/773)
+- Search persisted messages from all four engines in the Desktop command palette. Choose All or Current project to jump to a matching message, including a resolved conversation. The SDK exposes `sessions.searchMessages` and anchored history windows. [#774](https://github.com/glows777/Vela/issues/774)
 
 ## [0.11.1] - 2026-12-10
 

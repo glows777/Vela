@@ -10,22 +10,9 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { migrateMessageSearch } from './message-search-index.ts'
+import type { MigrationDatabase } from './migration-database.ts'
 import { INITIAL_SCHEMA_SQL, SCHEMA_VERSION } from './schema.ts'
-
-export interface MigrationDatabase {
-  readonly path: string
-  readonly schemaVersion: number
-  exec(sql: string): void
-  run(
-    sql: string,
-    ...params: (string | number | bigint | Uint8Array | null)[]
-  ): unknown
-  get<T extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    ...params: (string | number | bigint | Uint8Array | null)[]
-  ): T | undefined
-  transaction<T>(fn: () => T, mode?: 'IMMEDIATE' | 'DEFERRED'): T
-}
 
 interface Migration {
   version: number
@@ -33,7 +20,7 @@ interface Migration {
   migrate(db: MigrationDatabase): void
 }
 
-const MIGRATIONS: readonly Migration[] = [
+export const MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
     name: '001_initial',
@@ -107,6 +94,7 @@ const MIGRATIONS: readonly Migration[] = [
       `)
     },
   },
+  { version: 4, name: '004_message_search', migrate: migrateMessageSearch },
 ]
 
 function supportedSchemaVersion(db: MigrationDatabase): number {

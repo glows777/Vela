@@ -207,6 +207,10 @@ export {
   type WebhookReceiverConfig,
 } from './runtime/index.ts'
 export type {
+  MessageSearchInput,
+  MessageSearchResult,
+} from './runtime/message-search.ts'
+export type {
   CreateWorktreeInput,
   GitDiffFile,
   SessionDiff,

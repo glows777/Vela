@@ -206,3 +206,11 @@
   color: var(--vela-subtle);
   font-size: 11px;
 }
+
+.searchScope {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 12px;
+  font-size: var(--vela-text-sm);
+}

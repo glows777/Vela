@@ -1,0 +1,36 @@
+.page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--vela-white);
+}
+.page header,
+.dock {
+  padding: 12px 24px;
+}
+.page h1 {
+  font-size: var(--vela-text-lg);
+}
+.history {
+  min-height: 0;
+  overflow-y: auto;
+  flex: 1;
+  padding: 12px 24px;
+}
+.row,
+.dock {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.row {
+  padding: 6px;
+  border-radius: 6px;
+}
+.row[data-highlighted="true"] {
+  outline: 2px solid var(--vela-ink);
+  outline-offset: -2px;
+  background: var(--vela-paper);
+}

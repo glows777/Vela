@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stopDaemon } from '@glows777/vela'
 import type { Page } from 'playwright'
+import { verifyMessageSearchJourney } from './verify-message-search.ts'
 import { verifyWorktreeJourney } from './verify-worktrees.ts'
 
 // A bridge read is asynchronous. Playwright's DOM predicate checks the returned
@@ -25,6 +26,8 @@ export async function verifyLarkDiscovery(
   themes: (page: Page, name: string) => Promise<void>,
   send: (page: Page, label: string, text: string) => Promise<void>,
 ) {
+  await verifyMessageSearchJourney(scratch, launch)
+  if (process.env.VELA_DESKTOP_VERIFY_MESSAGE_SEARCH === '1') return
   const dir = await mkdtemp(join(scratch, 'group-setup-'))
   const transport = join(dir, 'transport')
   const discovery = join(transport, 'discovery')

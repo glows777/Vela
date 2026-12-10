@@ -8,6 +8,12 @@ When running from source, use a separate directory such as `VELA_DIR=~/.vela-dev
 
 If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop the daemon and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
 
+## Schema 4 message search
+
+The first writable open creates the FTS5 trigram index and backfills visible messages on each active conversation branch. Existing databases receive the pre-upgrade snapshot described above. The migration verifies the backfill and FTS integrity before committing schema 4. An error leaves schema 3 available for retry. Restoring the schema-3 snapshot rolls back to the messages present at the backup timestamp.
+
+Upgrade the SDK client and daemon together for protocol v9. A client configured with auto-start disabled reports a handshake mismatch while the older daemon is running. Restart it with the matching Vela build and agent directory.
+
 ## v0.10.x to v0.11.0
 
 The first writable open of `vela.db` applies each pending migration in its own transaction. Schema 2 adds `sessions.worktree_id`, initially empty. Schema 3 moves conversations from implicit CLI projects into their working directories and archives those project records. Existing explicit Projects retain their threads. Session IDs, history and saved execution locations survive the upgrade. To keep the option of returning to v0.10.x, take a consistent SQLite backup before upgrading. The older runtime rejects a newer schema.

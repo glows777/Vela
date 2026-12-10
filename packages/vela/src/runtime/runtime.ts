@@ -242,12 +242,9 @@ export class VelaRuntimeEngine {
     return this.readyChannel(name)
   }
 
-  listSessionMessages(input: {
-    recent?: boolean
-    sessionId: string
-    cursor?: string
-    limit?: number
-  }) {
+  listSessionMessages(
+    input: Parameters<typeof listRuntimeOrChannelMessages>[4],
+  ) {
     return listRuntimeOrChannelMessages(
       this.db,
       this.sessions,

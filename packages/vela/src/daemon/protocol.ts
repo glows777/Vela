@@ -13,7 +13,7 @@ import type {
   StreamDeltaEvent,
 } from '../runtime/index.ts'
 
-export const DAEMON_PROTOCOL_VERSION = 8
+export const DAEMON_PROTOCOL_VERSION = 9
 const MAX_WIRE_FRAME_BYTES = 128 * 1024 * 1024
 
 declare const __VELA_SDK_VERSION__: string | undefined

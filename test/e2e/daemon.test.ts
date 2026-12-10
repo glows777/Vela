@@ -141,6 +141,16 @@ test('saving terminal thinking visibility preserves the prompt snapshot of anoth
     }
     await client.sessions.create({ id: 'pinned', location })
     await talk('pinned', 'Pin the project resources')
+    const [hit] = await client.sessions.searchMessages({
+      query: 'Pin the project resources',
+    })
+    expect(hit?.sessionId).toBe('pinned')
+    const window = await client.sessions.messages({
+      sessionId: 'pinned',
+      aroundMessageId: hit!.messageId,
+      limit: 1,
+    })
+    expect(window.messages.map((m) => m.id)).toEqual([hit!.messageId])
     expect(model.calls[0]!.system).toContain('PINNED_INSTRUCTIONS')
     writeFileSync(instructions, 'UPDATED_INSTRUCTIONS')
 

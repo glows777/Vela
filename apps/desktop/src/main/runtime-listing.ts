@@ -16,7 +16,7 @@ import { fetchLastRunSummary } from './runtime-session-history.ts'
 import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
 import { buildTraySnapshot } from './tray-model.ts'
 
-async function getLarkContext(rt: VelaRuntime) {
+export async function getLarkContext(rt: VelaRuntime) {
   const [bindings, allProjects] = await Promise.all([
     rt.bindings.list({ channel: 'lark' }),
     rt.projects.list({ includeArchived: true }),

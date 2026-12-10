@@ -81,7 +81,7 @@ vela daemon status                           # inspect daemon PID & socket path
 
 Local CLI sessions connect over `<VELA_DIR>/vela.sock` to a resident single-writer daemon (`vela.db` is opened only in that process, auto-started on demand).
 
-The client uses daemon protocol v7. Normal startup replaces an older daemon at the same agent directory and socket. To restart manually, use `vela daemon stop` followed by `vela daemon start` with the same `VELA_DIR`. SDK clients that disable auto-start report a version mismatch.
+The client uses daemon protocol v9. Normal startup replaces an older daemon at the same agent directory and socket. To restart manually, use `vela daemon stop` followed by `vela daemon start` with the same `VELA_DIR`. SDK clients that disable auto-start report a version mismatch.
 
 If the connection drops, the interactive CLI keeps the current session and editor draft open and briefly retries the existing socket. Once the daemon returns, missed replies appear in the transcript and you can submit again. If the daemon stays offline, use `/reconnect` to start it from the same window. With a draft in the editor, add `/reconnect` on a separate last line and press Enter to keep the draft. If the new daemon belongs to another Vela version, reopen the saved session with `vela --session <id>` using the matching CLI.
 

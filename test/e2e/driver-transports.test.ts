@@ -63,6 +63,19 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       }
       await send('first')
       expect(await finishes(id)).toEqual(['completed'])
+      for (const [query, role] of [
+        ['first', 'user'],
+        ['🌱', 'assistant'],
+      ]) {
+        const hits = await rt.sessions.searchMessages({
+          query: query!,
+          projectId: project.id,
+        })
+        expect(
+          hits.some((hit) => hit.sessionId === id && hit.role === role),
+        ).toBe(true)
+      }
+      expect(await rt.sessions.searchMessages({ query: 'thought' })).toEqual([])
       expect(deltas).toEqual(
         driver === 'pi' ? ['thought', '🌱', 'retry'] : ['thought', '🌱'],
       )
