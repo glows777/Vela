@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The Memory editor in Project Settings clears its Saved confirmation after a moment. Opening a local project’s Main Session preserves its configured model and thinking level. [#730](https://github.com/glows777/Vela/issues/730)
+
 ## [0.11.0] - 2026-12-10
 
 - Git workspace sessions can opt into a worktree on first send. Thread rows and headers show the branch, pending changes and linked PR. Resolve and Delete show checkout risks, including modified private files. [#727](https://github.com/glows777/Vela/issues/727)

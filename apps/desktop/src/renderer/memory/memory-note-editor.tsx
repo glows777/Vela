@@ -8,15 +8,7 @@ import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
 import { formatMemoryScopeLabel } from './memory-model.ts'
 import styles from './memory-page.module.css'
-
-export type MemoryDraftNote = {
-  targetFilename?: string
-  projectId: string | null
-  name: string
-  type: MemoryNoteType
-  description: string
-  content: string
-}
+import type { MemoryDraftNote } from './use-memory-note-editor.tsx'
 
 export function MemoryNoteEditor({
   draft,
@@ -41,9 +33,7 @@ export function MemoryNoteEditor({
   saving: boolean
   savedFlash: boolean
   isMac: boolean
-  onChangeDraft: (
-    updater: (cur: MemoryDraftNote | undefined) => MemoryDraftNote | undefined,
-  ) => void
+  onChangeDraft: (patch: Partial<MemoryDraftNote>) => void
   onSave: () => void
   onDelete: (note: MemoryNote) => void
 }) {
@@ -115,20 +105,14 @@ export function MemoryNoteEditor({
           aria-label="Note name"
           placeholder="Note name (e.g. Testing conventions)"
           value={draft.name}
-          onChange={(event) =>
-            onChangeDraft((cur) =>
-              cur ? { ...cur, name: event.target.value } : undefined,
-            )
-          }
+          onChange={(event) => onChangeDraft({ name: event.target.value })}
         />
         <Select
           label="Note type"
           compact
           value={draft.type}
           options={noteTypeOptions}
-          onChange={(type) =>
-            onChangeDraft((cur) => (cur ? { ...cur, type } : undefined))
-          }
+          onChange={(type) => onChangeDraft({ type })}
         />
         {!draft.targetFilename && projects.length > 0 ? (
           <div className={styles.metaFull}>
@@ -138,14 +122,9 @@ export function MemoryNoteEditor({
               value={draft.projectId ?? '__global__'}
               options={targetScopeOptions}
               onChange={(value) =>
-                onChangeDraft((cur) =>
-                  cur
-                    ? {
-                        ...cur,
-                        projectId: value === '__global__' ? null : value,
-                      }
-                    : undefined,
-                )
+                onChangeDraft({
+                  projectId: value === '__global__' ? null : value,
+                })
               }
             />
           </div>
@@ -157,9 +136,7 @@ export function MemoryNoteEditor({
           placeholder="Short one-line summary"
           value={draft.description}
           onChange={(event) =>
-            onChangeDraft((cur) =>
-              cur ? { ...cur, description: event.target.value } : undefined,
-            )
+            onChangeDraft({ description: event.target.value })
           }
         />
       </div>
@@ -169,11 +146,7 @@ export function MemoryNoteEditor({
         aria-label="Note content"
         placeholder="Write durable facts, decisions, or preferences…"
         value={draft.content}
-        onChange={(event) =>
-          onChangeDraft((cur) =>
-            cur ? { ...cur, content: event.target.value } : undefined,
-          )
-        }
+        onChange={(event) => onChangeDraft({ content: event.target.value })}
       />
       <div className={styles.editorFoot}>
         <span>

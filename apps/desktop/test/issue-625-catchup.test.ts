@@ -134,7 +134,7 @@ test('historical commit on reconnect does not cover a later live delta', async (
 
     // The listed commit had no live-ingress boundary, so it does not cover B: hydration replays B
     // after the reset instead of dropping it.
-    expect(dispatcher.commitDeltaSeq(sessionId, runId)).toBeUndefined()
+    expect(dispatcher.commitBoundary(sessionId, 10)).toBeUndefined()
     expect(state.messages[sessionId]!.map((m) => m.text)).toEqual(['Step A'])
     expect(
       visibleStream(state.streams, sessionId, state.messages[sessionId]!)?.text,
