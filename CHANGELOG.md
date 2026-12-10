@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-10
+
 ### Changed
 
 - Daemon startup identifies an incompatible CLI and database schema and shows how to recover. Vela backs up an existing database before applying schema migrations. Source runs stop before migrating the default release database. [#745](https://github.com/glows777/Vela/issues/745)
