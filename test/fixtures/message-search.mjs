@@ -17,15 +17,16 @@ import { listRuntimeSessionMessages } from '../../packages/vela/src/runtime/mess
 const dir = mkdtempSync(join(tmpdir(), 'vela-search-v3-'))
 const path = join(dir, 'vela.db')
 const bunNative = !!process.versions.bun
-const connection = bunNative
-  ? new (await import('bun:sqlite')).Database(path, { create: true })
-  : new DatabaseSync(path)
-// bun:sqlite returns null on a SELECT miss; the node:sqlite contract returns undefined.
-const driver = bunNative
-  ? {
+const BunDatabase = bunNative ? (await import('bun:sqlite')).Database : null
+function fixtureDatabase(path) {
+  if (!BunDatabase) return new VelaDatabase(new DatabaseSync(path), path)
+  const connection = new BunDatabase(path, { create: true })
+  // bun:sqlite returns null on a SELECT miss; node:sqlite returns undefined.
+  return new VelaDatabase(
+    {
       close: () => connection.close(),
       exec: (sql) => connection.exec(sql),
-      prepare: (sql) => {
+      prepare(sql) {
         const stmt = connection.prepare(sql)
         return {
           get: (...args) => stmt.get(...args) ?? undefined,
@@ -33,9 +34,11 @@ const driver = bunNative
           run: (...args) => stmt.run(...args),
         }
       },
-    }
-  : connection
-const db = new VelaDatabase(driver, path)
+    },
+    path,
+  )
+}
+const db = fixtureDatabase(path)
 const engine = bunNative
   ? `bun:sqlite ${process.versions.bun}`
   : `node:sqlite ${process.versions.node}`
@@ -68,8 +71,7 @@ const header =
     branch: 'internalBranch',
     status: 'active',
   })
-try {
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
+function installSchema3(db) {
   for (const migration of MIGRATIONS.filter((m) => m.version <= 3)) {
     db.transaction(() => {
       migration.migrate(db)
@@ -82,6 +84,42 @@ try {
       db.exec(`PRAGMA user_version=${migration.version}`)
     })
   }
+}
+
+// Run the search migration on the same SQLite engine even when its independent
+// on-disk backup step fails. Either failure must still fail this fixture.
+const memory = fixtureDatabase(':memory:')
+try {
+  memory.exec('PRAGMA foreign_keys=ON')
+  installSchema3(memory)
+  memory.exec(
+    "INSERT INTO sessions(id,leaf_message_id,created_at,updated_at) VALUES('s','root','t','t')",
+  )
+  memory.run(
+    "INSERT INTO vela_messages(session_id,id,seq,kind,role,content_json,created_at) VALUES('s','root',1,'message','user',?,'t')",
+    JSON.stringify(user('甲乙丙')),
+  )
+  applyMigrations(memory)
+  assert.equal(memory.schemaVersion, 4)
+  for (const query of ['甲乙丙', '乙']) {
+    assert.deepEqual(
+      searchSessionMessages(memory, { query }).map((row) => row.messageId),
+      ['root'],
+    )
+  }
+  console.log(
+    'In-memory v3 to v4 migration, trigram backfill and short CJK search passed',
+  )
+} catch (error) {
+  console.error('In-memory v3 to v4 search migration failed', error)
+  process.exitCode = 1
+} finally {
+  memory.close()
+}
+
+try {
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
+  installSchema3(db)
   db.exec(
     "INSERT INTO projects(id,name,created_at,updated_at) VALUES('p','Project','t','t')",
   )
