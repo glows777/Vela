@@ -71,7 +71,7 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 | `providers` | object | `{}` | Host-only custom model providers and overrides (see [Models](models.md#providers)). |
 | `mcpServers` | object | `{}` | MCP server definitions (see [MCP servers](mcp.md)). |
 | `drivers` | object | auto-detected | Owner launcher overrides keyed by `claude-code`, `codex` or `pi`. Each accepts `command` (an executable name or absolute path), optional `args` and literal `env` values. |
-| `defaultDriver` | string | `vela` | Driver ID for new projects and standalone sessions. Children inherit the saved project default unless created with an explicit driver. |
+| `defaultDriver` | string | `vela` | Registered driver ID for new projects and standalone sessions. An unknown ID stops creation and the error lists the runtime's registered drivers. Children inherit the project or thread default unless created with an explicit driver. |
 | `environments`, `location` | object | none | Host-only execution environments (Docker containers with `env`, `credentials`, `skills`, `mcp`, `prompts` and `allow` boundary controls; see [Docker](docker.md)) and reserved default location (not yet applied by CLI startup). |
 | `baseRef` | string | `origin/main` | Default base ref for new managed Git worktrees. See [Managed worktree settings](#managed-worktree-settings). |
 | `worktreeBasePath` | string | `~/vela/worktrees` | Parent directory for local managed Git worktrees (`<worktreeBasePath>/<repo>`). |

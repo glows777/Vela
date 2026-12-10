@@ -55,6 +55,12 @@ export async function exerciseBridge(driver, args, server, text) {
       result.denied = await call('timers', { action: 'list' })
       result.extra = await call('session_list', { callerSessionId: foreign })
       result.foreign = await call('session_read', { session_id: foreign })
+      result.unknown = await call('session_start', {
+        title: 'Unknown driver',
+        brief: 'Try an unregistered driver',
+        driver: 'gemini',
+        worktree: true,
+      })
       result.child = await call('session_start', {
         title: 'Cross-engine work',
         brief: 'bridge-worker',

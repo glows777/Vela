@@ -45,7 +45,7 @@ test('explicit project creation preserves workspace conversations and persists a
     name: 'Local Project',
     cwd,
     hubSessionId: true,
-    defaultDriver: 'custom',
+    defaultDriver: 'pi',
     defaultModel: 'test/model',
     defaultThinkingLevel: 'high',
   })
@@ -54,7 +54,7 @@ test('explicit project creation preserves workspace conversations and persists a
   expect(await rpc.projects.list()).toEqual([project])
   expect(await rpc.sessions.get(project.hubSessionId!)).toMatchObject({
     kind: 'hub',
-    driver: 'custom',
+    driver: 'pi',
     model: 'test/model',
     thinkingLevel: 'high',
     location: { environment: 'local', cwd },

@@ -104,6 +104,7 @@ export class TimerScheduler {
     private readonly db: VelaDatabase,
     private readonly onWakeSession?: (sessionId: string) => void,
     private readonly onScheduleChanged?: () => void,
+    private readonly sessions = new SessionStoreControl(db),
   ) {}
 
   private assertRoutineCapacityInTx(
@@ -692,9 +693,11 @@ export class TimerScheduler {
       } catch {}
       this.db.run('DELETE FROM kv_meta WHERE key = ?', routineMetaKey)
     }
-    const { id: sessionId, createdAt: now } = new SessionStoreControl(
-      this.db,
-    ).create({ projectId: timer.projectId, kind: 'work', name: 'Routines' })
+    const { id: sessionId, createdAt: now } = this.sessions.create({
+      projectId: timer.projectId,
+      kind: 'work',
+      name: 'Routines',
+    })
     this.db.run(
       `INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,

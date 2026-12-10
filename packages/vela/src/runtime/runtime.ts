@@ -140,7 +140,7 @@ export class VelaRuntimeEngine {
     const storeArgs = [
       this.db,
       () => this.syncWakeTimer(),
-      options.defaultDriver,
+      options.resolveDriver,
     ] as const
     this.projects = new ProjectStore(...storeArgs)
     this.sessions = new SessionStoreControl(...storeArgs)
@@ -166,6 +166,7 @@ export class VelaRuntimeEngine {
       this.db,
       (sessionId) => this.scheduleSession(sessionId),
       () => this.syncWakeTimer(),
+      this.sessions,
     )
     this.subscriptions = new SubscriptionManager(this.db, (sessionId) =>
       this.scheduleSession(sessionId),
@@ -173,9 +174,7 @@ export class VelaRuntimeEngine {
     this.backgroundJobs = new BackgroundJobManager(this.db, (sessionId) =>
       this.scheduleSession(sessionId),
     )
-    for (const driver of options.drivers ?? []) {
-      this.registerDriver(driver)
-    }
+    for (const driver of options.drivers ?? []) this.registerDriver(driver)
   }
 
   registerDriver(driver: AgentDriver): void {

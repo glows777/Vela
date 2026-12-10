@@ -471,6 +471,8 @@ export class WorktreeSessions {
   ) {
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean')
       throw Error('worktree must be a boolean')
+    const { driver } = this.store.defaults(input)
+    input = { ...input, driver }
     if (
       input.kind === 'hub' ||
       input.worktree === false ||
@@ -492,7 +494,6 @@ export class WorktreeSessions {
         throw Error('A workspace location is required for a worktree')
       return publish(input)
     }
-    const { driver } = this.store.defaults(input)
     externalDriverLocation(this.db, driver, input.projectId, location)
     const env = await this.resolveEnv(id, location)
     if (!(await inRepository(env))) {
