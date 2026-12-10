@@ -8,6 +8,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - The default prompt describes the session's file and shell capabilities, lists active built-in tools and gives brief guidance for multi-step work. Sessions expose `tool_search` when they have deferred tools to load. [#759](https://github.com/glows777/Vela/issues/759)
 
+### Fixed
+
+- Managed worktree sessions show the original user input in message history, live events and HTML/JSONL exports. [#743](https://github.com/glows777/Vela/issues/743)
+
 ## [0.11.0] - 2026-12-10
 
 ### Added
