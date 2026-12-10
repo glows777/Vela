@@ -721,6 +721,32 @@ test('the status line goes back to thinking once the compaction ended (like pi)'
   expect(spinner()).not.toContain('Compacting')
 })
 
+test('Esc during post-turn compaction lets the next /compact run once idle', async () => {
+  const t = createTestVela({
+    limits: { summaryThreshold: 50_000 },
+    responses: [
+      fauxText('Earlier answer'),
+      fauxText('Final answer', { usage: { input: 60_000 } }),
+    ],
+    generate: [fauxHang(), fauxSummary()],
+  })
+  await t.run('Earlier question')
+  const tui = await startTui(t, { sessionId: t.sessionId, resume: true })
+  await tui.started
+  tui.submit('Final question')
+  await tui.until(() => t.eventsOf('compaction_started').length === 1)
+  tui.submit('/context')
+  await tui.until('Estimated usage by category')
+  tui.submit('/compact')
+  await tui.until('A task is running')
+
+  tui.terminal.press(KEYS.escape)
+  await tui.until('Compaction failed: Compaction aborted')
+  await t.runtime.waitForIdle(t.sessionId)
+  tui.submit('/compact')
+  await tui.until('Manually compacted')
+})
+
 test('Enter while running steers, Esc puts the queue back and aborts', async () => {
   const t = createTestVela({
     responses: [fauxHang('Let me see')],
