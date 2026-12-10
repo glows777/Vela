@@ -14,6 +14,20 @@ import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispat
 import { applyStreamEvent } from '../src/renderer/session/stream-state.ts'
 import type { Event, Message } from '../src/shared/bridge.ts'
 
+// Signal when the dispatcher has started reading so live ingress overlaps the snapshot.
+function pendingSnapshot() {
+  const started = Promise.withResolvers<void>()
+  const result = Promise.withResolvers<StreamDeltaEvent[]>()
+  return {
+    started: started.promise,
+    resolve: result.resolve,
+    read: () => {
+      started.resolve()
+      return result.promise
+    },
+  }
+}
+
 test('createSessionStreamDispatcher preserves durable/delta FIFO and enforces live Lark binding auth', async () => {
   const published: Event[] = []
   let active = true
@@ -57,7 +71,7 @@ test('createSessionStreamDispatcher preserves durable/delta FIFO and enforces li
 
   resumeDurable()
   await durablePromise
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await dispatcher.settle('lark-s1')
   expect(published.map((e) => e.type === 'stream' && e.value.type)).toEqual([
     'run_started',
     'text_delta',
@@ -72,7 +86,7 @@ test('createSessionStreamDispatcher preserves durable/delta FIFO and enforces li
     contentIndex: 0,
     delta: 'blocked after revoke',
   })
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await dispatcher.settle('lark-s1')
   expect(published).toHaveLength(2)
 
   active = false
@@ -121,12 +135,12 @@ test('Round 2 fixes: ingress durable barriers, fresh revalidation, 600-delta bur
     publish: (ev) => published.push(ev),
   })
 
-  let releaseSeq1!: () => void
+  const seq1Started = Promise.withResolvers<void>()
+  const releaseSeq1 = Promise.withResolvers<void>()
   dispatcher.reserveDurable('s1', 1)
   const seq1Done = dispatcher.enqueueDurable('s1', 1, async () => {
-    await new Promise<void>((r) => {
-      releaseSeq1 = r
-    })
+    seq1Started.resolve()
+    await releaseSeq1.promise
     published.push({
       type: 'stream',
       channel: 'local',
@@ -150,8 +164,8 @@ test('Round 2 fixes: ingress durable barriers, fresh revalidation, 600-delta bur
     delta: 'step2',
   })
 
-  await new Promise((r) => setTimeout(r, 5))
-  releaseSeq1()
+  await seq1Started.promise
+  releaseSeq1.resolve()
   await seq1Done
   await dispatcher.enqueueDurable('s1', 2, async () => {
     published.push({
@@ -166,7 +180,7 @@ test('Round 2 fixes: ingress durable barriers, fresh revalidation, 600-delta bur
       },
     })
   })
-  await new Promise((r) => setTimeout(r, 15))
+  await dispatcher.settle('s1')
   expect(
     published.map((e) =>
       e.type === 'stream'
@@ -191,7 +205,7 @@ test('Round 2 fixes: ingress durable barriers, fresh revalidation, 600-delta bur
     contentIndex: 0,
     delta: 'should-block',
   })
-  await new Promise((r) => setTimeout(r, 15))
+  await dispatcher.settle('s1')
   expect(published).toHaveLength(4)
 
   // Burst of 600 non-coalescable frames delivers all 600 without dropping.
@@ -206,7 +220,7 @@ test('Round 2 fixes: ingress durable barriers, fresh revalidation, 600-delta bur
       delta: 'x',
     })
   }
-  await new Promise((r) => setTimeout(r, 25))
+  await dispatcher.settle('s2')
   expect(published).toHaveLength(600)
   dispatcher.dispose()
 })
@@ -223,7 +237,8 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
   })
 
   let liveListener!: (ev: RuntimeEvent) => void
-  let releaseReplayList!: (events: RuntimeEvent[]) => void
+  const replayStarted = Promise.withResolvers<void>()
+  const replayList = Promise.withResolvers<RuntimeEvent[]>()
   let firstConnect = true
   const makeRuntime = () =>
     ({
@@ -231,9 +246,8 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
         list: async ({ afterSeq }: { afterSeq?: number }) => {
           if (firstConnect) return []
           if ((afterSeq ?? 0) === 0) {
-            return await new Promise<RuntimeEvent[]>((resolve) => {
-              releaseReplayList = resolve
-            })
+            replayStarted.resolve()
+            return replayList.promise
           }
           return []
         },
@@ -293,7 +307,7 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
       onResetBarriers: () => activeDispatcher.clearBarriers(),
     },
   )
-  await new Promise((r) => setTimeout(r, 5))
+  await replayStarted.promise
   liveListener({
     seq: 2,
     sessionId: 's-sync',
@@ -303,7 +317,7 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     type: 'run_finished',
     status: 'completed',
   })
-  releaseReplayList([
+  replayList.resolve([
     {
       seq: 1,
       sessionId: 's-sync',
@@ -339,20 +353,17 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     publish: (ev) => mainEvents.push(ev),
   })
 
-  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
-  const bufferedSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
-    resolveBuffered = resolve
-  })
+  const buffered = pendingSnapshot()
   const hydPromise = hydDispatcher.hydrateSession(
     's-hyd',
     'r-hyd',
-    () => bufferedSnapshot,
+    buffered.read,
     {
       target: (ev) => newWindowEvents.push(ev),
       others: (ev) => otherWindowEvents.push(ev),
     },
   )
-  await new Promise((r) => setTimeout(r, 5))
+  await buffered.started
   // Simulate live socket delivering overlapping 'hello' and trailing ' world' while bufferedDeltas is pending.
   hydDispatcher.enqueueDelta({
     type: 'text_delta',
@@ -368,7 +379,7 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     contentIndex: 0,
     delta: ' world',
   })
-  resolveBuffered([
+  buffered.resolve([
     {
       type: 'text_delta',
       sessionId: 's-hyd',
@@ -408,16 +419,13 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     isLarkAuthorized: async () => false,
     publish: (ev) => orderedEvents.push(ev),
   })
-  let releaseSnap!: (items: StreamDeltaEvent[]) => void
-  const stepSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
-    releaseSnap = resolve
-  })
+  const stepSnapshot = pendingSnapshot()
   const snapPromise = orderDispatcher.hydrateSession(
     's-step',
     'r-step',
-    () => stepSnapshot,
+    stepSnapshot.read,
   )
-  await new Promise((r) => setTimeout(r, 5))
+  await stepSnapshot.started
   orderDispatcher.reserveDurable('s-step', 10)
   orderDispatcher.enqueueDelta({
     type: 'text_delta',
@@ -426,7 +434,7 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
     contentIndex: 0,
     delta: 'next step',
   })
-  releaseSnap([])
+  stepSnapshot.resolve([])
   await snapPromise
   await orderDispatcher.enqueueDurable('s-step', 10, async () => {
     orderedEvents.push({
@@ -441,7 +449,7 @@ test('GitHub Codex PR #613 regressions: sync catch-up precedes live ingress barr
       },
     })
   })
-  await new Promise((r) => setTimeout(r, 15))
+  await orderDispatcher.settle('s-step')
   let stepStreams: Record<
     string,
     ReturnType<typeof applyStreamEvent>['streams'][string]
@@ -477,16 +485,13 @@ test('hydrateSession drops captured live frames at or below the buffered delta c
     publish: (event) => events.push(event),
   })
 
-  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
-  const bufferedSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
-    resolveBuffered = resolve
-  })
+  const buffered = pendingSnapshot()
   const hydrating = dispatcher.hydrateSession(
     's-cursor',
     'r-cursor',
-    () => bufferedSnapshot,
+    buffered.read,
   )
-  await new Promise((resolve) => setTimeout(resolve, 5))
+  await buffered.started
 
   // Live frames overlap the buffer (seq 3) and continue past it (seq 4, 5).
   dispatcher.enqueueDelta({
@@ -513,7 +518,7 @@ test('hydrateSession drops captured live frames at or below the buffered delta c
     contentIndex: 0,
     delta: '!',
   })
-  resolveBuffered([
+  buffered.resolve([
     {
       seq: 1,
       type: 'text_delta',
@@ -616,16 +621,13 @@ test('a reconnect binds a fresh dispatcher, so a restarted daemon’s low cursor
     isLarkAuthorized: async () => false,
     publish: (event) => newEvents.push(event),
   })
-  let resolveBuffered!: (items: StreamDeltaEvent[]) => void
-  const bufferedSnapshot = new Promise<StreamDeltaEvent[]>((resolve) => {
-    resolveBuffered = resolve
-  })
+  const buffered = pendingSnapshot()
   const hydrating = newDispatcher.hydrateSession(
     's-restart',
     'r-new',
-    () => bufferedSnapshot,
+    buffered.read,
   )
-  await new Promise((resolve) => setTimeout(resolve, 5))
+  await buffered.started
   for (const [seq, delta] of [
     [1, 'new '],
     [2, 'instance '],
@@ -640,7 +642,7 @@ test('a reconnect binds a fresh dispatcher, so a restarted daemon’s low cursor
       delta,
     })
   }
-  resolveBuffered([
+  buffered.resolve([
     {
       seq: 1,
       type: 'text_delta',

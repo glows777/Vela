@@ -6,6 +6,7 @@ import {
   spyOn,
   test,
 } from 'bun:test'
+import { EventEmitter, once } from 'node:events'
 import { join, resolve } from 'node:path'
 import {
   connectRuntime,
@@ -45,27 +46,37 @@ afterEach(async () => {
   }
 })
 
-function launch(args: string[], model = 'mock') {
+function launch(args: string[], model = 'mock', preload?: string) {
+  const changes = new EventEmitter()
   const decoder = new TextDecoder()
   let output = ''
-  const child = Bun.spawn([process.execPath, CLI, ...args], {
-    cwd: sandbox.path,
-    env: {
-      PATH: process.env.PATH,
-      HOME: sandbox.path,
-      VELA_DIR: join(sandbox.path, '.vela'),
-      VELA_MODEL: model,
-      VELA_OFFLINE: '1',
-      TERM: 'xterm-256color',
-    },
-    terminal: {
-      cols: 100,
-      rows: 30,
-      data(_terminal, data) {
-        output += decoder.decode(data, { stream: true })
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      ...(preload ? ['--preload', preload] : []),
+      CLI,
+      ...args,
+    ],
+    {
+      cwd: sandbox.path,
+      env: {
+        PATH: process.env.PATH,
+        HOME: sandbox.path,
+        VELA_DIR: join(sandbox.path, '.vela'),
+        VELA_MODEL: model,
+        VELA_OFFLINE: '1',
+        TERM: 'xterm-256color',
+      },
+      terminal: {
+        cols: 100,
+        rows: 30,
+        data(_terminal, data) {
+          output += decoder.decode(data, { stream: true })
+          changes.emit('output')
+        },
       },
     },
-  })
+  )
   const terminal = child.terminal!
   closePanes.push(async () => {
     if (child.exitCode === null) child.kill('SIGKILL')
@@ -78,14 +89,15 @@ function launch(args: string[], model = 'mock') {
     terminate: () => child.kill('SIGTERM'),
     exited: child.exited,
     async waitFor(text: string, from = 0) {
-      const deadline = performance.now() + 15_000
-      while (!output.includes(text, from)) {
-        if (terminal.closed || performance.now() > deadline) {
-          throw new Error(
-            `CLI did not write ${JSON.stringify(text)}: ${JSON.stringify(output.slice(-2800))}`,
-          )
-        }
-        await Bun.sleep(5)
+      const signal = AbortSignal.timeout(15_000)
+      try {
+        while (!output.includes(text, from))
+          await once(changes, 'output', { signal })
+      } catch (cause) {
+        throw new Error(
+          `CLI did not write ${JSON.stringify(text)}: ${JSON.stringify(output.slice(-2800))}`,
+          { cause },
+        )
       }
     },
   }
@@ -94,8 +106,11 @@ function launch(args: string[], model = 'mock') {
 test.skipIf(process.platform === 'win32')(
   'OSC 7501 replies split across PTY writes preserve keys on both sides of the reply',
   async () => {
-    const pane = launch(['--session', 'status-handshake'])
+    const model = await startBashFixture()
+    const pane = launch(['--session', 'status-handshake'], '')
     await pane.waitFor(QUERY)
+    // A late reply still enables reporting after the original one-second probe window.
+    await Bun.sleep(1200)
     pane.write('test b\x1b]7501;?:states=idle,working,')
     // Give the PTY a chance to read the first fragment before writing the rest.
     await Bun.sleep(5)
@@ -118,27 +133,29 @@ test.skipIf(process.platform === 'win32')(
       'done:app=vela',
       'clear',
     ])
+    expect(model.calls[0]?.lastUserText).toBe('test bash')
   },
 )
 
-test.skipIf(process.platform === 'win32')(
-  'a delayed probe reply still enables reporting',
-  async () => {
-    const pane = launch([])
-    await pane.waitFor(QUERY)
-    // A slow startup can keep the reply from being read past a fixed probe
-    // window; the terminal has still answered.
-    await Bun.sleep(1_200)
-    pane.write('\x1b]7501;?\x07')
-    await pane.waitFor(report('idle'))
-    pane.write('\x04')
-    await pane.waitFor(report('clear'))
-    expect(await pane.exited).toBe(0)
-  },
-)
+async function startBashFixture() {
+  const model = createFauxModel({
+    responses: [
+      fauxToolCall('bash', { command: 'echo Hello from bash!' }),
+      (request) => fauxText(String(request.toolResults[0]?.output)),
+    ],
+  })
+  const daemon = await startDaemonServer({
+    agentDir: join(sandbox.path, '.vela'),
+    hostEnv: { PATH: process.env.PATH },
+    registerSignalHandlers: false,
+    defaultModel: model,
+  })
+  closePanes.push(() => daemon.close())
+  return model
+}
 
-async function openPane(id: string) {
-  const pane = launch(['--session', id], '')
+async function openPane(id: string, preload?: string) {
+  const pane = launch(['--session', id], '', preload)
   await pane.waitFor(QUERY)
   pane.write('\x1b]7501;?\x07')
   await pane.waitFor(report('idle'))
@@ -215,71 +232,26 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
-  'a late attach snapshot cannot overwrite a newer run outcome',
+  'unsupported interactive, print and JSON terminals emit no status reports',
   async () => {
-    const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, '.vela'),
-      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
-      registerSignalHandlers: false,
-      defaultModel: createFauxModel({ responses: [fauxText('Latest reply')] }),
-    })
-    const captured = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const status = daemon.runtime.sessions.status
-    const delayed = spyOn(
-      daemon.runtime.sessions,
-      'status',
-    ).mockImplementationOnce(async (id) => {
-      const snapshot = await status(id)
-      captured.resolve()
-      await release.promise
-      return snapshot
-    })
-    try {
-      const pane = launch([], '')
-      await pane.waitFor(QUERY)
-      pane.write('\x1b]7501;?\x07')
-      await pane.waitFor('faux/faux')
-      await captured.promise
-      pane.write('Finish a turn\r')
-      await pane.waitFor(report('done'))
-
-      release.resolve()
-      // A second round trip through the same client lets the held reply reach the TUI.
-      pane.write('/status\r')
-      await pane.waitFor('[status]')
-      expect(pane.output()).not.toContain(report('idle'))
-    } finally {
-      release.resolve()
-      delayed.mockRestore()
-      await daemon.close()
-    }
-  },
-)
-
-test.skipIf(process.platform === 'win32')(
-  'an unanswered probe leaves the editor usable and sends no status reports',
-  async () => {
-    const pane = launch([])
+    const model = await startBashFixture()
+    const pane = launch([], '')
     await pane.waitFor(QUERY)
-    await pane.waitFor('mock/mock-model')
+    await pane.waitFor('faux/faux')
     pane.write('test bash\r')
     await pane.waitFor('Hello from bash!')
     pane.write('\x04')
     expect(await pane.exited).toBe(0)
     expect(pane.output()).not.toContain('\x1b]7501;state=')
-  },
-)
 
-test.skipIf(process.platform === 'win32')(
-  'print and JSON modes send no OSC 7501 bytes even on a TTY',
-  async () => {
-    const print = launch(['-p', 'test bash'])
+    model.push(fauxText('Hello from bash!'))
+    const print = launch(['-p', 'test bash'], '')
     await print.waitFor('Hello from bash!')
     expect(await print.exited).toBe(0)
     expect(print.output()).not.toContain('\x1b]7501;')
 
-    const json = launch(['--mode', 'json', 'test bash'])
+    model.push(fauxText('Hello from bash!'))
+    const json = launch(['--mode', 'json', 'test bash'], '')
     await json.waitFor('"type":"run_finished"')
     expect(await json.exited).toBe(0)
     expect(json.output()).not.toContain('\x1b]7501;')
@@ -346,7 +318,20 @@ test.skipIf(process.platform === 'win32')(
       }),
     }
     const first = await startDaemonServer(options)
-    const pane = await openPane(id)
+    // Advance only the abortable backoff in this PTY. All socket attempts and replay use the real daemon.
+    const preload = join(sandbox.path, 'short-reconnect.ts')
+    await Bun.write(
+      preload,
+      `
+      import { mock } from 'bun:test'
+      import * as timers from 'node:timers/promises'
+      const delay = timers.setTimeout
+      mock.module('node:timers/promises', () => ({ ...timers,
+        setTimeout: (ms, value, options) => delay(options?.signal ? 0 : ms, value, options),
+      }))
+    `,
+    )
+    const pane = await openPane(id, preload)
     await first.close()
     await pane.waitFor('Could not reconnect:')
     const second = await startDaemonServer(options)

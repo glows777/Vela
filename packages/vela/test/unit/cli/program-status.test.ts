@@ -23,7 +23,7 @@ function fakeReporter() {
     { terminal } as unknown as TuiAltScreen,
     runtime as unknown as VelaRuntime,
   )
-  return { reporter, reports, sessionStatus }
+  return { reporter, reports, sessionStatus, runtime }
 }
 
 const event = (value: Record<string, unknown>) => value as RuntimeEvent
@@ -69,6 +69,55 @@ test('a waiting session seeds as blocked', async () => {
 
   expect(fake.reports).toEqual([{ state: 'blocked', app: 'vela' }])
   fake.reporter.stop()
+})
+
+test('a held attach snapshot cannot overwrite a newer run outcome', async () => {
+  const { reporter, reports, runtime, sessionStatus } = fakeReporter()
+  const snapshot = Promise.withResolvers<typeof sessionStatus>()
+  runtime.sessions.status = () => snapshot.promise
+  reporter.showSession('current')
+  reporter.handleEvent(
+    event({ type: 'run_finished', sessionId: 'current', status: 'completed' }),
+  )
+  snapshot.resolve(sessionStatus)
+  await snapshot.promise
+  expect(reports).toEqual([{ state: 'done', app: 'vela' }])
+})
+
+test('a displayed session reports each transition once and ignores other sessions', async () => {
+  const { reporter, reports, sessionStatus } = fakeReporter()
+  const handle = (type: string, status?: string, sessionId = 'current') =>
+    reporter.handleEvent(event({ type, status, sessionId }))
+  reporter.showSession('current')
+  await Promise.resolve()
+  handle('run_started', undefined, 'other')
+  handle('approval_requested', undefined, 'other')
+  handle('run_started')
+  handle('approval_requested')
+  handle('run_finished', 'waiting_human')
+  handle('approval_resolved')
+  handle('run_started')
+  handle('run_finished', 'completed')
+  reporter.showSession('new')
+  await Promise.resolve()
+  sessionStatus.activeRunId = 'in-flight'
+  reporter.showSession('current')
+  await Promise.resolve()
+  handle('run_finished', 'stopped')
+  handle('run_finished', 'failed')
+  reporter.stop()
+  expect(reports.map(({ state }) => state)).toEqual([
+    'idle',
+    'working',
+    'blocked',
+    'working',
+    'done',
+    'idle',
+    'working',
+    'idle',
+    'error',
+    'clear',
+  ])
 })
 
 test('exiting before reporting does not clear the pane', () => {

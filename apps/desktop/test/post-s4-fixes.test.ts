@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +22,7 @@ import {
   fauxError,
   fauxToolCall,
 } from '@glows777/vela/testing'
-import { build as viteBuild } from 'vite'
+import { $ } from 'bun'
 import {
   fetchDesktopMessages,
   openLocalDesktopProject,
@@ -42,26 +49,17 @@ function tempDir(prefix: string): string {
 
 test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @glows777/vela/testing', async () => {
   const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-  const built = await viteBuild({
-    root: desktopRoot,
-    configFile: resolve(desktopRoot, 'vite.daemon.config.mjs'),
-    logLevel: 'silent',
-    build: { write: false },
-  })
-  const outputs = (Array.isArray(built) ? built : [built]).flatMap((r) =>
-    'output' in r ? r.output : [],
+  // Run the bundler in its own process, as in Desktop packaging. Vite and Jiti both install stack handlers.
+  const out = tempDir('vela-desktop-daemon-build-')
+  await $`bunx --no-install vite build --config vite.daemon.config.mjs --outDir ${out} --logLevel silent`.cwd(
+    desktopRoot,
   )
-  const fileNames = outputs.map((o) => o.fileName)
-  expect(fileNames).toContain('daemon.mjs')
-  expect(fileNames).toContain('guest.cjs')
-  const daemonChunk = outputs.find(
-    (o): o is Extract<(typeof outputs)[number], { type: 'chunk' }> =>
-      o.type === 'chunk' && o.fileName === 'daemon.mjs',
-  )
-  expect(daemonChunk).toBeDefined()
-  expect(daemonChunk!.code).toContain('resolveDockerGuestPath')
-  expect(daemonChunk!.code).not.toMatch(/new URL\([^)]*guest\.cjs/)
-  expect(daemonChunk!.code).toContain('@glows777/vela/testing')
+  expect(existsSync(join(out, 'guest.cjs'))).toBe(true)
+  expect(existsSync(join(out, 'daemon.mjs'))).toBe(true)
+  const daemon = readFileSync(join(out, 'daemon.mjs'), 'utf8')
+  expect(daemon).toContain('resolveDockerGuestPath')
+  expect(daemon).not.toMatch(/new URL\([^)]*guest\.cjs/)
+  expect(daemon).toContain('@glows777/vela/testing')
 })
 
 test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carries waitingRunId', async () => {

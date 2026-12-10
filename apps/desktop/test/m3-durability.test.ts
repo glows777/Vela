@@ -137,7 +137,7 @@ test('createSessionStreamDispatcher tracks monotonic StreamDeltaEvent.seq across
     toolName: 'bash',
     delta: 'ok\n',
   })
-  await new Promise((r) => setTimeout(r, 15))
+  await dispatcher.settle('s-seq')
 
   // Stale / replayed seq <= 3 on the same session must be dropped; seq 4 passes.
   dispatcher.enqueueDelta({
@@ -164,7 +164,7 @@ test('createSessionStreamDispatcher tracks monotonic StreamDeltaEvent.seq across
     contentIndex: 0,
     delta: '!',
   })
-  await new Promise((r) => setTimeout(r, 15))
+  await dispatcher.settle('s-seq')
 
   const textDeltas = emitted
     .filter(
@@ -194,7 +194,7 @@ test('createSessionStreamDispatcher tracks monotonic StreamDeltaEvent.seq across
     delta: 'Fresh',
   }
   dispatcher.enqueueDelta(resetDelta)
-  await new Promise((r) => setTimeout(r, 15))
+  await dispatcher.settle('s-seq')
 
   const afterReset = emitted
     .slice(prevCount)
