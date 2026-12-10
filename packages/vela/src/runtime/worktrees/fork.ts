@@ -13,6 +13,7 @@ import type { WorktreeManager } from './manager.ts'
 interface ForkDestination {
   location?: ExecutionLocation
   resolveEnv(): Promise<ExecutionEnv>
+  sourceEnv(location: ExecutionLocation): Promise<ExecutionEnv>
   publish(input: CreateSessionInput): SessionRecord
   revalidate(): Promise<void>
   onFailure(clean: () => Promise<void>): void
@@ -181,6 +182,7 @@ export class ForkWorkspaces {
       }
       result = await operation({
         location,
+        sourceEnv: (location) => this.env(sourceId, location),
         resolveEnv: async () => {
           if (!location)
             throw Error('The child session has no execution location')

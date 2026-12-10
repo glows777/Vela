@@ -93,12 +93,9 @@ export async function prepareSeedBranch(
     targetId: string
     targetBlobs: BlobStore
     resolveEnv: () => Promise<ExecutionEnv>
-    resolveSourceEnv?: (location?: ExecutionLocation) => Promise<ExecutionEnv>
     parentLocation?: ExecutionLocation
     targetLocation?: ExecutionLocation
     entryLocations?: ReadonlyMap<string, ExecutionLocation>
-    parentSpillDir?: string
-    spillDir?: string
   },
 ): Promise<PreparedSeedBranch> {
   const { db, branch, parentId, targetId, targetBlobs, resolveEnv } = params

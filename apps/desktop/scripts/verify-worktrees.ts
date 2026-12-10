@@ -414,6 +414,9 @@ export async function verifyWorktreeJourney(
     assert.match(await refused(busy.id), /running or has pending work/)
     await rt.stop(busy.id)
     await rt.waitForIdle(busy.id)
+    console.log(
+      'Desktop branch mutation guards passed for a running Local session and a Lark-owned thread through preload and owner IPC.',
+    )
   } finally {
     await rt?.dispose()
     await app.close()

@@ -233,8 +233,6 @@ export function createRuntime(
       })
     }
 
-    const explicitExtensions = options.extensions
-
     const {
       sessions: worktreeSessions,
       forkWorkspaces,
@@ -245,6 +243,7 @@ export function createRuntime(
     } = createWorktreeSessionControl(engine, logger)
     const memoryRegistry = new MemoryRegistry(logger)
     const projectSettings = createProjectSettings(engine, memoryRegistry)
+    const explicitExtensions = options.extensions
     const velaDriver = createVelaAgentDriver(
       {
         memoryRegistry,

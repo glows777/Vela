@@ -50,7 +50,7 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   })
   if (process.env.VELA_DESKTOP_EVIDENCE)
     await page.screenshot({
-      path: `${process.env.VELA_DESKTOP_EVIDENCE}/u1c-branch-tree.png`,
+      path: `${process.env.VELA_DESKTOP_EVIDENCE}/d2-u1c-branch-tree.png`,
     })
   await tree.getByLabel('Bookmark for Prepare checkout').fill('original')
   await tree.getByLabel('Bookmark for Prepare checkout').press('Enter')
@@ -78,7 +78,7 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   await dialog.getByText(/uncommitted changes stay/i).waitFor()
   if (process.env.VELA_DESKTOP_EVIDENCE)
     await page.screenshot({
-      path: `${process.env.VELA_DESKTOP_EVIDENCE}/u1c-fork.png`,
+      path: `${process.env.VELA_DESKTOP_EVIDENCE}/d2-u1c-fork.png`,
     })
   const fork = dialog.getByRole('button', { name: 'Fork', exact: true })
   const source = (await rt.sessions.get(id))!
@@ -108,7 +108,7 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
       )?.value === 'Prepare checkout',
   )
   console.log(
-    'Desktop branching verified through daemon IPC: root edit, cancel, sibling switch, bookmark and isolated managed fork.',
+    'Desktop branching passed: first-message edit and cancel, draft text and attachment restoration, root sibling switch, persisted bookmark, /tree, /clone, /fork, stale checkout reconfirmation and isolated child.',
   )
   assert(
     children[0]!.worktreeId &&
