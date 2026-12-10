@@ -129,6 +129,7 @@ export function submitPromptInRuntime(params: {
         sessionId: input.sessionId,
         replyText: input.text,
         inboxEventId: enqueued.event.id,
+        rejectPermissionReply: true,
       })
     }
     return enqueued

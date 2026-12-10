@@ -4,65 +4,11 @@ import {
   type DriverTurnResult,
   LostRunOwnershipError,
 } from '../../runtime/driver.ts'
-import type { VelaMessage } from '../../shared/messages.ts'
+import { appendExternalMessageInTx } from '../../runtime/external-transcript.ts'
 import type { ProviderUsage } from '../../shared/provider-types.ts'
-import { insertMessageRow, insertUsageRecord } from '../session/db-store.ts'
+import { insertUsageRecord } from '../session/db-store.ts'
 import type { NativeReport } from './transport.ts'
 
-function append(
-  db: VelaDatabase,
-  run: DriverTurnRequest,
-  id: string,
-  message: VelaMessage,
-  details?: Record<string, unknown>,
-  extra?: Parameters<typeof insertMessageRow>[4],
-  usage?: ProviderUsage,
-) {
-  if (
-    db.get(
-      'SELECT 1 FROM vela_messages WHERE session_id=? AND id=?',
-      run.sessionId,
-      id,
-    )
-  )
-    return
-  const leaf = db.get<{ leaf_message_id: string | null }>(
-    'SELECT leaf_message_id FROM sessions WHERE id=?',
-    run.sessionId,
-  )!
-  const { seq } = db.get<{ seq: number }>(
-    'SELECT COALESCE(MAX(seq),0)+1 AS seq FROM vela_messages WHERE session_id=?',
-    run.sessionId,
-  )!
-  const timestamp = new Date().toISOString()
-  insertMessageRow(
-    db,
-    run.sessionId,
-    {
-      type: 'message',
-      id,
-      parentId: leaf.leaf_message_id,
-      timestamp,
-      message,
-      details,
-    },
-    seq,
-    { ...extra, runId: run.runId },
-  )
-  db.run(
-    'UPDATE sessions SET leaf_message_id=?,updated_at=? WHERE id=?',
-    id,
-    timestamp,
-    run.sessionId,
-  )
-  run.onEvent({
-    type: 'message_committed',
-    runId: run.runId,
-    messageId: id,
-    message,
-    ...(usage && { usage }),
-  })
-}
 export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
   db.transaction(() => {
     for (const item of run.inputs) {
@@ -71,7 +17,7 @@ export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
         item.payload.text ??
         (item.source === 'approval' ? item.payload.reason : undefined)
       if (typeof text !== 'string' || !text) continue
-      append(
+      appendExternalMessageInTx(
         db,
         run,
         `external-input-${item.id}`,
@@ -184,7 +130,7 @@ export function projectResult(
         report,
       },
     }
-    append(
+    appendExternalMessageInTx(
       db,
       run,
       messageId,
@@ -202,9 +148,9 @@ export function projectResult(
         cacheReadTokens,
         cacheWriteTokens,
         costUsd: cost,
-        choice: { model },
+        model,
+        usage,
       },
-      usage,
     )
     insertUsageRecord(
       db,

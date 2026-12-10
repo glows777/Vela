@@ -6,6 +6,7 @@ import {
   spyOn,
   test,
 } from 'bun:test'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   connectRuntime,
@@ -13,6 +14,7 @@ import {
   startDaemonServer,
   stopDaemon,
 } from '../../packages/vela/src/daemon/index.ts'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
   createFauxModel,
   fauxError,
@@ -137,13 +139,129 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
-async function openPane(id: string) {
-  const pane = launch(['--session', id], '')
+async function openPane(id: string, model = '') {
+  const pane = launch(['--session', id], model)
   await pane.waitFor(QUERY)
   pane.write('\x1b]7501;?\x07')
   await pane.waitFor(report('idle'))
   return pane
 }
+
+function configureNativeDriver(driver: string) {
+  const agentDir = join(sandbox.path, '.vela')
+  const ledger = join(sandbox.path, 'peer.jsonl')
+  mkdirSync(agentDir, { recursive: true })
+  writeFileSync(
+    join(agentDir, 'config.json'),
+    JSON.stringify({
+      defaultDriver: driver,
+      drivers: {
+        [driver]: {
+          command: process.execPath,
+          args: [
+            join(import.meta.dir, '../fixtures/driver-turns.mjs'),
+            driver,
+            ledger,
+          ],
+        },
+      },
+    }),
+  )
+  return {
+    agentDir,
+    decisions: () =>
+      readFileSync(ledger, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+        .filter((row) => row.decision)
+        .map((row) => row.decision),
+  }
+}
+
+test.skipIf(process.platform === 'win32')(
+  'native permission accepts only listed choices in the editor',
+  async () => {
+    const { agentDir, decisions } = configureNativeDriver('claude-code')
+    const id = 'native-permission'
+    const pane = await openPane(id, 'mock')
+    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+    try {
+      for (const key of ['Once\r', '\x1b[B', '2\r', '\x1b']) {
+        const from = pane.output().length
+        pane.write('native decision\r')
+        await pane.waitFor('2. Reject', from)
+        pane.write('please allow\r')
+        await pane.waitFor('Choose a listed permission option', from)
+        expect(pane.output().slice(from)).not.toContain('Type another answer')
+        expect(pane.output().slice(from)).not.toContain(
+          'type a number or reply',
+        )
+        expect(
+          db.all(
+            "SELECT id FROM approvals WHERE session_id=? AND status='pending'",
+            id,
+          ),
+        ).toHaveLength(1)
+        expect(
+          db.all(
+            "SELECT id FROM inbox_events WHERE session_id=? AND source='user' AND payload_json LIKE '%please allow%'",
+            id,
+          ),
+        ).toHaveLength(0)
+        pane.write(key)
+        if (key === '\x1b[B') {
+          await pane.waitFor('→ 2. Reject', from)
+          pane.write('\r')
+        }
+        await pane.waitFor(report(key === '\x1b' ? 'idle' : 'done'), from)
+      }
+      expect(decisions().slice(0, 3)).toEqual(
+        ['once', 'reject', 'reject'].map((optionId) => ({
+          outcome: { outcome: 'selected', optionId },
+        })),
+      )
+      expect(db.all('SELECT id FROM runs WHERE session_id=?', id)).toHaveLength(
+        4,
+      )
+    } finally {
+      db.close()
+    }
+  },
+)
+
+for (const driver of ['pi', 'codex'])
+  test.skipIf(process.platform === 'win32')(
+    `native ${driver} accepts a typed choice and restores the answers`,
+    async () => {
+      const { decisions } = configureNativeDriver(driver)
+      const pane = await openPane(`native-${driver}`, 'mock')
+      pane.write('native decision two fields\r')
+      await pane.waitFor('2. other')
+      expect(pane.output()).not.toContain('Choose the route choice')
+      pane.write('other\r')
+      if (driver === 'codex') {
+        await pane.waitFor('Choose the route Quantity')
+        pane.write('3\r')
+      }
+      await pane.waitFor(report('done'))
+      expect(decisions()).toEqual([
+        driver === 'pi'
+          ? { value: 'other' }
+          : { action: 'accept', content: { choice: 'other', quantity: 3 } },
+      ])
+      pane.write('\x04')
+      expect(await pane.exited).toBe(0)
+      const resumed = launch(['-c'])
+      await resumed.waitFor('decision received')
+      const transcript = Bun.stripANSI(resumed.output())
+      expect(transcript).toMatch(
+        driver === 'codex'
+          ? /native decision two fields[\s\S]*\bother\b[\s\S]*\b3\b[\s\S]*decision received/
+          : /\bother\b[\s\S]*decision received/,
+      )
+    },
+  )
 
 async function resumePane(pane: ReturnType<typeof launch>, id: string) {
   const from = pane.output().length
