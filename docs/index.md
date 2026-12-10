@@ -36,6 +36,7 @@ Choose a `desktop-v…` release. On an Apple Silicon Mac, open the `.dmg` and dr
 - [Channels reference](channels-reference.md): writing a channel, the gateway lifecycle, custom transports, external events and SDK host access.
 - [Testing](testing.md): test extensions and SDK code offline with the faux model.
 - [Session format](session-format.md): the SQLite session model and JSONL export format.
+- [Architecture handbook](architecture/README.md): deep-dive design documentation covering domain model, two-layer durability, sandbox boundaries, worktrees, multi-engine drivers, channels, clients, and engineering guardrails.
 
 Runnable examples are in [examples/](../examples/).
 
