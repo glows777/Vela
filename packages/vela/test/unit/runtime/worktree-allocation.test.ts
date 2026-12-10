@@ -142,6 +142,61 @@ test('concurrent allocations share a fetch and concurrent claims have one winner
   expect(db.all('SELECT id FROM worktrees')).toHaveLength(1)
 })
 
+test('another allocator waits for merged-branch cleanup before choosing a base and can create unrelated branches', async () => {
+  addRemote()
+  const opts = options()
+  const original = await manager.create({ ...opts, branch: 'topic' })
+  git(
+    repo,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'new base',
+  )
+  git(repo, 'push', 'origin', 'main')
+  const release = Promise.withResolvers<void>()
+  const exec = opts.env.exec.bind(opts.env)
+  opts.env.exec = async (cmd, ...args) => {
+    if (
+      Array.isArray(cmd) &&
+      cmd.includes('worktree') &&
+      cmd.includes('remove')
+    )
+      await release.promise
+    return exec(cmd, ...args)
+  }
+  const other = new WorktreeManager(db)
+  try {
+    await manager.lifecycle.archive(
+      opts.env,
+      original.id,
+      false,
+      () => {},
+      () => {},
+    )
+    const reuse = Promise.allSettled([
+      other.create({ ...options(), branch: 'topic' }),
+    ])
+    try {
+      await other.create({ ...options(), branch: 'independent' })
+    } finally {
+      release.resolve()
+    }
+    const [result] = await reuse
+    if (result.status === 'rejected') throw result.reason
+    expect(git(result.value.path, 'rev-parse', 'HEAD')).toBe(
+      git(repo, 'rev-parse', 'main'),
+    )
+  } finally {
+    release.resolve()
+    await manager.lifecycle.drain()
+  }
+})
+
 test('preserves existing branches and refuses branches held in other checkouts', async () => {
   git(repo, 'branch', 'existing')
   git(repo, 'branch', '-m', 'trunk')

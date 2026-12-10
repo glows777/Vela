@@ -199,7 +199,7 @@ await runtime.worktrees.remove(restored.id)
 
 `list({ projectId, includeArchived })` and `get(id)` read checkout metadata. `branch` is the managed branch. On active local checkouts `currentBranch` and `head` report the observed Git state. A detached HEAD has a null `currentBranch`. Unavailable metadata is null. Call `status(id)` to run Git status in the checkout's environment and get changed paths. Archive and removal also check private files.
 
-`archive` keeps an attached session and its history. `restore` returns the new checkout ID and path and updates that session. `remove` retires the checkout, archives any attached session and resets its location to the main checkout. It returns `false` for an unknown or retired ID. `{ force: true }` discards uncommitted changes after writer and ownership checks. See [managed worktree settings](settings.md#managed-worktree-settings).
+`archive` keeps an attached session and its history. After it returns, you can immediately call `create` with the same branch. Vela finishes pending cleanup for that branch before checking it out again. `restore` returns the new checkout ID and path and updates that session. `remove` retires the checkout, archives any attached session and resets its location to the main checkout. It returns `false` for an unknown or retired ID. `{ force: true }` discards uncommitted changes after writer and ownership checks. See [managed worktree settings](settings.md#managed-worktree-settings).
 
 ## Sessions
 

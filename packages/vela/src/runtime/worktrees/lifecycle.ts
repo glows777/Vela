@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { VelaDatabase } from '../../db/index.ts'
 import {
   type ExecutionEnv,
@@ -9,7 +10,7 @@ import {
 } from '../../shared/execution.ts'
 import { git, localBranchExists, runGit, verifiedMergedTip } from './git-ops.ts'
 import { checkoutAdmin } from './identity.ts'
-import { acquireWorktreeLease } from './lease.ts'
+import { acquireWorktreeLease, WorktreeBusyError } from './lease.ts'
 import { changedPaths, intactLinks } from './preflight.ts'
 import { privateChanges } from './private-changes.ts'
 
@@ -203,6 +204,37 @@ export class WorktreeLifecycle {
       markArchived()
     })
     void this.finish(env, id).catch(onError)
+  }
+
+  async finishBranchCleanup(
+    env: ExecutionEnv,
+    environment: string,
+    repoRoot: string,
+    branch: string,
+  ) {
+    for (;;) {
+      const pending = this.db.get<{ id: string }>(
+        `SELECT id FROM worktrees WHERE environment=? AND repo_root=? AND branch=?
+           AND status='archived' AND json_type(meta_json,'$.removal')='object' LIMIT 1`,
+        environment,
+        repoRoot,
+        branch,
+      )
+      if (!pending) return
+      try {
+        await this.finish(env, pending.id)
+      } catch (error) {
+        if (!(error instanceof WorktreeBusyError)) {
+          if (error instanceof Error && error.message.includes('.vela-trash-'))
+            throw Error(
+              `Cleanup of archived worktree ${pending.id} failed. Inspect it before reusing branch ${branch}.`,
+            )
+          throw error
+        }
+        // Another runtime owns the cleanup lease. Recheck the durable intent after it advances.
+        await delay(50)
+      }
+    }
   }
 
   async finish(env: ExecutionEnv, id: string) {
