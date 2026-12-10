@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, fstatSync, readFileSync, readSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import {
   assertSocketOrMissing,
@@ -94,14 +94,16 @@ export async function probeDaemonHello(
   }
 }
 
-export function readLogTail(logPath: string, maxLines = 20): string {
-  if (!existsSync(logPath)) return ''
-  try {
-    const lines = readFileSync(logPath, 'utf8').trim().split('\n')
-    return lines.slice(-maxLines).join('\n')
-  } catch {
-    return ''
-  }
+export const STARTUP_FAILURE = 'Vela daemon failed to start'
+
+/** Only bytes appended to this launch's open file belong in its diagnostics. */
+export function readStartupLog(fd: number, start: number): string {
+  const end = fstatSync(fd).size
+  const offset = Math.max(start, end - 16 * 1024)
+  if (end <= offset) return ''
+  const buffer = Buffer.alloc(end - offset)
+  const bytes = readSync(fd, buffer, 0, buffer.length, offset)
+  return buffer.toString('utf8', 0, bytes).trim()
 }
 
 export function readPidRecord(

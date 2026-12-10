@@ -2,17 +2,24 @@ import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { connectRuntime } from '@glows777/vela'
 import { createFauxModel, fauxText } from '@glows777/vela/testing'
 import {
   startDaemonServer,
   stopDaemon,
 } from '../../packages/vela/src/daemon/index.ts'
+import {
+  INITIAL_SCHEMA_SQL,
+  SCHEMA_VERSION,
+} from '../../packages/vela/src/db/schema.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { canonicalLocalPath } from '../../packages/vela/src/db/trust.ts'
 import { startTui, stopTuis } from '../support/terminal.ts'
@@ -84,6 +91,7 @@ test('vela daemon start / status / stop manages a single resident daemon PID', a
 
   const started = await runCli(['daemon', 'start'], { agentDir })
   expect(started.code).toBe(0)
+  expect(backups(agentDir)).toEqual([])
   const pidMatch = started.stdout.match(/pid (\d+)/)
   expect(pidMatch).not.toBeNull()
   const pid = Number(pidMatch![1])
@@ -169,6 +177,98 @@ test('vela daemon start with an unmigrated v0.8 settings.json prints the upgrade
   expect(started.stderr).toContain('docs/upgrading.md')
   expect(started.stderr).not.toContain('at ensureDaemonRunning')
   expect(started.stderr).not.toMatch(/^Bun v/m)
+})
+
+test('vela daemon start identifies the incompatible CLI and database without stale startup errors', async () => {
+  const agentDir = makeShortDir()
+  const path = join(agentDir, 'vela.db')
+  const db = new DatabaseSync(path)
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`)
+  db.close()
+  writeFileSync(join(agentDir, 'daemon.log'), '[daemon] stale config error\n')
+
+  const started = await runCli(['daemon', 'start'], { agentDir })
+  expect(started.code).toBe(1)
+  expect(started.stderr).toContain(path)
+  expect(started.stderr).toContain(`schema version ${SCHEMA_VERSION + 1}`)
+  expect(started.stderr).toContain(`supported version ${SCHEMA_VERSION}`)
+  expect(started.stderr).toContain(ENTRY)
+  expect(started.stderr).toContain('npm install')
+  expect(started.stderr).toContain('pre-upgrade backup')
+  expect(started.stderr).not.toContain('stale config error')
+  expect(started.stderr).not.toContain('exited with code')
+  expect(backups(agentDir)).toEqual([])
+})
+
+function seedReleaseDatabase(path: string): DatabaseSync {
+  const db = new DatabaseSync(path)
+  db.exec('PRAGMA journal_mode = WAL')
+  db.exec(INITIAL_SCHEMA_SQL)
+  db.exec('PRAGMA user_version = 1')
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+  db.exec("INSERT INTO trusted_paths VALUES ('/saved', 1, 'before')")
+  return db
+}
+
+function backups(agentDir: string): string[] {
+  return readdirSync(agentDir).filter((file) => file.startsWith('vela.db.bak-'))
+}
+
+test('vela daemon start from source stops before upgrading the default release database', async () => {
+  const home = makeShortDir()
+  const agentDir = join(home, '.vela')
+  mkdirSync(agentDir)
+  const path = join(agentDir, 'vela.db')
+  const db = seedReleaseDatabase(path)
+  try {
+    const started = await runCli(['daemon', 'start'], {
+      agentDir,
+      env: { HOME: home, VELA_DIR: '' },
+    })
+    expect(started.code).toBe(1)
+    expect(started.stderr).toMatch(/source checkout/i)
+    expect(started.stderr).toContain(path)
+    expect(started.stderr).toContain('VELA_DIR')
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
+    expect(backups(agentDir)).toEqual([])
+  } finally {
+    db.close()
+  }
+})
+
+test('vela daemon start backs up the pre-migration schema and committed WAL data once', async () => {
+  const agentDir = makeShortDir()
+  const db = seedReleaseDatabase(join(agentDir, 'vela.db'))
+  try {
+    const started = await runCli(['daemon', 'start'], { agentDir })
+    expect(started.code).toBe(0)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(
+      SCHEMA_VERSION,
+    )
+    const files = backups(agentDir)
+    expect(files).toHaveLength(1)
+    const backupPath = join(agentDir, files[0]!)
+    expect(statSync(backupPath).mode & 0o777).toBe(0o600)
+    const recovered = new DatabaseSync(backupPath, { readOnly: true })
+    try {
+      expect(
+        recovered.prepare('PRAGMA integrity_check').get()?.integrity_check,
+      ).toBe('ok')
+      expect(recovered.prepare('PRAGMA user_version').get()?.user_version).toBe(
+        1,
+      )
+      expect(
+        recovered.prepare('SELECT path FROM trusted_paths').get()?.path,
+      ).toBe('/saved')
+    } finally {
+      recovered.close()
+    }
+    expect((await runCli(['daemon', 'stop'], { agentDir })).code).toBe(0)
+    expect((await runCli(['daemon', 'start'], { agentDir })).code).toBe(0)
+    expect(backups(agentDir)).toEqual(files)
+  } finally {
+    db.close()
+  }
 })
 
 test('retired commands `vela serve` and `--mode rpc` exit with code 2 and migration guidance', async () => {

@@ -1,3 +1,15 @@
+import { randomUUID } from 'node:crypto'
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { INITIAL_SCHEMA_SQL, SCHEMA_VERSION } from './schema.ts'
 
 export interface MigrationDatabase {
@@ -97,16 +109,58 @@ const MIGRATIONS: readonly Migration[] = [
   },
 ]
 
+function supportedSchemaVersion(db: MigrationDatabase): number {
+  const version = db.schemaVersion
+  if (version > SCHEMA_VERSION) {
+    throw new Error(
+      `Database "${db.path}" has schema version ${version}, which is newer than supported version ${SCHEMA_VERSION}. Use the Vela build that upgraded it, or run "npm install -g @glows777/vela@latest" once a release supports schema ${version}. Returning to this older Vela requires restoring a pre-upgrade backup.`,
+    )
+  }
+  return version
+}
+
+/** Called with the migration's IMMEDIATE lock held so no writer can change the snapshot. */
+function backUpBeforeMigration(path: string, version: number): void {
+  const releaseDb = join(homedir(), '.vela', 'vela.db')
+  if (
+    existsSync(releaseDb) &&
+    realpathSync(path) === realpathSync(releaseDb) &&
+    existsSync(new URL('../../src/db/migrations.ts', import.meta.url))
+  ) {
+    throw new Error(
+      `This Vela source checkout would migrate the default database "${path}" from schema ${version} to ${SCHEMA_VERSION}. Older releases may no longer open it. Set VELA_DIR to a separate development directory or use a compatible published CLI to upgrade this database.`,
+    )
+  }
+  const backup = `${path}.bak-${Date.now()}-${randomUUID()}-schema${version}`
+  const temp = `${backup}.tmp`
+  try {
+    closeSync(openSync(temp, 'wx', 0o600))
+    try {
+      // VACUUM INTO needs its own connection outside the write transaction and includes committed WAL frames.
+      const reader = new DatabaseSync(path, { readOnly: true })
+      try {
+        reader.prepare('VACUUM INTO ?').run(temp)
+      } finally {
+        reader.close()
+      }
+      renameSync(temp, backup)
+    } catch (error) {
+      rmSync(temp, { force: true })
+      throw error
+    }
+  } catch (error) {
+    throw new Error(
+      `Cannot back up "${path}" to "${backup}" before migrating schema ${version}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    )
+  }
+}
+
 export function applyMigrations(
   db: MigrationDatabase,
   options: { readonly?: boolean; minimumReadVersion?: number } = {},
 ): void {
-  const current = db.schemaVersion
-  if (current > SCHEMA_VERSION) {
-    throw new Error(
-      `Database "${db.path}" has schema version ${current}, which is newer than supported version ${SCHEMA_VERSION}`,
-    )
-  }
+  const current = supportedSchemaVersion(db)
   const pending = MIGRATIONS.filter((migration) => migration.version > current)
   if (pending.length === 0) return
 
@@ -121,15 +175,19 @@ export function applyMigrations(
     )
   }
 
+  let firstMigration = true
   for (const migration of pending) {
     db.transaction(() => {
-      const liveVersion = db.schemaVersion
-      if (liveVersion > SCHEMA_VERSION) {
-        throw new Error(
-          `Database "${db.path}" has schema version ${liveVersion}, which is newer than supported version ${SCHEMA_VERSION}`,
-        )
-      }
+      const liveVersion = supportedSchemaVersion(db)
       if (liveVersion >= migration.version) return
+      if (
+        firstMigration &&
+        db.path !== ':memory:' &&
+        (liveVersion > 0 || db.get('SELECT 1 FROM sqlite_schema LIMIT 1'))
+      ) {
+        backUpBeforeMigration(db.path, liveVersion)
+      }
+      firstMigration = false
       migration.migrate(db)
       db.run(
         'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',

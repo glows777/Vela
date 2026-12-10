@@ -10,6 +10,8 @@ import {
   startDaemonServer,
   stopDaemon,
 } from '../daemon/index.ts'
+import { STARTUP_FAILURE } from '../daemon/probe.ts'
+import { getAppVersion } from '../daemon/protocol.ts'
 import { defaultAgentDir } from '../driver/config/paths.ts'
 import { newSessionId, resolveModel } from '../driver/diagnostics.ts'
 import type { ImageContent } from '../driver/index.ts'
@@ -77,9 +79,6 @@ if (args.daemon) {
     stderr: true,
   })
   if (args.daemon === 'run') {
-    const { DaemonAlreadyRunningError, startDaemonServer } = await import(
-      '../daemon/server.ts'
-    )
     let resolveClosed!: () => void
     let closedReason = 'dispose'
     const closed = new Promise<void>((resolvePromise) => {
@@ -98,11 +97,9 @@ if (args.daemon) {
       await closed
       process.exit(closedReason === 'shutdown_timeout' ? 1 : 0)
     } catch (error) {
-      if (error instanceof DaemonAlreadyRunningError) {
-        console.error(error.message)
-        process.exit(1)
-      }
-      console.error(`[daemon] ${errorMessage(error)}`)
+      console.error(
+        `${STARTUP_FAILURE} with Vela ${getAppVersion()} (${process.argv[1] ?? process.execPath}): ${errorMessage(error)}`,
+      )
       process.exit(1)
     }
   }
