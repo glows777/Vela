@@ -89,6 +89,7 @@ export async function writeRemoteChannelUploadFile(
   safeName: string,
   bytes: Uint8Array,
   signal?: AbortSignal,
+  created?: (path: string) => void,
 ): Promise<string> {
   const root = unwrap(
     await env.absolutePath(`~/.vela/uploads/${sessionId}`, signal),
@@ -111,5 +112,6 @@ export async function writeRemoteChannelUploadFile(
     await env.remove(tmp, { force: true }).catch(() => {})
     throw error
   }
+  created?.(dest)
   return dest
 }

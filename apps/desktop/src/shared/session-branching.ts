@@ -6,7 +6,7 @@ export interface ForkCheckout {
   statusKey: string
 }
 
-export interface BranchEntrySummary {
+interface BranchEntrySummary {
   id: string
   parentId: string | null
   tipId: string
@@ -26,7 +26,7 @@ export interface SessionBranchInfo {
 }
 
 type SessionInput = { sessionId: string }
-export type BranchAction =
+type BranchAction =
   | {
       kind: 'navigate'
       entryId: string

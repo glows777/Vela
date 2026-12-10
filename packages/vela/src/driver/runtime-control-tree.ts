@@ -158,6 +158,7 @@ export function createTreeControl(deps: TreeControlDeps) {
                 spillDir: join(spillBase, targetId, 'tool-results'),
                 resolveSourceEnv: () => prepared.resolveEnv(),
                 revalidate: destination.revalidate,
+                onFailure: destination.onFailure,
                 publish: () =>
                   destination.publish({
                     location,

@@ -14,6 +14,7 @@ interface ForkDestination {
   resolveEnv(): Promise<ExecutionEnv>
   publish(input: CreateSessionInput): SessionRecord
   revalidate(): Promise<void>
+  onFailure(clean: () => Promise<void>): void
 }
 
 export class ForkWorkspaces {
@@ -91,6 +92,8 @@ export class ForkWorkspaces {
       : undefined
     this.reserved.add(childId)
     let allocation: { id: string; path: string; head: string } | undefined
+    let releaseChild: (() => void) | undefined
+    const cleanup: (() => Promise<void>)[] = []
     let env: ExecutionEnv | undefined
     let result: T | undefined
     let failure: { cause: unknown } | undefined
@@ -124,6 +127,11 @@ export class ForkWorkspaces {
           forkBase: { baseRef: row.base_ref, commit: preview.head },
         })
         allocation = { ...created, head: preview.head }
+        releaseChild = acquireWorktreeLease(
+          this.db,
+          created.id,
+          'operationOwner',
+        )
         // Keep standalone children grouped under the original pinned workspace.
         this.db.run(
           `UPDATE worktrees SET meta_json=json_patch(coalesce(meta_json,'{}'),json_object('workspaceCwd', (SELECT json_extract(meta_json,'$.workspaceCwd') FROM worktrees WHERE id=?))) WHERE id=?`,
@@ -160,6 +168,9 @@ export class ForkWorkspaces {
           return this.env(childId, location)
         },
         revalidate,
+        onFailure: (clean) => {
+          cleanup.push(clean)
+        },
         publish: (input) => {
           if (this.session(childId))
             throw Error(`Session ${childId} already has saved history`)
@@ -176,7 +187,24 @@ export class ForkWorkspaces {
         },
       })
     } catch (cause) {
-      failure = { cause }
+      const errors: unknown[] = []
+      for (const clean of cleanup.reverse()) {
+        try {
+          await clean()
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      failure = {
+        cause: errors.length
+          ? Error(
+              `Fork failed: ${cause}. Could not clean child resources: ${errors.join(', ')}`,
+              { cause },
+            )
+          : cause,
+      }
+    } finally {
+      releaseChild?.()
     }
     try {
       if (

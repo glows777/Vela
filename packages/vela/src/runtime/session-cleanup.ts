@@ -71,7 +71,7 @@ export function cleanupSessionMetadataInTx(
   const routineSessionPrefix = 'project_routine_session:'
   db.run(
     `DELETE FROM kv_meta
-      WHERE key IN (?, ?, ?)
+      WHERE key IN (?, ?, ?, ?, ?)
          OR substr(key, 1, length(?)) = ?
          OR substr(key, 1, length(?)) = ?
          OR (
@@ -79,6 +79,8 @@ export function cleanupSessionMetadataInTx(
            AND json_valid(value_json)
            AND json_extract(value_json, '$.sessionId') = ?
          )`,
+    `acp-fork:${sessionId}`,
+    `acp-cursors:${sessionId}`,
     `legacy_session_channel:${sessionId}`,
     `session_env_instance:${sessionId}`,
     `session_env_reset:${sessionId}`,

@@ -110,8 +110,9 @@ export function sessionBranchControls(
         position: string | null
       }>(
         `SELECT m.id,m.seq,m.parent_id,m.role,m.kind,m.label,substr(v.text,1,140) AS text,
-        json_extract(m.details_json,'$.piEntryId') AS piId,json_extract(m.details_json,'$.acpFork.cursorId') AS cursor,
+        json_extract(m.details_json,'$.piEntryId') AS piId,CASE WHEN json_extract(m.details_json,'$.acpFork.nativeId')=? THEN json_extract(m.details_json,'$.acpFork.cursorId') END AS cursor,
         json_extract(m.details_json,'$.acpFork.position') AS position FROM vela_messages m LEFT JOIN vela_search_visible v ON v.session_id=m.session_id AND v.id=m.id WHERE m.session_id=? ORDER BY m.seq`,
+        source.externalSessionId,
         id,
       )
       const byId = new Map(rows.map((row) => [row.id, row]))
@@ -169,7 +170,7 @@ export function sessionBranchControls(
         canClone: isNative
           ? entries.some((e) => e.active)
           : !!source.externalSessionId && (source.driver === 'pi' || acpFork),
-        busy: branchBusy(engine, id) || engine.admission.isBranching(id),
+        busy: branchBusy(engine, id),
         entries,
       }
     },

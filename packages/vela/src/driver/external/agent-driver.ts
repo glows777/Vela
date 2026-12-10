@@ -1,3 +1,4 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getBoundChannelForSession } from '../../runtime/channel-binding-lookup.ts'
@@ -60,6 +61,15 @@ export function createExternalAgentDriver(
     activeRun: () => DriverTurnRequest | undefined,
   ) => Promise<{ url: string; token: string } | undefined>,
 ): AgentDriver {
+  function metadata(id: string) {
+    return branchMetadata(engine.db, id, () => {
+      engine.eventBus.append({
+        sessionId: id,
+        projectId: engine.sessions.get(id)?.projectId ?? null,
+        payload: { type: 'branch_changed', navigation: false },
+      })
+    })
+  }
   const entries = new Map<string, Entry>()
   const draining = new Set<Promise<void>>()
   const branches = new Map<string, Promise<void>>()
@@ -166,7 +176,7 @@ export function createExternalAgentDriver(
         return name === 'pi'
           ? openPi(process.child, previous, decisions.ask)
           : openAcp(process.child, cwd, previous, control, decisions.ask, {
-              cursor: branchMetadata(engine.db, id).cursor,
+              cursor: metadata(id).cursor,
               chunk: (role, native) =>
                 entry.mapping?.[role].add(native ?? null),
             })
@@ -194,8 +204,7 @@ export function createExternalAgentDriver(
       )
       if (!saved.changes)
         throw Error('Session identity changed during initialization')
-      if (name !== 'pi')
-        branchMetadata(engine.db, id).capability(peer.id, !!peer.branch)
+      if (name !== 'pi') metadata(id).capability(peer.id, !!peer.branch)
       if (session.model) await peer.set('model', session.model)
       if (session.thinkingLevel)
         await peer.set('thought_level', session.thinkingLevel)
@@ -308,22 +317,32 @@ export function createExternalAgentDriver(
         const staged = name === 'pi' && !!ctx.session.worktreeId
         const entry = entries.get(id)
         const useExisting = entry && entry.key === ctx.key && !staged
+        const piRoot = join(engine.agentDir, 'pi-sessions')
+        if (staged) await mkdir(piRoot, { recursive: true })
+        const stageDir = staged
+          ? await mkdtemp(join(piRoot, 'fork-'))
+          : undefined
         const args =
           name === 'pi'
             ? [
                 '--mode',
                 'rpc',
                 '--session-dir',
-                join(engine.agentDir, 'pi-sessions'),
+                stageDir ?? piRoot,
                 staged ? '--fork' : '--session',
                 source,
               ]
             : []
-        const spawned = useExisting
-          ? undefined
-          : startExternalProcess(ctx.launch, staged ? cwd : ctx.cwd, args)
+        let spawned: ReturnType<typeof startExternalProcess> | undefined
         let childNative: string | undefined
+        let published = false
         try {
+          if (!useExisting)
+            spawned = startExternalProcess(
+              ctx.launch,
+              staged ? cwd : ctx.cwd,
+              args,
+            )
           const peer = await withSignal(
             useExisting
               ? entry.ready
@@ -336,21 +355,20 @@ export function createExternalAgentDriver(
                     undefined,
                     undefined,
                     {
-                      cursor: branchMetadata(engine.db, id).cursor,
+                      cursor: metadata(id).cursor,
                       chunk: () => {},
                     },
                     true,
                   ),
             AbortSignal.timeout(30_000),
           )
-          if (name !== 'pi')
-            branchMetadata(engine.db, id).capability(source, !!peer.branch)
+          if (name !== 'pi') metadata(id).capability(source, !!peer.branch)
           if (!peer.branch)
             throw Error('This adapter does not advertise session/fork')
           await target.revalidate()
           let point: string | undefined
           if (entryId !== undefined) {
-            const row = branchMetadata(engine.db, id).point(entryId)
+            const row = metadata(id).point(entryId)
             if (name === 'pi') {
               if (options.position === 'at')
                 throw Error('Pi forks before a user entry')
@@ -367,16 +385,36 @@ export function createExternalAgentDriver(
               point = row.cursor
             }
           }
+          const timeout = AbortSignal.timeout(30_000)
           const result = await withSignal(
             peer.branch(point, cwd),
-            AbortSignal.timeout(30_000),
-          )
+            timeout,
+          ).catch((cause) => {
+            if (
+              timeout.aborted ||
+              spawned?.ended.aborted ||
+              entry?.lifetime.signal.aborted
+            )
+              throw Error(
+                `Lost the fork response for native session ${source}. The adapter may have created a child; its identity is unknown.`,
+                { cause },
+              )
+            throw cause
+          })
           if (result.cancelled) return { cancelled: true }
           childNative = result.file
           if (!childNative || childNative === source)
             throw Error('The adapter returned no distinct child identity')
           if (name === 'pi') await verifyPiFile(source, childNative, cwd)
           await target.revalidate()
+          if (
+            engine.db.get(
+              'SELECT 1 FROM sessions WHERE driver=? AND external_session_id=?',
+              name,
+              childNative,
+            )
+          )
+            throw Error('The adapter returned a child identity already in use')
           const parent = ctx.session
           const child = target.publish({
             projectId: parent.projectId,
@@ -387,6 +425,7 @@ export function createExternalAgentDriver(
             externalSessionId: childNative,
             location: target.location ?? { environment: 'local', cwd },
           })
+          published = true
           return {
             cancelled: false,
             sessionId: child.id,
@@ -401,6 +440,8 @@ export function createExternalAgentDriver(
         } finally {
           if (spawned) await spawned.close()
           else if (name === 'pi') await close(id, entry)
+          if (stageDir && !published)
+            await rm(stageDir, { recursive: true, force: true })
         }
       },
     )

@@ -232,6 +232,7 @@ export class BlobStore {
     sessionId: string,
     signal?: AbortSignal,
     allowUnbound = false,
+    created?: (path: string) => void,
   ): Promise<string> {
     const blob = this.requireOwnedBlob(blobOrId, sessionId, allowUnbound)
     if (env.id === 'node:local') {
@@ -265,6 +266,7 @@ export class BlobStore {
       await env.remove(tmp, { force: true }).catch(() => {})
       throw error
     }
+    created?.(dest)
     return dest
   }
 
@@ -452,6 +454,7 @@ export class BlobStore {
     parentSessionId: string
     targetSessionId: string
     targetProjectId?: string | null
+    onFailure?: (clean: () => Promise<void>) => void
     branchTexts: readonly string[]
     resolveEnv: () => Promise<ExecutionEnv>
     signal?: AbortSignal
@@ -471,6 +474,22 @@ export class BlobStore {
     const markerRe = /\[file: ([^,\]]+), saved at ([^\]]+)\]/g
     let env: ExecutionEnv | undefined
     const seenPaths = new Set<string>()
+    const trackBlob = (blob: BlobRecord) =>
+      options.onFailure?.(async () => {
+        await rm(blob.storagePath, { force: true })
+        this.db.run(
+          "DELETE FROM kv_meta WHERE substr(key,1,15)='channel_upload:' AND json_valid(value_json) AND json_extract(value_json,'$.blobId')=?",
+          blob.id,
+        )
+        this.deleteRecordIfExists(blob.id)
+      })
+    const trackRemote = (path: string) => {
+      const destination = env!
+      options.onFailure?.(async () => {
+        const result = await destination.remove(path, { force: true })
+        if (!result.ok) throw Error(`Retained ${path}: ${result.error}`)
+      })
+    }
 
     for (const text of options.branchTexts) {
       for (const match of text.matchAll(markerRe)) {
@@ -534,6 +553,7 @@ export class BlobStore {
             bytes,
             signal: options.signal,
           })
+          trackBlob(clonedBlob)
           let dest: string
           try {
             const safeRemoteLeaf = sanitizeBlobFilename(
@@ -549,6 +569,7 @@ export class BlobStore {
                     safeRemoteLeaf,
                     bytes,
                     options.signal,
+                    trackRemote,
                   )
           } catch (error) {
             this.deleteRecordIfExists(clonedBlob.id)
@@ -590,6 +611,7 @@ export class BlobStore {
           bytes,
           signal: options.signal,
         })
+        trackBlob(clonedBlob)
         let dest: string
         try {
           dest = await this.materializeIntoEnv(
@@ -598,6 +620,7 @@ export class BlobStore {
             options.targetSessionId,
             options.signal,
             true,
+            trackRemote,
           )
         } catch (error) {
           this.deleteRecordIfExists(clonedBlob.id)

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
 
@@ -9,6 +11,16 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   const composer = page.getByRole('textbox', { name: 'Message Vela' })
   const old = await rt.sessions.tree(id)
   await composer.fill('saved draft')
+  await composer.evaluate((field) => {
+    const data = new DataTransfer()
+    data.items.add(
+      new File(['draft only'], 'draft.txt', { type: 'text/plain' }),
+    )
+    field.dispatchEvent(
+      new DragEvent('drop', { bubbles: true, dataTransfer: data }),
+    )
+  })
+  await button('Remove draft.txt').waitFor()
   await button('Edit & resend').first().click()
   const edit = page.getByRole('textbox', { name: 'Edit message' })
   await edit.waitFor()
@@ -18,6 +30,7 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   await composer.waitFor()
   assert.equal(await composer.inputValue(), 'saved draft')
   assert.equal((await rt.sessions.tree(id)).leafId, old.leafId)
+  await button('Remove draft.txt').waitFor()
   await button('Edit & resend').first().click()
   await edit.fill('Alternate root')
   await edit.press('Enter')
@@ -25,6 +38,7 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
   await button('Previous branch').click()
   await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
   assert.equal(await composer.inputValue(), 'saved draft')
+  await button('Remove draft.txt').click()
   await composer.fill('/tree')
   await composer.press('Enter')
   const tree = page.getByRole('tabpanel', { name: 'Branch Tree' })
@@ -51,7 +65,21 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
     await page.screenshot({
       path: `${process.env.VELA_DESKTOP_EVIDENCE}/u1c-fork.png`,
     })
-  await dialog.getByRole('button', { name: 'Fork', exact: true }).click()
+  const fork = dialog.getByRole('button', { name: 'Fork', exact: true })
+  const source = (await rt.sessions.get(id))!
+  await writeFile(
+    join(source.location!.cwd, 'u1c-confirmation.txt'),
+    'source only',
+    { flag: 'wx' },
+  )
+  await fork.click()
+  await dialog.getByRole('alert').filter({ hasText: 'confirm again' }).waitFor()
+  await dialog.getByText(/u1c-confirmation\.txt/).waitFor()
+  assert.equal(
+    (await rt.sessions.list()).filter((s) => s.parentSessionId === id).length,
+    0,
+  )
+  await fork.click()
   await dialog.waitFor({ state: 'hidden' })
   const children = (await rt.sessions.list({ includeArchived: true })).filter(
     (s) => s.parentSessionId === id,

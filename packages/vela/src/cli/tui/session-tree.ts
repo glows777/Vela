@@ -134,11 +134,17 @@ export async function forkCommand(
       host.addNotice('No messages to fork from', 'dim')
       return
     }
+    const mixed = users.some((row) => row.forkPosition === 'at')
     entryId = await host.select(
-      'Fork from before',
+      mixed ? 'Fork from' : 'Fork from before',
       users.map((user) => ({
         value: user.id,
-        label: oneLine(sanitize(user.text)).slice(0, 80),
+        label:
+          (mixed
+            ? user.forkPosition === 'at'
+              ? 'Through: '
+              : 'Before: '
+            : '') + oneLine(sanitize(user.text)).slice(0, 80),
       })),
       users.at(-1)?.id,
     )

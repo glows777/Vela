@@ -9,6 +9,7 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { basename, join, sep } from 'node:path'
@@ -67,6 +68,7 @@ type ClonedMessageUsage = {
 }
 
 export interface SeedOptions {
+  onFailure?: (clean: () => Promise<void>) => void
   publish?: () => void
   revalidate?: () => Promise<void>
   parentSpillDir?: string
@@ -83,20 +85,22 @@ export interface PreparedSeedBranch {
   blobIds: string[]
 }
 
-export async function prepareSeedBranch(params: {
-  db: VelaDatabase
-  branch: SessionEntry[]
-  parentId: string
-  targetId: string
-  targetBlobs: BlobStore
-  resolveEnv: () => Promise<ExecutionEnv>
-  resolveSourceEnv?: (location?: ExecutionLocation) => Promise<ExecutionEnv>
-  parentLocation?: ExecutionLocation
-  targetLocation?: ExecutionLocation
-  entryLocations?: ReadonlyMap<string, ExecutionLocation>
-  parentSpillDir?: string
-  spillDir?: string
-}): Promise<PreparedSeedBranch> {
+export async function prepareSeedBranch(
+  params: SeedOptions & {
+    db: VelaDatabase
+    branch: SessionEntry[]
+    parentId: string
+    targetId: string
+    targetBlobs: BlobStore
+    resolveEnv: () => Promise<ExecutionEnv>
+    resolveSourceEnv?: (location?: ExecutionLocation) => Promise<ExecutionEnv>
+    parentLocation?: ExecutionLocation
+    targetLocation?: ExecutionLocation
+    entryLocations?: ReadonlyMap<string, ExecutionLocation>
+    parentSpillDir?: string
+    spillDir?: string
+  },
+): Promise<PreparedSeedBranch> {
   const { db, branch, parentId, targetId, targetBlobs, resolveEnv } = params
   if (pendingToolCalls(entriesToMessages(branch)).length > 0) {
     throw new Error('Cannot fork or clone through unresolved tool calls')
@@ -157,6 +161,7 @@ export async function prepareSeedBranch(params: {
     parentSessionId: parentId,
     targetSessionId: targetId,
     branchTexts,
+    onFailure: params.onFailure,
     resolveEnv,
   })
 
@@ -256,6 +261,10 @@ export async function prepareSeedBranch(params: {
       suffix: '.txt',
     })
     if (!temp.ok) return
+    params.onFailure?.(async () => {
+      const removed = await destEnv.remove(temp.value, { force: true })
+      if (!removed.ok) throw Error(`Retained ${temp.value}: ${removed.error}`)
+    })
     const written = await destEnv.writeFile(temp.value, bytes)
     if (!written.ok) {
       await destEnv.remove(temp.value, { force: true }).catch(() => {})
@@ -281,7 +290,8 @@ export async function prepareSeedBranch(params: {
       if (!localSrc) return
       const dest = uniqueLocalDest(sourcePath)
       if (!dest) return
-      copyFileSync(localSrc.realSource, dest)
+      copyFileSync(localSrc.realSource, dest, fsConstants.COPYFILE_EXCL)
+      params.onFailure?.(async () => unlinkSync(dest))
       spillRewrites.set(sourcePath, dest)
       rewrites.push([sourcePath, dest])
       return
@@ -302,7 +312,8 @@ export async function prepareSeedBranch(params: {
     if (targetIsLocal) {
       const dest = uniqueLocalDest(sourcePath)
       if (!dest) return
-      writeFileSync(dest, bytes)
+      writeFileSync(dest, bytes, { flag: 'wx' })
+      params.onFailure?.(async () => unlinkSync(dest))
       spillRewrites.set(sourcePath, dest)
       rewrites.push([sourcePath, dest])
       return
