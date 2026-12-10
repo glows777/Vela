@@ -26,8 +26,8 @@ import type { ProjectSettingsTab } from './project/project-settings.tsx'
 import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
 import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
-import { MessageSearchSession } from './session/message-search-session.tsx'
 import { InspectorNavigation } from './session/inspector-navigation.ts'
+import { MessageSearchSession } from './session/message-search-session.tsx'
 import {
   SettingsPage,
   type SettingsSection,
