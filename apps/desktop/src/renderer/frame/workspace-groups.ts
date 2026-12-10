@@ -91,6 +91,15 @@ export function resolveInspectableSession(params: {
       : undefined
     return fullThread ?? hub
   }
+  if (
+    project?.channel === 'lark' &&
+    fullViewSessionId &&
+    fullViewSessionId === panelSessionId
+  ) {
+    return projectSessions(snapshot, project).find(
+      (s) => s.sessionId === fullViewSessionId && s.worktreeId,
+    )
+  }
   return undefined
 }
 

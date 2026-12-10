@@ -33,7 +33,7 @@ export async function intactLinks(
   return intact
 }
 
-export async function changedPaths(
+export async function intactSharedPaths(
   env: ExecutionEnv,
   environment: string,
   checkout: string,
@@ -45,7 +45,16 @@ export async function changedPaths(
       : (env as InternalExecutionEnv)[inspectWorktreeLinks]
   if (!inspect)
     throw Error('Worktree inspection unavailable in this environment')
-  const intact = new Set(links.length ? await inspect(checkout, links) : [])
+  return new Set(links.length ? await inspect(checkout, links) : [])
+}
+
+export async function changedPaths(
+  env: ExecutionEnv,
+  environment: string,
+  checkout: string,
+  links: WorktreeHydration['registeredLinks'],
+) {
+  const intact = await intactSharedPaths(env, environment, checkout, links)
   const dirty = new Set(
     links.map((link) => link.path).filter((path) => !intact.has(path)),
   )
@@ -53,6 +62,7 @@ export async function changedPaths(
     await git(
       env,
       checkout,
+      '--no-optional-locks',
       'status',
       '--porcelain=v1',
       '-z',

@@ -195,6 +195,7 @@ export function createDaemonHandlers(deps: {
     'sessions.fork': (p) =>
       runtime.sessions.fork(p.sessionId, p.entryId, p.options),
     'sessions.clone': (p) => runtime.sessions.clone(p.sessionId, p.options),
+    'sessions.diff': (p) => runtime.sessions.diff(p.sessionId, p.options),
     'sessions.inspect': (p) => runtime.sessions.inspect(p.sessionId, p.options),
     'sessions.execBash': (p) =>
       runtime.sessions.execBash(p.sessionId, p.command, p.options),

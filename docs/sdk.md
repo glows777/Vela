@@ -189,6 +189,8 @@ Use `await runtime.projects.ensureHub(id)` when opening a project. It returns th
 
 A standalone Git workspace can opt into a checkout on first send with `runtime.prompt(id, { text, worktree: true })`. The checkout and prompt are attached to the same session. `worktrees.get(id).workspaceCwd` records its original workspace, including a pinned subdirectory, and survives checkout restoration. Older records can use `repoRoot` as a fallback. `worktrees.status(id)` reports `changedPaths`, `atRiskLocalFiles` and `mergeState` against the local base ref. Removal independently verifies whether the branch can be deleted.
 
+`runtime.sessions.diff(sessionId, { scope: 'working' })` lists net staged, unstaged and untracked changes in a local Git session or an active managed checkout. In a managed checkout, `scope: 'branch'` compares the merge base of its recorded base ref and `HEAD` against the current files. Both scopes use the checkout's execution environment and omit intact registered shared links. Pass a repository-relative `path` from `files` to receive its unified `patch`. Binary files have null line counts and an empty patch with `binary: true`. Text patches retain up to 64 KiB and 1,000 lines, with `truncated: true` when more content exists.
+
 `SessionRecord.worktreeId` identifies the checkout attached to a managed session. To create a checkout independently of a session, supply a `projectId` or an absolute `location` with `environment` and `cwd`. Read `notice` on the creation result for offline fallback or pending setup approval.
 
 ```ts

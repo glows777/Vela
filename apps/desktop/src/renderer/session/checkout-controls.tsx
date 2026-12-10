@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import {
   type CheckoutPreview,
@@ -12,6 +12,7 @@ import {
   listenForCheckoutConfirmation,
 } from './checkout-confirmation.ts'
 import styles from './checkout-controls.module.css'
+import { InspectorNavigation } from './inspector-navigation.ts'
 
 function useCheckoutPreview(session: Session, refresh = false) {
   const [result, setResult] = useState<{
@@ -49,31 +50,38 @@ function useCheckoutPreview(session: Session, refresh = false) {
 }
 
 export function CheckoutBadge({ session }: { session: Session }) {
+  const navigation = useContext(InspectorNavigation)
   const result = useCheckoutPreview(session, true)
   if (!session.worktreeId) return null
   const preview = result?.preview
-  if (!preview)
-    return (
-      <span className={styles.badge} title={result?.error}>
-        {result?.error ? 'Worktree unavailable' : 'Worktree…'}
-      </span>
-    )
-  const pr = preview.linkedPrUrl?.match(/\/pull\/(\d+)/)?.[1]
+  const pr = preview?.linkedPrUrl?.match(/\/pull\/(\d+)/)?.[1]
   return (
-    <span
+    <button
+      type="button"
+      aria-label={`Show changes for ${session.task || 'session'}`}
+      onClick={() => navigation?.openChanges(session.sessionId)}
       className={styles.badge}
-      title={[preview.branch, preview.linkedPrUrl].filter(Boolean).join(' · ')}
+      title={
+        result?.error ??
+        [preview?.branch, preview?.linkedPrUrl].filter(Boolean).join(' · ')
+      }
     >
-      <span className={styles.badgeBranch}>⎇ {preview.branch}</span>
-      {hasCheckoutChanges(preview) && (
+      <span className={styles.badgeBranch}>
+        {preview
+          ? `⎇ ${preview.branch}`
+          : result?.error
+            ? 'Worktree unavailable'
+            : 'Worktree…'}
+      </span>
+      {preview && hasCheckoutChanges(preview) && (
         <span className={styles.badgeMeta}>· Dirty</span>
       )}
-      {preview.linkedPrUrl && (
+      {preview?.linkedPrUrl && (
         <span className={styles.badgeMeta}>
           · {pr ? `PR #${pr}` : 'Linked PR'}
         </span>
       )}
-    </span>
+    </button>
   )
 }
 

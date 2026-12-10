@@ -522,6 +522,16 @@ export function ProjectPage({
             />
           </main>
         </div>
+        {inspectorOpen && onCloseInspector && (
+          <SessionInspector
+            key={fullViewTopic.sessionId}
+            snapshot={snapshot}
+            session={fullViewTopic}
+            project={project}
+            inFullViewThread
+            onClose={onCloseInspector}
+          />
+        )}
       </div>
     )
   }

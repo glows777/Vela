@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- SDK and daemon clients can read Git change summaries and bounded per-file patches with `sessions.diff`, including changes in Docker-backed worktrees. [#773](https://github.com/glows777/Vela/issues/773)
+
 ## [0.11.1] - 2026-12-10
 
 ### Changed

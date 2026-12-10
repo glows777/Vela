@@ -214,6 +214,63 @@ describe.skipIf(!image)('prepared Docker image', () => {
           {},
         ),
       ).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      const project = await rt.projects.create({
+        name: 'Docker diff',
+        defaultLocation: location,
+      })
+      const child = await rt.sessions.create({
+        projectId: project.id,
+        kind: 'work',
+      })
+      const cwd = child.location!.cwd
+      expect(
+        await env.exec(
+          [
+            'sh',
+            '-ec',
+            'echo base > tracked && git add tracked && git -c user.name=Fixture -c user.email=test@example.invalid commit -qm child && echo dirty > tracked && echo draft > untracked',
+          ],
+          { cwd },
+        ),
+      ).toMatchObject({ ok: true, value: { exitCode: 0 } })
+      expect(
+        (await rt.sessions.diff(child.id, { scope: 'branch', path: 'tracked' }))
+          .patch?.text,
+      ).toContain('@@ -0,0 +1 @@\n+dirty')
+      expect(
+        (
+          await rt.sessions.diff(child.id, {
+            scope: 'working',
+            path: 'tracked',
+          })
+        ).patch?.text,
+      ).toContain('-base\n+dirty')
+      expect(
+        (
+          await rt.sessions.diff(child.id, {
+            scope: 'working',
+            path: 'untracked',
+          })
+        ).patch?.text,
+      ).toContain('+draft')
+      expect(
+        await env.writeFile(`${cwd}/binary`, new Uint8Array([0, 42])),
+      ).toMatchObject({ ok: true })
+      expect(
+        (await rt.sessions.diff(child.id, { scope: 'working', path: 'binary' }))
+          .patch,
+      ).toMatchObject({ binary: true, text: '' })
+      expect(
+        await env.writeFile(`${cwd}/large`, 'line\n'.repeat(20000)),
+      ).toMatchObject({ ok: true })
+      const patch = (
+        await rt.sessions.diff(child.id, { scope: 'working', path: 'large' })
+      ).patch!
+      expect(patch.truncated).toBe(true)
+      expect(patch.text.trimEnd().split('\n')).toHaveLength(1000)
+      expect(Buffer.byteLength(patch.text)).toBeLessThanOrEqual(65536)
+      await rt.worktrees.remove(child.worktreeId!, { force: true })
+      await rt.projects.remove(project.id, { deleteSessions: true })
       const tree = await rt.worktrees.create({ location, title: 'Docker API' })
       expect(tree).toMatchObject({
         environment: name,

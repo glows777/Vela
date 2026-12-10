@@ -1,4 +1,5 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
+
 import type {
   EngineAvailability,
   EngineChoice,
@@ -23,6 +24,7 @@ import type {
   TraySnapshot,
   WorkspacePreference,
 } from './owner-bridge.ts'
+import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export * from './owner-bridge.ts'
 
@@ -605,6 +607,10 @@ export interface DesktopBridge {
   ): Promise<ProjectInstructions>
   getProjectUsage(projectId: string): Promise<ProjectUsage>
   updateProject(projectId: string, patch: ProjectUpdatePatch): Promise<Project>
+  sessionDiff(
+    sessionId: string,
+    options: SessionDiffOptions,
+  ): Promise<SessionDiff>
   inspectSession(sessionId: string): Promise<SessionInspectionSummary>
   compactSession(sessionId: string, instructions?: string): Promise<boolean>
   listDrivers(): Promise<EngineAvailability[]>
@@ -753,6 +759,7 @@ export type Request =
   | { method: 'saveProjectInstructions'; projectId: string; content: string }
   | { method: 'getProjectUsage'; projectId: string }
   | { method: 'updateProject'; projectId: string; patch: ProjectUpdatePatch }
+  | { method: 'sessionDiff'; sessionId: string; options: SessionDiffOptions }
   | { method: 'inspectSession'; sessionId: string }
   | { method: 'compactSession'; sessionId: string; instructions?: string }
   | { method: 'listDrivers' }

@@ -21,6 +21,8 @@ const api: DesktopBridge = {
   createSession: (input) => ask({ method: 'createSession', input }),
   renameSession: (input) => ask({ method: 'renameSession', input }),
   deleteSession: (input) => ask({ method: 'deleteSession', input }),
+  sessionDiff: (sessionId, options) =>
+    ask({ method: 'sessionDiff', sessionId, options }),
   previewWorktree: (sessionId) => ask({ method: 'previewWorktree', sessionId }),
   setSessionArchived: (input) => ask({ method: 'setSessionArchived', input }),
   ensureProjectHub: (input) => ask({ method: 'ensureProjectHub', input }),

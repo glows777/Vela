@@ -27,6 +27,10 @@ import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
 import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
 import {
+  InspectorNavigation,
+  useInspectorNavigation,
+} from './session/inspector-navigation.ts'
+import {
   SettingsPage,
   type SettingsSection,
 } from './settings/settings-page.tsx'
@@ -80,15 +84,21 @@ export function App() {
   const [focusSignal, setFocusSignal] = useState(0)
   const [panel, setPanel] = useState<Panel>({ open: true })
   const appRef = useRef<HTMLDivElement>(null)
-  const [inspectorOpen, setInspectorOpen] = useState(false)
-  const [fullViewState, setFullViewState] = useState<{
-    projectId: string
-    sessionId: string
-  }>()
+  const {
+    inspectorOpen,
+    setInspectorOpen,
+    fullViewSessionId,
+    setFullViewState,
+    setProjectFullViewSession,
+    navigation,
+  } = useInspectorNavigation(
+    view.name === 'project' ? view.projectId : undefined,
+    setPanel,
+  )
   useViewFade(
     appRef,
     view,
-    view.name === 'project' ? fullViewState?.sessionId : panel.sessionId,
+    view.name === 'project' ? fullViewSessionId : panel.sessionId,
   )
   const [settingsRequest, setSettingsRequest] = useState<{
     section: SettingsSection
@@ -139,13 +149,16 @@ export function App() {
     void savePreferences({ sidebarCollapsed: next })
   }, [sidebarCollapsed])
 
-  const navigate = useCallback((next: View) => {
-    setErrorView(
-      next.name === 'project' ? `project:${next.projectId}` : next.name,
-    )
-    setInspectorOpen(false)
-    setView(next)
-  }, [])
+  const navigate = useCallback(
+    (next: View) => {
+      setErrorView(
+        next.name === 'project' ? `project:${next.projectId}` : next.name,
+      )
+      setInspectorOpen(false)
+      setView(next)
+    },
+    [setInspectorOpen],
+  )
 
   const newSession = useCallback(() => {
     navigate({ name: 'home' })
@@ -184,7 +197,7 @@ export function App() {
       )
       void loadProject(projectId)
     },
-    [navigate, snapshot.projects, snapshot.sessions],
+    [navigate, snapshot.projects, snapshot.sessions, setFullViewState],
   )
 
   const openQuickChat = useCallback(
@@ -395,21 +408,6 @@ export function App() {
     [navigate, view],
   )
 
-  const fullViewSessionId =
-    project && fullViewState?.projectId === project.id
-      ? fullViewState.sessionId
-      : undefined
-
-  const setProjectFullViewSession = useCallback(
-    (nextId?: string) => {
-      if (!project) return
-      setFullViewState(
-        nextId ? { projectId: project.id, sessionId: nextId } : undefined,
-      )
-    },
-    [project],
-  )
-
   const inspectableSession = useMemo(
     () =>
       resolveInspectableSession({
@@ -452,7 +450,7 @@ export function App() {
     } else {
       setPanel((cur) => ({ ...cur, open: !cur.open }))
     }
-  }, [inspectorOpen, inProjectFullView])
+  }, [inspectorOpen, inProjectFullView, setInspectorOpen, setFullViewState])
 
   const activeStandaloneSession =
     view.name === 'quick' && panel.sessionId
@@ -568,6 +566,7 @@ export function App() {
     toggleThreadsPanel,
     view,
     workspacePreferences,
+    setInspectorOpen,
   ])
 
   const allNeeds = needsYou(snapshot)
@@ -682,10 +681,8 @@ export function App() {
         onUnpinWorkspace={unpinWorkspace}
         onSettings={openGeneralSettings}
         onLarkSettings={openLarkSettings}
-        onOpenProjectSettings={(projectId) => openProjectSettings(projectId)}
-        onRemoveProject={(projectId) => {
-          void handleRemoveProject(projectId)
-        }}
+        onOpenProjectSettings={openProjectSettings}
+        onRemoveProject={handleRemoveProject}
         newSessionShortcut={`${mod}N`}
         paletteShortcut={`${mod}K`}
         settingsShortcut={`${mod},`}
@@ -693,79 +690,81 @@ export function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onNewProject={() => setCreating(true)}
       />
-      {view.name === 'quick' ? (
-        <QuickChatPage
-          snapshot={snapshot}
-          workspaceCwd={view.workspaceCwd}
-          panel={panel}
-          inspectorOpen={inspectorOpen}
-          header={headerBar}
-          onPanel={setPanel}
-          onSelectWorkspace={(cwd, preserveNoWorkspace) =>
-            openWorkspace(cwd, preserveNoWorkspace)
-          }
-          onCloseInspector={() => setInspectorOpen(false)}
-          onOpenInspector={() => setInspectorOpen(true)}
-          onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
-          onUpdateKey={openModelsSettings}
-          onNewSession={newContextualSession}
-          onOpenPalette={() => setPaletteOpen(true)}
-          onOpenModelsSettings={openModelsSettings}
-          onOpenLarkSettings={openLarkSettings}
-        />
-      ) : project ? (
-        <ProjectPage
-          snapshot={snapshot}
-          project={project}
-          panel={panel}
-          fullViewSessionId={fullViewSessionId}
-          inspectorOpen={inspectorOpen}
-          header={headerBar}
-          onFullViewSessionChange={setProjectFullViewSession}
-          onCloseInspector={() => setInspectorOpen(false)}
-          onOpenInspector={() => setInspectorOpen(true)}
-          onOpenProjectSettings={(projectId) => openProjectSettings(projectId)}
-          onPanel={setPanel}
-          onUpdateKey={openModelsSettings}
-          onNewSession={newContextualSession}
-          onOpenPalette={() => setPaletteOpen(true)}
-          onOpenModelsSettings={openModelsSettings}
-          onOpenLarkSettings={openLarkSettings}
-        />
-      ) : (
-        <div className={styles.main}>
-          {headerBar}
-          <main className={styles.content}>
-            {view.name === 'routines' ? (
-              <RoutinesPage snapshot={snapshot} />
-            ) : view.name === 'memory' ? (
-              <MemoryPage
-                projects={snapshot.projects}
-                requestedScope={memoryScopeRequest}
-              />
-            ) : view.name === 'settings' ? (
-              <SettingsPage
-                settings={snapshot.settings}
-                requestedSection={settingsRequest}
-              />
-            ) : (
-              <Home
-                snapshot={snapshot}
-                focusSignal={focusSignal}
-                onOpenProject={openProjectPage}
-                onOpenQuick={openQuickChat}
-                onOpenWorkspace={(cwd, sessionId) =>
-                  openQuickChat(sessionId, cwd)
-                }
-                onOpenSession={openSession}
-                onOpenPalette={() => setPaletteOpen(true)}
-                onOpenModelsSettings={openModelsSettings}
-                onOpenLarkSettings={openLarkSettings}
-              />
-            )}
-          </main>
-        </div>
-      )}
+      <InspectorNavigation.Provider value={navigation}>
+        {view.name === 'quick' ? (
+          <QuickChatPage
+            snapshot={snapshot}
+            workspaceCwd={view.workspaceCwd}
+            panel={panel}
+            inspectorOpen={inspectorOpen}
+            header={headerBar}
+            onPanel={setPanel}
+            onSelectWorkspace={openWorkspace}
+            onCloseInspector={() => setInspectorOpen(false)}
+            onOpenInspector={() => setInspectorOpen(true)}
+            onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
+            onUpdateKey={openModelsSettings}
+            onNewSession={newContextualSession}
+            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenModelsSettings={openModelsSettings}
+            onOpenLarkSettings={openLarkSettings}
+          />
+        ) : project ? (
+          <ProjectPage
+            snapshot={snapshot}
+            project={project}
+            panel={panel}
+            fullViewSessionId={fullViewSessionId}
+            inspectorOpen={inspectorOpen}
+            header={headerBar}
+            onFullViewSessionChange={setProjectFullViewSession}
+            onCloseInspector={() => setInspectorOpen(false)}
+            onOpenInspector={() => setInspectorOpen(true)}
+            onOpenProjectSettings={(projectId) =>
+              openProjectSettings(projectId)
+            }
+            onPanel={setPanel}
+            onUpdateKey={openModelsSettings}
+            onNewSession={newContextualSession}
+            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenModelsSettings={openModelsSettings}
+            onOpenLarkSettings={openLarkSettings}
+          />
+        ) : (
+          <div className={styles.main}>
+            {headerBar}
+            <main className={styles.content}>
+              {view.name === 'routines' ? (
+                <RoutinesPage snapshot={snapshot} />
+              ) : view.name === 'memory' ? (
+                <MemoryPage
+                  projects={snapshot.projects}
+                  requestedScope={memoryScopeRequest}
+                />
+              ) : view.name === 'settings' ? (
+                <SettingsPage
+                  settings={snapshot.settings}
+                  requestedSection={settingsRequest}
+                />
+              ) : (
+                <Home
+                  snapshot={snapshot}
+                  focusSignal={focusSignal}
+                  onOpenProject={openProjectPage}
+                  onOpenQuick={openQuickChat}
+                  onOpenWorkspace={(cwd, sessionId) =>
+                    openQuickChat(sessionId, cwd)
+                  }
+                  onOpenSession={openSession}
+                  onOpenPalette={() => setPaletteOpen(true)}
+                  onOpenModelsSettings={openModelsSettings}
+                  onOpenLarkSettings={openLarkSettings}
+                />
+              )}
+            </main>
+          </div>
+        )}
+      </InspectorNavigation.Provider>
       <AppDialogs
         paletteOpen={paletteOpen}
         paletteItems={paletteItems}

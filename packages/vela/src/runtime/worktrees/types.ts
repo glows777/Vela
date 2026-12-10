@@ -31,6 +31,25 @@ export interface WorktreeRecord {
   archivedAt: string | null
 }
 
+export interface SessionDiffOptions {
+  scope: 'working' | 'branch'
+  /** Select one file from the repository-relative inventory to load its unified patch. */
+  path?: string
+}
+
+export interface GitDiffFile {
+  path: string
+  untracked: boolean
+  additions: number | null
+  deletions: number | null
+  binary: boolean
+}
+
+export interface SessionDiff {
+  files: GitDiffFile[]
+  patch?: { path: string; text: string; binary: boolean; truncated: boolean }
+}
+
 export interface WorktreeStatus {
   changedPaths: string[]
   atRiskLocalFiles: string[]

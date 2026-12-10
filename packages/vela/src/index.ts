@@ -208,6 +208,9 @@ export {
 } from './runtime/index.ts'
 export type {
   CreateWorktreeInput,
+  GitDiffFile,
+  SessionDiff,
+  SessionDiffOptions,
   WorktreeRecord,
   WorktreeStatus,
 } from './runtime/worktrees/types.ts'

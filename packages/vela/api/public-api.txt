@@ -595,6 +595,12 @@
     position?: "before" | "at" | undefined
     sessionId?: string | undefined
   function getDaemonStatus: (options?: DaemonLifecycleOptions) => Promise<DaemonStatus>
+  interface GitDiffFile
+    additions: number | null
+    binary: boolean
+    deletions: number | null
+    path: string
+    untracked: boolean
   interface HostAssetCatalog
     builtinTools: { name: string; }[]
     mcp: { name: string; transport: "http" | "stdio"; }[]
