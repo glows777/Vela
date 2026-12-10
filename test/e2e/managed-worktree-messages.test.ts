@@ -24,6 +24,14 @@ test('a managed child commits and exports the human input and replays its origin
   const t = createTestVela({
     cwd: dir.path,
     responses: [fauxText('Received.')],
+    extensions: [
+      (api) => {
+        api.on('input', (event) => ({
+          action: 'transform',
+          text: `From input hook: ${event.text}`,
+        }))
+      },
+    ],
     files: {
       '.vela-data/config.json': JSON.stringify({
         worktreeBasePath: join(dir.path, 'trees'),
@@ -67,7 +75,7 @@ test('a managed child commits and exports the human input and replays its origin
     head: git(t.cwd, 'rev-parse', 'HEAD'),
     currentBranch: tree!.branch,
   })
-  expect(first.lastUserText).toEndWith(`\n\n${text}`)
+  expect(first.lastUserText).toEndWith(`\n\nFrom input hook: ${text}`)
   expect(first.system).not.toContain(tree!.path)
   const page = await t.runtime.sessions.messages({ sessionId: child.id })
   const user = page.messages.find(

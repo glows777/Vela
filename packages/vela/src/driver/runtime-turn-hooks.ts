@@ -194,7 +194,11 @@ export async function applyInputExtensionHooks(params: {
       if (!res) continue
       filteredInputs.push({
         ...item,
-        payload: { ...item.payload, text: res.text },
+        payload: {
+          ...item.payload,
+          rawText: item.payload.text,
+          text: res.text,
+        },
       })
     } else {
       filteredInputs.push(item)

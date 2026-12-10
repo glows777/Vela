@@ -669,7 +669,8 @@ export async function prepareRuntimeTurnMessages(options: {
           item.payload.type !== 'session_forward'))
     ) {
       const raw =
-        item.payload.preformatted && typeof item.payload.rawText === 'string'
+        (item.source === 'user' || item.payload.preformatted === true) &&
+        typeof item.payload.rawText === 'string'
           ? item.payload.rawText
           : item.payload.text
       humanLines.push(String(raw ?? ''))
