@@ -5,10 +5,10 @@ import type {
   Session,
   TraySnapshot,
 } from '../shared/bridge.ts'
+import { toLocalProject } from './local-project.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
   getLarkProjectIds,
-  probeLocalProjectChecks,
   resolveSessionOwnership,
   toDesktopSession,
 } from './runtime-bridge.ts'
@@ -224,27 +224,8 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
   for (const p of allProjects) {
     if (ctx.larkProjectIds.has(p.id)) continue
     if (p.config?.cliImplicit === true) continue
-    const effectiveLocation =
-      p.defaultLocation ??
-      (p.cwd ? { environment: 'local', cwd: p.cwd } : undefined)
-    const effectiveCwd = effectiveLocation?.cwd
-    if (!effectiveCwd) continue
-    localProjects.push({
-      id: p.id,
-      channel: 'local' as const,
-      cwd: effectiveCwd,
-      ...(effectiveLocation ? { location: effectiveLocation } : {}),
-      ...((effectiveLocation?.environment ?? 'local') === 'local'
-        ? { checks: probeLocalProjectChecks(effectiveCwd) }
-        : {}),
-      ...(p.hubSessionId ? { hubSessionId: p.hubSessionId } : {}),
-      ...projectEngines(p),
-      ...(p.defaultModel ? { defaultModel: p.defaultModel } : {}),
-      ...(p.defaultThinkingLevel
-        ? { defaultThinkingLevel: p.defaultThinkingLevel }
-        : {}),
-      name: p.name,
-    })
+    const local = toLocalProject(p)
+    if (local.cwd) localProjects.push(local)
   }
 
   const larkEnabled = await isLarkEnabled(rt)

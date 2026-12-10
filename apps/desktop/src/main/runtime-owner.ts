@@ -1,28 +1,20 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
-import type {
-  LocalProject,
-  MemoryLintReport,
-  MemoryNote,
-  Request,
-} from '../shared/bridge.ts'
+import type { MemoryLintReport, MemoryNote, Request } from '../shared/bridge.ts'
 import type { EngineChoice } from '../shared/engine.ts'
 import {
   applySessionEngine,
   projectEngines,
   workerConfig,
 } from './engine-selection.ts'
+import { toLocalProject } from './local-project.ts'
 import { loadPreferences, normalizeWorkspacePathKey } from './preferences.ts'
 import {
   listDesktopApprovals,
   resolveDesktopApproval,
 } from './runtime-approvals.ts'
-import {
-  getLarkProjectIds,
-  probeLocalProjectChecks,
-  toDesktopSession,
-} from './runtime-bridge.ts'
+import { getLarkProjectIds, toDesktopSession } from './runtime-bridge.ts'
 import { standaloneWorkspace } from './runtime-listing.ts'
 import {
   cloneDesktopSession,
@@ -275,31 +267,6 @@ async function requireLocalProject(rt: VelaRuntime, projectId: string) {
     throw new Error(`Unknown project ${projectId}`)
   }
   return project
-}
-
-function toLocalProject(
-  project: Awaited<ReturnType<typeof requireLocalProject>>,
-): LocalProject {
-  const location =
-    project.defaultLocation ??
-    (project.cwd ? { environment: 'local', cwd: project.cwd } : undefined)
-  const cwd = location?.cwd ?? project.cwd ?? ''
-  return {
-    id: project.id,
-    channel: 'local',
-    cwd,
-    ...(location ? { location } : {}),
-    ...((location?.environment ?? 'local') === 'local' && cwd
-      ? { checks: probeLocalProjectChecks(cwd) }
-      : {}),
-    ...(project.hubSessionId ? { hubSessionId: project.hubSessionId } : {}),
-    ...projectEngines(project),
-    ...(project.defaultModel ? { defaultModel: project.defaultModel } : {}),
-    ...(project.defaultThinkingLevel
-      ? { defaultThinkingLevel: project.defaultThinkingLevel }
-      : {}),
-    name: project.name,
-  }
 }
 
 export async function handleDesktopOwnerRequest(

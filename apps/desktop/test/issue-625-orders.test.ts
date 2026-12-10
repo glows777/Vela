@@ -653,7 +653,10 @@ test('(d) Lark: two commits queued at ingress keep their own boundaries', async 
       })
     }
     await publishCommit(20, 'internal-d4a')
+    expect(harness.dispatcher.commitBoundary(sessionId, 20)).toBeUndefined()
+    expect(harness.dispatcher.commitBoundary(sessionId, 21)).toBe(2)
     await publishCommit(21, 'internal-d4b')
+    expect(harness.dispatcher.commitBoundary(sessionId, 21)).toBeUndefined()
     await harness.dispatcher.settle(sessionId)
 
     // A's frame must cover only cursor 1, so B's queued delta is drawn: both steps are on screen

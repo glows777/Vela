@@ -23,8 +23,6 @@ export type SessionStreamDispatcher = {
     eventSeq: number,
     assistantMessageId?: string,
   ) => void
-  /** The boundary captured at live ingress for the commit observed last on this run. */
-  commitDeltaSeq: (sessionId: string, runId: string) => number | undefined
   /**
    * The boundary captured at live ingress for one specific commit event. Two commits of the same
    * run can reach ingress before the first is dispatched, so the frame being published must use its
@@ -171,15 +169,14 @@ export function createSessionStreamDispatcher(deps: {
   const openSteps = new Map<string, { runId: string; messageId?: string }>()
   const lastSeenSeq = new Map<string, number>()
   const commitSeqByEvent = new Map<string, number>()
-  const lastCommitEventByRun = new Map<string, number>()
-  const deliveredCommitSeqByRun = new Map<string, number>()
+  // A session runs one turn at a time. Keep its last delivered boundary through reattach,
+  // replacing it when a commit from the next run is published.
+  const deliveredCommit = new Map<string, { runId: string; seq: number }>()
   const hydratedThroughSeq = new Map<string, number>()
   const barriers = new Map<string, DurableBarrier>()
 
   const canRun = () => !disposed && deps.isActive()
   const keyOf = (sessionId: string, seq: number) => `${sessionId}#${seq}`
-  const runKeyOf = (sessionId: string, runId: string) =>
-    `${sessionId}\u0000${runId}`
 
   const schedule = (sessionId: string, step: () => Promise<void>) => {
     const prev = tails.get(sessionId) ?? Promise.resolve()
@@ -351,7 +348,9 @@ export function createSessionStreamDispatcher(deps: {
       })
     },
     releaseDurable: (sessionId, seq) => {
-      barriers.get(keyOf(sessionId, seq))?.cancel()
+      const key = keyOf(sessionId, seq)
+      barriers.get(key)?.cancel()
+      commitSeqByEvent.delete(key)
     },
     clearBarriers: () => {
       for (const barrier of [...barriers.values()]) barrier.cancel()
@@ -371,35 +370,36 @@ export function createSessionStreamDispatcher(deps: {
         // actually covers. It is never reconstructed at delivery time.
         commitSeqByEvent.set(key, lastSeenSeq.get(sessionId) ?? 0)
       }
-      lastCommitEventByRun.set(runKeyOf(sessionId, runId), eventSeq)
-    },
-    commitDeltaSeq: (sessionId, runId) => {
-      const eventSeq = lastCommitEventByRun.get(runKeyOf(sessionId, runId))
-      if (eventSeq === undefined) return undefined
-      return commitSeqByEvent.get(keyOf(sessionId, eventSeq))
     },
     commitBoundary: (sessionId, eventSeq) =>
       commitSeqByEvent.get(keyOf(sessionId, eventSeq)),
     noteCommitDelivered: (sessionId, runId, eventSeq) => {
       const watermark = commitSeqByEvent.get(keyOf(sessionId, eventSeq))
       if (watermark === undefined) return
-      const key = runKeyOf(sessionId, runId)
-      const prev = deliveredCommitSeqByRun.get(key)
-      deliveredCommitSeqByRun.set(
-        key,
-        prev === undefined ? watermark : Math.max(prev, watermark),
-      )
+      const previous = deliveredCommit.get(sessionId)
+      deliveredCommit.set(sessionId, {
+        runId,
+        seq:
+          previous?.runId === runId
+            ? Math.max(previous.seq, watermark)
+            : watermark,
+      })
     },
     enqueueDurable: (sessionId, seq, fn) => {
       if (!canRun()) return Promise.resolve()
       stopHydrationCapture(sessionId)
       const key = keyOf(sessionId, seq)
       const barrier = barriers.get(key)
-      if (barrier) return barrier.deliver(fn)
+      // A failed delivery is retried by catch-up and still needs the original ingress boundary.
+      const deliver = async () => {
+        await fn()
+        commitSeqByEvent.delete(key)
+      }
+      if (barrier) return barrier.deliver(deliver)
       // Replay/catch-up events must not sit behind barriers reserved for later seq numbers.
       clearLaterBarriers(sessionId, seq)
       activeBuckets.delete(sessionId)
-      return schedule(sessionId, fn)
+      return schedule(sessionId, deliver)
     },
     enqueueTask: (sessionId, fn) => {
       if (!canRun()) return Promise.resolve()
@@ -499,9 +499,8 @@ export function createSessionStreamDispatcher(deps: {
         const useSeq = deltas.every(hasDeltaSeq) && captured.every(hasDeltaSeq)
         const overlap = useSeq ? 0 : findDeltaOverlap(deltas, captured)
         const bufferedSeq = useSeq ? lastDeltaSeq(deltas) : -1
-        const commitSeq = runId
-          ? deliveredCommitSeqByRun.get(runKeyOf(sessionId, runId))
-          : undefined
+        const delivered = deliveredCommit.get(sessionId)
+        const commitSeq = delivered?.runId === runId ? delivered.seq : undefined
         // Frames at or above `queuedFrom` arrived after a durable event claimed the tail, so they
         // are queued behind it and will be published in that order. Replaying them here would put
         // the next step ahead of the commit that precedes it, and the commit would then clear it.
@@ -589,14 +588,7 @@ export function createSessionStreamDispatcher(deps: {
       for (const key of commitSeqByEvent.keys()) {
         if (key.startsWith(`${sessionId}#`)) commitSeqByEvent.delete(key)
       }
-      for (const key of lastCommitEventByRun.keys()) {
-        if (key.startsWith(`${sessionId}\u0000`))
-          lastCommitEventByRun.delete(key)
-      }
-      for (const key of deliveredCommitSeqByRun.keys()) {
-        if (key.startsWith(`${sessionId}\u0000`))
-          deliveredCommitSeqByRun.delete(key)
-      }
+      deliveredCommit.delete(sessionId)
       for (const barrier of [...barriers.values()]) {
         if (barrier.sessionId === sessionId) barrier.cancel()
       }
@@ -608,8 +600,7 @@ export function createSessionStreamDispatcher(deps: {
       openSteps.clear()
       lastSeenSeq.clear()
       commitSeqByEvent.clear()
-      lastCommitEventByRun.clear()
-      deliveredCommitSeqByRun.clear()
+      deliveredCommit.clear()
       hydratedThroughSeq.clear()
       for (const barrier of [...barriers.values()]) barrier.cancel()
       barriers.clear()

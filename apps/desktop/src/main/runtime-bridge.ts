@@ -17,6 +17,7 @@ import type {
   Session,
 } from '../shared/bridge.ts'
 import type { CheckoutPreview } from '../shared/worktree.ts'
+import { toLocalProject } from './local-project.ts'
 import { probeLocalProjectChecks } from './project-checks.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import { storeDesktopAttachments } from './runtime-attachments.ts'
@@ -66,8 +67,6 @@ function mapSessionState(
   if (session.state === 'idle' && !lastRunStatus) return 'done'
   return 'done'
 }
-
-import { projectEngines } from './engine-selection.ts'
 
 export function toDesktopSession(
   session: SessionRecord,
@@ -407,21 +406,7 @@ export async function ensureLocalProjectHub(
     return undefined
   }
   const ensured = (await runtime.projects.ensureHub(project.id)) ?? project
-  const effectiveLocation =
-    ensured.defaultLocation ??
-    (ensured.cwd ? { environment: 'local', cwd: ensured.cwd } : undefined)
-  const effectiveCwd = effectiveLocation?.cwd ?? ensured.cwd ?? ''
-  return {
-    id: ensured.id,
-    channel: 'local' as const,
-    cwd: effectiveCwd,
-    ...(effectiveLocation ? { location: effectiveLocation } : {}),
-    ...((effectiveLocation?.environment ?? 'local') === 'local'
-      ? { checks: probeLocalProjectChecks(effectiveCwd) }
-      : {}),
-    ...(ensured.hubSessionId ? { hubSessionId: ensured.hubSessionId } : {}),
-    name: ensured.name,
-  }
+  return toLocalProject(ensured)
 }
 
 export async function deleteDesktopSession(
@@ -726,33 +711,11 @@ export async function openLocalDesktopProject(
       (p) => p.cwd === canonicalCwd && !larkProjectIds.has(p.id),
     )
     const trimmedName = input.name?.trim()
-    const toLocalProject = (record: typeof existing & object): LocalProject => {
-      const loc =
-        record.defaultLocation ??
-        (record.cwd ? { environment: 'local', cwd: record.cwd } : undefined)
-      const effectiveCwd = loc?.cwd ?? canonicalCwd
-      return {
-        id: record.id,
-        channel: 'local' as const,
-        cwd: effectiveCwd,
-        ...(loc ? { location: loc } : {}),
-        ...((loc?.environment ?? 'local') === 'local'
-          ? { checks: probeLocalProjectChecks(effectiveCwd) }
-          : {}),
-        ...(record.hubSessionId ? { hubSessionId: record.hubSessionId } : {}),
-        ...projectEngines(record),
-        ...(record.defaultModel ? { defaultModel: record.defaultModel } : {}),
-        ...(record.defaultThinkingLevel
-          ? { defaultThinkingLevel: record.defaultThinkingLevel }
-          : {}),
-        name: record.name,
-      }
-    }
     if (existing && existing.config?.cliImplicit !== true) {
       const ensured = existing.hubSessionId
         ? existing
         : ((await runtime.projects.ensureHub(existing.id)) ?? existing)
-      return toLocalProject(ensured)
+      return toLocalProject(ensured, canonicalCwd)
     }
     let defaultLocation: { environment: string; cwd: string } = {
       environment: 'local',
@@ -772,7 +735,7 @@ export async function openLocalDesktopProject(
       cwd: canonicalCwd,
       defaultLocation,
     })
-    return toLocalProject(created)
+    return toLocalProject(created, canonicalCwd)
   })()
 
   locks.set(canonicalCwd, opening)

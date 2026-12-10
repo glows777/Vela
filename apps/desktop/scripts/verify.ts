@@ -2996,7 +2996,11 @@ const m2Pr1Journey = async (page: Page) => {
     .getByRole('list', { name: 'Memory notes' })
     .getByRole('button', { name: /M2 verification note/ })
     .waitFor({ state: 'detached' })
-  await page.getByRole('button', { name: 'Undo', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await page
+    .getByRole('list', { name: 'Memory notes' })
+    .getByRole('button', { name: /M2 verification note/ })
+    .waitFor()
 
   // #699 & Workspace Settings (520px warm modal).
   const wsFolder = resolve(scratch, 'm2-workspace')
@@ -3108,11 +3112,28 @@ const m2Pr2Journey = async (page: Page) => {
     .getByLabel('Project note content')
     .fill('Shared across Main session and Threads.')
   await projDlg.getByRole('button', { name: 'Save', exact: true }).click()
-  await projDlg.getByText('✓ Saved', { exact: true }).waitFor()
+  await projDlg.getByRole('button', { name: '✓ Saved', exact: true }).waitFor()
+  await projDlg
+    .getByRole('button', { name: 'Save', exact: true })
+    .waitFor({ timeout: 5000 })
   await projDlg
     .getByRole('list', { name: 'Project memory notes' })
     .getByRole('button', { name: /Project rule note/ })
     .waitFor()
+  await projDlg.getByRole('button', { name: 'New note' }).click()
+  const draftContent = projDlg.getByLabel('Project note content')
+  await draftContent.fill('Still editing')
+  const savedRow = projDlg.getByRole('button', { name: /Project rule note/ })
+  await savedRow.click()
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes' })
+  await discard.getByRole('button', { name: 'Cancel' }).click()
+  assert.equal(await draftContent.inputValue(), 'Still editing')
+  await savedRow.click()
+  await discard.getByRole('button', { name: 'Discard unsaved changes' }).click()
+  assert.equal(
+    await draftContent.inputValue(),
+    'Shared across Main session and Threads.',
+  )
   await projDlg.getByRole('button', { name: 'Open Memory page' }).click()
   await projDlg.waitFor({ state: 'hidden' })
   await page

@@ -7,17 +7,10 @@ import type {
   Project,
 } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
-import {
-  deleteMemoryNote,
-  lintMemoryNotes,
-  listMemoryNotes,
-  saveMemoryNote,
-} from '../owner-api.ts'
+import { lintMemoryNotes, listMemoryNotes } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
-import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { Select } from '../ui/select.tsx'
-import { showUndo } from '../ui/undo-bar.tsx'
 import { MemoryLintBanner } from './memory-lint-banner.tsx'
 import {
   collectSettledMemoryScopes,
@@ -27,10 +20,10 @@ import {
   type MemoryCategoryFilter,
   type MemoryScopeFilter,
   memoryNoteKey,
-  shouldSyncMemoryDraft,
 } from './memory-model.ts'
 import { MemoryNoteEditor } from './memory-note-editor.tsx'
 import styles from './memory-page.module.css'
+import { useMemoryNoteEditor } from './use-memory-note-editor.tsx'
 
 const CATEGORY_TABS: ReadonlyArray<{
   id: MemoryCategoryFilter
@@ -53,15 +46,6 @@ const NOTE_TYPE_OPTIONS: ReadonlyArray<{
   { value: 'reference', label: 'reference' },
 ]
 
-type DraftNote = {
-  targetFilename?: string
-  projectId: string | null
-  name: string
-  type: MemoryNoteType
-  description: string
-  content: string
-}
-
 const isMac = navigator.platform.startsWith('Mac')
 
 /** Warm-canvas Memory browser & flush editor wired to `runtime.memory.*`. */
@@ -79,58 +63,12 @@ export function MemoryPage({
   const [query, setQuery] = useState('')
   const [notes, setNotes] = useState<MemoryNote[]>([])
   const [lintReports, setLintReports] = useState<MemoryLintReport[]>([])
-  const [selectedKey, setSelectedKey] = useState<string | undefined>()
-  const [creatingNew, setCreatingNew] = useState(false)
-  const [draft, setDraft] = useState<DraftNote | undefined>()
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [savedFlash, setSavedFlash] = useState(false)
   const [error, setError] = useState('')
-  const [confirmDiscard, setConfirmDiscard] = useState<{
-    proceed: () => void
-    trigger?: HTMLButtonElement | null
-  }>()
-  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  )
-  const dirtyRef = useRef(false)
-  const draftKeyRef = useRef<string | undefined>(undefined)
-  const draftTokenRef = useRef(0)
-  const editRevisionRef = useRef(0)
   const activeScopeRef = useRef<MemoryScopeFilter>(scope)
   const loadRequestIdRef = useRef(0)
   const appliedScopeSeqRef = useRef(requestedScope?.seq ?? 0)
   activeScopeRef.current = scope
-
-  useEffect(() => {
-    if (!requestedScope || requestedScope.seq === appliedScopeSeqRef.current) {
-      return
-    }
-    appliedScopeSeqRef.current = requestedScope.seq
-    const next = requestedScope.scope
-    activeScopeRef.current = next
-    loadRequestIdRef.current += 1
-    draftKeyRef.current = undefined
-    draftTokenRef.current += 1
-    dirtyRef.current = false
-    editRevisionRef.current += 1
-    setCreatingNew(false)
-    setSelectedKey(undefined)
-    setDraft(undefined)
-    setScope(next)
-  }, [requestedScope])
-
-  const markDirty = () => {
-    setSavedFlash(false)
-    dirtyRef.current = true
-    editRevisionRef.current += 1
-  }
-
-  useEffect(() => {
-    return () => {
-      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
-    }
-  }, [])
 
   const loadScope = useCallback(
     async (targetScope: MemoryScopeFilter) => {
@@ -212,248 +150,52 @@ export function MemoryPage({
     [notes, scope, category, query],
   )
 
-  const selectedNote = useMemo(() => {
-    if (creatingNew) return undefined
-    if (selectedKey) {
-      const match = filtered.find((n) => memoryNoteKey(n) === selectedKey)
-      if (match) return match
-    }
-    return filtered[0]
-  }, [creatingNew, filtered, selectedKey])
+  const {
+    draft,
+    selectedNote,
+    selectNote,
+    resetEditor,
+    startNew,
+    changeDraft,
+    canSave,
+    saveDraft,
+    saving,
+    savedFlash,
+    removeNote,
+    guardDiscard,
+    discardDialog,
+  } = useMemoryNoteEditor({
+    visibleNotes: filtered,
+    setNotes,
+    activeScope: activeScopeRef,
+    refresh: loadScope,
+    setError,
+    followScope: (next) => {
+      activeScopeRef.current = next
+      setScope(next)
+    },
+    onRemove: (key) =>
+      setLintReports((cur) =>
+        cur.filter((report) => memoryNoteKey(report.entry) !== key),
+      ),
+  })
+
+  const changeScope = useCallback(
+    (next: MemoryScopeFilter) => {
+      activeScopeRef.current = next
+      loadRequestIdRef.current++
+      resetEditor()
+      setScope(next)
+    },
+    [resetEditor],
+  )
 
   useEffect(() => {
-    if (
-      !shouldSyncMemoryDraft(
-        selectedNote,
-        draftKeyRef.current,
-        creatingNew,
-        dirtyRef.current,
-      )
-    ) {
+    if (!requestedScope || requestedScope.seq === appliedScopeSeqRef.current)
       return
-    }
-    if (!selectedNote) {
-      if (draftKeyRef.current !== undefined) {
-        draftTokenRef.current += 1
-        editRevisionRef.current += 1
-      }
-      draftKeyRef.current = undefined
-      dirtyRef.current = false
-      setDraft(undefined)
-      return
-    }
-    const nextNoteKey = memoryNoteKey(selectedNote)
-    if (draftKeyRef.current !== nextNoteKey) {
-      draftTokenRef.current += 1
-      editRevisionRef.current += 1
-    }
-    draftKeyRef.current = nextNoteKey
-    dirtyRef.current = false
-    setDraft({
-      targetFilename: selectedNote.filename,
-      projectId: selectedNote.projectId,
-      name: selectedNote.name,
-      type: selectedNote.type,
-      description: selectedNote.description,
-      content: selectedNote.content,
-    })
-  }, [creatingNew, selectedNote])
-
-  const startNewNote = () => {
-    setSavedFlash(false)
-    setError('')
-    const defaultProjectId =
-      scope === 'all' || scope === 'global' ? null : scope
-    draftKeyRef.current = undefined
-    draftTokenRef.current += 1
-    dirtyRef.current = false
-    editRevisionRef.current += 1
-    setCreatingNew(true)
-    setSelectedKey(undefined)
-    setDraft({
-      projectId: defaultProjectId,
-      name: '',
-      type: category === 'all' ? 'project' : category,
-      description: '',
-      content: '',
-    })
-  }
-
-  const saveDraft = useCallback(async () => {
-    if (!draft || saving) return
-    const submittedToken = draftTokenRef.current
-    const submittedRevision = editRevisionRef.current
-    const submittedProjectId = draft.projectId
-    const submittedTargetFilename = draft.targetFilename
-    const submittedName = draft.name.trim()
-    const submittedType = draft.type
-    const submittedDescription = draft.description.trim()
-    const submittedContent = draft.content
-    const submittedScope = activeScopeRef.current
-    setSaving(true)
-    setError('')
-    try {
-      const savedFilename = await saveMemoryNote(
-        {
-          name: submittedName,
-          type: submittedType,
-          description: submittedDescription,
-          content: submittedContent,
-        },
-        {
-          projectId: submittedProjectId,
-          ...(submittedTargetFilename
-            ? { targetFilename: submittedTargetFilename }
-            : {}),
-        },
-      )
-      const priorKey = submittedTargetFilename
-        ? memoryNoteKey({
-            projectId: submittedProjectId,
-            filename: submittedTargetFilename,
-          })
-        : undefined
-      const nextKey = memoryNoteKey({
-        projectId: submittedProjectId,
-        filename: savedFilename,
-      })
-      const targetScope: MemoryScopeFilter = submittedProjectId ?? 'global'
-      const affectsActiveScope =
-        activeScopeRef.current === submittedScope ||
-        activeScopeRef.current === 'all' ||
-        activeScopeRef.current === targetScope
-      if (
-        activeScopeRef.current !== 'all' &&
-        activeScopeRef.current !== targetScope
-      ) {
-        activeScopeRef.current = targetScope
-        setScope(targetScope)
-      }
-      if (affectsActiveScope) {
-        setNotes((cur) => {
-          const existing = cur.find((item) => {
-            const key = memoryNoteKey(item)
-            return (
-              key === nextKey || (priorKey !== undefined && key === priorKey)
-            )
-          })
-          const optimistic: MemoryNote = {
-            ...(existing ?? { filePath: '' }),
-            filename: savedFilename,
-            projectId: submittedProjectId,
-            name: submittedName,
-            type: submittedType,
-            description: submittedDescription,
-            content: submittedContent,
-            lastWriteAt: Date.now(),
-          }
-          return [
-            optimistic,
-            ...cur.filter((item) => {
-              const key = memoryNoteKey(item)
-              return key !== nextKey && key !== priorKey
-            }),
-          ]
-        })
-      }
-      const stillSameDraftBeforeLoad = draftTokenRef.current === submittedToken
-      const noNewerEditsBeforeLoad =
-        stillSameDraftBeforeLoad &&
-        editRevisionRef.current === submittedRevision
-      if (stillSameDraftBeforeLoad) {
-        draftKeyRef.current = nextKey
-        if (noNewerEditsBeforeLoad) {
-          dirtyRef.current = false
-        }
-        setCreatingNew(false)
-        setSelectedKey(nextKey)
-        setDraft((cur) =>
-          cur && cur.projectId === submittedProjectId
-            ? { ...cur, targetFilename: savedFilename }
-            : cur,
-        )
-      }
-      if (affectsActiveScope) {
-        await loadScope(activeScopeRef.current)
-      }
-      const stillSameDraft = draftTokenRef.current === submittedToken
-      const noNewerEdits =
-        stillSameDraft && editRevisionRef.current === submittedRevision
-      if (stillSameDraft) {
-        draftKeyRef.current = nextKey
-        if (noNewerEdits) {
-          dirtyRef.current = false
-        }
-        setCreatingNew(false)
-        setSelectedKey(nextKey)
-        setDraft((cur) =>
-          cur && cur.projectId === submittedProjectId
-            ? { ...cur, targetFilename: savedFilename }
-            : cur,
-        )
-      }
-      if (noNewerEdits) {
-        setSavedFlash(true)
-        if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
-        savedTimerRef.current = setTimeout(() => setSavedFlash(false), 1800)
-      }
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setSaving(false)
-    }
-  }, [draft, loadScope, saving])
-
-  const removeNote = async (note: MemoryNote) => {
-    const submittedToken = draftTokenRef.current
-    const submittedScope = activeScopeRef.current
-    const deletingKey = memoryNoteKey(note)
-    setError('')
-    const prevNotes = notes
-    setNotes((cur) => cur.filter((n) => memoryNoteKey(n) !== deletingKey))
-    setLintReports((cur) =>
-      cur.filter((report) => memoryNoteKey(report.entry) !== deletingKey),
-    )
-    if (
-      draftTokenRef.current === submittedToken &&
-      draftKeyRef.current === deletingKey
-    ) {
-      draftKeyRef.current = undefined
-      draftTokenRef.current += 1
-      dirtyRef.current = false
-      editRevisionRef.current += 1
-      setSelectedKey(undefined)
-      setDraft(undefined)
-    }
-    try {
-      await deleteMemoryNote(note.filename, note.projectId)
-      showUndo({
-        message: `Deleted memory note “${note.name}”.`,
-        onUndo: async () => {
-          await saveMemoryNote(
-            {
-              name: note.name,
-              type: note.type,
-              description: note.description,
-              content: note.content,
-            },
-            { projectId: note.projectId, targetFilename: note.filename },
-          )
-          await loadScope(activeScopeRef.current)
-        },
-      })
-      if (
-        activeScopeRef.current === submittedScope ||
-        activeScopeRef.current === 'all' ||
-        activeScopeRef.current === (note.projectId ?? 'global')
-      ) {
-        await loadScope(activeScopeRef.current)
-      }
-    } catch (cause) {
-      setNotes(prevNotes)
-      setError(errorMessage(cause))
-    }
-  }
+    appliedScopeSeqRef.current = requestedScope.seq
+    changeScope(requestedScope.scope)
+  }, [changeScope, requestedScope])
 
   const lintIssues = useMemo(
     () => flattenMemoryLintIssues(lintReports),
@@ -477,21 +219,6 @@ export function MemoryPage({
     [projects],
   )
 
-  const guardDiscard = (
-    proceed: () => void,
-    trigger?: HTMLButtonElement | null,
-  ) => {
-    if (!dirtyRef.current) {
-      proceed()
-      return
-    }
-    setConfirmDiscard({ proceed, trigger })
-  }
-
-  const canSave = Boolean(
-    draft && draft.name.trim().length > 0 && draft.content.trim().length > 0,
-  )
-
   return (
     <div className={styles.page}>
       <div className={styles.column}>
@@ -508,26 +235,18 @@ export function MemoryPage({
               label="Memory scope"
               value={scope}
               options={scopeOptions}
-              onChange={(next) => {
-                guardDiscard(() => {
-                  activeScopeRef.current = next
-                  loadRequestIdRef.current += 1
-                  draftKeyRef.current = undefined
-                  draftTokenRef.current += 1
-                  dirtyRef.current = false
-                  editRevisionRef.current += 1
-                  setCreatingNew(false)
-                  setSelectedKey(undefined)
-                  setScope(next)
-                })
-              }}
+              onChange={(next) => guardDiscard(() => changeScope(next))}
             />
             <Button
               type="button"
               variant="primary"
               size="sm"
               onClick={(event) =>
-                guardDiscard(startNewNote, event.currentTarget)
+                startNew(
+                  scope === 'all' || scope === 'global' ? null : scope,
+                  category === 'all' ? 'project' : category,
+                  event.currentTarget,
+                )
               }
             >
               <Plus size={14} aria-hidden="true" />
@@ -596,25 +315,7 @@ export function MemoryPage({
           issues={lintIssues}
           onSelectNote={(name) => {
             const match = notes.find((n) => n.name === name)
-            if (!match) return
-            const key = memoryNoteKey(match)
-            guardDiscard(() => {
-              setSavedFlash(false)
-              draftKeyRef.current = key
-              draftTokenRef.current += 1
-              dirtyRef.current = false
-              editRevisionRef.current += 1
-              setCreatingNew(false)
-              setSelectedKey(key)
-              setDraft({
-                targetFilename: match.filename,
-                projectId: match.projectId,
-                name: match.name,
-                type: match.type,
-                description: match.description,
-                content: match.content,
-              })
-            })
+            if (match) selectNote(match)
           }}
         />
 
@@ -642,26 +343,9 @@ export function MemoryPage({
                         type="button"
                         className={styles.noteItem}
                         aria-current={active ? 'true' : undefined}
-                        onClick={(event) => {
-                          if (draftKeyRef.current === key) return
-                          guardDiscard(() => {
-                            setSavedFlash(false)
-                            draftKeyRef.current = key
-                            draftTokenRef.current += 1
-                            dirtyRef.current = false
-                            editRevisionRef.current += 1
-                            setCreatingNew(false)
-                            setSelectedKey(key)
-                            setDraft({
-                              targetFilename: note.filename,
-                              projectId: note.projectId,
-                              name: note.name,
-                              type: note.type,
-                              description: note.description,
-                              content: note.content,
-                            })
-                          }, event.currentTarget)
-                        }}
+                        onClick={(event) =>
+                          selectNote(note, event.currentTarget)
+                        }
                       >
                         <span className={styles.noteTitle}>{note.name}</span>
                         <span className={styles.noteMeta}>
@@ -701,10 +385,7 @@ export function MemoryPage({
                 saving={saving}
                 savedFlash={savedFlash}
                 isMac={isMac}
-                onChangeDraft={(updater) => {
-                  markDirty()
-                  setDraft(updater)
-                }}
+                onChangeDraft={changeDraft}
                 onSave={() => void saveDraft()}
                 onDelete={(note) => void removeNote(note)}
               />
@@ -719,19 +400,7 @@ export function MemoryPage({
         </div>
       </div>
 
-      {confirmDiscard ? (
-        <ConfirmDialog
-          title="Discard unsaved changes"
-          description="You have unsaved edits to this memory note."
-          trigger={confirmDiscard.trigger}
-          onCancel={() => setConfirmDiscard(undefined)}
-          onConfirm={() => {
-            const proceed = confirmDiscard.proceed
-            setConfirmDiscard(undefined)
-            proceed()
-          }}
-        />
-      ) : null}
+      {discardDialog}
     </div>
   )
 }
