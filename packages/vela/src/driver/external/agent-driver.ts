@@ -29,6 +29,7 @@ import {
 import { openPi } from './pi.ts'
 import { verifyPiFile } from './pi-file.ts'
 import { projectInput, projectResult } from './projection.ts'
+import type { RuntimeControlConnection } from './role-guidance.ts'
 import {
   type ExternalPeer,
   type Launcher,
@@ -77,7 +78,7 @@ export function createExternalAgentDriver(
     driver: ExternalDriverId,
     signal: AbortSignal,
     activeRun: () => DriverTurnRequest | undefined,
-  ) => Promise<{ url: string; token: string } | undefined>,
+  ) => Promise<RuntimeControlConnection | undefined>,
 ): AgentDriver {
   function metadata(id: string) {
     return branchMetadata(engine.db, id, () => {
@@ -184,6 +185,7 @@ export function createExternalAgentDriver(
               ...launch.env,
               VELA_RUNTIME_CONTROL_URL: control.url,
               VELA_RUNTIME_CONTROL_TOKEN: control.token,
+              VELA_RUNTIME_ROLE_GUIDANCE: control.guidance,
             },
           }
         }
@@ -621,7 +623,7 @@ export function createExternalAgentDriver(
           if (
             !mapping.ambiguous &&
             outcome.status === 'completed' &&
-            !result.silent
+            !outcome.silent
           ) {
             const meta = metadata(run.sessionId)
             if (before && peer.forkMessages) {

@@ -6,6 +6,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 
 const [driver, log, ...args] = process.argv.slice(2)
 const pi = driver === 'pi'
@@ -45,6 +46,31 @@ const loadCount = () =>
     : 0
 let completed = loadCount()
 let control
+let beforeAgentStart
+const extensionIndex = args.indexOf('--extension')
+if (pi && extensionIndex >= 0) {
+  const { default: register } = await import(
+    pathToFileURL(args[extensionIndex + 1]).href
+  )
+  register({
+    registerMcpServer(_name, settings) {
+      control = settings
+    },
+    on(event, handler) {
+      if (event === 'before_agent_start') beforeAgentStart = handler
+    },
+  })
+}
+function acpControl(server) {
+  return (
+    server && {
+      url: server.url,
+      headers: Object.fromEntries(
+        server.headers.map(({ name, value }) => [name, value]),
+      ),
+    }
+  )
+}
 const configOptions = ['model', 'thought_level', 'mode'].map((category, i) => ({
   category,
   id: `choice-${i}`,
@@ -143,6 +169,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         sessionCapabilities: {
           resume: {},
           options: {},
+          systemPrompt: {},
           ...(driver === 'codex' && { fork: {} }),
         },
       },
@@ -150,10 +177,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       _meta: { steering: { supported: true } },
     })
   else if (method === 'session/new') {
-    control = req.params.mcpServers[0]
+    control = acpControl(req.params.mcpServers[0])
     acp(req.id, { sessionId: identity, configOptions })
   } else if (method === 'session/resume') {
-    control = req.params.mcpServers[0]
+    control = acpControl(req.params.mcpServers[0])
     identity = req.params.sessionId
     completed = loadCount()
     acp(req.id, { configOptions })
@@ -187,6 +214,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     response(req, { cancelled: false, text: 'selected' })
   } else if (method === 'session/prompt' || method === 'prompt') {
     const text = pi ? req.message : req.params.prompt[0].text
+    if (beforeAgentStart) {
+      const event = {
+        type: 'before_agent_start',
+        messageType: 'user',
+        prompt: text,
+        systemPromptOptions: { sections: {} },
+      }
+      await beforeAgentStart(event)
+      record({ systemPromptSections: event.systemPromptOptions.sections })
+    }
     if (pi && !existsSync(identity))
       writeFileSync(
         identity,
@@ -304,10 +341,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         })
       continue
     }
-    if (text.startsWith('bridge-')) {
+    const bridgeInput = text.startsWith('[Passive group message ')
+      ? text.slice(text.indexOf('] ') + 2)
+      : text
+    if (bridgeInput.startsWith('bridge-')) {
       try {
         const { exerciseBridge } = await import('./driver-bridge.mjs')
-        record({ bridge: await exerciseBridge(driver, args, control, text) })
+        record({
+          bridge: await exerciseBridge(control, bridgeInput),
+        })
       } catch (error) {
         record({ bridgeError: String(error) })
       }
@@ -349,7 +391,10 @@ for await (const line of createInterface({ input: process.stdin })) {
           })
     }
     update('thinking_delta', 'thought')
-    update('text_delta', '🌱')
+    update(
+      'text_delta',
+      bridgeInput === 'bridge-silence' ? 'Internal acknowledgement' : '🌱',
+    )
     if (text === 'hold' || text === 'idle-race') {
       held = req
       continue
