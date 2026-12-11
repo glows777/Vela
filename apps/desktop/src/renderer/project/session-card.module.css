@@ -3,27 +3,38 @@
   flex-direction: column;
   gap: var(--vela-space-2);
   width: min(460px, 100%);
-  padding: 16px 18px;
-  border: 1px solid var(--vela-border-strong);
-  border-radius: var(--vela-radius-lg);
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
   background: var(--vela-paper);
   color: var(--vela-ink);
-  box-shadow: var(--vela-paper-shadow);
+  box-shadow: 0 0 0 0.5px var(--vela-hairline);
   text-align: left;
+  transition:
+    background-color 120ms var(--vela-ease-standard),
+    box-shadow 120ms var(--vela-ease-standard);
 }
 
 .card:hover {
-  background: var(--vela-menu-hover);
+  background: var(--vela-sidebar-hover);
 }
 
-.waiting {
-  border: 1.5px solid var(--vela-accent);
-  background: var(--vela-paper);
+/* Vermilion only says "this waits on you". */
+.waiting,
+.waiting:hover {
+  background: var(--vela-need-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--vela-accent) 45%, transparent);
 }
 
+/* Open in the Threads panel: the same mint ring as every other "you are here". */
 .active {
-  border-left: 3px solid var(--vela-accent);
-  background: var(--vela-menu-hover);
+  box-shadow:
+    0 0 0 1px var(--vela-hairline),
+    0 0 0 3px var(--vela-nav-selected);
+}
+
+.waiting.active {
+  box-shadow: 0 0 0 1.5px var(--vela-accent);
 }
 
 .head {
@@ -37,7 +48,7 @@
   min-width: 0;
   overflow: hidden;
   font-size: var(--vela-text-md);
-  font-weight: 700;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -50,7 +61,7 @@
   margin-left: auto;
   padding: 0 8px;
   border-radius: var(--vela-radius-pill);
-  background: var(--vela-diff-remove);
+  background: var(--vela-fill-quiet);
   color: var(--vela-muted);
   font-size: 11px;
   font-weight: 600;

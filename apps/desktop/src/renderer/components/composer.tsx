@@ -473,7 +473,6 @@ export function Composer({
             pickFiles,
           })}
           {children}
-          {hint ? <p className={styles.hint}>{hint}</p> : null}
           <span className={styles.spacer} />
           {!canSend && onStop ? (
             <button
@@ -497,6 +496,7 @@ export function Composer({
           )}
         </div>
       </form>
+      {hint ? <p className={styles.hint}>{hint}</p> : null}
     </div>
   )
 }

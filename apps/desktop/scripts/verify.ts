@@ -1342,7 +1342,7 @@ const journeyTwo = async (page: Page) => {
   await panel.waitFor({ state: 'detached' })
   await page
     .getByRole('banner')
-    .getByText('· New thread', { exact: true })
+    .getByText('New thread', { exact: true })
     .waitFor({ timeout: 10_000 })
   await main
     .getByRole('heading', { name: 'New session', exact: true })
@@ -4620,10 +4620,13 @@ async function larkJourneys() {
     await projects.waitFor()
     const projectMenu = (await projects.boundingBox())!
     const projectTrigger = (await projectPicker.boundingBox())!
+    const viewport = page.viewportSize() ?? {
+      height: await page.evaluate(() => window.innerHeight),
+    }
     assert(
-      projectMenu.y >= 0 &&
-        projectMenu.y + projectMenu.height <= projectTrigger.y + 1,
-      'The Home dock list opens upward and stays on screen',
+      projectMenu.y >= projectTrigger.y + projectTrigger.height - 1 &&
+        projectMenu.y + projectMenu.height <= viewport.height,
+      'The Home composer list opens downward and stays on screen',
     )
     await projects
       .getByRole('option', { name: 'Vela dev · Lark', exact: true })

@@ -3,8 +3,8 @@
   align-items: center;
   min-width: 0;
   max-width: 100%;
-  border-radius: 7px;
-  background: var(--vela-surface-subtle);
+  border-radius: var(--vela-radius-pill);
+  background: transparent;
 }
 .trigger,
 .thinkingTrigger {
@@ -13,14 +13,15 @@
   gap: 6px;
   min-width: 0;
   max-width: 100%;
-  height: 28px;
+  height: 25px;
   padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--vela-radius-pill);
   background: transparent;
-  color: var(--vela-ink);
+  color: var(--vela-muted);
   font: inherit;
   font-size: var(--vela-text-xs);
+  font-weight: 500;
 }
 .trigger span {
   overflow: hidden;
@@ -34,7 +35,10 @@
   color: var(--vela-muted);
 }
 .trigger:hover,
-.thinkingTrigger:hover,
+.thinkingTrigger:hover {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
 .option:hover,
 .level:hover {
   background: var(--vela-menu-hover);
@@ -49,11 +53,12 @@
   justify-self: start;
   width: min(335px, calc(100dvw - 20px));
   max-height: min(400px, 52dvh);
-  margin: 4px 0;
+  margin: 6px 0;
   padding: 10px;
-  border: 1px solid var(--vela-line);
-  border-radius: 10px;
-  background: var(--vela-paper);
+  border: 0;
+  border-radius: 14px;
+  background: var(--vela-popover-bg);
+  backdrop-filter: blur(24px) saturate(1.6);
   color: var(--vela-ink);
   box-shadow: var(--vela-popover-shadow);
   overflow: auto;

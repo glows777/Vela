@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { type ReactNode, useState } from 'react'
+import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
   Connection,
   LocalProject,
@@ -33,6 +34,7 @@ import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
 import styles from './sidebar.module.css'
+import { Wordmark } from './wordmark.tsx'
 import {
   groupStandaloneSessions,
   isQuickChatNavCurrent,
@@ -341,6 +343,10 @@ export function Sidebar({
               <PanelLeftClose size={15} aria-hidden="true" />
             </button>
           ) : null}
+        </div>
+        <div className={styles.brand}>
+          <img className={styles.brandFace} src={velaFaceUrl} alt="" />
+          <Wordmark />
         </div>
         <div className={styles.controls}>
           <button

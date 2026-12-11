@@ -121,13 +121,54 @@
   margin-block-end: 0;
 }
 
-.text :is(h1, h2, h3) {
+.text :is(h1, h2, h3, h4) {
+  margin-block-start: 1.1em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.text > :is(h1, h2, h3, h4):first-child {
+  margin-block-start: 0;
+}
+
+.text h1 {
+  font-size: 1.3em;
+}
+
+.text h2 {
   font-size: 1.15em;
 }
 
+.text :is(h3, h4) {
+  font-size: 1em;
+}
+
+.text :is(ul, ol) {
+  padding-inline-start: 1.4em;
+}
+
+.text li + li {
+  margin-block-start: 0.2em;
+}
+
+.text li::marker {
+  color: var(--vela-subtle);
+}
+
 .text a {
-  color: var(--vela-accent-ink);
+  color: var(--vela-teal);
+  text-decoration: none;
+}
+
+.text a:hover {
   text-decoration: underline;
+}
+
+.text hr {
+  height: 0;
+  margin-block: 1em;
+  border: 0;
+  border-top: 1px solid var(--vela-line);
 }
 
 .text blockquote {
@@ -142,10 +183,10 @@
 }
 
 .text :not(pre) > code {
-  background: var(--vela-bubble);
-  border-radius: var(--vela-radius-sm);
+  background: var(--vela-fill-quiet);
+  border-radius: 5px;
   padding: 1px 5px;
-  font-size: 0.9em;
+  font-size: 0.88em;
 }
 
 .codeBlock,
@@ -203,22 +244,42 @@
   color: var(--vela-ink);
 }
 
+.table {
+  width: fit-content;
+  border-radius: var(--vela-radius-inner);
+  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
+}
+
 .table table {
-  border-collapse: collapse;
-  border: 1px solid var(--vela-paper-edge);
-  border-radius: var(--vela-radius-md);
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 .table :is(th, td) {
-  border: 1px solid var(--vela-rule-list);
-  padding: 6px 10px;
+  padding: 7px 14px;
+  border: 0;
   font-size: var(--vela-text-sm);
   text-align: left;
 }
 
+.table tbody tr + tr td {
+  border-top: 0.5px solid var(--vela-hairline);
+}
+
 .table th {
-  background: var(--vela-paper);
+  border-bottom: 0.5px solid var(--vela-hairline);
+  background: var(--vela-group-bg);
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
   font-weight: 600;
+}
+
+.table th:first-child {
+  border-top-left-radius: var(--vela-radius-inner);
+}
+
+.table th:last-child {
+  border-top-right-radius: var(--vela-radius-inner);
 }
 
 .system {
@@ -230,7 +291,7 @@
 }
 
 .sender {
-  color: var(--vela-subtle);
+  color: var(--vela-teal);
   font-size: var(--vela-text-xs);
-  font-weight: 600;
+  font-weight: 700;
 }
