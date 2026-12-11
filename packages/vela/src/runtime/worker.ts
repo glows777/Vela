@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
+import { recordChildStatusNoteForHubInTx } from './child-status.ts'
 import type { SessionRecord, SessionStoreControl } from './domain.ts'
 import {
   type DriverInboxItem,
@@ -21,7 +22,6 @@ import {
   listProcessingInboxForRun,
   requeueProcessingForRunInTx,
 } from './inbox.ts'
-import { recordChildStatusNoteForHubInTx } from './recovery.ts'
 import { enqueueTurnReplies } from './reply-outbox.ts'
 import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
 import { setSessionStateInTx } from './thread-updates.ts'
@@ -255,17 +255,9 @@ export function claimNextTurnInDb(params: {
       payload: item.payload,
       createdAt: item.createdAt,
     }))
-    const initialTarget =
-      outboxTargetFromInputs(inputs) ??
-      (inputs.some(
-        (i) =>
-          i.wake &&
-          !i.passive &&
-          i.source === 'handoff' &&
-          i.payload.type !== 'handoff_note',
-      )
-        ? resolveOutboxTargetInDb(db, session, inputs)
-        : undefined)
+    const initialTarget = inputs.some(isHandoffWake)
+      ? resolveOutboxTargetInDb(db, session, inputs)
+      : outboxTargetFromInputs(inputs)
     if (initialTarget) {
       db.run(
         `INSERT INTO kv_meta (key, value_json, updated_at)
@@ -306,6 +298,7 @@ export function commitCompletedTurnInTx(params: {
   claimed: ClaimedTurn
   outcome: DriverTerminalOutcome
   outboxTarget?: OutboxTarget
+  scheduleSession?: (sessionId: string) => void
 }): void {
   const { db, eventBus, claimed, outcome, outboxTarget } = params
   const now = new Date().toISOString()
@@ -349,8 +342,6 @@ export function commitCompletedTurnInTx(params: {
       'DELETE FROM kv_meta WHERE key = ?',
       `stop_requested:${claimed.runId}`,
     )
-  } else {
-    clearRunKvMetaInTx(db, claimed.runId)
   }
   setSessionStateInTx(
     db,
@@ -382,12 +373,14 @@ export function commitCompletedTurnInTx(params: {
       ...(willDeliverReply ? { replyPending: true } : {}),
     },
   })
-  recordChildStatusNoteForHubInTx(
-    db,
-    claimed,
-    finalStatus,
-    pendingApproval?.summary ?? outcome.replyText,
-  )
+  recordChildStatusNoteForHubInTx(db, claimed, finalStatus, {
+    detail: pendingApproval?.summary ?? outcome.replyText,
+    silent: outcome.silent,
+    scheduleSession: params.scheduleSession,
+  })
+  if (finalStatus !== 'waiting_human') {
+    clearRunKvMetaInTx(db, claimed.runId)
+  }
 }
 
 export function finalizeTurnInDb(params: {
@@ -396,6 +389,7 @@ export function finalizeTurnInDb(params: {
   claimed: ClaimedTurn
   result: DriverTurnResult
   outboxTarget?: OutboxTarget
+  scheduleSession?: (sessionId: string) => void
 }): void {
   const { db, eventBus, claimed, result, outboxTarget } = params
   const now = new Date().toISOString()
@@ -477,7 +471,6 @@ export function finalizeTurnInDb(params: {
           },
         })
       }
-      clearRunKvMetaInTx(db, claimed.runId)
     }
     setSessionStateInTx(
       db,
@@ -520,30 +513,29 @@ export function finalizeTurnInDb(params: {
       },
     })
     if (status !== 'interrupted') {
-      recordChildStatusNoteForHubInTx(
-        db,
-        claimed,
-        status,
-        pendingApproval?.summary ?? result.error ?? result.replyText,
-      )
+      recordChildStatusNoteForHubInTx(db, claimed, status, {
+        detail: pendingApproval?.summary ?? result.error ?? result.replyText,
+        silent: result.silent,
+        scheduleSession: params.scheduleSession,
+      })
+    }
+    if (status !== 'waiting_human') {
+      clearRunKvMetaInTx(db, claimed.runId)
     }
   })
 }
 
-function hasHandoffWake(inputs: readonly DriverInboxItem[]): boolean {
-  return inputs.some(
-    (item) =>
-      item.wake &&
-      !item.passive &&
-      item.source === 'handoff' &&
-      item.payload.type !== 'handoff_note',
-  )
+function isHandoffWake(item: DriverInboxItem): boolean {
+  return item.wake && !item.passive && item.source === 'handoff'
 }
 
 function outboxTargetFromInputs(
   inputs: readonly DriverInboxItem[],
 ): OutboxTarget | undefined {
-  const isHandoff = hasHandoffWake(inputs)
+  const isHandoff = inputs.some(
+    (item) => isHandoffWake(item) && item.payload.type !== 'handoff_note',
+  )
+  let statusNoteTarget: OutboxTarget | undefined
   // Prefer non-passive inputs first; fall back to waking passive evaluations (e.g. untagged group bursts)
   // when no explicit human/timer/webhook trigger is in the batch.
   for (const allowPassive of [false, true]) {
@@ -566,6 +558,17 @@ function outboxTargetFromInputs(
           typeof payload.channel === 'string' &&
           typeof payload.externalChatId === 'string'
         ) {
+          if (item.source === 'handoff' && payload.type === 'handoff_note') {
+            // A status update can share a turn with a human message. Preserve the human reply anchor.
+            if (isHandoffWake(item)) {
+              statusNoteTarget ??= {
+                channel: payload.channel,
+                externalChatId: payload.externalChatId,
+                isHandoff: true,
+              }
+            }
+            continue
+          }
           const replyToMessageId =
             typeof payload.replyToMessageId === 'string'
               ? payload.replyToMessageId
@@ -598,7 +601,7 @@ function outboxTargetFromInputs(
       }
     }
   }
-  return undefined
+  return statusNoteTarget
 }
 
 export function resolveOutboxTargetInDb(
@@ -610,7 +613,7 @@ export function resolveOutboxTargetInDb(
   const directInput = outboxTargetFromInputs(inputs)
   if (directInput) return directInput
 
-  const isHandoff = hasHandoffWake(inputs)
+  const isHandoff = inputs.some(isHandoffWake)
   const applyFlags = (target: OutboxTarget): OutboxTarget =>
     isHandoff ? { ...target, isHandoff: true } : target
 

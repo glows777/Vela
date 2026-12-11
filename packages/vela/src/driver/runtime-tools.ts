@@ -28,7 +28,7 @@ import { localRoutineInstant, routineTimezone } from '../shared/routine-time.ts'
 import { createBackgroundTools } from './extensions/background/tool.ts'
 import { createMemoryTool } from './extensions/memory/tool.ts'
 import { createTodoTool } from './extensions/todo/tool.ts'
-import { preserveChannelControlTools } from './runtime-prompt.ts'
+import { preserveRuntimeControlTools } from './runtime-prompt.ts'
 import { createRuntimeWebTools } from './runtime-resources.ts'
 import { createCoreTools } from './tools/index.ts'
 import {
@@ -39,6 +39,7 @@ import {
 import { registerToolSearchTool } from './tools/tool-search.ts'
 
 export interface RuntimeToolDeps {
+  isProjectHub?: boolean
   createChild?: import('../runtime/worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: BlobStore
@@ -126,7 +127,7 @@ function requireRun(deps: RuntimeToolDeps, ctx?: ToolContext) {
 
 /**
  * Creates the platform-agnostic Runtime control-plane tools (`session_*`, `timers`,
- * `subscriptions`, `wait_for_input`, `send_file`) plus channel-only `skip_reply`.
+ * `subscriptions`, `wait_for_input`, `send_file`) plus `skip_reply` for channel sessions and project hubs.
  */
 export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
   const controlCtx = {
@@ -209,7 +210,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       promptSnippet: 'Forward a request to an existing child session',
       executionMode: 'sequential',
       description:
-        'Forward a request or follow-up message to an existing active child session in this project.',
+        'Forward a user-facing request or follow-up to an existing active child session. When channel-bound, it is posted in the child thread. Use session_message for internal coordination.',
       inputSchema: z
         .object({
           session_id: z.string().trim().min(1),
@@ -287,7 +288,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       promptSnippet: 'Send a handoff note to another active project session',
       executionMode: 'sequential',
       description:
-        'Send a handoff note to another active session in this project (or target="hub" for the project hub). Enforces a 3-hop depth limit.',
+        'Send an internal handoff note to another active project session (or target="hub" for the project hub). Use it for mid-run coordination, sibling conflicts or early escalation. Background completions and failures notify the hub automatically. Enforces a 3-hop depth limit.',
       inputSchema: z
         .object({
           target: z.string().trim().min(1),
@@ -301,6 +302,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
         const run = requireRun(deps, ctx)
         return sendProjectSessionMessage(controlCtx, {
           callerSessionId: run.sessionId,
+          callerRunId: run.runId,
           target,
           text,
           currentHandoffDepth: run.handoffDepth,
@@ -580,11 +582,11 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
     },
     {
       name: 'skip_reply',
-      promptSnippet: 'End the run silently when a channel reply is unnecessary',
-      channel: true,
+      promptSnippet: 'End the run silently when no outward reply is needed',
+      ...(deps.isProjectHub ? {} : { channel: true }),
       executionMode: 'sequential',
       description:
-        "Remain silent for untagged group discussion or a note from another session. Call this when no reply should be posted, then end the run. Not for a person's message addressed to you, including thanks: reply briefly instead.",
+        "Remain silent for untagged group discussion, inter-session updates, or child status notifications that need no outward reply. Call this when no reply should be posted, then end the run. Not for a person's message addressed to you, including thanks: reply briefly instead.",
       inputSchema: z.object({}).strict(),
       execute: async (_input: Record<string, never>, ctx) => {
         const run = requireRun(deps, ctx)
@@ -755,7 +757,7 @@ export function applyRuntimeProjectToolSelection(
         ])
       } else {
         registry.setDefaultToolModifiers(baseModifiers)
-        const preserved = preserveChannelControlTools(list, {
+        const preserved = preserveRuntimeControlTools(list, {
           ...options,
           projectId,
         })

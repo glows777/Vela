@@ -84,6 +84,8 @@ Review an export before you share it: it can contain your prompts, the model's a
 
 One Vela can run many sessions at once. They share tool definitions, extensions, skills, memory and channels; each keeps its own history, queues, compaction, usage, tool results and run lock. This is a difference from pi, where one process holds one active session. A channel like Lark needs it: every chat gets its own shared session, and one slow conversation doesn't block the others. Messages in one chat are handled in order.
 
+Background child completions and failures notify the project hub. With the Vela driver, a local hub can call `skip_reply` to finish a notification turn silently. The child status and available worktree branch arrive in the notification message.
+
 The CLI opens one session at a time on the resident daemon; `connectRuntime()` and `createRuntime()` can drive as many sessions concurrently as you need. See [03-multi-session.ts](../examples/sdk/03-multi-session.ts).
 
 ## Queueing: steer

@@ -67,7 +67,12 @@ function router(req: FauxRequest): FauxResponse {
       message: 'Check the PR',
       schedule: { at: local(dueMs) },
     })
-  if (/lunch/i.test(text) && req.tools.includes('skip_reply'))
+  if (
+    req.tools.includes('skip_reply') &&
+    (/lunch/i.test(text) ||
+      (req.system.includes('You are the hub session') &&
+        text.startsWith("Message from Vela's child session")))
+  )
     return call('skip_reply', {})
   if (/investigate/i.test(text) && req.tools.includes('session_start'))
     return call('session_start', {
@@ -135,6 +140,14 @@ const topic = { root_id: rootId, thread_id: `thread_${rootId}` }
 fake.deliver(root)
 await until('topic result', () => !!sent(fake, 'after write'))
 await untilDone('topic DONE', rootId)
+await runtime.waitForIdle()
+const silentChildStatus = model.calls.some(
+  (call) =>
+    call.system.includes('You are the hub session') &&
+    call.lastUserText.startsWith("Message from Vela's child session") &&
+    call.toolResults.some((result) => result.toolName === 'skip_reply'),
+)
+check('hub absorbs child status', silentChildStatus, silentChildStatus)
 const opened = fake.topics.map((t) => t.title)
 check('topics opened', opened, opened.includes('Investigate the flaky test'))
 check(
@@ -186,6 +199,7 @@ check(
     ? fake.sent.at(-1)?.text
     : fake.topics.at(-1)?.title,
 )
+await runtime.waitForIdle()
 
 // 3. Untagged top-level chatter stays silent, and a later text answer is marked
 let sentBefore = fake.sent.length
@@ -195,11 +209,13 @@ const chatter = larkEvent(
 )
 fake.deliver(chatter)
 await until('chatter settled', () =>
-  model.calls.some((c) =>
-    c.toolResults.some((r) => r.toolName === 'skip_reply'),
+  model.calls.some(
+    (c) =>
+      c.lastUserText.includes('lunch at 12?') &&
+      c.toolResults.some((r) => r.toolName === 'skip_reply'),
   ),
 )
-await sleep(100)
+await runtime.waitForIdle()
 const chatterMessages = fake.sent.length - sentBefore
 check('messages sent for chatter', chatterMessages, chatterMessages === 0)
 const chatterMarks = marks(chatter.message.message_id)
