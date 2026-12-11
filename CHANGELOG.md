@@ -7,6 +7,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Fixed
 
 - Local work threads in Lark projects support branch editing. Branch navigation protects in-flight changes, and the fork picker shows verified fork boundaries. Session inspection, tree views, previews and memory consolidation show the human text of managed-worktree turns. The CLI returns to idle after a turn and displays post-turn compaction while it runs. [#784](https://github.com/glows777/Vela/issues/784)
+- Harden external `pi` and ACP drivers: accept unflushed `pi` fork targets in the expected session directory, avoid double-forking and orphan session files in staged worktree branches, disambiguate dual `before`/`after` ACP fork cursors and invalidate `-32602` cursors, preserve turn-mapping state across parked approvals while emitting `branch_changed`, persist and clear ACP session modes, validate blank-session option edits without spawning, guard driver option mutations while busy, clean up branch child processes on dispose, and ignore concurrent/non-positive dialog timeouts or withdrawals. [#787](https://github.com/glows777/Vela/issues/787)
+- Enforce external-driver local execution constraints for `defaultDriver` on `projects.create`, preserve external session locations during Docker project reconciliation, refresh `config.json` before project/session creation and `setDriver`, and validate trimmed `optionId` / unique label matches in `wait_for_input` approvals. [#787](https://github.com/glows777/Vela/issues/787)
 
 ## [0.12.0] - 2026-12-11
 

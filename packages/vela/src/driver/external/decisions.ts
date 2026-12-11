@@ -49,12 +49,17 @@ export function nativeDecisions(
             (a.input as { native?: { group?: string } } | null)?.native
               ?.group === group,
         )
-      if (card)
-        engine.resolveApproval({
-          approvalId: card.id,
-          decision: 'cancelled',
-          reason: 'The adapter closed this request',
-        })
+      if (card) {
+        try {
+          engine.resolveApproval({
+            approvalId: card.id,
+            decision: 'cancelled',
+            reason: 'The adapter closed this request',
+          })
+        } catch {
+          // Concurrent resolution (user or timeout) already closed this approval.
+        }
+      }
     }
     try {
       engine.db.transaction(() => {

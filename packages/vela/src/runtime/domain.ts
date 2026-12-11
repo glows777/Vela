@@ -10,6 +10,11 @@ import { externalDriverLocation } from './external-driver-location.ts'
 import { clearPendingBash } from './pending-bash.ts'
 import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
+import {
+  assertProjectDriverLocations,
+  type ProjectDefaultFields,
+  reconcileProjectDefaultsInDb,
+} from './project-reconcile.ts'
 import { sessionDefaults, threadDriver } from './session-defaults.ts'
 import { appendThreadUpdateInTx } from './thread-updates.ts'
 
@@ -221,8 +226,14 @@ export class ProjectStore {
         }
       }
 
+      const resolvedDriver = this.resolveDriver(input.defaultDriver)
       const worker = threadDriver(input.config)
       if (worker) this.resolveDriver(worker)
+      assertProjectDriverLocations(
+        this.db,
+        input.defaultLocation,
+        resolvedDriver,
+      )
       this.db.run(
         `INSERT INTO projects (
            id, name, cwd, data_dir, hub_session_id, default_driver,
@@ -236,7 +247,7 @@ export class ProjectStore {
         !implicit && typeof input.hubSessionId === 'string'
           ? input.hubSessionId
           : null,
-        this.resolveDriver(input.defaultDriver),
+        resolvedDriver,
         input.defaultLocation ? JSON.stringify(input.defaultLocation) : null,
         input.defaultModel ?? null,
         input.defaultThinkingLevel ?? null,
@@ -302,16 +313,15 @@ export class ProjectStore {
       const existing = this.get(id)
       if (!existing) throw new Error(`Project ${id} not found`)
       const now = new Date().toISOString()
-      const worker = threadDriver(patch.config)
+      const nextDriver =
+        patch.defaultDriver == null
+          ? existing.defaultDriver
+          : this.resolveDriver(patch.defaultDriver)
+      const nextConfig =
+        patch.config !== undefined ? patch.config : existing.config
+      const worker = threadDriver(nextConfig)
       if (worker) this.resolveDriver(worker)
-      const nextConfigJson =
-        patch.config !== undefined
-          ? patch.config
-            ? JSON.stringify(patch.config)
-            : null
-          : existing.config
-            ? JSON.stringify(existing.config)
-            : null
+      const nextConfigJson = nextConfig ? JSON.stringify(nextConfig) : null
       this.db.run(
         `UPDATE projects
          SET name = ?, cwd = ?, data_dir = ?, hub_session_id = ?, default_driver = ?,
@@ -324,9 +334,7 @@ export class ProjectStore {
         patch.hubSessionId !== undefined
           ? patch.hubSessionId
           : existing.hubSessionId,
-        patch.defaultDriver == null
-          ? existing.defaultDriver
-          : this.resolveDriver(patch.defaultDriver),
+        nextDriver,
         patch.defaultLocation !== undefined
           ? patch.defaultLocation
             ? JSON.stringify(patch.defaultLocation)
@@ -580,89 +588,9 @@ export class SessionStoreControl {
 
   reconcileProjectDefaults(
     project: ProjectRecord,
-    fields: {
-      location?: boolean
-      model?: boolean
-      thinkingLevel?: boolean
-      topicModel?: boolean
-      topicThinkingLevel?: boolean
-    } = {
-      location: true,
-      model: true,
-      thinkingLevel: true,
-      topicModel: true,
-      topicThinkingLevel: true,
-    },
+    fields?: ProjectDefaultFields,
   ): void {
-    const now = new Date().toISOString()
-    const location =
-      project.defaultLocation ??
-      (project.cwd ? { environment: 'local', cwd: project.cwd } : null)
-    const locationJson = location ? JSON.stringify(location) : null
-    const worker = sessionDefaults({ kind: 'topic' }, project)
-
-    const hubSets: string[] = []
-    const hubParams: Array<string | null> = []
-    if (fields.location) {
-      hubSets.push('location_json = ?')
-      hubParams.push(locationJson)
-    }
-    if (fields.model) {
-      hubSets.push('model = CASE WHEN driver = ? THEN ? ELSE model END')
-      hubParams.push(project.defaultDriver, project.defaultModel)
-    }
-    if (fields.thinkingLevel) {
-      hubSets.push(
-        'thinking_level = CASE WHEN driver = ? THEN ? ELSE thinking_level END',
-      )
-      hubParams.push(project.defaultDriver, project.defaultThinkingLevel)
-    }
-
-    const topicSets: string[] = []
-    const topicParams: Array<string | null> = []
-    if (fields.location) {
-      topicSets.push(
-        'location_json = CASE WHEN worktree_id IS NULL THEN ? ELSE location_json END',
-      )
-      topicParams.push(locationJson)
-    }
-    if (fields.topicModel) {
-      topicSets.push('model = CASE WHEN driver = ? THEN ? ELSE model END')
-      topicParams.push(worker.driver, worker.model)
-    }
-    if (fields.topicThinkingLevel) {
-      topicSets.push(
-        'thinking_level = CASE WHEN driver = ? THEN ? ELSE thinking_level END',
-      )
-      topicParams.push(worker.driver, worker.thinkingLevel)
-    }
-
-    if (hubSets.length === 0 && topicSets.length === 0) return
-
-    this.db.transaction(() => {
-      if (hubSets.length > 0) {
-        hubSets.push('updated_at = ?')
-        this.db.run(
-          `UPDATE sessions
-           SET ${hubSets.join(', ')}
-           WHERE project_id = ? AND archived = 0 AND kind = 'hub'`,
-          ...hubParams,
-          now,
-          project.id,
-        )
-      }
-      if (topicSets.length > 0) {
-        topicSets.push('updated_at = ?')
-        this.db.run(
-          `UPDATE sessions
-           SET ${topicSets.join(', ')}
-           WHERE project_id = ? AND archived = 0 AND kind = 'topic'`,
-          ...topicParams,
-          now,
-          project.id,
-        )
-      }
-    })
+    reconcileProjectDefaultsInDb(this.db, project, fields)
   }
 
   delete(id: string): boolean {
@@ -688,6 +616,7 @@ export class SessionStoreControl {
       }
       const cleaned = cleanupSessionMetadataInTx(this.db, id)
       clearPendingBash(this.db, id)
+      this.db.run('DELETE FROM kv_meta WHERE key = ?', `external-mode:${id}`)
       appendThreadUpdateInTx(this.db, id, { reason: 'deleted' })
       const res = this.db.run('DELETE FROM sessions WHERE id = ?', id)
       return {
@@ -729,6 +658,7 @@ export class SessionStoreControl {
         id,
       )
       clearPendingBash(this.db, id)
+      this.db.run('DELETE FROM kv_meta WHERE key = ?', `external-mode:${id}`)
       appendThreadUpdateInTx(this.db, id, {
         reason: 'state_changed',
         state: 'idle',

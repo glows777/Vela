@@ -158,7 +158,9 @@ export async function piDialog(
         },
       ],
     },
-    frame.timeout !== undefined
+    typeof frame.timeout === 'number' &&
+      Number.isFinite(frame.timeout) &&
+      frame.timeout > 0
       ? AbortSignal.timeout(frame.timeout)
       : undefined,
   )

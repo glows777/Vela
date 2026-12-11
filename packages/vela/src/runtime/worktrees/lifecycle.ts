@@ -8,6 +8,7 @@ import {
   inspectWorktreeLinks,
   type WorktreeHydration,
 } from '../../shared/execution.ts'
+import { isOwnerLive } from '../driver.ts'
 import { git, localBranchExists, runGit, verifiedMergedTip } from './git-ops.ts'
 import { checkoutAdmin } from './identity.ts'
 import { acquireWorktreeLease, WorktreeBusyError } from './lease.ts'
@@ -28,7 +29,13 @@ type Row = {
   linked_pr_url: string | null
   meta_json: string | null
 }
-type Intent = { trashPath: string; admin: string; head: string; force: boolean }
+type Intent = {
+  trashPath: string
+  admin: string
+  head: string
+  force: boolean
+  unpublished?: boolean
+}
 interface Metadata extends Partial<WorktreeHydration> {
   removal?: Intent
   branchDeleted?: boolean
@@ -51,6 +58,14 @@ export class WorktreeLifecycle {
     const row = this.db.get<Row>('SELECT * FROM worktrees WHERE id=?', id)
     if (!row) throw Error(`Worktree ${id} not found`)
     return row
+  }
+
+  retainUnpublished(id: string) {
+    this.db.run(
+      "UPDATE worktrees SET meta_json=json_set(coalesce(meta_json,'{}'),'$.standalone',1) WHERE id=? AND NOT EXISTS(SELECT 1 FROM sessions WHERE worktree_id=?)",
+      id,
+      id,
+    )
   }
 
   private async verify(
@@ -121,12 +136,36 @@ export class WorktreeLifecycle {
     }
   }
 
+  async rollbackUnpublished(
+    env: ExecutionEnv,
+    allocation: { id: string; head: string },
+  ) {
+    if (
+      this.db.get('SELECT 1 FROM sessions WHERE worktree_id=?', allocation.id)
+    )
+      return
+    try {
+      await this.archive(
+        env,
+        allocation.id,
+        true,
+        () => {},
+        () => {},
+        allocation.head,
+      )
+    } catch (error) {
+      this.retainUnpublished(allocation.id)
+      throw error
+    }
+  }
+
   async archive(
     env: ExecutionEnv,
     id: string,
     force: boolean,
     markArchived: () => void,
     onError: (error: unknown) => void,
+    unpublishedHead?: string,
   ) {
     let row = this.row(id)
     if (row.status === 'archived') {
@@ -137,13 +176,21 @@ export class WorktreeLifecycle {
       const admin = await this.verify(env, row, row.path)
       await this.check(env, row, row.path, force, false)
       const head = await git(env, row.path, 'rev-parse', 'HEAD')
+      if (unpublishedHead && head !== unpublishedHead)
+        throw Error(`The unpublished branch ${row.branch} changed HEAD`)
       const removal = {
+        unpublished: unpublishedHead ? true : undefined,
         trashPath: join(dirname(row.path), `.vela-trash-${randomUUID()}`),
         admin,
         head,
         force,
       }
       this.db.transaction(() => {
+        if (
+          unpublishedHead &&
+          this.db.get('SELECT 1 FROM sessions WHERE worktree_id=?', id)
+        )
+          throw Error('Worktree became attached during rollback')
         if (
           this.db.get(
             `SELECT 1 FROM sessions s WHERE s.worktree_id=? AND (EXISTS(SELECT 1 FROM runs r WHERE r.session_id=s.id AND r.status IN ('running','queued')) OR EXISTS(SELECT 1 FROM background_jobs j WHERE j.session_id=s.id AND j.status='running'))`,
@@ -164,6 +211,13 @@ export class WorktreeLifecycle {
     const meta = metadata(row),
       intent = meta.removal
     if (!intent) throw Error('Missing worktree removal intent')
+    if (force && !intent.force) {
+      this.db.run(
+        "UPDATE worktrees SET meta_json=json_set(meta_json,'$.removal.force',json('true')) WHERE id=?",
+        id,
+      )
+      intent.force = true
+    }
     // The durable intent owns both locations. Resume an interrupted move without pruning unrelated worktrees.
     if (await exists(env, row.path)) {
       await this.verify(env, row, row.path, intent)
@@ -203,7 +257,8 @@ export class WorktreeLifecycle {
       )
       markArchived()
     })
-    void this.finish(env, id).catch(onError)
+    if (unpublishedHead) await this.finish(env, id)
+    else void this.finish(env, id).catch(onError)
   }
 
   async finishBranchCleanup(
@@ -213,14 +268,26 @@ export class WorktreeLifecycle {
     branch: string,
   ) {
     for (;;) {
-      const pending = this.db.get<{ id: string }>(
-        `SELECT id FROM worktrees WHERE environment=? AND repo_root=? AND branch=?
-           AND status='archived' AND json_type(meta_json,'$.removal')='object' LIMIT 1`,
+      const pending = this.db.get<{
+        id: string
+        status: string
+        owner: string | null
+      }>(
+        `SELECT id,status,json_extract(meta_json,'$.operationOwner') AS owner FROM worktrees WHERE environment=? AND repo_root=? AND branch=?
+           AND status IN ('removing','archived') AND json_type(meta_json,'$.removal')='object' LIMIT 1`,
         environment,
         repoRoot,
         branch,
       )
       if (!pending) return
+      if (pending.status === 'removing') {
+        if (!isOwnerLive(pending.owner))
+          throw Error(
+            `Worktree ${pending.id} has an interrupted removal. Resume it before reusing branch ${branch}.`,
+          )
+        await delay(50)
+        continue
+      }
       try {
         await this.finish(env, pending.id)
       } catch (error) {
@@ -269,9 +336,16 @@ export class WorktreeLifecycle {
     } else if (await exists(env, intent.admin))
       throw Error('Retained Git admin directory requires inspection')
     if (
+      !meta.branchDeleted &&
       !row.preserve_branch_on_delete &&
       (await localBranchExists(env, row.repo_root, row.branch)) &&
-      (await verifiedMergedTip(env, row.repo_root, row.base_ref, intent.head))
+      (intent.unpublished ||
+        (await verifiedMergedTip(
+          env,
+          row.repo_root,
+          row.base_ref,
+          intent.head,
+        )))
     ) {
       const checkouts = await git(
         env,
@@ -288,8 +362,45 @@ export class WorktreeLifecycle {
           `refs/heads/${row.branch}`,
           intent.head,
         ])
-        if (deleted.code === 0) meta.branchDeleted = true
+        if (deleted.code === 0) {
+          meta.branchDeleted = true
+          this.db.run(
+            "UPDATE worktrees SET meta_json=json_set(meta_json,'$.branchDeleted',json('true')) WHERE id=?",
+            row.id,
+          )
+        } else if (
+          (await git(
+            env,
+            row.repo_root,
+            'rev-parse',
+            '--verify',
+            `refs/heads/${row.branch}`,
+          )) === intent.head
+        ) {
+          throw Error(`Cannot remove branch ${row.branch}: ${deleted.stderr}`)
+        }
       }
+    }
+    if (
+      meta.branchDeleted &&
+      !(await localBranchExists(env, row.repo_root, row.branch))
+    ) {
+      const unset = await runGit(env, row.repo_root, [
+        'config',
+        '--local',
+        '--unset-all',
+        `branch.${row.branch}.base`,
+      ])
+      if (unset.code !== 0 && unset.code !== 5)
+        throw Error(`Cannot clean branch configuration: ${unset.stderr}`)
+    }
+    if (intent.unpublished) {
+      this.db.run(
+        "DELETE FROM worktrees WHERE id=? AND status='archived' AND NOT EXISTS(SELECT 1 FROM sessions WHERE worktree_id=?)",
+        row.id,
+        row.id,
+      )
+      return
     }
     this.db.run(
       'UPDATE worktrees SET meta_json=json_patch(meta_json,?),updated_at=? WHERE id=?',

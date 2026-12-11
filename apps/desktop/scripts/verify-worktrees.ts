@@ -276,8 +276,11 @@ export async function verifyWorktreeJourney(
     await page.getByRole('button', { name: /^Show changes for/ }).click()
     await patch.getByText('+workspace checkout', { exact: false }).waitFor()
     assert.equal(
-      await inspector.getByLabel('Diff scope').inputValue(),
-      'branch',
+      await inspector
+        .getByRole('radiogroup', { name: 'Diff scope' })
+        .getByRole('radio', { name: 'Branch' })
+        .isChecked(),
+      true,
     )
     await button('Close inspector').click()
     assert(tree.sessionId)

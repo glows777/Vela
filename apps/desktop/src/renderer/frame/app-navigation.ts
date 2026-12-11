@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import type { Session } from '../../shared/bridge.ts'
 import type { MessageTarget } from '../../shared/message-search.ts'
 import type { Panel } from '../panel.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
@@ -33,11 +34,15 @@ function initialView(): View {
   return { name: 'home' }
 }
 
-export function useAppNavigation(setPanel: (panel: Panel) => void) {
+export function useAppNavigation(
+  setPanel: (panel: Panel) => void,
+  sessions?: Record<string, Session>,
+) {
   const [view, setView] = useState<View>(initialView)
   const inspector = useInspectorNavigation(
     view.name === 'project' ? view.projectId : undefined,
     setPanel,
+    sessions,
   )
   const { setInspectorOpen } = inspector
   const navigate = useCallback(

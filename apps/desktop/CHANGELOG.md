@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve unsaved Memory note edits across search/category filter changes and when jumping from Project Settings to the Memory page; keep explicit `Engine default` overrides when creating sessions; preserve pinned `workspaceCwd` when reopening archived standalone worktree sessions from `⌘K`. ([#786](https://github.com/glows777/Vela/issues/786))
+- Keep Local Project Main sessions out of full-view thread mode on `/tree`, close the Inspector when opening a newly forked or handed-off thread from Main session, auto-refresh Inspector `Changes` on turn completion with a segmented scope switch and styled diff lines, and prevent blank `Branch Tree` tabs on Lark/Resolved sessions. ([#786](https://github.com/glows777/Vela/issues/786))
+- Allow discarding `Edit & resend` drafts while a session is busy, keep `⌘K` arrow/Enter keyboard navigation working after toggling search scope, pre-select `Current tip` in the Fork dialog, prevent `Escape` in `EnginePicker` from closing Project Settings, and make `BranchTree` bookmark edits controlled and serialized. ([#786](https://github.com/glows777/Vela/issues/786))
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

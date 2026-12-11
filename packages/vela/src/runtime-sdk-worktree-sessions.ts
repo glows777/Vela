@@ -1,4 +1,6 @@
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
+import { hasLiveSessionJobs } from './runtime/background-jobs.ts'
+import { isOwnerLive } from './runtime/driver.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import { ForkWorkspaces } from './runtime/worktrees/fork.ts'
 import { WorktreeSessions } from './runtime/worktrees/sessions.ts'
@@ -99,6 +101,19 @@ export function createWorktreeSessionControl(
         projectId: id,
         includeArchived: true,
       })
+      for (const child of children) {
+        const runs = engine.db.all<{ owner_token: string | null }>(
+          "SELECT owner_token FROM runs WHERE session_id=? AND status IN ('queued','running')",
+          child.id,
+        )
+        if (
+          runs.some((run) => isOwnerLive(run.owner_token)) ||
+          hasLiveSessionJobs(engine.db, child.id)
+        )
+          throw Error(
+            `Cannot delete session ${child.id} while a run or background job is actively executing; stop it first`,
+          )
+      }
       await sessions.prepareProjectRemoval(id)
       if (options?.deleteSessions)
         for (const child of children)

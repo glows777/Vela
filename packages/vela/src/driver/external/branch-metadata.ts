@@ -62,7 +62,27 @@ export function branchMetadata(
       const unique =
         rows.filter((r) => r.native === row.native && r.role === row.role)
           .length === 1
-      const match = unique && matches.length === 1 ? matches[0] : undefined
+      const naturalPos =
+        row.role === 'user'
+          ? 'before'
+          : row.role === 'assistant'
+            ? 'after'
+            : undefined
+      const beforeCount = matches.filter(
+        ([, c]) => c.position === 'before',
+      ).length
+      const afterCount = matches.filter(
+        ([, c]) => c.position === 'after',
+      ).length
+      const naturalMatch =
+        naturalPos && beforeCount <= 1 && afterCount <= 1
+          ? matches.find(([, c]) => c.position === naturalPos)
+          : undefined
+      const match = unique
+        ? matches.length === 1
+          ? matches[0]
+          : naturalMatch
+        : undefined
       const point = match
         ? { nativeId, cursorId: match[0], position: match[1].position }
         : null
@@ -118,6 +138,14 @@ export function branchMetadata(
         return sync(nativeId, records, record.messageId)
       })
       if (updated) changed?.()
+    },
+    invalidateCursor(nativeId: string, cursorId: string) {
+      const records = ledger(nativeId)
+      const current = records[cursorId]
+      if (!current || current.invalid) return
+      records[cursorId] = { ...current, invalid: true }
+      write(cursorKey, { nativeId, records })
+      if (sync(nativeId, records, current.messageId)) changed?.()
     },
     map(
       nativeId: string,

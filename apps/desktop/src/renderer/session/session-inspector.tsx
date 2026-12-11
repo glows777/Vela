@@ -153,10 +153,12 @@ export function SessionInspector({
     ? Math.min(100, Math.max(0, Math.round(info.usage.percent)))
     : 0
 
+  const canTree = session.channel === 'local' && !session.archived
+
   return (
     <Tabs
       asChild
-      value={tab === 'Branch Tree' ? 'tree' : tab}
+      value={tab === 'Branch Tree' ? (canTree ? 'tree' : 'Overview') : tab}
       onValueChange={(value) =>
         navigation?.select(
           value === 'tree'
@@ -197,20 +199,16 @@ export function SessionInspector({
         <TabsList className={changesStyles.tabs} aria-label="Inspector view">
           <TabsTrigger value="Overview">Overview</TabsTrigger>
           <TabsTrigger value="Changes">Changes</TabsTrigger>
-          {session.channel === 'local' && !session.archived && (
-            <TabsTrigger value="tree">Branch Tree</TabsTrigger>
-          )}
+          {canTree && <TabsTrigger value="tree">Branch Tree</TabsTrigger>}
         </TabsList>
         <TabsContent value="tree" className={changesStyles.content}>
-          {tab === 'Branch Tree' &&
-            session.channel === 'local' &&
-            !session.archived && (
-              <BranchTree
-                key={session.sessionId}
-                session={session}
-                connected={snapshot.connections.local?.connected !== false}
-              />
-            )}
+          {tab === 'Branch Tree' && canTree && (
+            <BranchTree
+              key={session.sessionId}
+              session={session}
+              connected={snapshot.connections.local?.connected !== false}
+            />
+          )}
         </TabsContent>
         <TabsContent value="Changes" className={changesStyles.content}>
           <ChangesView

@@ -157,6 +157,7 @@ export function EnginePicker({
             aria-expanded={open}
             aria-controls={id}
             popoverTarget={id}
+            disabled={disabled}
             className={styles.thinkingTrigger}
           >
             {value.thinkingLevel || 'Thinking'}

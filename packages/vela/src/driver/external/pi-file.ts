@@ -1,4 +1,5 @@
 import { open, realpath, stat } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { z } from 'zod'
 
 async function header(path: string) {
@@ -26,14 +27,43 @@ async function header(path: string) {
     await file.close()
   }
 }
-export async function verifyPiFile(parent: string, child: string, cwd: string) {
+export async function verifyPiFile(
+  parent: string,
+  child: string,
+  cwd: string,
+  options?: { allowUnflushed?: boolean; expectedDir?: string },
+) {
   try {
-    const [a, b, original, created] = await Promise.all([
-      stat(parent),
-      stat(child),
-      header(parent),
-      header(child),
-    ])
+    if (parent === child) {
+      throw Error('Session file path matches parent session file')
+    }
+    const [a, original] = await Promise.all([stat(parent), header(parent)])
+    let b: Awaited<ReturnType<typeof stat>>
+    try {
+      b = await stat(child)
+    } catch (error) {
+      if (
+        options?.allowUnflushed &&
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        error.code === 'ENOENT' &&
+        options.expectedDir
+      ) {
+        const [expectedRoot, childDir] = await Promise.all([
+          realpath(options.expectedDir),
+          realpath(dirname(child)),
+        ])
+        if (childDir !== expectedRoot) {
+          throw Error(
+            'Unflushed child session directory differs from expected root',
+          )
+        }
+        return
+      }
+      throw error
+    }
+    const created = await header(child)
     if (
       (a.dev === b.dev && a.ino === b.ino) ||
       original.id === created.id ||

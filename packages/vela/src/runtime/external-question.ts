@@ -85,8 +85,14 @@ export function answerQuestion(
         )
           throw Error('Invalid set of choices')
         value = parsed
-      } else if (field.options && !field.options.some((o) => o.id === text))
-        throw Error('Choose one of the listed options')
+      } else if (field.options && !field.options.some((o) => o.id === text)) {
+        const labelMatches = field.options.filter(
+          (o) => o.label === text.trim(),
+        )
+        if (labelMatches.length !== 1)
+          throw Error('Choose one of the listed options')
+        value = labelMatches[0]!.id
+      }
       if (field.type === 'boolean') {
         if (!['true', 'false'].includes(text))
           throw Error('Choose true or false')

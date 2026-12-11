@@ -13,7 +13,7 @@
   border: 0;
   background: transparent;
   color: inherit;
-  cursor: pointer;
+  cursor: default;
   border-radius: var(--vela-radius-md);
   padding: 4px 8px;
 }

@@ -501,8 +501,8 @@ export interface DesktopBridge extends BranchBridge {
     name?: string
     cwd?: string
     driver?: string
-    model?: string
-    thinkingLevel?: string
+    model?: string | null
+    thinkingLevel?: string | null
     environment?: string
   }): Promise<Session>
   renameSession(input: {
@@ -663,8 +663,8 @@ export type Request =
         name?: string
         cwd?: string
         driver?: string
-        model?: string
-        thinkingLevel?: string
+        model?: string | null
+        thinkingLevel?: string | null
         environment?: string
       }
     }

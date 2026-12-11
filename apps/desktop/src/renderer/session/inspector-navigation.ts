@@ -1,4 +1,5 @@
 import { createContext, useState } from 'react'
+import type { Session } from '../../shared/bridge.ts'
 import type { Panel } from '../panel.ts'
 
 type InspectorTab = 'Overview' | 'Changes' | 'Branch Tree'
@@ -15,6 +16,7 @@ export const InspectorNavigation = createContext<
 export function useInspectorNavigation(
   projectId: string | undefined,
   setPanel: (panel: Panel) => void,
+  sessions?: Record<string, Session>,
 ) {
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [tab, select] = useState<InspectorTab>('Overview')
@@ -28,7 +30,7 @@ export function useInspectorNavigation(
     setTarget(projectId && sessionId ? { projectId, sessionId } : undefined)
   }
   function openTab(sessionId: string, tab: InspectorTab) {
-    if (projectId) {
+    if (projectId && !sessions?.[sessionId]?.isHub) {
       setProjectFullViewSession(sessionId)
       setPanel({ open: true, sessionId })
     }
