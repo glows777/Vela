@@ -1,14 +1,4 @@
 import {
-  ArrowLeft,
-  ChevronLeft,
-  ExternalLink,
-  Maximize2,
-  MoreHorizontal,
-  Pencil,
-  Trash2,
-  X,
-} from 'lucide-react'
-import {
   type ReactNode,
   useContext,
   useEffect,
@@ -17,7 +7,6 @@ import {
   useState,
 } from 'react'
 import type {
-  ContextMenuItem,
   Project,
   Session,
   SessionInspectionSummary,
@@ -33,14 +22,8 @@ import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
-import { StateMark } from '../components/state-mark.tsx'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
-import {
-  isKeyError,
-  larkTopicComposer,
-  stateWord,
-  visibleMessages,
-} from '../format.ts'
+import { larkTopicComposer, visibleMessages } from '../format.ts'
 import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
 import { inspectDesktopSession, resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
@@ -57,7 +40,6 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import { vela } from '../vela.ts'
 import checkoutStyles from './checkout-controls.module.css'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
@@ -69,6 +51,8 @@ import {
   takeRenameDraft,
 } from './rename-draft.ts'
 import { useSessionBranchActions } from './session-branch-actions.tsx'
+import { SessionErrorCard } from './session-error-card.tsx'
+import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
 import type { SessionBranches } from './use-session-branches.ts'
@@ -78,21 +62,6 @@ const noBranches: SessionBranches = {
   refresh: async () => {},
   info: undefined,
   error: undefined,
-}
-
-/**
- * The one-row header a Thread wears in the Threads drawer and the focus dialog:
- * title and a quiet state mark, one contextual action (Stop or Resolve), and a menu for the rest.
- */
-export interface ThreadChrome {
-  /** Drawer only: back to the Threads list. */
-  onBack?: () => void
-  /** Resolve or reopen the thread (Local projects). */
-  onToggleArchive?: (archived: boolean) => void
-  /** Drawer only: open the thread in the focus dialog. */
-  onExpand?: () => void
-  onClose: () => void
-  closeLabel: string
 }
 
 /** Full-width centered 720px conversation view for Local sessions, Quick chat, and Lark topics. */
@@ -373,267 +342,42 @@ export function SessionView({
     else setConfirmDelete(trigger)
   }
 
-  const renameForm = (
-    <form
-      className={styles.renameForm}
-      onSubmit={(event) => {
-        event.preventDefault()
-        void commitRename()
-      }}
-    >
-      <input
-        ref={renameInputRef}
-        type="text"
-        aria-label="Session name"
-        className={styles.renameInput}
-        value={draftName}
-        onChange={(event) => {
-          setDraftName(event.target.value)
-          editRenameDraft(session.sessionId, event.target.value)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            takeRenameDraft()
-            setRenaming(false)
-            setDraftName(session.task)
-          }
-        }}
-      />
-      <Button type="submit" size="sm" variant="secondary">
-        Save
-      </Button>
-    </form>
-  )
-
-  const openThreadMenu = async (trigger: HTMLButtonElement) => {
-    if (!threadChrome) return
-    const items: ContextMenuItem[] = []
-    if (lark && project)
-      items.push({ id: 'lark', label: 'Open the group in Lark' })
-    if (!lark) items.push({ id: 'rename', label: 'Rename session' })
-    if (threadChrome.onToggleArchive)
-      items.push({
-        id: 'archive',
-        label: session.archived ? 'Reopen thread' : 'Resolve thread',
-      })
-    if (session.worktreeId && navigation)
-      items.push({ id: 'changes', label: 'Show changes' })
-    if (!lark) {
-      items.push({ type: 'separator' })
-      items.push({ id: 'delete', label: 'Delete session' })
-    }
-    const choice = await vela.showContextMenu(items)
-    if (choice === 'rename') startRename()
-    else if (choice === 'archive')
-      threadChrome.onToggleArchive?.(!session.archived)
-    else if (choice === 'changes') navigation?.openChanges(session.sessionId)
-    else if (choice === 'delete') askDelete(trigger)
-  }
-
-  const threadMenu = !lark || Boolean(session.worktreeId && navigation)
-
-  const threadBar = threadChrome ? (
-    <header className={`${styles.topbar} ${styles.threadBar}`}>
-      <div className={styles.left}>
-        {threadChrome.onBack ? (
-          <button
-            type="button"
-            className={styles.iconBack}
-            aria-label="Back to threads"
-            title="Threads"
-            onClick={threadChrome.onBack}
-          >
-            <ChevronLeft size={16} aria-hidden="true" />
-          </button>
-        ) : null}
-        {renaming ? (
-          renameForm
-        ) : (
-          <h3
-            className={styles.threadTitle}
-            title={session.task || 'New thread'}
-          >
-            {session.task || 'New thread'}
-          </h3>
-        )}
-        {!renaming ? <CheckoutBadge session={session} quiet /> : null}
-        {showStatusChip && !renaming ? (
-          <p
-            className={styles.quietState}
-            data-state={session.state}
-            data-failed={activeFailure ? 'true' : undefined}
-          >
-            <StateMark state={session.state} size={13} />
-            <span>{stateWord[session.state]}</span>
-            {stage ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className={styles.progress}>{stage}</span>
-              </>
-            ) : null}
-          </p>
-        ) : null}
-      </div>
-      <div className={styles.right}>
-        {stopRunId ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => void stop(session, lark ? setNotice : undefined)}
-          >
-            Stop
-          </Button>
-        ) : threadChrome.onToggleArchive &&
-          session.state === 'done' &&
-          !session.archived ? (
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            aria-label="Resolve thread"
-            onClick={() => threadChrome.onToggleArchive?.(true)}
-          >
-            Resolve
-          </Button>
-        ) : null}
-        {lark && project ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-label="Open the group in Lark"
-            title="Open the group in Lark"
-            onClick={() => void openLarkChat(project.id, setNotice)}
-          >
-            <ExternalLink size={14} aria-hidden="true" />
-          </Button>
-        ) : null}
-        {threadChrome.onExpand ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-label="Expand thread"
-            title="Expand"
-            onClick={threadChrome.onExpand}
-          >
-            <Maximize2 size={14} aria-hidden="true" />
-          </Button>
-        ) : null}
-        {threadMenu ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-label="Thread actions"
-            title="More"
-            onClick={(event) => void openThreadMenu(event.currentTarget)}
-          >
-            <MoreHorizontal size={16} aria-hidden="true" />
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-label={threadChrome.closeLabel}
-          onClick={threadChrome.onClose}
-        >
-          <X size={15} aria-hidden="true" />
-        </Button>
-      </div>
-    </header>
-  ) : null
-
   return (
     <div className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap}>
-      {threadBar ??
-        (!hideTopbar ? (
-          <div className={styles.topbar}>
-            <div className={styles.left}>
-              {onBack ? (
-                <button type="button" className={styles.back} onClick={onBack}>
-                  <ArrowLeft size={14} aria-hidden="true" />
-                  {backLabel}
-                </button>
-              ) : null}
-              {renaming ? (
-                renameForm
-              ) : !hideTitle ? (
-                <h3 className={styles.title}>
-                  {session.isHub
-                    ? 'Main session'
-                    : session.task || 'New session'}
-                </h3>
-              ) : null}
-              {!hideTitle && <CheckoutBadge session={session} />}
-              {showStatusChip ? (
-                <p
-                  className={styles.state}
-                  data-state={session.state}
-                  data-failed={activeFailure ? 'true' : undefined}
-                >
-                  <StateMark state={session.state} />
-                  <span>{stateWord[session.state]}</span>
-                  {stage ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className={styles.progress}>{stage}</span>
-                    </>
-                  ) : null}
-                </p>
-              ) : null}
-            </div>
-            <div className={styles.right}>
-              {lark && project ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void openLarkChat(project.id, setNotice)}
-                >
-                  <ExternalLink size={14} aria-hidden="true" />
-                  Open the group in Lark
-                </Button>
-              ) : null}
-              {!lark && !session.isHub && !renaming ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label="Rename session"
-                    onClick={startRename}
-                  >
-                    <Pencil size={14} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label="Delete session"
-                    onClick={(event) => askDelete(event.currentTarget)}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                  </Button>
-                </>
-              ) : null}
-              {stopRunId ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() =>
-                    void stop(session, lark ? setNotice : undefined)
-                  }
-                >
-                  Stop
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ) : null)}
+      <SessionTopbar
+        renameInputRef={renameInputRef}
+        draftName={draftName}
+        renaming={renaming}
+        session={session}
+        project={project}
+        lark={lark}
+        hideTitle={hideTitle}
+        hideTopbar={hideTopbar}
+        backLabel={backLabel}
+        showStatusChip={showStatusChip}
+        activeFailure={Boolean(activeFailure)}
+        stage={stage}
+        stopRunId={stopRunId}
+        threadChrome={threadChrome}
+        navigation={navigation}
+        onBack={onBack}
+        onDraftNameChange={(value) => {
+          setDraftName(value)
+          editRenameDraft(session.sessionId, value)
+        }}
+        onCommitRename={() => void commitRename()}
+        onCancelRename={() => {
+          takeRenameDraft()
+          setRenaming(false)
+          setDraftName(session.task)
+        }}
+        onStartRename={startRename}
+        onAskDelete={askDelete}
+        onStop={() => void stop(session, lark ? setNotice : undefined)}
+        onOpenLarkChat={() =>
+          project ? void openLarkChat(project.id, setNotice) : undefined
+        }
+      />
       {status ? <p className={styles.subtle}>{status}</p> : null}
       <Conversation
         label="Session messages"
@@ -678,7 +422,7 @@ export function SessionView({
           />
         ) : null}
         {activeFailure ? (
-          <ErrorCard
+          <SessionErrorCard
             message={activeFailure.message}
             hint={activeFailure.errorHint}
             errorKind={activeFailure.errorKind}
@@ -897,57 +641,5 @@ export function SessionView({
         onOpenChange={setRenameDialogOpen}
       />
     </div>
-  )
-}
-
-function ErrorCard({
-  message,
-  hint,
-  errorKind,
-  retrying = false,
-  onUpdateKey,
-  onRetry,
-}: {
-  message: string
-  hint?: string
-  errorKind?: string
-  retrying?: boolean
-  onUpdateKey?: () => void
-  onRetry?: () => void
-}) {
-  const keyIssue = isKeyError(message, errorKind)
-  return (
-    <section className={styles.errorCard} role="alert">
-      <p className={styles.errorLabel}>
-        {keyIssue ? 'Model error · Stopped' : 'Error · Stopped'}
-      </p>
-      <h3 className={styles.errorTitle}>Vela stopped on an error.</h3>
-      <p className={styles.errorText}>
-        {hint || 'Nothing after this point ran, and the session is saved.'}
-      </p>
-      <details>
-        <summary className={styles.errorText}>Technical details</summary>
-        <pre className={styles.raw}>{message}</pre>
-      </details>
-      {(keyIssue && onUpdateKey) || onRetry ? (
-        <div className={styles.errorActions}>
-          {keyIssue && onUpdateKey ? (
-            <Button type="button" variant="primary" onClick={onUpdateKey}>
-              Update the key
-            </Button>
-          ) : null}
-          {onRetry ? (
-            <Button
-              type="button"
-              variant={keyIssue && onUpdateKey ? 'secondary' : 'primary'}
-              disabled={retrying}
-              onClick={onRetry}
-            >
-              Retry
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </section>
   )
 }
