@@ -5971,6 +5971,7 @@ try {
     assert(path, 'Pass the packaged .app path')
     await packaged(resolve(root, '../..', path))
   } else if (
+    process.env.VELA_DESKTOP_VERIFY_BRANCHING === '1' ||
     process.env.VELA_DESKTOP_VERIFY_MESSAGE_SEARCH === '1' ||
     process.env.VELA_DESKTOP_VERIFY_LARK_DISCOVERY === '1'
   ) {

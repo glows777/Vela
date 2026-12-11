@@ -238,6 +238,7 @@ export async function verifyWorktreeJourney(
     const inspector = page.getByRole('complementary', { name: 'Inspector' })
     const patch = inspector.getByLabel('File diff').locator('pre')
     await writeFile(join(repo, 'standalone.txt'), 'standalone review\n')
+    await button('Toggle Inspector').waitFor()
     await page.keyboard.press(
       process.platform === 'darwin' ? 'Meta+i' : 'Control+i',
     )
