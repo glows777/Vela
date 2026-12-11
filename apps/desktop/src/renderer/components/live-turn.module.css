@@ -84,7 +84,7 @@
 }
 
 .sender {
-  color: var(--vela-subtle);
+  color: var(--vela-teal);
   font-size: var(--vela-text-xs);
-  font-weight: 600;
+  font-weight: 700;
 }

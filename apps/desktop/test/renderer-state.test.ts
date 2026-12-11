@@ -61,7 +61,7 @@ afterAll(async () => {
 
 async function openRenderer() {
   await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
-  await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Engine and model', exact: true }).waitFor()
 }
 
 const initialSettings: SettingsState = {

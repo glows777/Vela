@@ -6,8 +6,28 @@
   font-size: var(--vela-text-xs);
   color: var(--vela-muted);
   margin-block: 4px 12px;
+  opacity: 0;
+  transition: opacity 140ms var(--vela-ease-standard);
 }
-.actions button,
+/* Message actions stay out of the way until the pointer or focus reaches the message. */
+:hover > .actions,
+.actions:focus-within,
+.actions[data-branches="true"] {
+  opacity: 1;
+}
+.actions button {
+  display: inline-grid;
+  place-items: center;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--vela-radius-md);
+  background: transparent;
+  color: inherit;
+}
+.branchCount {
+  font-variant-numeric: tabular-nums;
+  padding-inline: 2px;
+}
 .choices button,
 .treeNode {
   border: 0;
@@ -22,7 +42,10 @@
   opacity: 0.55;
   cursor: default;
 }
-.actions button:hover,
+.actions button:hover:not(:disabled) {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
 .choices button:hover,
 .treeNode:hover {
   background: var(--vela-menu-hover);

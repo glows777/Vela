@@ -1,28 +1,40 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .label {
   color: var(--vela-ink);
   font-size: var(--vela-text-sm);
-  font-weight: 700;
+  font-weight: 500;
 }
 
+/* macOS 26 text field: a soft rounded well with a hairline edge and an accent focus ring. */
 .input {
   width: 100%;
-  min-height: var(--vela-control-md);
-  padding: 0 12px;
-  border: 1px solid var(--vela-border-strong);
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
   border-radius: var(--vela-radius-md);
   background: var(--vela-white);
+  box-shadow:
+    inset 0 0 0 0.5px var(--vela-border-strong),
+    inset 0 1px 1px rgba(0, 0, 0, 0.03);
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
+  font-size: var(--vela-text-sm);
+  transition: box-shadow 120ms var(--vela-ease-standard);
+}
+
+.input:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 0.5px var(--vela-teal),
+    0 0 0 3px var(--vela-focus-ring);
 }
 
 .input::placeholder {
-  color: var(--vela-muted);
+  color: var(--vela-subtle);
 }
 
 .note {

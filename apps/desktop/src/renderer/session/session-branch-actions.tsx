@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight, GitBranch, Pencil } from 'lucide-react'
 import { useContext, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { parseSlashInput } from '../components/slash-commands.ts'
@@ -113,7 +114,10 @@ export function useSessionBranchActions(
     )
       return null
     return (
-      <div className={styles.actions}>
+      <div
+        className={styles.actions}
+        data-branches={siblings.length > 1 ? 'true' : undefined}
+      >
         {siblings.length > 1 && (
           <>
             <button
@@ -122,9 +126,9 @@ export function useSessionBranchActions(
               disabled={unavailable || index < 1}
               onClick={() => switchTo(-1)}
             >
-              ‹
+              <ChevronLeft size={14} aria-hidden="true" />
             </button>
-            <span>
+            <span className={styles.branchCount}>
               {index + 1} / {siblings.length}
             </span>
             <button
@@ -133,26 +137,30 @@ export function useSessionBranchActions(
               disabled={unavailable || index >= siblings.length - 1}
               onClick={() => switchTo(1)}
             >
-              ›
+              <ChevronRight size={14} aria-hidden="true" />
             </button>
           </>
         )}
         {info.native && entry.role === 'user' && (
           <button
             type="button"
+            aria-label="Edit & resend"
+            title="Edit & resend"
             disabled={unavailable}
             onClick={() => beginEdit(entry.id)}
           >
-            Edit &amp; resend
+            <Pencil size={13} aria-hidden="true" />
           </button>
         )}
         {entry.forkPosition && (
           <button
             type="button"
+            aria-label="Fork"
+            title="Fork from here"
             disabled={unavailable}
             onClick={() => setFork({ id, entry: entry.id })}
           >
-            Fork
+            <GitBranch size={13} aria-hidden="true" />
           </button>
         )}
       </div>

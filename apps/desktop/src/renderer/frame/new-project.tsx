@@ -247,7 +247,6 @@ export function NewProjectDialog({
                 <Select
                   id="project-environment"
                   label="Environment"
-                  compact
                   value={environment}
                   disabled={pending || envLoading}
                   options={[

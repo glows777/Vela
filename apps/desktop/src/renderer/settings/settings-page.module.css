@@ -27,8 +27,8 @@
 
 .body {
   display: grid;
-  grid-template-columns: 168px minmax(0, 1fr);
-  gap: 28px;
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 32px;
   align-items: start;
 }
 
@@ -39,8 +39,11 @@
 }
 
 .navRow {
-  min-height: 30px;
-  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 0 8px;
   border: none;
   border-radius: var(--vela-radius-control);
   background: transparent;
@@ -56,8 +59,19 @@
 }
 
 .navRow[aria-current="page"] {
-  background: var(--vela-sidebar-selected);
-  font-weight: 500;
+  background: var(--vela-nav-selected);
+  color: var(--vela-on-nav-selected);
+  font-weight: 600;
+}
+
+.navIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--vela-teal);
+}
+
+.navRow[aria-current="page"] .navIcon {
+  color: inherit;
 }
 
 .panel {
@@ -88,7 +102,7 @@
   margin: 0;
   color: var(--vela-ink);
   font-size: var(--vela-text-page-title);
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.2;
 }
@@ -96,8 +110,8 @@
 .subHeading {
   margin: 0;
   color: var(--vela-ink);
-  font-size: var(--vela-text-lg);
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .groupLabel {
@@ -215,8 +229,8 @@
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
-  border: 1px solid var(--vela-line);
-  border-radius: var(--vela-radius-sm);
+  border: 0;
+  border-radius: var(--vela-radius-pill);
   background: var(--vela-surface-subtle);
   color: var(--vela-muted);
   font-size: 11px;
@@ -269,7 +283,7 @@
 .codeArea {
   width: 100%;
   padding: 8px 10px;
-  border: 1px solid var(--vela-border-strong);
+  border: 0.5px solid var(--vela-border-strong);
   border-radius: var(--vela-radius-md);
   background: var(--vela-white);
   color: var(--vela-ink);
@@ -288,7 +302,7 @@
 .tileLabel {
   color: var(--vela-ink);
   font-size: var(--vela-text-sm);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .tileGrid {
