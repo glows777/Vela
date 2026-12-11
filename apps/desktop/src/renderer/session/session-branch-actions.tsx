@@ -8,6 +8,7 @@ import {
   discardBranchEdit,
   rememberBranchPath,
   rememberedBranchTip,
+  restoreBranchEdit,
   startBranchEdit,
 } from './branch-drafts.ts'
 import styles from './branching.module.css'
@@ -29,7 +30,8 @@ export function useSessionBranchActions(
   const [pending, setPending] = useState(false)
   const lock = useRef(false)
   const unavailable = blocked || pending || !!edit
-  function forgetEdit() {
+  function forgetEdit(key: string) {
+    if (branchEditFor(id)?.key !== key) return
     discardBranchEdit(id)
     redraw((n) => n + 1)
   }
@@ -80,8 +82,8 @@ export function useSessionBranchActions(
   function cancel() {
     if (!edit) return
     void run(async () => {
-      await navigate(edit.oldLeaf, true, edit.expectedLeaf)
-      forgetEdit()
+      await restoreBranchEdit(id, edit)
+      forgetEdit(edit.key)
     })
   }
   function row(idOfMessage: string) {

@@ -155,6 +155,9 @@ declare global {
       change(state: Session['state']): void
       restoreThread(): void
       threadDeleted(): boolean
+      threadArchived(): boolean
+      leafId(): string | null
+      setLeaf(leafId: string): void
       deferEdit(): void
       finishEdit(): void
     }
@@ -227,7 +230,7 @@ async function openBranchFixture(project?: Project) {
         connection: async () => ({ connected: true }),
         messages: async ({ sessionId }) => ({
           messages:
-            sessionId === session.sessionId
+            sessionId === session.sessionId && info.leafId !== null
               ? [
                   {
                     id: 'message-1',
@@ -263,6 +266,8 @@ async function openBranchFixture(project?: Project) {
         branchAction: async (_id, action) => {
           if (action.kind !== 'navigate')
             throw Error('Expected branch navigation')
+          if (action.expectedLeafId !== info.leafId)
+            throw Error('The active branch changed. Refresh and try again.')
           const leafId = action.exact ? action.entryId : null
           info.leafId = leafId
           if (!action.exact) await editGate?.promise
@@ -299,6 +304,11 @@ async function openBranchFixture(project?: Project) {
           publish()
         },
         threadDeleted: () => deleted,
+        threadArchived: () => session.archived === true,
+        leafId: () => info.leafId,
+        setLeaf(leafId) {
+          info.leafId = leafId
+        },
         deferEdit() {
           editGate = Promise.withResolvers<void>()
         },
@@ -388,12 +398,15 @@ test('a branch edit survives leaving the thread and clears after resolving or de
   expect(await edit.inputValue()).toBe('Kept while browsing')
 
   await button('Resolve thread').click()
+  await page.waitForFunction(() => window.branchFixture.threadArchived())
   await normal.waitFor()
   await button('Reopen thread').click()
-  await button('Resolve thread').waitFor()
+  await page.waitForFunction(() => !window.branchFixture.threadArchived())
+  expect(await page.evaluate(() => window.branchFixture.leafId())).toBe(
+    'message-1',
+  )
   expect(await edit.count()).toBe(0)
 
-  await page.evaluate(() => window.branchFixture.restoreThread())
   await startEdit()
   await edit.fill('Discarded when deleted')
   await button('Delete session').click()
@@ -409,16 +422,36 @@ test('a branch edit survives leaving the thread and clears after resolving or de
   expect(await edit.count()).toBe(0)
 }, 25_000)
 
-test('a late navigation response does not restore a branch edit after resolving and reopening the thread', async () => {
+test('resolving an edit preserves a newer active branch', async () => {
+  const threads = await openFixtureThread()
+  await threads.getByRole('button', { name: 'Edit & resend' }).click()
+  const edit = threads.getByRole('textbox', { name: 'Edit message' })
+  await edit.waitFor()
+  await page.evaluate(() => window.branchFixture.setLeaf('newer-branch'))
+  await button('Resolve thread').click()
+  await page.waitForFunction(() => window.branchFixture.threadArchived())
+  await button('Reopen thread').click()
+  await page.waitForFunction(() => !window.branchFixture.threadArchived())
+  expect(await page.evaluate(() => window.branchFixture.leafId())).toBe(
+    'newer-branch',
+  )
+  expect(await edit.count()).toBe(0)
+}, 20_000)
+
+test('resolving waits for pending navigation and reopening keeps the original branch', async () => {
   const threads = await openFixtureThread()
   await page.evaluate(() => window.branchFixture.deferEdit())
   const editAction = threads.getByRole('button', { name: 'Edit & resend' })
   await editAction.click()
   expect(await editAction.isDisabled()).toBe(true)
   await button('Resolve thread').click()
-  await button('Reopen thread').click()
-  await button('Resolve thread').waitFor()
   await page.evaluate(() => window.branchFixture.finishEdit())
+  await page.waitForFunction(() => window.branchFixture.threadArchived())
+  await button('Reopen thread').click()
+  await page.waitForFunction(() => !window.branchFixture.threadArchived())
+  expect(await page.evaluate(() => window.branchFixture.leafId())).toBe(
+    'message-1',
+  )
   await threads
     .getByRole('button', { name: 'Edit & resend', disabled: false })
     .waitFor()

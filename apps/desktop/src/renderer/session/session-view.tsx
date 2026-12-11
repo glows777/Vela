@@ -166,6 +166,7 @@ export function SessionView({
     setNotice,
     onOpenSession,
   )
+  const edit = branching.edit
 
   useEffect(() => {
     if (lark || (session.engine?.driver && session.engine.driver !== 'vela')) {
@@ -522,12 +523,12 @@ export function SessionView({
       </Conversation>
       {branching.dialog}
       <div className={styles.composerDock}>
-        {branching.edit ? (
+        {edit ? (
           <>
             <Composer
-              key={branching.edit.key}
+              key={edit.key}
               label="Edit message"
-              draftKey={branching.edit.key}
+              draftKey={edit.key}
               focusSignal={1}
               onSend={async (text, attachments) => {
                 if (branching.blocked || branching.pending || branching.stale) {
@@ -541,9 +542,9 @@ export function SessionView({
                   session,
                   text,
                   setNotice,
-                  { attachments, expectedLeafId: branching.edit!.expectedLeaf },
+                  { attachments, expectedLeafId: edit.expectedLeaf },
                 )
-                if (sent) branching.forgetEdit()
+                if (sent) branching.forgetEdit(edit.key)
                 return sent
               }}
             />
@@ -551,7 +552,7 @@ export function SessionView({
               disabled={branching.pending}
               onClick={
                 branching.stale || branching.blocked
-                  ? branching.forgetEdit
+                  ? () => branching.forgetEdit(edit.key)
                   : branching.cancel
               }
             >

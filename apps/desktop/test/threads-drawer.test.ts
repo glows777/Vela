@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
-import { createFauxModel } from '@glows777/vela/testing'
+import { createFauxModel, fauxText } from '@glows777/vela/testing'
 import {
   ensureLocalProjectHub,
   openLocalDesktopProject,
@@ -12,6 +12,7 @@ import {
 } from '../src/main/runtime-bridge.ts'
 import { mapThreadUpdatedEvent } from '../src/main/runtime-events.ts'
 import { listDesktopSessions } from '../src/main/runtime-listing.ts'
+import { handleBranchRequest } from '../src/main/session-branching.ts'
 import { groupThreads, recentSessions } from '../src/renderer/format.ts'
 import { shouldShowSessionStatusChip } from '../src/renderer/session/progress.ts'
 import { initialSnapshot } from '../src/renderer/store-state.ts'
@@ -173,6 +174,59 @@ test('setDesktopSessionArchived resolves and reopens child threads while protect
     archived: false,
   })
   expect(reopened?.archived).toBeUndefined()
+})
+
+test('resolving an edit restores the original thread history through the Desktop bridge', async () => {
+  const dir = tempDir('vela-threads-edit-')
+  const rt = createRuntime({
+    agentDir: dir,
+    mcp: false,
+    defaultModel: createFauxModel({ responses: [fauxText('Original reply')] }),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+  const project = await openLocalDesktopProject(rt, { cwd: dir })
+  const { id: sessionId } = await rt.sessions.create({
+    projectId: project.id,
+    kind: 'work',
+  })
+  await rt.prompt(sessionId, { text: 'Original question' })
+  await rt.waitForIdle(sessionId)
+  const original = await rt.sessions.branchInfo(sessionId)
+  const question = original.entries.find(
+    (entry) => entry.text === 'Original question',
+  )!
+  const oldLeaf = original.leafId!
+
+  await handleBranchRequest(rt, {
+    method: 'branchAction',
+    sessionId,
+    action: {
+      kind: 'navigate',
+      entryId: question.id,
+      exact: false,
+      expectedLeafId: oldLeaf,
+    },
+  })
+  const editedLeaf = (await rt.sessions.branchInfo(sessionId)).leafId
+  expect(editedLeaf).not.toBe(oldLeaf)
+  await handleBranchRequest(rt, {
+    method: 'branchAction',
+    sessionId,
+    action: {
+      kind: 'navigate',
+      entryId: oldLeaf,
+      exact: true,
+      expectedLeafId: editedLeaf,
+    },
+  })
+  await setDesktopSessionArchived(rt, { sessionId, archived: true })
+  await setDesktopSessionArchived(rt, { sessionId, archived: false })
+  const reopened = await rt.sessions.branchInfo(sessionId)
+  expect(reopened.leafId).toBe(oldLeaf)
+  expect(
+    reopened.entries.filter((entry) => entry.active).map((entry) => entry.text),
+  ).toEqual(['Original question', 'Original reply'])
 })
 
 test('mapThreadUpdatedEvent maps live thread updates and deletions', () => {

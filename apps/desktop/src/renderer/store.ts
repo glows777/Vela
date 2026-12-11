@@ -14,6 +14,7 @@ import { sessionProjectId } from './format.ts'
 import {
   clearSessionBranchDrafts,
   reconcileSessionBranchDrafts,
+  restoreBranchBeforeArchive,
 } from './session/branch-drafts.ts'
 import { confirmCheckout } from './session/checkout-confirmation.ts'
 import { applyStreamEvent } from './session/stream-state.ts'
@@ -538,8 +539,11 @@ export async function setSessionArchived(
   archived: boolean,
 ): Promise<Session | undefined> {
   const prev = snapshot.sessions[sessionId]
-  if (prev?.worktreeId && archived && !(await confirmCheckout(prev, 'Resolve')))
-    return prev
+  if (archived) {
+    if (prev?.worktreeId && !(await confirmCheckout(prev, 'Resolve')))
+      return prev
+    await restoreBranchBeforeArchive(sessionId)
+  }
   if (prev) {
     mergeSessions([{ ...prev, archived }], true)
   }

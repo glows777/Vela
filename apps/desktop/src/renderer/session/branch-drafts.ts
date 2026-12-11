@@ -4,6 +4,8 @@ import {
   discardComposerDraft,
   seedComposerDraft,
 } from '../components/composer-drafts.ts'
+import { errorMessage } from '../errors.ts'
+import { vela } from '../vela.ts'
 
 interface BranchEdit {
   key: string
@@ -12,7 +14,7 @@ interface BranchEdit {
 }
 
 const edits = new Map<string, BranchEdit>()
-const pendingEdits = new Map<string, symbol>()
+const pendingEdits = new Map<string, Promise<void>>()
 const remembered = new Map<string, Map<string, string>>()
 const MAX_REMEMBERED_SESSIONS = 12
 const MAX_REMEMBERED_TIPS = 256
@@ -26,17 +28,45 @@ export async function startBranchEdit(
   oldLeaf: string,
   navigate: () => Promise<{ text: string; leaf: string | null }>,
 ) {
-  const pending = Symbol()
-  pendingEdits.set(sessionId, pending)
-  try {
-    const { text, leaf } = await navigate()
+  const pending = navigate().then(({ text, leaf }) => {
     if (pendingEdits.get(sessionId) !== pending) return
     discardBranchEdit(sessionId)
     const key = `edit:${sessionId}:${crypto.randomUUID()}`
     seedComposerDraft(key, text)
     edits.set(sessionId, { key, oldLeaf, expectedLeaf: leaf })
+  })
+  pendingEdits.set(sessionId, pending)
+  try {
+    await pending
   } finally {
     if (pendingEdits.get(sessionId) === pending) pendingEdits.delete(sessionId)
+  }
+}
+
+export async function restoreBranchEdit(sessionId: string, edit: BranchEdit) {
+  const result = await vela.branchAction(sessionId, {
+    kind: 'navigate',
+    entryId: edit.oldLeaf,
+    exact: true,
+    expectedLeafId: edit.expectedLeaf,
+  })
+  if (result.cancelled) throw Error('Navigation cancelled.')
+}
+
+export async function restoreBranchBeforeArchive(sessionId: string) {
+  // A pending edit may already have moved the leaf before its reply reaches the renderer.
+  try {
+    await pendingEdits.get(sessionId)
+    const edit = edits.get(sessionId)
+    if (edit) await restoreBranchEdit(sessionId, edit)
+  } catch (cause) {
+    // A newer branch already replaced the edit's leaf. Keep that branch.
+    if (
+      errorMessage(cause) ===
+      'The active branch changed. Refresh and try again.'
+    )
+      return
+    throw cause
   }
 }
 
