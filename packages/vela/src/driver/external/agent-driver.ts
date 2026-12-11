@@ -620,11 +620,7 @@ export function createExternalAgentDriver(
           } else {
             entry.parked = undefined
           }
-          if (
-            !mapping.ambiguous &&
-            outcome.status === 'completed' &&
-            !outcome.silent
-          ) {
+          if (!mapping.ambiguous && outcome.status === 'completed') {
             const meta = metadata(run.sessionId)
             if (before && peer.forkMessages) {
               const prior = new Set(before)
@@ -635,6 +631,7 @@ export function createExternalAgentDriver(
                 meta.map(peer.id, inputId, { piEntryId: next[0] })
             }
             for (const role of ['user', 'assistant'] as const) {
+              if (role === 'assistant' && outcome.silent) continue
               const [native] = mapping[role]
               if (native && mapping[role].size === 1)
                 meta.map(

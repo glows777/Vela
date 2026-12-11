@@ -214,6 +214,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     response(req, { cancelled: false, text: 'selected' })
   } else if (method === 'session/prompt' || method === 'prompt') {
     const text = pi ? req.message : req.params.prompt[0].text
+    const bridgeInput = text.startsWith('[Passive group message ')
+      ? text.slice(text.indexOf('] ') + 2)
+      : text
     if (beforeAgentStart) {
       const event = {
         type: 'before_agent_start',
@@ -245,7 +248,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       )
     if (
       driver === 'codex' &&
-      ['first', 'reject point', 'revoke first'].includes(text)
+      ['first', 'reject point', 'revoke first', 'bridge-silence'].includes(
+        bridgeInput,
+      )
     ) {
       const notify = (update) =>
         send({
@@ -341,9 +346,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         })
       continue
     }
-    const bridgeInput = text.startsWith('[Passive group message ')
-      ? text.slice(text.indexOf('] ') + 2)
-      : text
     if (bridgeInput.startsWith('bridge-')) {
       try {
         const { exerciseBridge } = await import('./driver-bridge.mjs')

@@ -305,6 +305,13 @@ test.each([
       expect(
         (await messages()).map(({ role, text }) => ({ role, text })),
       ).toEqual([{ role: 'user', text: 'bridge-silence' }])
+      expect((await rt.sessions.branchInfo(sessionId)).entries).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          text: 'bridge-silence',
+          forkPosition: 'before',
+        }),
+      ])
 
       await send('Please respond', false)
       expect((await finishes()).at(-1)).toMatchObject({
