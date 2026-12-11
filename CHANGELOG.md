@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-11
+
 ### Fixed
 
 - Harden `sessions.diff`: read untracked symlinks via `readlink` without following targets, surface unreadable regular-file errors, abort streaming patch capture at the 64 KiB / 1,000-line cap, preserve CJK paths under `core.quotepath=true`, handle deleted submodules replaced by working files, and use POSIX paths for non-local environments. [#783](https://github.com/glows777/Vela/issues/783)
