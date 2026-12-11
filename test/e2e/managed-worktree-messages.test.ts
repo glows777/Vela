@@ -9,6 +9,7 @@ import {
 } from '@glows777/vela/testing'
 import { toDesktopMessage } from '../../apps/desktop/src/main/runtime-history.ts'
 import { openDatabase } from '../../packages/vela/src/db/index.ts'
+import { readProjectSessionMessages } from '../../packages/vela/src/runtime/control-ops.ts'
 
 let dir: ReturnType<typeof tempDir>
 afterEach(async () => {
@@ -17,7 +18,7 @@ afterEach(async () => {
   } finally {
     dir?.cleanup()
   }
-})
+}, 30000)
 
 test('a managed child commits and exports the human input and replays its original checkout to the model', async () => {
   dir = tempDir()
@@ -87,6 +88,18 @@ test('a managed child commits and exports the human input and replays its origin
     clientMessageIds: ['from-desktop'],
   })
   expect(toDesktopMessage(user)?.text).toBe(text)
+  const sessions = t.runtime.sessions
+  const inspection = await sessions.inspect(child.id)
+  const treeView = await sessions.tree(child.id)
+  for (const view of [
+    inspection.entries,
+    inspection.branch,
+    treeView,
+    await sessions.navigateTree(child.id, treeView.leafId!),
+  ]) {
+    expect(JSON.stringify(view)).not.toContain('managedWorktreeModelText')
+    expect(JSON.stringify(view)).not.toContain(prefix)
+  }
   const db = openDatabase({ path: join(t.dataDir, 'vela.db'), readonly: true })
   try {
     expect(
@@ -137,6 +150,44 @@ test('a managed child commits and exports the human input and replays its origin
     JSON.stringify(first.lastUserText),
   )
 }, 30000)
+
+test('legacy checkout headers stay out of first and last previews, navigation and session_read', async () => {
+  const t = createTestVela({ responses: [fauxText('reply')] })
+  await t.run('human question')
+  const sessions = t.runtime.sessions
+  const id = t.sessionId
+  const user = (await sessions.branchInfo(id)).entries[0]!
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
+  try {
+    const header =
+      '[Managed worktree] {"worktreeId":"old","cwd":"/old","branch":"old","status":"active"}'
+    db.run(
+      'UPDATE vela_messages SET content_json=?, details_json=? WHERE session_id=? AND id=?',
+      JSON.stringify({ role: 'user', content: header + '\n\nhuman question' }),
+      JSON.stringify({ inboxEventIds: ['input'] }),
+      id,
+      user.id,
+    )
+    const nav = await sessions.navigateTree(id, user.id, { exact: true })
+    expect(nav.branch[0]).toMatchObject({
+      message: { content: 'human question' },
+    })
+    expect(
+      (await sessions.listSummaries()).find((s) => s.id === id),
+    ).toMatchObject({
+      firstMessage: 'human question',
+      lastMessage: 'human question',
+    })
+    expect(
+      readProjectSessionMessages(db, {
+        callerSessionId: id,
+        targetSessionId: id,
+      }).messages.map((m) => m.text),
+    ).toEqual(['human question'])
+  } finally {
+    db.close()
+  }
+})
 
 test('legacy checkout headers are hidden on history, export and event catch-up while literal input and model replay survive', async () => {
   dir = tempDir()

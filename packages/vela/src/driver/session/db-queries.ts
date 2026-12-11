@@ -1,6 +1,7 @@
 import type { VelaDatabase } from '../../db/index.ts'
 import { canonicalLocalPath } from '../../db/trust.ts'
 import type { ThinkingLevel } from '../../providers/models/index.ts'
+import { legacyWorktreeDisplay } from '../../shared/managed-worktree-message.ts'
 import { validateStoredLocation } from '../execution/location.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 import type { ModelMessage } from '../messages.ts'
@@ -41,9 +42,13 @@ function latestMessagePreview(
   while (id !== null && !seen.has(id)) {
     seen.add(id)
     const row:
-      | { parent_id: string | null; message: string | null }
+      | {
+          parent_id: string | null
+          message: string | null
+          details: string | null
+        }
       | undefined = db.get(
-      `SELECT parent_id, CASE WHEN kind = 'message' AND
+      `SELECT parent_id, CASE WHEN json_valid(details_json) THEN details_json END AS details, CASE WHEN kind = 'message' AND
          (role = 'user' OR (role = 'assistant' AND COALESCE(stop_reason, '') NOT IN ('aborted', 'error')))
          THEN content_json END AS message
        FROM vela_messages WHERE session_id = ? AND id = ?`,
@@ -53,7 +58,11 @@ function latestMessagePreview(
     if (!row) break
     if (row.message) {
       const message = JSON.parse(row.message) as ModelMessage
-      const text = messageText(message.content).replace(/\s+/g, ' ').trim()
+      const display = legacyWorktreeDisplay(
+        message,
+        row.details ? JSON.parse(row.details) : undefined,
+      )
+      const text = messageText(display.content).replace(/\s+/g, ' ').trim()
       if (text) return text.slice(0, 160).replace(/[\uD800-\uDBFF]$/, '')
     }
     id = row.parent_id
@@ -134,7 +143,9 @@ export function listSessionSummariesFromDb(
             .trim()
             .slice(0, 120)
       } else if (entry.type === 'message') {
-        firstMessage = messageText(entry.message.content)
+        firstMessage = messageText(
+          legacyWorktreeDisplay(entry.message, entry.details).content,
+        )
           .replace(/\s+/g, ' ')
           .trim()
           .slice(0, 120)

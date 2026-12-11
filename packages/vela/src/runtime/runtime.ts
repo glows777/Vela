@@ -330,8 +330,7 @@ export class VelaRuntimeEngine {
     event: InboxEventRecord
     inserted: boolean
   } {
-    if (this.admission.isBranching(input.sessionId))
-      throw Error('Branch operation in progress. Retry after it finishes.')
+    this.admission.assertNotBranching(input.sessionId)
     return submitPromptInRuntime({
       disposed: this.disposed,
       db: this.db,
@@ -424,6 +423,7 @@ export class VelaRuntimeEngine {
   }
 
   async restartSession(sessionId: string): Promise<SessionRecord> {
+    this.admission.assertNotBranching(sessionId)
     this.admission.enterStop(sessionId)
     try {
       await this.stopSession(sessionId, 'Session restarted')

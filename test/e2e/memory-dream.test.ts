@@ -169,6 +169,26 @@ test('a real memory save and later correction consolidate offline with provenanc
   expect(notices(t)).toMatch(/inbox/i)
 })
 
+test('dream reads the human text of a legacy checkout turn without recorded dreamHumanText', async () => {
+  const t = createTestVela({ responses: [fauxText('reply')] })
+  await t.run('remember this')
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
+  try {
+    const content =
+      '[Managed worktree] {"worktreeId":"old","cwd":"/old","branch":"old","status":"active"}\n\nremember this'
+    db.run(
+      `UPDATE vela_messages SET content_json=?, details_json='{"inboxEventIds":["input"]}' WHERE session_id=? AND role='user'`,
+      JSON.stringify({ role: 'user', content }),
+      t.sessionId,
+    )
+    expect((await dreamAudit(t)).pendingTurns.map((turn) => turn.user)).toEqual(
+      ['remember this'],
+    )
+  } finally {
+    db.close()
+  }
+})
+
 test('dream excludes assistant-only requirements from collected evidence', async () => {
   const user =
     'Deploys have moved to Monday permanently. Draft a short announcement of the new schedule.'

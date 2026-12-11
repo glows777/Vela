@@ -1,4 +1,5 @@
 import { getSessionChannel } from './driver/session/db-store.ts'
+import { resolveSessionChannelBinding } from './runtime/channel-history.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 export function branchBusy(engine: VelaRuntimeEngine, id: string) {
   const s = engine.sessions.get(id)
@@ -26,10 +27,11 @@ export function assertEditableSession(engine: VelaRuntimeEngine, id: string) {
     throw Error('Editing requires a current Vela session')
   if (
     getSessionChannel(engine.db, id) === 'lark' ||
-    engine.db.get(
-      "SELECT 1 FROM channel_bindings WHERE channel='lark' AND (session_id=? OR (project_id=? AND thread_id IS NULL)) LIMIT 1",
-      id,
-      s.projectId,
+    resolveSessionChannelBinding(
+      engine.db,
+      engine.bindings,
+      s,
+      (binding) => binding.channel === 'lark',
     )
   )
     throw Error('Cannot change the tree of a Lark session in place')

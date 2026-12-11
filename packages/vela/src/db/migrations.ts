@@ -128,6 +128,7 @@ function backUpBeforeMigration(path: string, version: number): void {
       // VACUUM INTO needs its own connection outside the write transaction and includes committed WAL frames.
       const reader = new DatabaseSync(path, { readOnly: true })
       try {
+        reader.exec('PRAGMA busy_timeout = 5000')
         reader.prepare('VACUUM INTO ?').run(temp)
       } finally {
         reader.close()

@@ -450,6 +450,7 @@ mock.module(${JSON.stringify(modulePath)}, () => ({ ...actual, sumPositive(numbe
       if (existsSync(workspaceDir)) {
         const walk = async (dir: string): Promise<void> => {
           for (const entry of await readdir(dir, { withFileTypes: true })) {
+            if (dir === workspaceDir && entry.name === '.git') continue
             const full = join(dir, entry.name)
             if (entry.isSymbolicLink()) {
               observedFiles.set(

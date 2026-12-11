@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -115,8 +116,27 @@ export async function runRuntimeLarkAttempt(params: {
   const projectId = `${channelName}-oc_group`
   const dataDir = join(artifactDir, 'data')
   const workspace = join(dataDir, 'projects', projectId, 'workspace')
-  mkdirSync(dataDir, { recursive: true })
   mkdirSync(workspace, { recursive: true })
+  const git = (...args: string[]) =>
+    execFileSync('git', args, {
+      cwd: workspace,
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      },
+    })
+  git('init', '-q', '-b', 'main')
+  git(
+    '-c',
+    'user.name=Eval',
+    '-c',
+    'user.email=eval@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'Eval workspace',
+  )
 
   // Track exact message/topic destinations from transport calls so deliveries never rely on guesses.
   const messageThreadScope = new Map<string, string>()
@@ -308,6 +328,7 @@ export async function runRuntimeLarkAttempt(params: {
       id: projectId,
       name: 'oc_group',
       cwd: workspace,
+      dataDir: dirname(workspace),
       hubSessionId: true,
       defaultLocation: { environment: 'local', cwd: workspace },
     })
@@ -363,6 +384,25 @@ export async function runRuntimeLarkAttempt(params: {
         channelStarted = false
         const topicRootId = topicRoots[index]!
         const triggerId = `trigger_${topicRootId}`
+        // These scenarios model two existing topics sharing the staged files and group memory directory.
+        const threadId = `thread_${topicRootId}`
+        const session = await runtime.sessions.create({
+          projectId,
+          kind: 'topic',
+          name: text.slice(0, 60),
+          worktree: false,
+          location: { environment: 'local', cwd: workspace },
+        })
+        await runtime.bindings.upsert({
+          channel: channelName,
+          externalId: 'oc_group',
+          kind: 'group',
+          threadId,
+          projectId,
+          sessionId: session.id,
+          enabled: true,
+          config: { rootId: topicRootId },
+        })
         evidence.inputs.push({ topicRootId, text })
         fake.deliver(
           helpers.larkEvent({

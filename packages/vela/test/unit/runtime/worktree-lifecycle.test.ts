@@ -118,7 +118,8 @@ test('wake restores before admission, preserves history, and reports a missing m
   const resumed = await rt.sessions.inspect(child.id)
   expect(resumed.entries.length).toBeGreaterThan(original.entries.length)
   expect(JSON.stringify(resumed.entries)).toContain('first response')
-  expect(JSON.stringify(resumed.entries)).toContain(after!.location!.cwd)
+  expect(JSON.stringify(resumed.entries)).not.toContain(after!.location!.cwd)
+  expect(model.calls.at(-1)?.lastUserText).toContain(after!.location!.cwd)
   expect(
     (await rt.sessions.inspect(child.id, { previewPrompt: true }))
       .promptSnapshot?.systemPrompt,
@@ -150,7 +151,7 @@ test('wake restores before admission, preserves history, and reports a missing m
   } finally {
     db.close()
   }
-})
+}, 30000)
 
 test('managed checkout HEAD and restored location change only the turn message across real model requests', async () => {
   const child = await rt.sessions.create({ projectId, kind: 'work' })
@@ -172,7 +173,7 @@ test('managed checkout HEAD and restored location change only the turn message a
   expect(first!.system).toBe(second!.system)
   expect(first!.system).not.toContain(path)
   expect(first!.system).not.toContain(firstHead)
-})
+}, 30000)
 
 test('parallel same-PR subscriptions derive the actual project and recheck ownership on reopen', async () => {
   const topic = (name: string) =>

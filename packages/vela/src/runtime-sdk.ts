@@ -550,14 +550,13 @@ export function createRuntime(
         inspect: withRefresh((sessionId, opts) =>
           velaDriver.control.inspect(sessionId, opts),
         ),
-        execBash: withRefresh((sessionId, command, opts) =>
-          worktreeSessions.withShell(sessionId, () =>
+        execBash: withRefresh((sessionId, command, opts) => {
+          engine.admission.assertNotBranching(sessionId)
+          return worktreeSessions.withShell(sessionId, () =>
             velaDriver.control.execBash(sessionId, command, opts),
-          ),
-        ),
-        abortBash: async (sessionId) => {
-          velaDriver.control.abortBash(sessionId)
-        },
+          )
+        }),
+        abortBash: async (sessionId) => velaDriver.control.abortBash(sessionId),
         runCommand: withRefresh((sessionId, input) =>
           velaDriver.control.runCommand(sessionId, input),
         ),

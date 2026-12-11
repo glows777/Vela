@@ -382,6 +382,10 @@ export function createVelaAgentDriver(
         lastAssistant = msg
       })
       const forwardEvent = (ev: VelaEvent) => {
+        if (ev.type === 'compaction_start' && ev.reason === 'threshold')
+          state.thresholdCompactions.add(request.sessionId)
+        if (ev.type === 'compaction_end' && ev.reason === 'threshold')
+          state.thresholdCompactions.delete(request.sessionId)
         forwardBase(ev)
         extensionRunner.notify(ev, extView)
       }
@@ -774,6 +778,7 @@ export function createVelaAgentDriver(
       }
       if (claim && !releasedClaim) claim.release()
       request.abortSignal.removeEventListener('abort', forwardAbort)
+      state.thresholdCompactions.delete(request.sessionId)
       state.activeAbort.delete(request.sessionId)
       state.activeSteering.delete(request.sessionId)
       state.activeSteeringRun.delete(request.sessionId)

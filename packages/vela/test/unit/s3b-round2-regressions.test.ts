@@ -807,7 +807,17 @@ test('R2 P2-3,4,6,8,9: case-sensitive cleanup, shortcut rollback, local blob for
       status: 'stopped',
       exitCode: 0,
     })
+    db.run(
+      "INSERT INTO kv_meta(key,value_json,updated_at) VALUES('external-usage:Case-A','{}',?),('external-usage:case-a','{}',?)",
+      now,
+      now,
+    )
     expect(runtime.sessions.delete('Case-A')).toBe(true)
+    expect(
+      db.all(
+        "SELECT key FROM kv_meta WHERE key IN ('external-usage:case-a','external-usage:Case-A')",
+      ),
+    ).toEqual([{ key: 'external-usage:case-a' }])
     expect(
       db.get<{ key: string }>(
         'SELECT key FROM kv_meta WHERE key = ?',

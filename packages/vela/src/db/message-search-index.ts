@@ -10,21 +10,24 @@ import type { MigrationDatabase } from './migration-database.ts'
 const visibleRows = `
   CREATE VIEW vela_search_visible AS
   SELECT m.session_id,m.id,(
-    WITH fields AS MATERIALIZED (
+    WITH metadata AS MATERIALIZED (
+      SELECT CASE WHEN json_valid(m.details_json) THEN m.details_json END AS details
+    ), fields AS MATERIALIZED (
       SELECT m.kind, m.role, m.content_json AS payload,
-        CASE WHEN json_type(m.details_json,'$.dreamHumanText')='text'
-          THEN json_extract(m.details_json,'$.dreamHumanText') END AS recorded_human,
+        CASE WHEN json_type(details,'$.dreamHumanText')='text'
+          THEN json_extract(details,'$.dreamHumanText') END AS recorded_human,
         CASE json_type(m.content_json, '$.content')
           WHEN 'text' THEN json_extract(m.content_json, '$.content')
           WHEN 'array' THEN CASE WHEN json_extract(m.content_json, '$.content[0].type')='text'
             THEN json_extract(m.content_json, '$.content[0].text') END
         END AS first_text,
-        CASE WHEN json_type(m.details_json, '$.inboxEventIds')='array'
-          AND json_type(m.details_json, '$.managedWorktreeModelText') IS NOT 'text'
-          AND json_type(m.details_json, '$.dreamHumanText')='text'
-          THEN json_extract(m.details_json, '$.dreamHumanText') END AS human,
-        (m.role='user' AND json_type(m.details_json, '$.inboxEventIds')='array'
-          AND json_type(m.details_json, '$.managedWorktreeModelText') IS NOT 'text') AS legacy
+        CASE WHEN json_type(details, '$.inboxEventIds')='array'
+          AND json_type(details, '$.managedWorktreeModelText') IS NOT 'text'
+          AND json_type(details, '$.dreamHumanText')='text'
+          THEN json_extract(details, '$.dreamHumanText') END AS human,
+        (m.role='user' AND json_type(details, '$.inboxEventIds')='array'
+          AND json_type(details, '$.managedWorktreeModelText') IS NOT 'text') AS legacy
+      FROM metadata
     ), headers AS MATERIALIZED (
       SELECT *, CASE WHEN instr(first_text,char(10,10))>0 THEN
         substr(first_text,1,instr(first_text,char(10,10))-1) ELSE first_text END AS header,

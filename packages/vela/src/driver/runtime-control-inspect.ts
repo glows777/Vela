@@ -30,6 +30,7 @@ import type {
 import {
   type BashExecutionEntry,
   bashExecutionToText,
+  publicSessionEntry,
 } from './session/entries.ts'
 import type { SessionStore } from './session/index.ts'
 import { pendingToolCalls } from './session/recovery.ts'
@@ -40,6 +41,7 @@ import type { TokenTracker } from './usage/tracker.ts'
 
 export interface InspectAndBashDeps {
   state: DriverSharedState
+  withSessionLock: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>
   isSessionRunning: (sessionId: string) => boolean
   loadStore: (sessionId: string) => Promise<{
     store: SessionStore
@@ -101,6 +103,27 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
     emitNotify,
     buildTrackerAndContext,
   } = deps
+
+  function backgroundFor(
+    sessionId: string,
+    location: PreparedSessionEnv['location'],
+  ) {
+    const existing = state.sessionBackgrounds.get(sessionId)
+    if (existing) {
+      existing.setRunContext({ location })
+      return existing
+    }
+    const background = createRuntimeBackgroundController({
+      environments: state.options.environments,
+      db: state.db,
+      sessionId,
+      runId: randomUUID(),
+      wakeSession: state.options.wakeSession,
+      location,
+    })
+    state.sessionBackgrounds.set(sessionId, background)
+    return background
+  }
 
   return {
     async inspect(
@@ -267,8 +290,12 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           ...(options?.includeTurnFailures && {
             turnFailures: readTurnFailures(state.db, sessionId),
           }),
-          entries: includeEntries ? store.getEntries() : [],
-          branch: includeEntries ? store.getBranch() : [],
+          entries: includeEntries
+            ? store.getEntries().map(publicSessionEntry)
+            : [],
+          branch: includeEntries
+            ? store.getBranch().map(publicSessionEntry)
+            : [],
           leafId: store.getLeafId(),
           allTools,
           activeTools: activeTools.map((t) => t.name),
@@ -282,7 +309,13 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           extensionErrors: prepared.extensionErrors,
           hooks: prepared.extensionRunner.toolHandlers(),
           runningJobs,
-          isRunning: isSessionRunning(sessionId),
+          // The worker may still be releasing resources after publishing run_finished.
+          isRunning:
+            state.thresholdCompactions.has(sessionId) ||
+            !!state.db.get(
+              "SELECT 1 FROM sessions WHERE id=? AND state='running'",
+              sessionId,
+            ),
           isBashRunning: state.activeBash.has(sessionId),
           queuedSteering: [...dbSteering, ...liveSteering],
           resources: {
@@ -336,7 +369,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
         onAbort = () => resolve(undefined)
         controller.signal.addEventListener('abort', onAbort, { once: true })
       })
-      const execPromise = (async (): Promise<BashResult> => {
+      const execute = async (): Promise<BashResult> => {
         let prepared: PreparedSessionEnv | undefined
         let setupPromise: Promise<unknown> | undefined
         // Set once setup runs `session_start`; shutdown must then wait for it to finish
@@ -363,18 +396,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
                 allowNoModel: true,
               })
               const env = await prepared.resolveEnv()
-              let bg = state.sessionBackgrounds.get(sessionId)
-              if (!bg) {
-                bg = createRuntimeBackgroundController({
-                  environments: state.options.environments,
-                  db: state.db,
-                  sessionId,
-                  runId: randomUUID(),
-                  wakeSession: state.options.wakeSession,
-                  location: prepared.location,
-                })
-                state.sessionBackgrounds.set(sessionId, bg)
-              }
+              const bg = backgroundFor(sessionId, prepared.location)
               const extView = createExtensionSessionView({
                 sessionId,
                 cwd: prepared.location.cwd,
@@ -452,7 +474,10 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
                 }),
               })
               const outcome = await Promise.race([
-                fg.result.then((value) => ({ type: 'result' as const, value })),
+                fg.result.then((value) => ({
+                  type: 'result' as const,
+                  value,
+                })),
                 fg.detached.then((admission) => ({
                   type: 'detached' as const,
                   admission,
@@ -549,7 +574,8 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
             await prepared?.releaseSession()
           }
         }
-      })()
+      }
+      const execPromise = deps.withSessionLock(sessionId, execute)
       state.activeBashPromises.add(execPromise)
       try {
         return await execPromise
@@ -599,18 +625,7 @@ export function createInspectAndBashControl(deps: InspectAndBashDeps) {
           projectId: row.project_id,
         })
 
-        let bg = state.sessionBackgrounds.get(sessionId)
-        if (!bg) {
-          bg = createRuntimeBackgroundController({
-            environments: state.options.environments,
-            db: state.db,
-            sessionId,
-            runId: randomUUID(),
-            wakeSession: state.options.wakeSession,
-            location: prepared.location,
-          })
-          state.sessionBackgrounds.set(sessionId, bg)
-        }
+        const bg = backgroundFor(sessionId, prepared.location)
 
         const extView = createExtensionSessionView({
           sessionId,
