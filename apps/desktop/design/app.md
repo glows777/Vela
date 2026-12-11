@@ -17,19 +17,19 @@ The interface cleanly separates two first-class work units backed by Vela's runt
   - Left sidebar groups independent sessions under collapsible **Workspace** folders (with vertical tree guide lines and `Quick chats` below). Pinned Workspaces live in `desktop-preferences.json`.
   - Clicking row `+` or pressing `⌘N` creates a blank session immediately with **zero modal**, auto-naming from the first message. Clicking `SESSIONS +` opens a `520px` **Add Workspace** modal.
 
-A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. First send creates the checkout. Thread cards and the detail header show the branch, dirty state and linked PR. Resolve previews changes before releasing a clean checkout. Delete lists changed paths and local files at risk before accepting a destructive confirmation.
+A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. First send creates the checkout. Thread cards show the branch, dirty state and linked PR; the Thread header shows a quiet `PR #N` / `Changes` badge only when there is something to look at (§4 Threads). Resolve previews changes before releasing a clean checkout. Delete lists changed paths and local files at risk before accepting a destructive confirmation.
 
 ## 2. Layout, Unified Warm Modals & Full-Page Views
 
 - **Flush `52px` Three-Column Titlebar**: All three columns align on a `52px` top rule (`--vela-header-height`, the macOS 26 toolbar height). On macOS (`titleBarStyle: 'hiddenInset'`), traffic lights sit centered in the header at `{ x: 20, y: 19 }` and the top bar is draggable (`-webkit-app-region: drag` with `no-drag` on interactive controls).
-- **Right `Threads` Drawer**: Default `464px` on viewports `>= 1280px` and `380px` on `< 1280px` (adapting live on `resize`), draggable `340–620px` (double-click resets), toggled with `⌘I` (`200ms` slide). Shows 3 active groups (`Waiting on you -> Working -> Ready for review`) plus collapsed `▸ Resolved`, drill-in push/pop transitions, **`Resolve` / `Reopen`**, and **`Full view`**.
+- **Right `Threads` Drawer**: Default `464px` on viewports `>= 1280px` and `380px` on `< 1280px` (adapting live on `resize`), draggable `340–620px` (double-click resets), toggled with `⌘I` (`200ms` slide). Shows 3 active groups (`Waiting on you -> Working -> Ready for review`) plus collapsed `▸ Resolved`, drill-in push/pop transitions, and a one-row Thread header with **`Expand`** (a centred sheet) and a `⋯` menu for Rename, **`Resolve` / `Reopen`** and Delete (§4 Threads).
 - **Sidebar Footer**: Compact `Lark on · N groups` status row tucked above the footer, linking directly to `Settings > Lark`, with `Settings ⌘,` pinned at the bottom.
 - **One Palette Across Modals & Surfaces** (values in [`tokens.json`](tokens.json); colour roles in §4):
   - Light: `#eef4f0` sidebar (glass `rgba(236,244,239,0.78)` on macOS), `#ffffff` paper, modals and cards, `#f4f8f6` grouped wells, `#143c3e` evergreen ink, `#e26044` vermilion signal, `#c2efcf` mint selection.
   - Dark: `#0b2120` sidebar (glass `rgba(9,30,29,0.66)`), `#143532` paper and cards, `#0f2c2a` window, `#f2eedf` warm cream ink, `#f47c5b` signal, `#c2efcf` mint selection.
-  - Never use cold-gray system surfaces, fake traffic lights inside dialogs, gradient buttons, blurred scrims, or bottom toast banners (use in-place micro-feedback such as `✓ Saved`).
+  - Never use cold-gray system surfaces, fake traffic lights inside dialogs, gradient buttons, blurred scrims (the one exception is the expanded Thread sheet, §4 Threads), or bottom toast banners (use in-place micro-feedback such as `✓ Saved`).
 - **`Project Settings` (`860×600`, `216px` left nav)** and compact **`520px` modals** (`New Project`, `Add Workspace`, `Workspace Settings`, `New Routine`) share the `18px` (`--vela-radius-dialog`) paper surface.
-- **Full-Page Views**: Global `Settings (⌘,)` stays full-page; global `Memory` uses `warm-canvas` with leading search icon and flush editor; `Home` is the centred start page described in §4; `Inspector (⌘I)` renders session diagnostics and built-in `todo` progress.
+- **Full-Page Views**: Global `Settings (⌘,)` stays full-page; global `Routines` and `Memory` open with the same print and headline as `Home` (§4 Other pages); `Home` is the centred start page described in §4; `Inspector (⌘I)` renders session diagnostics and built-in `todo` progress.
 
 ## 3. Native macOS Controls, Atomic Theme & Motion (`yetone/native-feel-skill`)
 
@@ -53,7 +53,7 @@ Each colour has one job, so a glance tells you what a thing is:
 | Mint | `--vela-nav-selected` / `--vela-on-nav-selected` | Where you are: the selected sidebar row, the active `⌘K` row, the chosen menu option, the open Settings section. Solid mint in both themes, with `600` evergreen text. |
 | Vermilion | `--vela-accent`, `--vela-accent-ink`, `--vela-need-soft` | Only what needs you: unread counts, the Needs you count, a waiting Thread card (`need-soft` fill + vermilion ring), the approval card, `Waiting for you` chips. Never for selection or decoration. |
 | Evergreen | `--vela-ink`, `--vela-button` | Text and primary actions: body copy, the send button, `Review` / `Answer`. |
-| Teal | `--vela-teal` | Vela's voice: the `Vela` label above a reply, links, Settings nav icons, the Home portrait ink. |
+| Teal | `--vela-teal` | Vela's voice: the `Vela` label above a reply, links, Settings nav icons, the ink of every page print. |
 | Green | `--vela-done` | A finished step (tool `✓`). |
 
 ### Marks
