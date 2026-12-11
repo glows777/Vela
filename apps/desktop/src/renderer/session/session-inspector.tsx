@@ -339,7 +339,7 @@ export function SessionInspector({
                     {inFullViewThread && onBackToMain ? (
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         onClick={onBackToMain}
                       >
@@ -349,7 +349,7 @@ export function SessionInspector({
                     {project && onOpenProjectSettings ? (
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         onClick={() => onOpenProjectSettings(project.id)}
                       >
@@ -359,7 +359,7 @@ export function SessionInspector({
                     {workspaceCwd && onOpenWorkspaceSettings ? (
                       <Button
                         type="button"
-                        variant="secondary"
+                        variant="ghost"
                         size="sm"
                         onClick={() => onOpenWorkspaceSettings(workspaceCwd)}
                       >

@@ -17,19 +17,19 @@ The interface cleanly separates two first-class work units backed by Vela's runt
   - Left sidebar groups independent sessions under collapsible **Workspace** folders (with vertical tree guide lines and `Quick chats` below). Pinned Workspaces live in `desktop-preferences.json`.
   - Clicking row `+` or pressing `⌘N` creates a blank session immediately with **zero modal**, auto-naming from the first message. Clicking `SESSIONS +` opens a `520px` **Add Workspace** modal.
 
-A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. First send creates the checkout. Thread cards and the detail header show the branch, dirty state and linked PR. Resolve previews changes before releasing a clean checkout. Delete lists changed paths and local files at risk before accepting a destructive confirmation.
+A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. First send creates the checkout. Thread cards show the branch, dirty state and linked PR; the Thread header shows a quiet `PR #N` / `Changes` badge only when there is something to look at (§4 Threads). Resolve previews changes before releasing a clean checkout. Delete lists changed paths and local files at risk before accepting a destructive confirmation.
 
 ## 2. Layout, Unified Warm Modals & Full-Page Views
 
 - **Flush `52px` Three-Column Titlebar**: All three columns align on a `52px` top rule (`--vela-header-height`, the macOS 26 toolbar height). On macOS (`titleBarStyle: 'hiddenInset'`), traffic lights sit centered in the header at `{ x: 20, y: 19 }` and the top bar is draggable (`-webkit-app-region: drag` with `no-drag` on interactive controls).
-- **Right `Threads` Drawer**: Default `464px` on viewports `>= 1280px` and `380px` on `< 1280px` (adapting live on `resize`), draggable `340–620px` (double-click resets), toggled with `⌘I` (`200ms` slide). Shows 3 active groups (`Waiting on you -> Working -> Ready for review`) plus collapsed `▸ Resolved`, drill-in push/pop transitions, **`Resolve` / `Reopen`**, and **`Full view`**.
+- **Right `Threads` Drawer**: Default `464px` on viewports `>= 1280px` and `380px` on `< 1280px` (adapting live on `resize`), draggable `340–620px` (double-click resets), toggled with `⌘I` (`200ms` slide). Shows 3 active groups (`Waiting on you -> Working -> Ready for review`) plus collapsed `▸ Resolved`, drill-in push/pop transitions, and a one-row Thread header with **`Expand`** (a centred sheet) and a `⋯` menu for Rename, **`Resolve` / `Reopen`** and Delete (§4 Threads).
 - **Sidebar Footer**: Compact `Lark on · N groups` status row tucked above the footer, linking directly to `Settings > Lark`, with `Settings ⌘,` pinned at the bottom.
 - **One Palette Across Modals & Surfaces** (values in [`tokens.json`](tokens.json); colour roles in §4):
   - Light: `#eef4f0` sidebar (glass `rgba(236,244,239,0.78)` on macOS), `#ffffff` paper, modals and cards, `#f4f8f6` grouped wells, `#143c3e` evergreen ink, `#e26044` vermilion signal, `#c2efcf` mint selection.
   - Dark: `#0b2120` sidebar (glass `rgba(9,30,29,0.66)`), `#143532` paper and cards, `#0f2c2a` window, `#f2eedf` warm cream ink, `#f47c5b` signal, `#c2efcf` mint selection.
-  - Never use cold-gray system surfaces, fake traffic lights inside dialogs, gradient buttons, blurred scrims, or bottom toast banners (use in-place micro-feedback such as `✓ Saved`).
+  - Never use cold-gray system surfaces, fake traffic lights inside dialogs, gradient buttons, blurred scrims (the one exception is the expanded Thread sheet, §4 Threads), or bottom toast banners (use in-place micro-feedback such as `✓ Saved`).
 - **`Project Settings` (`860×600`, `216px` left nav)** and compact **`520px` modals** (`New Project`, `Add Workspace`, `Workspace Settings`, `New Routine`) share the `18px` (`--vela-radius-dialog`) paper surface.
-- **Full-Page Views**: Global `Settings (⌘,)` stays full-page; global `Memory` uses `warm-canvas` with leading search icon and flush editor; `Home` is the centred start page described in §4; `Inspector (⌘I)` renders session diagnostics and built-in `todo` progress.
+- **Full-Page Views**: Global `Settings (⌘,)` stays full-page; global `Routines` and `Memory` open with the same print and headline as `Home` (§4 Other pages); `Home` is the centred start page described in §4; `Inspector (⌘I)` renders session diagnostics and built-in `todo` progress.
 
 ## 3. Native macOS Controls, Atomic Theme & Motion (`yetone/native-feel-skill`)
 
@@ -53,18 +53,30 @@ Each colour has one job, so a glance tells you what a thing is:
 | Mint | `--vela-nav-selected` / `--vela-on-nav-selected` | Where you are: the selected sidebar row, the active `⌘K` row, the chosen menu option, the open Settings section. Solid mint in both themes, with `600` evergreen text. |
 | Vermilion | `--vela-accent`, `--vela-accent-ink`, `--vela-need-soft` | Only what needs you: unread counts, the Needs you count, a waiting Thread card (`need-soft` fill + vermilion ring), the approval card, `Waiting for you` chips. Never for selection or decoration. |
 | Evergreen | `--vela-ink`, `--vela-button` | Text and primary actions: body copy, the send button, `Review` / `Answer`. |
-| Teal | `--vela-teal` | Vela's voice: the `Vela` label above a reply, links, Settings nav icons, the Home portrait ink. |
+| Teal | `--vela-teal` | Vela's voice: the `Vela` label above a reply, links, Settings nav icons, the ink of every page print. |
 | Green | `--vela-done` | A finished step (tool `✓`). |
 
 ### Marks
 
 - **Sidebar**: a brand row under the traffic lights: Vela's face (`22px`, round, mint ring) and the `VELA` wordmark at `21px`.
 - **Home portrait**: Vela's head from `vela-rest.webp`, cropped from the hair to the nose and printed as single-ink halftone (`HalftonePortrait`, `2.8px` dot pitch, dot size from ink, fading out over the bottom quarter). The ink is `--vela-teal`; on a dark page the dots size to light instead of ink so the print stays a positive.
+- **Page prints**: Routines, Memory and About carry the same single-ink print of Vela, each with its own expression cut from the website's expression sheet (`vela-atlas-1.webp`): `vela-yawn.webp` (Routines, nothing on the clock), `vela-recall.webp` (Memory, eyes closed, holding on to something), `vela-hello.webp` (About, facing the reader). Crops run from the hair to the chin so the eyes and mouth survive the dot screen at `176×140`. Settings sections other than About, dialogs and the conversation carry no print.
 - **Replies carry no avatar.** A Vela reply is labelled once per turn with the word `Vela` in teal (`12px`/700). The face appears only where Vela asks for you: the Needs you cards on Home (`26px`).
 
 ### Home
 
 One centred column (`540px`), top to bottom: the halftone portrait (`196×156`), a headline that counts what needs you (`Give Vela a task` / `All clear` / `One thing needs you` / `Two things need you`, `24px`/700, no full stop), a status line (`1 session running · 3 projects · Lark on`), the composer, then **Needs you** and **Recent sessions**. The composer is the one raised surface on the page (hairline plus a soft evergreen shadow) and its project picker opens downward. Needs you is one card per item: Vela's face, the question or approval as the title, `session · project · tag · kind` underneath, and one evergreen pill on the right (`Answer` for a question, `Review` for an approval). Recent sessions are one paper list with a hairline edge and inset separators. A Lark project keeps its one-line start hint under the composer, because sending opens a topic in the group; other projects show none.
+
+### Other pages
+
+Routines and Memory open the way Home does (`PageHero`): the print, a plain-spoken headline (`Nothing scheduled` / `Two routines`; `Nothing remembered yet` / `What Vela remembers`), one muted line (the next routine, or the note count), and the page's one action as an evergreen capsule. Below it, everything is a label in `muted` `12px`/600 over a paper list with a hairline edge, as Recent sessions is. An empty Memory shows only the hero; search, type tabs and scope appear once there is something to search. Routine rows lead with a mint clock disc; edit and delete are icon buttons that brighten on hover.
+
+Settings keeps its section list (mint for the open section) and uses the same paper lists and muted labels; every control sits inside a list row or a card, never loose on the page. About is a colophon rather than a card: the print, `Vela` with its version, the tagline and the licence, centred, then Links and Runtime. The Inspector uses the same paper list for its key–value rows and plain teal text buttons for its actions.
+
+### Threads
+
+- A Thread wears **one header row**, in the drawer and expanded alike: back chevron (drawer only), the title, and a quiet state (icon + state word + current step, vermilion when it needs you; no pill). On the right: at most one contextual action (`Stop` while it runs or waits, `Resolve` when it is done), expand (drawer only), a `⋯` native menu (Rename, Resolve/Reopen, Show changes for a worktree, Delete), and close. The branch name moves to a tooltip: a worktree Thread shows a small badge only when there is something to look at (`PR #27`, or `Changes` for uncommitted work), and the badge opens the Inspector's Changes.
+- **Expand** lifts the same conversation into a centred sheet over the project (`880px` wide, equal margins, `18px` radius, dialog shadow) while the page behind is dimmed and blurred. Escape or close puts it back in the drawer, still selected. The page-level full view remains only for the Inspector's Changes and Branch Tree, which need the right column.
 
 ### Type and shape
 

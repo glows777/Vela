@@ -1,0 +1,39 @@
+/* The page behind steps back (dim + blur) so the enlarged thread reads as a sheet, not a page. */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--vela-scrim);
+  backdrop-filter: blur(10px) saturate(0.85);
+}
+
+.sheet {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  width: min(880px, calc(100vw - 112px));
+  height: min(880px, calc(100dvh - 96px));
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--vela-radius-dialog);
+  background: var(--vela-white);
+  color: var(--vela-ink);
+  box-shadow: var(--vela-dialog-shadow);
+  translate: -50% -50%;
+}
+
+.sheet:focus {
+  outline: none;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

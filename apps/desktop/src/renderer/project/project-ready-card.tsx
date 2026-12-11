@@ -1,0 +1,99 @@
+import { AlertCircle, ArrowRight, Check } from 'lucide-react'
+import type { Project } from '../../shared/bridge.ts'
+import { projectName, shortHomePath } from '../format.ts'
+import styles from './project-page.module.css'
+
+const STARTER_ASKS = [
+  {
+    prompt: 'Summarize what this repository is for and how it is structured.',
+    kind: 'Quick overview',
+  },
+  {
+    prompt: 'Find where tests and build scripts live in this folder.',
+    kind: 'Starts a session',
+  },
+  {
+    prompt: 'Review recent changes or open issues to tackle next.',
+    kind: 'Starts a session',
+  },
+] as const
+
+/** Empty-project readiness summary and starter prompts shown inside a local project's Main session. */
+export function ProjectReadyCard({
+  project,
+  cwd,
+  homeDir,
+  onPickStarter,
+}: {
+  project: Extract<Project, { channel: 'local' }>
+  cwd: string
+  homeDir?: string
+  onPickStarter: (prompt: string) => void
+}) {
+  return (
+    <section className={styles.readyCard}>
+      <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
+      <p className={styles.empty}>
+        Start in <code>{shortHomePath(cwd, homeDir)}</code>. Ask a short
+        question or try one below.
+      </p>
+      {project.checks ? (
+        <ul className={styles.checks} aria-label="Folder checklist">
+          {[
+            {
+              ok: project.checks.folderExists,
+              label: project.checks.folderExists
+                ? 'Folder is ready on disk'
+                : 'Folder could not be reached on disk',
+            },
+            {
+              ok: project.checks.hasGit,
+              label: project.checks.hasGit
+                ? 'Git repository detected'
+                : 'No git repository detected yet',
+            },
+            {
+              ok: project.checks.hasAgentsMd,
+              label: project.checks.hasAgentsMd
+                ? 'AGENTS.md found'
+                : 'No AGENTS.md yet (add one to guide Vela)',
+            },
+          ].map((check) => (
+            <li
+              key={check.label}
+              className={styles.checkRow}
+              data-check-ok={check.ok ? 'true' : 'false'}
+            >
+              <span
+                className={check.ok ? styles.checkOk : styles.checkWarn}
+                aria-hidden="true"
+              >
+                {check.ok ? <Check size={13} /> : <AlertCircle size={13} />}
+              </span>
+              <span>{check.label}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className={styles.trySection}>
+        <p className={styles.tryLabel}>Try one</p>
+        <div className={styles.chips}>
+          {STARTER_ASKS.map((item) => (
+            <button
+              key={item.prompt}
+              type="button"
+              className={styles.chip}
+              onClick={() => onPickStarter(item.prompt)}
+            >
+              <span className={styles.chipText}>{item.prompt}</span>
+              <span className={styles.chipKind}>
+                {item.kind}
+                <ArrowRight size={13} aria-hidden="true" />
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
+  )
+}
