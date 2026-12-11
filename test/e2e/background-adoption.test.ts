@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
@@ -9,17 +9,23 @@ import {
 } from '../../packages/vela/src/testing/core/index.ts'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
-afterAll(cleanupTestVelas)
+setDefaultTimeout(30_000)
+afterAll(cleanupTestVelas, 30_000)
 
 type TestVela = ReturnType<typeof createTestVela>
+
+// A real shell can exit only after the test observes its foreground or background state.
+const waitForRelease = 'while [ ! -f release-job ]; do sleep 0.02; done'
+const releaseJob = (t: TestVela) => t.writeFile('release-job', '')
 
 async function until(
   check: () => boolean | Promise<boolean>,
   what = 'condition',
 ) {
-  const deadline = Date.now() + 5000
+  const deadline = performance.now() + 10_000
   while (!(await check())) {
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+    if (performance.now() > deadline)
+      throw new Error(`Timed out waiting for ${what}`)
     await Bun.sleep(5)
   }
 }
@@ -41,7 +47,9 @@ async function detachWhenRunning(t: TestVela, toolCallId?: string) {
 test.concurrent('a running bash call moves to the background: the call returns at once, a later turn works, and the exit is its own turn', async () => {
   const t = createTestVela({
     responses: [
-      fauxToolCall('bash', { command: 'seq 1 20000; sleep 0.6; echo END' }),
+      fauxToolCall('bash', {
+        command: `seq 1 20000; echo TAIL_READY; ${waitForRelease}; echo END`,
+      }),
       () => fauxText('Kept working while it runs.'),
       (request) => {
         expect(request.lastUserText).toStartWith(
@@ -52,6 +60,13 @@ test.concurrent('a running bash call moves to the background: the call returns a
     ],
   })
   const running = t.run('count the lines')
+  await until(
+    () =>
+      t.deltas.some(
+        (d) => d.type === 'tool_output_delta' && d.delta.includes('TAIL_READY'),
+      ),
+    'the command to finish printing its tail',
+  )
   expect(await detachWhenRunning(t, 'faux-call-1-1')).toEqual(['bg-1'])
   await running
   // The call settled with the synthetic result: the id, the tail so far, no promised log path.
@@ -82,6 +97,7 @@ test.concurrent('a running bash call moves to the background: the call returns a
     db.close()
   }
   // The exit is its own turn, carrying the output and the environment's spill file.
+  releaseJob(t)
   await until(() => t.model.calls.length === 3, 'the exit turn')
   await t.runtime.waitForIdle(t.sessionId)
   const delivery = t.model.calls[2]!.lastUserText
@@ -100,8 +116,8 @@ test.concurrent('moving one call by its tool-call id leaves the other running; m
   const t = createTestVela({
     responses: [
       [
-        fauxToolCall('bash', { command: 'echo FIRST; sleep 0.8' }),
-        fauxToolCall('bash', { command: 'echo SECOND; sleep 0.8' }),
+        fauxToolCall('bash', { command: `echo FIRST; ${waitForRelease}` }),
+        fauxToolCall('bash', { command: `echo SECOND; ${waitForRelease}` }),
       ],
       fauxText('Moved one.'),
       (request) => fauxText(request.lastUserText),
@@ -122,11 +138,11 @@ test.concurrent('moving one call by its tool-call id leaves the other running; m
   expect(
     await t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-1-1'),
   ).toEqual(['bg-1'])
-  // The other call is still in the foreground, so the turn has not settled yet.
-  await Bun.sleep(50)
+  // The second call stays in the foreground until it too is moved.
   expect(t.model.calls).toHaveLength(1)
   expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual(['bg-2'])
   await running
+  releaseJob(t)
   await until(
     () =>
       t.messages.some(
@@ -158,7 +174,7 @@ test.concurrent('moving one call by its tool-call id leaves the other running; m
 test.concurrent('an unknown tool-call id names the calls that are running', async () => {
   const t = createTestVela({
     responses: [
-      fauxToolCall('bash', { command: 'echo STARTED; sleep 0.5' }),
+      fauxToolCall('bash', { command: `echo STARTED; ${waitForRelease}` }),
       fauxText('Done.'),
     ],
     allowPendingResponses: true,
@@ -178,13 +194,14 @@ test.concurrent('an unknown tool-call id names the calls that are running', asyn
     await t.runtime.jobs.promoteForeground(t.sessionId, 'faux-call-1-1'),
   ).toEqual(['bg-1'])
   await running
+  releaseJob(t)
 })
 
 test.concurrent('an aborted run keeps a moved job; closing the session stops it without delivering', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', {
-        command: 'echo STARTED; sleep 0.6; echo LATE > late.txt',
+        command: `echo STARTED; ${waitForRelease}; echo LATE > late.txt`,
       }),
       fauxText('It keeps running.'),
       fauxHang('Thinking...'),
@@ -209,6 +226,7 @@ test.concurrent('an aborted run keeps a moved job; closing the session stops it 
   const secondRunId = t.eventsOf('run_started').at(-1)!.runId
   await t.runtime.stop(t.sessionId, 'interrupt', { expectedRunId: secondRunId })
   await hung
+  releaseJob(t)
   await until(() => existsSync(t.path('late.txt')), 'the job to reach its end')
   await until(
     () => JSON.stringify(t.messages).includes('late.txt'),
@@ -227,7 +245,7 @@ test.concurrent('an aborted run keeps a moved job; closing the session stops it 
 test.concurrent('a moved job and a declared job answer background_output the same way and stop without delivering', async () => {
   const t = createTestVela({
     responses: [
-      fauxToolCall('bash', { command: 'echo MOVED; sleep 0.6' }),
+      fauxToolCall('bash', { command: `echo MOVED; ${waitForRelease}` }),
       fauxText('Moved it.'),
       fauxToolCall('bash', {
         command: 'echo DECLARED; sleep 30',
@@ -292,7 +310,10 @@ test.concurrent('a detached shell command records the current session location a
       JSON.stringify(location),
       t.sessionId,
     )
-    const command = sessions.execBash(t.sessionId, 'echo STARTED; sleep 1')
+    const command = sessions.execBash(
+      t.sessionId,
+      `echo STARTED; ${waitForRelease}`,
+    )
     await until(() =>
       t.deltas.some(
         (d) => d.type === 'bash_output_delta' && d.delta.includes('STARTED'),
@@ -305,6 +326,7 @@ test.concurrent('a detached shell command records the current session location a
       t.sessionId,
     )
     expect(JSON.parse(job!.location_json)).toEqual(location)
+    await Bun.write(join(location.cwd, 'release-job'), '')
   } finally {
     db.close()
   }
@@ -321,10 +343,8 @@ test.concurrent('moving your own `!` command records it as a background command,
   await t.ready()
   const entries = async () =>
     (await t.runtime.sessions.tree(t.sessionId)).entries
-  const command = t.runtime.sessions.execBash(
-    t.sessionId,
-    'echo BASH_STARTED; sleep 0.5; echo BASH_DONE',
-  )
+  const script = `echo BASH_STARTED; ${waitForRelease}; echo BASH_DONE`
+  const command = t.runtime.sessions.execBash(t.sessionId, script)
   await until(
     async () =>
       (await t.runtime.sessions.inspect(t.sessionId, { includeEntries: false }))
@@ -350,7 +370,7 @@ test.concurrent('moving your own `!` command records it as a background command,
   )
   expect(saved).toEqual([
     expect.objectContaining({
-      command: 'echo BASH_STARTED; sleep 0.5; echo BASH_DONE',
+      command: script,
       backgroundTaskId: 'bg-1',
       cancelled: false,
     }),
@@ -363,6 +383,7 @@ test.concurrent('moving your own `!` command records it as a background command,
     'Command moved to the background with ID bg-1; its result will be reported when it exits.',
   )
   // Its exit is delivered like any other job.
+  releaseJob(t)
   await until(
     () =>
       t.messages.some(
@@ -379,7 +400,7 @@ test.concurrent('an interrupted run keeps a declared job too, and its exit still
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', {
-        command: 'sleep 0.5; echo LATE > late.txt',
+        command: `${waitForRelease}; echo LATE > late.txt`,
         run_in_background: true,
       }),
       fauxText('started'),
@@ -405,6 +426,7 @@ test.concurrent('an interrupted run keeps a declared job too, and its exit still
   await t.runtime.stop(t.sessionId, 'interrupt', { expectedRunId: secondRunId })
   await hung
   // Stopping that follow-up run does not cancel the earlier background job; only close and shutdown stop it.
+  releaseJob(t)
   await until(() => existsSync(t.path('late.txt')), 'the job to reach its end')
   await until(
     () => t.model.calls.length === 4,
@@ -420,8 +442,8 @@ test.concurrent('two overlapping requests never move the same call twice', async
   const t = createTestVela({
     responses: [
       [
-        fauxToolCall('bash', { command: 'echo FIRST; sleep 0.5' }),
-        fauxToolCall('bash', { command: 'echo SECOND; sleep 0.5' }),
+        fauxToolCall('bash', { command: `echo FIRST; ${waitForRelease}` }),
+        fauxToolCall('bash', { command: `echo SECOND; ${waitForRelease}` }),
       ],
       (request) => fauxText(request.lastUserText),
       (request) => fauxText(request.lastUserText),
@@ -452,6 +474,7 @@ test.concurrent('two overlapping requests never move the same call twice', async
   expect(ids.slice().sort()).toEqual(['bg-1', 'bg-2'])
   expect(new Set(ids).size).toBe(2)
   await running
+  releaseJob(t)
   await until(
     () =>
       ['bg-1', 'bg-2'].every((id) =>
@@ -491,7 +514,7 @@ test.concurrent('a `!!` command stays in the foreground, so its output never rea
   await t.ready()
   const command = t.runtime.sessions.execBash(
     t.sessionId,
-    'echo SECRET; sleep 0.3',
+    `echo SECRET; ${waitForRelease}`,
     { excludeFromContext: true },
   )
   await until(
@@ -507,6 +530,7 @@ test.concurrent('a `!!` command stays in the foreground, so its output never rea
   )
   // Moving everything skips it: a job's exit is delivered to the model, which `!!` promised not to do.
   expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual([])
+  releaseJob(t)
   expect(await command).toMatchObject({ cancelled: false, exitCode: 0 })
   await t.run('hello')
   // No job was created, so no exit turn; the exclusion keeps the output out of the context.
@@ -517,7 +541,7 @@ test.concurrent('a `!!` command stays in the foreground, so its output never rea
 test.concurrent('moving everything leaves a `!!` behind and takes the model call beside it', async () => {
   const t = createTestVela({
     responses: [
-      fauxToolCall('bash', { command: 'echo CALL; sleep 0.4' }),
+      fauxToolCall('bash', { command: `echo CALL; ${waitForRelease}` }),
       fauxText('moved'),
       fauxText('finished'),
     ],
@@ -526,7 +550,7 @@ test.concurrent('moving everything leaves a `!!` behind and takes the model call
   await t.ready()
   const own = t.runtime.sessions.execBash(
     t.sessionId,
-    'echo SECRET; sleep 0.4',
+    `echo SECRET; ${waitForRelease}`,
     { excludeFromContext: true },
   )
   await until(() =>
@@ -542,6 +566,7 @@ test.concurrent('moving everything leaves a `!!` behind and takes the model call
   // Only the model-issued call moves; the user's excluded command keeps its own result.
   expect(await t.runtime.jobs.promoteForeground(t.sessionId)).toEqual(['bg-1'])
   await running
+  releaseJob(t)
   expect(await own).toMatchObject({ cancelled: false, exitCode: 0 })
   await until(
     () => JSON.stringify(t.messages).includes('Background command bg-1'),
