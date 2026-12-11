@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
 ### Added
 
 - Navigate and label native branches, edit and resend historical messages, and fork supported native provider sessions. Managed forks receive an isolated worktree at source HEAD. Upgrade CLI and daemon together for protocol 10. SQLite remains at schema 4. [#775](https://github.com/glows777/Vela/issues/775)
