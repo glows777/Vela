@@ -1143,6 +1143,33 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
   }
 })
 
+test('runtime prompts preserve passive discussion and project handoff guidance', () => {
+  const group = { projectId: 'p1', hasChannelBinding: true }
+  const hub = buildRuntimePromptSections({ ...group, kind: 'hub' })
+  expect(hub.channelGuide).toContain(
+    'For untagged group discussion (`[Passive group message...]`)',
+  )
+  expect(hub.channelGuide).not.toContain('immediately preceding reply')
+  expect(hub.projectSession).toContain('session_start instead of doing it here')
+  expect(hub.projectSession).toContain('without repeating the task')
+  expect(hub.projectSession).toContain(
+    'use skip_reply for other inter-session updates',
+  )
+
+  const child = buildRuntimePromptSections({ ...group, kind: 'topic' })
+  expect(child.projectSession).toContain(
+    'coordinate with sibling sessions or escalate early to target="hub"',
+  )
+  expect(child.projectSession).toContain('automatically notify the hub')
+  const childWithoutMessaging = buildRuntimePromptSections({
+    ...group,
+    kind: 'topic',
+    activeTools: new Set(['session_read']),
+  })
+  expect(childWithoutMessaging.projectSession).toContain('session_read')
+  expect(childWithoutMessaging.projectSession).not.toContain('session_message')
+})
+
 test('restricted network overrides +web_fetch and explicit selection, prompt sections filter inactive tools, and non-local symlink trust + MCP isolation hold', async () => {
   const reg = new ToolRegistry('/tmp/unused-spill')
   reg.register({

@@ -28,10 +28,7 @@ import { localRoutineInstant, routineTimezone } from '../shared/routine-time.ts'
 import { createBackgroundTools } from './extensions/background/tool.ts'
 import { createMemoryTool } from './extensions/memory/tool.ts'
 import { createTodoTool } from './extensions/todo/tool.ts'
-import {
-  PASSIVE_FOLLOW_UP,
-  preserveRuntimeControlTools,
-} from './runtime-prompt.ts'
+import { preserveRuntimeControlTools } from './runtime-prompt.ts'
 import { createRuntimeWebTools } from './runtime-resources.ts'
 import { createCoreTools } from './tools/index.ts'
 import {
@@ -588,7 +585,8 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       promptSnippet: 'End the run silently when no outward reply is needed',
       ...(deps.isProjectHub ? {} : { channel: true }),
       executionMode: 'sequential',
-      description: `Remain silent for untagged group discussion, internal session updates or child status notifications that need no outward reply, then end the run. Reply briefly to a person's message addressed to you, including thanks. ${PASSIVE_FOLLOW_UP}`,
+      description:
+        "Remain silent for untagged group discussion, inter-session updates, or child status notifications that need no outward reply. Call this when no reply should be posted, then end the run. Not for a person's message addressed to you, including thanks: reply briefly instead.",
       inputSchema: z.object({}).strict(),
       execute: async (_input: Record<string, never>, ctx) => {
         const run = requireRun(deps, ctx)
