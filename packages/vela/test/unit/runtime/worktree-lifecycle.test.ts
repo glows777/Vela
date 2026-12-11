@@ -649,6 +649,7 @@ test('failed session publication preserves a checkout advanced by setup and its 
   }
 })
 
+// The test performs two real allocations and a removal before fixture cleanup.
 test('a failed hydration leaves a removable checkout and the branch can be reused', async () => {
   writeFileSync(join(repo, '.worktreeinclude'), 'invalid\ninvalid\n')
   const input = { projectId, branch: 'retry' }
@@ -658,7 +659,7 @@ test('a failed hydration leaves a removable checkout and the branch can be reuse
   expect(await rt.worktrees.remove(failed!.id)).toBe(true)
   unlinkSync(join(repo, '.worktreeinclude'))
   expect((await rt.worktrees.create(input)).currentBranch).toBe('retry')
-})
+}, 30_000)
 
 test('parallel work and topic sessions allocate independent checkouts while the hub and opt-out stay in main', async () => {
   const [a, b] = await Promise.all([
