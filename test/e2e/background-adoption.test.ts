@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterAll, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
@@ -9,7 +9,7 @@ import {
 } from '../../packages/vela/src/testing/core/index.ts'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
-afterEach(cleanupTestVelas)
+afterAll(cleanupTestVelas)
 
 type TestVela = ReturnType<typeof createTestVela>
 
@@ -38,7 +38,7 @@ async function detachWhenRunning(t: TestVela, toolCallId?: string) {
   return t.runtime.jobs.promoteForeground(t.sessionId, toolCallId)
 }
 
-test('a running bash call moves to the background: the call returns at once, a later turn works, and the exit is its own turn', async () => {
+test.concurrent('a running bash call moves to the background: the call returns at once, a later turn works, and the exit is its own turn', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', { command: 'seq 1 20000; sleep 0.6; echo END' }),
@@ -96,7 +96,7 @@ test('a running bash call moves to the background: the call returns at once, a l
   expect(log).toEndWith('END\n')
 })
 
-test('moving one call by its tool-call id leaves the other running; moving all takes both', async () => {
+test.concurrent('moving one call by its tool-call id leaves the other running; moving all takes both', async () => {
   const t = createTestVela({
     responses: [
       [
@@ -155,7 +155,7 @@ test('moving one call by its tool-call id leaves the other running; moving all t
   ).toContain('SECOND')
 })
 
-test('an unknown tool-call id names the calls that are running', async () => {
+test.concurrent('an unknown tool-call id names the calls that are running', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', { command: 'echo STARTED; sleep 0.5' }),
@@ -180,7 +180,7 @@ test('an unknown tool-call id names the calls that are running', async () => {
   await running
 })
 
-test('an aborted run keeps a moved job; closing the session stops it without delivering', async () => {
+test.concurrent('an aborted run keeps a moved job; closing the session stops it without delivering', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', {
@@ -224,7 +224,7 @@ test('an aborted run keeps a moved job; closing the session stops it without del
   expect(existsSync(t.path('never.txt'))).toBe(false)
 })
 
-test('a moved job and a declared job answer background_output the same way and stop without delivering', async () => {
+test.concurrent('a moved job and a declared job answer background_output the same way and stop without delivering', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', { command: 'echo MOVED; sleep 0.6' }),
@@ -276,7 +276,7 @@ test('a moved job and a declared job answer background_output the same way and s
   ).toBe(false)
 })
 
-test('a detached shell command records the current session location after a background controller is reused', async () => {
+test.concurrent('a detached shell command records the current session location after a background controller is reused', async () => {
   const t = createTestVela({
     responses: [fauxText('finished')],
     allowPendingResponses: true,
@@ -310,7 +310,7 @@ test('a detached shell command records the current session location after a back
   }
 })
 
-test('moving your own `!` command records it as a background command, not a finished one', async () => {
+test.concurrent('moving your own `!` command records it as a background command, not a finished one', async () => {
   const t = createTestVela({
     responses: [
       (request) => fauxText(request.lastUserText),
@@ -375,7 +375,7 @@ test('moving your own `!` command records it as a background command, not a fini
   await t.runtime.waitForIdle(t.sessionId)
 })
 
-test('an interrupted run keeps a declared job too, and its exit still arrives', async () => {
+test.concurrent('an interrupted run keeps a declared job too, and its exit still arrives', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', {
@@ -416,7 +416,7 @@ test('an interrupted run keeps a declared job too, and its exit still arrives', 
   )
 })
 
-test('two overlapping requests never move the same call twice', async () => {
+test.concurrent('two overlapping requests never move the same call twice', async () => {
   const t = createTestVela({
     responses: [
       [
@@ -484,7 +484,7 @@ test('two overlapping requests never move the same call twice', async () => {
   ).toHaveLength(1)
 })
 
-test('a `!!` command stays in the foreground, so its output never reaches the model', async () => {
+test.concurrent('a `!!` command stays in the foreground, so its output never reaches the model', async () => {
   const t = createTestVela({
     responses: [(request) => fauxText(request.lastUserText)],
   })
@@ -514,7 +514,7 @@ test('a `!!` command stays in the foreground, so its output never reaches the mo
   expect(JSON.stringify(t.messages)).not.toContain('SECRET')
 })
 
-test('moving everything leaves a `!!` behind and takes the model call beside it', async () => {
+test.concurrent('moving everything leaves a `!!` behind and takes the model call beside it', async () => {
   const t = createTestVela({
     responses: [
       fauxToolCall('bash', { command: 'echo CALL; sleep 0.4' }),
@@ -554,7 +554,7 @@ test('moving everything leaves a `!!` behind and takes the model call beside it'
   expect(JSON.stringify(t.messages)).not.toContain('SECRET')
 })
 
-test('cancelling a `!` command while `session_start` is suspended returns at once', async () => {
+test.concurrent('cancelling a `!` command while `session_start` is suspended returns at once', async () => {
   // The hook holds the command inside the startup it is waiting on; only the hook entering is not
   // enough, so it signals that and stays suspended like a slow extension would.
   const entered = Promise.withResolvers<void>()
