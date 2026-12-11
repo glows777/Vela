@@ -2,6 +2,7 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { DriverInboxItem, DriverTurnRequest } from '../runtime/driver.ts'
 import type { BlobStore } from '../runtime/index.ts'
 import type { MemoryStore } from '../runtime/memory/index.ts'
+import { handoffDepthFromPayload } from '../runtime/run-state.ts'
 import {
   withTurnText,
   worktreePrefix,
@@ -269,10 +270,7 @@ function extractInputMeta(
           : {}),
       }
     }
-    const depth = Number(p.depth ?? p.handoffDepth ?? 0)
-    if (Number.isFinite(depth) && depth > handoffDepth) {
-      handoffDepth = depth
-    }
+    handoffDepth = Math.max(handoffDepth, handoffDepthFromPayload(p))
     if (Array.isArray(p.attachments)) {
       for (const att of p.attachments) {
         if (

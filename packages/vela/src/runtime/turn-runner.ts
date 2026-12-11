@@ -113,6 +113,7 @@ export async function executeRuntimeClaimedTurn(params: {
         eventBus,
         claimed,
         result: { status: 'completed', silent: true },
+        scheduleSession: params.wakeSession,
       })
       return { lostOwnership: false, status: 'completed' }
     }
@@ -166,6 +167,7 @@ export async function executeRuntimeClaimedTurn(params: {
           claimed: effectiveClaimed,
           outcome,
           outboxTarget,
+          scheduleSession: params.wakeSession,
         }),
     })
 
@@ -176,6 +178,7 @@ export async function executeRuntimeClaimedTurn(params: {
         claimed: effectiveClaimed,
         result,
         outboxTarget,
+        scheduleSession: params.wakeSession,
       })
     }
     return { lostOwnership: false, status: result.status }
@@ -193,6 +196,7 @@ export async function executeRuntimeClaimedTurn(params: {
         eventBus,
         claimed,
         result: { status, error: msg },
+        scheduleSession: params.wakeSession,
       })
     } catch (finError) {
       if (!(finError instanceof LostRunOwnershipError)) throw finError

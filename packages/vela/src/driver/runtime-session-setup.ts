@@ -49,7 +49,7 @@ import {
 } from './runtime-extensions.ts'
 import {
   buildRuntimePromptSections,
-  preserveChannelControlTools,
+  preserveRuntimeControlTools,
   runtimeToolModifiers,
 } from './runtime-prompt.ts'
 import {
@@ -589,6 +589,7 @@ export async function prepareSessionSetup(params: {
     state.options.eventBus
       ? {
           runtimeToolDeps: {
+            isProjectHub: Boolean(projectId) && sessionKind === 'hub',
             createChild: state.options.createChild,
             db: state.db,
             blobs: state.options.blobs,
@@ -678,7 +679,7 @@ export async function prepareSessionSetup(params: {
     if (loadout?.selection) {
       const finalSelection =
         override?.tools === undefined && !override?.noTools
-          ? preserveChannelControlTools(loadout.selection, {
+          ? preserveRuntimeControlTools(loadout.selection, {
               hasChannelBinding,
               sessionKind,
               projectId,

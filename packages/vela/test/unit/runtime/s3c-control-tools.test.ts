@@ -118,7 +118,7 @@ test('subscriptions auto-remove final matches and ignore non-final cleanup', () 
   }
 })
 
-test('session_start, topic_start channel binding writeback, session_forward, session_list, session_read, and child hub wake=0 note', async () => {
+test('a completed topic wakes its hub, which can inspect the result and reply to the group', async () => {
   const root = tempRoot('vela-s3c-sessions-')
   const delivered: ChannelOutboundMessage[] = []
   let ingest!: (
@@ -131,7 +131,7 @@ test('session_start, topic_start channel binding writeback, session_forward, ses
   let childStep = 0
   const result = createRuntimeWithDriver({
     root,
-    responses: Array.from({ length: 8 }, () => (req) => {
+    responses: Array.from({ length: 9 }, () => (req) => {
       const isHub = req.system.includes('You are the hub session')
       if (isHub) {
         switch (hubStep++) {
@@ -143,7 +143,6 @@ test('session_start, topic_start channel binding writeback, session_forward, ses
           case 1:
             return fauxText('Started worker')
           case 2: {
-            expect(req.lastUserText).toContain('[Background note]')
             expect(req.lastUserText).toContain('Build fixed in Makefile')
             const worker = runtimeRef.sessions
               .list()
@@ -152,7 +151,9 @@ test('session_start, topic_start channel binding writeback, session_forward, ses
           }
           case 3:
             return fauxToolCall('session_list', {})
-          case 4: {
+          case 4:
+            return fauxText('The worker fixed the build')
+          case 5: {
             const worker = runtimeRef.sessions
               .list()
               .find((s) => s.kind === 'topic')!
@@ -194,6 +195,13 @@ test('session_start, topic_start channel binding writeback, session_forward, ses
     const hub = runtime.sessions.get(project.hubSessionId!)!
     runtime.bindings.upsert({
       channel: 'lark',
+      externalId: 'another-group',
+      kind: 'group',
+      projectId: project.id,
+      sessionId: hub.id,
+    })
+    runtime.bindings.upsert({
+      channel: 'lark',
       externalId: 'chat-hub-1',
       kind: 'group',
       projectId: project.id,
@@ -220,22 +228,32 @@ test('session_start, topic_start channel binding writeback, session_forward, ses
     expect(child).toBeDefined()
     expect(child.name).toBe('Investigate flaky build')
 
-    await runtime.waitForIdle(child.id)
+    await runtime.waitForIdle()
     const childBinding = dbRef.get<{ thread_id: string | null }>(
       'SELECT thread_id FROM channel_bindings WHERE session_id = ?',
       child.id,
     )
     expect(childBinding?.thread_id).toBe('omt_topic_99')
+    const hubReply = delivered.find(
+      (m) => m.text === 'The worker fixed the build',
+    )
+    expect(hubReply).toMatchObject({
+      channel: 'lark',
+      externalChatId: 'chat-hub-1',
+      isHandoff: true,
+    })
+    expect(hubReply?.threadId).toBeUndefined()
+    expect(hubReply?.replyToMessageId).toBeUndefined()
 
-    runtime.submitPrompt({ sessionId: hub.id, text: 'Status check' })
-    await runtime.waitForIdle(hub.id)
-    await runtime.waitForIdle(child.id)
+    runtime.submitPrompt({ sessionId: hub.id, text: 'Also verify lint' })
+    await runtime.waitForIdle()
 
     expect(delivered.some((m) => m.kind === 'topic_start')).toBe(true)
     expect(
       delivered.some((m) => m.text.includes('Build fixed in Makefile')),
     ).toBe(true)
     expect(delivered.some((m) => m.text.includes('Lint verified'))).toBe(true)
+    expect(hubStep).toBe(7)
     const listToolRes = model.calls
       .flatMap((c) => c.toolResults)
       .find((r) => r.toolName === 'session_list')
@@ -449,7 +467,7 @@ test('wait_for_input puts session into waiting_human, sets waiting_reason, and h
   }
 })
 
-test('skip_reply suppresses outbox only on channel-bound sessions and is hidden on non-channel sessions', async () => {
+test('skip_reply silences channel runs and is unavailable to standalone local chats', async () => {
   const root = tempRoot('vela-s3c-skip-')
   const delivered: ChannelOutboundMessage[] = []
   let ingest!: (
@@ -516,6 +534,174 @@ test('skip_reply suppresses outbox only on channel-bound sessions and is hidden 
 
     expect(model.calls).toHaveLength(3)
     expect(delivered).toHaveLength(0)
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test('a local project hub can silently absorb a child status with a stable prompt', async () => {
+  const root = tempRoot('vela-s3c-local-hub-')
+  const { db, runtime, model } = createRuntimeWithDriver({
+    root,
+    responses: [
+      fauxText('Ready'),
+      fauxText('Report ready in the workspace'),
+      fauxToolCall('skip_reply', {}),
+      fauxText(''),
+    ],
+  })
+  try {
+    const project = runtime.projects.create({
+      name: 'Local project',
+      cwd: root,
+      defaultTools: ['read'],
+    })
+    const hubId = project.hubSessionId!
+    runtime.submitPrompt({ sessionId: hubId, text: 'Are you ready?' })
+    await runtime.waitForIdle()
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'work',
+      name: 'Prepare report',
+    })
+    runtime.submitPrompt({
+      sessionId: child.id,
+      source: 'session',
+      text: 'Prepare the report',
+    })
+    await runtime.waitForIdle()
+
+    const hubRuns = runtime.eventBus
+      .list({ sessionId: hubId })
+      .filter((e) => e.type === 'run_finished')
+    expect(hubRuns).toHaveLength(2)
+    expect(hubRuns[1]).toMatchObject({ status: 'completed', silent: true })
+    expect(model.calls[2]?.lastUserText).toContain(
+      'Report ready in the workspace',
+    )
+    expect(model.calls[2]?.tools).toContain('skip_reply')
+    expect(model.calls[2]?.system).toBe(model.calls[0]?.system)
+    expect(model.calls[2]?.system).not.toContain(child.id)
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test('a child can message the hub during a turn without waking it twice', async () => {
+  const root = tempRoot('vela-s3c-hub-message-')
+  const { db, runtime, model } = createRuntimeWithDriver({
+    root,
+    responses: [],
+  })
+  try {
+    const project = runtime.projects.create({
+      name: 'Release project',
+      cwd: root,
+    })
+    const hubId = project.hubSessionId!
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'work',
+    })
+    model.push(
+      fauxToolCall('session_message', {
+        target: 'hub',
+        text: 'Found the release blocker',
+      }),
+      (req) =>
+        req.system.includes('You are the hub session')
+          ? fauxText('I received the blocker')
+          : fauxText('Child done'),
+      (req) =>
+        req.system.includes('You are the hub session')
+          ? fauxText('I received the blocker')
+          : fauxText('Child done'),
+    )
+    runtime.submitPrompt({
+      sessionId: child.id,
+      source: 'session',
+      text: 'Check the release',
+    })
+    await runtime.waitForIdle()
+
+    const hubRuns = runtime.eventBus
+      .list({ sessionId: hubId })
+      .filter((e) => e.type === 'run_finished')
+    expect(hubRuns).toHaveLength(1)
+    expect(hubRuns[0]).toMatchObject({ status: 'completed' })
+    expect(
+      model.calls.find((req) => req.system.includes('You are the hub session'))
+        ?.lastUserText,
+    ).toContain('Found the release blocker')
+    expect(
+      db.get(
+        `SELECT wake FROM inbox_events WHERE session_id = ? AND dedupe_key LIKE 'child-status:%'`,
+        hubId,
+      ),
+    ).toEqual({ wake: 0 })
+
+    model.push(fauxText('New result'), fauxText('The new result was received'))
+    runtime.submitPrompt({
+      sessionId: child.id,
+      source: 'session',
+      text: 'Recheck the release',
+    })
+    await runtime.waitForIdle()
+    expect(
+      runtime.eventBus
+        .list({ sessionId: hubId })
+        .filter((e) => e.type === 'run_finished'),
+    ).toHaveLength(2)
+    expect(model.calls.at(-1)?.lastUserText).toContain('New result')
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test('a channel-bound child that calls skip_reply leaves no completion note', async () => {
+  const root = tempRoot('vela-s3c-silent-child-')
+  const { db, runtime, model } = createRuntimeWithDriver({
+    root,
+    responses: [fauxToolCall('skip_reply', {}), fauxText('')],
+  })
+  try {
+    const project = runtime.projects.create({
+      name: 'Release project',
+      cwd: root,
+    })
+    const hubId = project.hubSessionId!
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'topic',
+    })
+    runtime.bindings.upsert({
+      channel: 'lark',
+      externalId: 'release-chat',
+      threadId: 'release-topic',
+      kind: 'group',
+      projectId: project.id,
+      sessionId: child.id,
+    })
+    runtime.submitPrompt({
+      sessionId: child.id,
+      source: 'session',
+      text: 'Check for updates',
+    })
+    await runtime.waitForIdle()
+
+    expect(
+      runtime.eventBus
+        .list({ sessionId: child.id })
+        .find((e) => e.type === 'run_finished'),
+    ).toMatchObject({ status: 'completed', silent: true })
+    expect(
+      db.get('SELECT wake FROM inbox_events WHERE session_id = ?', hubId),
+    ).toBeUndefined()
+    expect(runtime.outbox.listBySession(child.id)).toEqual([])
+    expect(model.calls).toHaveLength(2)
   } finally {
     await runtime.dispose()
     db.close()

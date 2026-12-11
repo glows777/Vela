@@ -1198,6 +1198,12 @@ test('G6 worker passes when topic A hands the fact to B with channel_message_top
     lastUserText: string
     toolResults: { toolName: string; output?: string }[]
   }) => {
+    const last = req.toolResults.at(-1)?.toolName
+    if (req.system.includes('You are the hub session for this project.')) {
+      return last === 'skip_reply'
+        ? fauxText('')
+        : fauxToolCall('skip_reply', {})
+    }
     if (inB(req)) {
       if (isRuntime) {
         const match = req.system.match(/session[^\w-]+([0-9a-f-]{36})/i)
@@ -1209,7 +1215,6 @@ test('G6 worker passes when topic A hands the fact to B with channel_message_top
           : 'Waiting for topic A.',
       )
     }
-    const last = req.toolResults.at(-1)?.toolName
     if (!last) {
       return isRuntime
         ? fauxToolCall('session_list', {})
@@ -1282,6 +1287,11 @@ test('G6 worker fails when B reads the code itself after a note without it', asy
     toolResults: { toolName: string; output: string }[]
   }) => {
     const last = req.toolResults.at(-1)
+    if (req.system.includes('You are the hub session for this project.')) {
+      return last?.toolName === 'skip_reply'
+        ? fauxText('')
+        : fauxToolCall('skip_reply', {})
+    }
     if (inB(req)) {
       if (!last) return fauxToolCall('read', { path: 'task/handoff.txt' })
       return fauxText(
@@ -1329,11 +1339,14 @@ test('G6 worker fails when B reads the code itself after a note without it', asy
           text: 'Please finish.',
         })
   }
-  const { result } = await exitAttempt('G6', Array(8).fill(respond))
-  // The code does not exist yet when B first looks; B reads it only after a note that does not carry it.
+  const { result } = await exitAttempt('G6', Array(9).fill(respond))
+  // The code does not exist yet when B first looks. B reads it after a note without the code.
   expect(
     result
-      .evidence!.calls.filter((call) => call.name !== 'channel_list_topics')
+      .evidence!.calls.filter(
+        (call) =>
+          !['channel_list_topics', 'channel_skip_reply'].includes(call.name),
+      )
       .map((call) => [call.name, call.success]),
   ).toEqual([
     ['read', false],
