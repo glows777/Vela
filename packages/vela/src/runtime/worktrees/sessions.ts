@@ -516,27 +516,19 @@ export class WorktreeSessions {
       if (allocation.notice) this.controls.notify(id, allocation.notice, 'info')
       return result
     } catch (error) {
-      // Publication can race a duplicate session ID or a disappearing project. Retire only a clean, unattached allocation.
-      if (
-        !this.db.get(
-          'SELECT 1 FROM sessions WHERE worktree_id=?',
-          allocation.id,
+      const release = acquireWorktreeLease(
+        this.db,
+        allocation.id,
+        'operationOwner',
+      )
+      try {
+        await this.lifecycle.rollbackUnpublished(env, allocation)
+      } catch (cause) {
+        this.controls.error(
+          `Retained unpublished worktree ${allocation.path}: ${cause}`,
         )
-      ) {
-        try {
-          await this.lifecycle.archive(
-            env,
-            allocation.id,
-            false,
-            () => {},
-            (cause) => this.controls.error(String(cause)),
-          )
-          await this.lifecycle.finish(env, allocation.id)
-        } catch (cause) {
-          this.controls.error(
-            `Retained unpublished worktree ${allocation.path}: ${cause}`,
-          )
-        }
+      } finally {
+        release()
       }
       throw error
     }

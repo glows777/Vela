@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -221,6 +222,9 @@ for (const squash of [false, true])
     await rt.sessions.setArchived(child.id, true)
     await rt.dispose()
     expect(git(repo, 'branch', '--list', branch)).toBe('')
+    expect(git(repo, 'config', '--local', '--list')).not.toContain(
+      `branch.${branch}.base=`,
+    )
     rt = createRuntime({ agentDir: join(dir.path, 'owner'), offline: true })
     const reopened = await rt.sessions.setArchived(child.id, false)
     expect(git(reopened.location!.cwd, 'rev-parse', 'HEAD')).toBe(
@@ -461,6 +465,33 @@ test('delete stops an owned background process before removing the checkout', as
   expect(existsSync(child.location!.cwd)).toBe(false)
 })
 
+test('project removal rejects a live hub before archiving children or removing their checkouts', async () => {
+  const hub = (await rt.projects.get(projectId))!.hubSessionId!
+  const child = await rt.sessions.create({ projectId, kind: 'work' })
+  const db = openDatabase({ path: join(dir.path, 'owner/vela.db') })
+  const now = new Date().toISOString()
+  try {
+    db.run(
+      "INSERT INTO runs(id,session_id,owner_token,trigger,status,started_at,updated_at) VALUES('live-hub',?,?,'user','running',?,?)",
+      hub,
+      `fixture:${process.pid}:active`,
+      now,
+      now,
+    )
+    for (const deleteSessions of [false, true]) {
+      await expect(
+        rt.projects.remove(projectId, { deleteSessions }),
+      ).rejects.toThrow('Cannot delete session')
+      expect(existsSync(child.location!.cwd)).toBe(true)
+      expect((await rt.sessions.get(child.id))?.archived).toBe(false)
+    }
+    db.run("DELETE FROM runs WHERE id='live-hub'")
+    expect(await rt.projects.remove(projectId)).toBe(true)
+  } finally {
+    db.close()
+  }
+})
+
 test('project removal preflights all checkouts and relocates surviving sessions', async () => {
   const [a, b] = await Promise.all([
     rt.sessions.create({ projectId, kind: 'work' }),
@@ -530,6 +561,102 @@ test('standalone workspaces can opt in, non-Git children keep their location, an
     rt.sessions.create({ id: 'failed', projectId, kind: 'work' }),
   ).rejects.toThrow()
   expect(await rt.sessions.get('failed')).toBeUndefined()
+})
+
+async function approveSetup(script: string) {
+  await rt.dispose()
+  const owner = join(dir.path, 'owner')
+  writeFileSync(
+    join(owner, 'config.json'),
+    JSON.stringify({
+      worktreeBasePath: '.worktrees',
+      worktreeSetup: script,
+      worktreeSetupApprovals: [
+        {
+          environment: 'local',
+          repoRoot: repo,
+          sha256: createHash('sha256').update(script).digest('hex'),
+        },
+      ],
+    }),
+  )
+  rt = createRuntime({ agentDir: owner, offline: true, defaultModel: model })
+}
+
+for (const fork of [false, true])
+  test(`failed ${fork ? 'fork' : 'session'} publication discards setup output, branch config and orphan row without a remote`, async () => {
+    await approveSetup('touch generated')
+    const parent = await rt.sessions.create({ projectId, kind: 'work' })
+    if (fork) {
+      await rt.prompt(parent.id, { text: 'source' })
+      await rt.waitForIdle(parent.id)
+    }
+    const db = openDatabase({ path: join(dir.path, 'owner/vela.db') })
+    try {
+      const branches = git(repo, 'branch', '--list')
+      const checkouts = git(repo, 'worktree', 'list', '--porcelain')
+      const config = git(repo, 'config', '--local', '--list')
+      db.run(
+        "CREATE TRIGGER reject_child BEFORE INSERT ON sessions WHEN NEW.id='unpublished' BEGIN SELECT RAISE(ABORT, 'publication refused'); END",
+      )
+      if (fork)
+        db.run(
+          `CREATE TRIGGER require_child_lease BEFORE DELETE ON worktrees WHEN json_extract(OLD.meta_json,'$.operationOwner') IS NULL BEGIN SELECT RAISE(ABORT,'missing child lease'); END`,
+        )
+      const create = () =>
+        fork
+          ? rt.sessions.clone(parent.id, { sessionId: 'unpublished' })
+          : rt.sessions.create({ projectId, kind: 'work', id: 'unpublished' })
+      await expect(create()).rejects.toThrow('publication refused')
+      expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(checkouts)
+      expect(git(repo, 'branch', '--list')).toBe(branches)
+      expect(git(repo, 'config', '--local', '--list')).toBe(config)
+      expect(db.all('SELECT id FROM worktrees')).toEqual([
+        { id: parent.worktreeId },
+      ])
+      expect(existsSync(join(parent.location!.cwd, 'generated'))).toBe(true)
+      db.run('DROP TRIGGER reject_child')
+      await create()
+      const child = await rt.sessions.get('unpublished')
+      expect(join(child!.location!.cwd, '..')).toBe(
+        join(parent.location!.cwd, '..'),
+      )
+    } finally {
+      db.close()
+    }
+  }, 30000)
+
+test('failed session publication preserves a checkout advanced by setup and its branch config', async () => {
+  await approveSetup(
+    "git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'setup commit'",
+  )
+  const db = openDatabase({ path: join(dir.path, 'owner/vela.db') })
+  try {
+    db.run(
+      "CREATE TRIGGER reject_child BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'publication refused'); END",
+    )
+    await expect(
+      rt.sessions.create({ projectId, kind: 'work' }),
+    ).rejects.toThrow('publication refused')
+    const [retained] = await rt.worktrees.list({ projectId })
+    expect(git(retained!.path, 'log', '-1', '--format=%s')).toBe('setup commit')
+    expect(git(repo, 'config', `branch.${retained!.branch}.base`)).toBe('main')
+    expect(await rt.worktrees.remove(retained!.id)).toBe(true)
+    expect(git(repo, 'rev-parse', retained!.branch)).toBe(retained!.head!)
+  } finally {
+    db.close()
+  }
+})
+
+test('a failed hydration leaves a removable checkout and the branch can be reused', async () => {
+  writeFileSync(join(repo, '.worktreeinclude'), 'invalid\ninvalid\n')
+  const input = { projectId, branch: 'retry' }
+  await expect(rt.worktrees.create(input)).rejects.toThrow('Overlapping')
+  const [failed] = await rt.worktrees.list({ projectId })
+  expect(failed?.branch).toBe('retry')
+  expect(await rt.worktrees.remove(failed!.id)).toBe(true)
+  unlinkSync(join(repo, '.worktreeinclude'))
+  expect((await rt.worktrees.create(input)).currentBranch).toBe('retry')
 })
 
 test('parallel work and topic sessions allocate independent checkouts while the hub and opt-out stay in main', async () => {
