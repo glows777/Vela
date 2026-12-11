@@ -11,6 +11,7 @@ import type {
 } from '@agentclientprotocol/sdk/unstable'
 import type { AskExternal } from './decisions.ts'
 import { elicit, permission } from './questions.ts'
+import type { RuntimeControlConnection } from './role-guidance.ts'
 import type { ExternalPeer, ExternalPrompt } from './transport.ts'
 
 export async function connectAcp(
@@ -49,7 +50,7 @@ export async function openAcp(
   child: ChildProcessWithoutNullStreams,
   cwd: string,
   previous: string | null,
-  control?: { url: string; token: string },
+  control?: RuntimeControlConnection,
   ask?: AskExternal,
   observer?: {
     cursor: (id: string, update: CursorUpdate) => void
@@ -140,6 +141,13 @@ export async function openAcp(
           },
         ]
       : [],
+    ...(control?.guidance &&
+      init.agentCapabilities?.sessionCapabilities?.systemPrompt && {
+        systemPrompt: {
+          mode: 'append',
+          content: [{ type: 'text', text: control.guidance }],
+        },
+      }),
   }
   if (previous && !forkOnly) {
     if (!init.agentCapabilities?.sessionCapabilities?.resume)

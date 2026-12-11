@@ -6,6 +6,7 @@ import {
 } from '../../runtime/driver.ts'
 import { appendExternalMessageInTx } from '../../runtime/external-transcript.ts'
 import type { ProviderUsage } from '../../shared/provider-types.ts'
+import { resolveRunSilenceAndDepth } from '../runtime-turn.ts'
 import { insertUsageRecord } from '../session/db-store.ts'
 import type { NativeReport } from './transport.ts'
 
@@ -43,12 +44,10 @@ export function projectResult(
   thinking: string,
   tools: unknown[],
 ) {
-  if (
-    result.status !== 'completed' ||
-    result.silent ||
-    !run.onTerminalCommitInTx
-  )
-    return result
+  if (result.status !== 'completed' || result.silent) return result
+  if (resolveRunSilenceAndDepth(db, run.runId, 0).isSilent)
+    return { ...result, silent: true }
+  if (!run.onTerminalCommitInTx) return result
   return db.transaction(() => {
     if (
       !db.get(
