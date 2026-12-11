@@ -11,12 +11,13 @@ import type { CommandPaletteItem } from './command-palette-model.ts'
 export type PaletteMessageProps = {
   projectId?: string
   onMessage: (target: MessageTarget) => void
+  onScopeChange?: () => void
 }
 
 export function usePaletteMessages(
   open: boolean,
   query: string,
-  { projectId, onMessage }: PaletteMessageProps,
+  { projectId, onMessage, onScopeChange }: PaletteMessageProps,
 ) {
   const [scope, setScope] = useState<'all' | 'project'>('all')
   const [response, setResponse] = useState<{
@@ -63,13 +64,17 @@ export function usePaletteMessages(
         sessionId: hit.sessionId,
         messageId: hit.messageId,
         projectId: hit.projectId,
+        sessionTitle: hit.sessionTitle,
       }),
   }))
   const controls = (
     <MacSegmented
       label="Message search scope"
       value={project ? 'project' : 'all'}
-      onChange={setScope}
+      onChange={(next) => {
+        setScope(next)
+        onScopeChange?.()
+      }}
       options={[
         { value: 'all', label: 'All' },
         { value: 'project', label: 'Current project', disabled: !projectId },

@@ -74,8 +74,10 @@ export function useSessionBranchActions(
     const oldLeaf = info.leafId
     void run(async () => {
       const result = await navigate(entryId, false, oldLeaf)
-      if (result.editorText === undefined || result.leafId === undefined)
+      if (result.editorText === undefined || result.leafId === undefined) {
+        await navigate(oldLeaf, true, result.leafId ?? null).catch(() => {})
         throw Error('This message has no editable text')
+      }
       const key = `edit:${id}:${crypto.randomUUID()}`
       seedComposerDraft(key, result.editorText)
       edits.set(id, { key, oldLeaf, expectedLeaf: result.leafId })

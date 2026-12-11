@@ -25,7 +25,9 @@ export function ForkDialog({
   close: () => void
   openSession?: (id: string) => void
 }) {
-  const [selected, select] = useState(initial)
+  const [selected, select] = useState<string | undefined>(
+    initial ?? (info.canClone ? '' : undefined),
+  )
   const [preview, setPreview] = useState<ForkCheckout | null>()
   const [notice, setNotice] = useState('')
   const [working, setWorking] = useState(false)

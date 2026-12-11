@@ -444,16 +444,28 @@ export async function handleDesktopOwnerRequest(
           })
         }
       }
-      if (lark)
+      if (lark) {
+        const bindings = await rt.bindings.list({ channel: 'lark' })
+        const root = bindings.find(
+          (b) =>
+            !b.threadId &&
+            b.enabled &&
+            b.externalId === request.projectId &&
+            b.projectId === updated.id,
+        )
+        const chats = await rt.channels.chats('lark').catch(() => [])
+        const chatMeta = chats.find((c) => c.chatId === request.projectId)
         return {
           id: request.projectId,
           channel: 'lark',
-          sessionId: updated.hubSessionId,
+          sessionId: root?.sessionId ?? updated.hubSessionId,
+          ...(chatMeta?.name ? { name: chatMeta.name } : {}),
           ...projectEngines(updated),
           defaultModel: updated.defaultModel,
           defaultThinkingLevel: updated.defaultThinkingLevel,
           location: updated.defaultLocation,
         }
+      }
       return toLocalProject(updated)
     }
     case 'inspectSession':

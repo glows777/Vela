@@ -102,12 +102,11 @@ export function collectSettledMemoryScopes<T>(
 
 export function shouldSyncMemoryDraft(
   selectedNote: MemoryNote | undefined,
-  currentDraftKey: string | undefined,
+  _currentDraftKey: string | undefined,
   creatingNew: boolean,
   isDirty: boolean,
 ): boolean {
-  if (creatingNew) return false
-  if (!selectedNote) return !isDirty
-  if (isDirty && currentDraftKey === memoryNoteKey(selectedNote)) return false
+  if (creatingNew || isDirty) return false
+  if (!selectedNote) return true
   return true
 }

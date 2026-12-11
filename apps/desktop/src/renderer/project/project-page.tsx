@@ -314,9 +314,10 @@ export function ProjectPage({
                 session={hubSession}
                 project={project}
                 hint={formatLoc(hubSession.location ?? projectLoc)}
-                onOpenSession={(sessionId) =>
+                onOpenSession={(sessionId) => {
+                  onCloseInspector?.()
                   onPanel({ open: true, sessionId })
-                }
+                }}
                 composerLabel="Message Vela in this project"
                 hideTitle
                 emptyState={activeThreads.length === 0 ? readyCard : undefined}

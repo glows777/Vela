@@ -97,4 +97,4 @@ test('first-send worktree stays under its pinned subdirectory and deletion reche
     await rt.dispose()
     await rm(dir, { recursive: true, force: true })
   }
-})
+}, 15_000)

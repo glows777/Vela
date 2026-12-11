@@ -3,6 +3,7 @@ export type MessageTarget = {
   messageId: string
   /** Desktop project ID (the chat ID for Lark), or null for a standalone session. */
   projectId: string | null
+  sessionTitle?: string
 }
 
 export type DesktopMessageHit = MessageTarget & {

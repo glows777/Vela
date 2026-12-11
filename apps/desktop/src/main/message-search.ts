@@ -27,13 +27,14 @@ export async function desktopMessageSearch(
     isLarkChannelEnabled(rt),
   ])
   async function owner(record: SessionRecord) {
+    const workspaceCwd = await standaloneWorkspace(rt, record)
     const ownership = resolveSessionOwnership(
       record,
       ctx.bindings,
       ctx.larkProjectIds,
       ctx.projectsById,
       pinned,
-      await standaloneWorkspace(rt, record),
+      workspaceCwd,
     )
     if (!ownership || (ownership.channel === 'lark' && !larkEnabled)) return
     if (
@@ -41,7 +42,7 @@ export async function desktopMessageSearch(
       ctx.projectsById.get(ownership.projectId)?.archived
     )
       return
-    return ownership
+    return { ownership, workspaceCwd }
   }
   if (request.method === 'searchMessages') {
     const { query, projectId } = request.input
@@ -49,10 +50,13 @@ export async function desktopMessageSearch(
     const allowed = new Map<string, string | null>()
     await Promise.all(
       records.map(async (record) => {
-        const scope = await owner(record)
-        if (!scope || (projectId !== undefined && scope.chatId !== projectId))
+        const resolved = await owner(record)
+        if (
+          !resolved ||
+          (projectId !== undefined && resolved.ownership.chatId !== projectId)
+        )
           return
-        allowed.set(record.id, scope.chatId)
+        allowed.set(record.id, resolved.ownership.chatId)
       }),
     )
     if (!allowed.size) return []
@@ -74,7 +78,8 @@ export async function desktopMessageSearch(
   }
   const { sessionId, messageId, projectId } = request.input
   const record = await rt.sessions.get(sessionId)
-  const scope = record && (await owner(record))
+  const resolved = record && (await owner(record))
+  const scope = resolved?.ownership
   if (!record || !scope || scope.chatId !== projectId)
     throw Error('This session is no longer available here. Search again.')
   const page = await rt.sessions.messages({
@@ -101,5 +106,11 @@ export async function desktopMessageSearch(
   }
   if (!messages.some((m) => m.id === messageId))
     throw Error('This message is no longer visible. Search again.')
-  return { session: toDesktopSession(record, scope), messages }
+  return {
+    session: {
+      ...(resolved.workspaceCwd && { workspaceCwd: resolved.workspaceCwd }),
+      ...toDesktopSession(record, scope),
+    },
+    messages,
+  }
 }

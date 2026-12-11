@@ -480,8 +480,8 @@ export async function createSession(
         name?: string
         cwd?: string
         driver?: string
-        model?: string
-        thinkingLevel?: string
+        model?: string | null
+        thinkingLevel?: string | null
       },
 ): Promise<Session> {
   const input =
