@@ -77,8 +77,8 @@ export class Conversation extends Component<
   private jumpToBottom = () => {
     const node = this.box.current
     if (!node) return
+    node.scrollTop = node.scrollHeight
     this.setShowJump(false)
-    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
   }
 
   render() {

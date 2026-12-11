@@ -6,6 +6,7 @@ import { connectRuntime, stopDaemon, type VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
 import {
   verifyEarlierScroll,
+  verifyJumpToBottomDuringStream,
   verifyStreamFollow,
 } from './verify-branch-scroll.ts'
 import { verifyBranching } from './verify-branching.ts'
@@ -257,6 +258,7 @@ export async function verifyWorktreeJourney(
     await themes(page, 'd2-worktree-toggle')
     await send(page, 'Message Vela', 'Prepare checkout')
     await verifyStreamFollow(page)
+    await verifyJumpToBottomDuringStream(page)
     await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
     await page
       .locator('[data-role="user"]')

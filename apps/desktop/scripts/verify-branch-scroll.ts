@@ -50,6 +50,58 @@ export async function verifyStreamFollow(page: Page) {
   )
 }
 
+export async function verifyJumpToBottomDuringStream(page: Page) {
+  const transcript = page.locator('main [aria-label="Session messages"]')
+  await page.waitForFunction(
+    () => {
+      const node = document.querySelector<HTMLElement>(
+        'main [aria-label="Session messages"]',
+      )
+      return Boolean(
+        node?.querySelector('[data-streaming="true"]') && node.scrollTop > 200,
+      )
+    },
+    undefined,
+    { timeout: 15_000 },
+  )
+  await transcript.evaluate((node) => {
+    node.scrollTop = 0
+  })
+  const jump = page.getByRole('button', { name: 'Jump to bottom' })
+  const height = await jump.evaluate(
+    (button) => {
+      const node = button.previousElementSibling!
+      if (!node.querySelector('[data-streaming="true"]'))
+        throw new Error('The reply finished before Jump to bottom was clicked')
+      const height = node.scrollHeight
+      const control = button as HTMLButtonElement
+      control.click()
+      return height
+    },
+    undefined,
+    { timeout: 15_000 },
+  )
+  const distance = await transcript.evaluate(
+    (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+  )
+  assert(distance <= 4, `Jump to bottom left a ${distance}px gap`)
+  await page.waitForFunction(
+    (startHeight) => {
+      const node = document.querySelector<HTMLElement>(
+        'main [aria-label="Session messages"]',
+      )
+      if (!node?.querySelector('[data-streaming="true"]')) return false
+      return (
+        node.scrollHeight - startHeight >= 64 &&
+        node.scrollHeight - node.clientHeight - node.scrollTop <= 4
+      )
+    },
+    height,
+    { timeout: 15_000 },
+  )
+  console.log('Jump to bottom resumed following the streaming reply.')
+}
+
 export async function verifyShortBranchScroll(
   page: Page,
   changed: () => Promise<void>,
