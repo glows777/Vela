@@ -209,7 +209,7 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       name: 'session_forward',
       promptSnippet: 'Forward a request to an existing child session',
       executionMode: 'sequential',
-      description: `Forward a user-facing request or follow-up to an existing child session. To answer a pending question, forward the human reply or clearly attribute the answer received from an external event. When channel-bound, it is posted in the child thread. Use session_message for internal coordination. Enforces a ${MAX_HANDOFF_DEPTH}-hop depth limit.`,
+      description: `Forward a user-facing request or follow-up to an existing child session. To answer a pending question, copy the human reply verbatim or clearly attribute an answer relayed from an external event. When channel-bound, it is posted in the child thread. Use session_message for internal coordination. Enforces a ${MAX_HANDOFF_DEPTH}-hop depth limit.`,
       inputSchema: z
         .object({
           session_id: z.string().trim().min(1),

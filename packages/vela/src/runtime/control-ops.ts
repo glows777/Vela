@@ -395,18 +395,18 @@ export function forwardToProjectSession(
           `Session ${target.id} is waiting for tool approval. Ask an authorized person to resolve it on the approval card in the target thread or through an authenticated client.`,
         )
       }
-      const origin =
-        caller.id === project.hubSessionId && input.callerRunId
-          ? currentForwardOrigin(ctx.db, caller.id, input.callerRunId)
-          : undefined
-      if (origin?.source === 'webhook') {
-        senderName = 'Hub (forwarded)'
-        forwardMessageId = undefined
+      if (caller.id === project.hubSessionId && input.callerRunId) {
+        const origin = currentForwardOrigin(
+          ctx.db,
+          caller.id,
+          input.callerRunId,
+          text,
+          Boolean(verifiedHuman),
+        )
+        senderName = origin?.senderName
+        forwardMessageId = origin?.messageId
       } else if (verifiedHuman) {
         senderName = senderName?.trim() || 'User'
-      } else if (origin) {
-        senderName = origin.senderName ?? undefined
-        forwardMessageId = origin.messageId ?? undefined
       }
       if (!senderName) {
         throw new Error(

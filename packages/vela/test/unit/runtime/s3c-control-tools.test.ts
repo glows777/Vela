@@ -1034,6 +1034,122 @@ test('multi-room session_start routes topic to invoking room, clones attachments
   }
 })
 
+test.each([
+  { name: 'the earlier answer', second: 'Is lunch ready?', exact: true },
+  { name: 'an ambiguous answer', second: 'Use staging', exact: false },
+])('the hub attributes $name in a batched group turn', async (scenario) => {
+  const root = tempRoot('vela-s3c-batched-reply-')
+  const answer = 'Use staging'
+  const { db, runtime, model } = createRuntimeWithDriver({
+    root,
+    responses: [
+      fauxToolCall('wait_for_input', { question: 'Which environment?' }),
+      fauxText('Which environment?'),
+    ],
+  })
+  const delivered: ChannelOutboundMessage[] = []
+  let ingest!: Parameters<ChannelAdapter['start']>[0]['ingest']
+  try {
+    await runtime.registerChannel({
+      name: 'lark',
+      async start(ctx) {
+        ingest = ctx.ingest
+      },
+      async stop() {},
+      async deliver(message) {
+        delivered.push(message)
+        return { externalMessageId: `out-${delivered.length}` }
+      },
+    })
+    const project = runtime.projects.create({ name: 'Release', cwd: root })
+    const hubId = project.hubSessionId!
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'topic',
+    })
+    for (const [sessionId, threadId] of [
+      [hubId, undefined],
+      [child.id, 'release-topic'],
+    ] as const) {
+      runtime.bindings.upsert({
+        sessionId,
+        channel: 'lark',
+        externalId: 'release-chat',
+        threadId,
+        kind: 'group',
+        projectId: project.id,
+      })
+    }
+    runtime.submitPrompt({ sessionId: child.id, text: 'Plan the release' })
+    await runtime.waitForIdle(child.id)
+    expect(runtime.sessions.get(child.id)?.state).toBe('waiting_human')
+
+    const respond: FauxStep = (req) =>
+      req.system.includes('You are the hub session')
+        ? fauxText('Forwarded')
+        : fauxText('Continuing with staging.')
+    model.push(
+      (req) => {
+        expect(req.lastUserText).toContain(`Liam: ${answer}`)
+        expect(req.lastUserText).toContain(`Morgan: ${scenario.second}`)
+        return fauxToolCall('session_forward', {
+          session_id: child.id,
+          text: answer,
+        })
+      },
+      respond,
+      respond,
+    )
+    // Queue both human messages before allowing the hub to claim its next turn.
+    await runtime.admission.withBranch(hubId, async () => {
+      for (const [sender, rawText] of [
+        ['Liam', answer],
+        ['Morgan', scenario.second],
+      ] as const) {
+        await ingest({
+          channel: 'lark',
+          dedupeKey: `batch:${sender}`,
+          externalChatId: 'release-chat',
+          messageId: `message-${sender}`,
+          kind: 'group',
+          senderId: `sender-${sender}`,
+          senderName: sender,
+          mentioned: false,
+          passive: true,
+          wake: true,
+          preformatted: true,
+          rawText,
+          text: `[10:01] ${sender}: ${rawText}`,
+          timestamp: '2026-12-11T10:01:00Z',
+        })
+      }
+    })
+    await runtime.waitForIdle()
+
+    const senderName = scenario.exact ? 'Liam' : 'Hub (forwarded)'
+    expect(runtime.sessions.get(child.id)?.state).toBe('idle')
+    expect(runtime.eventBus.list({ sessionId: child.id })).toContainEqual(
+      expect.objectContaining({
+        type: 'approval_resolved',
+        reason: answer,
+        decidedBy: senderName,
+      }),
+    )
+    expect(model.calls.map((call) => call.lastUserText)).toContain(
+      `${senderName}: ${answer}`,
+    )
+    const forwarded = delivered.find((message) => message.kind === 'forward')
+    expect(forwarded?.forwardMessageId).toBe(
+      scenario.exact ? 'message-Liam' : undefined,
+    )
+    if (!scenario.exact)
+      expect(forwarded?.text).toBe(`${senderName}: ${answer}`)
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
 test.each(['work', 'topic'] as const)(
   'the hub forwards a GitHub answer to a waiting %s session with its provenance',
   async (kind) => {
