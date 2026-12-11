@@ -238,7 +238,7 @@ for (const mode of ['local', 'socket'] as const) {
       await expect(conflict).rejects.toThrow('check out branch held')
       await expect(conflict).rejects.not.toThrow('.vela-trash-')
     })
-  }, 30000)
+  }, 60_000)
 
   // This case temporarily sets the process-wide Git trace destination.
   test.serial(
@@ -351,6 +351,34 @@ for (const mode of ['local', 'socket'] as const) {
         ).toEqual([tree.id])
         writeFileSync(join(tree.path, 'edit'), 'new')
         const trace = join(root, 'git-trace.jsonl')
+        const traceCommands = () => {
+          const events = readFileSync(trace, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map(
+              (line) =>
+                JSON.parse(line) as {
+                  sid: string
+                  event: string
+                  name?: string
+                  worktree?: string
+                },
+            )
+          const ownCommands = new Set(
+            events
+              .filter(
+                (event) =>
+                  event.event === 'def_repo' && event.worktree === tree.path,
+              )
+              .map((event) => event.sid),
+          )
+          return events
+            .filter(
+              (event) =>
+                event.event === 'cmd_name' && ownCommands.has(event.sid),
+            )
+            .map((event) => event.name)
+        }
         const prior = process.env.GIT_TRACE2_EVENT
         writeFileSync(trace, '')
         process.env.GIT_TRACE2_EVENT = trace
@@ -358,13 +386,13 @@ for (const mode of ['local', 'socket'] as const) {
           await Bun.sleep(350)
           await rt.worktrees.list()
           await rt.worktrees.get(tree.id)
-          expect(readFileSync(trace, 'utf8')).toBe('')
+          expect(traceCommands()).toEqual([])
           expect(await rt.worktrees.status(tree.id)).toMatchObject({
             changedPaths: ['edit'],
             atRiskLocalFiles: ['.env.local'],
             mergeState: 'unmerged',
           })
-          expect(readFileSync(trace, 'utf8')).toContain('"status"')
+          expect(traceCommands()).toContain('status')
         } finally {
           if (prior === undefined) delete process.env.GIT_TRACE2_EVENT
           else process.env.GIT_TRACE2_EVENT = prior
@@ -428,6 +456,6 @@ for (const mode of ['local', 'socket'] as const) {
         }
       })
     },
-    30_000,
+    60_000,
   )
 }

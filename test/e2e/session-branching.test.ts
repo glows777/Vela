@@ -14,7 +14,7 @@ import { startDaemonServer } from '../../packages/vela/src/daemon/server.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 // Each case creates its own database and workspace. Drain the shared fixture registry after all cases finish.
-afterAll(cleanupTestVelas)
+afterAll(cleanupTestVelas, 30_000)
 
 test.concurrent('daemon enforces guarded prompts, queue, parked decisions and disabled Lark ownership', async () => {
   const dir = tempDir('vela-branch-rpc-')

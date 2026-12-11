@@ -1153,36 +1153,45 @@ test('SessionStore, seedFrom, cycle CTE guard, and createVela cleanup on init fa
     db.close()
   }
 
-  // 5) createRuntime cleans up transient temp dirs when init throws or after dispose
+  // Only this test's runtimes allocate in its temporary directory.
   const badAgentDir = mkdtempSync(join(workDir, 'bad-agent-'))
   writeFileSync(join(badAgentDir, 'config.json'), '{ malformed')
-  const beforeTmp = new Set(
-    readdirSync(tmpdir()).filter((n) => n.startsWith('vela-')),
-  )
-  expect(() =>
-    createRuntime({
-      agentDir: badAgentDir,
-      ephemeralSessions: true,
-    }),
-  ).toThrow()
-  const runtimeExtErr = createRuntime({
-    ephemeral: true,
-    mcp: false,
-    extensions: [
-      () => {
-        throw new Error('ext-boom')
-      },
+  const scratch = mkdtempSync(join(workDir, 'runtime-temp-'))
+  const result = Bun.spawnSync(
+    [
+      process.execPath,
+      '--eval',
+      `
+      import { throws } from 'node:assert/strict'
+      import { readdirSync } from 'node:fs'
+      import { tmpdir } from 'node:os'
+      import { createRuntime } from ${JSON.stringify(new URL('../../src/runtime-sdk.ts', import.meta.url).href)}
+      throws(() => createRuntime({ agentDir: process.argv[1], ephemeralSessions: true }))
+      const runtime = createRuntime({
+        ephemeral: true,
+        mcp: false,
+        extensions: [() => { throw Error('ext-boom') }],
+      })
+      try {
+        await runtime.ready()
+        const transient = readdirSync(tmpdir()).filter((name) => name.startsWith('vela-'))
+        if (!transient.length) throw Error('Expected runtime to allocate a transient directory')
+        console.log((await runtime.extensionErrors()).join(' '))
+      } finally {
+        await runtime.dispose()
+      }
+    `,
+      badAgentDir,
     ],
-  })
-  await runtimeExtErr.ready()
-  expect((await runtimeExtErr.extensionErrors()).join(' ')).toContain(
-    'ext-boom',
+    {
+      env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
+    },
   )
-  await runtimeExtErr.dispose()
-  const afterTmp = readdirSync(tmpdir()).filter(
-    (n) => n.startsWith('vela-') && !beforeTmp.has(n),
-  )
-  expect(afterTmp).toEqual([])
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
+  expect(result.stdout.toString()).toContain('ext-boom')
+  expect(
+    readdirSync(scratch).filter((name) => name.startsWith('vela-')),
+  ).toEqual([])
 })
 
 test('Round 1 Codex P1/P2 fixes: crash waiting_human preservation, flush rollback, hosted raw overflow, auto_retry_end, export guard', async () => {
