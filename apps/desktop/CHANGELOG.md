@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
 ### Added
 
 - Local conversations support inline sibling switching, Edit & resend, and the Branch Tree inspector. The fork dialog shows the checkout commit and local changes before creating a managed child. [#775](https://github.com/glows777/Vela/issues/775)
