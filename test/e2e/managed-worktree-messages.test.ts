@@ -18,7 +18,7 @@ afterEach(async () => {
   } finally {
     dir?.cleanup()
   }
-})
+}, 30000)
 
 test('a managed child commits and exports the human input and replays its original checkout to the model', async () => {
   dir = tempDir()

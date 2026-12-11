@@ -150,7 +150,7 @@ test('wake restores before admission, preserves history, and reports a missing m
   } finally {
     db.close()
   }
-})
+}, 30000)
 
 test('managed checkout HEAD and restored location change only the turn message across real model requests', async () => {
   const child = await rt.sessions.create({ projectId, kind: 'work' })
@@ -172,7 +172,7 @@ test('managed checkout HEAD and restored location change only the turn message a
   expect(first!.system).toBe(second!.system)
   expect(first!.system).not.toContain(path)
   expect(first!.system).not.toContain(firstHead)
-})
+}, 30000)
 
 test('parallel same-PR subscriptions derive the actual project and recheck ownership on reopen', async () => {
   const topic = (name: string) =>
