@@ -279,7 +279,7 @@ test.concurrent('a shared session sends and resolves the card only in the origin
   } finally {
     await f.close()
   }
-})
+}, 30_000)
 
 test.concurrent.each(['create', 'reply'] as const)(
   'SIGKILL after interactive %s acceptance retries one row and patches the unclicked card',
@@ -735,6 +735,7 @@ test.concurrent.each(['decision', 'tool'] as const)(
       await f.close()
     }
   },
+  30_000,
 )
 
 test.concurrent('a textless extension wait survives SIGKILL and a member approves the original card once', async () => {

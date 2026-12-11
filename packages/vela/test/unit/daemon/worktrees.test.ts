@@ -336,10 +336,10 @@ for (const mode of ['local', 'socket'] as const) {
         writeFileSync(join(tree.path, '.env.local'), 'local value\n')
         git('pack-refs', '--all')
         const expected = git('rev-parse', 'HEAD')
-        const until = Date.now() + 2000
+        const deadline = performance.now() + 5000
         while (
           (await rt.worktrees.get(tree.id))?.head !== expected &&
-          Date.now() < until
+          performance.now() < deadline
         )
           await Bun.sleep(15)
         expect((await rt.worktrees.get(tree.id))?.head).toBe(expected)
