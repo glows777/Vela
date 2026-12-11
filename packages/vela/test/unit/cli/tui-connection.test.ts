@@ -10,6 +10,7 @@ import {
   fauxHang,
   fauxText,
 } from '../../../src/testing/core/faux.ts'
+import { createTestVela } from '../../../src/testing/core/test-vela.ts'
 
 const id = 'reconnect'
 const runtimes: LocalVelaRuntime[] = []
@@ -61,13 +62,9 @@ async function terminal(
 }
 
 test('a CLI refresh begun by run_finished reports the completed turn as idle', async () => {
-  const rt = createRuntime({
-    ephemeral: true,
-    defaultModel: createFauxModel({ responses: [fauxText('answer')] }),
-  })
-  runtimes.push(rt)
-  await rt.ready()
-  await rt.sessions.create({ id })
+  const t = createTestVela({ sessionId: id, responses: [fauxText('answer')] })
+  await t.ready()
+  const rt = t.runtime
   const client = new CliSessionClient(rt, id)
   const finished = Promise.withResolvers<boolean>()
   const off = rt.events.subscribe((event) => {
@@ -88,6 +85,7 @@ test('a CLI refresh begun by run_finished reports the completed turn as idle', a
   } finally {
     off()
     client.dispose()
+    await t.cleanup()
   }
 })
 
