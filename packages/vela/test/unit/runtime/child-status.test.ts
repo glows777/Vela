@@ -205,6 +205,43 @@ test('a hub keeps a human reply anchor when a child status joins the turn', asyn
   ])
 })
 
+test('a hub uses its active binding when a child group binding is disabled', async () => {
+  const { runtime, project, hubId } = projectRuntime(() => ({
+    status: 'completed',
+    replyText: 'Child result',
+  }))
+  const child = runtime.sessions.create({
+    kind: 'topic',
+    projectId: project.id,
+  })
+  runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'old-chat',
+    threadId: 'old-topic',
+    kind: 'group',
+    projectId: project.id,
+    sessionId: child.id,
+    enabled: false,
+  })
+  runtime.bindings.upsert({
+    channel: 'lark',
+    externalId: 'active-chat',
+    kind: 'group',
+    projectId: project.id,
+    sessionId: hubId,
+  })
+  runtime.submitPrompt({
+    sessionId: child.id,
+    source: 'session',
+    text: 'Check the release',
+  })
+  await runtime.waitForIdle()
+
+  expect(runtime.outbox.listBySession(hubId)).toEqual([
+    expect.objectContaining({ externalChatId: 'active-chat', threadId: null }),
+  ])
+})
+
 const wakeCases = [
   {
     name: 'an interactive user input',
@@ -219,11 +256,18 @@ const wakeCases = [
     wake: 0,
   },
   {
-    name: 'a passive channel input',
+    name: 'a completion with only passive input',
     status: 'completed',
     source: 'channel',
     passive: true,
-    wake: 1,
+    wake: null,
+  },
+  {
+    name: 'a failure with only passive input',
+    status: 'failed',
+    source: 'channel',
+    passive: true,
+    wake: null,
   },
   { name: 'waiting for a human', status: 'waiting_human', wake: 0 },
   { name: 'a stop', status: 'stopped', wake: 0 },

@@ -27,6 +27,7 @@ export function recordChildStatusNoteForHubInTx(
   ) {
     return
   }
+  if (inputs.length > 0 && inputs.every((item) => item.passive)) return
   const project = db.get<{ hub_session_id: string | null }>(
     'SELECT hub_session_id FROM projects WHERE id = ?',
     session.projectId,
@@ -54,8 +55,8 @@ export function recordChildStatusNoteForHubInTx(
   const groupRoute = wake
     ? db.get<{ channel: string; externalChatId: string }>(
         `SELECT channel, external_id AS externalChatId FROM channel_bindings
-         WHERE session_id = ? AND project_id = ? AND kind = 'group'
-         ORDER BY enabled DESC, created_at ASC, rowid ASC LIMIT 1`,
+         WHERE session_id = ? AND project_id = ? AND kind = 'group' AND enabled = 1
+         ORDER BY created_at ASC, rowid ASC LIMIT 1`,
         session.id,
         session.projectId,
       )

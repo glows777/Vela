@@ -158,7 +158,7 @@ A note is one hop after a person's input. At most three notes may follow it (`A 
 
 When a background topic run completes or fails, its status wakes the project hub within the three-hop handoff limit. The notification includes the child name and session ID, its status, the worktree branch when available, and up to 800 characters of its result or error. The hub can read more with `session_read` and post a brief update in the group timeline. It can call `skip_reply` to absorb the notification silently. Use `session_message({ target: 'hub', text })` during the run for coordination or early escalation. A message to the hub during the same run leaves the final status as a note for a future turn.
 
-Runs with a direct human input, runs waiting for a decision or stopped, and copies of notes between siblings also leave notes for a future hub turn. A completed child run that used `skip_reply` leaves no status note.
+Runs with a direct human input, runs waiting for a decision or stopped, and copies of notes between siblings also leave notes for a future hub turn. Runs with only passive inputs and completed runs that used `skip_reply` leave no status note.
 
 ### Searching older group messages
 
