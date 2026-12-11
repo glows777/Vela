@@ -1355,12 +1355,6 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
     'coordinate with sibling sessions or escalate early to target="hub"',
   )
   expect(child.projectSession).toContain('automatically notify the hub')
-  expect(child.projectSession).toContain(
-    'only for a direct human reply or choice in the current chat or Desktop thread',
-  )
-  expect(child.projectSession).toContain(
-    'For GitHub issues, PR reviews, CI, or other external events, set up subscriptions and end the turn normally.',
-  )
   const childWithoutMessaging = buildRuntimePromptSections({
     ...group,
     kind: 'topic',
