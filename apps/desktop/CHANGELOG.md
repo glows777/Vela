@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop takes on Vela's paper-and-ink look: mint marks where you are, vermilion only what needs you, evergreen text and primary actions, teal for Vela's voice. Home is one centred column under a halftone print of Vela, with a headline that counts what needs you and one card per question or approval (`Answer` / `Review`). The sidebar carries Vela's face and wordmark; message actions become hover icon buttons; buttons, selects, dialogs, the `⌘K` palette, the composer and Settings share rounder, quieter controls. The design rules are in `apps/desktop/design/app.md` §4.
+
 ## [0.12.1] - 2026-12-11
 
 ### Fixed

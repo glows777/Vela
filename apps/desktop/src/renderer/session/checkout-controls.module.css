@@ -1,16 +1,16 @@
 .badge {
   cursor: default;
   -webkit-app-region: no-drag;
-  background: transparent;
   font-family: inherit;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
   max-width: 100%;
-  padding: 1px 6px;
-  border: 1px solid var(--vela-line);
-  border-radius: 6px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--vela-fill-quiet);
   color: var(--vela-muted);
   font-size: 11px;
   white-space: nowrap;
@@ -52,19 +52,25 @@
   margin-top: 12px;
 }
 .pill {
-  min-height: 28px;
-  padding: 0 8px;
+  min-height: 25px;
+  padding: 0 9px;
   white-space: nowrap;
   color: var(--vela-muted);
   font: inherit;
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
   border-radius: 999px;
-  border: 1px solid var(--vela-line);
+  border: 0;
   background: transparent;
   transition: background 150ms cubic-bezier(0.32, 0.72, 0, 1);
 }
-.pill[aria-pressed="true"] {
-  background: var(--vela-sidebar-selected);
+.pill:hover {
+  background: var(--vela-fill-quiet);
   color: var(--vela-ink);
+}
+.pill[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--vela-teal) 14%, transparent);
+  color: var(--vela-teal);
 }
 @media (prefers-reduced-motion: reduce) {
   .pill {

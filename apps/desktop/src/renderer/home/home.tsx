@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import velaFaceUrl from '../../assets/vela-icon-180.png'
+import velaPortraitUrl from '../../assets/vela-rest.webp'
 import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
 import { workerChoice } from '../../shared/engine.ts'
 import { Composer } from '../components/composer.tsx'
@@ -18,7 +20,6 @@ import {
   QUICK_PICK,
   recentSessions,
   sessionProjectId,
-  shortHomePath,
   stateWord,
 } from '../format.ts'
 import {
@@ -30,6 +31,7 @@ import type { Snapshot } from '../store.ts'
 import { pinWorkspace, reportPageError, startSession } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
+import { HalftonePortrait } from './halftone-portrait.tsx'
 import styles from './home.module.css'
 
 function standaloneSessionLabel(
@@ -49,10 +51,24 @@ function standaloneSessionLabel(
   return `${workspaceDisplayName(cwd, workspacePreferences)} · Workspace`
 }
 
+const COUNT_WORDS = [
+  '',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+]
+
 function homeHeadline(projectCount: number, needsCount: number): string {
   if (projectCount === 0 && needsCount === 0) return 'Give Vela a task'
   if (needsCount === 0) return 'All clear'
-  return `${needsCount} ${needsCount === 1 ? 'needs' : 'need'} you`
+  if (needsCount === 1) return 'One thing needs you'
+  return `${COUNT_WORDS[needsCount] ?? needsCount} things need you`
 }
 
 function plural(count: number, word: string): string {
@@ -61,14 +77,23 @@ function plural(count: number, word: string): string {
 
 function homeSummary(snapshot: Snapshot, workspaceCount: number): string {
   const lark = snapshot.connections.lark
+  const running = Object.values(snapshot.sessions).filter(
+    (session) =>
+      !session.archived &&
+      (session.state === 'running' || session.state === 'queued'),
+  ).length
   return [
+    running > 0 ? `${plural(running, 'session')} running` : undefined,
     plural(snapshot.projects.length, 'project'),
-    plural(workspaceCount, 'workspace'),
-    lark ? `Lark ${lark.connected ? 'connected' : 'off'}` : undefined,
+    workspaceCount > 0 ? plural(workspaceCount, 'workspace') : undefined,
+    lark ? `Lark ${lark.connected ? 'on' : 'off'}` : undefined,
   ]
     .filter(Boolean)
     .join(' · ')
 }
+
+/** Vela's head from the resting portrait, hair down past the eyes. */
+const PORTRAIT_CROP = { x: 0.24, y: 0.33, width: 0.52, height: 0.31 }
 
 const WORKSPACE_PREFIX = 'ws:'
 const CHOOSE_FOLDER_PICK = '__choose_folder__'
@@ -185,6 +210,11 @@ export function Home({
       <div className={styles.scroll}>
         <div className={styles.column}>
           <header className={styles.hero}>
+            <HalftonePortrait
+              className={styles.portrait}
+              src={velaPortraitUrl}
+              crop={PORTRAIT_CROP}
+            />
             <h1 className={styles.heroTitle}>
               {homeHeadline(snapshot.projects.length, needs.length)}
             </h1>
@@ -192,6 +222,123 @@ export function Home({
               {homeSummary(snapshot, workspaces.length)}
             </p>
           </header>
+
+          <section className={styles.dock} aria-labelledby="start">
+            <div className={styles.dockInner}>
+              <h2 id="start" className={styles.visuallyHidden}>
+                Start a session
+              </h2>
+              <Composer
+                key={activePick}
+                label="Message Vela"
+                draftKey={`home:${activePick}`}
+                focusSignal={focusSignal}
+                hint={
+                  project?.channel === 'lark'
+                    ? larkStartHint(projectName(project))
+                    : undefined
+                }
+                slashCommands={slashCommands}
+                onSlashCommand={(rawText) =>
+                  executeDesktopSlashCommand({
+                    rawText,
+                    isLark: isLarkTarget,
+                    modelTriggerRef,
+                    thinkingTriggerRef,
+                    onOpenPalette,
+                    onOpenModelsSettings,
+                    onOpenLarkSettings,
+                    onSetPendingModel: draft.setModel,
+                    onSetPendingThinking: draft.setThinking,
+                  })
+                }
+                renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+                  <ComposerControls
+                    onAttachFiles={pickFiles}
+                    slashOpen={slashOpen}
+                    onToggleSlash={toggleSlash}
+                    engine={draft.value}
+                    sessionId={
+                      project?.channel === 'lark'
+                        ? project.sessionId
+                        : project?.hubSessionId
+                    }
+                    onEngineChange={draft.set}
+                    environment={project?.location?.environment}
+                    modelTriggerRef={modelTriggerRef}
+                    thinkingTriggerRef={thinkingTriggerRef}
+                  />
+                )}
+                onSend={(text, attachments) =>
+                  startSession(
+                    project ??
+                      (pickedWorkspaceCwd
+                        ? { workspaceCwd: pickedWorkspaceCwd }
+                        : 'quick'),
+                    text,
+                    (createdSessionId) => {
+                      if (project) onOpenProject(project.id, createdSessionId)
+                      else if (pickedWorkspaceCwd && onOpenWorkspace) {
+                        onOpenWorkspace(pickedWorkspaceCwd, createdSessionId)
+                      } else onOpenQuick(createdSessionId)
+                    },
+                    {
+                      attachments,
+                      ...draft.choice,
+                    },
+                  )
+                }
+              >
+                <Select
+                  compact
+                  label="Project"
+                  value={activePick}
+                  options={[
+                    { value: QUICK_PICK, label: 'Quick chat' },
+                    ...snapshot.projects.map((item) => ({
+                      value: item.id,
+                      label: `${projectName(item)} · ${projectTag(item)}`,
+                    })),
+                    ...workspaces.map((ws) => ({
+                      value: `${WORKSPACE_PREFIX}${ws.cwd}`,
+                      label: `${ws.name} · Workspace`,
+                    })),
+                    ...(pickedWorkspaceCwd && !pickedWorkspace
+                      ? [
+                          {
+                            value: `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`,
+                            label: `${workspaceDisplayName(pickedWorkspaceCwd, snapshot.settings?.workspacePreferences)} · Workspace`,
+                          },
+                        ]
+                      : []),
+                    { value: CHOOSE_FOLDER_PICK, label: 'Choose folder…' },
+                  ]}
+                  triggerRef={picker}
+                  onChange={(next) => {
+                    if (next === CHOOSE_FOLDER_PICK) {
+                      void vela
+                        .chooseFolder()
+                        .then(async (folder) => {
+                          if (!folder) return
+                          const canonical = await pinWorkspace(folder)
+                          const nextKey = `${WORKSPACE_PREFIX}${canonical}`
+                          focusPicker.current = nextKey
+                          setPicked(nextKey)
+                        })
+                        .catch((cause) => reportPageError('home', cause))
+                      return
+                    }
+                    if (next === activePick) return
+                    focusPicker.current = next
+                    setPicked(next)
+                  }}
+                />
+              </Composer>
+              {snapshot.error ? (
+                <PageError message={snapshot.error} className={styles.error} />
+              ) : null}
+            </div>
+          </section>
 
           <section className={styles.section} aria-labelledby="needs-you">
             <div className={styles.sectionBar}>
@@ -205,7 +352,7 @@ export function Home({
             {needs.length === 0 ? (
               <p className={styles.emptyLine}>Nothing needs you right now.</p>
             ) : (
-              <ul className={styles.group}>
+              <ul className={styles.needs}>
                 {needs.map((session) => {
                   const owner = projectOf(snapshot, session)
                   return (
@@ -220,44 +367,45 @@ export function Home({
                           )
                         }
                       >
-                        <span
-                          className={[styles.dot, styles.dotWaiting].join(' ')}
-                          aria-hidden="true"
+                        <img
+                          className={styles.face}
+                          src={velaFaceUrl}
+                          alt=""
+                          draggable={false}
                         />
                         <span className={styles.what}>
                           <span className={styles.attentionTitle}>
-                            {session.isHub
-                              ? 'Main session'
-                              : session.task || 'New session'}
-                            <span className={styles.attentionMeta}>
-                              {[
-                                session.pendingApproval?.kind ===
-                                'tool_approval'
-                                  ? `Approval · ${session.pendingApproval.toolName}`
-                                  : session.pendingApproval?.kind === 'question'
-                                    ? 'Question for you'
-                                    : 'Waiting for you',
-                                owner
-                                  ? projectName(owner)
-                                  : standaloneSessionLabel(
-                                      session,
-                                      snapshot.settings?.pinnedWorkspaces ?? [],
-                                      snapshot.settings?.workspacePreferences,
-                                      snapshot.settings?.homeDir,
-                                    ),
-                                owner ? projectTag(owner) : undefined,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </span>
-                          </span>
-                          <span className={styles.question}>
                             {session.pendingApproval?.question ||
                               session.pendingApproval?.summary ||
-                              session.waitingReason}
+                              session.waitingReason ||
+                              'Vela is waiting for you'}
+                          </span>
+                          <span className={styles.attentionMeta}>
+                            {[
+                              session.isHub
+                                ? 'Main session'
+                                : session.task || 'New session',
+                              owner
+                                ? `${projectName(owner)} · ${projectTag(owner)}`
+                                : standaloneSessionLabel(
+                                    session,
+                                    snapshot.settings?.pinnedWorkspaces ?? [],
+                                    snapshot.settings?.workspacePreferences,
+                                    snapshot.settings?.homeDir,
+                                  ),
+                              session.pendingApproval?.kind === 'tool_approval'
+                                ? `Approval for ${session.pendingApproval.toolName}`
+                                : session.pendingApproval?.kind === 'question'
+                                  ? 'Question for you'
+                                  : 'Waiting for you',
+                            ].join(' · ')}
                           </span>
                         </span>
-                        <span className={styles.go}>Review</span>
+                        <span className={styles.go}>
+                          {session.pendingApproval?.kind === 'question'
+                            ? 'Answer'
+                            : 'Review'}
+                        </span>
                       </button>
                     </li>
                   )
@@ -332,147 +480,6 @@ export function Home({
           </section>
         </div>
       </div>
-
-      <section className={styles.dock} aria-labelledby="start">
-        <div className={styles.dockInner}>
-          <h2 id="start" className={styles.visuallyHidden}>
-            Start a session
-          </h2>
-          <Composer
-            key={activePick}
-            label="Message Vela"
-            draftKey={`home:${activePick}`}
-            focusSignal={focusSignal}
-            hint={
-              project ? (
-                project.channel === 'lark' ? (
-                  larkStartHint(projectName(project))
-                ) : (
-                  <>
-                    Runs in{' '}
-                    <code>
-                      {shortHomePath(project.cwd, snapshot.settings?.homeDir)}
-                    </code>{' '}
-                    on this computer.
-                  </>
-                )
-              ) : pickedWorkspaceCwd ? (
-                <>
-                  Runs in{' '}
-                  <code>
-                    {shortHomePath(
-                      pickedWorkspaceCwd,
-                      snapshot.settings?.homeDir,
-                    )}
-                  </code>{' '}
-                  on this computer.
-                </>
-              ) : (
-                'Starts a quick chat without linking a folder.'
-              )
-            }
-            slashCommands={slashCommands}
-            onSlashCommand={(rawText) =>
-              executeDesktopSlashCommand({
-                rawText,
-                isLark: isLarkTarget,
-                modelTriggerRef,
-                thinkingTriggerRef,
-                onOpenPalette,
-                onOpenModelsSettings,
-                onOpenLarkSettings,
-                onSetPendingModel: draft.setModel,
-                onSetPendingThinking: draft.setThinking,
-              })
-            }
-            renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
-              <ComposerControls
-                onAttachFiles={pickFiles}
-                slashOpen={slashOpen}
-                onToggleSlash={toggleSlash}
-                engine={draft.value}
-                sessionId={
-                  project?.channel === 'lark'
-                    ? project.sessionId
-                    : project?.hubSessionId
-                }
-                onEngineChange={draft.set}
-                environment={project?.location?.environment}
-                modelTriggerRef={modelTriggerRef}
-                thinkingTriggerRef={thinkingTriggerRef}
-              />
-            )}
-            onSend={(text, attachments) =>
-              startSession(
-                project ??
-                  (pickedWorkspaceCwd
-                    ? { workspaceCwd: pickedWorkspaceCwd }
-                    : 'quick'),
-                text,
-                (createdSessionId) => {
-                  if (project) onOpenProject(project.id, createdSessionId)
-                  else if (pickedWorkspaceCwd && onOpenWorkspace) {
-                    onOpenWorkspace(pickedWorkspaceCwd, createdSessionId)
-                  } else onOpenQuick(createdSessionId)
-                },
-                {
-                  attachments,
-                  ...draft.choice,
-                },
-              )
-            }
-          >
-            <Select
-              compact
-              dropUp
-              label="Project"
-              value={activePick}
-              options={[
-                { value: QUICK_PICK, label: 'Quick chat' },
-                ...snapshot.projects.map((item) => ({
-                  value: item.id,
-                  label: `${projectName(item)} · ${projectTag(item)}`,
-                })),
-                ...workspaces.map((ws) => ({
-                  value: `${WORKSPACE_PREFIX}${ws.cwd}`,
-                  label: `${ws.name} · Workspace`,
-                })),
-                ...(pickedWorkspaceCwd && !pickedWorkspace
-                  ? [
-                      {
-                        value: `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`,
-                        label: `${workspaceDisplayName(pickedWorkspaceCwd, snapshot.settings?.workspacePreferences)} · Workspace`,
-                      },
-                    ]
-                  : []),
-                { value: CHOOSE_FOLDER_PICK, label: 'Choose folder…' },
-              ]}
-              triggerRef={picker}
-              onChange={(next) => {
-                if (next === CHOOSE_FOLDER_PICK) {
-                  void vela
-                    .chooseFolder()
-                    .then(async (folder) => {
-                      if (!folder) return
-                      const canonical = await pinWorkspace(folder)
-                      const nextKey = `${WORKSPACE_PREFIX}${canonical}`
-                      focusPicker.current = nextKey
-                      setPicked(nextKey)
-                    })
-                    .catch((cause) => reportPageError('home', cause))
-                  return
-                }
-                if (next === activePick) return
-                focusPicker.current = next
-                setPicked(next)
-              }}
-            />
-          </Composer>
-          {snapshot.error ? (
-            <PageError message={snapshot.error} className={styles.error} />
-          ) : null}
-        </div>
-      </section>
     </div>
   )
 }

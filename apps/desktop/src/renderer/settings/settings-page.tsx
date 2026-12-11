@@ -1,3 +1,12 @@
+import {
+  Box,
+  Info,
+  type LucideIcon,
+  MessagesSquare,
+  ScrollText,
+  Settings,
+  Sparkles,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
 import { About } from './about.tsx'
@@ -16,16 +25,16 @@ export type SettingsSection =
   | 'logs'
   | 'about'
 
-const SECTIONS: { id: SettingsSection; label: string }[] = [
-  { id: 'general', label: 'General' },
-  { id: 'models', label: 'Models' },
-  { id: 'lark', label: 'Lark' },
-  { id: 'environments', label: 'Environments' },
-  { id: 'logs', label: 'Logs & Data' },
-  { id: 'about', label: 'About' },
+const SECTIONS: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
+  { id: 'general', label: 'General', icon: Settings },
+  { id: 'models', label: 'Models', icon: Sparkles },
+  { id: 'lark', label: 'Lark', icon: MessagesSquare },
+  { id: 'environments', label: 'Environments', icon: Box },
+  { id: 'logs', label: 'Logs & Data', icon: ScrollText },
+  { id: 'about', label: 'About', icon: Info },
 ]
 
-/** Settings: one left nav with warm v10 sections including Environments and Logs & Data. */
+/** Settings: a section list beside the selected pane. */
 export function SettingsPage({
   settings,
   requestedSection,
@@ -57,6 +66,9 @@ export function SettingsPage({
                 aria-current={section === item.id ? 'page' : undefined}
                 onClick={() => setSection(item.id)}
               >
+                <span className={styles.navIcon} aria-hidden="true">
+                  <item.icon size={15} />
+                </span>
                 {item.label}
               </button>
             ))}

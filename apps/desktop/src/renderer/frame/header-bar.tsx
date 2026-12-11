@@ -102,69 +102,66 @@ export function HeaderBar({
           <PanelLeft size={15} aria-hidden="true" />
         </button>
       ) : null}
-      {!project && workspaceSwitcher && sidebarCollapsed ? (
-        <div className={styles.switcher} title={fullDetail}>
-          <Select
-            compact
-            hideDot
-            className={styles.titleSelect}
-            label="Workspace directory"
-            displayLabel={heading}
-            value={workspaceSwitcher.activeCwd ?? QUICK_OPTION}
-            options={[
-              ...(workspaceSwitcher.hideQuickOption
-                ? []
-                : [{ value: QUICK_OPTION, label: 'Quick chat (no folder)' }]),
-              ...workspaceSwitcher.workspaces.map((ws) => ({
-                value: ws.cwd,
-                label: `${ws.name} · ${shortHomePath(ws.cwd, homeDir)}`,
-              })),
-              { value: ADD_WORKSPACE_OPTION, label: 'Add workspace…' },
-            ]}
-            onChange={(value) => {
-              if (value === ADD_WORKSPACE_OPTION) {
-                workspaceSwitcher.onAddWorkspace()
-                return
-              }
-              if (value === QUICK_OPTION) {
-                workspaceSwitcher.onSelectWorkspace(undefined, true)
-                return
-              }
-              workspaceSwitcher.onSelectWorkspace(value)
-            }}
-          />
-        </div>
-      ) : (
-        <h2 className={styles.title} title={fullDetail}>
-          {heading}
-        </h2>
-      )}
-      {project ? (
-        <>
-          {project.channel === 'local' || fullViewTitle ? (
-            <span className={styles.breadcrumb}>
-              · {fullViewTitle ?? 'Main session'}
-            </span>
-          ) : null}
-          <span
-            className={[
-              styles.tag,
-              project.channel === 'lark' ? styles.tagLark : styles.tagLocal,
-            ].join(' ')}
-          >
-            {projectTag(project)}
-          </span>
-          {detail ? (
+      <div className={styles.titles}>
+        {!project && workspaceSwitcher && sidebarCollapsed ? (
+          <div className={styles.switcher} title={fullDetail}>
+            <Select
+              compact
+              hideDot
+              className={styles.titleSelect}
+              label="Workspace directory"
+              displayLabel={heading}
+              value={workspaceSwitcher.activeCwd ?? QUICK_OPTION}
+              options={[
+                ...(workspaceSwitcher.hideQuickOption
+                  ? []
+                  : [{ value: QUICK_OPTION, label: 'Quick chat (no folder)' }]),
+                ...workspaceSwitcher.workspaces.map((ws) => ({
+                  value: ws.cwd,
+                  label: `${ws.name} · ${shortHomePath(ws.cwd, homeDir)}`,
+                })),
+                { value: ADD_WORKSPACE_OPTION, label: 'Add workspace…' },
+              ]}
+              onChange={(value) => {
+                if (value === ADD_WORKSPACE_OPTION) {
+                  workspaceSwitcher.onAddWorkspace()
+                  return
+                }
+                if (value === QUICK_OPTION) {
+                  workspaceSwitcher.onSelectWorkspace(undefined, true)
+                  return
+                }
+                workspaceSwitcher.onSelectWorkspace(value)
+              }}
+            />
+          </div>
+        ) : (
+          <h2 className={styles.title} title={fullDetail}>
+            {heading}
+          </h2>
+        )}
+        {project ? (
+          <div className={styles.subtitle}>
+            {project.channel === 'local' || fullViewTitle ? (
+              <span className={styles.breadcrumb}>
+                {fullViewTitle ?? 'Main session'}
+              </span>
+            ) : null}
+            <span className={styles.tag}>{projectTag(project)}</span>
+            {detail ? (
+              <span className={styles.path} title={fullDetail}>
+                {detail}
+              </span>
+            ) : null}
+          </div>
+        ) : detail ? (
+          <div className={styles.subtitle}>
             <span className={styles.path} title={fullDetail}>
               {detail}
             </span>
-          ) : null}
-        </>
-      ) : detail ? (
-        <span className={styles.path} title={fullDetail}>
-          {detail}
-        </span>
-      ) : null}
+          </div>
+        ) : null}
+      </div>
       <div className={styles.right}>
         {waiting ? (
           <p className={styles.waiting}>
@@ -172,73 +169,75 @@ export function HeaderBar({
             Waiting for you
           </p>
         ) : null}
-        {workspaceSwitcher?.activeCwd &&
-        workspaceSwitcher.onOpenWorkspaceSettings ? (
-          <button
-            type="button"
-            className={styles.toggle}
-            aria-label="Workspace Settings"
-            title="Workspace Settings"
-            onClick={() =>
-              workspaceSwitcher.onOpenWorkspaceSettings?.(
-                workspaceSwitcher.activeCwd!,
-              )
-            }
-          >
-            <Settings size={15} aria-hidden="true" />
-          </button>
-        ) : null}
-        {project && onOpenProjectSettings ? (
-          <button
-            type="button"
-            className={styles.toggle}
-            aria-label="Project Settings"
-            title="Project Settings"
-            onClick={() => onOpenProjectSettings(project.id)}
-          >
-            <Settings size={15} aria-hidden="true" />
-          </button>
-        ) : null}
-        {onToggleInspector ? (
-          <button
-            type="button"
-            className={styles.toggle}
-            aria-label="Toggle Inspector"
-            title={`Inspector (${isMac ? '⌘I' : 'Ctrl+I'})`}
-            aria-pressed={inspectorOpen}
-            onClick={onToggleInspector}
-          >
-            <Info size={15} aria-hidden="true" />
-          </button>
-        ) : null}
-        {onTogglePanel ? (
-          <button
-            type="button"
-            className={styles.toggle}
-            aria-label={
-              panelKind === 'threads'
-                ? panelOpen
-                  ? 'Hide threads'
-                  : 'Show threads'
-                : panelOpen
-                  ? 'Hide sessions'
-                  : 'Show sessions'
-            }
-            title={`${
-              panelKind === 'threads'
-                ? panelOpen
-                  ? 'Hide threads'
-                  : 'Show threads'
-                : panelOpen
-                  ? 'Hide sessions'
-                  : 'Show sessions'
-            } (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`}
-            aria-pressed={panelOpen}
-            onClick={onTogglePanel}
-          >
-            <PanelRight size={15} aria-hidden="true" />
-          </button>
-        ) : null}
+        <div className={styles.group}>
+          {workspaceSwitcher?.activeCwd &&
+          workspaceSwitcher.onOpenWorkspaceSettings ? (
+            <button
+              type="button"
+              className={styles.toggle}
+              aria-label="Workspace Settings"
+              title="Workspace Settings"
+              onClick={() =>
+                workspaceSwitcher.onOpenWorkspaceSettings?.(
+                  workspaceSwitcher.activeCwd!,
+                )
+              }
+            >
+              <Settings size={15} aria-hidden="true" />
+            </button>
+          ) : null}
+          {project && onOpenProjectSettings ? (
+            <button
+              type="button"
+              className={styles.toggle}
+              aria-label="Project Settings"
+              title="Project Settings"
+              onClick={() => onOpenProjectSettings(project.id)}
+            >
+              <Settings size={15} aria-hidden="true" />
+            </button>
+          ) : null}
+          {onToggleInspector ? (
+            <button
+              type="button"
+              className={styles.toggle}
+              aria-label="Toggle Inspector"
+              title={`Inspector (${isMac ? '⌘I' : 'Ctrl+I'})`}
+              aria-pressed={inspectorOpen}
+              onClick={onToggleInspector}
+            >
+              <Info size={15} aria-hidden="true" />
+            </button>
+          ) : null}
+          {onTogglePanel ? (
+            <button
+              type="button"
+              className={styles.toggle}
+              aria-label={
+                panelKind === 'threads'
+                  ? panelOpen
+                    ? 'Hide threads'
+                    : 'Show threads'
+                  : panelOpen
+                    ? 'Hide sessions'
+                    : 'Show sessions'
+              }
+              title={`${
+                panelKind === 'threads'
+                  ? panelOpen
+                    ? 'Hide threads'
+                    : 'Show threads'
+                  : panelOpen
+                    ? 'Hide sessions'
+                    : 'Show sessions'
+              } (${isMac ? '⇧⌘I' : 'Ctrl+Shift+I'})`}
+              aria-pressed={panelOpen}
+              onClick={onTogglePanel}
+            >
+              <PanelRight size={15} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       </div>
     </header>
   )

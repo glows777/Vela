@@ -36,6 +36,10 @@
     {
       "path": "src/assets/icon.ico",
       "source": "Derived from https://github.com/glows777/vela-website/blob/1996214dd255652ebec5a97b24071e0c3fdad55a/public/assets/vela-hero.webp (multi-size Windows ICO)"
+    },
+    {
+      "path": "src/assets/vela-rest.webp",
+      "source": "https://github.com/glows777/vela-website/blob/4094fa02b4c1d00bda9c7f4ad6652981a5f88c74/public/assets/vela-rest.webp"
     }
   ]
 }

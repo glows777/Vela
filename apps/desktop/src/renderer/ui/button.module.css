@@ -5,9 +5,9 @@
   justify-content: center;
   gap: var(--vela-space-2);
   min-height: var(--vela-control-xs);
-  padding: 0 12px;
+  padding: 0 14px;
   border: 1px solid transparent;
-  border-radius: var(--vela-radius-md);
+  border-radius: var(--vela-radius-pill);
   background: transparent;
   color: var(--vela-ink);
   font: inherit;
@@ -44,12 +44,20 @@
   opacity: 0;
 }
 
-/* Push buttons follow AppKit: no hover change, a darker face while pressed. */
+/* Push buttons follow AppKit on macOS 26: capsules, no hover change, a darker face while pressed. */
 .primary {
   border-color: var(--vela-button);
   background: var(--vela-button);
   color: var(--vela-on-button);
-  box-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.primary:disabled {
+  border-color: transparent;
+  background: var(--vela-fill-quiet);
+  color: var(--vela-subtle);
+  box-shadow: none;
+  opacity: 1;
 }
 
 .primary:active:not(:disabled) {
@@ -59,15 +67,12 @@
 
 .secondary {
   border-color: transparent;
-  background: var(--vela-white);
+  background: var(--vela-fill-quiet);
   color: var(--vela-ink);
-  box-shadow:
-    0 0 0 0.5px var(--vela-glass-edge),
-    0 1px 1.5px rgba(0, 0, 0, 0.08);
 }
 
 .secondary:active:not(:disabled) {
-  background: var(--vela-surface-subtle);
+  background: var(--vela-surface-active);
 }
 
 .ghost {
@@ -87,11 +92,8 @@
 
 .danger {
   border-color: transparent;
-  background: var(--vela-white);
+  background: var(--vela-fill-quiet);
   color: var(--vela-accent-ink);
-  box-shadow:
-    0 0 0 0.5px var(--vela-glass-edge),
-    0 1px 1.5px rgba(0, 0, 0, 0.08);
 }
 
 .danger:active:not(:disabled) {
@@ -100,8 +102,7 @@
 
 .sm {
   min-height: 24px;
-  padding: 0 10px;
-  border-radius: var(--vela-radius-control);
+  padding: 0 11px;
   font-size: var(--vela-text-xs);
 }
 
@@ -111,8 +112,7 @@
 
 .lg {
   min-height: var(--vela-control-sm);
-  padding: 0 16px;
-  border-radius: var(--vela-radius-inner);
+  padding: 0 18px;
   font-size: var(--vela-text-sm);
 }
 

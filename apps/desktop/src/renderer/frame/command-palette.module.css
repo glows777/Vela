@@ -10,17 +10,14 @@
   top: 96px;
   left: 50%;
   z-index: 96;
-  width: 560px;
+  width: 600px;
   max-width: calc(100vw - 32px);
   overflow: hidden;
-  border-radius: 16px;
+  border-radius: 20px;
   background: var(--vela-popover-bg);
-  backdrop-filter: blur(30px) saturate(1.6);
+  backdrop-filter: blur(36px) saturate(1.8);
   color: var(--vela-ink);
-  box-shadow:
-    0 0 0 0.5px var(--vela-glass-edge),
-    0 24px 60px -12px rgba(10, 34, 36, 0.28),
-    0 6px 16px rgba(10, 34, 36, 0.08);
+  box-shadow: var(--vela-dialog-shadow);
   translate: -50% 0;
   transform-origin: 50% 0;
   animation: vela-palette-in 180ms var(--vela-ease-standard);
@@ -46,8 +43,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 48px;
-  padding: 0 16px;
+  height: 52px;
+  padding: 0 18px;
   border-bottom: 0.5px solid var(--vela-hairline);
 }
 
@@ -64,7 +61,8 @@
   border: 0;
   background: transparent;
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
+  font-size: 17px;
+  letter-spacing: -0.01em;
 }
 
 .input::placeholder {
@@ -78,12 +76,12 @@
 
 .esc {
   flex: none;
-  padding: 2px 6px;
-  border: 1px solid var(--vela-line);
-  border-radius: 5px;
-  color: var(--vela-subtle);
-  font-family: var(--vela-family-mono);
-  font-size: 10.5px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-fill-quiet);
+  color: var(--vela-muted);
+  font-size: 11px;
 }
 
 .list {
@@ -93,9 +91,9 @@
 }
 
 .groupLabel {
-  margin: 6px 10px 3px;
+  margin: 8px 10px 3px;
   color: var(--vela-subtle);
-  font-size: var(--vela-text-xs);
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -105,9 +103,10 @@
   justify-content: space-between;
   gap: 10px;
   width: 100%;
-  padding: 7px 10px;
+  min-height: 32px;
+  padding: 5px 10px;
   border: 0;
-  border-radius: var(--vela-radius-control);
+  border-radius: var(--vela-radius-md);
   background: transparent;
   color: var(--vela-ink);
   font-size: var(--vela-text-sm);
@@ -116,9 +115,15 @@
   transition: background-color 80ms var(--vela-ease-standard);
 }
 
-.item:hover,
-.active {
-  background: var(--vela-sidebar-selected);
+.item:hover {
+  background: var(--vela-fill-quiet);
+}
+
+/* The keyboard selection takes the mint selection used across the app. */
+.active,
+.active:hover {
+  background: var(--vela-nav-selected);
+  color: var(--vela-on-nav-selected);
 }
 
 .itemLeft {
@@ -179,12 +184,9 @@
 }
 
 .shortcut {
-  padding: 1px 5px;
-  border: 1px solid var(--vela-line);
-  border-radius: 4px;
   color: var(--vela-subtle);
-  font-family: var(--vela-family-mono);
-  font-size: 10.5px;
+  font-size: 12px;
+  letter-spacing: 0.04em;
 }
 
 .empty {
@@ -213,4 +215,13 @@
   gap: 12px;
   padding: 4px 12px;
   font-size: var(--vela-text-sm);
+}
+
+.active :is(.itemIcon, .itemDetail, .shortcut) {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.active .dotIdle {
+  background: transparent;
 }
