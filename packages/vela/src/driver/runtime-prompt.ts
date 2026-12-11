@@ -68,7 +68,10 @@ export function buildRuntimePromptSections(options: {
       ]
       if (has('wait_for_input')) {
         parts.push(
-          'When you need a decision from the user, call wait_for_input with the question and include options when there are meaningful choices. Ask one clear question in your reply and end the run.',
+          'Use wait_for_input only for a direct human reply or choice in the current chat or Desktop thread. Ask one clear question, include options when useful, and end the turn.',
+          'For GitHub issues, PR reviews, CI, or other external events, ' +
+            (has('subscriptions') ? 'set up subscriptions and ' : '') +
+            'end the turn normally.',
         )
       }
       const inspectTools = ['session_list', 'session_read'].filter(has)
