@@ -26,6 +26,7 @@ export function createDriverCatalog(
   models: ModelRegistry,
   createChild: CreateChildSession,
   logger: VelaLogger,
+  workspaces: import('./runtime/worktrees/fork.ts').ForkWorkspaces,
 ) {
   let discovered = discoverDrivers(settings, hostEnv)
   let generation = 0
@@ -37,7 +38,7 @@ export function createDriverCatalog(
         id,
         engine,
         (channel) => ({ launch: discovered.launch(id, channel), generation }),
-        createChild,
+        workspaces,
         logger,
         bridge.open,
       )

@@ -241,6 +241,11 @@ export type {
   ProjectUsage,
 } from './runtime-sdk-types.ts'
 export type {
+  BranchEntrySummary,
+  ForkCheckout,
+  SessionBranchInfo,
+} from './shared/branching.ts'
+export type {
   DriverInfo,
   DriverModelOptions,
 } from './shared/external-drivers.ts'

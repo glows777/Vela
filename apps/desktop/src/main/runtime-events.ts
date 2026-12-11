@@ -598,6 +598,18 @@ export function mapLocalRuntimeEvent(
       })
       return events
     }
+    case 'branch_changed':
+      return [
+        {
+          type: 'local',
+          channel: 'local',
+          value: {
+            ...base,
+            type: 'branch_changed',
+            data: { navigation: event.navigation },
+          },
+        },
+      ]
     case 'session_reset':
       return [
         {

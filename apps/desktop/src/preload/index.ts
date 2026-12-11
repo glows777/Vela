@@ -11,6 +11,10 @@ const ask = <T>(request: Request) =>
   ipcRenderer.invoke(REQUEST, request) as Promise<T>
 
 const api: DesktopBridge = {
+  branchInfo: (sessionId) => ask({ method: 'branchInfo', sessionId }),
+  forkPreview: (sessionId) => ask({ method: 'forkPreview', sessionId }),
+  branchAction: (sessionId, action) =>
+    ask({ method: 'branchAction', sessionId, action }),
   channels: () => ask({ method: 'channels' }),
   settings: () => ask({ method: 'settings' }),
   saveModel: (input) => ask({ method: 'saveModel', input }),

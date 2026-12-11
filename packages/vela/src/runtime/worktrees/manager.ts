@@ -24,6 +24,7 @@ import type { WorktreeStatus } from './types.ts'
 import { WorktreeWatches } from './watch.ts'
 
 interface CreateOptions {
+  forkBase?: { baseRef: string; commit: string }
   standalone?: boolean
   restore?: {
     id: string
@@ -189,9 +190,11 @@ export class WorktreeManager {
         `Worktree branch ${requested} ${existing ? 'was recreated outside Vela' : 'is missing'}`,
       )
     const baseRef = options.baseRef ?? settings.baseRef ?? 'origin/main'
-    const base = existing
-      ? { baseRef, commit: undefined, notice: undefined }
-      : await this.bases.resolve(env, environment, repoRoot, baseRef)
+    const base = options.forkBase
+      ? { ...options.forkBase, notice: undefined }
+      : existing
+        ? { baseRef, commit: undefined, notice: undefined }
+        : await this.bases.resolve(env, environment, repoRoot, baseRef)
     // Fetches may overlap. Git mutations share the repo config and admin directory.
     const key = JSON.stringify([environment, repoRoot])
     const previous = this.writers.get(key) ?? Promise.resolve()

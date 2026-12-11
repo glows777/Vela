@@ -64,7 +64,11 @@ Like pi, a session is a tree: moving back to an earlier entry does not erase the
 - **Summarize the branch I leave** (or **with a focus**): the same, after summarizing the part of the current branch the move leaves (below the shared entry) with the [summary](#summary) model call. The summary is attached where you move and the model sees it as `[Summary of the conversation branch you left]`, so what was tried there is not lost.
 - **Set a label**: bookmark the entry; an empty label clears it.
 
-`/fork` lists every user message of the session; the new session holds the branch up to just before the one you pick, and its text goes into the editor. `/clone` copies the current branch. Both switch to the new session (with a new id) and record the original as its `parentSession`; the original is kept as it was. `--fork <id>` does the same before interactive (or print) mode starts, copying a saved session.
+In Desktop, **Edit & resend** opens a separate draft at a saved Vela user message. Send creates an alternative. Cancel restores the original tip when it is still safe to do so. The ordinary composer keeps its text and attachments. Use the arrows beside a message to revisit a sibling, or open **Inspector → Branch Tree** (`/tree`) to select and bookmark entries. Search follows the active branch. Branch actions require an idle Local session.
+
+A managed fork or clone starts in its own worktree at the source checkout’s current commit. Uncommitted changes stay in the source. A plain session keeps its working directory. Pi offers forks before verified native user entries. ACP offers the current tip only when the adapter advertises fork, and earlier points only at recorded forkable cursors. An unavailable native boundary or failed adapter request leaves the source available.
+
+For Vela, `/fork` lists every user message of the session; the new session holds the branch up to just before the one you pick, and its text goes into the editor. `/clone` copies the current branch. Both require an idle source. Resolve pending human decisions before forking, including when the chosen message predates the decision. Both switch to the new session (with a new id) and record the original as its `parentSession`; the original is kept as it was. `--fork <id>` does the same before interactive (or print) mode starts, copying a saved session.
 
 Moving in the tree only changes what the model sees. Files the abandoned branch changed and commands it ran are not undone (pi doesn't either), and its tool calls stay in the session's tool call history.
 

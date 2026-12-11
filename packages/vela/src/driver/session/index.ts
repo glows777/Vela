@@ -44,7 +44,11 @@ import type {
   SessionState,
   SessionStoreOptions,
 } from './options.ts'
-import { insertClonedToolCalls, prepareSeedBranch } from './seed-clone.ts'
+import {
+  insertClonedToolCalls,
+  prepareSeedBranch,
+  type SeedOptions,
+} from './seed-clone.ts'
 import {
   captureStoreSnapshot,
   restoreStoreSnapshot,
@@ -53,11 +57,7 @@ import {
 
 export type { LoadedSessionContext, SessionState, SessionStoreOptions }
 
-/**
- * One session's durable SQLite store (`vela.db`: `sessions`, `vela_messages`, `usage_records`).
- * Like pi, nothing is written to `vela.db` until the session has conversation content (or an
- * explicit location relocation / archive operation).
- */
+/** Durable SQLite store. Conversation content or an explicit location/archive action starts persistence. */
 export class SessionStore {
   readonly db: VelaDatabase
   readonly blobs: BlobStore
@@ -409,11 +409,7 @@ export class SessionStore {
     branch: SessionEntry[],
     parent: { id: string; store: SessionStore; location?: ExecutionLocation },
     resolveEnv: () => Promise<ExecutionEnv>,
-    spillOptions: {
-      parentSpillDir?: string
-      spillDir?: string
-      resolveSourceEnv?: (location?: ExecutionLocation) => Promise<ExecutionEnv>
-    } = {},
+    spillOptions: SeedOptions = {},
   ): Promise<void> {
     if (this.started)
       throw new Error('Only a new session can be seeded from another branch')
@@ -425,12 +421,10 @@ export class SessionStore {
       targetId: this.sessionId,
       targetBlobs: this.blobs,
       resolveEnv,
-      resolveSourceEnv: spillOptions.resolveSourceEnv,
+      ...spillOptions,
       parentLocation: parent.location,
       targetLocation: this.location,
       entryLocations: parent.store.entryLocations,
-      parentSpillDir: spillOptions.parentSpillDir,
-      spillDir: spillOptions.spillDir,
     })
     this.parentSessionId = parent.id
     this.discovered = [...parent.store.discovered]
@@ -443,15 +437,20 @@ export class SessionStore {
       if (t !== undefined) this.entryThinking.set(entry.id, t)
       if (l !== undefined) this.entryLocations.set(entry.id, l)
     }
-    if (prepared.entries.some(startsConversationEntry)) {
-      this.runInTransaction(() => {
-        this.insertSessionAndBufferedEntries(prepared.messageUsage)
-        this.blobs.bindSession(prepared.blobIds, this.sessionId)
-        insertClonedToolCalls(this.db, this.sessionId, this.modelName, prepared)
-      })
-    } else if (prepared.blobIds.length) {
+    if (
+      !spillOptions.publish &&
+      !prepared.entries.some(startsConversationEntry)
+    ) {
       this.pendingBlobIds.push(...prepared.blobIds)
+      return
     }
+    await spillOptions.revalidate?.()
+    this.runInTransaction(() => {
+      spillOptions.publish?.()
+      this.insertSessionAndBufferedEntries(prepared.messageUsage)
+      this.blobs.bindSession(prepared.blobIds, this.sessionId)
+      insertClonedToolCalls(this.db, this.sessionId, this.modelName, prepared)
+    })
   }
 
   private replaceEntries(entries: SessionEntry[]): void {

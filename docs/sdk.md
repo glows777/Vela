@@ -291,6 +291,10 @@ Built-in capabilities (`background`, `memory`, `todo`, `web`, `mcp`) are enabled
 | [06-tool-images.ts](../examples/sdk/06-tool-images.ts) | Inline `VelaExtension` normalizing tool image outputs |
 | [daemon-client.ts](../examples/daemon-client.ts) | Connecting to a running `vela daemon` via `connectRuntime()` |
 
+### Branch operations
+
+Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. `sessions.forkPreview(id)` returns the managed checkout snapshot or `null`. Pass it as `expectedCheckout` to `fork` or `clone` when confirming through a UI. Callers that omit it fork at the current HEAD. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 10 requires a matching client.
+
 ## API stability
 
 The public surface is:

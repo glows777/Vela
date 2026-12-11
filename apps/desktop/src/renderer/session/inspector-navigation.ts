@@ -1,12 +1,13 @@
 import { createContext, useState } from 'react'
 import type { Panel } from '../panel.ts'
 
-type InspectorTab = 'Overview' | 'Changes'
+type InspectorTab = 'Overview' | 'Changes' | 'Branch Tree'
 export const InspectorNavigation = createContext<
   | {
       tab: InspectorTab
       select(tab: InspectorTab): void
       openChanges(sessionId: string): void
+      openTree(sessionId: string): void
     }
   | undefined
 >(undefined)
@@ -26,12 +27,12 @@ export function useInspectorNavigation(
   function setProjectFullViewSession(sessionId?: string) {
     setTarget(projectId && sessionId ? { projectId, sessionId } : undefined)
   }
-  function openChanges(sessionId: string) {
+  function openTab(sessionId: string, tab: InspectorTab) {
     if (projectId) {
       setProjectFullViewSession(sessionId)
       setPanel({ open: true, sessionId })
     }
-    select('Changes')
+    select(tab)
     setInspectorOpen(true)
   }
   return {
@@ -40,6 +41,11 @@ export function useInspectorNavigation(
     fullViewSessionId,
     setFullViewState: setTarget,
     setProjectFullViewSession,
-    navigation: { tab, select, openChanges },
+    navigation: {
+      tab,
+      select,
+      openChanges: (id: string) => openTab(id, 'Changes'),
+      openTree: (id: string) => openTab(id, 'Branch Tree'),
+    },
   }
 }

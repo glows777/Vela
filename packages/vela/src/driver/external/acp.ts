@@ -1,6 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { Readable, Writable } from 'node:stream'
 import type {
+  CursorUpdate,
   NewSessionRequest,
   NewSessionResponse,
   PromptRequest,
@@ -50,6 +51,11 @@ export async function openAcp(
   previous: string | null,
   control?: { url: string; token: string },
   ask?: AskExternal,
+  observer?: {
+    cursor: (id: string, update: CursorUpdate) => void
+    chunk: (role: 'assistant' | 'user', id: string | null | undefined) => void
+  },
+  forkOnly = false,
 ): Promise<ExternalPeer> {
   let id = previous
   let options: SessionConfigOption[] = []
@@ -63,6 +69,17 @@ export async function openAcp(
     child,
     ({ sessionId, update }) => {
       if (sessionId !== id) return
+      if (update.sessionUpdate === 'cursor_update')
+        observer?.cursor(sessionId, update)
+      if (
+        active &&
+        (update.sessionUpdate === 'user_message_chunk' ||
+          update.sessionUpdate === 'agent_message_chunk')
+      )
+        observer?.chunk(
+          update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant',
+          update.messageId,
+        )
       if (
         update.sessionUpdate === 'tool_call' ||
         update.sessionUpdate === 'tool_call_update'
@@ -101,7 +118,7 @@ export async function openAcp(
   const agent = connection.agent
   const init = await agent.request('initialize', {
     protocolVersion: 1,
-    clientCapabilities: { elicitation: { form: {} } },
+    clientCapabilities: { elicitation: { form: {} }, session: { cursors: {} } },
   })
   if (init.protocolVersion !== 1)
     throw Error(`Expected ACP v1, received ${init.protocolVersion}`)
@@ -124,7 +141,7 @@ export async function openAcp(
         ]
       : [],
   }
-  if (previous) {
+  if (previous && !forkOnly) {
     if (!init.agentCapabilities?.sessionCapabilities?.resume)
       throw Error(
         'Adapter does not support session/resume. Update the official ACP adapter.',
@@ -134,7 +151,7 @@ export async function openAcp(
       sessionId: previous,
     })
     options = resumed.configOptions ?? []
-  } else {
+  } else if (!previous) {
     const created = await agent.request<NewSessionResponse, NewSessionRequest>(
       'session/new',
       params,
@@ -146,6 +163,19 @@ export async function openAcp(
   const steering = init._meta?.steering as { supported?: boolean } | undefined
   return {
     id: sessionId,
+    ...(init.agentCapabilities?.sessionCapabilities?.fork && {
+      branch: async (cursorId?: string, destination = cwd) => {
+        const result = await agent.request('session/fork', {
+          sessionId,
+          cwd: destination,
+          mcpServers: [],
+          ...(cursorId === undefined ? {} : { cursorId }),
+        })
+        if (!result.sessionId || result.sessionId === sessionId)
+          throw Error('ACP fork did not return a distinct child session ID')
+        return { cancelled: false, file: result.sessionId }
+      },
+    }),
     async prompt(input, delta, tool) {
       onTool = tool
       let replyText = ''

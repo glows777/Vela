@@ -431,6 +431,8 @@ function createSocketRuntimeClient(
         rpc('sessions.setThinkingLevel', { sessionId, level }),
       compact: (sessionId, instructions) =>
         rpc('sessions.compact', { sessionId, instructions }),
+      branchInfo: (sessionId) => rpc('sessions.branchInfo', { sessionId }),
+      forkPreview: (sessionId) => rpc('sessions.forkPreview', { sessionId }),
       tree: (sessionId) => rpc('sessions.tree', { sessionId }),
       navigateTree: (sessionId, targetId, opts) =>
         rpc('sessions.navigateTree', { sessionId, targetId, options: opts }),

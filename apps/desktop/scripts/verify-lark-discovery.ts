@@ -27,6 +27,13 @@ export async function verifyLarkDiscovery(
   send: (page: Page, label: string, text: string) => Promise<void>,
   checks: string[],
 ) {
+  if (process.env.VELA_DESKTOP_VERIFY_BRANCHING === '1') {
+    await verifyWorktreeJourney(scratch, launch, themes, send)
+    checks.push(
+      'Root edit and cancel, sibling switching, bookmark, and managed fork through Electron and daemon.',
+    )
+    return
+  }
   checks.push(await verifyMessageSearchJourney(scratch, launch))
   if (process.env.VELA_DESKTOP_VERIFY_MESSAGE_SEARCH === '1') return
   const dir = await mkdtemp(join(scratch, 'group-setup-'))

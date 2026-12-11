@@ -1,3 +1,4 @@
+import { legacyWorktreeDisplay } from '../../shared/managed-worktree-message.ts'
 import type { SessionTreeEvent, TreePreparation } from '../extensions/events.ts'
 import type { BranchSummaryEntry, SessionEntry } from './entries.ts'
 import { messageText } from './entries.ts'
@@ -17,7 +18,9 @@ export function forkPoint(
     if (entry.type !== 'message' || entry.message.role !== 'user')
       throw new Error(`Entry ${entryId} is not a user message to fork from`)
     leafId = entry.parentId
-    selectedText = messageText(entry.message.content)
+    selectedText = messageText(
+      legacyWorktreeDisplay(entry.message, entry.details).content,
+    )
   }
   return { leafId, selectedText }
 }
@@ -139,6 +142,7 @@ export async function executeTreeNavigation<S>(params: {
     summary,
     label,
     fromExtension,
+    options.exact ?? false,
   )
   await loadBranch(store.buildContext())
   await afterTree(session, event)
@@ -156,12 +160,15 @@ function selectTreeBranch(
   summary: string | undefined,
   label: string | undefined,
   fromExtension: boolean,
+  exact: boolean,
 ) {
   let newLeafId: string | null = target.id
   let editorText: string | undefined
-  if (target.type === 'message' && target.message.role === 'user') {
+  if (!exact && target.type === 'message' && target.message.role === 'user') {
     newLeafId = target.parentId
-    editorText = messageText(target.message.content)
+    editorText = messageText(
+      legacyWorktreeDisplay(target.message, target.details).content,
+    )
   }
   let summaryEntry: BranchSummaryEntry | undefined
   if (summary) {

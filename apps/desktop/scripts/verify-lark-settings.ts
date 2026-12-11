@@ -43,7 +43,7 @@ export async function verifyLarkSettings(
       ? 'Message Vela'
       : 'Message Vela in this project'
     await page.getByLabel(label).fill(message)
-    await page.getByRole('button', { name: 'Send' }).click()
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
   }
 
   await page.goto(new URL('index.html', page.url()).href)

@@ -216,6 +216,19 @@ async function verifyMessageSearch(
   assert.equal(await group.getByRole('option').count(), 2)
   await hit('Search active thread').click()
   await verifyOpened('search-active', false)
+  // Search uses a bounded window with its own anchor. A live branch update for
+  // this session must leave the selected message in that window.
+  await rt.sessions.setLabel('search-active', 'row-20', 'search anchor')
+  await page.evaluate(async () => {
+    const info = await window.vela.branchInfo('search-active')
+    if (
+      !info.entries.some(
+        (row) => row.id === 'row-20' && row.label === 'search anchor',
+      )
+    )
+      throw Error('Missing branch update')
+  })
+  await verifyOpened('search-active', false, false)
   await open()
   await hit('Search project thread').click()
   await verifyOpened('search-project')

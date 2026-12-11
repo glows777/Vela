@@ -1,4 +1,9 @@
-import { type ComponentPropsWithoutRef, useRef, useState } from 'react'
+import {
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  useRef,
+  useState,
+} from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message } from '../../shared/bridge.ts'
@@ -75,9 +80,11 @@ export const httpLink = (href: string) => {
 export function MessageView({
   message,
   group = false,
+  actions,
 }: {
   message: Message
   group?: boolean
+  actions?: ReactNode
 }) {
   const time = formatClock(message.createdAt)
   if (message.role === 'system')
@@ -96,8 +103,13 @@ export function MessageView({
         <p className={styles.personBubble}>{message.text}</p>
       </div>
     ) : (
-      <div className={styles.user} data-role="user">
+      <div
+        className={styles.user}
+        data-role="user"
+        data-actions={actions ? true : undefined}
+      >
         <p className={styles.bubble}>{message.text}</p>
+        {actions}
       </div>
     )
   if (group && message.postedByApp) {
@@ -161,6 +173,7 @@ export function MessageView({
           ))}
         </div>
       ) : null}
+      {actions}
     </article>
   )
 }

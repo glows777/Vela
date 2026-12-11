@@ -4,6 +4,11 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { connectRuntime, stopDaemon, type VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
+import {
+  verifyEarlierScroll,
+  verifyStreamFollow,
+} from './verify-branch-scroll.ts'
+import { verifyBranching } from './verify-branching.ts'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
@@ -116,6 +121,7 @@ async function parallelTopics(
   console.log(
     `Parallel Lark acceptance: two active topics, ${trees.map((t) => t.branch).join(' and ')}, clean main`,
   )
+  return ids
 }
 
 export async function verifyWorktreeJourney(
@@ -153,13 +159,42 @@ export async function verifyWorktreeJourney(
   )
   await writeFile(
     join(transport, 'seed.json'),
-    JSON.stringify({ chats: { [chatId]: { name: 'Parallel review' } } }),
+    JSON.stringify({
+      chats: {
+        [chatId]: {
+          name: 'Parallel review',
+          messages: Array.from({ length: 60 }, (_, i) => ({
+            sender: 'Reviewer',
+            text: `Scroll fixture ${i + 1}`,
+          })),
+        },
+      },
+    }),
   )
   await writeFile(
     scenario,
     JSON.stringify({
+      chunkSize: 8,
+      chunkDelayMs: 12,
       responses: [
-        { text: 'Checkout ready.' },
+        {
+          text: [
+            ...Array.from(
+              { length: 65 },
+              (_, i) => `Source paragraph ${i + 1}.`,
+            ),
+            'Checkout ready.',
+          ].join('\n\n'),
+        },
+        {
+          text: [
+            ...Array.from(
+              { length: 110 },
+              (_, i) => `Alternate paragraph ${i + 1}.`,
+            ),
+            'Alternate reply.',
+          ].join('\n\n'),
+        },
         { text: 'Thread review ready.' },
       ],
     }),
@@ -185,6 +220,8 @@ export async function verifyWorktreeJourney(
       .getByRole('button', { name: 'Parallel review Lark' })
       .waitFor()
     rt = await connectRuntime({ agentDir, autoStart: false })
+    await sidebar.getByRole('button', { name: 'Parallel review Lark' }).click()
+    await verifyEarlierScroll(page)
     await sidebar.getByRole('button', { name: 'Add workspace' }).click()
     await dialog.getByLabel('Folder path').fill(repo)
     await dialog.getByRole('button', { name: 'Add workspace' }).click()
@@ -218,6 +255,7 @@ export async function verifyWorktreeJourney(
     await pill.click()
     await themes(page, 'd2-worktree-toggle')
     await send(page, 'Message Vela', 'Prepare checkout')
+    await verifyStreamFollow(page)
     await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
     await page
       .locator('[data-role="user"]')
@@ -242,6 +280,10 @@ export async function verifyWorktreeJourney(
       'branch',
     )
     await button('Close inspector').click()
+    assert(tree.sessionId)
+    await rt.sessions.rename(tree.sessionId, 'Branching source')
+    await verifyBranching(page, rt, tree.sessionId)
+    await sidebar.getByTitle('Branching source', { exact: true }).click()
     await button('Engine and model').click()
     const picker = page.getByRole('dialog', { name: 'Engine and model' })
     await picker.getByRole('listbox', { name: 'Thinking level' }).waitFor()
@@ -381,7 +423,35 @@ export async function verifyWorktreeJourney(
       await readFile(join(local.path, 'review.txt'), 'utf8'),
       'draft',
     )
-    await parallelTopics(rt, agentDir, chatId, scenario)
+    const [topic] = await parallelTopics(rt, agentDir, chatId, scenario)
+    const refused = (id: string) =>
+      page.evaluate(async (sessionId) => {
+        try {
+          await window.vela.branchAction(sessionId, {
+            kind: 'label',
+            entryId: 'unused',
+            label: 'blocked',
+          })
+          return ''
+        } catch (error) {
+          return String(error)
+        }
+      }, id)
+    assert.match(await refused(topic!), /does not belong to Local/)
+    await writeFile(scenario, JSON.stringify({ responses: [{ hang: true }] }))
+    const busy = await rt.sessions.create({
+      location: { environment: 'local', cwd: dir },
+    })
+    await rt.prompt(busy.id, { text: 'Hold branch test' })
+    await until(
+      async () => (await rt!.sessions.status(busy.id)).activeRunId || undefined,
+    )
+    assert.match(await refused(busy.id), /running or has pending work/)
+    await rt.stop(busy.id)
+    await rt.waitForIdle(busy.id)
+    console.log(
+      'Desktop branch mutation guards passed for a running Local session and a Lark-owned thread through preload and owner IPC.',
+    )
   } finally {
     await rt?.dispose()
     await app.close()

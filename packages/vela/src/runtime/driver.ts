@@ -164,11 +164,11 @@ export interface AgentDriver {
     fork?(
       id: string,
       entryId: string,
-      options?: { position?: 'before' | 'at'; sessionId?: string },
+      options?: import('../shared/branching.ts').ForkOptions,
     ): Promise<DriverBranchResult>
     clone?(
       id: string,
-      options?: { sessionId?: string },
+      options?: Omit<import('../shared/branching.ts').ForkOptions, 'position'>,
     ): Promise<DriverBranchResult>
     hasWorktreeWriter?(id: string): boolean
     stopWorktreeWriters?(id: string): Promise<void>

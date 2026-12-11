@@ -6,6 +6,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Navigate and label native branches, edit and resend historical messages, and fork supported native provider sessions. Managed forks receive an isolated worktree at source HEAD. Upgrade CLI and daemon together for protocol 10. SQLite remains at schema 4. [#775](https://github.com/glows777/Vela/issues/775)
+
 - SDK and daemon clients can read Git change summaries and bounded per-file patches with `sessions.diff`, including changes in Docker-backed worktrees. [#773](https://github.com/glows777/Vela/issues/773)
 - Search persisted messages from all four engines in the Desktop command palette. Choose All or Current project to jump to a matching message, including a resolved conversation. The SDK exposes `sessions.searchMessages` and anchored history windows. [#774](https://github.com/glows777/Vela/issues/774)
 

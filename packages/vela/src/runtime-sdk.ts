@@ -34,7 +34,7 @@ import {
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
-import { driverSessionControls } from './runtime-sdk-driver-controls.ts'
+import { sessionBranchControls } from './runtime-sdk-branching.ts'
 import { createDriverCatalog } from './runtime-sdk-drivers.ts'
 import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
 import {
@@ -233,80 +233,82 @@ export function createRuntime(
       })
     }
 
-    const explicitExtensions = options.extensions
-
     const {
       sessions: worktreeSessions,
+      forkWorkspaces,
       prompt: worktreePrompt,
       diff,
       worktrees,
       removeProject,
-    }: ReturnType<
-      typeof createWorktreeSessionControl
-    > = createWorktreeSessionControl(engine, logger)
+    } = createWorktreeSessionControl(engine, logger)
     const memoryRegistry = new MemoryRegistry(logger)
     const projectSettings = createProjectSettings(engine, memoryRegistry)
-    const velaDriver = createVelaAgentDriver({
-      memoryRegistry,
-      worktreeMetadata: (id) => worktrees.get(id),
-      createChild: worktreeSessions.create,
-      db,
-      agentDir,
-      blobs: engine.blobs,
-      environments: engine.environments,
-      timers: engine.timers,
-      subscriptions: engine.subscriptions,
-      eventBus: engine.eventBus,
-      wakeSession: (sid) => engine.scheduleSession(sid),
-      flushOutbox: () => {
-        void engine.outbox.flushOnce().catch(() => {})
+    const explicitExtensions = options.extensions
+    const velaDriver = createVelaAgentDriver(
+      {
+        memoryRegistry,
+        worktreeMetadata: (id) => worktrees.get(id),
+        createChild: worktreeSessions.create,
+        db,
+        agentDir,
+        blobs: engine.blobs,
+        environments: engine.environments,
+        timers: engine.timers,
+        subscriptions: engine.subscriptions,
+        eventBus: engine.eventBus,
+        wakeSession: (sid) => engine.scheduleSession(sid),
+        flushOutbox: () => {
+          void engine.outbox.flushOnce().catch(() => {})
+        },
+        isSessionBusy: (sid) => engine.isSessionBusy(sid),
+        mcp: mcpAdapter,
+        defaultModel: options.defaultModel ?? initial.ownerConfig.model,
+        defaultThinkingLevel:
+          options.defaultThinkingLevel ?? initial.ownerConfig.thinkingLevel,
+        providers: initial.providers,
+        rawConfigProviders: initial.configProviders,
+        credentials,
+        registrations,
+        models,
+        shellPath: initial.ownerConfig.shellPath,
+        explicitShellPath: options.shellPath,
+        limits: initial.limits,
+        explicitLimits: options.limits,
+        tools: options.tools,
+        defaultTools: initial.ownerConfig.tools,
+        extensionConfig: initial.extensionConfig,
+        extensions: initial.ownerConfig.extensions,
+        explicitExtensions: explicitExtensions?.length
+          ? explicitExtensions
+          : undefined,
+        enabledModels: initial.ownerConfig.enabledModels,
+        githubRepositories: extractGithubRepositories(
+          initial.ownerConfig.webhooks,
+        ),
+        getChannelTools: (sid, runId) =>
+          engine.getChannelToolsForSession(sid, runId),
+        getChannelTimezone: (channel) =>
+          engine.channelAdapter(channel)?.timezone,
+        hostEnv,
+        docsPaths: options.docs ?? defaultDocsPaths(),
+        systemPrompt: options.systemPrompt,
+        appendSystemPrompt: options.appendSystemPrompt,
+        contextFiles: options.contextFiles,
+        skills: options.skills,
+        promptTemplates: options.promptTemplates,
+        offline: options.offline,
+        dreamEnabled: initial.dreamEnabled,
+        autoCompaction: initial.ownerConfig.autoCompaction,
+        explicitAutoCompaction: options.autoCompaction,
+        trustOverride: options.trustOverride,
+        toolApprovalCheck: options.toolApprovalCheck,
+        resolveSpecialModel: createSpecialModelResolver(),
+        spillRoot: transientSpillRoot,
+        onBeforeExtensionImport,
+        logger,
       },
-      isSessionBusy: (sid) => engine.isSessionBusy(sid),
-      mcp: mcpAdapter,
-      defaultModel: options.defaultModel ?? initial.ownerConfig.model,
-      defaultThinkingLevel:
-        options.defaultThinkingLevel ?? initial.ownerConfig.thinkingLevel,
-      providers: initial.providers,
-      rawConfigProviders: initial.configProviders,
-      credentials,
-      registrations,
-      models,
-      shellPath: initial.ownerConfig.shellPath,
-      explicitShellPath: options.shellPath,
-      limits: initial.limits,
-      explicitLimits: options.limits,
-      tools: options.tools,
-      defaultTools: initial.ownerConfig.tools,
-      extensionConfig: initial.extensionConfig,
-      extensions: initial.ownerConfig.extensions,
-      explicitExtensions: explicitExtensions?.length
-        ? explicitExtensions
-        : undefined,
-      enabledModels: initial.ownerConfig.enabledModels,
-      githubRepositories: extractGithubRepositories(
-        initial.ownerConfig.webhooks,
-      ),
-      getChannelTools: (sid, runId) =>
-        engine.getChannelToolsForSession(sid, runId),
-      getChannelTimezone: (channel) => engine.channelAdapter(channel)?.timezone,
-      hostEnv,
-      docsPaths: options.docs ?? defaultDocsPaths(),
-      systemPrompt: options.systemPrompt,
-      appendSystemPrompt: options.appendSystemPrompt,
-      contextFiles: options.contextFiles,
-      skills: options.skills,
-      promptTemplates: options.promptTemplates,
-      offline: options.offline,
-      dreamEnabled: initial.dreamEnabled,
-      autoCompaction: initial.ownerConfig.autoCompaction,
-      explicitAutoCompaction: options.autoCompaction,
-      trustOverride: options.trustOverride,
-      toolApprovalCheck: options.toolApprovalCheck,
-      resolveSpecialModel: createSpecialModelResolver(),
-      spillRoot: transientSpillRoot,
-      onBeforeExtensionImport,
-      logger,
-    })
+      forkWorkspaces,
+    )
     engine.registerDriver(velaDriver)
     const driverCatalog = createDriverCatalog(
       engine,
@@ -315,6 +317,7 @@ export function createRuntime(
       models,
       worktreeSessions.create,
       logger,
+      forkWorkspaces,
     )
     closeDriverSession = async (sid) => {
       await engine
@@ -518,21 +521,19 @@ export function createRuntime(
         status: async (id) => engine.sessions.status(id),
         configure: async (sessionId, override) => {
           const isClearing = !override || Object.keys(override).length === 0
-          if (!isClearing) {
-            await maybeRefreshConfig()
-          }
+          if (!isClearing) await maybeRefreshConfig()
           await velaDriver.control.configure(sessionId, override)
         },
-        ...driverSessionControls(engine, maybeRefreshConfig),
+        ...sessionBranchControls(
+          engine,
+          velaDriver.control,
+          forkWorkspaces,
+          maybeRefreshConfig,
+        ),
         compact: async (sessionId, instructions) => {
           await maybeRefreshConfig()
           return velaDriver.control.compact(sessionId, instructions)
         },
-        tree: (sessionId) => velaDriver.control.tree(sessionId),
-        navigateTree: (sessionId, targetId, opts) =>
-          velaDriver.control.navigateTree(sessionId, targetId, opts),
-        setLabel: (sessionId, entryId, label) =>
-          velaDriver.control.setLabel(sessionId, entryId, label),
         inspect: async (sessionId, opts) => {
           await maybeRefreshConfig()
           return velaDriver.control.inspect(sessionId, opts)

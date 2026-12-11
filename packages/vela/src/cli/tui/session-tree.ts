@@ -1,4 +1,3 @@
-import { sessionContentText as messageText } from '../../driver/diagnostics.ts'
 import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
 import {
@@ -127,26 +126,30 @@ export async function forkCommand(
   if (host.busyNotice()) return
   const session = host.session
   let entryId: string | undefined
+  let position: 'before' | 'at' | undefined
   if (!clone) {
-    const treeState = await session.runtime.sessions.tree(session.id)
-    const users = treeState.entries.flatMap((entry) =>
-      entry.type === 'message' && entry.message.role === 'user'
-        ? [{ id: entry.id, text: messageText(entry.message.content) }]
-        : [],
-    )
+    const info = await session.runtime.sessions.branchInfo(session.id)
+    const users = info.entries.filter((row) => row.forkPosition)
     if (!users.length) {
       host.addNotice('No messages to fork from', 'dim')
       return
     }
+    const mixed = users.some((row) => row.forkPosition === 'at')
     entryId = await host.select(
-      'Fork from before',
+      mixed ? 'Fork from' : 'Fork from before',
       users.map((user) => ({
         value: user.id,
-        label: oneLine(sanitize(user.text)).slice(0, 80),
+        label:
+          (mixed
+            ? user.forkPosition === 'at'
+              ? 'Through: '
+              : 'Before: '
+            : '') + oneLine(sanitize(user.text)).slice(0, 80),
       })),
       users.at(-1)?.id,
     )
     if (!entryId) return
+    position = users.find((row) => row.id === entryId)?.forkPosition
   }
   try {
     const result = clone
@@ -154,6 +157,7 @@ export async function forkCommand(
           sessionId: host.options.newSessionId(),
         })
       : await session.runtime.sessions.fork(session.id, entryId as string, {
+          position,
           sessionId: host.options.newSessionId(),
         })
     if (result.cancelled || !result.sessionId) {

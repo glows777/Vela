@@ -5,6 +5,7 @@ import type {
   EngineChoice,
   EngineModels,
 } from './engine.ts'
+import type { LocalSubmit } from './local-submit.ts'
 import type * as MessageSearch from './message-search.ts'
 import type {
   AppInfo,
@@ -25,6 +26,7 @@ import type {
   TraySnapshot,
   WorkspacePreference,
 } from './owner-bridge.ts'
+import type { BranchBridge, BranchRequest } from './session-branching.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export * from './owner-bridge.ts'
@@ -167,19 +169,7 @@ export type LarkSubmit =
       clientMessageId?: string
     }
 
-export type LocalSubmit = {
-  worktree?: boolean
-  projectId?: string | null
-  sessionId?: string
-  cwd?: string
-  driver?: string
-  model?: string
-  thinkingLevel?: string
-  text: string
-  images?: { type: 'image'; data: string; mimeType: string }[]
-  attachments?: ComposerAttachment[]
-  clientMessageId?: string
-}
+export type { LocalSubmit } from './local-submit.ts'
 
 export type SubmitReceipt = {
   /** `posted`: delivered/accepted. `uncertain`: it may be. `not-sent`: nothing was posted. */
@@ -467,6 +457,7 @@ type LocalEvent = {
       type: 'reset'
       data: { reason: 'connected'; reload: ('sessions' | 'messages')[] }
     }
+  | { type: 'branch_changed'; data: { navigation: boolean } }
   | { type: 'session_reset'; data: Record<string, never> }
   | { type: 'run_started'; data: Record<string, never> }
   | {
@@ -489,7 +480,7 @@ export type ContextMenuItem =
   | { type: 'separator' }
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
-export interface DesktopBridge {
+export interface DesktopBridge extends BranchBridge {
   searchMessages(
     input: MessageSearch.MessageSearchInput,
   ): Promise<MessageSearch.DesktopMessageHit[]>
@@ -657,6 +648,7 @@ export const REQUEST = 'vela:request'
 export const EVENT = 'vela:event'
 
 export type Request =
+  | BranchRequest
   | { method: 'channels' }
   | { method: 'settings' }
   | { method: 'saveLark'; input: LarkSetup }
