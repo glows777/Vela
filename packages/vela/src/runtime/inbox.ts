@@ -454,6 +454,35 @@ export function hasSessionPendingWake(
   return rows.some((row) => !excludeIds.has(row.id))
 }
 
+// The hub may use these sources to relay an answer to a conversational question.
+export function currentForwardOrigin(
+  db: VelaDatabase,
+  hubId: string,
+  runId: string,
+) {
+  return db.get<{
+    source: 'channel' | 'webhook'
+    senderName: string | null
+    messageId: string | null
+  }>(
+    `SELECT source,
+            COALESCE(NULLIF(trim(json_extract(payload_json, '$.senderName')), ''),
+                     json_extract(payload_json, '$.senderId')) AS senderName,
+            json_extract(payload_json, '$.messageId') AS messageId
+     FROM inbox_events
+     WHERE session_id = ? AND run_id = ? AND wake = 1
+       AND status IN ('processing', 'done')
+       AND ((source = 'webhook' AND json_extract(payload_json, '$.type') = 'webhook')
+         OR (source = 'channel' AND passive = 1
+           AND json_extract(payload_json, '$.type') = 'channel'
+           AND json_type(payload_json, '$.senderId') = 'text'
+           AND trim(json_extract(payload_json, '$.senderId')) <> ''))
+     ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    hubId,
+    runId,
+  )
+}
+
 export function listProcessingInboxForRun(
   db: VelaDatabase,
   runId: string,
