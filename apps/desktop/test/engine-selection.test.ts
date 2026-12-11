@@ -3,14 +3,18 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
-import { createFauxModel, fauxText } from '@glows777/vela/testing'
+import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
 import { applySessionEngine } from '../src/main/engine-selection.ts'
 import { handleDesktopOwnerRequest } from '../src/main/runtime-owner.ts'
 
-test('a cross-engine handoff carries recent transcript text into a new thread without another source turn', async () => {
+test('a cross-engine handoff carries the transcript into a new thread and the hub can silence its status', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-desktop-handoff-'))
   const model = createFauxModel({
-    responses: [fauxText('Summary input from the assistant.')],
+    responses: [
+      fauxText('Summary input from the assistant.'),
+      fauxToolCall('skip_reply', {}),
+      fauxText(''),
+    ],
   })
   const rt = createRuntime({ agentDir: dir, mcp: false, defaultModel: model })
   const inputs: string[] = []
@@ -44,7 +48,7 @@ test('a cross-engine handoff carries recent transcript text into a new thread wi
       { driver: 'codex', model: 'test-model' },
       true,
     )
-    await rt.waitForIdle(target.record.id)
+    await rt.waitForIdle()
     expect(target.record).toMatchObject({
       kind: 'work',
       projectId: project.id,
@@ -68,8 +72,24 @@ test('a cross-engine handoff carries recent transcript text into a new thread wi
     expect(inputs[0]).toContain('Final detail.')
     expect(inputs[0]).toContain('Summary input from the assistant.')
     expect(inputs[0]!.length).toBeLessThanOrEqual(6000)
-    expect(model.calls).toHaveLength(1)
-    expect(await rt.sessions.get(id)).toEqual(initial)
+    expect(model.calls).toHaveLength(3)
+    expect(model.calls[1]?.lastUserText).toContain(target.record.id)
+    expect(model.calls[1]?.lastUserText).toContain('completed')
+    const hubEvents = await rt.events.list({ sessionId: id })
+    expect(hubEvents.filter((e) => e.type === 'run_started')).toEqual([
+      expect.objectContaining({ trigger: 'user' }),
+      expect.objectContaining({ trigger: 'handoff' }),
+    ])
+    expect(
+      hubEvents.filter((e) => e.type === 'run_finished').at(-1),
+    ).toMatchObject({ status: 'completed', silent: true })
+    expect(await rt.sessions.get(id)).toMatchObject({
+      id,
+      driver: initial?.driver,
+      model: initial?.model,
+      thinkingLevel: initial?.thinkingLevel,
+      location: initial?.location,
+    })
   } finally {
     await rt.dispose()
     rmSync(dir, { recursive: true, force: true })
