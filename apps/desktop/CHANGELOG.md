@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-11
+
 ### Fixed
 
 - Preserve unsaved Memory note edits across search/category filter changes and when jumping from Project Settings to the Memory page; keep explicit `Engine default` overrides when creating sessions; preserve pinned `workspaceCwd` when reopening archived standalone worktree sessions from `⌘K`. ([#786](https://github.com/glows777/Vela/issues/786))
