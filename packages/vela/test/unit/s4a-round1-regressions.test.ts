@@ -158,7 +158,10 @@ export default function ext(vela) {
 `,
   )
 
-  const runtime = createRuntime({ agentDir, defaultModel: 'mock' })
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: createFauxModel({ responses: [fauxText('reply')] }),
+  })
   cleanups.push(() => runtime.dispose())
 
   const s = await runtime.sessions.create({

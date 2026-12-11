@@ -275,7 +275,7 @@ test('sessions.inspect respects includeEntries: false and configure({}) clears s
     location: { environment: 'local', cwd },
   })
   await runtime.sessions.configure(s.id, { cwd, model: 'mock' })
-  const rMock = await runTextTurn(runtime, s.id, 'say mock')
+  const rMock = await runTextTurn(runtime, s.id, 'test bash')
   expect(rMock.status).toBe('completed')
 
   const full = await runtime.sessions.inspect(s.id)
@@ -292,7 +292,7 @@ test('sessions.inspect respects includeEntries: false and configure({}) clears s
   await runtime.sessions.configure(s.id, { cwd })
   const snapAfterClear = await runtime.sessions.inspect(s.id)
   expect(snapAfterClear.modelInfo?.ref).toBe('openai/gpt-4o')
-})
+}, 15_000)
 
 test('reloadConfig clears removed config keys and retries after malformed config recovery', async () => {
   const agentDir = makeTempDir('vela-r2-reload-agent-')

@@ -1368,26 +1368,26 @@ test.concurrent('+name / -name change the default tools, from --tools or default
         (event) => event.type === 'tool_finished' && event.toolName === 'grep',
       )
 
-  const off = await run([])
-  expect(off.code).toBe(0)
-  expect(JSON.stringify(grepEnd(off.stdout).result)).toContain(
-    "unavailable tool 'grep'",
-  )
-  const enabled = await run(['--tools', '+grep'])
-  expect(grepEnd(enabled.stdout)).toMatchObject({ isError: false })
-  expect(grepEnd(enabled.stdout).result).toContain('export const a = 1')
-
   const home = tempDir('vela-home-')
   dirs.push(home)
   await Bun.write(
     join(home.path, 'config.json'),
     JSON.stringify({ tools: ['+grep'] }),
   )
-  const fromSettings = await run([], home.path)
+  const [off, enabled, fromSettings, mixed] = await Promise.all([
+    run([]),
+    run(['--tools', '+grep']),
+    run([], home.path),
+    run(['--tools', '+grep,read']),
+  ])
+  expect(off.code).toBe(0)
+  expect(JSON.stringify(grepEnd(off.stdout).result)).toContain(
+    "unavailable tool 'grep'",
+  )
+  expect(grepEnd(enabled.stdout)).toMatchObject({ isError: false })
+  expect(grepEnd(enabled.stdout).result).toContain('export const a = 1')
   expect(fromSettings.code).toBe(0)
   expect(grepEnd(fromSettings.stdout)).toMatchObject({ isError: false })
-
-  const mixed = await run(['--tools', '+grep,read'])
   expect(mixed.code).toBe(2)
   expect(mixed.stderr).toContain(
     'tool names cannot be mixed with +name or -name entries',

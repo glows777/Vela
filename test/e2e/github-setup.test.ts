@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from 'bun:test'
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
 import {
   chmodSync,
   existsSync,
@@ -10,13 +10,40 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { tempDir } from '@glows777/vela/testing'
 import {
+  githubFixture as createGithubFixture,
   githubEvents,
-  githubFixture,
   type Hook,
+  setupEntry,
 } from '../support/github-setup.ts'
 
 setDefaultTimeout(30_000)
+
+let bundle: ReturnType<typeof tempDir>
+let entry = setupEntry
+beforeAll(async () => {
+  // Keep the CLI and gh subprocesses while transpiling the CLI once.
+  bundle = tempDir('vela-github-setup-build-')
+  const outdir = join(bundle.path, 'build', 'cli')
+  const build = await Bun.build({
+    entrypoints: [setupEntry],
+    target: 'bun',
+    outdir,
+  })
+  if (!build.success)
+    throw new AggregateError(build.logs, 'GitHub setup CLI bundle failed')
+  await Bun.write(
+    join(bundle.path, 'package.json'),
+    Bun.file(join(setupEntry, '../../../package.json')),
+  )
+  entry = join(outdir, 'main.js')
+})
+afterAll(() => bundle?.cleanup())
+
+function githubFixture() {
+  return createGithubFixture(entry)
+}
 
 const args = [
   'setup',
