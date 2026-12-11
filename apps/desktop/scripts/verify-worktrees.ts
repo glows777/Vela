@@ -283,9 +283,13 @@ export async function verifyWorktreeJourney(
     await page.getByRole('combobox', { name: 'Project', exact: true }).click()
     await page.getByRole('option', { name: 'No Main project · Local' }).click()
     await send(page, 'Message Vela', 'First worktree message from Home')
-    const threads = page.getByRole('complementary', { name: 'Threads' })
-    await threads.getByText('Home checkout ready.', { exact: true }).waitFor()
-    await threads
+    const threadMessages = page
+      .getByRole('complementary', { name: 'Threads' })
+      .getByRole('region', { name: 'Session messages' })
+    await threadMessages
+      .getByText('Home checkout ready.', { exact: true })
+      .waitFor()
+    await threadMessages
       .getByText('First worktree message from Home', { exact: true })
       .waitFor()
     const homeWorktree = (await rt.worktrees.list()).find(
