@@ -110,7 +110,10 @@ export function CommandPalette({
     [items, query],
   )
 
-  const messages = usePaletteMessages(open, query, messageSearch)
+  const messages = usePaletteMessages(open, query, {
+    ...messageSearch,
+    onScopeChange: () => inputRef.current?.focus(),
+  })
   const orderedSections = useMemo(() => {
     const sections: Array<{
       group: CommandPaletteGroup
@@ -195,7 +198,8 @@ export function CommandPalette({
     }
     if (
       event.target instanceof HTMLInputElement &&
-      event.target.type === 'radio'
+      event.target.type === 'radio' &&
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
     )
       return
     if (flatItems.length === 0) return

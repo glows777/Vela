@@ -235,15 +235,37 @@ export async function createDesktopSession(
     projectId?: string | null
     name?: string
     cwd?: string
-    model?: string
+    model?: string | null
     driver?: string
-    thinkingLevel?: string
+    thinkingLevel?: string | null
     environment?: string
   },
+  wsDefaults: {
+    driver?: string
+    model?: string
+    thinkingLevel?: string
+  } = {},
 ): Promise<Session> {
+  const useWsDefaults =
+    !input.projectId &&
+    (!input.driver || input.driver === (wsDefaults.driver ?? 'vela'))
+  const mergedDriver =
+    input.driver ?? (useWsDefaults ? wsDefaults.driver : undefined)
+  const rawModel =
+    input.model !== undefined
+      ? input.model
+      : useWsDefaults
+        ? wsDefaults.model
+        : undefined
+  const model = rawModel === null ? null : rawModel?.trim() || undefined
+  const thinkingLevel =
+    input.thinkingLevel !== undefined
+      ? input.thinkingLevel
+      : useWsDefaults
+        ? wsDefaults.thinkingLevel
+        : undefined
   const projectId = input.projectId ?? null
   const name = input.name?.trim() || undefined
-  const model = input.model?.trim() || undefined
   const environment = input.environment?.trim() || 'local'
   if (projectId) {
     const bindings = await runtime.bindings.list({ channel: 'lark' })
@@ -255,12 +277,22 @@ export async function createDesktopSession(
     const created = await runtime.sessions.create({
       projectId: project.id,
       kind: 'work',
-      driver: input.driver,
-      thinkingLevel: input.thinkingLevel,
-      ...(model ? { model } : {}),
+      driver: mergedDriver,
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      ...(model !== undefined ? { model } : {}),
       ...(name ? { name } : {}),
     })
-    return toDesktopSession(created, {
+    const finalRecord =
+      model === null || thinkingLevel === null
+        ? await runtime.sessions.setDriver(created.id, created.driver, {
+            model: model === undefined ? created.model : model,
+            thinkingLevel:
+              thinkingLevel === undefined
+                ? created.thinkingLevel
+                : thinkingLevel,
+          })
+        : created
+    return toDesktopSession(finalRecord, {
       channel: 'local',
       chatId: project.id,
       chatKind: 'direct',
@@ -285,9 +317,9 @@ export async function createDesktopSession(
             }
             return { environment, cwd: '/workspace' }
           })(),
-    driver: input.driver,
-    thinkingLevel: input.thinkingLevel,
-    ...(model ? { model } : {}),
+    driver: mergedDriver,
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    ...(model !== undefined ? { model } : {}),
     ...(name ? { name } : {}),
   })
   return toDesktopSession(created, {

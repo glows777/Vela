@@ -102,8 +102,8 @@ type SendPayloadOptions = {
   worktree?: boolean
   driver?: string
   attachments?: ComposerAttachment[]
-  model?: string
-  thinkingLevel?: string
+  model?: string | null
+  thinkingLevel?: string | null
 }
 
 type SubmitActionsDeps = {
@@ -124,8 +124,8 @@ type SubmitActionsDeps = {
       name?: string
       driver?: string
       cwd?: string
-      model?: string
-      thinkingLevel?: string
+      model?: string | null
+      thinkingLevel?: string | null
     },
   ) => Promise<Session>
   deleteSession: (
@@ -264,10 +264,17 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
         name: fallbackTitle.slice(0, 60),
         ...(options?.driver ? { driver: options.driver } : {}),
         cwd,
-        ...(options?.model ? { model: options.model } : {}),
-        ...(options?.thinkingLevel
-          ? { thinkingLevel: options.thinkingLevel }
-          : {}),
+        ...(options?.driver !== undefined
+          ? {
+              model: options.model ?? null,
+              thinkingLevel: options.thinkingLevel ?? null,
+            }
+          : {
+              ...(options?.model ? { model: options.model } : {}),
+              ...(options?.thinkingLevel
+                ? { thinkingLevel: options.thinkingLevel }
+                : {}),
+            }),
       })
     } catch (cause) {
       report(errorMessage(cause))
@@ -340,8 +347,8 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
             ? {
                 engine: {
                   driver: options.driver,
-                  model: options.model,
-                  thinkingLevel: options.thinkingLevel,
+                  model: options.model ?? undefined,
+                  thinkingLevel: options.thinkingLevel ?? undefined,
                 },
               }
             : {}),

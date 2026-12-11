@@ -81,7 +81,7 @@ export function App() {
     setFullViewState,
     setProjectFullViewSession,
     navigation,
-  } = useAppNavigation(setPanel)
+  } = useAppNavigation(setPanel, snapshot.sessions)
   useViewFade(
     appRef,
     view,
@@ -407,10 +407,13 @@ export function App() {
     ],
   )
 
-  const fullViewSession =
+  const fullViewCandidate =
     project && fullViewSessionId && panel.sessionId === fullViewSessionId
       ? snapshot.sessions[fullViewSessionId]
       : undefined
+  const fullViewSession = fullViewCandidate?.isHub
+    ? undefined
+    : fullViewCandidate
   const inProjectFullView = Boolean(fullViewSession)
 
   const hasSessionsRail = Boolean(project)
@@ -582,7 +585,11 @@ export function App() {
               ? 'Memory'
               : view.name === 'settings'
                 ? 'Settings'
-                : undefined
+                : view.name === 'history'
+                  ? snapshot.sessions[view.target.sessionId]?.task ||
+                    view.target.sessionTitle ||
+                    'Message'
+                  : undefined
       }
       fullViewTitle={
         inProjectFullView ? fullViewSession?.task || 'New thread' : undefined

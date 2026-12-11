@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../store.ts'
+import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import styles from './changes-view.module.css'
 
@@ -10,7 +11,7 @@ type Load = { key: string; result?: SessionDiff; error?: string }
 function useDiff(
   sessionId: string,
   scope: SessionDiffOptions['scope'],
-  refresh: number,
+  refresh: string,
   path?: string,
   enabled = true,
 ) {
@@ -34,19 +35,28 @@ function useDiff(
   return enabled && load?.key === key ? load : undefined
 }
 
+function patchLineClass(line: string) {
+  if (line.startsWith('+') && !line.startsWith('+++')) return styles.diffAdd
+  if (line.startsWith('-') && !line.startsWith('---')) return styles.diffDel
+  if (line.startsWith('@@')) return styles.diffHunk
+  return undefined
+}
+
 export function ChangesView({ session }: { session: Session }) {
   const [scope, setScope] = useState<SessionDiffOptions['scope']>(
     session.worktreeId ? 'branch' : 'working',
   )
   const [selection, select] = useState<string>()
   const [refresh, setRefresh] = useState(0)
-  const list = useDiff(session.sessionId, scope, refresh)
+  const effectiveScope = session.worktreeId ? scope : 'working'
+  const revision = `${refresh}:${session.state}:${session.updatedAt}`
+  const list = useDiff(session.sessionId, effectiveScope, revision)
   const files = list?.result?.files
   const file = files?.find((item) => item.path === selection) ?? files?.[0]
   const detail = useDiff(
     session.sessionId,
-    scope,
-    refresh,
+    effectiveScope,
+    revision,
     file?.path,
     Boolean(file && !file.binary),
   )
@@ -55,16 +65,15 @@ export function ChangesView({ session }: { session: Session }) {
     <section className={styles.changes} aria-label="Checkout changes">
       <div className={styles.tools}>
         {session.worktreeId ? (
-          <select
-            aria-label="Diff scope"
-            value={scope}
-            onChange={(e) =>
-              setScope(e.target.value as SessionDiffOptions['scope'])
-            }
-          >
-            <option value="branch">Branch changes</option>
-            <option value="working">Working changes</option>
-          </select>
+          <MacSegmented
+            label="Diff scope"
+            value={effectiveScope}
+            onChange={setScope}
+            options={[
+              { value: 'branch', label: 'Branch' },
+              { value: 'working', label: 'Working' },
+            ]}
+          />
         ) : (
           <strong>Working changes</strong>
         )}
@@ -123,7 +132,25 @@ export function ChangesView({ session }: { session: Session }) {
                     <p role="status">Showing a truncated diff.</p>
                   )}
                   <pre className={styles.patch}>
-                    <code>{patch.text}</code>
+                    <code>
+                      {(() => {
+                        const lines = patch.text.split('\n')
+                        const seen = new Map<string, number>()
+                        return lines.map((line, index) => {
+                          const count = (seen.get(line) ?? 0) + 1
+                          seen.set(line, count)
+                          return (
+                            <span
+                              key={`${line}:${count}`}
+                              className={patchLineClass(line)}
+                            >
+                              {line}
+                              {index < lines.length - 1 ? '\n' : ''}
+                            </span>
+                          )
+                        })
+                      })()}
+                    </code>
                   </pre>
                 </>
               )}

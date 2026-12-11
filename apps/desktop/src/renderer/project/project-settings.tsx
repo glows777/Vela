@@ -310,8 +310,9 @@ export function ProjectSettingsDialog({
                   ? trigger.getAttribute('aria-controls')
                   : null
                 if (
-                  listId &&
-                  document.getElementById(listId)?.matches(':popover-open')
+                  document.querySelector('[popover]:popover-open') ||
+                  (listId &&
+                    document.getElementById(listId)?.matches(':popover-open'))
                 ) {
                   event.preventDefault()
                 }
@@ -390,9 +391,12 @@ export function ProjectSettingsDialog({
                           type="button"
                           variant="secondary"
                           size="sm"
-                          onClick={() => {
-                            onOpenChange(false)
-                            onOpenMemoryPage(activeProject.id)
+                          onClick={(event) => {
+                            guardDiscard(() => {
+                              setMemoryDirty(false)
+                              onOpenChange(false)
+                              onOpenMemoryPage(activeProject.id)
+                            }, event.currentTarget)
                           }}
                         >
                           Open Memory page

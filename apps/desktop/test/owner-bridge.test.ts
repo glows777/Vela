@@ -238,7 +238,9 @@ test('memory-model filters notes by scope, category, and query and flattens lint
   expect(shouldSyncMemoryDraft(notes[0], 'global:a.md', false, false)).toBe(
     true,
   )
-  expect(shouldSyncMemoryDraft(notes[1], 'global:a.md', false, true)).toBe(true)
+  expect(shouldSyncMemoryDraft(notes[1], 'global:a.md', false, true)).toBe(
+    false,
+  )
   expect(shouldSyncMemoryDraft(undefined, 'global:a.md', false, true)).toBe(
     false,
   )
@@ -311,7 +313,7 @@ test('handleDesktopOwnerRequest resolves Lark root externalId bindings for memor
     enabled: true,
   })
 
-  await handleDesktopOwnerRequest(
+  const updatedLark = (await handleDesktopOwnerRequest(
     rt,
     userDataDir,
     {
@@ -320,7 +322,8 @@ test('handleDesktopOwnerRequest resolves Lark root externalId bindings for memor
       patch: { workerEngine: { driver: 'pi', model: 'worker-native' } },
     },
     () => {},
-  )
+  )) as { sessionId?: string }
+  expect(updatedLark.sessionId).toBe(proj.hubSessionId)
   expect((await rt.projects.get(proj.id))?.config).toMatchObject({
     threadDriver: 'pi',
     threadModel: 'worker-native',

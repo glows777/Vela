@@ -538,12 +538,16 @@ export function SessionView({
               }}
             />
             <Button
-              disabled={branching.pending || branching.blocked}
+              disabled={branching.pending}
               onClick={
-                branching.stale ? branching.forgetEdit : branching.cancel
+                branching.stale || branching.blocked
+                  ? branching.forgetEdit
+                  : branching.cancel
               }
             >
-              {branching.stale ? 'Discard edit' : 'Cancel edit'}
+              {branching.stale || branching.blocked
+                ? 'Discard edit'
+                : 'Cancel edit'}
             </Button>
           </>
         ) : (

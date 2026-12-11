@@ -8,8 +8,7 @@
   overflow: auto;
   font-size: var(--vela-text-xs);
 }
-.changes button,
-.tools select {
+.changes button {
   border: 0;
   border-radius: var(--vela-radius-control);
   background: transparent;
@@ -37,10 +36,6 @@
   flex: 1;
   min-height: 0;
   margin-top: 0;
-}
-.tools select {
-  padding: 4px;
-  background: var(--vela-group-bg);
 }
 .tools button {
   display: grid;
@@ -102,4 +97,19 @@
   user-select: text;
   cursor: text;
   font: 12px / 1.5 var(--vela-family-mono);
+}
+.diffAdd {
+  display: inline-block;
+  min-width: 100%;
+  background: var(--vela-live-soft);
+  color: var(--vela-live);
+}
+.diffDel {
+  display: inline-block;
+  min-width: 100%;
+  background: var(--vela-accent-soft);
+  color: var(--vela-accent-ink);
+}
+.diffHunk {
+  color: var(--vela-teal);
 }
