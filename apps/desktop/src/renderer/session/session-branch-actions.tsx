@@ -1,43 +1,36 @@
 import { useContext, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
-import {
-  discardComposerDraft,
-  seedComposerDraft,
-} from '../components/composer.tsx'
 import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
+import {
+  branchEditFor,
+  discardBranchEdit,
+  rememberBranchPath,
+  rememberedBranchTip,
+  startBranchEdit,
+} from './branch-drafts.ts'
 import styles from './branching.module.css'
 import { ForkDialog } from './fork-dialog.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
-import { useSessionBranches } from './use-session-branches.ts'
+import type { SessionBranches } from './use-session-branches.ts'
 
-interface EditDraft {
-  key: string
-  oldLeaf: string
-  expectedLeaf: string | null
-}
-const edits = new Map<string, EditDraft>()
-const remembered = new Map<string, Map<string, string>>()
 export function useSessionBranchActions(
   session: Session,
-  connected: boolean,
+  { info, blocked, refresh }: SessionBranches,
   report: (text: string) => void,
   openSession?: (id: string) => void,
 ) {
   const id = session.sessionId
-  const { info, blocked, refresh } = useSessionBranches(session, connected)
   const inspector = useContext(InspectorNavigation)
   const [, redraw] = useState(0)
-  const edit = edits.get(id)
+  const edit = session.archived ? undefined : branchEditFor(id)
   const [fork, setFork] = useState<{ id: string; entry?: string }>()
   const [pending, setPending] = useState(false)
   const lock = useRef(false)
   const unavailable = blocked || pending || !!edit
   function forgetEdit() {
-    const draft = edits.get(id)
-    if (draft) discardComposerDraft(draft.key)
-    edits.delete(id)
+    discardBranchEdit(id)
     redraw((n) => n + 1)
   }
   async function run(task: () => Promise<void>) {
@@ -73,14 +66,14 @@ export function useSessionBranchActions(
     if (unavailable || !info?.leafId) return
     const oldLeaf = info.leafId
     void run(async () => {
-      const result = await navigate(entryId, false, oldLeaf)
-      if (result.editorText === undefined || result.leafId === undefined) {
-        await navigate(oldLeaf, true, result.leafId ?? null).catch(() => {})
-        throw Error('This message has no editable text')
-      }
-      const key = `edit:${id}:${crypto.randomUUID()}`
-      seedComposerDraft(key, result.editorText)
-      edits.set(id, { key, oldLeaf, expectedLeaf: result.leafId })
+      await startBranchEdit(id, oldLeaf, async () => {
+        const result = await navigate(entryId, false, oldLeaf)
+        if (result.editorText === undefined || result.leafId === undefined) {
+          await navigate(oldLeaf, true, result.leafId ?? null).catch(() => {})
+          throw Error('This message has no editable text')
+        }
+        return { text: result.editorText, leaf: result.leafId }
+      })
       redraw((n) => n + 1)
     })
   }
@@ -102,16 +95,14 @@ export function useSessionBranchActions(
     const switchTo = (offset: number) => {
       const next = siblings[index + offset]
       if (!next || unavailable) return
-      const tips = remembered.get(id) ?? new Map<string, string>()
-      if (info.leafId)
-        for (const item of info.entries)
-          if (item.active) tips.set(item.id, info.leafId)
-      remembered.set(id, tips)
-      void run(() =>
-        navigate(tips.get(next.id) ?? next.tipId, true, info.leafId).then(
-          () => {},
-        ),
-      )
+      rememberBranchPath(id, info.entries, info.leafId)
+      void run(async () => {
+        await navigate(
+          rememberedBranchTip(id, next.id) ?? next.tipId,
+          true,
+          info.leafId,
+        )
+      })
     }
     if (
       siblings.length < 2 &&

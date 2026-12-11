@@ -52,6 +52,14 @@ import {
 import { useSessionBranchActions } from './session-branch-actions.tsx'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
+import type { SessionBranches } from './use-session-branches.ts'
+
+const noBranches: SessionBranches = {
+  blocked: true,
+  refresh: async () => {},
+  info: undefined,
+  error: undefined,
+}
 
 /** Full-width centered 720px conversation view for Local sessions, Quick chat, and Lark topics. */
 export function SessionView({
@@ -59,6 +67,7 @@ export function SessionView({
   place,
   session,
   project,
+  branches = noBranches,
   hint,
   emptyCopy,
   emptyState,
@@ -84,6 +93,7 @@ export function SessionView({
   place: string
   session: Session
   project?: Project
+  branches?: SessionBranches
   hint?: ReactNode
   emptyCopy?: string
   emptyState?: ReactNode
@@ -152,7 +162,7 @@ export function SessionView({
   const localConnected = snapshot.connections.local?.connected !== false
   const branching = useSessionBranchActions(
     session,
-    localConnected,
+    branches,
     setNotice,
     onOpenSession,
   )

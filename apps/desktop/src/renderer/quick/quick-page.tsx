@@ -19,6 +19,7 @@ import type { Panel } from '../panel.ts'
 import styles from '../project/project-page.module.css'
 import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionView } from '../session/session-view.tsx'
+import { useSessionBranches } from '../session/use-session-branches.ts'
 import type { Snapshot } from '../store.ts'
 import {
   pinWorkspace,
@@ -98,6 +99,10 @@ export function QuickChatPage({
     thinkingLevel: pref?.defaultThinkingLevel,
   })
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
+  const branches = useSessionBranches(
+    active,
+    snapshot.connections.local?.connected !== false,
+  )
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
 
@@ -142,6 +147,7 @@ export function QuickChatPage({
               snapshot={snapshot}
               place="quick"
               session={active}
+              branches={branches}
               hideTopbar
               emptyCopy={
                 workspaceCwd
@@ -239,6 +245,7 @@ export function QuickChatPage({
             key={active.sessionId}
             snapshot={snapshot}
             session={active}
+            branches={branches}
             workspaceCwd={workspaceCwd}
             refreshKey={inspectorRefreshKey}
             onClose={onCloseInspector}

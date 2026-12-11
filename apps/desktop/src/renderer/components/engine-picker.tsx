@@ -12,23 +12,6 @@ import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import styles from './engine-picker.module.css'
 
-const modelCache = new Map<
-  string,
-  { until: number; request: Promise<EngineModels> }
->()
-function loadModels(driver: string, sessionId?: string) {
-  const key = JSON.stringify([driver, sessionId])
-  const cached = modelCache.get(key)
-  if (cached && cached.until > Date.now()) return cached.request
-  const request = vela.driverModels(driver, sessionId)
-  modelCache.set(key, { until: Date.now() + 60_000, request })
-  if (modelCache.size > 128) modelCache.delete(modelCache.keys().next().value!)
-  void request.catch(() => {
-    if (modelCache.get(key)?.request === request) modelCache.delete(key)
-  })
-  return request
-}
-
 export function EnginePicker({
   label,
   value,
@@ -96,7 +79,8 @@ export function EnginePicker({
     setChoices(undefined)
     setError('')
     if (open && available)
-      void loadModels(driver, sessionId)
+      void vela
+        .driverModels(driver, sessionId)
         .then((rows) => {
           if (active) setChoices(rows)
         })

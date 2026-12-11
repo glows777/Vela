@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Reopening the engine picker immediately shows model changes saved in Settings. Resolving or deleting a session clears its Edit & resend draft, and the Branch Tree shares the conversation’s branch updates. ([#794](https://github.com/glows777/Vela/issues/794))
+
 ## [0.12.1] - 2026-12-11
 
 ### Fixed

@@ -1,0 +1,428 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { $ } from 'bun'
+import { _electron, type ElectronApplication, type Page } from 'playwright'
+import type {
+  DesktopBridge,
+  Event,
+  Project,
+  Session,
+  SettingsState,
+} from '../src/shared/bridge.ts'
+import type { SessionBranchInfo } from '../src/shared/session-branching.ts'
+
+let scratch: string
+let app: ElectronApplication
+let page: Page
+
+beforeAll(async () => {
+  scratch = await mkdtemp(join(tmpdir(), 'vela-renderer-test-'))
+  const desktop = resolve(import.meta.dir, '..')
+  // Build in a fresh Bun process so the test runner's loader never handles browser assets.
+  await $`bun build src/renderer/main.tsx --target=browser --format=iife --define 'process.env.NODE_ENV="development"' --outdir ${scratch}`
+    .cwd(desktop)
+    .quiet()
+  await Bun.write(
+    join(scratch, 'index.html'),
+    '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>',
+  )
+  const entry = join(scratch, 'electron.cjs')
+  await Bun.write(
+    entry,
+    `const { app, BrowserWindow } = require('electron')
+app.whenReady().then(() => {
+  const window = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { backgroundThrottling: false } })
+  return window.loadURL('about:blank')
+})`,
+  )
+  app = await _electron.launch({
+    executablePath: createRequire(import.meta.url)('electron'),
+    args: [
+      ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
+      `--user-data-dir=${join(scratch, 'profile')}`,
+      entry,
+    ],
+  })
+  page = await app.firstWindow()
+  page.setDefaultTimeout(5_000)
+}, 60_000)
+
+afterAll(async () => {
+  try {
+    await app?.close()
+  } finally {
+    if (scratch) await rm(scratch, { recursive: true, force: true })
+  }
+})
+
+async function openRenderer() {
+  await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+  await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+}
+
+const initialSettings: SettingsState = {
+  model: 'test-provider/original',
+  providers: [
+    {
+      name: 'test-provider',
+      models: [{ id: 'original' }, { id: 'replacement' }],
+      credential: 'auth.json',
+      custom: true,
+    },
+  ],
+  setup: { required: false },
+  theme: 'system',
+  folder: '/fixture',
+  files: { config: '/fixture/config.json', auth: '/fixture/auth.json' },
+  stopDaemonOnQuit: false,
+  pinnedWorkspaces: [],
+  workspacePreferences: {},
+  lark: {
+    appId: '',
+    appSecretSaved: false,
+    chats: [],
+    envExpression: false,
+    enabled: false,
+    loaded: false,
+  },
+}
+
+test('saving a model in Settings updates the engine picker on its next open', async () => {
+  const script = await page.addInitScript((settings) => {
+    const bridge: Partial<DesktopBridge> = {
+      settings: async () => settings,
+      channels: async () => [],
+      projects: async () => [],
+      listDrivers: async () => [{ id: 'vela', available: true }],
+      driverModels: async () => ({
+        models: [{ id: settings.model!, name: settings.model! }],
+        thinkingLevels: [],
+      }),
+      saveModel: async ({ provider, model }) => {
+        settings.model = `${provider}/${model}`
+        return { ...settings }
+      },
+      onEvent: () => () => {},
+    }
+    window.vela = bridge as DesktopBridge
+  }, initialSettings)
+  await openRenderer()
+  await script.dispose()
+  const engine = page.getByRole('button', {
+    name: 'Engine and model',
+    exact: true,
+  })
+  const picker = page.getByRole('dialog', { name: 'Engine and model' })
+  await engine.click()
+  await picker.getByRole('button', { name: 'test-provider/original' }).waitFor()
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
+
+  const sidebar = page.getByLabel('Sidebar')
+  await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page
+    .getByLabel('Settings sections')
+    .getByRole('button', { name: 'Models' })
+    .click()
+  await page.getByRole('button', { name: 'Change model' }).click()
+  const settings = page.getByRole('dialog', { name: 'Change the model' })
+  await settings.getByRole('combobox', { name: 'Model', exact: true }).click()
+  await page.getByRole('option', { name: 'replacement', exact: true }).click()
+  await settings.getByRole('button', { name: 'Verify and save' }).click()
+  await settings.waitFor({ state: 'hidden' })
+  await page.getByText('test-provider/replacement', { exact: true }).waitFor()
+
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await engine.click()
+  await picker
+    .getByRole('button', { name: 'test-provider/replacement' })
+    .waitFor()
+  expect(
+    await picker
+      .getByRole('button', { name: 'test-provider/original' })
+      .count(),
+  ).toBe(0)
+}, 20_000)
+
+declare global {
+  interface Window {
+    branchFixture: {
+      requests: string[]
+      change(state: Session['state']): void
+      restoreThread(): void
+      threadDeleted(): boolean
+      deferEdit(): void
+      finishEdit(): void
+    }
+  }
+}
+
+async function openBranchFixture(project?: Project) {
+  const script = await page.addInitScript(
+    ({ settings, project }) => {
+      const listeners = new Set<(event: Event) => void>()
+      const requests: string[] = []
+      const session: Session = {
+        channel: 'local',
+        sessionId: 'branch-session',
+        chatId: project?.id ?? null,
+        chatKind: project ? 'direct' : 'quick',
+        projectId: project?.id ?? null,
+        task: 'Branch session',
+        state: 'done',
+        requester: { id: 'local-user', name: 'You' },
+        updatedAt: '2026-01-01T00:00:00Z',
+      }
+      const info: SessionBranchInfo = {
+        native: true,
+        busy: false,
+        leafId: 'message-1',
+        canClone: true,
+        entries: [
+          {
+            id: 'message-1',
+            parentId: null,
+            tipId: 'message-1',
+            role: 'user',
+            text: 'First turn',
+            active: true,
+          },
+        ],
+      }
+      let deleted = false
+      let editGate: ReturnType<typeof Promise.withResolvers<void>> | undefined
+      const hub: Session = {
+        ...session,
+        sessionId: 'main',
+        task: '',
+        isHub: true,
+      }
+      const publish = () => {
+        for (const listener of listeners)
+          listener({
+            type: 'local',
+            channel: 'local',
+            value: {
+              version: 1,
+              id: 'thread-updated',
+              time: session.updatedAt,
+              type: 'session',
+              sessionId: session.sessionId,
+              data: { ...session },
+            },
+          })
+      }
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => settings,
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        projects: async () => (project ? [project] : []),
+        sessions: async () => [
+          ...(project ? [hub] : []),
+          ...(!deleted ? [session] : []),
+        ],
+        connection: async () => ({ connected: true }),
+        messages: async ({ sessionId }) => ({
+          messages:
+            sessionId === session.sessionId
+              ? [
+                  {
+                    id: 'message-1',
+                    sessionId,
+                    role: 'user',
+                    text: 'First turn',
+                    createdAt: session.updatedAt,
+                  },
+                ]
+              : [],
+        }),
+        inspectSession: async (sessionId) => ({
+          sessionId,
+          cwd: '/fixture',
+          thinkingLevel: 'off',
+          availableThinkingLevels: [],
+          usage: { tokens: 0, contextWindow: 0, percent: 0, costTotal: 0 },
+          activeTools: [],
+          skills: [],
+          promptTemplates: [],
+          commands: [],
+          extensions: [],
+          hooks: { pre: [], post: [] },
+          runningJobs: [],
+          trusted: true,
+        }),
+        branchInfo: async (id) => {
+          requests.push(id)
+          return id === session.sessionId
+            ? structuredClone(info)
+            : { ...info, entries: [] }
+        },
+        branchAction: async (_id, action) => {
+          if (action.kind !== 'navigate')
+            throw Error('Expected branch navigation')
+          const leafId = action.exact ? action.entryId : null
+          info.leafId = leafId
+          if (!action.exact) await editGate?.promise
+          return { editorText: 'First turn', leafId }
+        },
+        setSessionArchived: async ({ archived }) => {
+          session.archived = archived
+          publish()
+          return { ...session }
+        },
+        deleteSession: async () => {
+          deleted = true
+          return true
+        },
+        onEvent: (listener) => {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      }
+      window.vela = bridge as DesktopBridge
+      window.branchFixture = {
+        requests,
+        change(state) {
+          session.state = state
+          info.busy = state === 'running'
+          publish()
+        },
+        restoreThread() {
+          deleted = false
+          session.updatedAt = '2026-01-02T00:00:00Z'
+          info.leafId = 'message-1'
+          publish()
+        },
+        threadDeleted: () => deleted,
+        deferEdit() {
+          editGate = Promise.withResolvers<void>()
+        },
+        finishEdit() {
+          editGate?.resolve()
+          editGate = undefined
+        },
+      }
+    },
+    { settings: initialSettings, project },
+  )
+  await openRenderer()
+  await script.dispose()
+}
+
+const button = (name: string) => page.getByRole('button', { name, exact: true })
+
+test('the open Branch Tree and transcript share branch reads after session updates', async () => {
+  await openBranchFixture()
+  await page
+    .getByLabel('Sidebar')
+    .getByRole('button', { name: 'Quick chat', exact: true })
+    .click()
+  const edit = button('Edit & resend')
+  await page
+    .getByRole('button', { name: 'Edit & resend', disabled: false })
+    .waitFor()
+  await page.evaluate(() => {
+    window.branchFixture.requests.length = 0
+  })
+  const composer = page.getByRole('textbox', {
+    name: 'Message Vela',
+    exact: true,
+  })
+  await composer.fill('/tree')
+  await composer.press('Enter')
+  const tree = page.getByRole('list', { name: 'Session branches' })
+  await tree.getByRole('button', { name: /First turn/ }).waitFor()
+  expect(await page.evaluate(() => window.branchFixture.requests)).toEqual([])
+
+  await page.evaluate(() => window.branchFixture.change('running'))
+  await tree
+    .getByRole('button', { name: /First turn/, disabled: true })
+    .waitFor()
+  await page.waitForFunction(
+    () => window.branchFixture.requests.length > 0,
+    undefined,
+    { polling: 50 },
+  )
+  expect(await edit.isDisabled()).toBe(true)
+  expect(await page.evaluate(() => window.branchFixture.requests)).toEqual([
+    'branch-session',
+  ])
+}, 20_000)
+
+async function openFixtureThread() {
+  await openBranchFixture({
+    id: 'project',
+    channel: 'local',
+    name: 'Fixture',
+    cwd: '/fixture',
+    hubSessionId: 'main',
+  })
+  await page
+    .getByLabel('Sidebar')
+    .getByRole('button', { name: 'Fixture Local' })
+    .click()
+  const threads = page.getByRole('complementary', { name: 'Threads' })
+  await threads.getByRole('button', { name: 'Branch session' }).click()
+  return threads
+}
+
+test('a branch edit survives leaving the thread and clears after resolving or deleting it', async () => {
+  const threads = await openFixtureThread()
+  const thread = threads.getByRole('button', { name: 'Branch session' })
+  const edit = threads.getByRole('textbox', { name: 'Edit message' })
+  const normal = threads.getByRole('textbox', {
+    name: 'Message Vela',
+    exact: true,
+  })
+  const startEdit = () =>
+    threads.getByRole('button', { name: 'Edit & resend' }).click()
+  await startEdit()
+  await edit.fill('Kept while browsing')
+  await button('Back to threads').click()
+  await thread.click()
+  expect(await edit.inputValue()).toBe('Kept while browsing')
+
+  await button('Resolve thread').click()
+  await normal.waitFor()
+  await button('Reopen thread').click()
+  await button('Resolve thread').waitFor()
+  expect(await edit.count()).toBe(0)
+
+  await page.evaluate(() => window.branchFixture.restoreThread())
+  await startEdit()
+  await edit.fill('Discarded when deleted')
+  await button('Delete session').click()
+  await page
+    .getByRole('dialog', { name: 'Delete session' })
+    .getByRole('button', { name: 'Delete session' })
+    .click()
+  await edit.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => window.branchFixture.threadDeleted())
+  await page.evaluate(() => window.branchFixture.restoreThread())
+  await thread.click()
+  await normal.waitFor()
+  expect(await edit.count()).toBe(0)
+}, 25_000)
+
+test('a late navigation response does not restore a branch edit after resolving and reopening the thread', async () => {
+  const threads = await openFixtureThread()
+  await page.evaluate(() => window.branchFixture.deferEdit())
+  const editAction = threads.getByRole('button', { name: 'Edit & resend' })
+  await editAction.click()
+  expect(await editAction.isDisabled()).toBe(true)
+  await button('Resolve thread').click()
+  await button('Reopen thread').click()
+  await button('Resolve thread').waitFor()
+  await page.evaluate(() => window.branchFixture.finishEdit())
+  await threads
+    .getByRole('button', { name: 'Edit & resend', disabled: false })
+    .waitFor()
+  expect(
+    await threads.getByRole('textbox', { name: 'Edit message' }).count(),
+  ).toBe(0)
+}, 20_000)

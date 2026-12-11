@@ -11,6 +11,10 @@ import type {
 } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
+import {
+  clearSessionBranchDrafts,
+  reconcileSessionBranchDrafts,
+} from './session/branch-drafts.ts'
 import { confirmCheckout } from './session/checkout-confirmation.ts'
 import { applyStreamEvent } from './session/stream-state.ts'
 import {
@@ -144,10 +148,12 @@ function replaceMessages(
   })
 }
 
-function mergeSessions(sessions: Session[]) {
+function mergeSessions(sessions: Session[], optimistic = false) {
   const merged = { ...snapshot.sessions }
   for (const session of sessions) {
     const previous = merged[session.sessionId]
+    if (!optimistic && session.archived)
+      clearSessionBranchDrafts(session.sessionId)
     merged[session.sessionId] =
       session.worktreeId &&
       session.worktreeId === previous?.worktreeId &&
@@ -330,9 +336,11 @@ export async function refresh() {
       vela,
       errorMessage,
     )
+    const nextSessions = sessionMap(sessions)
+    if (connections.local?.connected) reconcileSessionBranchDrafts(nextSessions)
     publish({
       projects,
-      sessions: sessionMap(sessions),
+      sessions: nextSessions,
       connections,
       ...reconcileFailures(sessions, snapshot.failures, snapshot.hidden),
     })
@@ -348,11 +356,14 @@ async function reload() {
       vela.settings(),
       readDesktopFrame(vela, errorMessage),
     ])
+    const sessions = sessionMap(frame.sessions)
+    if (frame.connections.local?.connected)
+      reconcileSessionBranchDrafts(sessions)
     publish({
       ready: true,
       settings,
       projects: frame.projects,
-      sessions: sessionMap(frame.sessions),
+      sessions,
       connections: frame.connections,
       ...reconcileFailures(frame.sessions, snapshot.failures, snapshot.hidden),
     })
@@ -443,7 +454,11 @@ export async function removeProject(projectId: string): Promise<boolean> {
   )
   try {
     const removed = await vela.removeProject({ projectId })
-    if (!removed) {
+    if (removed) {
+      for (const session of Object.values(prevSessions))
+        if (session.projectId === projectId)
+          clearSessionBranchDrafts(session.sessionId)
+    } else {
       publish({
         projects: prevProjects,
         sessions: prevSessions,
@@ -526,11 +541,12 @@ export async function setSessionArchived(
   if (prev?.worktreeId && archived && !(await confirmCheckout(prev, 'Resolve')))
     return prev
   if (prev) {
-    mergeSessions([{ ...prev, archived }])
+    mergeSessions([{ ...prev, archived }], true)
   }
   try {
     const updated = await vela.setSessionArchived({ sessionId, archived })
     if (updated) mergeSessions([updated])
+    else if (prev) mergeSessions([prev])
     return updated
   } catch (cause) {
     if (prev) mergeSessions([prev])
@@ -560,6 +576,7 @@ export async function deleteSession(
     })
     if (deleted) {
       clearLocalSessionState(sessionId)
+      clearSessionBranchDrafts(sessionId)
       publish(deleteSessionSnapshotState(snapshot, sessionId))
       report('')
     } else if (hadSession) {
@@ -630,6 +647,8 @@ function apply(value: Extract<Event, { type: 'local' }>['value']) {
     window.dispatchEvent(new CustomEvent('vela-branch-changed', { detail: id }))
     return
   }
+  if (value.type === 'session_deleted')
+    clearSessionBranchDrafts(value.data.sessionId)
   applyLocalEventState({
     value,
     snapshot,

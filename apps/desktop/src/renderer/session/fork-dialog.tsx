@@ -3,7 +3,7 @@ import type {
   ForkCheckout,
   SessionBranchInfo,
 } from '../../shared/session-branching.ts'
-import { seedComposerDraft } from '../components/composer.tsx'
+import { seedComposerDraft } from '../components/composer-drafts.ts'
 import { errorMessage, refreshLocalSessions } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
