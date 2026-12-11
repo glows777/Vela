@@ -37,6 +37,7 @@ import {
 } from './panel-width.ts'
 import { SessionView } from './session-view.tsx'
 import styles from './threads-drawer.module.css'
+import type { SessionBranches } from './use-session-branches.ts'
 
 const groupHeading = (label: string) =>
   `thread-group-${label.toLowerCase().replaceAll(' ', '-')}`
@@ -58,6 +59,7 @@ export function ThreadsDrawer({
   threads,
   open,
   activeThreadId,
+  branches,
   hint,
   emptyCopy,
   onSelectThread,
@@ -77,6 +79,7 @@ export function ThreadsDrawer({
   threads: readonly Session[]
   open: boolean
   activeThreadId?: string
+  branches?: SessionBranches
   hint?: ReactNode
   emptyCopy?: string
   onSelectThread: (sessionId: string) => void
@@ -472,6 +475,7 @@ export function ThreadsDrawer({
                   place={`project:${project.id}`}
                   session={activeThread}
                   project={project}
+                  branches={branches}
                   hint={hint}
                   emptyCopy="Ask Vela in this thread. Progress updates sync live."
                   onDeleted={onBackToList}

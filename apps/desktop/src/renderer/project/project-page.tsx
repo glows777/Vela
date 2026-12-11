@@ -26,6 +26,7 @@ import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { visibleStream } from '../session/stream-state.ts'
 import { ThreadsDrawer } from '../session/threads-drawer.tsx'
+import { useSessionBranches } from '../session/use-session-branches.ts'
 import type { Snapshot } from '../store.ts'
 import {
   applyEngine,
@@ -146,12 +147,18 @@ export function ProjectPage({
     (s) => s.sessionId !== hubSession?.sessionId && !s.isHub,
   )
   const activeThreads = threads.filter((s) => !s.archived)
-  const fullViewThread = fullViewSessionId
-    ? threads.find(
-        (s) =>
-          s.sessionId === fullViewSessionId && s.sessionId === panel.sessionId,
-      )
-    : undefined
+  const selectedThread = threads.find((s) => s.sessionId === panel.sessionId)
+  const fullViewThread =
+    panel.sessionId === fullViewSessionId ? selectedThread : undefined
+  const drawerThread =
+    panel.open && !fullViewThread ? selectedThread : undefined
+  const connected = snapshot.connections.local?.connected !== false
+  const mainBranches = useSessionBranches(
+    fullViewThread ?? hubSession,
+    connected,
+  )
+  const drawerBranches = useSessionBranches(drawerThread, connected)
+  const inspectedSession = drawerThread ?? fullViewThread ?? hubSession
 
   if (project.channel === 'local') {
     const projectLoc = project.location ?? {
@@ -284,6 +291,7 @@ export function ProjectPage({
                 place={`project:${project.id}`}
                 session={fullViewThread}
                 project={project}
+                branches={mainBranches}
                 hint={formatLoc(fullViewThread.location ?? projectLoc)}
                 emptyCopy="Ask Vela in this thread. Progress updates sync live."
                 backLabel="Main session"
@@ -313,6 +321,7 @@ export function ProjectPage({
                 place={`project:${project.id}`}
                 session={hubSession}
                 project={project}
+                branches={mainBranches}
                 hint={formatLoc(hubSession.location ?? projectLoc)}
                 onOpenSession={(sessionId) => {
                   onCloseInspector?.()
@@ -400,30 +409,20 @@ export function ProjectPage({
           </main>
         </div>
         <AnimatePresence>
-          {(() => {
-            const drawerThread =
-              panel.open && panel.sessionId
-                ? threads.find((item) => item.sessionId === panel.sessionId)
-                : undefined
-            const inspectedSession =
-              fullViewThread ?? drawerThread ?? hubSession
-            if (!inspectorOpen || !inspectedSession || !onCloseInspector) {
-              return null
-            }
-            return (
-              <SessionInspector
-                key={inspectedSession.sessionId}
-                snapshot={snapshot}
-                session={inspectedSession}
-                project={project}
-                inFullViewThread={Boolean(fullViewThread)}
-                refreshKey={inspectorRefreshKey}
-                onClose={onCloseInspector}
-                onOpenProjectSettings={onOpenProjectSettings}
-                onBackToMain={() => setFullViewSessionId(undefined)}
-              />
-            )
-          })()}
+          {inspectorOpen && inspectedSession && onCloseInspector && (
+            <SessionInspector
+              key={inspectedSession.sessionId}
+              snapshot={snapshot}
+              session={inspectedSession}
+              project={project}
+              branches={drawerThread ? drawerBranches : mainBranches}
+              inFullViewThread={Boolean(fullViewThread)}
+              refreshKey={inspectorRefreshKey}
+              onClose={onCloseInspector}
+              onOpenProjectSettings={onOpenProjectSettings}
+              onBackToMain={() => setFullViewSessionId(undefined)}
+            />
+          )}
         </AnimatePresence>
         {!fullViewThread ? (
           <ThreadsDrawer
@@ -432,6 +431,7 @@ export function ProjectPage({
             threads={threads}
             open={panel.open && !inspectorOpen}
             activeThreadId={panel.sessionId}
+            branches={drawerBranches}
             hint={formatLoc(projectLoc)}
             onSelectThread={(sessionId) => {
               setFullViewSessionId(undefined)
