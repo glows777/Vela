@@ -735,6 +735,8 @@ test('Esc during post-turn compaction lets the next /compact run once idle', asy
   await tui.started
   tui.submit('Final question')
   await tui.until(() => t.eventsOf('compaction_started').length === 1)
+  await tui.until('Compacting context…')
+  expect((await tuiSession(tui).refresh()).isRunning).toBe(true)
   tui.submit('/context')
   await tui.until('Estimated usage by category')
   tui.submit('/compact')
@@ -742,6 +744,7 @@ test('Esc during post-turn compaction lets the next /compact run once idle', asy
 
   tui.terminal.press(KEYS.escape)
   await tui.until('Compaction failed: Compaction aborted')
+  expect(tui.screen()).not.toContain('Compacting context…')
   await t.runtime.waitForIdle(t.sessionId)
   tui.submit('/compact')
   await tui.until('Manually compacted')

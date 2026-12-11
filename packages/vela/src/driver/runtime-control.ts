@@ -284,6 +284,7 @@ export function createRuntimeControl(
 
   const inspectAndBashControl = createInspectAndBashControl({
     state,
+    withSessionLock,
     isSessionRunning,
     loadStore,
     emitNotify,

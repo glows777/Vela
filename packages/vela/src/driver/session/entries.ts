@@ -1,4 +1,8 @@
-import { replayTurnMessage } from '../../shared/managed-worktree-message.ts'
+import {
+  legacyWorktreeDisplay,
+  publicTurnDetails,
+  replayTurnMessage,
+} from '../../shared/managed-worktree-message.ts'
 import type { ModelMessage, UserContent } from '../../shared/messages.ts'
 import type { CustomMessageInfo } from '../agent/events.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
@@ -98,6 +102,20 @@ export type SessionEntry =
   | CustomEntry
   | CustomMessageEntry
   | BashExecutionEntry
+
+export function publicSessionEntry(entry: SessionEntry): SessionEntry {
+  if (
+    entry.type !== 'message' ||
+    entry.message.role !== 'user' ||
+    !entry.details
+  )
+    return entry
+  return {
+    ...entry,
+    message: legacyWorktreeDisplay(entry.message, entry.details),
+    details: publicTurnDetails(entry.details),
+  }
+}
 
 export type NewEntry<T> = T extends SessionEntry
   ? Omit<T, 'id' | 'parentId' | 'timestamp'>

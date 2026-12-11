@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
   fauxHang,
   fauxText,
@@ -273,6 +274,40 @@ test('a moved job and a declared job answer background_output the same way and s
       call.lastUserText.startsWith('Background command bg-1'),
     ),
   ).toBe(false)
+})
+
+test('a detached shell command records the current session location after a background controller is reused', async () => {
+  const t = createTestVela({
+    responses: [fauxText('finished')],
+    allowPendingResponses: true,
+  })
+  await t.ready()
+  const sessions = t.runtime.sessions
+  await sessions.runCommand(t.sessionId, '/tasks')
+  const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
+  try {
+    const location = { environment: 'local', cwd: t.agentDir }
+    db.run(
+      'UPDATE sessions SET location_json=? WHERE id=?',
+      JSON.stringify(location),
+      t.sessionId,
+    )
+    const command = sessions.execBash(t.sessionId, 'echo STARTED; sleep 1')
+    await until(() =>
+      t.deltas.some(
+        (d) => d.type === 'bash_output_delta' && d.delta.includes('STARTED'),
+      ),
+    )
+    await t.runtime.jobs.promoteForeground(t.sessionId)
+    expect((await command).backgroundTaskId).toBe('bg-1')
+    const job = db.get<{ location_json: string }>(
+      'SELECT location_json FROM background_jobs WHERE session_id=?',
+      t.sessionId,
+    )
+    expect(JSON.parse(job!.location_json)).toEqual(location)
+  } finally {
+    db.close()
+  }
 })
 
 test('moving your own `!` command records it as a background command, not a finished one', async () => {

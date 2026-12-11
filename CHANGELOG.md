@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Local work threads in Lark projects support branch editing. Branch navigation protects in-flight changes, and the fork picker shows verified user boundaries. Session inspection, tree views, previews and memory consolidation show the human text of managed-worktree turns. The CLI returns to idle after a turn and displays post-turn compaction while it runs. [#784](https://github.com/glows777/Vela/issues/784)
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

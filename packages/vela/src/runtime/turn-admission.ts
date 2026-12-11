@@ -14,6 +14,10 @@ export class TurnAdmission {
   isBranching(id: string) {
     return this.branches.has(id)
   }
+  assertNotBranching(id: string) {
+    if (this.isBranching(id))
+      throw Error('A branch operation is in progress. Retry after it finishes.')
+  }
   async withBranch<T>(id: string, action: () => Promise<T>) {
     const previous = this.branches.get(id)
     let release!: () => void
@@ -43,10 +47,7 @@ export class TurnAdmission {
     prepare: () => Promise<T>,
     submit: () => T,
   ): Promise<T> {
-    if (this.isBranching(id))
-      throw Error(
-        'A branch operation is in progress. Retry the message afterwards.',
-      )
+    this.assertNotBranching(id)
     const pending = this.preparingFirstPrompt.get(id)
     if (pending) {
       await pending

@@ -5,7 +5,11 @@ import {
   createRuntime,
   type LocalVelaRuntime,
 } from '../../../src/runtime-sdk.ts'
-import { createFauxModel, fauxHang } from '../../../src/testing/core/faux.ts'
+import {
+  createFauxModel,
+  fauxHang,
+  fauxText,
+} from '../../../src/testing/core/faux.ts'
 
 const id = 'reconnect'
 const runtimes: LocalVelaRuntime[] = []
@@ -55,6 +59,37 @@ async function terminal(
     },
   }
 }
+
+test('a CLI refresh begun by run_finished reports the completed turn as idle', async () => {
+  const rt = createRuntime({
+    ephemeral: true,
+    defaultModel: createFauxModel({ responses: [fauxText('answer')] }),
+  })
+  runtimes.push(rt)
+  await rt.ready()
+  await rt.sessions.create({ id })
+  const client = new CliSessionClient(rt, id)
+  const finished = Promise.withResolvers<boolean>()
+  const off = rt.events.subscribe((event) => {
+    if (event.sessionId === id && event.type === 'run_finished') {
+      void client
+        .refresh()
+        .then(
+          (snapshot) => finished.resolve(snapshot.isRunning),
+          finished.reject,
+        )
+    }
+  })
+  try {
+    await rt.prompt(id, { text: 'question' })
+    expect(await finished.promise).toBe(false)
+    await rt.waitForIdle(id)
+    expect(client.isRunning).toBe(false)
+  } finally {
+    off()
+    client.dispose()
+  }
+})
 
 for (const transition of ['start', 'finish']) {
   test(`a run can ${transition} while reconnect is reading the session snapshot`, async () => {

@@ -173,10 +173,13 @@ export function handleRuntimeEventForTui(
       }
       break
     case 'compaction_started':
-      host.statusLine.set('Compacting context…')
+      if (event.reason === 'threshold')
+        host.statusLine.start('Compacting context…')
+      else host.statusLine.set('Compacting context…')
       break
     case 'compaction_finished': {
-      host.statusLine.set('Thinking…')
+      if (event.reason === 'threshold') host.statusLine.stop()
+      else host.statusLine.set('Thinking…')
       const label =
         event.reason === 'threshold'
           ? `[context] Summarized ${event.tokensBefore} → ${event.tokensAfter} tokens`
@@ -187,7 +190,8 @@ export function handleRuntimeEventForTui(
       break
     }
     case 'compaction_failed':
-      host.statusLine.set('Thinking…')
+      if (event.reason === 'threshold') host.statusLine.stop()
+      else host.statusLine.set('Thinking…')
       if (event.errorMessage) {
         host.addNotice(
           `[context] Compaction failed: ${event.errorMessage}`,

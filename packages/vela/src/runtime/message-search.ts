@@ -24,11 +24,13 @@ export interface MessageSearchResult {
 
 function excerpt(text: string, query: string) {
   const offset = text.toLowerCase().indexOf(query.toLowerCase())
-  const start = Math.max(0, offset - 45)
-  const end = Math.min(
+  let start = Math.max(0, offset - 45)
+  let end = Math.min(
     text.length,
     Math.max(0, offset) + Math.min(140, query.length) + 70,
   )
+  if (start > 0 && /[\uDC00-\uDFFF]/.test(text.charAt(start))) start--
+  if (end < text.length && /[\uDC00-\uDFFF]/.test(text.charAt(end))) end++
   return (
     (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '')
   )

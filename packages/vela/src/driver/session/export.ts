@@ -2,10 +2,6 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { openDatabase } from '../../db/index.ts'
-import {
-  legacyWorktreeDisplay,
-  publicTurnDetails,
-} from '../../shared/managed-worktree-message.ts'
 import type { ModelInput } from '../../shared/provider-types.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 import {
@@ -15,6 +11,7 @@ import {
   rowToEntry,
 } from './db-store.ts'
 import {
+  publicSessionEntry,
   SESSION_FORMAT_VERSION,
   type SessionEntry,
   type SessionHeader,
@@ -78,15 +75,7 @@ export function exportBranch(options: {
   parentSession?: string
   format: 'jsonl' | 'html'
 }): Promise<string> {
-  const entries = options.entries.map((entry) =>
-    entry.type === 'message' && entry.message.role === 'user' && entry.details
-      ? {
-          ...entry,
-          message: legacyWorktreeDisplay(entry.message, entry.details),
-          details: publicTurnDetails(entry.details),
-        }
-      : entry,
-  )
+  const entries = options.entries.map(publicSessionEntry)
   const content =
     options.format === 'jsonl'
       ? branchJsonl(

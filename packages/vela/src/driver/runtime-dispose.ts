@@ -74,6 +74,7 @@ export interface DriverSharedState {
     }
   >
   activeAbort: Map<string, AbortController>
+  thresholdCompactions: Set<string>
   activeSteering: Map<string, ModelMessage[]>
   activeSteeringInboxIds: WeakMap<ModelMessage, string>
   activeSteeringRun: Map<string, { runId: string; projectId: string | null }>
@@ -191,6 +192,7 @@ export function createDriverSharedState(params: {
     sessionActiveTools: new Map(),
     sessionResourceSnapshots: new Map(),
     activeAbort: new Map(),
+    thresholdCompactions: new Set(),
     activeSteering: new Map(),
     activeSteeringInboxIds: new WeakMap(),
     activeSteeringRun: new Map(),

@@ -104,7 +104,7 @@ export interface RuntimeBackgroundController extends BackgroundCommands {
     suspendTimeout?: () => (() => void) | undefined
   }): ForegroundCommand<S>
   setRunContext(ctx: {
-    runId: string
+    runId?: string
     wakeSession?: (sessionId: string) => void
     location?: ExecutionLocation
   }): void
@@ -381,13 +381,11 @@ export function createRuntimeBackgroundController(params: {
   }
 
   return {
-    setRunContext(ctx: {
-      runId: string
-      wakeSession?: (sessionId: string) => void
-      location?: ExecutionLocation
-    }) {
-      currentRunId = ctx.runId
-      currentWake = ctx.wakeSession
+    setRunContext(ctx) {
+      if (ctx.runId !== undefined) {
+        currentRunId = ctx.runId
+        currentWake = ctx.wakeSession
+      }
       if (ctx.location) currentLocation = ctx.location
     },
 

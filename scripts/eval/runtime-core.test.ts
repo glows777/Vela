@@ -30,6 +30,42 @@ async function makeEvalRepo(prefix: string) {
   return { root, cwd }
 }
 
+test('Lark eval topic branches stay inside the attempt repository', async () => {
+  const { root, cwd } = await makeEvalRepo('vela-lark-isolation-')
+  try {
+    const refs = () =>
+      command(cwd, ['git', 'for-each-ref', '--format=%(refname) %(objectname)'])
+    const before = await refs()
+    const artifactDir = join(cwd, 'artifacts')
+    const result = await runAttempt(
+      {
+        runtime: resolve(import.meta.dir, '../..'),
+        cwd,
+        artifactDir,
+        scenario: 'G4',
+        arm: 'new',
+        run: 1,
+        attempt: 1,
+        thinking: 'off',
+      },
+      undefined,
+      createFauxModel({ responses: [fauxText('Reply in the topic.')] }),
+    )
+    expect(result.reason).toBeUndefined()
+    const workspace = join(artifactDir, 'data/projects/lark-oc_group/workspace')
+    expect(
+      await command(workspace, ['git', 'rev-parse', '--git-common-dir']),
+    ).toEqual({ ok: true, text: '.git\n' })
+    expect(
+      (await command(workspace, ['git', 'branch', '--list', 'vela/*'])).text,
+    ).toContain('vela/')
+    expect(await refs()).toEqual(before)
+    expect(result.evidence?.changed).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 60000)
+
 test('C1 runs on Runtime core without loading todo by default', async () => {
   const { root, cwd } = await makeEvalRepo('vela-core-c1-')
   try {

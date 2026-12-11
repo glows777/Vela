@@ -1,3 +1,4 @@
+import { activeBranch } from './db/active-branch.ts'
 import type { RuntimeControlHandle } from './driver/runtime-control.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import type { ForkWorkspaces } from './runtime/worktrees/fork.ts'
@@ -85,7 +86,20 @@ export function sessionBranchControls(
         true,
       ),
     fork: async (id, entry, opts) =>
-      mutate(id, () => drivers.fork(id, entry, opts)),
+      mutate(id, () => {
+        if (
+          session(id).driver === 'pi' &&
+          engine.db.get(
+            `${activeBranch('?')} SELECT 1 FROM vela_messages WHERE session_id=? AND id=? AND id NOT IN (SELECT id FROM branch)`,
+            id,
+            id,
+            id,
+            entry,
+          )
+        )
+          throw Error('This Pi entry is outside the active branch')
+        return drivers.fork(id, entry, opts)
+      }),
     clone: async (id, opts) => mutate(id, () => drivers.clone(id, opts)),
     forkPreview: (id) => workspaces.preview(id),
     async branchInfo(id) {
@@ -144,21 +158,24 @@ export function sessionBranchControls(
           row.kind === 'branch_summary'
         visibleParents.set(row.id, visible ? row.id : parentId)
         if (!visible) continue
+        const role = row.kind === 'message' ? (row.role ?? row.kind) : row.kind
+        const cursor = row.kind === 'message' && acpFork && row.cursor
         const forkPosition =
-          acpFork && row.cursor
-            ? row.position === 'after'
-              ? 'at'
-              : 'before'
-            : row.role === 'user' &&
-                (isNative || (source.driver === 'pi' && row.piId))
+          cursor && row.position === 'after'
+            ? 'at'
+            : row.kind === 'message' &&
+                row.role === 'user' &&
+                (cursor ||
+                  isNative ||
+                  (source.driver === 'pi' && row.piId && active.has(row.id)))
               ? 'before'
               : undefined
         entries.push({
           id: row.id,
           parentId,
           tipId: tips.get(row.id) ?? row.id,
-          role: row.role ?? row.kind,
-          text: row.text || row.role || row.kind,
+          role,
+          text: row.text || role,
           label: row.label ?? undefined,
           active: active.has(row.id),
           forkPosition,

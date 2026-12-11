@@ -14,7 +14,12 @@ import {
   executeTreeNavigation,
   forkPoint,
 } from './session/branch-selection.ts'
-import { entriesToMessages, type SessionEntry } from './session/entries.ts'
+import {
+  buildSessionTree,
+  entriesToMessages,
+  publicSessionEntry,
+  type SessionEntry,
+} from './session/entries.ts'
 import { SessionStore } from './session/index.ts'
 import type { ForkOptions, NavigateTreeOptions } from './session/options.ts'
 import { newSessionId } from './session/session-id.ts'
@@ -189,10 +194,11 @@ export function createTreeControl(deps: TreeControlDeps) {
   return {
     async tree(sessionId: string) {
       const { store } = await loadStore(sessionId)
+      const entries = store.getEntries().map(publicSessionEntry)
       return {
-        tree: store.getTree(),
-        branch: store.getBranch(),
-        entries: store.getEntries(),
+        tree: buildSessionTree(entries),
+        branch: store.getBranch().map(publicSessionEntry),
+        entries,
         leafId: store.getLeafId(),
       }
     },
@@ -227,7 +233,10 @@ export function createTreeControl(deps: TreeControlDeps) {
         const isUser =
           target.type === 'message' && target.message.role === 'user'
         if (targetId === oldLeafId && !isUser) {
-          return { cancelled: false, branch: store.getBranch() }
+          return {
+            cancelled: false,
+            branch: store.getBranch().map(publicSessionEntry),
+          }
         }
         const controller = new AbortController()
         const messages: ModelMessage[] = [...(saved?.messages ?? [])]
@@ -308,7 +317,7 @@ export function createTreeControl(deps: TreeControlDeps) {
           })
           return {
             ...result,
-            branch: store.getBranch(),
+            branch: store.getBranch().map(publicSessionEntry),
           }
         } finally {
           await prepared.releaseSession()

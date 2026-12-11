@@ -107,6 +107,7 @@ try {
     "INSERT INTO vela_messages(session_id,id,seq,kind,role,content_json,created_at) VALUES('s','root',1,'message','user',?,'t')",
     JSON.stringify(user('甲乙丙')),
   )
+  memory.exec("UPDATE vela_messages SET details_json='legacy metadata'")
   applyMigrations(memory)
   assert.equal(memory.schemaVersion, 4)
   for (const query of ['甲乙丙', '乙']) {
@@ -201,7 +202,19 @@ try {
     saved.close()
   }
   db.exec('DROP TABLE vela_search_documents')
-  applyMigrations(db)
+  const prepare = DatabaseSync.prototype.prepare
+  let backupTimeout
+  DatabaseSync.prototype.prepare = function (sql) {
+    if (sql.startsWith('VACUUM INTO'))
+      backupTimeout = prepare.call(this, 'PRAGMA busy_timeout').get().timeout
+    return prepare.call(this, sql)
+  }
+  try {
+    applyMigrations(db)
+  } finally {
+    DatabaseSync.prototype.prepare = prepare
+  }
+  assert.equal(backupTimeout, 5000)
   assert.equal(db.schemaVersion, 4)
   for (const term of ['甲', '甲乙', '甲乙丙', '%', '_', '\\', '"quote"'])
     assert.deepEqual(ids(term, { projectId: 'p' }), ['root'])
@@ -311,6 +324,18 @@ try {
   )
   assert.deepEqual(ids('user text'), ['new'])
   assert.deepEqual(ids('hidden fact'), [])
+  const bounded = 'a😀' + 'x'.repeat(44) + 'needle' + 'x'.repeat(69) + '😀z'
+  db.run(
+    "UPDATE vela_messages SET content_json=? WHERE session_id='s' AND id='new'",
+    JSON.stringify(user(bounded)),
+  )
+  const snippet = search('needle')[0].snippet
+  assert(snippet.isWellFormed())
+  assert(
+    snippet.startsWith('…') &&
+      snippet.endsWith('…') &&
+      snippet.includes('needle'),
+  )
   db.run("UPDATE sessions SET leaf_message_id=NULL WHERE id='s'")
   assert.deepEqual(ids('privateId'), [])
   db.run("DELETE FROM sessions WHERE id='other'")

@@ -1,6 +1,9 @@
 import { basename, isAbsolute, posix, relative, win32 } from 'node:path'
+import { activeBranch } from '../db/active-branch.ts'
 import type { VelaDatabase } from '../db/index.ts'
 import type { ExecutionEnv } from '../shared/execution.ts'
+import { legacyWorktreeDisplay } from '../shared/managed-worktree-message.ts'
+import type { ModelMessage } from '../shared/messages.ts'
 import {
   createApprovalRequest,
   listRuntimePendingApprovals,
@@ -36,10 +39,16 @@ function clipLine(text: string, limit = 200): string {
   return line.length > limit ? `${line.slice(0, limit)}…` : line
 }
 
-function extractMessageText(contentJson: string): string {
+function extractMessageText(
+  contentJson: string,
+  details: string | null,
+): string {
   let parsed: { content?: unknown }
   try {
-    parsed = JSON.parse(contentJson) as { content?: unknown }
+    parsed = legacyWorktreeDisplay(
+      JSON.parse(contentJson) as ModelMessage,
+      details ? JSON.parse(details) : undefined,
+    )
   } catch {
     return ''
   }
@@ -499,25 +508,17 @@ export function readProjectSessionMessages(
         id: string
         role: string | null
         content_json: string
+        details: string | null
         created_at: string
       }>(
-        `WITH RECURSIVE branch(id, parent_id, seq, kind, role, stop_reason, content_json, created_at, path) AS (
-           SELECT id, parent_id, seq, kind, role, stop_reason, content_json, created_at, ',' || id || ','
-           FROM vela_messages
-           WHERE session_id = ? AND id = ?
-           UNION ALL
-           SELECT m.id, m.parent_id, m.seq, m.kind, m.role, m.stop_reason, m.content_json, m.created_at, b.path || m.id || ','
-           FROM vela_messages m
-           JOIN branch b ON m.id = b.parent_id
-           WHERE m.session_id = ? AND instr(b.path, ',' || m.id || ',') = 0
-         )
-         SELECT id, role, content_json, created_at
-         FROM branch
-         WHERE kind = 'message' AND role IN ('user', 'assistant')
+        `${activeBranch('?')}
+         SELECT m.id, role, content_json, CASE WHEN json_valid(details_json) THEN details_json END AS details, created_at
+         FROM vela_messages m JOIN branch ON m.id=branch.id
+         WHERE session_id=? AND kind = 'message' AND role IN ('user', 'assistant')
            AND (role = 'user' OR stop_reason IS NULL OR stop_reason NOT IN ('error', 'aborted'))
          ORDER BY seq ASC`,
         target.id,
-        target.leafMessageId,
+        target.id,
         target.id,
       )
     : []
@@ -525,7 +526,7 @@ export function readProjectSessionMessages(
     .map((row) => ({
       id: row.id,
       role: row.role ?? 'user',
-      text: extractMessageText(row.content_json),
+      text: extractMessageText(row.content_json, row.details),
       createdAt: row.created_at,
     }))
     .filter((m) => m.text.trim().length > 0)

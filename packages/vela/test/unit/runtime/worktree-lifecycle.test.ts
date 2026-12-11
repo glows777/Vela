@@ -117,7 +117,8 @@ test('wake restores before admission, preserves history, and reports a missing m
   const resumed = await rt.sessions.inspect(child.id)
   expect(resumed.entries.length).toBeGreaterThan(original.entries.length)
   expect(JSON.stringify(resumed.entries)).toContain('first response')
-  expect(JSON.stringify(resumed.entries)).toContain(after!.location!.cwd)
+  expect(JSON.stringify(resumed.entries)).not.toContain(after!.location!.cwd)
+  expect(model.calls.at(-1)?.lastUserText).toContain(after!.location!.cwd)
   expect(
     (await rt.sessions.inspect(child.id, { previewPrompt: true }))
       .promptSnapshot?.systemPrompt,

@@ -540,6 +540,7 @@ export function createRuntime(
         },
         execBash: async (sessionId, command, opts) => {
           await maybeRefreshConfig()
+          engine.admission.assertNotBranching(sessionId)
           return worktreeSessions.withShell(sessionId, () =>
             velaDriver.control.execBash(sessionId, command, opts),
           )

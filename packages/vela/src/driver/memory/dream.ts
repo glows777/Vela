@@ -7,6 +7,7 @@ import {
   type MemoryEntry,
   type MemoryStore,
 } from '../../runtime/memory/index.ts'
+import { legacyWorktreeDisplay } from '../../shared/managed-worktree-message.ts'
 import type { ModelPricing } from '../../shared/pricing.ts'
 import type { ModelInput, ProviderUsage } from '../../shared/provider-types.ts'
 import type { ModelMessage } from '../messages.ts'
@@ -190,12 +191,11 @@ export class MemoryDream {
         const row = rowById.get(ref.messageId)
         if (!row) continue
         let userText = ''
+        let details: Record<string, unknown> | undefined
         if (row.details_json) {
           try {
-            const details = JSON.parse(row.details_json) as {
-              dreamHumanText?: unknown
-            }
-            if (typeof details.dreamHumanText === 'string') {
+            details = JSON.parse(row.details_json)
+            if (typeof details?.dreamHumanText === 'string') {
               userText = details.dreamHumanText.slice(0, 2000)
             }
           } catch {
@@ -205,7 +205,9 @@ export class MemoryDream {
         if (!userText) {
           try {
             const parsed = JSON.parse(row.content_json) as ModelMessage
-            userText = dreamMessageText(parsed).slice(0, 2000)
+            userText = dreamMessageText(
+              legacyWorktreeDisplay(parsed, details),
+            ).slice(0, 2000)
           } catch {
             continue
           }
