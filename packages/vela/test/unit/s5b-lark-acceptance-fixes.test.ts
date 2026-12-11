@@ -219,6 +219,14 @@ test('#640: multiple session_start calls from one group message open distinct th
     responses: Array.from({ length: 16 }, () => (req) => {
       stepIdx++
       const text = req.lastUserText
+      if (
+        req.system.includes('You are the hub session') &&
+        text.includes("Message from Vela's child session")
+      ) {
+        return req.toolResults.some((r) => r.toolName === 'skip_reply')
+          ? fauxText('')
+          : fauxToolCall('skip_reply', {})
+      }
       const hasSessionStartResult = req.toolResults.some(
         (r) => r.toolName === 'session_start',
       )

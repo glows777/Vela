@@ -5,6 +5,8 @@
 ### Changed
 
 - Desktop takes on Vela's paper-and-ink look: mint marks where you are, vermilion only what needs you, evergreen text and primary actions, teal for Vela's voice. Home is one centred column under a halftone print of Vela, with a headline that counts what needs you and one card per question or approval (`Answer` / `Review`). The sidebar carries Vela's face and wordmark; message actions become hover icon buttons; buttons, selects, dialogs, the `⌘K` palette, the composer and Settings share rounder, quieter controls. The design rules are in `apps/desktop/design/app.md` §4.
+- A Thread's header is one row: title and a quiet state, at most one action (`Stop` or `Resolve`), expand, a `⋯` menu (rename, resolve, show changes, delete) and close. Expanding a Thread opens it in a centred sheet over the project instead of replacing the page; closing the sheet returns it to the drawer.
+- Routines, Memory and About open like Home, with a halftone print of Vela in a different expression, a plain-spoken headline and the page's one action. Settings, Routines, Memory and the Inspector use the same paper lists and muted section labels, and Lark settings keep every control inside a card.
 
 ### Fixed
 

@@ -1,12 +1,14 @@
 import { Plus, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import recallUrl from '../../assets/vela-recall.webp'
 import type {
   MemoryLintReport,
   MemoryNote,
   MemoryNoteType,
   Project,
 } from '../../shared/bridge.ts'
-import { projectName } from '../format.ts'
+import { PageHero } from '../components/page-hero.tsx'
+import { plural, projectName } from '../format.ts'
 import { lintMemoryNotes, listMemoryNotes } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
@@ -47,6 +49,9 @@ const NOTE_TYPE_OPTIONS: ReadonlyArray<{
 ]
 
 const isMac = navigator.platform.startsWith('Mac')
+
+/** Vela, eyes closed, hands together: holding on to something. */
+const RECALL_CROP = { x: 0.16, y: 0.16, width: 0.72, height: 0.43 }
 
 /** Warm-canvas Memory browser & flush editor wired to `runtime.memory.*`. */
 export function MemoryPage({
@@ -219,91 +224,109 @@ export function MemoryPage({
     [projects],
   )
 
+  const empty = !loading && !error && notes.length === 0 && !draft
+  const newNoteButton = (
+    <Button
+      type="button"
+      variant="primary"
+      size={empty ? undefined : 'sm'}
+      onClick={(event) =>
+        startNew(
+          scope === 'all' || scope === 'global' ? null : scope,
+          category === 'all' ? 'project' : category,
+          event.currentTarget,
+        )
+      }
+    >
+      <Plus size={14} aria-hidden="true" />
+      New note
+    </Button>
+  )
+
   return (
     <div className={styles.page}>
       <div className={styles.column}>
-        <div className={styles.head}>
-          <div>
-            <h2 className={styles.headline}>Memory</h2>
-            <p className={styles.sub}>
-              Shared across Main session and every Thread in a project.
-            </p>
-          </div>
-          <div className={styles.headControls}>
-            <Select
-              id="memory-scope-select"
-              label="Memory scope"
-              value={scope}
-              options={scopeOptions}
-              onChange={(next) => guardDiscard(() => changeScope(next))}
-            />
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={(event) =>
-                startNew(
-                  scope === 'all' || scope === 'global' ? null : scope,
-                  category === 'all' ? 'project' : category,
-                  event.currentTarget,
-                )
-              }
-            >
-              <Plus size={14} aria-hidden="true" />
-              New note
-            </Button>
-          </div>
-        </div>
+        <PageHero
+          art={recallUrl}
+          crop={RECALL_CROP}
+          title={empty ? 'Nothing remembered yet' : 'What Vela remembers'}
+          meta={
+            empty
+              ? 'Notes kept here follow Vela into Main session and every Thread of a project.'
+              : `${plural(notes.length, 'note')} · shared across Main session and every Thread in a project`
+          }
+        >
+          {empty ? newNoteButton : null}
+        </PageHero>
 
-        <div className={styles.filterBar}>
-          <div className={styles.searchWrap}>
-            <Search
-              size={14}
-              className={styles.searchIcon}
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              className={styles.searchInput}
-              placeholder="Search memories…"
-              aria-label="Search memories"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
+        {empty ? null : (
+          <div className={styles.filterBar}>
+            <div className={styles.searchWrap}>
+              <Search
+                size={14}
+                className={styles.searchIcon}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                className={styles.searchInput}
+                placeholder="Search memories…"
+                aria-label="Search memories"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+            <div
+              className={styles.tabs}
+              role="tablist"
+              aria-label="Memory types"
+            >
+              {CATEGORY_TABS.map((tab, index) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  tabIndex={category === tab.id ? 0 : -1}
+                  aria-selected={category === tab.id}
+                  className={styles.tab}
+                  onClick={() => setCategory(tab.id)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key !== 'ArrowLeft' &&
+                      event.key !== 'ArrowRight'
+                    ) {
+                      return
+                    }
+                    event.preventDefault()
+                    const delta = event.key === 'ArrowRight' ? 1 : -1
+                    const nextIndex =
+                      (index + delta + CATEGORY_TABS.length) %
+                      CATEGORY_TABS.length
+                    const nextTab = CATEGORY_TABS[nextIndex]!
+                    setCategory(nextTab.id)
+                    const buttons =
+                      event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                        '[role="tab"]',
+                      )
+                    buttons?.[nextIndex]?.focus()
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className={styles.headControls}>
+              <Select
+                id="memory-scope-select"
+                label="Memory scope"
+                value={scope}
+                options={scopeOptions}
+                onChange={(next) => guardDiscard(() => changeScope(next))}
+              />
+              {newNoteButton}
+            </div>
           </div>
-          <div className={styles.tabs} role="tablist" aria-label="Memory types">
-            {CATEGORY_TABS.map((tab, index) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                tabIndex={category === tab.id ? 0 : -1}
-                aria-selected={category === tab.id}
-                className={styles.tab}
-                onClick={() => setCategory(tab.id)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
-                    return
-                  }
-                  event.preventDefault()
-                  const delta = event.key === 'ArrowRight' ? 1 : -1
-                  const nextIndex =
-                    (index + delta + CATEGORY_TABS.length) %
-                    CATEGORY_TABS.length
-                  const nextTab = CATEGORY_TABS[nextIndex]!
-                  setCategory(nextTab.id)
-                  const buttons =
-                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-                      '[role="tab"]',
-                    )
-                  buttons?.[nextIndex]?.focus()
-                }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
 
         {error ? (
           <p className={styles.error} role="alert">
@@ -319,85 +342,87 @@ export function MemoryPage({
           }}
         />
 
-        <div className={styles.grid}>
-          <div className={styles.card}>
-            <ul className={styles.noteList} aria-label="Memory notes">
-              {loading && notes.length === 0 ? (
-                <li className={styles.emptyRow}>Loading memory notes…</li>
-              ) : filtered.length === 0 ? (
-                <li className={styles.emptyRow}>
-                  {notes.length === 0
-                    ? 'No memory notes yet.'
-                    : 'No matching memory notes.'}
-                </li>
-              ) : (
-                filtered.map((note) => {
-                  const key = memoryNoteKey(note)
-                  const active =
-                    Boolean(draft?.targetFilename) &&
-                    selectedNote &&
-                    memoryNoteKey(selectedNote) === key
-                  return (
-                    <li key={key} className={styles.noteListItem}>
-                      <button
-                        type="button"
-                        className={styles.noteItem}
-                        aria-current={active ? 'true' : undefined}
-                        onClick={(event) =>
-                          selectNote(note, event.currentTarget)
-                        }
-                      >
-                        <span className={styles.noteTitle}>{note.name}</span>
-                        <span className={styles.noteMeta}>
-                          {note.type} ·{' '}
-                          {formatMemoryScopeLabel(note.projectId, projects)}
-                        </span>
-                        {note.description ? (
-                          <span className={styles.noteDesc}>
-                            {note.description}
+        {empty ? null : (
+          <div className={styles.grid}>
+            <div className={styles.card}>
+              <ul className={styles.noteList} aria-label="Memory notes">
+                {loading && notes.length === 0 ? (
+                  <li className={styles.emptyRow}>Loading memory notes…</li>
+                ) : filtered.length === 0 ? (
+                  <li className={styles.emptyRow}>
+                    {notes.length === 0
+                      ? 'No memory notes yet.'
+                      : 'No matching memory notes.'}
+                  </li>
+                ) : (
+                  filtered.map((note) => {
+                    const key = memoryNoteKey(note)
+                    const active =
+                      Boolean(draft?.targetFilename) &&
+                      selectedNote &&
+                      memoryNoteKey(selectedNote) === key
+                    return (
+                      <li key={key} className={styles.noteListItem}>
+                        <button
+                          type="button"
+                          className={styles.noteItem}
+                          aria-current={active ? 'true' : undefined}
+                          onClick={(event) =>
+                            selectNote(note, event.currentTarget)
+                          }
+                        >
+                          <span className={styles.noteTitle}>{note.name}</span>
+                          <span className={styles.noteMeta}>
+                            {note.type} ·{' '}
+                            {formatMemoryScopeLabel(note.projectId, projects)}
                           </span>
-                        ) : null}
-                      </button>
-                    </li>
-                  )
-                })
-              )}
-            </ul>
-          </div>
+                          {note.description ? (
+                            <span className={styles.noteDesc}>
+                              {note.description}
+                            </span>
+                          ) : null}
+                        </button>
+                      </li>
+                    )
+                  })
+                )}
+              </ul>
+            </div>
 
-          <div className={styles.card}>
-            {draft ? (
-              <MemoryNoteEditor
-                draft={draft}
-                draftNote={
-                  draft.targetFilename
-                    ? notes.find(
-                        (n) =>
-                          n.filename === draft.targetFilename &&
-                          n.projectId === draft.projectId,
-                      )
-                    : undefined
-                }
-                projects={projects}
-                noteTypeOptions={NOTE_TYPE_OPTIONS}
-                targetScopeOptions={targetScopeOptions}
-                canSave={canSave}
-                saving={saving}
-                savedFlash={savedFlash}
-                isMac={isMac}
-                onChangeDraft={changeDraft}
-                onSave={() => void saveDraft()}
-                onDelete={(note) => void removeNote(note)}
-              />
-            ) : (
-              <div className={styles.emptyRow}>
-                {notes.length === 0
-                  ? 'Create a memory note to save durable context for Vela.'
-                  : 'Select a memory note to inspect or create a new note.'}
-              </div>
-            )}
+            <div className={styles.card}>
+              {draft ? (
+                <MemoryNoteEditor
+                  draft={draft}
+                  draftNote={
+                    draft.targetFilename
+                      ? notes.find(
+                          (n) =>
+                            n.filename === draft.targetFilename &&
+                            n.projectId === draft.projectId,
+                        )
+                      : undefined
+                  }
+                  projects={projects}
+                  noteTypeOptions={NOTE_TYPE_OPTIONS}
+                  targetScopeOptions={targetScopeOptions}
+                  canSave={canSave}
+                  saving={saving}
+                  savedFlash={savedFlash}
+                  isMac={isMac}
+                  onChangeDraft={changeDraft}
+                  onSave={() => void saveDraft()}
+                  onDelete={(note) => void removeNote(note)}
+                />
+              ) : (
+                <div className={styles.emptyRow}>
+                  {notes.length === 0
+                    ? 'Create a memory note to save durable context for Vela.'
+                    : 'Select a memory note to inspect or create a new note.'}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {discardDialog}

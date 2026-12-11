@@ -1,12 +1,16 @@
 import { Copy, ExternalLink } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import appIconUrl from '../../assets/icon.png'
+import helloUrl from '../../assets/vela-hello.webp'
 import type { AppInfo, SettingsState } from '../../shared/bridge.ts'
+import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import aboutStyles from './about.module.css'
 import styles from './settings-page.module.css'
+
+/** Vela facing the reader: she signs the colophon. */
+const HELLO_CROP = { x: 0.14, y: 0.15, width: 0.72, height: 0.42 }
 
 const FALLBACK_APP_INFO: AppInfo = {
   name: 'Vela',
@@ -97,28 +101,21 @@ export function About({ settings }: { settings: SettingsState }) {
         </p>
       ) : null}
 
-      <div className={styles.card}>
-        <div className={aboutStyles.hero}>
-          <img
-            src={appIconUrl}
-            alt="Vela app icon"
-            width={64}
-            height={64}
-            className={aboutStyles.icon}
-          />
-          <div className={aboutStyles.heroText}>
-            <div className={aboutStyles.heroTitleRow}>
-              <h3 className={aboutStyles.appName}>{info.name}</h3>
-              <span className={aboutStyles.versionBadge}>v{info.version}</span>
-            </div>
-            <p className={aboutStyles.tagline}>{info.description}</p>
-            <p className={aboutStyles.legal}>
-              {info.copyright} · {info.license} License
-            </p>
-          </div>
+      <div className={aboutStyles.colophon}>
+        <HalftonePortrait
+          className={aboutStyles.art}
+          src={helloUrl}
+          crop={HELLO_CROP}
+        />
+        <div className={aboutStyles.heroTitleRow}>
+          <h3 className={aboutStyles.appName}>{info.name}</h3>
+          <span className={aboutStyles.versionBadge}>v{info.version}</span>
         </div>
+        <p className={aboutStyles.tagline}>{info.description}</p>
+        <p className={aboutStyles.legal}>
+          {info.copyright} · {info.license} License
+        </p>
       </div>
-
       <p className={styles.groupLabel}>Links</p>
       <div className={styles.card}>
         {links.map((item) => (

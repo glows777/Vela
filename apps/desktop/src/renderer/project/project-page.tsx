@@ -1,7 +1,7 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
-import type { Project } from '../../shared/bridge.ts'
+import type { Project, Session } from '../../shared/bridge.ts'
 import { workerChoice } from '../../shared/engine.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
 import { Composer } from '../components/composer.tsx'
@@ -25,8 +25,12 @@ import type { Panel } from '../panel.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { visibleStream } from '../session/stream-state.ts'
+import { ThreadFocus } from '../session/thread-focus.tsx'
 import { ThreadsDrawer } from '../session/threads-drawer.tsx'
-import { useSessionBranches } from '../session/use-session-branches.ts'
+import {
+  type SessionBranches,
+  useSessionBranches,
+} from '../session/use-session-branches.ts'
 import type { Snapshot } from '../store.ts'
 import {
   applyEngine,
@@ -133,6 +137,88 @@ export function ProjectPage({
     }
     setUncontrolledFullViewState(
       resolved ? { projectId: project.id, sessionId: resolved } : undefined,
+    )
+  }
+
+  // The drawer's expand button lifts one Thread into a large sheet over this project.
+  const [focusState, setFocusState] = useState<{
+    projectId: string
+    sessionId: string
+  }>()
+  const focusSessionId =
+    focusState?.projectId === project.id && !fullViewSessionId
+      ? focusState.sessionId
+      : undefined
+  const openFocus = (sessionId: string) => {
+    setFullViewSessionId(undefined)
+    onPanel({ open: true, sessionId })
+    setFocusState({ projectId: project.id, sessionId })
+  }
+  const closeFocus = () => setFocusState(undefined)
+  useEffect(() => {
+    if (fullViewSessionId) setFocusState(undefined)
+  }, [fullViewSessionId])
+  const renderFocus = (
+    sessions: readonly Session[],
+    hint?: (session: Session) => ReactNode,
+    branches?: SessionBranches,
+  ) => {
+    const thread = focusSessionId
+      ? sessions.find((s) => s.sessionId === focusSessionId)
+      : undefined
+    return (
+      <ThreadFocus
+        open={Boolean(thread)}
+        title={thread?.task || 'New thread'}
+        onClose={closeFocus}
+      >
+        {thread ? (
+          <SessionView
+            key={thread.sessionId}
+            snapshot={snapshot}
+            place={`project:${project.id}`}
+            session={thread}
+            project={project}
+            branches={branches}
+            hint={hint?.(thread)}
+            emptyCopy="Ask Vela in this thread. Progress updates sync live."
+            threadChrome={{
+              onToggleArchive:
+                project.channel === 'local'
+                  ? (archived) => {
+                      void setSessionArchived(thread.sessionId, archived).catch(
+                        (cause) =>
+                          reportPageError(`project:${project.id}`, cause),
+                      )
+                    }
+                  : undefined,
+              onClose: closeFocus,
+              closeLabel: 'Close expanded thread',
+            }}
+            onDeleted={() => {
+              closeFocus()
+              onPanel({ open: panel.open })
+            }}
+            onUpdateKey={onUpdateKey}
+            onNewSession={onNewSession}
+            onOpenPalette={onOpenPalette}
+            onOpenModelsSettings={onOpenModelsSettings}
+            onOpenLarkSettings={onOpenLarkSettings}
+            onOpenInspector={
+              onOpenInspector
+                ? () => {
+                    closeFocus()
+                    onOpenInspector()
+                  }
+                : undefined
+            }
+            onOpenSession={(sessionId) => openFocus(sessionId)}
+            onSessionConfigChanged={() =>
+              setInspectorRefreshKey((cur) => cur + 1)
+            }
+          />
+        ) : null}
+      </ThreadFocus>
     )
   }
 
@@ -430,7 +516,7 @@ export function ProjectPage({
             project={project}
             threads={threads}
             open={panel.open && !inspectorOpen}
-            activeThreadId={panel.sessionId}
+            activeThreadId={focusSessionId ? undefined : panel.sessionId}
             branches={drawerBranches}
             hint={formatLoc(projectLoc)}
             onSelectThread={(sessionId) => {
@@ -461,10 +547,7 @@ export function ProjectPage({
                 reportPageError(`project:${project.id}`, cause),
               )
             }}
-            onOpenFullView={(sessionId) => {
-              setFullViewSessionId(sessionId)
-              onPanel({ open: true, sessionId })
-            }}
+            onOpenFullView={openFocus}
             onClose={() => {
               setFullViewSessionId(undefined)
               onPanel({ open: false, sessionId: panel.sessionId })
@@ -472,6 +555,11 @@ export function ProjectPage({
             onUpdateKey={onUpdateKey}
           />
         ) : null}
+        {renderFocus(
+          threads,
+          (thread) => formatLoc(thread.location ?? projectLoc),
+          drawerBranches,
+        )}
       </div>
     )
   }
@@ -717,7 +805,7 @@ export function ProjectPage({
         project={project}
         threads={topics}
         open={panel.open}
-        activeThreadId={panel.sessionId}
+        activeThreadId={focusSessionId ? undefined : panel.sessionId}
         emptyCopy="When you start bigger work, Vela opens a topic in the group."
         onSelectThread={(sessionId) => {
           setFullViewSessionId(undefined)
@@ -727,10 +815,7 @@ export function ProjectPage({
           setFullViewSessionId(undefined)
           onPanel({ open: panel.open })
         }}
-        onOpenFullView={(sessionId) => {
-          setFullViewSessionId(sessionId)
-          onPanel({ open: true, sessionId })
-        }}
+        onOpenFullView={openFocus}
         onClose={() => {
           setFullViewSessionId(undefined)
           onPanel({ open: false, sessionId: panel.sessionId })
@@ -741,6 +826,7 @@ export function ProjectPage({
         onOpenModelsSettings={onOpenModelsSettings}
         onOpenLarkSettings={onOpenLarkSettings}
       />
+      {renderFocus(topics)}
     </div>
   )
 }

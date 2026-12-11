@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Wake project hubs when a background child completes or fails. Include a bounded result summary and support silent handling with `skip_reply` in local Vela hubs. [#800](https://github.com/glows777/Vela/issues/800)
+
 ### Fixed
 
 - Fall back to the main checkout's current branch when the default managed worktree base and local `main` are unavailable. Report the missing base and how to configure it when no usable commit exists. [#797](https://github.com/glows777/Vela/issues/797)

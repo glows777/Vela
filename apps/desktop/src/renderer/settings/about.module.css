@@ -1,28 +1,26 @@
-.hero {
-  display: flex;
-  align-items: center;
-  gap: var(--vela-space-4);
-  padding: 18px 20px;
-}
-
-.icon {
-  width: 64px;
-  height: 64px;
-  flex: none;
-  display: block;
-}
-
-.heroText {
+/* A colophon, not a card: Vela printed in one ink above the name, as on Home. */
+.colophon {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 0 8px;
+  text-align: center;
+}
+
+.art {
+  display: block;
+  width: 200px;
+  height: 160px;
+  margin-bottom: 4px;
+  color: var(--vela-teal);
 }
 
 .heroTitleRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 8px;
 }
 
@@ -48,8 +46,8 @@
 
 .tagline {
   margin: 0;
-  color: var(--vela-ink);
-  font-size: var(--vela-text-md);
+  color: var(--vela-muted);
+  font-size: var(--vela-text-sm);
 }
 
 .legal {
@@ -63,9 +61,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--vela-space-3);
-  margin: 4px 0 0;
-  padding-top: var(--vela-space-3);
-  border-top: 1px solid var(--vela-line);
+  margin: 12px 0 -2px;
 }
 
 .sectionBar .groupLabelClean {

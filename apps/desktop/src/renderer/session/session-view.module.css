@@ -155,8 +155,88 @@
   pointer-events: none;
 }
 
+/* Thread header (drawer and focus dialog): one row, nothing loud. */
+.threadBar {
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 10px 8px 20px;
+  border-bottom: 1px solid var(--vela-line);
+}
+
+.threadBar .left {
+  gap: 6px;
+}
+
+.threadBar .right {
+  gap: 2px;
+}
+
+.threadBar .right > :first-child:not(:only-child) {
+  margin-right: 6px;
+}
+
+.iconBack {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-md);
+  background: transparent;
+  color: var(--vela-muted);
+}
+
+.iconBack:hover {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
+
+.threadTitle {
+  margin: 0;
+  overflow: hidden;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-base);
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quietState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  max-width: 180px;
+  margin: 0;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+
+.quietState[data-state="waiting"],
+.quietState[data-failed="true"] {
+  color: var(--vela-accent-ink);
+}
+
 .compact .topbar {
   padding: 8px 14px 4px;
+}
+
+.compact .threadBar {
+  height: var(--vela-header-height);
+  min-height: 0;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--vela-line);
+  -webkit-app-region: drag;
+}
+
+.compact .threadBar button,
+.compact .threadBar input {
+  -webkit-app-region: no-drag;
 }
 
 .compact .subtle {

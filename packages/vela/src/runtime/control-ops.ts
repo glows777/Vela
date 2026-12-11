@@ -19,10 +19,9 @@ import {
 import type { RuntimeEventBus } from './event-bus.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
+import { MAX_HANDOFF_DEPTH } from './run-state.ts'
 import { normalizeWaitForInput, type WaitForInput } from './wait-for-input.ts'
 import { resolveOutboxTargetInDb } from './worker.ts'
-
-const MAX_HANDOFF_DEPTH = 3
 
 const OUTSIDE_WORKSPACE_MSG =
   'Choose a file inside this workspace using a relative path.'
@@ -542,6 +541,7 @@ export function sendProjectSessionMessage(
   ctx: ControlOpsContext,
   input: {
     callerSessionId: string
+    callerRunId?: string
     target: string
     text: string
     currentHandoffDepth?: number
@@ -595,6 +595,13 @@ export function sendProjectSessionMessage(
         text: `Message from Vela's ${callerLabel} (not from a person):\n${text}`,
       },
     })
+    if (target.id === project.hubSessionId && input.callerRunId) {
+      ctx.db.run(
+        `INSERT OR IGNORE INTO kv_meta (key, value_json, updated_at) VALUES (?, 'true', ?)`,
+        `run_hub_message:${input.callerRunId}`,
+        new Date().toISOString(),
+      )
+    }
     if (
       project.hubSessionId &&
       caller.id !== project.hubSessionId &&

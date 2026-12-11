@@ -77,7 +77,7 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
             {settings.startupError} Local is available.
           </p>
         ) : (
-          <p role="status">
+          <p className={styles.note} role="status">
             {settings.loaded
               ? status
               : settings.enabled
@@ -87,21 +87,26 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
         )}
       </div>
       <p className={styles.groupLabel}>Connection</p>
-      <div className={styles.heading}>
-        <Switch
-          label="Enable Lark connection on this computer"
-          checked={optimisticEnabled ?? settings.enabled}
-          disabled={pending}
-          onCheckedChange={(enabled) => void save({ enabled })}
-        />
-        <p className={styles.note}>
-          Saved locally on this computer. Local chats keep running even when
-          Lark is turned off.
-        </p>
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              label="Enable Lark connection on this computer"
+              checked={optimisticEnabled ?? settings.enabled}
+              disabled={pending}
+              onCheckedChange={(enabled) => void save({ enabled })}
+            />
+            <span className={styles.cardSub}>
+              Saved locally on this computer. Local chats keep running even when
+              Lark is turned off.
+            </span>
+          </div>
+        </div>
       </div>
       <p className={styles.groupLabel}>Credentials</p>
       <form
-        className={form.form}
+        className={`${form.form} ${styles.card} ${styles.cardForm}`}
         onSubmit={(event) => {
           event.preventDefault()
           void save({ appId: id, ...(secret ? { appSecret: secret } : {}) })
@@ -160,7 +165,7 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
         </p>
       </div>
       {settings.chats.length ? (
-        <ul className={styles.chats}>
+        <ul className={`${styles.chats} ${styles.card}`}>
           {settings.chats.map((chat) => (
             <li key={chat}>
               <code>{chat}</code>
