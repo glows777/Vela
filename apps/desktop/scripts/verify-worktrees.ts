@@ -12,9 +12,9 @@ import { verifyBranching } from './verify-branching.ts'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
-async function repository(cwd: string) {
+async function repository(cwd: string, branch = 'main') {
   await mkdir(cwd, { recursive: true })
-  git(cwd, 'init', '-q', '-b', 'main')
+  git(cwd, 'init', '-q', '-b', branch)
   await writeFile(join(cwd, '.gitignore'), '.env*\n')
   git(cwd, 'add', '.gitignore')
   git(
@@ -136,9 +136,15 @@ export async function verifyWorktreeJourney(
   const agentDir = join(dir, 'owner'),
     transport = join(dir, 'transport'),
     repo = join(dir, 'Atlas'),
+    noMain = join(dir, 'No Main'),
     scenario = join(dir, 'model.json'),
     chatId = 'oc_parallel'
-  await Promise.all([mkdir(agentDir), mkdir(transport), repository(repo)])
+  await Promise.all([
+    mkdir(agentDir),
+    mkdir(transport),
+    repository(repo),
+    repository(noMain, 'master'),
+  ])
   const fixture = resolve(
     import.meta.dir,
     '../../../test/fixtures/driver-turns.mjs',
@@ -147,7 +153,6 @@ export async function verifyWorktreeJourney(
     join(agentDir, 'config.json'),
     JSON.stringify({
       worktreeBasePath: join(dir, 'trees'),
-      baseRef: 'main',
       drivers: {
         codex: {
           command: process.execPath,
@@ -177,6 +182,8 @@ export async function verifyWorktreeJourney(
       chunkSize: 8,
       chunkDelayMs: 12,
       responses: [
+        { text: 'Workspace checkout ready.' },
+        { text: 'Home checkout ready.' },
         {
           text: [
             ...Array.from(
@@ -216,15 +223,108 @@ export async function verifyWorktreeJourney(
     const sidebar = page.getByLabel('Sidebar'),
       dialog = page.getByRole('dialog'),
       button = (name: string) => page.getByRole('button', { name, exact: true })
-    await sidebar
-      .getByRole('button', { name: 'Parallel review Lark' })
-      .waitFor()
+    const lark = sidebar.getByRole('button', { name: 'Parallel review Lark' })
+    await lark.waitFor()
     rt = await connectRuntime({ agentDir, autoStart: false })
-    await sidebar.getByRole('button', { name: 'Parallel review Lark' }).click()
+    const pinWorkspace = async (cwd: string) => {
+      await sidebar.getByRole('button', { name: 'Add workspace' }).click()
+      await dialog.getByLabel('Folder path').fill(cwd)
+      await dialog.getByRole('button', { name: 'Add workspace' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    }
+    assert.equal(
+      git(noMain, 'branch', '--list', '--format=%(refname:short)'),
+      'master',
+    )
+    assert.equal(git(noMain, 'remote'), '')
+    await pinWorkspace(noMain)
+    await button('New session in No Main').click()
+    const worktree = button('⎇ Worktree')
+    await worktree.click()
+    assert.equal(await worktree.getAttribute('aria-pressed'), 'true')
+    await themes(page, 'd2-worktree-master-toggle')
+    await send(page, 'Message Vela', 'First worktree message from a workspace')
+    const workspaceReply = page.getByText('Workspace checkout ready.', {
+      exact: true,
+    })
+    const alert = page.getByRole('alert')
+    await workspaceReply.or(alert).first().waitFor()
+    if (await alert.isVisible()) {
+      await themes(page, 'd2-worktree-first-send-error')
+      throw Error(await alert.innerText())
+    }
+    const worktreeRecord = (await rt.worktrees.list({ projectId: null })).find(
+      (record) => record.repoRoot === noMain,
+    )
+    assert(worktreeRecord?.sessionId)
+    assert.equal(worktreeRecord.workspaceCwd, noMain)
+    assert.equal(worktreeRecord.baseRef, 'refs/heads/master')
+    assert.equal(
+      git(worktreeRecord.path, 'rev-parse', 'HEAD'),
+      git(noMain, 'rev-parse', 'HEAD'),
+    )
+    const events = await rt.events.list({ sessionId: worktreeRecord.sessionId })
+    const fallback = events.find(
+      (event) =>
+        event.type === 'notify' && event.message.endsWith('Using master.'),
+    )
+    assert(fallback?.type === 'notify')
+    await themes(page, 'd2-worktree-first-send')
+    console.log(
+      `Desktop first worktree send received "Workspace checkout ready." ${fallback.message}`,
+    )
+
+    await sidebar.getByRole('button', { name: 'New project' }).click()
+    await dialog.getByLabel('Folder path').fill(noMain)
+    await dialog.getByLabel('Name').fill('No Main project')
+    await dialog.getByRole('button', { name: 'Create project' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Project', exact: true }).click()
+    await page.getByRole('option', { name: 'No Main project · Local' }).click()
+    await send(page, 'Message Vela', 'First worktree message from Home')
+    const threads = page.getByRole('complementary', { name: 'Threads' })
+    await threads.getByText('Home checkout ready.', { exact: true }).waitFor()
+    await threads
+      .getByText('First worktree message from Home', { exact: true })
+      .waitFor()
+    const homeWorktree = (await rt.worktrees.list()).find(
+      (record) => record.projectId && record.repoRoot === noMain,
+    )
+    assert(homeWorktree)
+    assert.equal(homeWorktree.baseRef, 'refs/heads/master')
+    assert.equal(
+      git(homeWorktree.path, 'rev-parse', 'HEAD'),
+      git(noMain, 'rev-parse', 'HEAD'),
+    )
+    await themes(page, 'd2-worktree-home-first-send')
+    console.log(
+      'Desktop Local project first send from Home received "Home checkout ready." on a worktree based on refs/heads/master.',
+    )
+
+    const empty = join(dir, 'Empty')
+    await mkdir(empty)
+    git(empty, 'init', '-q', '-b', 'master')
+    await pinWorkspace(empty)
+    await button('New session in Empty').click()
+    await worktree.click()
+    await send(page, 'Message Vela', 'First message in an empty repo')
+    await alert.waitFor()
+    const errorText = await alert.innerText()
+    assert.match(
+      errorText,
+      /^Worktree base "origin\/main" could not be resolved to a commit\. Create an initial commit.*Set baseRef.*Project \/ Workspace Settings\.$/,
+    )
+    assert.equal(
+      (await rt.worktrees.list()).some((record) => record.repoRoot === empty),
+      false,
+    )
+    await themes(page, 'd2-worktree-empty-repo')
+    console.log(`Desktop empty repository displayed "${errorText}"`)
+
+    await lark.click()
     await verifyEarlierScroll(page)
-    await sidebar.getByRole('button', { name: 'Add workspace' }).click()
-    await dialog.getByLabel('Folder path').fill(repo)
-    await dialog.getByRole('button', { name: 'Add workspace' }).click()
+    await pinWorkspace(repo)
     await button('Workspace Settings').click()
     await button('Workspace engine and model').click()
     await page.getByRole('radiogroup', { name: 'Engine' }).waitFor()
@@ -238,9 +338,7 @@ export async function verifyWorktreeJourney(
     const inspector = page.getByRole('complementary', { name: 'Inspector' })
     const patch = inspector.getByLabel('File diff').locator('pre')
     await writeFile(join(repo, 'standalone.txt'), 'standalone review\n')
-    await page.keyboard.press(
-      process.platform === 'darwin' ? 'Meta+i' : 'Control+i',
-    )
+    await button('Toggle Inspector').click()
     await inspector.getByRole('tab', { name: 'Changes', exact: true }).click()
     await inspector
       .getByRole('button', { name: /standalone.txt.*\+1.*−0/ })
@@ -251,8 +349,12 @@ export async function verifyWorktreeJourney(
     const pill = button('⎇ Worktree')
     await pill.click()
     await pill.click()
-    assert.equal((await rt.worktrees.list()).length, 0)
+    assert.equal(
+      (await rt.worktrees.list()).some((record) => record.repoRoot === repo),
+      false,
+    )
     await pill.click()
+    assert.equal(await pill.getAttribute('aria-pressed'), 'true')
     await themes(page, 'd2-worktree-toggle')
     await send(page, 'Message Vela', 'Prepare checkout')
     await verifyStreamFollow(page)
@@ -268,8 +370,10 @@ export async function verifyWorktreeJourney(
         .count(),
       0,
     )
-    const tree = await until(
-      async () => (await rt!.worktrees.list({ projectId: null }))[0],
+    const tree = await until(async () =>
+      (await rt!.worktrees.list({ projectId: null })).find(
+        (record) => record.repoRoot === repo,
+      ),
     )
     assert.equal(tree.workspaceCwd, repo)
     await writeFile(join(tree.path, 'checkout.txt'), 'workspace checkout\n')
@@ -339,7 +443,9 @@ export async function verifyWorktreeJourney(
     await panel.waitFor()
     await panel.getByRole('button', { name: 'New thread' }).click()
     const local = await until(async () =>
-      (await rt!.worktrees.list()).find((t) => t.projectId),
+      (await rt!.worktrees.list()).find(
+        (t) => t.projectId && t.repoRoot === repo,
+      ),
     )
     git(
       local.path,

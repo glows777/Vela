@@ -211,7 +211,9 @@ Archiving a managed session checks for active writers, Git changes, changed priv
 
 Local checkout metadata uses filesystem notifications for Git administration files. Docker checkouts keep their metadata in the container. Request `worktrees.status(id)` for Git changes in either environment. See the [worktree SDK](sdk.md#git-worktrees).
 
-The runtime allocator reads `baseRef`, `worktreeBasePath`, `sharedDirectories`, and `worktreeSetup` from owner config and the trusted main checkout's `.vela/config.json`. Project values take precedence. `baseRef` defaults to `origin/main`. For local projects, the default parent is `~/vela/worktrees/<repo>`. Local Lark groups use their group data directory, and Docker environments use `/workspace/.worktrees/<repo>` inside the container.
+The runtime allocator reads `baseRef`, `worktreeBasePath`, `sharedDirectories`, and `worktreeSetup` from owner config and the trusted main checkout's `.vela/config.json`. Project values take precedence. With no explicit `baseRef`, the allocator tries the fetched `origin/main`, then local `main`, then the current branch of the main checkout. A detached checkout uses its current commit. To use a specific base, set `baseRef` to an existing branch. An empty repository needs its first commit before Vela can create a worktree.
+
+For local projects, the default parent is `~/vela/worktrees/<repo>`. Local Lark groups use their group data directory, and Docker environments use `/workspace/.worktrees/<repo>` inside the container.
 
 List private files or directories in `.worktreeinclude` in the main checkout, one literal relative path per line. Blank lines and `#` comment lines are skipped. Directory names may end in `/`. Missing entries and missing shared directories are skipped so a single config can cover optional local files. Existing entries must be ignored by Git. Copies are independent, with a combined limit of 2 GiB and 50,000 files. Use `sharedDirectories` for ignored directories whose contents should be shared, such as `node_modules`. Changes made through a shared link are visible in the main checkout.
 

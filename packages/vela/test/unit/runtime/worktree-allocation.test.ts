@@ -94,7 +94,19 @@ test('allocates from a fetched remote base with an independent user-named branch
   })
 })
 
-test('offline and absent remotes select local main with a notice', async () => {
+test('offline and absent remotes select local main over the current branch', async () => {
+  git(repo, 'switch', '-c', 'feature')
+  git(
+    repo,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'feature',
+  )
   const first = await manager.create(options())
   expect(first.baseRef).toBe('main')
   expect(first.notice).toContain('No remote')
@@ -104,11 +116,48 @@ test('offline and absent remotes select local main with a notice', async () => {
   git(repo, 'remote', 'add', 'origin', join(root, 'offline.git'))
   const next = await manager.create(options())
   expect(next.notice).toContain('Fetch of origin failed')
+  expect(next.baseRef).toBe('main')
+  expect(next.head).toBe(first.head)
   expect(next.path).not.toBe(first.path)
   expect(
     db.get('SELECT branch_user_chosen FROM worktrees WHERE id=?', next.id)
       ?.branch_user_chosen,
   ).toBe(0)
+})
+
+test('uses the current branch when the default base and local main are missing', async () => {
+  git(repo, 'branch', '-m', 'master')
+  const result = await manager.create(options())
+  expect(result.baseRef).toBe('refs/heads/master')
+  expect(result.notice).toContain('Using master.')
+  expect(git(result.path, 'rev-parse', 'HEAD')).toBe(
+    git(repo, 'rev-parse', 'refs/heads/master'),
+  )
+})
+
+test('names the missing worktree base and setting in an empty repository', async () => {
+  const empty = join(root, 'empty')
+  mkdirSync(empty)
+  git(empty, 'init', '-b', 'master')
+  await expect(
+    manager.create({
+      ...options(),
+      env: createLocalExecutionEnv({ cwd: empty }),
+    }),
+  ).rejects.toThrow(
+    'Worktree base "origin/main" could not be resolved to a commit. Create an initial commit if the repository is empty. Set baseRef to an existing branch in .vela/config.json in the folder shown in Project / Workspace Settings.',
+  )
+  expect(db.all('SELECT id FROM worktrees')).toHaveLength(0)
+})
+
+test('uses a detached HEAD commit as a stable base when the default is missing', async () => {
+  git(repo, 'branch', '-m', 'master')
+  git(repo, 'switch', '--detach')
+  const head = git(repo, 'rev-parse', 'HEAD')
+  const result = await manager.create(options())
+  expect(result.baseRef).toBe(head)
+  expect(result.notice).toContain('Using detached HEAD.')
+  expect(git(result.path, 'rev-parse', 'HEAD')).toBe(head)
 })
 
 test('uses a local branch as the configured base without requiring a remote', async () => {
@@ -119,6 +168,15 @@ test('uses a local branch as the configured base without requiring a remote', as
   })
   expect(result.baseRef).toBe('refs/heads/release')
   expect(result.notice).toBeUndefined()
+})
+
+test('reports a missing explicit base instead of switching to the current branch', async () => {
+  git(repo, 'branch', '-m', 'master')
+  for (const baseRef of ['release', 'origin/main']) {
+    await expect(manager.create({ ...options(), baseRef })).rejects.toThrow(
+      `Worktree base "${baseRef}" could not be resolved to a commit.`,
+    )
+  }
 })
 
 test('concurrent allocations share a fetch and concurrent claims have one winner', async () => {

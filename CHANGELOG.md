@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Fall back to the main checkout's current branch when the default managed worktree base and local `main` are unavailable. Report the missing base and how to configure it when no usable commit exists. [#797](https://github.com/glows777/Vela/issues/797)
+
 ## [0.12.1] - 2026-12-11
 
 ### Fixed
