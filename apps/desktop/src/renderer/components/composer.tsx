@@ -14,6 +14,7 @@ import { chooseDesktopFiles } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { vela } from '../vela.ts'
 import styles from './composer.module.css'
+import { attachmentDrafts, drafts } from './composer-drafts.ts'
 import {
   filterSlashCommands,
   getActiveSlashQuery,
@@ -23,18 +24,6 @@ import { SlashMenu } from './slash-menu.tsx'
 import type { SlashExecutionResult } from './use-slash-executor.ts'
 
 const MAX_CLIENT_ATTACHMENT_BYTES = 20 * 1024 * 1024
-
-/** Unsent text and attachments per conversation, so switching away and back keeps drafts. */
-const drafts = new Map<string, string>()
-const attachmentDrafts = new Map<string, ComposerAttachment[]>()
-
-export function seedComposerDraft(key: string, text: string) {
-  drafts.set(key, text)
-}
-export function discardComposerDraft(key: string) {
-  drafts.delete(key)
-  attachmentDrafts.delete(key)
-}
 
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -139,7 +128,11 @@ export function Composer({
   } | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
 
+  // An edit may be discarded while a send or attachment read is still pending.
+  const draftExists = () =>
+    !draftKey.startsWith('edit:') || drafts.has(draftKey)
   const write = (next: string) => {
+    if (!draftExists()) return
     setText(next)
     drafts.set(draftKey, next)
     if (!next.startsWith('/')) {
@@ -151,6 +144,7 @@ export function Composer({
     updater: (prev: ComposerAttachment[]) => ComposerAttachment[],
   ) => {
     setAttachments((prev) => {
+      if (!draftExists()) return prev
       const next = updater(prev)
       if (next.length === 0) attachmentDrafts.delete(draftKey)
       else attachmentDrafts.set(draftKey, next)

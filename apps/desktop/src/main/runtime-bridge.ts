@@ -330,42 +330,30 @@ export async function createDesktopSession(
   })
 }
 
-export async function renameDesktopSession(
+async function hydrateLocalDesktopSession(
   runtime: VelaRuntime,
-  input: { sessionId: string; name: string },
-): Promise<Session | undefined> {
-  const session = await requireLocalSession(runtime, input.sessionId)
-  const renamed = await runtime.sessions.rename(
-    session.id,
-    input.name.trim() || null,
-  )
-  const ownership: SessionOwnership = session.projectId
-    ? {
-        channel: 'local',
-        chatId: session.projectId,
-        chatKind: 'direct',
-        projectId: session.projectId,
-      }
-    : {
-        channel: 'local',
-        chatId: null,
-        chatKind: 'quick',
-        projectId: null,
-      }
+  session: SessionRecord,
+): Promise<Session> {
+  const ownership: SessionOwnership = {
+    channel: 'local',
+    chatId: session.projectId || null,
+    chatKind: session.projectId ? 'direct' : 'quick',
+    projectId: session.projectId || null,
+  }
   const status = await runtime.sessions
-    .status(renamed.id)
+    .status(session.id)
     .catch(() => undefined)
   const waitingApproval =
-    renamed.state === 'waiting_human'
-      ? (await runtime.approvals.list(renamed.id).catch(() => []))[0]
+    session.state === 'waiting_human'
+      ? (await runtime.approvals.list(session.id).catch(() => []))[0]
       : undefined
   const waitingRunId = !status?.activeRunId ? waitingApproval?.runId : undefined
-  const active = Boolean(status?.activeRunId || renamed.state === 'running')
+  const active = Boolean(status?.activeRunId || session.state === 'running')
   const summary = active
     ? { status: 'running' }
-    : await fetchLastRunSummary(runtime, renamed, { active: false })
+    : await fetchLastRunSummary(runtime, session, { active: false })
   return toDesktopSession(
-    renamed,
+    session,
     ownership,
     status,
     undefined,
@@ -377,6 +365,18 @@ export async function renameDesktopSession(
   )
 }
 
+export async function renameDesktopSession(
+  runtime: VelaRuntime,
+  input: { sessionId: string; name: string },
+): Promise<Session | undefined> {
+  const session = await requireLocalSession(runtime, input.sessionId)
+  const renamed = await runtime.sessions.rename(
+    session.id,
+    input.name.trim() || null,
+  )
+  return hydrateLocalDesktopSession(runtime, renamed)
+}
+
 export async function setDesktopSessionArchived(
   runtime: VelaRuntime,
   input: { sessionId: string; archived: boolean },
@@ -386,42 +386,7 @@ export async function setDesktopSessionArchived(
     throw new Error('Cannot archive a project Main session')
   }
   const updated = await runtime.sessions.setArchived(checked.id, input.archived)
-  const ownership: SessionOwnership = updated.projectId
-    ? {
-        channel: 'local',
-        chatId: updated.projectId,
-        chatKind: 'direct',
-        projectId: updated.projectId,
-      }
-    : {
-        channel: 'local',
-        chatId: null,
-        chatKind: 'quick',
-        projectId: null,
-      }
-  const status = await runtime.sessions
-    .status(updated.id)
-    .catch(() => undefined)
-  const waitingApproval =
-    updated.state === 'waiting_human'
-      ? (await runtime.approvals.list(updated.id).catch(() => []))[0]
-      : undefined
-  const waitingRunId = !status?.activeRunId ? waitingApproval?.runId : undefined
-  const active = Boolean(status?.activeRunId || updated.state === 'running')
-  const summary = active
-    ? { status: 'running' }
-    : await fetchLastRunSummary(runtime, updated, { active: false })
-  return toDesktopSession(
-    updated,
-    ownership,
-    status,
-    undefined,
-    summary,
-    waitingRunId,
-    waitingApproval?.summary,
-    undefined,
-    waitingApproval ? toPendingApproval(waitingApproval) : undefined,
-  )
+  return hydrateLocalDesktopSession(runtime, updated)
 }
 
 export async function ensureLocalProjectHub(

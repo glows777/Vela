@@ -27,6 +27,7 @@ import changesStyles from './changes-view.module.css'
 import { ChangesView } from './changes-view.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import styles from './session-inspector.module.css'
+import type { SessionBranches } from './use-session-branches.ts'
 
 function formatTokenShort(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
@@ -39,6 +40,7 @@ export function SessionInspector({
   snapshot,
   session,
   project,
+  branches,
   workspaceCwd,
   inFullViewThread = false,
   refreshKey = 0,
@@ -50,6 +52,7 @@ export function SessionInspector({
   snapshot: Snapshot
   session: Session
   project?: Project
+  branches?: SessionBranches
   workspaceCwd?: string
   inFullViewThread?: boolean
   refreshKey?: number
@@ -153,12 +156,13 @@ export function SessionInspector({
     ? Math.min(100, Math.max(0, Math.round(info.usage.percent)))
     : 0
 
-  const canTree = session.channel === 'local' && !session.archived
+  const treeBranches =
+    session.channel === 'local' && !session.archived ? branches : undefined
 
   return (
     <Tabs
       asChild
-      value={tab === 'Branch Tree' ? (canTree ? 'tree' : 'Overview') : tab}
+      value={tab === 'Branch Tree' ? (treeBranches ? 'tree' : 'Overview') : tab}
       onValueChange={(value) =>
         navigation?.select(
           value === 'tree'
@@ -199,15 +203,11 @@ export function SessionInspector({
         <TabsList className={changesStyles.tabs} aria-label="Inspector view">
           <TabsTrigger value="Overview">Overview</TabsTrigger>
           <TabsTrigger value="Changes">Changes</TabsTrigger>
-          {canTree && <TabsTrigger value="tree">Branch Tree</TabsTrigger>}
+          {treeBranches && <TabsTrigger value="tree">Branch Tree</TabsTrigger>}
         </TabsList>
         <TabsContent value="tree" className={changesStyles.content}>
-          {tab === 'Branch Tree' && canTree && (
-            <BranchTree
-              key={session.sessionId}
-              session={session}
-              connected={snapshot.connections.local?.connected !== false}
-            />
+          {tab === 'Branch Tree' && treeBranches && (
+            <BranchTree sessionId={session.sessionId} branches={treeBranches} />
           )}
         </TabsContent>
         <TabsContent value="Changes" className={changesStyles.content}>

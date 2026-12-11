@@ -8,18 +8,26 @@ import { vela } from '../vela.ts'
 // Always revalidate before accepting a mutation.
 const recent = new Map<string, SessionBranchInfo>()
 
-export function useSessionBranches(session: Session, connected: boolean) {
-  const id = session.sessionId
-  const enabled = session.channel === 'local' && !session.archived && connected
+export type SessionBranches = ReturnType<typeof useSessionBranches>
+
+export function useSessionBranches(
+  session: Session | undefined,
+  connected: boolean,
+) {
+  const id = session?.sessionId
+  const enabled = session?.channel === 'local' && !session.archived && connected
+  const updatedAt = session?.updatedAt
+  const state = session?.state
   const [result, setResult] = useState<{
     id: string
     info?: SessionBranchInfo
     error?: string
   }>()
   const generation = useRef(0)
+  const activeId = useRef<string | undefined>(undefined)
   const refresh = useCallback(async () => {
+    if (!id || activeId.current !== id) return
     const seq = ++generation.current
-    if (!enabled) return
     try {
       const info = await vela.branchInfo(id)
       if (seq === generation.current) {
@@ -32,33 +40,40 @@ export function useSessionBranches(session: Session, connected: boolean) {
       if (seq === generation.current)
         setResult({ id, error: errorMessage(cause) })
     }
-  }, [id, enabled])
+  }, [id])
   useEffect(() => {
-    void session.updatedAt
-    void session.state
-    void refresh()
+    setResult(undefined)
+    if (!enabled || !id) return
+    activeId.current = id
     const change = (event: Event) => {
       if ((event as CustomEvent<string>).detail === id) void refresh()
     }
     window.addEventListener('vela-branch-changed', change)
     return () => {
+      activeId.current = undefined
       generation.current++
       window.removeEventListener('vela-branch-changed', change)
     }
-  }, [refresh, id, session.updatedAt, session.state])
-  const verified = enabled && result?.id === id ? result.info : undefined
+  }, [refresh, id, enabled])
+  useEffect(() => {
+    if (!enabled) return
+    void updatedAt
+    void state
+    // An effect replay or a branch event can supersede the queued read.
+    const seq = ++generation.current
+    queueMicrotask(() => {
+      if (seq === generation.current) void refresh()
+    })
+  }, [refresh, enabled, updatedAt, state])
+  const latest = enabled && result?.id === id ? result : undefined
+  const verified = latest?.info
   const info =
-    verified ?? (enabled && !result?.error ? recent.get(id) : undefined)
+    verified ?? (enabled && id && !latest?.error ? recent.get(id) : undefined)
   const blocked =
     !verified ||
     verified.busy ||
-    session.state === 'running' ||
-    session.state === 'waiting' ||
-    session.state === 'queued'
-  return {
-    info,
-    blocked,
-    refresh,
-    error: enabled && result?.id === id ? result.error : undefined,
-  }
+    state === 'running' ||
+    state === 'waiting' ||
+    state === 'queued'
+  return { info, blocked, refresh, error: latest?.error }
 }

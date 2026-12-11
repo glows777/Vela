@@ -52,6 +52,14 @@ import {
 import { useSessionBranchActions } from './session-branch-actions.tsx'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
+import type { SessionBranches } from './use-session-branches.ts'
+
+const noBranches: SessionBranches = {
+  blocked: true,
+  refresh: async () => {},
+  info: undefined,
+  error: undefined,
+}
 
 /** Full-width centered 720px conversation view for Local sessions, Quick chat, and Lark topics. */
 export function SessionView({
@@ -59,6 +67,7 @@ export function SessionView({
   place,
   session,
   project,
+  branches = noBranches,
   hint,
   emptyCopy,
   emptyState,
@@ -84,6 +93,7 @@ export function SessionView({
   place: string
   session: Session
   project?: Project
+  branches?: SessionBranches
   hint?: ReactNode
   emptyCopy?: string
   emptyState?: ReactNode
@@ -152,10 +162,11 @@ export function SessionView({
   const localConnected = snapshot.connections.local?.connected !== false
   const branching = useSessionBranchActions(
     session,
-    localConnected,
+    branches,
     setNotice,
     onOpenSession,
   )
+  const edit = branching.edit
 
   useEffect(() => {
     if (lark || (session.engine?.driver && session.engine.driver !== 'vela')) {
@@ -512,12 +523,12 @@ export function SessionView({
       </Conversation>
       {branching.dialog}
       <div className={styles.composerDock}>
-        {branching.edit ? (
+        {edit ? (
           <>
             <Composer
-              key={branching.edit.key}
+              key={edit.key}
               label="Edit message"
-              draftKey={branching.edit.key}
+              draftKey={edit.key}
               focusSignal={1}
               onSend={async (text, attachments) => {
                 if (branching.blocked || branching.pending || branching.stale) {
@@ -531,9 +542,9 @@ export function SessionView({
                   session,
                   text,
                   setNotice,
-                  { attachments, expectedLeafId: branching.edit!.expectedLeaf },
+                  { attachments, expectedLeafId: edit.expectedLeaf },
                 )
-                if (sent) branching.forgetEdit()
+                if (sent) branching.forgetEdit(edit.key)
                 return sent
               }}
             />
@@ -541,7 +552,7 @@ export function SessionView({
               disabled={branching.pending}
               onClick={
                 branching.stale || branching.blocked
-                  ? branching.forgetEdit
+                  ? () => branching.forgetEdit(edit.key)
                   : branching.cancel
               }
             >

@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Session } from '../../shared/bridge.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import styles from './branching.module.css'
-import { useSessionBranches } from './use-session-branches.ts'
+import type { SessionBranches } from './use-session-branches.ts'
 
 function BookmarkInput({
   text,
@@ -45,16 +44,12 @@ function BookmarkInput({
 }
 
 export function BranchTree({
-  session,
-  connected,
+  sessionId,
+  branches: { info, blocked, refresh, error },
 }: {
-  session: Session
-  connected: boolean
+  sessionId: string
+  branches: SessionBranches
 }) {
-  const { info, blocked, refresh, error } = useSessionBranches(
-    session,
-    connected,
-  )
   const [notice, setNotice] = useState('')
   const [acting, setActing] = useState(false)
   const actLock = useRef(false)
@@ -100,7 +95,7 @@ export function BranchTree({
                 aria-current={entry.active ? 'step' : undefined}
                 onClick={() =>
                   void act(async () => {
-                    const result = await vela.branchAction(session.sessionId, {
+                    const result = await vela.branchAction(sessionId, {
                       kind: 'navigate',
                       entryId: entry.id,
                       exact: true,
@@ -122,7 +117,7 @@ export function BranchTree({
                 disabled={blocked || acting}
                 onSave={(label) =>
                   act(() =>
-                    vela.branchAction(session.sessionId, {
+                    vela.branchAction(sessionId, {
                       kind: 'label',
                       entryId: entry.id,
                       label,
