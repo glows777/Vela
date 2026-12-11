@@ -222,6 +222,7 @@ export class WorktreeManager {
         notice: [base.notice, notice].filter(Boolean).join(' ') || undefined,
       }
     } catch (cause) {
+      this.lifecycle.retainUnpublished(allocation.id)
       throw Error(
         `Worktree ${allocation.id} at ${allocation.path} could not be hydrated: ${cause instanceof Error ? cause.message : String(cause)}. Inspect the retained checkout before retrying.`,
         { cause },
@@ -394,7 +395,8 @@ export class WorktreeManager {
             'true',
           )
         }
-        return { id, path, branch, baseRef: base.baseRef }
+        const head = base.commit ?? (await git(env, path, 'rev-parse', 'HEAD'))
+        return { id, path, branch, baseRef: base.baseRef, head }
       } catch (error) {
         const cause =
           !added &&
@@ -404,17 +406,21 @@ export class WorktreeManager {
                 `Git could not check out branch ${branch}. Inspect the repository's registered worktrees before retrying.`,
               )
             : error
-        if (added)
+        if (added) {
+          this.lifecycle.retainUnpublished(id)
           throw Error(
             `Worktree ${id} was created at ${path} but provisioning failed: ${cause instanceof Error ? cause.message : String(cause)}. Inspect the retained checkout before retrying.`,
             { cause },
           )
+        }
         const leftover = await env.fileInfo(path)
-        if (leftover.ok || leftover.error.code !== 'not_found')
+        if (leftover.ok || leftover.error.code !== 'not_found') {
+          this.lifecycle.retainUnpublished(id)
           throw Error(
             `Worktree allocation at ${path} could not be confirmed. Inspect the retained path and record ${id}.`,
             { cause },
           )
+        }
         this.db.run('DELETE FROM worktrees WHERE id=?', id)
         throw cause
       }

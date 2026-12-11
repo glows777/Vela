@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { openDatabase, type VelaDatabase } from '../../../src/db/index.ts'
 import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
+import { acquireWorktreeLease } from '../../../src/runtime/worktrees/lease.ts'
 import { WorktreeManager } from '../../../src/runtime/worktrees/manager.ts'
 
 let dir: ReturnType<typeof tempDir>
@@ -195,6 +196,155 @@ test('another allocator waits for merged-branch cleanup before choosing a base a
     release.resolve()
     await manager.lifecycle.drain()
   }
+})
+
+test('reuse waits for a removing checkout while an unrelated branch can be allocated', async () => {
+  const opts = options()
+  const original = await manager.create({ ...opts, branch: 'topic' })
+  const move = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const exec = opts.env.exec.bind(opts.env)
+  opts.env.exec = async (cmd, ...args) => {
+    if (Array.isArray(cmd) && cmd.includes('move')) {
+      move.resolve()
+      await resume.promise
+    }
+    return exec(cmd, ...args)
+  }
+  const release = acquireWorktreeLease(db, original.id, 'operationOwner')
+  const archive = manager.lifecycle
+    .archive(
+      opts.env,
+      original.id,
+      false,
+      () => {},
+      () => {},
+    )
+    .finally(release)
+  const other = new WorktreeManager(db)
+  try {
+    await move.promise
+    const reuse = Promise.allSettled([
+      other.create({ ...options(), branch: 'topic' }),
+    ])
+    await other.create({ ...options(), branch: 'independent' })
+    resume.resolve()
+    const [result] = await reuse
+    if (result.status === 'rejected') throw result.reason
+    expect(result.value.branch).toBe('topic')
+  } finally {
+    resume.resolve()
+    await archive
+    await manager.lifecycle.drain()
+  }
+})
+
+test('force persists when retrying an interrupted unforced move', async () => {
+  const opts = options()
+  const tree = await manager.create(opts)
+  const exec = opts.env.exec.bind(opts.env)
+  opts.env.exec = (cmd, ...args) => {
+    if (Array.isArray(cmd) && cmd.includes('move'))
+      throw Error('interrupted move')
+    return exec(cmd, ...args)
+  }
+  const archive = (force: boolean) =>
+    manager.lifecycle.archive(
+      opts.env,
+      tree.id,
+      force,
+      () => {},
+      () => {},
+    )
+  await expect(archive(false)).rejects.toThrow('interrupted move')
+  writeFileSync(join(tree.path, 'dirty'), 'edit')
+  opts.env.exec = exec
+  await expect(archive(false)).rejects.toThrow('Git changes')
+  await archive(true)
+  await manager.lifecycle.finish(opts.env, tree.id)
+  expect(existsSync(tree.path)).toBe(false)
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(
+    '.vela-trash-',
+  )
+})
+
+test('retry finishes branch config cleanup after deletion of a merged ref', async () => {
+  addRemote()
+  const opts = options()
+  const original = await manager.create({ ...opts, branch: 'retry' })
+  const exec = opts.env.exec.bind(opts.env)
+  opts.env.exec = (cmd, ...args) => {
+    if (Array.isArray(cmd) && cmd.includes('--unset-all'))
+      throw Error('config locked')
+    return exec(cmd, ...args)
+  }
+  await manager.lifecycle.archive(
+    opts.env,
+    original.id,
+    false,
+    () => {},
+    () => {},
+  )
+  await expect(manager.lifecycle.finish(opts.env, original.id)).rejects.toThrow(
+    'config locked',
+  )
+  expect(git(repo, 'branch', '--list', 'retry')).toBe('')
+  opts.env.exec = exec
+  await manager.lifecycle.finish(opts.env, original.id)
+  expect(git(repo, 'config', '--local', '--list')).not.toContain(
+    'branch.retry.base=',
+  )
+  expect(
+    db.get(
+      "SELECT json_extract(meta_json,'$.branchDeleted') AS deleted FROM worktrees WHERE id=?",
+      original.id,
+    )?.deleted,
+  ).toBe(1)
+})
+
+test('an unpublished branch that advances during cleanup keeps its new tip and config', async () => {
+  const opts = options()
+  const original = await manager.create(opts)
+  const ref = `refs/heads/${original.branch}`
+  const advanced = git(
+    repo,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    'commit-tree',
+    'main^{tree}',
+    '-p',
+    'main',
+    '-m',
+    'new work',
+  )
+  const exec = opts.env.exec.bind(opts.env)
+  opts.env.exec = (cmd, ...args) => {
+    if (Array.isArray(cmd) && cmd.includes('update-ref'))
+      git(repo, 'update-ref', ref, advanced, original.head)
+    return exec(cmd, ...args)
+  }
+  await manager.lifecycle.rollbackUnpublished(opts.env, original)
+  expect(git(repo, 'rev-parse', ref)).toBe(advanced)
+  expect(git(repo, 'config', `branch.${original.branch}.base`)).toBe('main')
+  expect(db.all('SELECT id FROM worktrees')).toEqual([])
+})
+
+test('post-add configuration failure retains a discoverable standalone checkout', async () => {
+  const opts = options()
+  const exec = opts.env.exec.bind(opts.env)
+  opts.env.exec = (cmd, ...args) => {
+    if (Array.isArray(cmd) && cmd.includes('push.autoSetupRemote'))
+      throw Error('config unavailable')
+    return exec(cmd, ...args)
+  }
+  await expect(manager.create(opts)).rejects.toThrow('config unavailable')
+  expect(
+    db.get(
+      "SELECT status,json_extract(meta_json,'$.standalone') AS standalone FROM worktrees",
+    ),
+  ).toEqual({ status: 'active', standalone: 1 })
 })
 
 test('preserves existing branches and refuses branches held in other checkouts', async () => {

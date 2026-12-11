@@ -5,7 +5,7 @@ import type { ForkCheckout } from '../../shared/branching.ts'
 import type { ExecutionEnv, ExecutionLocation } from '../../shared/execution.ts'
 import type { CreateSessionInput, SessionRecord } from '../domain.ts'
 import { assertSafePathSegment, isOwnerLive } from '../driver.ts'
-import { git, runGit } from './git-ops.ts'
+import { git } from './git-ops.ts'
 import { checkoutAdmin } from './identity.ts'
 import { acquireWorktreeLease } from './lease.ts'
 import type { WorktreeManager } from './manager.ts'
@@ -132,7 +132,7 @@ export class ForkWorkspaces {
         const row = this.manager.lifecycle.row(preview.worktreeId)
         env = await this.env(sourceId, {
           environment: row.environment,
-          cwd: row.path,
+          cwd: row.repo_root,
         })
         const created = await this.manager.create({
           env,
@@ -142,7 +142,7 @@ export class ForkWorkspaces {
           groupDataDir: this.groupDir(source.projectId),
           forkBase: { baseRef: row.base_ref, commit: preview.head },
         })
-        allocation = { ...created, head: preview.head }
+        allocation = created
         releaseChild = acquireWorktreeLease(
           this.db,
           created.id,
@@ -225,64 +225,11 @@ export class ForkWorkspaces {
             )
           : cause,
       }
-    } finally {
-      releaseChild?.()
     }
     try {
-      if (
-        allocation &&
-        env &&
-        !this.db.get(
-          'SELECT 1 FROM sessions WHERE worktree_id=?',
-          allocation.id,
-        )
-      ) {
+      if (allocation && env && releaseChild) {
         try {
-          await verifyAllocation()
-          await this.manager.lifecycle.archive(
-            env,
-            allocation.id,
-            false,
-            () => {},
-            () => {},
-          )
-          await this.manager.lifecycle.finish(env, allocation.id)
-          const row = this.manager.lifecycle.row(allocation.id)
-          const ref = `refs/heads/${row.branch}`
-          const tip = await runGit(env, row.repo_root, [
-            'rev-parse',
-            '--verify',
-            '--quiet',
-            ref,
-          ])
-          if (tip.code === 0) {
-            const checkouts = await git(
-              env,
-              row.repo_root,
-              'worktree',
-              'list',
-              '--porcelain',
-              '-z',
-            )
-            if (
-              tip.stdout.trim() !== allocation.head ||
-              checkouts.split('\0').includes(`branch ${ref}`)
-            )
-              throw Error('The unpublished branch changed ownership or HEAD')
-            await git(
-              env,
-              row.repo_root,
-              'update-ref',
-              '-d',
-              ref,
-              allocation.head,
-            )
-          } else if (tip.code !== 1) throw Error(tip.stderr)
-          this.db.run(
-            "DELETE FROM worktrees WHERE id=? AND status='archived' AND NOT EXISTS(SELECT 1 FROM sessions WHERE worktree_id=?)",
-            row.id,
-            row.id,
-          )
+          await this.manager.lifecycle.rollbackUnpublished(env, allocation)
         } catch (cause) {
           throw Error(
             `Failed to clean unpublished worktree ${allocation.id} at ${allocation.path}: ${cause}. Original outcome: ${failure?.cause ?? 'cancelled'}`,
@@ -293,6 +240,7 @@ export class ForkWorkspaces {
       if (failure) throw failure.cause
       return result!
     } finally {
+      releaseChild?.()
       this.reserved.delete(childId)
       release?.()
     }
