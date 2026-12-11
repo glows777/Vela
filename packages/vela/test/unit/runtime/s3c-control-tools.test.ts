@@ -53,6 +53,9 @@ function createRuntimeWithDriver(options: {
   agentDir?: string
   offline?: boolean
   mcp?: ReturnType<typeof createRuntimeMcpAdapter>
+  toolApprovalCheck?: Parameters<
+    typeof createVelaAgentDriver
+  >[0]['toolApprovalCheck']
 }) {
   const db = openDatabase({ path: join(options.root, 'vela.db') })
   const agentDir = options.agentDir ?? options.root
@@ -70,6 +73,7 @@ function createRuntimeWithDriver(options: {
     defaultModel: model,
     offline: options.offline ?? true,
     mcp: options.mcp,
+    toolApprovalCheck: options.toolApprovalCheck,
   })
   runtime.registerDriver(driver)
   return { db, runtime, model, driver }
@@ -264,7 +268,7 @@ test('a completed topic wakes its hub, which can inspect the result and reply to
   }
 })
 
-test('session_message enforces MAX_DEPTH = 3 across handoffs', async () => {
+test('session_message accepts the fifth handoff and rejects the sixth', async () => {
   const root = tempRoot('vela-s3c-depth-')
   const { db, runtime } = createRuntimeWithDriver({
     root,
@@ -295,7 +299,7 @@ test('session_message enforces MAX_DEPTH = 3 across handoffs', async () => {
           callerSessionId: workerA.id,
           target: workerB.id,
           text: 'cascade beyond cap',
-          currentHandoffDepth: 3,
+          currentHandoffDepth: 5,
         },
       ),
     ).toThrow(/chain limit/i)
@@ -310,8 +314,8 @@ test('session_message enforces MAX_DEPTH = 3 across handoffs', async () => {
       {
         callerSessionId: workerA.id,
         target: workerB.id,
-        text: 'depth 1 ok',
-        currentHandoffDepth: 0,
+        text: 'depth 5 ok',
+        currentHandoffDepth: 4,
       },
     )
     expect(ok.queued).toBe(true)
@@ -861,7 +865,7 @@ test('VelaAgentDriver gates workspace resources by trusted_paths, attaches MCP p
   }
 })
 
-test('multi-room session_start routes topic to invoking room, clones attachments, waits for topic binding, and forwards human reply to waiting_human child', async () => {
+test('multi-room session_start routes topic to invoking room, clones attachments, waits for topic binding, and forwards an untagged human reply to its pending question', async () => {
   const root = tempRoot('vela-r1-multiroom-')
   const outbound: Array<ChannelOutboundMessage & { threadId?: string }> = []
   const db = openDatabase({ path: join(root, 'vela.db') })
@@ -898,7 +902,7 @@ test('multi-room session_start routes topic to invoking room, clones attachments
         case 1:
           return fauxText('Should we target staging or prod?')
         default:
-          expect(req.lastUserText).toContain('Use staging')
+          expect(req.lastUserText).toContain('Liam: Use staging')
           return fauxText('Done targeting staging.')
       }
     }),
@@ -993,17 +997,323 @@ test('multi-room session_start routes topic to invoking room, clones attachments
       dedupeKey: 'm-room2-2',
       externalChatId: 'chat-room-2',
       kind: 'group',
+      messageId: 'reply-room2-2',
       senderId: 'u1',
       senderName: 'Liam',
-      mentioned: true,
+      mentioned: false,
+      passive: true,
+      wake: true,
       text: 'Use staging',
       timestamp: new Date().toISOString(),
     })
     await runtime.waitForIdle(hub.id)
     await runtime.waitForIdle(child.id)
+    expect(runtime.sessions.get(child.id)?.state).toBe('idle')
+    expect(runtime.listPendingApprovals(child.id)).toEqual([])
+    expect(runtime.eventBus.list({ sessionId: child.id })).toContainEqual(
+      expect.objectContaining({
+        type: 'approval_resolved',
+        decision: 'approved',
+        reason: 'Use staging',
+        decidedBy: 'Liam',
+      }),
+    )
+    expect(outbound).toContainEqual(
+      expect.objectContaining({
+        kind: 'forward',
+        threadId: 'thread-room-2',
+        forwardMessageId: 'reply-room2-2',
+      }),
+    )
     expect(
       outbound.some((m) => m.text.includes('Done targeting staging.')),
     ).toBe(true)
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test.each([
+  { name: 'the earlier answer', second: 'Is lunch ready?', exact: true },
+  { name: 'an ambiguous answer', second: 'Use staging', exact: false },
+])('the hub attributes $name in a batched group turn', async (scenario) => {
+  const root = tempRoot('vela-s3c-batched-reply-')
+  const answer = 'Use staging'
+  const { db, runtime, model } = createRuntimeWithDriver({
+    root,
+    responses: [
+      fauxToolCall('wait_for_input', { question: 'Which environment?' }),
+      fauxText('Which environment?'),
+    ],
+  })
+  const delivered: ChannelOutboundMessage[] = []
+  let ingest!: Parameters<ChannelAdapter['start']>[0]['ingest']
+  try {
+    await runtime.registerChannel({
+      name: 'lark',
+      async start(ctx) {
+        ingest = ctx.ingest
+      },
+      async stop() {},
+      async deliver(message) {
+        delivered.push(message)
+        return { externalMessageId: `out-${delivered.length}` }
+      },
+    })
+    const project = runtime.projects.create({ name: 'Release', cwd: root })
+    const hubId = project.hubSessionId!
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'topic',
+    })
+    for (const [sessionId, threadId] of [
+      [hubId, undefined],
+      [child.id, 'release-topic'],
+    ] as const) {
+      runtime.bindings.upsert({
+        sessionId,
+        channel: 'lark',
+        externalId: 'release-chat',
+        threadId,
+        kind: 'group',
+        projectId: project.id,
+      })
+    }
+    runtime.submitPrompt({ sessionId: child.id, text: 'Plan the release' })
+    await runtime.waitForIdle(child.id)
+    expect(runtime.sessions.get(child.id)?.state).toBe('waiting_human')
+
+    const respond: FauxStep = (req) =>
+      req.system.includes('You are the hub session')
+        ? fauxText('Forwarded')
+        : fauxText('Continuing with staging.')
+    model.push(
+      (req) => {
+        expect(req.lastUserText).toContain(`Liam: ${answer}`)
+        expect(req.lastUserText).toContain(`Morgan: ${scenario.second}`)
+        return fauxToolCall('session_forward', {
+          session_id: child.id,
+          text: answer,
+        })
+      },
+      respond,
+      respond,
+    )
+    // Queue both human messages before allowing the hub to claim its next turn.
+    await runtime.admission.withBranch(hubId, async () => {
+      for (const [sender, rawText] of [
+        ['Liam', answer],
+        ['Morgan', scenario.second],
+      ] as const) {
+        await ingest({
+          channel: 'lark',
+          dedupeKey: `batch:${sender}`,
+          externalChatId: 'release-chat',
+          messageId: `message-${sender}`,
+          kind: 'group',
+          senderId: `sender-${sender}`,
+          senderName: sender,
+          mentioned: false,
+          passive: true,
+          wake: true,
+          preformatted: true,
+          rawText,
+          text: `[10:01] ${sender}: ${rawText}`,
+          timestamp: '2026-12-11T10:01:00Z',
+        })
+      }
+    })
+    await runtime.waitForIdle()
+
+    const senderName = scenario.exact ? 'Liam' : 'Hub (forwarded)'
+    expect(runtime.sessions.get(child.id)?.state).toBe('idle')
+    expect(runtime.eventBus.list({ sessionId: child.id })).toContainEqual(
+      expect.objectContaining({
+        type: 'approval_resolved',
+        reason: answer,
+        decidedBy: senderName,
+      }),
+    )
+    expect(model.calls.map((call) => call.lastUserText)).toContain(
+      `${senderName}: ${answer}`,
+    )
+    const forwarded = delivered.find((message) => message.kind === 'forward')
+    expect(forwarded?.forwardMessageId).toBe(
+      scenario.exact ? 'message-Liam' : undefined,
+    )
+    if (!scenario.exact)
+      expect(forwarded?.text).toBe(`${senderName}: ${answer}`)
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test.each(['work', 'topic'] as const)(
+  'the hub forwards a GitHub answer to a waiting %s session with its provenance',
+  async (kind) => {
+    const root = tempRoot('vela-s3c-external-reply-')
+    const { db, runtime, model } = createRuntimeWithDriver({
+      root,
+      responses: [
+        fauxToolCall('wait_for_input', { question: 'Which environment?' }),
+        fauxText('Which environment?'),
+      ],
+    })
+    const delivered: ChannelOutboundMessage[] = []
+    try {
+      const project = runtime.projects.create({ name: 'Release', cwd: root })
+      const hubId = project.hubSessionId!
+      const child = runtime.sessions.create({ projectId: project.id, kind })
+      if (kind === 'topic') {
+        await runtime.registerChannel({
+          name: 'lark',
+          async start() {},
+          async stop() {},
+          async deliver(message) {
+            delivered.push(message)
+            return { externalMessageId: `out-${delivered.length}` }
+          },
+        })
+        runtime.bindings.upsert({
+          channel: 'lark',
+          externalId: 'release-chat',
+          threadId: 'release-topic',
+          kind: 'group',
+          projectId: project.id,
+          sessionId: child.id,
+        })
+      }
+      runtime.submitPrompt({ sessionId: child.id, text: 'Plan the release' })
+      await runtime.waitForIdle(child.id)
+      expect(runtime.sessions.get(child.id)?.state).toBe('waiting_human')
+      const pending = runtime.listPendingApprovals(child.id)
+      expect(pending).toHaveLength(1)
+      expect(pending[0]).toMatchObject({
+        toolName: 'wait_for_input',
+        toolCallRowId: null,
+      })
+
+      const reply = 'The GitHub issue reply says to use staging.'
+      const respond: FauxStep = (req) =>
+        req.system.includes('You are the hub session')
+          ? fauxText('Noted')
+          : fauxText('Continuing with staging.')
+      model.push(
+        (req) => {
+          expect(req.lastUserText).toContain('Use staging')
+          return fauxToolCall('session_forward', {
+            session_id: child.id,
+            text: reply,
+          })
+        },
+        respond,
+        respond,
+        respond,
+      )
+      const eventKey = 'github:example/vela#issues'
+      runtime.subscriptions.create({
+        source: 'github',
+        eventKey,
+        sessionId: hubId,
+      })
+      expect(
+        runtime.ingestWebhookEvent({
+          source: 'github',
+          key: eventKey,
+          deliveryId: 'issue-reply-1',
+          summary: 'GitHub issue #42: comment by liam',
+          details: 'Use staging',
+        }).matchedSessionIds,
+      ).toEqual([hubId])
+      await runtime.waitForIdle()
+
+      expect(runtime.sessions.get(child.id)?.state).toBe('idle')
+      expect(runtime.listPendingApprovals(child.id)).toEqual([])
+      expect(runtime.eventBus.list({ sessionId: child.id })).toContainEqual(
+        expect.objectContaining({
+          type: 'approval_resolved',
+          decision: 'approved',
+          reason: reply,
+          decidedBy: 'Hub (forwarded)',
+        }),
+      )
+      const attributedReply = `Hub (forwarded): ${reply}`
+      expect(model.calls.map((call) => call.lastUserText)).toContain(
+        attributedReply,
+      )
+      if (kind === 'topic') {
+        expect(delivered).toContainEqual(
+          expect.objectContaining({
+            kind: 'forward',
+            threadId: 'release-topic',
+            text: attributedReply,
+          }),
+        )
+      }
+    } finally {
+      await runtime.dispose()
+      db.close()
+    }
+  },
+)
+
+test('a GitHub answer forwarded by the hub leaves a real tool approval pending', async () => {
+  const root = tempRoot('vela-s3c-forward-approval-')
+  const { db, runtime, model } = createRuntimeWithDriver({
+    root,
+    responses: [fauxToolCall('bash', { command: 'echo approved' })],
+    toolApprovalCheck: (toolName) =>
+      toolName === 'bash'
+        ? { requireApproval: true, summary: 'Run this command?' }
+        : undefined,
+  })
+  try {
+    const project = runtime.projects.create({ name: 'Release', cwd: root })
+    const hubId = project.hubSessionId!
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'work',
+    })
+    runtime.submitPrompt({ sessionId: child.id, text: 'Check the release' })
+    await runtime.waitForIdle(child.id)
+    const [approval] = runtime.listPendingApprovals(child.id)
+    expect(approval).toMatchObject({ toolName: 'bash', status: 'pending' })
+    expect(approval?.toolCallRowId).toBeString()
+
+    const eventKey = 'github:example/vela#issues'
+    runtime.subscriptions.create({
+      source: 'github',
+      eventKey,
+      sessionId: hubId,
+    })
+    model.push(
+      fauxToolCall('session_forward', {
+        session_id: child.id,
+        text: 'The GitHub issue reply says to proceed.',
+      }),
+      fauxText('The approval is still pending.'),
+    )
+    runtime.ingestWebhookEvent({
+      source: 'github',
+      key: eventKey,
+      deliveryId: 'issue-reply-1',
+      summary: 'GitHub issue #42: comment by liam',
+      details: 'Proceed',
+    })
+    await runtime.waitForIdle()
+
+    const result = model.calls
+      .flatMap((call) => call.toolResults)
+      .find(({ toolName }) => toolName === 'session_forward')
+    expect(result?.output).toContain('approval card in the target thread')
+    expect(result?.output).toContain('authenticated client')
+    expect(runtime.sessions.get(child.id)?.state).toBe('waiting_human')
+    expect(runtime.listPendingApprovals(child.id)).toEqual([approval!])
+    expect(runtime.eventBus.list({ sessionId: child.id })).not.toContainEqual(
+      expect.objectContaining({ type: 'approval_resolved' }),
+    )
   } finally {
     await runtime.dispose()
     db.close()
@@ -1043,7 +1353,7 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
       }).messages,
     ).toEqual([])
 
-    // Non-human provenance cannot forward to a waiting_human child
+    // A waiting state without a pending question cannot be resolved by a forward.
     db.run(
       "UPDATE sessions SET state = 'waiting_human', waiting_reason = 'need input' WHERE id = ?",
       child.id,

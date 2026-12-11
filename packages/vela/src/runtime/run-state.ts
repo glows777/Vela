@@ -1,6 +1,6 @@
 import type { VelaDatabase } from '../db/index.ts'
 
-export const MAX_HANDOFF_DEPTH = 3
+export const MAX_HANDOFF_DEPTH = 5
 
 export function handoffDepthFromPayload(
   payload: Record<string, unknown>,

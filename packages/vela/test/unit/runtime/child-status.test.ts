@@ -287,13 +287,13 @@ const wakeCases = [
   {
     name: 'a handoff below the depth limit',
     status: 'completed',
-    depth: 2,
+    depth: 4,
     wake: 1,
   },
   {
     name: 'a handoff at the depth limit',
     status: 'completed',
-    depth: 3,
+    depth: 5,
     wake: 0,
   },
 ] satisfies Array<{
@@ -333,8 +333,8 @@ test.each(wakeCases)('handles child status after $name', async (scenario) => {
   )
   expect(note?.wake ?? null).toBe(scenario.wake)
   expect(hubInputs).toHaveLength(scenario.wake === 1 ? 1 : 0)
-  if (scenario.depth === 2) {
-    expect(hubInputs[0]?.[0]?.payload.handoffDepth).toBe(3)
+  if (scenario.depth === 4) {
+    expect(hubInputs[0]?.[0]?.payload.handoffDepth).toBe(5)
   }
 })
 
