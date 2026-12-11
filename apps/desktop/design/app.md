@@ -60,11 +60,23 @@ Each colour has one job, so a glance tells you what a thing is:
 
 - **Sidebar**: a brand row under the traffic lights: Vela's face (`22px`, round, mint ring) and the `VELA` wordmark at `21px`.
 - **Home portrait**: Vela's head from `vela-rest.webp`, cropped from the hair to the nose and printed as single-ink halftone (`HalftonePortrait`, `2.8px` dot pitch, dot size from ink, fading out over the bottom quarter). The ink is `--vela-teal`; on a dark page the dots size to light instead of ink so the print stays a positive.
+- **Page prints**: Routines, Memory and About carry the same single-ink print of Vela, each with its own expression cut from the website's expression sheet (`vela-atlas-1.webp`): `vela-yawn.webp` (Routines, nothing on the clock), `vela-recall.webp` (Memory, eyes closed, holding on to something), `vela-hello.webp` (About, facing the reader). Crops run from the hair to the chin so the eyes and mouth survive the dot screen at `176×140`. Settings sections other than About, dialogs and the conversation carry no print.
 - **Replies carry no avatar.** A Vela reply is labelled once per turn with the word `Vela` in teal (`12px`/700). The face appears only where Vela asks for you: the Needs you cards on Home (`26px`).
 
 ### Home
 
 One centred column (`540px`), top to bottom: the halftone portrait (`196×156`), a headline that counts what needs you (`Give Vela a task` / `All clear` / `One thing needs you` / `Two things need you`, `24px`/700, no full stop), a status line (`1 session running · 3 projects · Lark on`), the composer, then **Needs you** and **Recent sessions**. The composer is the one raised surface on the page (hairline plus a soft evergreen shadow) and its project picker opens downward. Needs you is one card per item: Vela's face, the question or approval as the title, `session · project · tag · kind` underneath, and one evergreen pill on the right (`Answer` for a question, `Review` for an approval). Recent sessions are one paper list with a hairline edge and inset separators. A Lark project keeps its one-line start hint under the composer, because sending opens a topic in the group; other projects show none.
+
+### Other pages
+
+Routines and Memory open the way Home does (`PageHero`): the print, a plain-spoken headline (`Nothing scheduled` / `Two routines`; `Nothing remembered yet` / `What Vela remembers`), one muted line (the next routine, or the note count), and the page's one action as an evergreen capsule. Below it, everything is a label in `muted` `12px`/600 over a paper list with a hairline edge, as Recent sessions is. An empty Memory shows only the hero; search, type tabs and scope appear once there is something to search. Routine rows lead with a mint clock disc; edit and delete are icon buttons that brighten on hover.
+
+Settings keeps its section list (mint for the open section) and uses the same paper lists and muted labels; every control sits inside a list row or a card, never loose on the page. About is a colophon rather than a card: the print, `Vela` with its version, the tagline and the licence, centred, then Links and Runtime. The Inspector uses the same paper list for its key–value rows and plain teal text buttons for its actions.
+
+### Threads
+
+- A Thread wears **one header row**, in the drawer and expanded alike: back chevron (drawer only), the title, and a quiet state (icon + state word + current step, vermilion when it needs you; no pill). On the right: at most one contextual action (`Stop` while it runs or waits, `Resolve` when it is done), expand (drawer only), a `⋯` native menu (Rename, Resolve/Reopen, Show changes for a worktree, Delete), and close. The branch name moves to a tooltip: a worktree Thread shows a small badge only when there is something to look at (`PR #27`, or `Changes` for uncommitted work), and the badge opens the Inspector's Changes.
+- **Expand** lifts the same conversation into a centred sheet over the project (`880px` wide, equal margins, `18px` radius, dialog shadow) while the page behind is dimmed and blurred. Escape or close puts it back in the drawer, still selected. The page-level full view remains only for the Inspector's Changes and Branch Tree, which need the right column.
 
 ### Type and shape
 

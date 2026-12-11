@@ -410,13 +410,21 @@ export async function verifyWorktreeJourney(
     await row.waitFor()
     await themes(page, 'd2-thread-list')
     await row.click()
-    await panel.getByRole('button', { name: 'Resolve thread' }).click()
+    // Resolve and Delete live in the Thread header's menu; the verify fixture picks the item.
+    const threadMenu = async (label: string) => {
+      await writeFile(
+        join(scratch, 'verify-fixtures.json'),
+        JSON.stringify({ nextContextMenuLabel: label }),
+      )
+      await panel.getByRole('button', { name: 'Thread actions' }).click()
+    }
+    await threadMenu('Resolve thread')
     await dialog.getByText('.env.local', { exact: true }).waitFor()
     assert(
       await dialog.getByRole('button', { name: 'Resolve thread' }).isDisabled(),
     )
     await dialog.getByRole('button', { name: 'Cancel' }).click()
-    await panel.getByRole('button', { name: 'Delete session' }).click()
+    await threadMenu('Delete session')
     await dialog.getByText('.env.local', { exact: true }).waitFor()
     await dialog.getByText('review.txt', { exact: true }).waitFor()
     await dialog.getByText(/commits outside main/).waitFor()

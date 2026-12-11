@@ -49,12 +49,41 @@ function useCheckoutPreview(session: Session, refresh = false) {
   return result?.id === worktreeId ? result : undefined
 }
 
-export function CheckoutBadge({ session }: { session: Session }) {
+export function CheckoutBadge({
+  session,
+  quiet = false,
+}: {
+  session: Session
+  /** Thread headers: say only what needs a look (a linked PR, uncommitted changes); the branch moves to the tooltip. */
+  quiet?: boolean
+}) {
   const navigation = useContext(InspectorNavigation)
   const result = useCheckoutPreview(session, true)
   if (!session.worktreeId) return null
   const preview = result?.preview
   const pr = preview?.linkedPrUrl?.match(/\/pull\/(\d+)/)?.[1]
+  if (quiet) {
+    const dirty = Boolean(preview && hasCheckoutChanges(preview))
+    if (!preview?.linkedPrUrl && !dirty) return null
+    return (
+      <button
+        type="button"
+        aria-label={`Show changes for ${session.task || 'session'}`}
+        onClick={() => navigation?.openChanges(session.sessionId)}
+        className={styles.badge}
+        title={[preview?.branch, preview?.linkedPrUrl]
+          .filter(Boolean)
+          .join(' · ')}
+      >
+        <span className={styles.badgeBranch}>
+          {preview?.linkedPrUrl ? (pr ? `PR #${pr}` : 'Linked PR') : 'Changes'}
+        </span>
+        {preview?.linkedPrUrl && dirty ? (
+          <span className={styles.badgeMeta}>· Dirty</span>
+        ) : null}
+      </button>
+    )
+  }
   return (
     <button
       type="button"

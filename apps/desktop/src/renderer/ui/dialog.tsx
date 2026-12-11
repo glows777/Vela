@@ -45,6 +45,23 @@ export interface DialogContentProps
   children: ReactNode
 }
 
+/** Escape inside a dialog closes an open list or popover first and keeps the dialog open. */
+export function escapeClosesPopoverFirst(event: KeyboardEvent) {
+  const trigger = document.activeElement
+  const listId = trigger?.matches('[role="combobox"]')
+    ? trigger.getAttribute('aria-controls')
+    : null
+  if (listId && document.getElementById(listId)?.matches(':popover-open')) {
+    event.preventDefault()
+    return
+  }
+  const popover = document.querySelector<HTMLElement>('[popover]:popover-open')
+  if (popover) {
+    event.preventDefault()
+    popover.hidePopover()
+  }
+}
+
 /** Native Vela dialog on Radix primitives: scrim fades, surface scales from 0.98 at quick ease-out. */
 export function DialogContent({
   title,
@@ -59,21 +76,7 @@ export function DialogContent({
   const handleEscape: NonNullable<DialogContentProps['onEscapeKeyDown']> = (
     event,
   ) => {
-    const trigger = document.activeElement
-    const listId = trigger?.matches('[role="combobox"]')
-      ? trigger.getAttribute('aria-controls')
-      : null
-    if (listId && document.getElementById(listId)?.matches(':popover-open')) {
-      event.preventDefault()
-    } else {
-      const popover = document.querySelector<HTMLElement>(
-        '[popover]:popover-open',
-      )
-      if (popover) {
-        event.preventDefault()
-        popover.hidePopover()
-      }
-    }
+    escapeClosesPopoverFirst(event)
     onEscapeKeyDown?.(event)
   }
   const classes = [styles.content, className].filter(Boolean).join(' ')
