@@ -160,16 +160,16 @@ export function sessionBranchControls(
         if (!visible) continue
         const role = row.kind === 'message' ? (row.role ?? row.kind) : row.kind
         const cursor = row.kind === 'message' && acpFork && row.cursor
-        const forkPosition =
-          cursor && row.position === 'after'
+        const forkPosition = cursor
+          ? row.position === 'after'
             ? 'at'
-            : row.kind === 'message' &&
-                row.role === 'user' &&
-                (cursor ||
-                  isNative ||
-                  (source.driver === 'pi' && row.piId && active.has(row.id)))
-              ? 'before'
-              : undefined
+            : 'before'
+          : row.kind === 'message' &&
+              row.role === 'user' &&
+              (isNative ||
+                (source.driver === 'pi' && row.piId && active.has(row.id)))
+            ? 'before'
+            : undefined
         entries.push({
           id: row.id,
           parentId,

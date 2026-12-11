@@ -240,6 +240,49 @@ test('branch info distinguishes message forks from other entries and pre-reset P
   }
 })
 
+test('branch info preserves a verified ACP before cursor on an assistant message and excludes non-message entries', async () => {
+  const t = createTestVela()
+  await t.ready()
+  const id = t.sessionId
+  const db = openDatabase({ path: join(t.agentDir, 'vela.db') })
+  try {
+    db.run(
+      "UPDATE sessions SET driver='codex',external_session_id='acp-session' WHERE id=?",
+      id,
+    )
+    db.run(
+      'INSERT INTO kv_meta(key,value_json,updated_at) VALUES(?,?,CURRENT_TIMESTAMP)',
+      `acp-fork:${id}`,
+      JSON.stringify('acp-session'),
+    )
+    const details = JSON.stringify({
+      acpFork: {
+        nativeId: 'acp-session',
+        cursorId: 'before-reply',
+        position: 'before',
+      },
+    })
+    db.run(
+      `INSERT INTO vela_messages(session_id,id,seq,kind,role,content_json,details_json,created_at) VALUES
+       (?,'reply',1,'message','assistant','{}',?,CURRENT_TIMESTAMP),
+       (?,'shell',2,'bash_execution','user','{}',?,CURRENT_TIMESTAMP)`,
+      id,
+      details,
+      id,
+      details,
+    )
+    const { entries } = await t.runtime.sessions.branchInfo(id)
+    expect(
+      entries.map(({ id, role, forkPosition }) => [id, role, forkPosition]),
+    ).toEqual([
+      ['reply', 'assistant', 'before'],
+      ['shell', 'bash_execution', undefined],
+    ])
+  } finally {
+    db.close()
+  }
+})
+
 test('SDK fork and clone isolate the current checkout commit, plain sessions keep their cwd', async () => {
   const t = createTestVela({
     responses: [fauxText('source'), fauxText('main')],
