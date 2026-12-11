@@ -59,7 +59,13 @@ test.each(['topic', 'work'] as const)(
 
     const [first, waiting, resumed] = t.model.calls
     expect(first!.system).toContain(
-      'call wait_for_input with the question and include options when there are meaningful choices. Ask one clear question in your reply and end the run.',
+      'Use wait_for_input only for a direct human reply or choice in the current chat or Desktop thread.',
+    )
+    expect(first!.system).toContain(
+      'Ask one clear question, include options when useful, and end the turn.',
+    )
+    expect(first!.system).toContain(
+      'For GitHub issues, PR reviews, CI, or other external events, set up subscriptions and end the turn normally.',
     )
     expect(waiting!.system).toBe(first!.system)
     expect(resumed!.system).toBe(first!.system)

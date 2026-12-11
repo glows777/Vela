@@ -110,15 +110,18 @@ export async function formatInboxItemText(
     }
     return { text: combined, humanText: combined || undefined }
   }
+  if (p.type === 'session_forward') {
+    const sender = typeof p.senderName === 'string' ? p.senderName : undefined
+    const text = String(p.text ?? '')
+    if (sender) return { text: `${sender}: ${text}` }
+    return { text: item.source === 'channel' ? `User: ${text}` : text }
+  }
   if (item.source === 'channel') {
     const sender = typeof p.senderName === 'string' ? p.senderName : 'User'
     if (item.passive) {
       return {
         text: `[Passive group message from ${sender}] ${String(p.text ?? '')}`,
       }
-    }
-    if (p.type === 'session_forward') {
-      return { text: `${sender}: ${String(p.text ?? '')}` }
     }
     const rawBody = String(p.text ?? '')
     if (p.preformatted === true) {
