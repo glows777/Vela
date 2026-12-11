@@ -260,12 +260,6 @@ export function resolveRuntimeApproval(
     }
     const isWaitForInput =
       row.tool_name === 'wait_for_input' && row.tool_call_row_id === null
-    const question = isWaitForInput
-      ? externalQuestion(rowToApproval(row).input)
-      : undefined
-    const answer =
-      question &&
-      answerQuestion(question, input.decision, input.optionId, input.reason)
     let reason = input.reason
     let optionId: string | undefined
     if (input.optionId !== undefined) {
@@ -287,6 +281,12 @@ export function resolveRuntimeApproval(
         )
       reason = input.reason?.trim() || matched.label
     }
+    const question = isWaitForInput
+      ? externalQuestion(rowToApproval(row).input)
+      : undefined
+    const answer =
+      question &&
+      answerQuestion(question, input.decision, optionId, input.reason)
     const runRow = db.get<{ status: string }>(
       'SELECT status FROM runs WHERE id = ?',
       row.run_id,

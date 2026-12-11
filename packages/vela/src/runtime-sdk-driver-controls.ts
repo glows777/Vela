@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { clearExternalMode } from './driver/external/driver-helpers.ts'
 import { requireBlankSession } from './runtime/blank-session.ts'
 import type { AgentDriver } from './runtime/driver.ts'
 import { externalDriverLocation } from './runtime/external-driver-location.ts'
@@ -33,6 +34,7 @@ export function driverSessionControls(
   }
   return {
     async setDriver(id, driver, options = {}) {
+      await refresh()
       const text = z.string().trim().min(1)
       const choice = z
         .object({ model: text.nullish(), thinkingLevel: text.nullish() })
@@ -67,6 +69,7 @@ export function driverSessionControls(
           new Date().toISOString(),
           id,
         )
+        if (!same) clearExternalMode(engine.db, id)
         engine.db.afterCommit(() => previous?.invalidateSessionResources?.(id))
         return engine.sessions.get(id)!
       })

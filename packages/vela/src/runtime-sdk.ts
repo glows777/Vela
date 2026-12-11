@@ -461,23 +461,31 @@ export function createRuntime(
       return settingsApiPromise
     }
 
+    const withRefresh =
+      <Args extends unknown[], Result>(
+        fn: (...args: Args) => Result,
+        bestEffort = false,
+      ) =>
+      async (...args: Args): Promise<Awaited<Result>> => {
+        try {
+          await maybeRefreshConfig()
+        } catch (error) {
+          if (!bestEffort) throw error
+          logger.warn(
+            `Ignoring invalid config.json during refresh: ${String(error)}`,
+          )
+        }
+        return await fn(...args)
+      }
+
     const runtimeHandle: LocalVelaRuntime = {
       agentDir: engine.agentDir,
       ready: () => velaDriver.control.ready(),
-      extensionErrors: async () => {
-        await maybeRefreshConfig()
-        return velaDriver.control.extensionErrors()
-      },
+      extensionErrors: withRefresh(() => velaDriver.control.extensionErrors()),
       reloadConfig: () => reloadConfigInternal(true),
       drivers: {
-        list: async () => {
-          await maybeRefreshConfig()
-          return driverCatalog.list()
-        },
-        models: async (id, opts) => {
-          await maybeRefreshConfig()
-          return driverCatalog.models(id, opts)
-        },
+        list: withRefresh(() => driverCatalog.list()),
+        models: withRefresh((id, opts) => driverCatalog.models(id, opts)),
       },
       environments: createEnvironmentSettings(engine, memoryRegistry, options),
       memory: projectSettings.memory,
@@ -488,8 +496,11 @@ export function createRuntime(
         get: async (id) => engine.projects.get(id),
         ensureHub: async (id) => engine.projects.ensureHub(id),
         getByCwd: async (cwd) => engine.projects.getByCwd(cwd),
-        create: async (input) => engine.projects.create(input),
-        update: async (id, patch) => engine.projects.update(id, patch),
+        create: withRefresh((input) => engine.projects.create(input), true),
+        update: withRefresh(
+          (id, patch) => engine.projects.update(id, patch),
+          true,
+        ),
         remove: removeProject,
       },
       trust: {
@@ -509,10 +520,13 @@ export function createRuntime(
         diff,
         list: async (opts) => engine.sessions.list(opts),
         get: async (id) => engine.sessions.get(id),
-        create: (input) =>
-          worktreeSessions.create(input ?? {}, (child, id) =>
-            engine.sessions.create(child, id),
-          ),
+        create: withRefresh(
+          (input) =>
+            worktreeSessions.create(input ?? {}, (child, id) =>
+              engine.sessions.create(child, id),
+            ),
+          true,
+        ),
         setArchived: async (id, archived) =>
           worktreeSessions.setArchived(id, archived),
         rename: async (id, name) => engine.sessions.rename(id, name),
@@ -530,27 +544,23 @@ export function createRuntime(
           forkWorkspaces,
           maybeRefreshConfig,
         ),
-        compact: async (sessionId, instructions) => {
-          await maybeRefreshConfig()
-          return velaDriver.control.compact(sessionId, instructions)
-        },
-        inspect: async (sessionId, opts) => {
-          await maybeRefreshConfig()
-          return velaDriver.control.inspect(sessionId, opts)
-        },
-        execBash: async (sessionId, command, opts) => {
-          await maybeRefreshConfig()
-          return worktreeSessions.withShell(sessionId, () =>
+        compact: withRefresh((sessionId, instructions) =>
+          velaDriver.control.compact(sessionId, instructions),
+        ),
+        inspect: withRefresh((sessionId, opts) =>
+          velaDriver.control.inspect(sessionId, opts),
+        ),
+        execBash: withRefresh((sessionId, command, opts) =>
+          worktreeSessions.withShell(sessionId, () =>
             velaDriver.control.execBash(sessionId, command, opts),
-          )
-        },
+          ),
+        ),
         abortBash: async (sessionId) => {
           velaDriver.control.abortBash(sessionId)
         },
-        runCommand: async (sessionId, input) => {
-          await maybeRefreshConfig()
-          return velaDriver.control.runCommand(sessionId, input)
-        },
+        runCommand: withRefresh((sessionId, input) =>
+          velaDriver.control.runCommand(sessionId, input),
+        ),
         clearQueue: async (sessionId) =>
           velaDriver.control.clearQueue(sessionId),
         export: (sessionId, format, outputPath, baseCwd) =>
@@ -561,10 +571,7 @@ export function createRuntime(
             baseCwd,
           ),
       },
-      prompt: async (id, input) => {
-        await maybeRefreshConfig()
-        return worktreePrompt(id, input)
-      },
+      prompt: withRefresh((id, input) => worktreePrompt(id, input)),
       steer: async (sessionId, text, images) => {
         await engine.steerSession(sessionId, text, images)
       },
@@ -758,11 +765,9 @@ export function createRuntime(
       },
       dispose() {
         disposing ??= (async () => {
-          if (settingsApiPromise) {
-            await settingsApiPromise
-              .then((s) => s.cancelLarkSetup())
-              .catch(() => {})
-          }
+          await settingsApiPromise
+            ?.then((s) => s.cancelLarkSetup())
+            .catch(() => {})
           try {
             await reloadQueue.catch(() => {})
             await worktreeSessions.drain()
@@ -770,12 +775,8 @@ export function createRuntime(
             await driverCatalog.dispose()
           } finally {
             if (ownsDb && db.open) db.close()
-            if (transientAgentDir) {
-              rmSync(transientAgentDir, { recursive: true, force: true })
-            }
-            if (transientSpillRoot) {
-              rmSync(transientSpillRoot, { recursive: true, force: true })
-            }
+            for (const dir of [transientAgentDir, transientSpillRoot])
+              if (dir) rmSync(dir, { recursive: true, force: true })
           }
         })()
         return disposing

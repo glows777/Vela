@@ -8,20 +8,29 @@ import type { VelaRuntimeEngine } from '../../runtime/runtime.ts'
 import type { ForkWorkspaces } from '../../runtime/worktrees/fork.ts'
 import type { ExternalDriverId } from '../../shared/external-drivers.ts'
 import type { VelaLogger } from '../../shared/logger.ts'
-import { createLocalExecutionEnv } from '../execution/local.ts'
-import { formatInboxItemText } from '../runtime-turn.ts'
 import { updateSessionColumn } from '../session/db-store.ts'
 import type { ForkOptions } from '../session/options.ts'
 import { newSessionId } from '../session/session-id.ts'
 import { openAcp } from './acp.ts'
 import { branchMetadata } from './branch-metadata.ts'
 import { nativeDecisions } from './decisions.ts'
+import {
+  clearExternalMode,
+  idleExternalSession,
+  isAcpInvalidParams,
+  isBlankExternal,
+  parseBlankMode,
+  parseBlankModel,
+  parseBlankThinkingLevel,
+  promptInput,
+  readExternalMode,
+  writeExternalMode,
+} from './driver-helpers.ts'
 import { openPi } from './pi.ts'
 import { verifyPiFile } from './pi-file.ts'
 import { projectInput, projectResult } from './projection.ts'
 import {
   type ExternalPeer,
-  type ExternalPrompt,
   type Launcher,
   type NativeToolUpdate,
   startExternalProcess,
@@ -43,6 +52,15 @@ interface Entry {
     ambiguous: boolean
   }
   thinking: string
+  parked?: {
+    before?: string[]
+    inputId: string
+    mapping: {
+      user: Set<string | null>
+      assistant: Set<string | null>
+      ambiguous: boolean
+    }
+  }
   tools: Map<string, NativeToolUpdate>
   run?: DriverTurnRequest
   cancel?: Promise<void>
@@ -73,6 +91,7 @@ export function createExternalAgentDriver(
   const entries = new Map<string, Entry>()
   const draining = new Set<Promise<void>>()
   const branches = new Map<string, Promise<void>>()
+  const branchProcesses = new Set<ReturnType<typeof startExternalProcess>>()
   let disposed = false
   function context(id: string, run?: DriverTurnRequest) {
     if (disposed) throw Error('External driver has been disposed')
@@ -121,10 +140,16 @@ export function createExternalAgentDriver(
     }, 300_000)
     entry.timer.unref?.()
   }
+  interface OpenOptions {
+    skipModel?: boolean
+    skipThinking?: boolean
+    skipMode?: boolean
+  }
   function open(
     id: string,
     ctx: ReturnType<typeof context>,
     openingRun?: DriverTurnRequest,
+    openOpts?: OpenOptions,
   ) {
     const { cwd, session, launch, key } = ctx
     const previous = session.externalSessionId
@@ -205,8 +230,13 @@ export function createExternalAgentDriver(
       if (!saved.changes)
         throw Error('Session identity changed during initialization')
       if (name !== 'pi') metadata(id).capability(peer.id, !!peer.branch)
-      if (session.model) await peer.set('model', session.model)
-      if (session.thinkingLevel)
+      if (!openOpts?.skipMode && name !== 'pi') {
+        const savedMode = readExternalMode(engine.db, id)
+        if (savedMode) await peer.set('mode', savedMode)
+      }
+      if (!openOpts?.skipModel && session.model)
+        await peer.set('model', session.model)
+      if (!openOpts?.skipThinking && session.thinkingLevel)
         await peer.set('thought_level', session.thinkingLevel)
       return peer
     })
@@ -216,6 +246,7 @@ export function createExternalAgentDriver(
     id: string,
     run: DriverTurnRequest | undefined,
     fn: (peer: ExternalPeer, entry: Entry, cwd: string) => Promise<T>,
+    openOpts?: OpenOptions,
   ): Promise<T> {
     for (;;) {
       const branching = branches.get(id)
@@ -235,7 +266,7 @@ export function createExternalAgentDriver(
         await close(id, previous)
         continue
       }
-      const entry = previous ?? open(id, ctx, run)
+      const entry = previous ?? open(id, ctx, run, openOpts)
       entry.users++
       clearTimeout(entry.timer)
       try {
@@ -336,13 +367,19 @@ export function createExternalAgentDriver(
         let spawned: ReturnType<typeof startExternalProcess> | undefined
         let childNative: string | undefined
         let published = false
+        if (useExisting) {
+          entry.users++
+          clearTimeout(entry.timer)
+        }
         try {
-          if (!useExisting)
+          if (!useExisting) {
             spawned = startExternalProcess(
               ctx.launch,
               staged ? cwd : ctx.cwd,
               args,
             )
+            branchProcesses.add(spawned)
+          }
           const peer = await withSignal(
             useExisting
               ? entry.ready
@@ -386,26 +423,40 @@ export function createExternalAgentDriver(
             }
           }
           const timeout = AbortSignal.timeout(30_000)
-          const result = await withSignal(
-            peer.branch(point, cwd),
-            timeout,
-          ).catch((cause) => {
-            if (
-              timeout.aborted ||
-              spawned?.ended.aborted ||
-              entry?.lifetime.signal.aborted
-            )
-              throw Error(
-                `Lost the fork response for native session ${source}. The adapter may have created a child; its identity is unknown.`,
-                { cause },
-              )
-            throw cause
-          })
+          const result: {
+            cancelled: boolean
+            file?: string
+            selectedText?: string
+          } =
+            staged && entryId === undefined
+              ? { cancelled: false, file: peer.id }
+              : await withSignal(peer.branch(point, cwd), timeout).catch(
+                  (cause) => {
+                    if (name !== 'pi' && point && isAcpInvalidParams(cause))
+                      metadata(id).invalidateCursor(source, point)
+                    if (
+                      timeout.aborted ||
+                      spawned?.ended.aborted ||
+                      entry?.lifetime.signal.aborted
+                    )
+                      throw Error(
+                        `Lost the fork response for native session ${source}. The adapter may have created a child; its identity is unknown.`,
+                        { cause },
+                      )
+                    throw cause
+                  },
+                )
           if (result.cancelled) return { cancelled: true }
           childNative = result.file
           if (!childNative || childNative === source)
             throw Error('The adapter returned no distinct child identity')
-          if (name === 'pi') await verifyPiFile(source, childNative, cwd)
+          if (staged && entryId !== undefined && peer.id !== childNative)
+            await rm(peer.id, { force: true }).catch(() => {})
+          if (name === 'pi')
+            await verifyPiFile(source, childNative, cwd, {
+              allowUnflushed: entryId !== undefined,
+              expectedDir: stageDir ?? piRoot,
+            })
           await target.revalidate()
           if (
             engine.db.get(
@@ -438,8 +489,15 @@ export function createExternalAgentDriver(
             })
           throw cause
         } finally {
-          if (spawned) await spawned.close()
-          else if (name === 'pi') await close(id, entry)
+          if (useExisting) {
+            entry.users--
+            if (name === 'pi') await close(id, entry)
+            else idle(id, entry)
+          }
+          if (spawned) {
+            await spawned.close()
+            branchProcesses.delete(spawned)
+          }
           if (stageDir && !published)
             await rm(stageDir, { recursive: true, force: true })
         }
@@ -477,15 +535,25 @@ export function createExternalAgentDriver(
           void cancel(run.sessionId).catch((error) => log.error(String(error)))
         }
         run.abortSignal.addEventListener('abort', abort, { once: true })
+        let parked = false
         try {
           projectInput(engine.db, run)
-          const before = await peer.forkMessages?.().catch(() => undefined)
-          const mapping = {
-            user: new Set<string | null>(),
-            assistant: new Set<string | null>(),
-            ambiguous: run.inputs.length !== 1,
-          }
+          const prior = entry.parked
+          const before = prior
+            ? prior.before
+            : await peer.forkMessages?.().catch(() => undefined)
+          const mapping = prior
+            ? prior.mapping
+            : {
+                user: new Set<string | null>(),
+                assistant: new Set<string | null>(),
+                ambiguous: run.inputs.length !== 1,
+              }
+          const inputId = prior
+            ? prior.inputId
+            : `external-input-${run.inputs[0]!.id}`
           entry.mapping = mapping
+          entry.parked = { before, mapping, inputId }
           const result = await entry.decisions.turn(run, (continuation) => {
             if (continuation) mapping.ambiguous = true
             entry.thinking = ''
@@ -545,25 +613,29 @@ export function createExternalAgentDriver(
                 entry.thinking,
                 [...entry.tools.values()],
               )
+          if (outcome.status === 'waiting_human') {
+            parked = true
+          } else {
+            entry.parked = undefined
+          }
           if (
             !mapping.ambiguous &&
             outcome.status === 'completed' &&
             !result.silent
           ) {
-            const metadata = branchMetadata(engine.db, run.sessionId)
-            const inputId = `external-input-${run.inputs[0]!.id}`
+            const meta = metadata(run.sessionId)
             if (before && peer.forkMessages) {
               const prior = new Set(before)
               const next = (await peer.forkMessages().catch(() => [])).filter(
                 (native) => !prior.has(native),
               )
               if (next.length === 1)
-                metadata.map(peer.id, inputId, { piEntryId: next[0] })
+                meta.map(peer.id, inputId, { piEntryId: next[0] })
             }
             for (const role of ['user', 'assistant'] as const) {
               const [native] = mapping[role]
               if (native && mapping[role].size === 1)
-                metadata.map(
+                meta.map(
                   peer.id,
                   role === 'user' ? inputId : `external-reply-${run.runId}`,
                   { acpMessageId: native },
@@ -572,12 +644,13 @@ export function createExternalAgentDriver(
           }
           return outcome
         } catch (error) {
+          entry.parked = undefined
           await close(run.sessionId, entry)
           throw error
         } finally {
           clearTimeout(entry.cancelTimer)
           run.abortSignal.removeEventListener('abort', abort)
-          entry.mapping = undefined
+          if (!parked) entry.mapping = undefined
           entry.run = undefined
           entry.cancel = undefined
         }
@@ -595,25 +668,66 @@ export function createExternalAgentDriver(
     abort: cancel,
     control: {
       async setModel(id, ref) {
-        return use(id, undefined, async (peer) => {
-          await peer.set('model', ref)
-          updateSessionColumn(engine.db, id, 'model', ref)
-          return { id: ref, ref, provider: name }
-        })
+        const ctx = idleExternalSession(engine, entries, branches, id, context)
+        if (isBlankExternal(ctx.session, entries.get(id))) {
+          const next = parseBlankModel(name, ref)
+          updateSessionColumn(engine.db, id, 'model', next)
+          return { id: next, ref: next, provider: name }
+        }
+        return use(
+          id,
+          undefined,
+          async (peer) => {
+            await peer.set('model', ref)
+            updateSessionColumn(engine.db, id, 'model', ref)
+            return { id: ref, ref, provider: name }
+          },
+          { skipModel: true },
+        )
       },
       async setThinkingLevel(id, level) {
-        return use(id, undefined, async (peer) => {
-          await peer.set('thought_level', level)
-          updateSessionColumn(engine.db, id, 'thinking_level', level)
-          return level
-        })
+        const ctx = idleExternalSession(engine, entries, branches, id, context)
+        if (isBlankExternal(ctx.session, entries.get(id))) {
+          const next = parseBlankThinkingLevel(level)
+          updateSessionColumn(engine.db, id, 'thinking_level', next)
+          return next
+        }
+        return use(
+          id,
+          undefined,
+          async (peer) => {
+            await peer.set('thought_level', level)
+            updateSessionColumn(engine.db, id, 'thinking_level', level)
+            return level
+          },
+          { skipThinking: true },
+        )
       },
       ...(name !== 'pi' && {
-        setMode: (id: string, mode: string) =>
-          use(id, undefined, async (peer) => {
-            await peer.set('mode', mode)
-            return mode
-          }),
+        setMode: async (id: string, mode: string) => {
+          const ctx = idleExternalSession(
+            engine,
+            entries,
+            branches,
+            id,
+            context,
+          )
+          if (isBlankExternal(ctx.session, entries.get(id))) {
+            const next = parseBlankMode(mode)
+            writeExternalMode(engine.db, id, next)
+            return next
+          }
+          return use(
+            id,
+            undefined,
+            async (peer) => {
+              await peer.set('mode', mode)
+              writeExternalMode(engine.db, id, mode)
+              return mode
+            },
+            { skipMode: true },
+          )
+        },
       }),
       fork: (id, entry, opts) => {
         return branch(id, entry, opts)
@@ -626,59 +740,23 @@ export function createExternalAgentDriver(
             branches.has(id),
         ),
       stopWorktreeWriters: (id) => close(id),
-      closeSession: (id) => close(id),
+      closeSession: async (id) => {
+        if (engine.sessions.get(id)?.externalSessionId === null)
+          clearExternalMode(engine.db, id)
+        await close(id)
+      },
       invalidateSessionResources: (id) => {
         void close(id).catch((error) => log.error(String(error)))
       },
     },
     async dispose() {
       disposed = true
-      await Promise.all([...entries.keys()].map((id) => close(id)))
+      await Promise.all([
+        ...[...entries.keys()].map((id) => close(id)),
+        ...[...branchProcesses].map((proc) => proc.close()),
+        ...branches.values(),
+      ])
       await Promise.all(draining)
     },
   }
-}
-
-async function promptInput(
-  engine: VelaRuntimeEngine,
-  run: DriverTurnRequest,
-  cwd: string,
-): Promise<ExternalPrompt> {
-  const env = createLocalExecutionEnv({ cwd })
-  const text: string[] = []
-  const images: ExternalPrompt['images'] = []
-  for (const item of run.inputs) {
-    const { text: body } = await formatInboxItemText(item, {
-      resolveEnv: async () => env,
-      signal: run.abortSignal,
-    })
-    if (body) text.push(body)
-    const attachments = item.payload.attachments as
-      | Array<{
-          blobId: string
-          name: string
-          mimeType?: string
-          inlineOnly?: boolean
-        }>
-      | undefined
-    for (const att of attachments ?? []) {
-      if (att.mimeType?.startsWith('image/')) {
-        const bytes = await engine.blobs.readOwnedBytes(
-          att.blobId,
-          run.sessionId,
-          run.abortSignal,
-        )
-        images.push({
-          type: 'image',
-          mimeType: att.mimeType,
-          data: Buffer.from(bytes).toString('base64'),
-        })
-      }
-      if (!att.inlineOnly)
-        text.push(
-          `[file: ${att.name}, saved at ${await engine.blobs.materializeIntoEnv(att.blobId, env, run.sessionId, run.abortSignal)}]`,
-        )
-    }
-  }
-  return { text: text.join('\n\n'), images }
 }
