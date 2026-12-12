@@ -272,6 +272,33 @@ async function busy() {
   assert.equal(readFileSync(join(root, 'installs'), 'utf8'), 'x')
 }
 
+async function drafts() {
+  const first = await start(a, '1', '', 'job')
+  await prompt(a, 'background')
+  await rpc(a, 'runtime.waitForIdle')
+  let dirty = false
+  const updating = runUpdate({
+    ...plan([a]),
+    async beforeStop() {
+      assert.equal(status().phase, 'waiting')
+      if (dirty) throw Error('Finish editing before restarting.')
+    },
+  })
+  await until(
+    () => status()?.message.includes('background job'),
+    'waiting for idle',
+  )
+  dirty = true
+  writeFileSync(join(a, 'proceed'), '')
+  const result = await updating
+  assert.equal(result.phase, 'failed')
+  assert.match(result.message, /Finish editing/)
+  assert.equal((await probeDaemonHello(socket(a)))?.pid, first.pid)
+  assert.equal(existsSync(join(root, 'installs')), false)
+  await prompt(a, 'after blocked snapshot')
+  await rpc(a, 'runtime.waitForIdle')
+}
+
 async function partial() {
   const first = await start(a)
   const second = await start(b)
@@ -400,6 +427,7 @@ async function main(mode: string) {
   writeFileSync(installationId, '1')
   try {
     if (mode === 'busy') await busy()
+    else if (mode === 'drafts') await drafts()
     else if (mode === 'partial') await partial()
     else if (mode === 'recovery') await recovery()
     else await failure(mode)

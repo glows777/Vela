@@ -29,8 +29,8 @@ const api: DesktopBridge = {
     const snapshot = () => {
       try {
         ipcRenderer.send(SNAPSHOT, { drafts: save() })
-      } catch (error) {
-        ipcRenderer.send(SNAPSHOT, { error: String(error) })
+      } catch {
+        ipcRenderer.send(SNAPSHOT, { blocked: true })
       }
     }
     ipcRenderer.on(SNAPSHOT, snapshot)

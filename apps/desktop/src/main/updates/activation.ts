@@ -6,8 +6,8 @@ import type { UpdateStatus } from '@glows777/vela/internal/updates/coordinator'
 import type { DesktopTarget } from './feed.ts'
 import type { stageDesktop } from './installer.ts'
 
-// The coordinator owns admission and the idle wait. Only its install callback
-// may ask the GUI to finish saving and quit.
+// The coordinator owns admission and the idle wait. The worker saves drafts in
+// beforeStop, then requests GUI exit only when installation is authorized.
 export function desktopPlan(
   current: DesktopInstallation,
   target: DesktopTarget,

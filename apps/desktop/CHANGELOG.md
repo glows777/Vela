@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Desktop updates recheck unsaved edits before stopping services and encrypt draft contents for restart. Saved settings no longer block updates. [#825](https://github.com/glows777/Vela/issues/825)
 - Reuse the running service on startup and reconnect when the protocol matches across app versions. Report connection failures without restarting the service. [#820](https://github.com/glows777/Vela/issues/820)
 - Long workspace session lists now scroll without covering project rows in the sidebar. [#814](https://github.com/glows777/Vela/issues/814)
 

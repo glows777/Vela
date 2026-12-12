@@ -4,7 +4,6 @@ import { attachmentDrafts, drafts } from './components/composer-drafts.ts'
 import type { View } from './frame/app-navigation.ts'
 import type { Panel } from './panel.ts'
 import { branchEdits } from './session/branch-drafts.ts'
-
 import { vela } from './vela.ts'
 
 export type Resume = { view: View; panel: Panel; homePick?: string }
@@ -12,9 +11,11 @@ export type Resume = { view: View; panel: Panel; homePick?: string }
 export function saveDrafts(resume: Resume) {
   return JSON.stringify({
     ...resume,
-    drafts: [...drafts],
+    drafts: [...drafts].filter(
+      ([key, text]) => text.length > 0 || key.startsWith('edit:'),
+    ),
     attachments: [...attachmentDrafts],
-    approvals: [...approvalDrafts],
+    approvals: [...approvalDrafts].filter(([, text]) => text.length > 0),
     edits: [...branchEdits],
   })
 }
@@ -28,26 +29,24 @@ export function restoreDrafts(json: string): Resume {
   return { view: saved.view, panel: saved.panel, homePick: saved.homePick }
 }
 
+// Editors with a save lifecycle declare their current state. Other dialogs
+// must close before restart because their local form state cannot be restored.
+export function updateBlocked() {
+  return Boolean(
+    document.querySelector(
+      '[data-update-blocked="true"],[role="dialog"]:not([data-update-dialog],[data-update-blocked="false"],[data-state="closed"])',
+    ),
+  )
+}
+
 export function useUpdateSnapshot(
   view: View,
   panel: Panel,
   fullViewSessionId?: string,
 ) {
   useEffect(() => {
-    const edited = (event: Event) => {
-      if (
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement
-      )
-        event.target.dataset.edited = ''
-    }
-    document.addEventListener('input', edited, true)
     const off = vela.onUpdateSnapshot(() => {
-      if (
-        document.querySelector(
-          '[role="dialog"]:not([data-update-dialog]),[data-edited]:not([data-draft])',
-        )
-      )
+      if (updateBlocked())
         throw Error('Save or close open editors before restarting.')
       const homePick = document
         .querySelector<HTMLElement>('[data-draft^="home:"]')
@@ -63,10 +62,10 @@ export function useUpdateSnapshot(
       return json
     })
     const unfreeze = vela.onUpdate((state) => {
-      if (state.phase === 'failed') document.body.inert = false
+      if (state.phase === 'failed' || state.phase === 'cancelled')
+        document.body.inert = false
     })
     return () => {
-      document.removeEventListener('input', edited, true)
       unfreeze()
       off()
     }

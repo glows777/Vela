@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -22,6 +23,11 @@ import {
   stageDesktop,
   unpack,
 } from '../src/main/updates/installer.ts'
+import {
+  prepareRestart,
+  readDrafts,
+  writeRestart,
+} from '../src/main/updates/restart.ts'
 import {
   attachmentDrafts,
   drafts,
@@ -234,7 +240,7 @@ test('relaunch failures, old Desktop with identical Core, and partial service fa
   )
 })
 
-test('restart snapshot restores the selected session, text and pasted attachments', () => {
+test('restart snapshot restores the selected session, text and pasted attachments', async () => {
   const key = 'session:test'
   const attachment = {
     id: 'file',
@@ -252,9 +258,39 @@ test('restart snapshot restores the selected session, text and pasted attachment
   const saved = saveDrafts(resume)
   drafts.delete(key)
   attachmentDrafts.delete(key)
-  expect(restoreDrafts(saved)).toEqual(resume)
+  // Keep the real OS keyring out of tests.
+  const storage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret' as const,
+    encryptStringAsync: async (text: string) => {
+      if (text !== saved) throw Error('Wrong snapshot')
+      return Buffer.from('opaque')
+    },
+    decryptStringAsync: async (data: Buffer) => {
+      if (data.toString() !== 'opaque') throw Error('Locked')
+      return { result: saved, shouldReEncrypt: false }
+    },
+  }
+  const locked = { ...storage, isAsyncEncryptionAvailable: async () => false }
+  await expect(prepareRestart(target, saved, locked)).rejects.toThrow(
+    'secure storage',
+  )
+  const path = join(scratch(), 'restart.json')
+  writeRestart(path, await prepareRestart(target, saved, storage))
+  expect(statSync(path).mode & 0o777).toBe(0o600)
+  const file = readFileSync(path, 'utf8')
+  expect(file.includes('unsent') || file.includes(attachment.dataBase64)).toBe(
+    false,
+  )
+  const record = JSON.parse(file)
+  await expect(
+    readDrafts({ ...record, encrypted: 'broken' }, storage),
+  ).rejects.toThrow('Locked')
+  expect(restoreDrafts(await readDrafts(record, storage))).toEqual(resume)
   expect(drafts.get(key)).toBe('unsent')
   expect(attachmentDrafts.get(key)).toEqual([attachment])
   drafts.delete(key)
   attachmentDrafts.delete(key)
+  const empty = await prepareRestart(target, saveDrafts(resume), locked)
+  expect(restoreDrafts(await readDrafts(empty, locked))).toEqual(resume)
 })

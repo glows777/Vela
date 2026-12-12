@@ -30,6 +30,8 @@ export interface UpdatePlan {
   targetVersion: string
   verify(): Promise<void>
   inventory(): Promise<UpdateService[]>
+  /** Last cancellable check after admission closes, while all services are still alive. */
+  beforeStop?(): Promise<void>
   install(): Promise<void>
   installedVersion(): Promise<string>
   isTargetInstalled?(): Promise<boolean>
@@ -186,6 +188,7 @@ export async function runUpdate(plan: UpdatePlan): Promise<UpdateStatus> {
         throw Error('Service inventory changed. Retry the update.')
       if ((await plan.installedVersion()) !== plan.fromVersion)
         throw Error('Installation changed while waiting. Retry the update.')
+      await plan.beforeStop?.()
       record(op, 'stopping', 'Waiting for idle daemons to exit')
       for (const s of running()) {
         await stopIdle(s, op, plan.readyMs ?? 30000)

@@ -14,6 +14,7 @@ import type {
   SettingsState,
 } from '../src/shared/bridge.ts'
 import type { SessionBranchInfo } from '../src/shared/session-branching.ts'
+import { installUpdateSettings, installUpdates } from './renderer-updates.ts'
 
 let scratch: string
 let app: ElectronApplication
@@ -48,6 +49,7 @@ app.whenReady().then(() => {
     ],
   })
   page = await app.firstWindow()
+  await page.addInitScript(installUpdates)
   await page.setViewportSize({ width: 1280, height: 800 })
   page.setDefaultTimeout(5_000)
 }, 60_000)
@@ -127,7 +129,7 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
         ),
       onEvent: () => () => {},
     }
-    window.vela = bridge as DesktopBridge
+    window.vela = { ...window.vela, ...bridge }
   }, initialSettings)
   await openRenderer()
   await script.dispose()
@@ -164,7 +166,7 @@ test('saving a model in Settings updates the engine picker on its next open', as
       },
       onEvent: () => () => {},
     }
-    window.vela = bridge as DesktopBridge
+    window.vela = { ...window.vela, ...bridge }
   }, initialSettings)
   await openRenderer()
   await script.dispose()
@@ -207,6 +209,7 @@ test('saving a model in Settings updates the engine picker on its next open', as
 test('thinking levels follow the draft model and stay staged until Apply', async () => {
   const script = await page.addInitScript((settings) => {
     window.vela = {
+      ...window.vela,
       settings: async () => settings,
       channels: async () => [],
       projects: async () => [],
@@ -417,6 +420,30 @@ async function openBranchFixture(project?: Project) {
       }
       const bridge: Partial<DesktopBridge> = {
         settings: async () => settings,
+        getProjectInstructions: async () => ({
+          path: '/fixture/AGENTS.md',
+          content: '',
+          exists: true,
+          trusted: true,
+          environment: 'local',
+        }),
+        saveProjectInstructions: async (_, content) => ({
+          path: '/fixture/AGENTS.md',
+          content,
+          exists: true,
+          trusted: true,
+          environment: 'local',
+        }),
+        getProjectUsage: async () => ({
+          runs: 0,
+          records: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostUsd: 0,
+          unknownCostRecords: 0,
+        }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         projects: async () => (project ? [project] : []),
         sessions: async () => [
@@ -493,7 +520,7 @@ async function openBranchFixture(project?: Project) {
           }
         },
       }
-      window.vela = bridge as DesktopBridge
+      window.vela = { ...window.vela, ...bridge }
       window.branchFixture = {
         requests,
         change(state) {
@@ -671,4 +698,94 @@ test('resolving waits for pending navigation and reopening keeps the original br
   expect(
     await threads.getByRole('textbox', { name: 'Edit message' }).count(),
   ).toBe(0)
+}, 20_000)
+
+test('saved settings allow one update and an unsaved Memory edit during the idle wait blocks restart', async () => {
+  const script = await page.addInitScript(
+    installUpdateSettings,
+    initialSettings,
+  )
+  await openRenderer()
+  await script.dispose()
+  const sidebar = page.getByLabel('Sidebar')
+  await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page
+    .getByLabel('Settings sections')
+    .getByRole('button', { name: 'Lark' })
+    .click()
+  await page.getByLabel('App ID', { exact: true }).fill('test-app')
+  await page.getByLabel('App secret', { exact: true }).fill('fixture-only')
+  await button('Save credentials').click()
+  await page.getByText('Saved', { exact: true }).waitFor()
+  await page.evaluate(() => window.vela.update('check'))
+  await button('Update and restart when idle').click()
+  await page.getByText('Waiting for a background job.').waitFor()
+  expect(await page.evaluate(() => window.updateFixture.installs)).toBe(1)
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  expect(await page.evaluate(() => window.updateFixture.snapshot())).toBe(true)
+  expect(await page.evaluate(() => document.body.inert)).toBe(true)
+  await page.evaluate(() => window.updateFixture.finish('failed'))
+  await page.waitForFunction(() => !document.body.inert)
+  await page.evaluate(() => window.vela.update('check'))
+  await button('Update and restart when idle').click()
+  await page.getByText('Waiting for a background job.').waitFor()
+  await page.keyboard.press('Escape')
+  await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
+  await button('New note').click()
+  const note = page.getByLabel('Note content')
+  await note.fill('Keep this note')
+  expect(await page.evaluate(() => window.updateFixture.snapshot())).toBe(false)
+  await page
+    .getByText('Save or close open editors before restarting.')
+    .waitFor()
+  await page.keyboard.press('Escape')
+  expect(await note.inputValue()).toBe('Keep this note')
+  expect(await note.isEditable()).toBe(true)
+}, 20_000)
+
+test('unsaved Instructions block confirmation and a saved editor permits restart', async () => {
+  await openFixtureThread()
+  await button('Project Settings').click()
+  await button('Instructions').click()
+  const editor = page.getByLabel('Project AGENTS.md instructions')
+  await editor.fill('Project instructions')
+  await page.evaluate(() => window.vela.update('check'))
+  await button('Update and restart when idle').click()
+  await page.getByText('Save or close open editors before updating.').waitFor()
+  expect(await page.evaluate(() => window.updateFixture.installs)).toBe(0)
+  await page.keyboard.press('Escape')
+  await editor.press('ControlOrMeta+s')
+  await page.getByText(/✓ Saved/).waitFor()
+  await page.evaluate(() => window.vela.update('check'))
+  await button('Update and restart when idle').click()
+  await page.getByText('Waiting for a background job.').waitFor()
+  await page.keyboard.press('Escape')
+  await editor.fill('Edited while waiting')
+  expect(await page.evaluate(() => window.updateFixture.snapshot())).toBe(false)
+  expect(await editor.inputValue()).toBe('Edited while waiting')
+}, 20_000)
+
+test('a broken restart snapshot does not print draft contents or report readiness', async () => {
+  const script = await page.addInitScript(() => {
+    window.vela = {
+      ...window.vela,
+      restoreUpdate: async () => '{invalid: "private-fixture-marker"}',
+    }
+  })
+  let exposed = false
+  const observe = (message: { text(): string }) => {
+    if (message.text().includes('private-fixture-marker')) exposed = true
+  }
+  page.on('console', observe)
+  try {
+    await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
+    await page.getByText(/Unable to restore Desktop drafts/).waitFor()
+    expect(await page.getByText(/private-fixture-marker/).count()).toBe(0)
+    expect(exposed).toBe(false)
+    expect(await page.evaluate(() => window.updateFixture.ready)).toBe(false)
+  } finally {
+    page.off('console', observe)
+    await script.dispose()
+  }
 }, 20_000)

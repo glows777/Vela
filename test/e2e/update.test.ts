@@ -3,6 +3,8 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { entry } from '../support/update-process.ts'
 
 for (const [mode, scenario] of Object.entries({
+  drafts:
+    'a blocked Desktop snapshot after the idle wait leaves the original daemon accepting work',
   busy: 'drains two directories without stopping a background process or losing a late channel input',
   partial:
     'restores only the exited daemon when the second service rejects handoff',

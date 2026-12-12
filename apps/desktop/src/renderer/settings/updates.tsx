@@ -10,6 +10,7 @@ import type { DesktopUpdate, UpdateAction } from '../../shared/update.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { Switch } from '../ui/switch.tsx'
+import { updateBlocked } from '../update-drafts.ts'
 import { vela } from '../vela.ts'
 import styles from './settings-page.module.css'
 
@@ -68,6 +69,7 @@ export function UpdateNotice({ className }: { className: string }) {
 
 export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
   const state = useContext(Updates)
+  const [blocked, setBlocked] = useState(false)
   if (!state) return null
   const act = (action: UpdateAction) => void vela.update(action)
   const busy = state.phase === 'waiting' || state.phase === 'preparing'
@@ -115,7 +117,14 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
               </Button>
             )}
             {available && dialog && (
-              <Button size="sm" onClick={() => act({ install: available })}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  const editing = updateBlocked()
+                  setBlocked(editing)
+                  if (!editing) act({ install: available })
+                }}
+              >
                 Update and restart when idle
               </Button>
             )}
@@ -133,6 +142,11 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
               )}
           </div>
         </div>
+        {blocked && available && (
+          <p role="alert" className={styles.cardRow}>
+            Save or close open editors before updating.
+          </p>
+        )}
         <div className={styles.cardRow}>
           <div className={styles.cardMain}>
             <Switch

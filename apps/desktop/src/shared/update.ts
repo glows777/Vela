@@ -34,4 +34,5 @@ export type DesktopUpdate = {
 
 export type WorkerProgress =
   | Pick<DesktopUpdate, 'phase' | 'message'>
+  | { snapshot: true }
   | { quit: true }

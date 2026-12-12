@@ -43,8 +43,7 @@ void vela
       </StrictMode>,
     )
   })
-  .catch((error) => {
-    console.error(error)
+  .catch(() => {
     root.textContent =
       'Unable to restore Desktop drafts. Keep your user data and restart Vela.'
   })

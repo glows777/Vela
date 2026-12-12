@@ -8,7 +8,7 @@ import {
   requireWritableDesktop,
 } from '@glows777/vela/internal/shared/desktop-installation'
 import { readUpdate } from '@glows777/vela/internal/updates/coordinator'
-import { app, BrowserWindow, ipcMain, net, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, net, safeStorage, shell } from 'electron'
 import {
   type DesktopUpdate,
   SNAPSHOT,
@@ -20,11 +20,12 @@ import { getAppInfo } from '../app-identity.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import { activationResult } from './activation.ts'
 import { checkDesktopFeed, type DesktopTarget } from './feed.ts'
-
-type Restore = {
-  target: Pick<DesktopTarget, 'version' | 'coreVersion' | 'sha256'>
-  drafts: string
-}
+import {
+  prepareRestart,
+  type Restart,
+  readDrafts,
+  writeRestart,
+} from './restart.ts'
 
 export function setupUpdates(options: {
   show: () => BrowserWindow
@@ -49,7 +50,7 @@ export function setupUpdates(options: {
   }
   let worker: ChildProcess | undefined
   let target: DesktopTarget | null = null
-  let restoring: Restore | undefined
+  let restoring: Restart | undefined
   let requested = process.argv.includes('--vela-desktop-update')
 
   function publish(patch: Partial<DesktopUpdate>, open = false) {
@@ -154,41 +155,61 @@ export function setupUpdates(options: {
       phase: 'preparing',
       message: 'Downloading and verifying the release…',
     })
+    let saved = false
+    let quitting = false
+    let stopListening: (() => void) | undefined
     child.on('message', (message: WorkerProgress) => {
-      if (!('quit' in message)) return publish(message)
-      publish({ phase: 'switching', message: 'Saving drafts and restarting…' })
+      if ('phase' in message) return publish(message)
+      if ('quit' in message) {
+        if (!saved || quitting) return
+        quitting = true
+        void options.quit().catch((error) => {
+          quitting = false
+          fail(error)
+        })
+        return
+      }
+      publish({
+        phase: 'switching',
+        message: 'Saving drafts before restarting…',
+      })
       const win = BrowserWindow.getAllWindows()[0]
       if (!win) return child.send('blocked')
       const timeout = setTimeout(() => {
-        ipcMain.removeListener(SNAPSHOT, save)
+        stopListening?.()
         if (child.connected) child.send('blocked')
       }, 15000)
-      async function save(
-        event: Electron.IpcMainEvent,
-        data: { drafts?: string; error?: string },
-      ) {
-        if (event.sender !== win?.webContents) return
+      stopListening = () => {
         clearTimeout(timeout)
         ipcMain.removeListener(SNAPSHOT, save)
-        try {
-          if (!child.connected)
-            throw Error('Updater stopped. Retry the update.')
-          if (typeof data.drafts !== 'string')
-            throw Error(data.error || 'Finish editing before updating.')
-          const { version, coreVersion, sha256 } = release
-          writeFileSync(
-            pending,
-            JSON.stringify({
-              target: { version, coreVersion, sha256 },
-              drafts: data.drafts,
-            }),
-            { mode: 0o600, flag: 'wx', flush: true },
-          )
-          child.send('saved')
-          await options.quit()
-        } catch (error) {
-          fail(error)
+      }
+      async function save(
+        event: Electron.IpcMainEvent,
+        data: { drafts?: string },
+      ) {
+        if (
+          event.sender !== win?.webContents ||
+          event.senderFrame !== event.sender.mainFrame
+        )
+          return
+        stopListening?.()
+        if (typeof data.drafts !== 'string') {
           if (child.connected) child.send('blocked')
+          return
+        }
+        try {
+          const { version, coreVersion, sha256 } = release
+          const record = await prepareRestart(
+            { version, coreVersion, sha256 },
+            data.drafts,
+            safeStorage,
+          )
+          if (worker !== child || !child.connected) return
+          writeRestart(pending, record)
+          saved = true
+          child.send('saved')
+        } catch {
+          if (child.connected) child.send('storage-error')
         }
       }
       ipcMain.on(SNAPSHOT, save)
@@ -197,6 +218,14 @@ export function setupUpdates(options: {
     child.once('error', fail)
     child.once('close', () => {
       worker = undefined
+      stopListening?.()
+      if (saved && !quitting) {
+        try {
+          rmSync(pending)
+        } catch (error) {
+          fail(error)
+        }
+      }
       if (state.phase !== 'failed' && state.phase !== 'cancelled')
         fail('Updater stopped. Check service status and retry.')
     })
@@ -225,10 +254,20 @@ export function setupUpdates(options: {
     }
   }
 
-  ipcMain.handle(SNAPSHOT, (event) => {
-    if (event.senderFrame !== event.sender.mainFrame)
+  ipcMain.handle(SNAPSHOT, async (event) => {
+    if (
+      !BrowserWindow.fromWebContents(event.sender) ||
+      event.senderFrame !== event.sender.mainFrame
+    )
       throw Error('Draft recovery requires a Desktop window.')
-    return restoring?.drafts
+    if (!restoring || !options.hostReady) return
+    try {
+      return await readDrafts(restoring, safeStorage)
+    } catch {
+      throw Error(
+        'Could not unlock saved drafts. Unlock secure storage and reopen Vela.',
+      )
+    }
   })
   ipcMain.handle(UPDATE, async (event, action: UpdateAction) => {
     if (
@@ -309,8 +348,8 @@ export function setupUpdates(options: {
         fail(
           'Desktop restarted but the service is unavailable. Reopen Vela to restore your drafts.',
         )
-    } catch (error) {
-      fail(error)
+    } catch {
+      fail('Cannot read the saved restart file. Keep your user data and retry.')
     }
     requested = true
   } else if (requested) void check()

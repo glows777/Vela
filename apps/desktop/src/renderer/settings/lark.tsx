@@ -106,6 +106,12 @@ export function Lark({ settings }: { settings: SettingsState['lark'] }) {
       </div>
       <p className={styles.groupLabel}>Credentials</p>
       <form
+        data-update-blocked={
+          pending ||
+          id.trim() !== settings.appId ||
+          Boolean(secret) ||
+          undefined
+        }
         className={`${form.form} ${styles.card} ${styles.cardForm}`}
         onSubmit={(event) => {
           event.preventDefault()

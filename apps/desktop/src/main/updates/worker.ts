@@ -132,17 +132,26 @@ async function main() {
     coordinating = true
     const result = await runUpdate({
       ...installationUpdateHooks(id),
-      ...desktopPlan(current, target, stage, async () => {
+      async beforeStop() {
         if (!process.connected)
           throw Error(
             'Desktop disconnected before saving drafts. Reopen Vela and retry.',
           )
-        report({ quit: true })
+        report({ snapshot: true })
         const [answer] = await once(process, 'message', {
           signal: AbortSignal.timeout(30000),
         })
+        if (answer === 'storage-error')
+          throw Error(
+            'Could not protect saved drafts. Check secure storage and free space, then retry.',
+          )
         if (answer !== 'saved')
           throw Error('Could not save drafts. Finish editing and retry.')
+      },
+      ...desktopPlan(current, target, stage, async () => {
+        if (!process.connected)
+          throw Error('Desktop disconnected before restart.')
+        report({ quit: true })
         await waitForExit(parent)
         exited = true
       }),
