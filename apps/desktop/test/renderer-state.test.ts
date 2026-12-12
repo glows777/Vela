@@ -216,6 +216,18 @@ test('thinking levels follow the draft model and stay staged until Apply', async
   const max = (await stops.last().boundingBox())!
   expect(off.x).toBeCloseTo(list.x, 0)
   expect(max.x + max.width).toBeCloseTo(list.x + list.width, 0)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  try {
+    const selected = stops.last()
+    await page.mouse.move(0, 0)
+    const background = () =>
+      selected.evaluate((el) => getComputedStyle(el).backgroundColor)
+    const mint = await background()
+    await selected.hover()
+    expect(await background()).toBe(mint)
+  } finally {
+    await page.emulateMedia({ colorScheme: null })
+  }
   await picker.getByRole('button', { name: 'Apply' }).click()
   await picker.waitFor({ state: 'hidden' })
   expect(await trigger.textContent()).toBe('Max')

@@ -85,7 +85,7 @@
   place-items: center;
   border-radius: 8px;
   cursor: grab;
-  background: var(--vela-on-mint);
+  background: light-dark(var(--vela-on-mint), var(--vela-mint));
   box-shadow:
     0 0 0 2px var(--vela-white),
     0 2px 5px #061e1c37;
@@ -95,13 +95,7 @@
   width: 2px;
   height: 13px;
   border-radius: 3px;
-  background: var(--vela-mint);
-}
-[data-theme="dark"] .thumb {
-  background: var(--vela-mint);
-}
-[data-theme="dark"] .thumb::before {
-  background: var(--vela-on-mint);
+  background: light-dark(var(--vela-mint), var(--vela-on-mint));
 }
 .slider[data-dragging="true"],
 .slider[data-dragging="true"] .thumb {
@@ -143,7 +137,7 @@
 .stops [data-stop]:nth-last-child(1 of [data-stop])::before {
   left: calc(100% - var(--edge) - 1px);
 }
-.stops [data-stop]:hover {
+.stops [data-selected="false"]:hover {
   background: var(--vela-fill-quiet);
 }
 .stops [data-selected="true"] {
