@@ -83,6 +83,7 @@ function toElectronMenuTemplate(
 /** Installs app name, native About panel metadata, dev Dock icon, and OS menu. */
 export function configureAppIdentity(options: {
   mainDir: string
+  onCheckUpdates: () => void
   onOpenSettings: (section?: 'general' | 'about') => void
 }): void {
   const info = getAppInfo()
@@ -118,6 +119,9 @@ export function configureAppIdentity(options: {
     switch (action) {
       case 'open_settings':
         options.onOpenSettings('general')
+        break
+      case 'check_updates':
+        options.onCheckUpdates()
         break
       case 'open_about':
         options.onOpenSettings('about')

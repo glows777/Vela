@@ -24,6 +24,7 @@ export default defineConfig({
         desktopDir,
         '../../packages/vela/dist/shared/desktop-installation.js',
       ),
+      '@glows777/vela/internal': join(desktopDir, '../../packages/vela/dist'),
     },
   },
   define: {

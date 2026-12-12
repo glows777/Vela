@@ -7,10 +7,37 @@ import {
   type Request,
 } from '../shared/bridge.ts'
 
+import { SNAPSHOT, UPDATE } from '../shared/update.ts'
+
 const ask = <T>(request: Request) =>
   ipcRenderer.invoke(REQUEST, request) as Promise<T>
 
 const api: DesktopBridge = {
+  update: (action) => ipcRenderer.invoke(UPDATE, action),
+  restoreUpdate: () => ipcRenderer.invoke(SNAPSHOT),
+  onUpdate(listener) {
+    const notify = (
+      _event: Electron.IpcRendererEvent,
+      ...args: Parameters<typeof listener>
+    ) => listener(...args)
+    ipcRenderer.on(UPDATE, notify)
+    return () => {
+      ipcRenderer.off(UPDATE, notify)
+    }
+  },
+  onUpdateSnapshot(save) {
+    const snapshot = () => {
+      try {
+        ipcRenderer.send(SNAPSHOT, { drafts: save() })
+      } catch (error) {
+        ipcRenderer.send(SNAPSHOT, { error: String(error) })
+      }
+    }
+    ipcRenderer.on(SNAPSHOT, snapshot)
+    return () => {
+      ipcRenderer.off(SNAPSHOT, snapshot)
+    }
+  },
   branchInfo: (sessionId) => ask({ method: 'branchInfo', sessionId }),
   forkPreview: (sessionId) => ask({ method: 'forkPreview', sessionId }),
   branchAction: (sessionId, action) =>

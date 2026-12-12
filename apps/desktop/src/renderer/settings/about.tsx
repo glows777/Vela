@@ -8,6 +8,7 @@ import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import aboutStyles from './about.module.css'
 import styles from './settings-page.module.css'
+import { UpdateControls } from './updates.tsx'
 
 /** Vela facing the reader: she signs the colophon. */
 const HELLO_CROP = { x: 0.14, y: 0.15, width: 0.72, height: 0.42 }
@@ -116,6 +117,7 @@ export function About({ settings }: { settings: SettingsState }) {
           {info.copyright} · {info.license} License
         </p>
       </div>
+      <UpdateControls />
       <p className={styles.groupLabel}>Links</p>
       <div className={styles.card}>
         {links.map((item) => (

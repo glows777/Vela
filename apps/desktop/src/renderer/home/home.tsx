@@ -86,6 +86,7 @@ const CHOOSE_FOLDER_PICK = '__choose_folder__'
 
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
 export function Home({
+  resumePick,
   snapshot,
   focusSignal,
   onOpenProject,
@@ -96,6 +97,7 @@ export function Home({
   onOpenModelsSettings,
   onOpenLarkSettings,
 }: {
+  resumePick?: string
   snapshot: Snapshot
   focusSignal: number
   onOpenProject: (projectId: string, sessionId?: string) => void
@@ -123,8 +125,8 @@ export function Home({
       snapshot.settings?.workspacePreferences,
     ],
   )
-  const [picked, setPicked] = useState(() =>
-    snapshot.ready ? defaultHomePick(snapshot) : '',
+  const [picked, setPicked] = useState(
+    () => resumePick ?? (snapshot.ready ? defaultHomePick(snapshot) : ''),
   )
   const picker = useRef<HTMLButtonElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)

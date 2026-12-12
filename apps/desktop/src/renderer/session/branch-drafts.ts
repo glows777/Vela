@@ -14,6 +14,9 @@ interface BranchEdit {
 }
 
 const edits = new Map<string, BranchEdit>()
+
+export { edits as branchEdits }
+
 const pendingEdits = new Map<string, Promise<void>>()
 const remembered = new Map<string, Map<string, string>>()
 const MAX_REMEMBERED_SESSIONS = 12

@@ -28,6 +28,7 @@ import type {
 } from './owner-bridge.ts'
 import type { BranchBridge, BranchRequest } from './session-branching.ts'
 import type { TerminalAction, TerminalStatus } from './terminal.ts'
+import type { DesktopUpdate, UpdateAction } from './update.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export * from './owner-bridge.ts'
@@ -215,6 +216,7 @@ export type WindowBounds = {
 }
 
 export type DesktopPreferences = {
+  automaticUpdates?: boolean
   stopDaemonOnQuit: boolean
   theme: ThemePreference
   sidebarCollapsed?: boolean
@@ -482,6 +484,10 @@ export type ContextMenuItem =
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
 export interface DesktopBridge extends BranchBridge {
+  update(action: UpdateAction): Promise<DesktopUpdate>
+  onUpdate(listener: (state: DesktopUpdate, open: boolean) => void): () => void
+  restoreUpdate(): Promise<string | undefined>
+  onUpdateSnapshot(save: () => string): () => void
   searchMessages(
     input: MessageSearch.MessageSearchInput,
   ): Promise<MessageSearch.DesktopMessageHit[]>

@@ -125,6 +125,7 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
   if (!existsSync(filePath)) return { ...DEFAULT_PREFERENCES }
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      automaticUpdates?: unknown
       stopDaemonOnQuit?: unknown
       theme?: unknown
       sidebarCollapsed?: unknown
@@ -138,6 +139,9 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       parsed?.workspacePreferences,
     )
     return {
+      ...(parsed?.automaticUpdates === false
+        ? { automaticUpdates: false }
+        : {}),
       stopDaemonOnQuit: parsed?.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed?.theme)
         ? parsed.theme
@@ -178,6 +182,9 @@ export function savePreferences(
       ? patch.sidebarCollapsed
       : current.sidebarCollapsed
   const next: DesktopPreferences = {
+    ...((patch.automaticUpdates ?? current.automaticUpdates) === false
+      ? { automaticUpdates: false }
+      : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit

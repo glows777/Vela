@@ -148,6 +148,7 @@ export function ApprovalCard({
           >
             <input
               type="text"
+              data-draft="approval"
               className={styles.textInput}
               aria-label="Custom reply"
               placeholder={
@@ -184,6 +185,7 @@ export function ApprovalCard({
           ) : null}
           <input
             type="text"
+            data-draft="approval"
             className={styles.textInput}
             aria-label="Optional note"
             placeholder="Optional note for Vela… (Enter to approve)"

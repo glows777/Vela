@@ -12,6 +12,7 @@ export const APP_IDENTITY = {
 export type AppMenuAction =
   | 'open_settings'
   | 'open_about'
+  | 'check_updates'
   | 'open_website'
   | 'open_repository'
 
@@ -108,6 +109,7 @@ export function buildApplicationMenuDescriptors(
           label: APP_IDENTITY.name,
           submenu: [
             { label: `About ${APP_IDENTITY.name}`, role: 'about' },
+            { label: 'Check for Updates…', action: 'check_updates' },
             { type: 'separator' },
             {
               label: 'Settings…',
@@ -190,6 +192,7 @@ export function buildApplicationMenuDescriptors(
       : ([
           { type: 'separator' },
           { label: `About ${APP_IDENTITY.name}`, action: 'open_about' },
+          { label: 'Check for Updates…', action: 'check_updates' },
         ] satisfies AppMenuDescriptor[])),
   ]
 

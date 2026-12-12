@@ -21,7 +21,7 @@ module.exports = {
     },
     asar: {
       unpack:
-        '**/.vite/build/{cli.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
+        '**/.vite/build/{cli.mjs,desktop-update.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
     },
     extraResource: [
       'src/assets/icon.png',
@@ -60,6 +60,10 @@ module.exports = {
         {
           entry: '../../packages/vela/dist/cli/main.js',
           config: 'vite.cli.config.mjs',
+        },
+        {
+          entry: 'src/main/updates/worker.ts',
+          config: 'vite.update.config.mjs',
         },
         { entry: 'src/main/daemon.ts', config: 'vite.daemon.config.mjs' },
         { entry: 'src/preload/index.ts', config: 'vite.preload.config.mjs' },

@@ -37,6 +37,7 @@
       "entry": [
         "src/main/index.ts",
         "src/main/daemon.ts",
+        "src/main/updates/worker.ts",
         "src/renderer/specimen.tsx",
         "scripts/*.ts",
         "forge.config.cjs",
