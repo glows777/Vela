@@ -96,7 +96,7 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 
 `connectRuntime(options?: ConnectRuntimeOptions): Promise<VelaRuntime>` connects over `<agentDir>/vela-ipc.sock` (or Windows named pipe) to the resident single-writer daemon (`vela daemon`), auto-starting it unless configured otherwise. Both `createRuntime()` and `connectRuntime()` implement the JSON-serializable `VelaRuntime` contract (with `Uint8Array` blob payloads base64-encoded on IPC, sync unsubscribe functions for `events.subscribe` / `events.subscribeDeltas`, and `AbortSignal` support on `login` / `logout`).
 
-`connectRuntime()` and `startDaemon()` reuse a verified protocol v10 daemon even when the app versions differ. `autoStart: false` uses the same discovery without starting a process. An explicit `socketPath` or `VELA_DAEMON_SOCKET` restricts discovery to that endpoint. An explicit version requirement must match. A failed handshake rejects the call and leaves the service running. A method missing from an older daemon fails at the call site. Use `getDaemonStatus()` to inspect the running version and socket before [switching releases](upgrading.md#upgrading-a-shared-daemon).
+`connectRuntime()` and `startDaemon()` reuse a verified protocol v11 daemon even when the app versions differ. `autoStart: false` uses the same discovery without starting a process. An explicit `socketPath` or `VELA_DAEMON_SOCKET` restricts discovery to that endpoint. An explicit version requirement must match. A failed handshake rejects the call and leaves the service running. A method missing from an older daemon fails at the call site. Use `getDaemonStatus()` to inspect the running version and socket before [switching releases](upgrading.md#upgrading-a-shared-daemon).
 
 Key `VelaRuntime` namespaces and methods:
 
@@ -107,7 +107,7 @@ Key `VelaRuntime` namespaces and methods:
 | Driver discovery | `drivers.list()`, `drivers.models(id, { sessionId?, refresh? })` |
 | Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
-| Sessions | `sessions.{list,listSummaries,get,create,setArchived,rename,delete,reset,status,messages,configure,setDriver,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
+| Sessions | `sessions.{list,listSummaries,activity,searchMessages,get,create,setArchived,rename,delete,reset,status,messages,configure,setDriver,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
@@ -297,7 +297,11 @@ Built-in capabilities (`background`, `memory`, `todo`, `web`, `mcp`) are enabled
 
 ### Branch operations
 
-Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. `sessions.forkPreview(id)` returns the managed checkout snapshot or `null`. Pass it as `expectedCheckout` to `fork` or `clone` when confirming through a UI. Callers that omit it fork at the current HEAD. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 10 requires a matching client.
+Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. `sessions.forkPreview(id)` returns the managed checkout snapshot or `null`. Pass it as `expectedCheckout` to `fork` or `clone` when confirming through a UI. Callers that omit it fork at the current HEAD. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 11 requires a matching client.
+
+Use `sessions.activity({ sessionIds, query? })` for a bounded message preview and anchor per local calendar day and conversation. It uses the active branch of each non-archived session. Only visible user and assistant messages count. A literal search narrows the matching dates. Use `firstUserOnly: true` for the earliest matching user message per session. Pass the resulting `messageId` to `sessions.messages({ sessionId, aroundMessageId })` to revisit that exchange.
+
+`prompt(id, { text, autoTitle: true })` opts a new saved unnamed standalone conversation into initial naming. In-memory sessions skip naming. Use `session.hasStoredEntries` to distinguish an unused session from a saved tree with a null active leaf. The CLI and Desktop request this for local conversations. A configured native Vela model may issue one additional non-streaming summary request using up to 1,000 characters from the first user message and 500 from the reply. This request runs in the background. Failure leaves the initial name intact. `waitForIdle(id)` waits for that session's worker, while `waitForIdle()` also waits for background tasks.
 
 ## API stability
 

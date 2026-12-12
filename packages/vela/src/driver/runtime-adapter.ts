@@ -42,6 +42,7 @@ import {
   flushSessionSteering,
   takeSessionSteering,
 } from './runtime-steering.ts'
+import { scheduleSessionTitle } from './runtime-title.ts'
 import {
   assistantText,
   prepareRuntimeTurnMessages,
@@ -136,8 +137,8 @@ export function createVelaAgentDriver(
         ?.abort(new DOMException('Stopped', 'AbortError'))
     },
     async waitForBackground() {
-      while (state.pendingDreamTasks.size > 0) {
-        await Promise.allSettled([...state.pendingDreamTasks])
+      while (state.pendingBackgroundTasks.size > 0) {
+        await Promise.allSettled([...state.pendingBackgroundTasks])
       }
     },
     dispose() {
@@ -670,7 +671,6 @@ export function createVelaAgentDriver(
       })
 
       committedInTx = Boolean(result.committedInTx)
-      const recordedDreamInTx = committedInTx && attemptedDreamInTx
       const waitingApproval = options.db.get<{ id: string }>(
         "SELECT id FROM approvals WHERE run_id = ? AND status = 'pending' LIMIT 1",
         request.runId,
@@ -699,8 +699,11 @@ export function createVelaAgentDriver(
         warn: (msg) => logger.warn(`[runtime] auto-compaction skipped: ${msg}`),
       })
 
+      const reply = assistantText(lastAssistant)
+      if (!isSilent && reply)
+        scheduleSessionTitle(state, request, prepared, tracker, reply)
       if (prepared.memoryActive && !isSilent && !state.disposed) {
-        if (!recordedDreamInTx) {
+        if (!committedInTx || !attemptedDreamInTx) {
           recordRuntimeDreamTurn({
             db: options.db,
             activeDreams: state.activeDreams,
@@ -714,7 +717,7 @@ export function createVelaAgentDriver(
         scheduleRuntimeAutoDream({
           db: options.db,
           activeDreams: state.activeDreams,
-          pendingDreamTasks: state.pendingDreamTasks,
+          pendingBackgroundTasks: state.pendingBackgroundTasks,
           localStore: prepared.memoryStores.local,
           projectId: request.projectId,
           sessionId: request.sessionId,
@@ -729,7 +732,7 @@ export function createVelaAgentDriver(
 
       return {
         status: 'completed',
-        replyText: assistantText(lastAssistant),
+        replyText: reply,
         silent: isSilent,
         committedInTx,
         ...(lastAssistantEntryId

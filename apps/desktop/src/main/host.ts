@@ -21,7 +21,7 @@ import {
   createHydratedSenderTracker,
   createTargetStreamPublisher,
 } from './hydrated-senders.ts'
-import { desktopMessageSearch } from './message-search.ts'
+import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import {
   loadPreferences,
@@ -653,6 +653,8 @@ export async function startHost(options?: {
           ])
           return inspectPickedFilePaths(paths)
         }
+        case 'workspaceActivity':
+          return workspaceActivity(rt, request.input, pinnedWorkspaces)
         case 'searchMessages':
         case 'openMessage':
           return desktopMessageSearch(rt, request, pinnedWorkspaces)

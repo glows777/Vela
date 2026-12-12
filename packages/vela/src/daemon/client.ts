@@ -404,6 +404,7 @@ function createSocketRuntimeClient(
       reset: (id) => rpc('sessions.reset', { id }),
       status: (id) => rpc('sessions.status', { id }),
       messages: (input) => rpc('sessions.messages', input),
+      activity: (input) => rpc('sessions.activity', input),
       searchMessages: (input) => rpc('sessions.searchMessages', input),
       configure: (sessionId, override) =>
         rpc('sessions.configure', { sessionId, override }),

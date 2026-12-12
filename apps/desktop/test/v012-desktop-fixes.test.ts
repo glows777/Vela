@@ -11,7 +11,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
 import { createFauxModel } from '@glows777/vela/testing'
-import { desktopMessageSearch } from '../src/main/message-search.ts'
+import {
+  desktopMessageSearch,
+  workspaceActivity,
+} from '../src/main/message-search.ts'
 import { createDesktopSession } from '../src/main/runtime-bridge.ts'
 
 const cleanups: Array<() => void | Promise<void>> = []
@@ -72,7 +75,13 @@ test('desktopMessageSearch openMessage preserves workspaceCwd for archived stand
   await rt.waitForIdle(session.id)
   const page = await rt.sessions.messages({ sessionId: session.id })
   const msg = page.messages.find((m) => m.role === 'user')!
+  const search = { cwd: repoDir, query: 'unique archived', titleMatches: [] }
+  expect(await workspaceActivity(rt, search, [repoDir])).toMatchObject([
+    { sessionId: session.id, messageId: msg.id },
+  ])
+  expect(await workspaceActivity(rt, search, [])).toEqual([])
   await rt.sessions.setArchived(session.id, true)
+  expect(await workspaceActivity(rt, search, [repoDir])).toEqual([])
 
   const opened = (await desktopMessageSearch(
     rt,
