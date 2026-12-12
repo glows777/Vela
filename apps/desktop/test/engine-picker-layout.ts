@@ -102,6 +102,31 @@ export async function checkPickerLayout(page: Page) {
   const workspace = await open('Workspace engine and model')
   await page.keyboard.press('Escape')
   await workspace.waitFor({ state: 'hidden' })
+  await page.evaluate(() => {
+    const list = window.vela.listDrivers
+    window.vela.listDrivers = async () => {
+      window.vela.listDrivers = list
+      return (await list()).map((entry) =>
+        entry.id === 'codex' || entry.id === 'pi'
+          ? {
+              ...entry,
+              available: false,
+              reason: `Cannot launch ${entry.id}. Repair the executable permissions or broken symlink.`,
+            }
+          : entry,
+      )
+    }
+  })
+  await open('Workspace engine and model')
+  expect(await workspace.getByRole('alert').count()).toBe(2)
+  const group = workspace.getByRole('group', { name: 'Model' })
+  expect(await group.evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(
+    28,
+  )
+  await group.getByRole('button', { name: 'Model 5' }).click()
+  await expectFooter(workspace)
+  await page.keyboard.press('Escape')
+  await workspace.waitFor({ state: 'hidden' })
   await button('Close dialog').click()
 
   await button('Fixture Local').click({ button: 'right' })
@@ -125,6 +150,6 @@ export async function checkPickerLayout(page: Page) {
   expect(
     await regular
       .getByRole('group', { name: 'Model' })
-      .evaluate((group) => group.parentElement!.clientHeight),
+      .evaluate((group) => group.clientHeight),
   ).toBe(124)
 }

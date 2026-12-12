@@ -250,11 +250,15 @@ export function EnginePicker({
             {inheritLabel}
           </button>
         )}
-        {issues.map((issue) => (
-          <p role="alert" key={issue}>
-            {issue}
-          </p>
-        ))}
+        {issues.length > 0 && (
+          <div className={styles.issues}>
+            {issues.map((issue) => (
+              <p role="alert" key={issue}>
+                {issue}
+              </p>
+            ))}
+          </div>
+        )}
         {catalogError || error ? (
           <p role="alert">{catalogError || error}</p>
         ) : !catalog || (available && !choices) ? (
@@ -263,34 +267,33 @@ export function EnginePicker({
         {choices && (
           <>
             <div className={styles.heading}>Model</div>
-            <div className={styles.list}>
-              <fieldset aria-label="Model">
-                {[
-                  ...(!handoffLabel || handoff
-                    ? [{ id: '', name: 'Engine default' }]
-                    : []),
-                  ...choices.models,
-                ].map((m) => (
-                  <button
-                    type="button"
-                    key={m.id}
-                    className={styles.option}
-                    disabled={saving}
-                    aria-pressed={(draft.model ?? '') === m.id}
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        driver,
-                        model: m.id || undefined,
-                        thinkingLevel: undefined,
-                      })
-                    }
-                  >
-                    {m.name}
-                    {(draft.model ?? '') === m.id && <Check size={13} />}
-                  </button>
-                ))}
-              </fieldset>
+            {/* biome-ignore lint/a11y/useSemanticElements: Electron clips the last model when a fieldset shrinks in a flex column. */}
+            <div className={styles.list} role="group" aria-label="Model">
+              {[
+                ...(!handoffLabel || handoff
+                  ? [{ id: '', name: 'Engine default' }]
+                  : []),
+                ...choices.models,
+              ].map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  className={styles.option}
+                  disabled={saving}
+                  aria-pressed={(draft.model ?? '') === m.id}
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      driver,
+                      model: m.id || undefined,
+                      thinkingLevel: undefined,
+                    })
+                  }
+                >
+                  {m.name}
+                  {(draft.model ?? '') === m.id && <Check size={13} />}
+                </button>
+              ))}
             </div>
             <ThinkingSlider
               key={JSON.stringify([driver, draft.model])}

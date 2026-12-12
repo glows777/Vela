@@ -84,12 +84,12 @@
   overscroll-behavior: contain;
   animation: vela-popover-in 150ms var(--vela-ease-standard);
 }
-/* Only the model list gives up height when the full picker is constrained. */
+/* Keep the controls fixed while the warnings and model list share the remaining height. */
 .popover:not(.quick):popover-open {
   display: flex;
   flex-direction: column;
 
-  > :not(.list) {
+  > :not(.list, .issues) {
     flex-shrink: 0;
   }
   > [role="radiogroup"] {
@@ -108,18 +108,15 @@
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
 }
+.issues {
+  overflow: auto;
+}
 .list {
-  min-height: 0;
+  min-height: 28px;
   max-height: 124px;
   overflow: auto;
   background: var(--vela-group-bg);
   border-radius: 7px;
-}
-.list fieldset {
-  min-width: 0;
-  border: 0;
-  margin: 0;
-  padding: 0;
 }
 .option {
   display: flex;
