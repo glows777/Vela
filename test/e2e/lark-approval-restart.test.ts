@@ -227,7 +227,7 @@ function rows(db: ReturnType<typeof openDatabase>) {
   }>("SELECT * FROM outbox WHERE kind='reply' ORDER BY rowid")
 }
 
-test('a shared session sends and resolves the card only in the originating chat', async () => {
+test.concurrent('a shared session sends and resolves the card only in the originating chat', async () => {
   const f = fixture()
   const { until } = f
   try {
@@ -279,9 +279,9 @@ test('a shared session sends and resolves the card only in the originating chat'
   } finally {
     await f.close()
   }
-})
+}, 30_000)
 
-test.each(['create', 'reply'] as const)(
+test.concurrent.each(['create', 'reply'] as const)(
   'SIGKILL after interactive %s acceptance retries one row and patches the unclicked card',
   async (method) => {
     const f = fixture()
@@ -385,7 +385,7 @@ test.each(['create', 'reply'] as const)(
   30_000,
 )
 
-test('after SIGKILL a group member and authenticated RPC race for one decision and one continuation', async () => {
+test.concurrent('after SIGKILL a group member and authenticated RPC race for one decision and one continuation', async () => {
   const f = fixture()
   const { until } = f
   try {
@@ -471,7 +471,7 @@ test('after SIGKILL a group member and authenticated RPC race for one decision a
   }
 }, 30_000)
 
-test('DM decisions require an owner, open-ended waits and ordinary answers use text', async () => {
+test.concurrent('DM decisions require an owner, open-ended waits and ordinary answers use text', async () => {
   const f = fixture()
   const { until } = f
   try {
@@ -534,7 +534,7 @@ test('DM decisions require an owner, open-ended waits and ordinary answers use t
   }
 }, 30_000)
 
-test.each(['queue', 'steer', 'stop'] as const)(
+test.concurrent.each(['queue', 'steer', 'stop'] as const)(
   'an original %s button operates on its still-running turn after SIGKILL',
   async (action) => {
     const f = fixture()
@@ -620,7 +620,7 @@ test.each(['queue', 'steer', 'stop'] as const)(
   30_000,
 )
 
-test('an expired unclicked card exhausts bounded patch retries across restart while its answer stays committed', async () => {
+test.concurrent('an expired unclicked card exhausts bounded patch retries across restart while its answer stays committed', async () => {
   const f = fixture()
   const { until } = f
   try {
@@ -693,7 +693,7 @@ test('an expired unclicked card exhausts bounded patch retries across restart wh
   }
 }, 30_000)
 
-test.each(['decision', 'tool'] as const)(
+test.concurrent.each(['decision', 'tool'] as const)(
   'skip_reply keeps a pending %s available to the owner without posting a reply',
   async (kind) => {
     const f = fixture(kind === 'tool')
@@ -735,9 +735,10 @@ test.each(['decision', 'tool'] as const)(
       await f.close()
     }
   },
+  30_000,
 )
 
-test('a textless extension wait survives SIGKILL and a member approves the original card once', async () => {
+test.concurrent('a textless extension wait survives SIGKILL and a member approves the original card once', async () => {
   const f = fixture(true)
   const { until } = f
   try {

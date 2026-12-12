@@ -557,44 +557,48 @@ describe.skipIf(process.platform === 'win32')('Docker adapter', () => {
     })
   })
 
-  test.each(['abort', 'timeout', 'callback', 'cleanup'] as const)(
-    'foreground %s stops the ready ordinary child',
-    async (mode) => {
-      const marker = `marker-${mode}`
-      const controller = new AbortController()
-      const ready = Promise.withResolvers<void>()
-      const run = env.exec(
-        ['sh', '-c', `(echo ready; sleep 0.8; touch "${marker}") & wait`],
-        {
-          timeout: mode === 'timeout' ? 0.4 : undefined,
-          onOutput(text) {
-            if (text.includes('ready')) {
-              ready.resolve()
-              if (mode === 'callback') throw Error('observer failed')
-            }
+  for (const mode of ['abort', 'timeout', 'callback', 'cleanup'] as const) {
+    // Cleanup stops every command in this environment. The other cases each stop their own command.
+    const foregroundTest = mode === 'cleanup' ? test.serial : test.concurrent
+    foregroundTest(
+      `foreground ${mode} stops the ready ordinary child`,
+      async () => {
+        const marker = `marker-${mode}`
+        const controller = new AbortController()
+        const ready = Promise.withResolvers<void>()
+        const run = env.exec(
+          ['sh', '-c', `(echo ready; sleep 0.8; touch "${marker}") & wait`],
+          {
+            timeout: mode === 'timeout' ? 0.4 : undefined,
+            onOutput(text) {
+              if (text.includes('ready')) {
+                ready.resolve()
+                if (mode === 'callback') throw Error('observer failed')
+              }
+            },
           },
-        },
-        controller.signal,
-      )
-      await ready.promise
-      if (mode === 'abort') controller.abort()
-      if (mode === 'cleanup') await env.cleanup()
-      const result = await run
-      expect(result).toMatchObject({
-        ok: false,
-        error: {
-          code:
-            mode === 'timeout'
-              ? 'timeout'
-              : mode === 'callback'
-                ? 'callback_error'
-                : 'aborted',
-        },
-      })
-      await Bun.sleep(900)
-      expect(existsSync(join(dir.path, marker))).toBe(false)
-    },
-  )
+          controller.signal,
+        )
+        await ready.promise
+        if (mode === 'abort') controller.abort()
+        if (mode === 'cleanup') await env.cleanup()
+        const result = await run
+        expect(result).toMatchObject({
+          ok: false,
+          error: {
+            code:
+              mode === 'timeout'
+                ? 'timeout'
+                : mode === 'callback'
+                  ? 'callback_error'
+                  : 'aborted',
+          },
+        })
+        await Bun.sleep(900)
+        expect(existsSync(join(dir.path, marker))).toBe(false)
+      },
+    )
+  }
 
   test
     .skipIf(process.platform !== 'linux')

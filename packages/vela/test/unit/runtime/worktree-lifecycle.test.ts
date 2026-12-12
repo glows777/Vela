@@ -1,4 +1,10 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  test,
+} from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -20,6 +26,9 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../../src/testing/core/index.ts'
+
+// Real Git operations and runtime disposal can outlast the runner's default deadline.
+setDefaultTimeout(30_000)
 
 let dir: ReturnType<typeof tempDir>
 let repo: string

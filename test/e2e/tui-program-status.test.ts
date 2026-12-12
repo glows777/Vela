@@ -382,15 +382,15 @@ test.skipIf(process.platform === 'win32')(
     expect(await pane.exited).toBe(0)
     expect(pane.output()).not.toContain('\x1b]7501;state=')
 
-    model.push(fauxText('Hello from bash!'))
+    model.push(fauxText('Hello from bash!'), fauxText('Hello from bash!'))
     const print = launch(['-p', 'test bash'], '')
-    await print.waitFor('Hello from bash!')
+    const json = launch(['--mode', 'json', 'test bash'], '')
+    await Promise.all([
+      print.waitFor('Hello from bash!'),
+      json.waitFor('"type":"run_finished"'),
+    ])
     expect(await print.exited).toBe(0)
     expect(print.output()).not.toContain('\x1b]7501;')
-
-    model.push(fauxText('Hello from bash!'))
-    const json = launch(['--mode', 'json', 'test bash'], '')
-    await json.waitFor('"type":"run_finished"')
     expect(await json.exited).toBe(0)
     expect(json.output()).not.toContain('\x1b]7501;')
   },

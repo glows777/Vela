@@ -24,7 +24,7 @@ for (const driver of ['claude-code', 'codex', 'pi'])
     'after decision commit',
     'before acknowledgement',
   ])
-    test(`${driver} resumes the original card after SIGKILL ${crash}`, async () => {
+    test.concurrent(`${driver} resumes the original card after SIGKILL ${crash}`, async () => {
       const dir = tempDir('vela-native-restart-')
       const ledger = join(dir.path, 'peer.jsonl')
       const fixture = join(import.meta.dir, '../fixtures/driver-turns.mjs')
