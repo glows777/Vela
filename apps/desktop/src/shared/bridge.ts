@@ -1,9 +1,9 @@
 /** Serializable desktop host contract. No SDK or Electron objects cross this boundary. */
 
 import type {
-  EngineAvailability,
+  EngineCatalogBridge,
+  EngineCatalogRequest,
   EngineChoice,
-  EngineModels,
 } from './engine.ts'
 import type { LocalSubmit } from './local-submit.ts'
 import type * as MessageSearch from './message-search.ts'
@@ -481,7 +481,7 @@ export type ContextMenuItem =
   | { type: 'separator' }
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
-export interface DesktopBridge extends BranchBridge {
+export interface DesktopBridge extends BranchBridge, EngineCatalogBridge {
   workspaceActivity(
     input: MessageSearch.WorkspaceActivityInput,
   ): Promise<MessageSearch.WorkspaceActivity[]>
@@ -615,12 +615,6 @@ export interface DesktopBridge extends BranchBridge {
   ): Promise<SessionDiff>
   inspectSession(sessionId: string): Promise<SessionInspectionSummary>
   compactSession(sessionId: string, instructions?: string): Promise<boolean>
-  listDrivers(): Promise<EngineAvailability[]>
-  driverModels(
-    driver: string,
-    sessionId?: string,
-    refresh?: boolean,
-  ): Promise<EngineModels>
   applySessionEngine(
     sessionId: string,
     choice: EngineChoice,
@@ -657,6 +651,7 @@ export const EVENT = 'vela:event'
 
 export type Request =
   | BranchRequest
+  | EngineCatalogRequest
   | { method: 'channels' }
   | { method: 'settings' }
   | { method: 'saveLark'; input: LarkSetup }
@@ -770,13 +765,6 @@ export type Request =
   | { method: 'sessionDiff'; sessionId: string; options: SessionDiffOptions }
   | { method: 'inspectSession'; sessionId: string }
   | { method: 'compactSession'; sessionId: string; instructions?: string }
-  | { method: 'listDrivers' }
-  | {
-      method: 'driverModels'
-      driver: string
-      sessionId?: string
-      refresh?: boolean
-    }
   | {
       method: 'applySessionEngine'
       sessionId: string
