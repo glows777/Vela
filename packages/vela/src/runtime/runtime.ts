@@ -112,6 +112,7 @@ export class VelaRuntimeEngine {
       if (!this.disposed && this.db.open && this.canWakeSessionNow(id))
         this.scheduleSession(id)
     },
+    () => this.syncWakeTimer(),
   )
   private readonly inFlightDeliveries = new Set<string>()
   private readonly activeOwners = new Set<string>()
@@ -597,7 +598,7 @@ export class VelaRuntimeEngine {
       clearTimeout(this.nextWakeTimer)
       this.nextWakeTimer = undefined
     }
-    if (this.disposed || !this.db.open) return
+    if (this.disposed || !this.db.open || this.admission.updating) return
     const registeredChannels = [...this.channels.keys()].filter(
       (name) =>
         this.readyChannel(name) !== undefined &&
@@ -622,27 +623,26 @@ export class VelaRuntimeEngine {
   }
 
   async waitForIdle(sessionId?: string): Promise<void> {
+    const workers = this.activeWorkers
     if (sessionId) {
-      while (this.activeWorkers.has(sessionId)) {
-        await this.activeWorkers.get(sessionId)?.promise
-      }
+      while (workers.has(sessionId)) await workers.get(sessionId)?.promise
       return
     }
-    for (;;) {
-      while (this.activeWorkers.size > 0) {
-        await Promise.allSettled(
-          [...this.activeWorkers.values()].map((w) => w.promise),
-        )
-      }
-      let waitedBackground = false
-      for (const driver of this.drivers.values()) {
-        if (driver.waitForBackground) {
-          waitedBackground = true
-          await driver.waitForBackground()
-        }
-      }
-      if (!waitedBackground || this.activeWorkers.size === 0) break
-    }
+    do {
+      while (workers.size)
+        await Promise.allSettled([...workers.values()].map((w) => w.promise))
+      for (const driver of this.drivers.values())
+        if (driver.waitForBackground) await driver.waitForBackground()
+    } while (workers.size)
+  }
+
+  updateBusy() {
+    if (this.disposed) throw Error('Runtime is closing')
+    if (this.activeWorkers.size || this.activeOwners.size)
+      return 'active or starting turn'
+    if (this.inFlightDeliveries.size || this.outbox.busy)
+      return 'channel delivery'
+    if (this.admission.busy) return 'session change in progress'
   }
 
   private transientBlobsRoot(): string {

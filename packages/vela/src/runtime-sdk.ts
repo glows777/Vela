@@ -34,6 +34,7 @@ import {
   VelaRuntimeEngine,
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
+import { updateControls } from './runtime/update-admission.ts'
 import { sessionBranchControls } from './runtime-sdk-branching.ts'
 import { createDriverCatalog } from './runtime-sdk-drivers.ts'
 import { createEnvironmentSettings } from './runtime-sdk-environment-settings.ts'
@@ -195,7 +196,6 @@ export function createRuntime(
           images?: Array<{ data: string; mimeType: string }>,
         ) => boolean)
       | undefined
-
     const engine: VelaRuntimeEngine = new VelaRuntimeEngine({
       db,
       agentDir,
@@ -781,6 +781,7 @@ export function createRuntime(
         return disposing
       },
     }
+    updateControls.set(runtimeHandle, engine)
     registerCliRecovery(runtimeHandle, db)
     registerRuntimeSettingsHooksResolver(runtimeHandle, () =>
       getSettingsApi().then((s) =>

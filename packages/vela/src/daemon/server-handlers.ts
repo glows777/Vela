@@ -364,3 +364,21 @@ export function createDaemonHandlers(deps: {
     'auth.login': createAuthLoginHandler(runtime, nextPromptId),
   }
 }
+
+export async function stopDaemonJobs(runtime: LocalVelaRuntime) {
+  const sessions = await runtime.sessions
+    .list({ includeArchived: true })
+    .catch(() => [])
+  await Promise.all(
+    sessions.map(async (session) => {
+      const jobs = await runtime.jobs.list(session.id).catch(() => [])
+      await Promise.all(
+        jobs
+          .filter((job) => job.snapshot.state === 'running')
+          .map((job) =>
+            runtime.jobs.stop(session.id, job.snapshot.id).catch(() => {}),
+          ),
+      )
+    }),
+  )
+}

@@ -30,6 +30,7 @@ import {
 } from './runtime-host.ts'
 import {
   decodeLarkRef,
+  inboundTasks,
   processLarkInboundEvent,
   raceWithSignal,
 } from './runtime-inbound.ts'
@@ -165,6 +166,7 @@ export class LarkChannelAdapter implements ChannelAdapter {
   }
 
   async start(ctx: ChannelAdapterContext): Promise<void> {
+    inboundTasks.set(this, this.pending)
     this.ctx = ctx
     this.stopped = false
     this.stopController?.abort(new DOMException('Restarted', 'AbortError'))

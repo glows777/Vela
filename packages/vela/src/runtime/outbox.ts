@@ -342,6 +342,10 @@ export class OutboxDispatcher {
     return run
   }
 
+  get busy() {
+    return !!this.flushing || this.inFlightByChannel.size > 0
+  }
+
   async drain(): Promise<void> {
     while (this.flushing) {
       await this.flushing.catch(() => {})

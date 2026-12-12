@@ -30,7 +30,9 @@ const LAYER_ALLOWED: Record<string, readonly string[]> = {
     'lark',
     'testing',
   ],
+  updates: ['shared', 'db', 'daemon'],
   cli: [
+    'updates',
     'shared',
     'db',
     'runtime',
