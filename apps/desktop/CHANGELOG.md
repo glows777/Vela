@@ -5,6 +5,7 @@
 ### Added
 
 - Run the full CLI from Vela Desktop on macOS and Linux. Install an optional launcher in Settings → General → Command line without changing shell profiles or replacing another `vela`. [#824](https://github.com/glows777/Vela/issues/824)
+- Desktop releases include a signed update manifest and verified macOS and Linux archives. First installation still uses the macOS DMG or the Linux archive. [#826](https://github.com/glows777/Vela/issues/826)
 
 ### Fixed
 

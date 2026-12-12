@@ -1,0 +1,306 @@
+import { expect, test } from 'bun:test'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import core from '../../../packages/vela/package.json'
+import { DAEMON_PROTOCOL_VERSION } from '../../../packages/vela/src/daemon/protocol.ts'
+import desktop from '../package.json'
+import { updateFeed } from '../scripts/update-feed.ts'
+import {
+  checkDesktopFeed,
+  createDesktopFeed,
+  desktopAssets,
+  desktopChannel,
+  verifyDesktopArtifact,
+  verifyDesktopFeed,
+} from '../src/main/updates/feed.ts'
+
+const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+const pin = publicKey.export({ format: 'der', type: 'spki' }).toString('base64')
+const env = {
+  TAG: `desktop-v${desktop.version}`,
+  VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+  VELA_DESKTOP_UPDATE_PRIVATE_KEY: privateKey
+    .export({ format: 'der', type: 'pkcs8' })
+    .toString('base64'),
+}
+const linux = { platform: 'linux', arch: 'x64', currentVersion: '1.0.0' }
+const mac = { platform: 'darwin', arch: 'arm64', currentVersion: '1.0.0' }
+const offline = createDesktopFeed(pin, async () => {
+  throw new Error('Unexpected request')
+})
+
+function metadata(version = '1.1.0') {
+  return {
+    schema: 1,
+    version,
+    channel: desktopChannel(version),
+    coreVersion: '0.12.0',
+    protocolVersion: 10,
+    assets: desktopAssets(version).map(({ name, ...asset }) => ({
+      ...asset,
+      size: 2,
+      sha256: 'a'.repeat(64),
+    })),
+  }
+}
+function signed(data: unknown) {
+  const payload = JSON.stringify(data)
+  return {
+    payload,
+    signature: sign(null, Buffer.from(payload), privateKey).toString('base64'),
+  }
+}
+
+test('the tagged producer requires matching keys and all three downloads, then verifies real bytes on both platforms', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-feed-'))
+  try {
+    const manifest = join(dir, 'desktop-update.json')
+    await expect(updateFeed('sign', dir, { TAG: env.TAG })).rejects.toThrow(
+      'PUBLIC_KEY',
+    )
+    await expect(
+      updateFeed('sign', dir, { ...env, VELA_DESKTOP_UPDATE_PRIVATE_KEY: '' }),
+    ).rejects.toThrow('PRIVATE_KEY')
+    await expect(
+      updateFeed('sign', dir, { ...env, TAG: 'v9.9.9' }),
+    ).rejects.toThrow('Expected tag')
+    await expect(updateFeed('sign', dir, env)).rejects.toThrow('ENOENT')
+    const assets = desktopAssets(desktop.version)
+    for (const { name } of assets) await writeFile(join(dir, name), name)
+    const wrong = generateKeyPairSync('ed25519')
+      .publicKey.export({ format: 'der', type: 'spki' })
+      .toString('base64')
+    await expect(
+      updateFeed('sign', dir, {
+        ...env,
+        VELA_DESKTOP_UPDATE_PUBLIC_KEY: wrong,
+      }),
+    ).rejects.toThrow('signature')
+    expect(await Bun.file(manifest).exists()).toBe(false)
+    await updateFeed('sign', dir, env)
+    await updateFeed('verify', dir, env)
+    const envelope = JSON.parse(await readFile(manifest, 'utf8'))
+    const currentVersion = desktop.version.includes('-rc.')
+      ? '0.0.0-rc.0'
+      : '0.0.0'
+    for (const request of [mac, linux]) {
+      const target = offline.verifyDesktopFeed(envelope, {
+        ...request,
+        currentVersion,
+      })
+      const asset = assets.find(
+        (a) => a.platform === request.platform && a.format === 'tar.gz',
+      )!
+      expect(target).toMatchObject({
+        version: desktop.version,
+        coreVersion: core.version,
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        platform: request.platform,
+        arch: request.arch,
+        url: asset.url,
+        size: asset.name.length,
+      })
+      await verifyDesktopArtifact(target, join(dir, asset.name))
+    }
+    const first = assets[0]!
+    await writeFile(join(dir, first.name), 'X'.repeat(first.name.length))
+    await expect(updateFeed('verify', dir, env)).rejects.toThrow('SHA-256')
+    await writeFile(join(dir, first.name), first.name)
+    await updateFeed('verify', dir, env)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a supplied key, unsigned digest or altered payload cannot replace the pinned signature', async () => {
+  await expect(checkDesktopFeed(mac)).rejects.toThrow('no Desktop update key')
+  const envelope = signed(metadata())
+  expect(() => verifyDesktopFeed({ ...envelope, publicKey: pin }, mac)).toThrow(
+    'no Desktop update key',
+  )
+  for (const altered of [
+    { payload: envelope.payload, sha256: 'a'.repeat(64) },
+    { ...envelope, payload: envelope.payload.replace('0.12.0', '0.13.0') },
+    { ...envelope, signature: signed(metadata('1.2.0')).signature },
+  ])
+    expect(() => offline.verifyDesktopFeed(altered, linux)).toThrow('signature')
+})
+
+test('even signed metadata must match the full platform, channel, version and asset contract', () => {
+  const data = metadata()
+  const [first, ...rest] = data.assets
+  for (const altered of [
+    { ...data, channel: 'prerelease' },
+    { ...data, protocolVersion: 0 },
+    { ...data, assets: rest },
+    ...[
+      { arch: 'x64' },
+      { platform: 'linux' },
+      { url: 'https://example.org/latest' },
+      { size: -1 },
+      { sha256: 'abc' },
+    ].map((change) => ({
+      ...data,
+      assets: [{ ...first, ...change }, ...rest],
+    })),
+  ])
+    expect(() => offline.verifyDesktopFeed(signed(altered), mac)).toThrow()
+  for (const request of [
+    { ...mac, arch: 'x64' },
+    { ...linux, platform: 'win32' },
+    { ...mac, highestVersion: '1.2.0' },
+    { ...mac, currentVersion: '1.1.0' },
+    { ...linux, currentVersion: '2.0.0' },
+    { ...mac, currentVersion: '1.0.0-rc.1' },
+  ])
+    expect(() => offline.verifyDesktopFeed(signed(data), request)).toThrow()
+})
+
+test('discovery retries a missing manifest, orders paginated Desktop tags numerically and rejects replay', async () => {
+  let attempts = 0
+  const row = (tag_name: string) => ({
+    tag_name,
+    prerelease: tag_name.includes('-rc.'),
+    draft: false,
+  })
+  const { checkDesktopFeed } = createDesktopFeed(pin, async (url) => {
+    const path = String(url)
+    if (path.endsWith('page=1'))
+      return Response.json(
+        [
+          row('v99.0.0'),
+          { ...row('desktop-v90.0.0'), draft: true },
+          row('desktop-v1.9.0'),
+          row('desktop-v2.0.0-rc.10'),
+        ],
+        { headers: { link: '<ignored>; rel="next"' } },
+      )
+    if (path.endsWith('page=2'))
+      return Response.json([row('desktop-v1.10.0'), row('desktop-v2.0.0-rc.2')])
+    if (path.endsWith('/desktop-v2.0.0-rc.10/desktop-update.json'))
+      return Response.json(signed(metadata('2.0.0-rc.10')))
+    expect(path).toBe(
+      'https://github.com/glows777/Vela/releases/download/desktop-v1.10.0/desktop-update.json',
+    )
+    if (++attempts === 1) return new Response(null, { status: 404 })
+    return Response.json(signed(metadata(attempts === 2 ? '1.9.0' : '1.10.0')))
+  })
+  await expect(checkDesktopFeed(mac)).rejects.toThrow('404')
+  await expect(checkDesktopFeed(mac)).rejects.toThrow('selected tag')
+  expect((await checkDesktopFeed(mac))?.version).toBe('1.10.0')
+  expect(
+    await checkDesktopFeed({ ...mac, currentVersion: '1.10.0' }),
+  ).toBeNull()
+  await expect(
+    checkDesktopFeed({ ...mac, highestVersion: '1.11.0' }),
+  ).rejects.toThrow('Stale')
+  expect(
+    (await checkDesktopFeed({ ...linux, currentVersion: '2.0.0-rc.9' }))
+      ?.version,
+  ).toBe('2.0.0-rc.10')
+})
+
+test('a partial draft stays hidden, retry verifies the downloads and a published retry never uploads', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-draft-'))
+  try {
+    // Only fixture executables are on PATH. There is no GitHub client or token.
+    for (const command of ['mktemp', 'cp', 'bun'])
+      await symlink(
+        command === 'bun' ? process.execPath : Bun.which(command)!,
+        join(dir, command),
+      )
+    await symlink(join(import.meta.dir, '../..'), join(dir, 'apps'))
+    const assets = join(dir, 'assets')
+    await mkdir(assets)
+    await mkdir(join(dir, 'remote'))
+    await writeFile(join(dir, 'desktop-notes.md'), 'notes')
+    for (const { name } of desktopAssets(desktop.version))
+      await writeFile(join(assets, name), name)
+    await updateFeed('sign', assets, env)
+    const simulate = (state: string) => {
+      const result = Bun.spawnSync(
+        [
+          '/bin/bash',
+          '-c',
+          `
+        gh() {
+          echo "$2" >> "$STATE.log"
+          case "$2" in
+            view) [[ "$STATE" != partial ]] || return 1
+              if [[ "$STATE" == public ]]; then echo "false:$RC"; else echo "true:$RC"; fi ;;
+            create) [[ "$4" == --draft ]] ;;
+            upload) cp "$4" "$5" "$6" "$7" remote/ ;;
+            download) cp remote/* "$5/"
+              if [[ "$STATE" == partial ]]; then echo broken > "$5"/Vela-*.dmg; fi ;;
+            edit) [[ "$4" == --draft=false ]] ;;
+            *) return 1 ;;
+          esac
+        }
+        source apps/desktop/scripts/publish-desktop.sh
+      `,
+        ],
+        {
+          cwd: dir,
+          env: {
+            PATH: dir,
+            HOME: dir,
+            RUNNER_TEMP: dir,
+            TAG: env.TAG,
+            VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+            STATE: state,
+            RC: String(desktop.version.includes('-rc.')),
+          },
+        },
+      )
+      return { status: result.exitCode, error: result.stderr.toString() }
+    }
+    expect(simulate('partial').error).toContain('SHA-256')
+    expect(await readFile(join(dir, 'partial.log'), 'utf8')).toBe(
+      'view\ncreate\nupload\ndownload\n',
+    )
+    expect(simulate('draft').status).toBe(0)
+    expect(await readFile(join(dir, 'draft.log'), 'utf8')).toBe(
+      'view\nupload\ndownload\nedit\n',
+    )
+    expect(simulate('public').status).toBe(0)
+    expect(await readFile(join(dir, 'public.log'), 'utf8')).toBe(
+      'view\ndownload\n',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('missing macOS production inputs stop packaging before any keychain command', () => {
+  const inputs = [
+    'VELA_MAC_CERTIFICATE',
+    'VELA_MAC_CERTIFICATE_PASSWORD',
+    'VELA_APPLE_TEAM_ID',
+    'VELA_APPLE_API_KEY',
+    'VELA_APPLE_API_KEY_ID',
+    'VELA_APPLE_API_ISSUER',
+    'VELA_DESKTOP_UPDATE_PUBLIC_KEY',
+  ]
+  const placeholders = Object.fromEntries(
+    inputs.map((name) => [name, 'fixture']),
+  )
+  for (const name of inputs) {
+    const result = Bun.spawnSync(
+      ['/bin/bash', join(import.meta.dir, '../scripts/package-macos.sh')],
+      {
+        env: { ...placeholders, [name]: '', PATH: '/nonexistent' },
+      },
+    )
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stderr.toString()).toContain(name)
+  }
+})

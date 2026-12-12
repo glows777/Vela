@@ -2,8 +2,18 @@ const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { dirname, join } = require('node:path')
 
+const keychain = process.env.VELA_DESKTOP_SIGNING_KEYCHAIN
+
 module.exports = {
   packagerConfig: {
+    osxSign: keychain
+      ? {
+          keychain,
+          identity: 'Developer ID Application:',
+          continueOnError: false,
+          optionsForFile: () => ({ hardenedRuntime: true }),
+        }
+      : false,
     icon: 'src/assets/icon',
     appCopyright: 'Copyright © 2026 glows777',
     extendInfo: {
@@ -30,7 +40,7 @@ module.exports = {
   },
   hooks: {
     postPackage: async (_config, { platform, outputPaths }) => {
-      if (platform !== 'darwin') return
+      if (platform !== 'darwin' || keychain) return
       for (const outputPath of outputPaths) {
         execFileSync('codesign', [
           '--force',
