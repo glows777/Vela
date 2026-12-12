@@ -4,10 +4,17 @@ import type {
   MessageToolCall,
   Request,
 } from '../shared/bridge.ts'
-import type { DesktopMessageHit } from '../shared/message-search.ts'
+import type {
+  DesktopMessageHit,
+  WorkspaceActivityInput,
+} from '../shared/message-search.ts'
 import { toDesktopSession } from './runtime-bridge.ts'
 import { toDesktopMessage } from './runtime-history.ts'
-import { getLarkContext, standaloneWorkspace } from './runtime-listing.ts'
+import {
+  firstTitles,
+  getLarkContext,
+  standaloneWorkspace,
+} from './runtime-listing.ts'
 import { resolveSessionOwnership } from './runtime-session-scope.ts'
 import { foldToolResults, isLarkChannelEnabled } from './runtime-stream.ts'
 
@@ -65,13 +72,18 @@ export async function desktopMessageSearch(
       includeArchived: true,
       sessionIds: [...allowed.keys()],
     })
+    const hitIds = new Set(hits.map((h) => h.sessionId))
+    const titles = await firstTitles(
+      rt,
+      records.filter((r) => hitIds.has(r.id) && allowed.get(r.id) === null),
+    )
     return hits.map(
       ({ sessionId, messageId, snippet, sessionTitle, archived }) => ({
         sessionId,
         messageId,
         projectId: allowed.get(sessionId) ?? null,
         snippet,
-        sessionTitle,
+        sessionTitle: titles.get(sessionId) ?? sessionTitle,
         archived,
       }),
     )
@@ -109,8 +121,69 @@ export async function desktopMessageSearch(
   return {
     session: {
       ...(resolved.workspaceCwd && { workspaceCwd: resolved.workspaceCwd }),
-      ...toDesktopSession(record, scope),
+      ...toDesktopSession(
+        record,
+        scope,
+        undefined,
+        scope.chatKind === 'quick'
+          ? (await firstTitles(rt, [record])).get(record.id)
+          : undefined,
+      ),
     },
     messages,
   }
+}
+
+/** Recheck the workspace against current host ownership before looking up any snippets. */
+export async function workspaceActivity(
+  rt: VelaRuntime,
+  input: WorkspaceActivityInput,
+  pinned: readonly string[],
+) {
+  const { cwd, query, titleMatches } = input
+  if (
+    !cwd ||
+    typeof cwd !== 'string' ||
+    typeof query !== 'string' ||
+    !Array.isArray(titleMatches)
+  )
+    throw Error('Choose a workspace and enter a valid history search.')
+  const [records, ctx] = await Promise.all([
+    rt.sessions.list({ projectId: null }),
+    getLarkContext(rt),
+  ])
+  const named = new Set(titleMatches)
+  const full: string[] = [],
+    matching: string[] = []
+  await Promise.all(
+    records.map(async (record) => {
+      const folder = await standaloneWorkspace(rt, record)
+      const scope = resolveSessionOwnership(
+        record,
+        ctx.bindings,
+        ctx.larkProjectIds,
+        ctx.projectsById,
+        pinned,
+        folder,
+      )
+      if (
+        scope?.channel !== 'local' ||
+        scope.chatKind !== 'quick' ||
+        record.archived
+      )
+        return
+      const path =
+        (folder ?? record.location?.cwd)?.trim().replace(/[/\\]+$/, '') || '/'
+      if (path !== cwd || !(folder || record.location?.cwd)) return
+      if (!query || named.has(record.id)) full.push(record.id)
+      else matching.push(record.id)
+    }),
+  )
+  const rows = await Promise.all([
+    full.length ? rt.sessions.activity({ sessionIds: full }) : [],
+    matching.length
+      ? rt.sessions.activity({ sessionIds: matching, query })
+      : [],
+  ])
+  return rows.flat()
 }

@@ -10,7 +10,10 @@ import {
   type VelaRuntime,
 } from '@glows777/vela'
 import { createFauxModel } from '@glows777/vela/testing'
-import { desktopMessageSearch } from '../src/main/message-search.ts'
+import {
+  desktopMessageSearch,
+  workspaceActivity,
+} from '../src/main/message-search.ts'
 import {
   createDesktopSession,
   DesktopClientIdTracker,
@@ -1016,4 +1019,47 @@ test('stopDesktopTarget rejects Lark DM/cross-project target and submitDesktopMe
     environment: 'build',
     cwd: '/worktree',
   })
+})
+
+test('pinning a folder surfaces CLI titles without renaming or leaking unrelated sessions', async () => {
+  const { runtime } = await openTestRuntime()
+  const cwd = realpathSync(tempDir('vela-history-'))
+  const other = realpathSync(tempDir('vela-history-other-'))
+  const local = (cwd: string) => ({ environment: 'local', cwd })
+  const records = await Promise.all([
+    runtime.sessions.create({ location: local(cwd) }),
+    runtime.sessions.create({ location: local(other) }),
+  ])
+  for (const record of records) {
+    await runtime.prompt(record.id, { text: 'Check  the\nvisible history' })
+    await runtime.waitForIdle(record.id)
+  }
+  const id = records[0].id
+  const before = await runtime.sessions.get(id)
+  expect(before?.name).toBeNull()
+  const input = { cwd, query: 'visible history', titleMatches: [] }
+  expect(await workspaceActivity(runtime, input, [])).toEqual([])
+  const history = await workspaceActivity(runtime, input, [cwd, other])
+  expect(history).toHaveLength(1)
+  expect(history[0]?.sessionId).toBe(id)
+  const sessions = await listDesktopSessions(runtime, 'local', 'quick', [cwd])
+  expect(sessions).toMatchObject([
+    { sessionId: id, source: 'CLI', task: 'Check the visible history' },
+  ])
+  const opened = await desktopMessageSearch(
+    runtime,
+    {
+      method: 'openMessage',
+      input: {
+        projectId: null,
+        sessionId: id,
+        messageId: history[0]!.messageId,
+      },
+    },
+    [cwd],
+  )
+  expect(opened).toMatchObject({
+    session: { sessionId: id, task: 'Check the visible history' },
+  })
+  expect(await runtime.sessions.get(id)).toEqual(before)
 })

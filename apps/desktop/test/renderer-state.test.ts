@@ -115,6 +115,7 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
           (_, i): Session => ({
             channel: 'local',
             sessionId: `session-${i}`,
+            source: i % 2 ? 'CLI' : 'Desktop',
             chatId: null,
             chatKind: 'quick',
             projectId: null,
@@ -125,6 +126,29 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
             updatedAt: '2026-01-01T00:00:00Z',
           }),
         ),
+      workspaceActivity: async ({ query }) =>
+        Array.from({ length: 54 }, (_, i) => ({
+          sessionId: `session-${i}`,
+          messageId: `message-${i}`,
+          createdAt: new Date().toISOString(),
+          preview: i === 53 ? 'Hidden phrase' : 'Another message',
+        })).filter((row) =>
+          row.preview.toLowerCase().includes(query.toLowerCase()),
+        ),
+      openMessage: async ({ sessionId, messageId }) => ({
+        session: (await bridge.sessions!('local')).find(
+          (s) => s.sessionId === sessionId,
+        )!,
+        messages: [
+          {
+            id: messageId,
+            sessionId,
+            role: 'user',
+            text: 'Hidden phrase',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }),
       onEvent: () => () => {},
     }
     window.vela = bridge as DesktopBridge
@@ -135,8 +159,18 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   const sidebar = page.getByLabel('Sidebar')
   const project = sidebar.getByRole('button', { name: 'Gamma Local' })
   const sessions = sidebar.getByRole('region', { name: 'Sessions' })
-  const last = sessions.getByRole('button', { name: 'Session 54' })
-  await last.waitFor()
+  const rendered = sessions.getByRole('button', { name: /^Session \d+$/ })
+  await rendered.first().waitFor()
+  expect(await rendered.count()).toBe(5)
+  for (const n of [10, 15, 20]) {
+    await sessions.getByRole('button', { name: 'Show more' }).click()
+    await rendered.nth(n - 1).waitFor()
+    expect(await rendered.count()).toBe(n)
+  }
+  expect(
+    await sessions.getByRole('button', { name: 'Show more' }).count(),
+  ).toBe(0)
+  const last = sessions.getByRole('button', { name: 'Session 20', exact: true })
   const bottom = await project.evaluate(
     (row) => row.getBoundingClientRect().bottom,
   )
@@ -145,6 +179,36 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   await project.click({ trial: true })
   await last.click({ trial: true })
   await sidebar.getByRole('button', { name: 'Settings' }).click({ trial: true })
+  const dialog = page.getByRole('dialog')
+  const results = dialog.getByRole('listbox', { name: 'Session results' })
+  await sessions.getByRole('button', { name: 'View all', exact: true }).click()
+  await results.getByRole('option').last().waitFor()
+  expect(await results.getByRole('option').count()).toBe(54)
+  await page.keyboard.press('Escape')
+  await sessions.getByRole('button', { name: 'Show less' }).click()
+  await sessions.getByRole('button', { name: /View all 54/ }).click()
+  await dialog.getByText('Calendar', { exact: true }).click()
+  const today = dialog.locator('[aria-current=date]')
+  await dialog.locator('[aria-current=date][title$="54 sessions"]').waitFor()
+  expect(await today.locator('i').count()).toBe(3)
+  await today.click()
+  await dialog.getByRole('combobox', { name: 'Session source' }).click()
+  await dialog.getByRole('option', { name: 'CLI', exact: true }).click()
+  expect(await results.getByRole('option').count()).toBe(27)
+  const search = dialog.getByLabel('Search titles and messages')
+  await search.fill('hidden phrase')
+  await dialog.locator('[aria-current=date][title$="1 session"]').waitFor()
+  expect(await today.locator('i').count()).toBe(1)
+  await search.press('Enter')
+  await page.locator('[data-message-id="message-53"]').waitFor()
+  const selected = sessions.getByRole('button', { name: /Session 54/ })
+  await selected.click({ trial: true })
+  expect(await selected.getAttribute('aria-current')).toBe('page')
+  // History restores across reloads. Return to Home before the next renderer fixture.
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Engine and model', exact: true })
+    .waitFor()
 }, 20_000)
 
 test('saving a model in Settings updates the engine picker on its next open', async () => {

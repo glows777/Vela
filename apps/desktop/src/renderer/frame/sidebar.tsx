@@ -13,15 +13,13 @@ import {
   SquarePen,
   Trash2,
 } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
   Connection,
   LocalProject,
   Project,
   Session,
-  WorkspacePreference,
 } from '../../shared/bridge.ts'
 import {
   projectIsUnnamed,
@@ -30,58 +28,16 @@ import {
   sessionProjectId,
 } from '../format.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
+import { SessionTree } from './session-tree.tsx'
 import styles from './sidebar.module.css'
 import { Wordmark } from './wordmark.tsx'
 import {
-  groupStandaloneSessions,
   isQuickChatNavCurrent,
   normalizeWorkspacePath,
   type WorkspaceGroup,
 } from './workspace-groups.ts'
-
-const disclosureTransition = {
-  duration: velaMotion.duration.quick,
-  ease: velaMotion.ease.standard,
-}
-
-/** A disclosure group's children: they unfold and fold like an outline view. */
-function TreeList({ open, children }: { open: boolean; children: ReactNode }) {
-  const reduced = useReducedMotion()
-  return (
-    <AnimatePresence initial={false}>
-      {open ? (
-        <motion.ul
-          className={styles.treeList}
-          initial={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
-          animate={reduced ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
-          exit={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
-          transition={disclosureTransition}
-          style={{ overflow: 'hidden' }}
-        >
-          {children}
-        </motion.ul>
-      ) : null}
-    </AnimatePresence>
-  )
-}
-
-/** A sidebar row that slides in when it is added after the sidebar first renders. */
-function TreeItem({ children }: { children: ReactNode }) {
-  const reduced = useReducedMotion()
-  return (
-    <motion.li
-      layout={reduced ? false : 'position'}
-      initial={reduced ? false : { opacity: 0, x: -6 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={disclosureTransition}
-    >
-      {children}
-    </motion.li>
-  )
-}
 
 function Row({
   icon,
@@ -143,20 +99,14 @@ function projectTone(
   return tone
 }
 
-function sessionDotClass(state: Session['state']): string {
-  if (state === 'waiting') return styles.dot_waiting
-  if (state === 'running' || state === 'queued') return styles.dot_running
-  return styles.dot_idle
-}
-
 /** v10 left sidebar: 48px traffic-light header, Search ⌘K + quick-new, nav, projects, workspace-grouped sessions, and compact footer. */
 export function Sidebar({
   projects,
   sessions,
   connections,
-  pinnedWorkspaces = [],
-  workspacePreferences,
-  homeDir,
+  workspaces,
+  quickChats,
+  onHistory,
   activeWorkspaceCwd,
   activeSessionId,
   needsCount = 0,
@@ -191,9 +141,9 @@ export function Sidebar({
   projects: Project[]
   sessions: Record<string, Session>
   connections: Record<string, Connection>
-  pinnedWorkspaces?: readonly string[]
-  workspacePreferences?: Record<string, WorkspacePreference>
-  homeDir?: string
+  workspaces: WorkspaceGroup[]
+  quickChats: Session[]
+  onHistory: (cwd: string) => void
   activeWorkspaceCwd?: string
   activeSessionId?: string
   needsCount?: number
@@ -227,12 +177,6 @@ export function Sidebar({
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
-  const { workspaces, quickChats } = groupStandaloneSessions(
-    sessions,
-    pinnedWorkspaces,
-    homeDir,
-    workspacePreferences,
-  )
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [confirmRemove, setConfirmRemove] = useState<{
     project: LocalProject
@@ -243,6 +187,15 @@ export function Sidebar({
   const normalizedActiveWorkspace = activeWorkspaceCwd
     ? normalizeWorkspacePath(activeWorkspaceCwd)
     : undefined
+
+  useEffect(() => {
+    if (!activeSessionId || !normalizedActiveWorkspace) return
+    setCollapsed((previous) =>
+      previous[normalizedActiveWorkspace]
+        ? { ...previous, [normalizedActiveWorkspace]: false }
+        : previous,
+    )
+  }, [activeSessionId, normalizedActiveWorkspace])
 
   const isExpanded = (key: string) => collapsed[key] !== true
   const toggleGroup = (key: string) =>
@@ -566,12 +519,18 @@ export function Sidebar({
                             aria-hidden="true"
                           />
                           <span className={styles.rowLabel}>{ws.name}</span>
-                          {ws.sessions.length > 0 ? (
-                            <span className={styles.workspaceCount}>
-                              {ws.sessions.length}
-                            </span>
-                          ) : null}
                         </button>
+                        {ws.sessions.length > 0 && (
+                          <button
+                            type="button"
+                            className={styles.workspaceCount}
+                            title={`View all sessions in ${ws.name}`}
+                            aria-label={`View all ${ws.sessions.length} ${ws.sessions.length === 1 ? 'session' : 'sessions'} in ${ws.name}`}
+                            onClick={() => onHistory(ws.cwd)}
+                          >
+                            {ws.sessions.length}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className={styles.workspaceAdd}
@@ -582,42 +541,14 @@ export function Sidebar({
                           <Plus size={13} aria-hidden="true" />
                         </button>
                       </div>
-                      <TreeList open={expanded && ws.sessions.length > 0}>
-                        {ws.sessions.map((session) => {
-                          const isCurrent =
-                            current === 'quick' &&
-                            activeSessionId === session.sessionId
-                          return (
-                            <TreeItem key={session.sessionId}>
-                              <button
-                                type="button"
-                                className={styles.treeRow}
-                                title={session.task || 'New session'}
-                                aria-current={isCurrent ? 'page' : undefined}
-                                onClick={() => onOpenStandaloneSession(session)}
-                                onContextMenu={(event) => {
-                                  event.preventDefault()
-                                  void handleSessionContextMenu(
-                                    session,
-                                    event.currentTarget,
-                                  )
-                                }}
-                              >
-                                <span
-                                  className={[
-                                    styles.dot,
-                                    sessionDotClass(session.state),
-                                  ].join(' ')}
-                                  aria-hidden="true"
-                                />
-                                <span className={styles.rowLabel}>
-                                  {session.task || 'New session'}
-                                </span>
-                              </button>
-                            </TreeItem>
-                          )
-                        })}
-                      </TreeList>
+                      <SessionTree
+                        expanded={expanded}
+                        sessions={ws.sessions}
+                        activeId={wsCurrent ? activeSessionId : undefined}
+                        onHistory={() => onHistory(ws.cwd)}
+                        onOpen={onOpenStandaloneSession}
+                        onContext={handleSessionContextMenu}
+                      />
                     </div>
                   )
                 })}
@@ -665,41 +596,15 @@ export function Sidebar({
                         </span>
                       </button>
                     </div>
-                    <TreeList open={isExpanded('__quick__')}>
-                      {quickChats.map((session) => {
-                        const isCurrent =
-                          current === 'quick' &&
-                          activeSessionId === session.sessionId
-                        return (
-                          <TreeItem key={session.sessionId}>
-                            <button
-                              type="button"
-                              className={styles.treeRow}
-                              aria-current={isCurrent ? 'page' : undefined}
-                              onClick={() => onOpenStandaloneSession(session)}
-                              onContextMenu={(event) => {
-                                event.preventDefault()
-                                void handleSessionContextMenu(
-                                  session,
-                                  event.currentTarget,
-                                )
-                              }}
-                            >
-                              <span
-                                className={[
-                                  styles.dot,
-                                  sessionDotClass(session.state),
-                                ].join(' ')}
-                                aria-hidden="true"
-                              />
-                              <span className={styles.rowLabel}>
-                                {session.task || 'New session'}
-                              </span>
-                            </button>
-                          </TreeItem>
-                        )
-                      })}
-                    </TreeList>
+                    <SessionTree
+                      expanded={isExpanded('__quick__')}
+                      sessions={quickChats}
+                      activeId={
+                        current === 'quick' ? activeSessionId : undefined
+                      }
+                      onOpen={onOpenStandaloneSession}
+                      onContext={handleSessionContextMenu}
+                    />
                   </div>
                 ) : null}
               </div>

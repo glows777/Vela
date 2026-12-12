@@ -107,6 +107,9 @@ export function toDesktopSession(
       : undefined)
   return {
     channel: ownership.channel,
+    ...(ownership.chatKind === 'quick' && {
+      source: session.kind === 'chat' ? ('CLI' as const) : ('Desktop' as const),
+    }),
     sessionId: session.id,
     engine: {
       driver: session.driver,
@@ -556,6 +559,7 @@ export async function submitDesktopMessage(
     }
 
     const res = await runtime.prompt(session.id, {
+      autoTitle: !resolvedProjectId,
       ...(msg.expectedLeafId !== undefined && {
         expectedLeafId: msg.expectedLeafId,
       }),

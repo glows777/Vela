@@ -8,6 +8,10 @@ When running from source, use a separate directory such as `VELA_DIR=~/.vela-dev
 
 If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop the daemon and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
 
+## Workspace history
+
+Upgrade clients and the daemon together for protocol v11, which adds `sessions.activity`. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
+
 ## Schema 4 message search
 
 The first writable open creates the FTS5 trigram index and backfills visible messages on each active conversation branch. Existing databases receive the pre-upgrade snapshot described above. The migration verifies the backfill and FTS integrity before committing schema 4. An error leaves schema 3 available for retry. Restoring the schema-3 snapshot rolls back to the messages present at the backup timestamp.

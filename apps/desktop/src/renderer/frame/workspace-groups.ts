@@ -1,9 +1,15 @@
+import { useMemo } from 'react'
 import type {
   Project,
   Session,
   WorkspacePreference,
 } from '../../shared/bridge.ts'
-import { fileName, projectSessions, sessionProjectId } from '../format.ts'
+import {
+  fileName,
+  projectSessions,
+  sessionProjectId,
+  visibleSession,
+} from '../format.ts'
 import type { Snapshot } from '../store-state.ts'
 
 export type WorkspaceGroup = {
@@ -136,6 +142,7 @@ export function groupStandaloneSessions(
   pinnedWorkspaces: readonly string[] = [],
   homeDir?: string,
   workspacePreferences?: Record<string, WorkspacePreference>,
+  activeId?: string,
 ): { workspaces: WorkspaceGroup[]; quickChats: Session[] } {
   const sessionList = Array.isArray(sessions)
     ? sessions
@@ -160,6 +167,7 @@ export function groupStandaloneSessions(
     if (session.channel !== 'local' || sessionProjectId(session) !== null) {
       continue
     }
+    if (!visibleSession(session, activeId)) continue
     const rawCwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
     const key = rawCwd ? normalizeWorkspacePath(rawCwd) : ''
     if (key && pinnedMap.has(key)) {
@@ -200,5 +208,45 @@ export function groupStandaloneSessions(
   return {
     workspaces: [...pinnedMap.values(), ...discovered],
     quickChats,
+  }
+}
+
+export function useWorkspaceGroups(snapshot: Snapshot, selectedId?: string) {
+  const pinnedWorkspaces = useMemo(
+    () => snapshot.settings?.pinnedWorkspaces ?? [],
+    [snapshot.settings?.pinnedWorkspaces],
+  )
+  const workspacePreferences = useMemo(
+    () => snapshot.settings?.workspacePreferences ?? {},
+    [snapshot.settings?.workspacePreferences],
+  )
+  const homeDir = snapshot.settings?.homeDir
+  const pinnedHomeCwd = useMemo(
+    () => findPinnedHomeWorkspace(pinnedWorkspaces, homeDir),
+    [pinnedWorkspaces, homeDir],
+  )
+  const groups = useMemo(
+    () =>
+      groupStandaloneSessions(
+        snapshot.sessions,
+        pinnedWorkspaces,
+        homeDir,
+        workspacePreferences,
+        selectedId,
+      ),
+    [
+      snapshot.sessions,
+      pinnedWorkspaces,
+      homeDir,
+      workspacePreferences,
+      selectedId,
+    ],
+  )
+  return {
+    ...groups,
+    pinnedWorkspaces,
+    workspacePreferences,
+    homeDir,
+    pinnedHomeCwd,
   }
 }

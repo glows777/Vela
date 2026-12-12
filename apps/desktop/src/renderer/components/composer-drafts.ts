@@ -4,6 +4,11 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 export const drafts = new Map<string, string>()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 
+export function hasSessionDraft(id: string) {
+  const key = `session:${id}`
+  return Boolean(drafts.get(key)?.trim() || attachmentDrafts.get(key)?.length)
+}
+
 export function seedComposerDraft(key: string, text: string) {
   drafts.set(key, text)
 }

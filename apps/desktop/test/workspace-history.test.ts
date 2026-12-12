@@ -1,0 +1,107 @@
+import { expect, test } from 'bun:test'
+import {
+  discardComposerDraft,
+  seedComposerDraft,
+} from '../src/renderer/components/composer-drafts.ts'
+import { groupStandaloneSessions } from '../src/renderer/frame/workspace-groups.ts'
+import {
+  dotCount,
+  historyRows,
+  localDay,
+  shiftDay,
+  startMonth,
+} from '../src/renderer/history/model.ts'
+import type { Session } from '../src/shared/bridge.ts'
+
+const now = new Date(2026, 0, 2, 11)
+function session(id: string, fields: Partial<Session> = {}): Session {
+  return {
+    sessionId: id,
+    channel: 'local',
+    source: 'Desktop',
+    chatId: null,
+    chatKind: 'quick',
+    projectId: null,
+    workspaceCwd: '/folder',
+    task: '',
+    state: 'done',
+    updatedAt: now.toISOString(),
+    requester: { id: 'me', name: 'You' },
+    ...fields,
+  }
+}
+
+test('workspace history hides idle empty sessions while preserving drafts, current, named and active sessions', () => {
+  const sessions = ['empty', 'draft', 'current', 'named', 'active'].map((id) =>
+    session(id, {
+      blank: true,
+      task: id === 'named' ? 'Keep' : '',
+      state: id === 'active' ? 'running' : 'done',
+    }),
+  )
+  seedComposerDraft('session:draft', 'not sent')
+  try {
+    const { workspaces } = groupStandaloneSessions(
+      sessions,
+      ['/folder'],
+      undefined,
+      {},
+      'current',
+    )
+    expect(workspaces[0]?.sessions.map((s) => s.sessionId)).toEqual([
+      'draft',
+      'current',
+      'named',
+      'active',
+    ])
+  } finally {
+    discardComposerDraft('session:draft')
+  }
+})
+
+test('dates use local days across year boundaries and count conversations once per day and per period', () => {
+  expect([0, 1, 3, 4, 9, 10, 100].map(dotCount)).toEqual([0, 1, 1, 2, 2, 3, 3])
+  const sessions = [session('a'), session('b', { source: 'CLI' })]
+  const hit = (id: string, offset: number) => ({
+    sessionId: id,
+    createdAt: shiftDay(now, offset).toISOString(),
+    messageId: id + offset,
+    preview: 'Message',
+  })
+  const hits = [
+    hit('a', 0),
+    hit('a', 0),
+    hit('a', -2),
+    hit('b', -2),
+    hit('outside', 0),
+  ]
+  const date = localDay(shiftDay(now, -2))
+  const result = historyRows(
+    sessions,
+    hits,
+    '',
+    'All sources',
+    'calendar',
+    startMonth(now),
+    date,
+    now,
+  )
+  expect(result.days.get(localDay(now))?.size).toBe(1)
+  expect(result.days.get(date)?.size).toBe(2)
+  expect(result.rows.map((s) => s.hit?.messageId)).toEqual(['a-2', 'b-2'])
+  expect(result.count('month')).toBe(1)
+  expect(result.count('7d')).toBe(2)
+  const cli = historyRows(
+    sessions,
+    hits,
+    '',
+    'CLI',
+    'calendar',
+    startMonth(now),
+    '7d',
+    now,
+  )
+  expect(cli.rows.map((row) => row.session.sessionId)).toEqual(['b'])
+  expect(cli.days.has(localDay(now))).toBe(false)
+  expect(cli.count(date)).toBe(1)
+})
