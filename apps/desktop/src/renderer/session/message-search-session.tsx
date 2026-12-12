@@ -13,10 +13,12 @@ type SearchWindow = Awaited<ReturnType<DesktopBridge['openMessage']>>
 /** A bounded persisted transcript. Viewing an archived session never puts it in the active lists. */
 export function MessageSearchSession({
   target,
+  currentTitle,
   projects,
   onContinue,
 }: {
   target: MessageTarget
+  currentTitle?: string
   projects: readonly Project[]
   onContinue: (
     projectId: string | null,
@@ -57,7 +59,9 @@ export function MessageSearchSession({
     <main className={styles.page} aria-label="Session history">
       <header>
         <h1>
-          {session?.task ||
+          {currentTitle ||
+            session?.task ||
+            target.sessionTitle ||
             (session?.isHub ? 'Main session' : 'Session history')}
         </h1>
         {session?.archived && <span>Resolved · Read only</span>}

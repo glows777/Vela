@@ -75,6 +75,8 @@ export interface SubmitRuntimePromptInput {
     mimeType?: string
     inlineOnly?: boolean
   }>
+  /** Name a new standalone conversation and suggest a title after its first reply. */
+  autoTitle?: boolean
   metadata?: Record<string, unknown>
 }
 
@@ -105,6 +107,36 @@ export function submitPromptInRuntime(params: {
   const wake = input.wake ?? !passive
   const source = input.source ?? 'user'
   const result = db.transaction(() => {
+    const title =
+      input.autoTitle === true &&
+      db.path !== ':memory:' &&
+      source === 'user' &&
+      wake &&
+      !passive &&
+      session.projectId === null &&
+      !session.parentSessionId &&
+      (session.kind === 'chat' || session.kind === 'work') &&
+      !session.externalSessionId &&
+      !session.name?.trim() &&
+      !session.leafMessageId &&
+      !db.get(
+        'SELECT 1 FROM channel_bindings WHERE session_id=? LIMIT 1',
+        session.id,
+      ) &&
+      !db.get(
+        'SELECT 1 FROM vela_messages WHERE session_id=? LIMIT 1',
+        session.id,
+      )
+        ? Array.from(
+            (
+              input.text.trim() ||
+              input.attachments?.[0]?.name ||
+              'Attachment session'
+            ).replace(/\s+/g, ' '),
+          )
+            .slice(0, 60)
+            .join('')
+        : undefined
     const enqueued = enqueueInboxEvent(db, {
       sessionId: input.sessionId,
       projectId: session.projectId,
@@ -114,6 +146,7 @@ export function submitPromptInRuntime(params: {
       passive,
       payload: {
         type: source,
+        ...(title && { initialTitle: title }),
         text: input.text,
         ...(input.clientMessageId
           ? { clientMessageId: input.clientMessageId }
@@ -124,6 +157,19 @@ export function submitPromptInRuntime(params: {
         ...(input.metadata ? { metadata: input.metadata } : {}),
       },
     })
+    if (enqueued.inserted && title) {
+      db.run('UPDATE sessions SET name=? WHERE id=?', title, session.id)
+      eventBus.append({
+        sessionId: session.id,
+        projectId: null,
+        payload: {
+          type: 'thread_updated',
+          threadSessionId: session.id,
+          reason: 'renamed',
+          name: title,
+        },
+      })
+    }
     if (enqueued.inserted && wake && !passive && source === 'user') {
       resolveWaitForInputOnUserReplyInTx(db, eventBus, {
         sessionId: input.sessionId,

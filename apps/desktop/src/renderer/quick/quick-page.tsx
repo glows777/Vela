@@ -73,6 +73,7 @@ export function QuickChatPage({
     snapshot.settings?.pinnedWorkspaces ?? [],
     homeDir,
     workspacePreferences,
+    panel.sessionId,
   )
   const normalizedTarget = workspaceCwd
     ? normalizeWorkspacePath(workspaceCwd)

@@ -5,6 +5,7 @@ import type {
   Session,
   TraySnapshot,
 } from '../shared/bridge.ts'
+import { firstMessageTitle } from '../shared/local-submit.ts'
 import { toLocalProject } from './local-project.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
 import {
@@ -39,12 +40,38 @@ export async function standaloneWorkspace(
   return tree?.workspaceCwd ?? tree?.repoRoot
 }
 
+export async function firstTitles(rt: VelaRuntime, records: SessionRecord[]) {
+  const sessionIds = records
+    .filter(
+      (r) => !r.projectId && !r.archived && !r.name?.trim() && r.leafMessageId,
+    )
+    .map((r) => r.id)
+  if (!sessionIds.length) return new Map<string, string>()
+  const rows = await rt.sessions.activity({ sessionIds, firstUserOnly: true })
+  return new Map(rows.map((r) => [r.sessionId, firstMessageTitle(r.preview)]))
+}
+
+export async function standaloneTitle(
+  rt: VelaRuntime,
+  record: SessionRecord,
+  titles?: ReadonlyMap<string, string>,
+) {
+  if (record.name?.trim()) return
+  if (!record.leafMessageId)
+    return record.hasStoredEntries ? 'Untitled conversation' : undefined
+  return (
+    (titles ?? (await firstTitles(rt, [record]))).get(record.id) ||
+    'Untitled conversation'
+  )
+}
+
 export async function buildDesktopSession(
   recordOrId: SessionRecord | string,
   context: LarkContext | undefined,
   rt: VelaRuntime,
   eventSeq?: number,
   pinnedWorkspaces: readonly string[] = [],
+  titles?: ReadonlyMap<string, string>,
 ) {
   const record =
     typeof recordOrId === 'string'
@@ -71,6 +98,8 @@ export async function buildDesktopSession(
 
   const status = await rt.sessions.status(record.id).catch(() => undefined)
   let fallbackTask: string | undefined
+  if (ownership.chatKind === 'quick')
+    fallbackTask = await standaloneTitle(rt, record, titles)
   if (ownership.topic && !record.name?.trim()) {
     const firstPage = await rt.sessions
       .messages({ sessionId: record.id, limit: 1 })
@@ -197,9 +226,17 @@ export async function listDesktopSessions(
         ? ownership.chatKind === 'quick'
         : ownership.chatId === chatId
     })
+    const titles = await firstTitles(rt, matching)
     const built = await Promise.all(
       matching.map((record) =>
-        buildDesktopSession(record, ctx, rt, undefined, pinnedWorkspaces),
+        buildDesktopSession(
+          record,
+          ctx,
+          rt,
+          undefined,
+          pinnedWorkspaces,
+          titles,
+        ),
       ),
     )
     return built

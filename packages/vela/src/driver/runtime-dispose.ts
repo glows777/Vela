@@ -84,7 +84,7 @@ export interface DriverSharedState {
   activeBash: Map<string, AbortController>
   activeBashPromises: Set<Promise<unknown>>
   activeDreams: Map<string, MemoryDream>
-  pendingDreamTasks: Set<Promise<void>>
+  pendingBackgroundTasks: Set<Promise<void>>
   activeMcpLeases: Set<RuntimeMcpLease>
   activeTurns: Set<Promise<DriverTurnResult>>
   disposeController: AbortController
@@ -202,7 +202,7 @@ export function createDriverSharedState(params: {
     activeBash: new Map(),
     activeBashPromises: new Set(),
     activeDreams: new Map(),
-    pendingDreamTasks: new Set(),
+    pendingBackgroundTasks: new Set(),
     activeMcpLeases: new Set(),
     activeTurns: new Set(),
     disposeController: new AbortController(),
@@ -235,7 +235,7 @@ export async function disposeDriverSharedState(
   await Promise.allSettled(
     [...state.activeDreams.values()].map((d) => d.stop()),
   )
-  await Promise.allSettled([...state.pendingDreamTasks])
+  await Promise.allSettled([...state.pendingBackgroundTasks])
   state.activeDreams.clear()
   await Promise.allSettled(
     [...state.sessionBackgrounds.values()].map((bg) => bg.stopAll()),
