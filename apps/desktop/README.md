@@ -12,6 +12,14 @@ bun run desktop:verify
 bun run desktop:package
 ```
 
+### Workspace history
+
+Add a folder under **Sessions** to see its independent CLI and Desktop conversations. Project threads stay separate. The sidebar shows five recent sessions. **Show more** adds five at a time up to 20. Click the workspace count or **View all** to open history, search titles and messages, and filter by Desktop or CLI. Arrow keys select a result and Enter opens it. Use the row menu to rename or delete a session.
+
+Switch to **Calendar** to browse by local message date. A conversation appears on every day it was active and counts once in each selected range. One dot means 1–3 conversations, two mean 4–9 and three mean 10 or more. Hover for the exact count. Filters update the dots. Opening a result shows the matching exchange. Select its sidebar row to return to the full conversation.
+
+A first message gives a new session its initial title. A configured native Vela model can refine it once in the background. Existing unnamed conversations show their first user message without rewriting history. Unused blank sessions stay hidden until selected or drafted. Editing the first message keeps the original branch reachable. Deleting a session with draft text, attachments, a pending edit or saved history requires confirmation.
+
 Press **Cmd+K** on macOS or **Ctrl+K** on Linux and Windows and type part of a message. The Messages group searches visible conversation text across Vela, Claude Code, Codex and pi. Choose **Current project** to restrict the results. Selecting a hit opens its session at the highlighted message. A resolved thread stays archived while you read, including after refresh. Sending a new message resumes the conversation.
 
 In a local workspace, open **Engine and model** to choose Vela or an installed Claude Code, Codex or pi. The engine switcher stays hidden when only Vela is available. Use **Workspace Settings** to save a workspace default or **Project Settings** to set Main Session and Worker Threads defaults. Reopen the picker after changing a CLI installation. If a probe fails, fix the [local agent](../../docs/settings.md#local-agents) and choose **Retry**. A missing selection stays visible until you change it.

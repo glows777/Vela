@@ -119,6 +119,7 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
           (_, i): Session => ({
             channel: 'local',
             sessionId: `session-${i}`,
+            source: i % 2 ? 'CLI' : 'Desktop',
             chatId: null,
             chatKind: 'quick',
             projectId: null,
@@ -129,6 +130,29 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
             updatedAt: '2026-01-01T00:00:00Z',
           }),
         ),
+      workspaceActivity: async ({ query }) =>
+        Array.from({ length: 54 }, (_, i) => ({
+          sessionId: `session-${i}`,
+          messageId: `message-${i}`,
+          createdAt: new Date().toISOString(),
+          preview: i === 53 ? 'Hidden phrase' : 'Another message',
+        })).filter((row) =>
+          row.preview.toLowerCase().includes(query.toLowerCase()),
+        ),
+      openMessage: async ({ sessionId, messageId }) => ({
+        session: (await bridge.sessions!('local')).find(
+          (s) => s.sessionId === sessionId,
+        )!,
+        messages: [
+          {
+            id: messageId,
+            sessionId,
+            role: 'user',
+            text: 'Hidden phrase',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }),
       onEvent: () => () => {},
     }
     window.vela = bridge as DesktopBridge
@@ -139,8 +163,18 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   const sidebar = page.getByLabel('Sidebar')
   const project = sidebar.getByRole('button', { name: 'Gamma Local' })
   const sessions = sidebar.getByRole('region', { name: 'Sessions' })
-  const last = sessions.getByRole('button', { name: 'Session 54' })
-  await last.waitFor()
+  const rendered = sessions.getByRole('button', { name: /^Session \d+$/ })
+  await rendered.first().waitFor()
+  expect(await rendered.count()).toBe(5)
+  for (const n of [10, 15, 20]) {
+    await sessions.getByRole('button', { name: 'Show more' }).click()
+    await rendered.nth(n - 1).waitFor()
+    expect(await rendered.count()).toBe(n)
+  }
+  expect(
+    await sessions.getByRole('button', { name: 'Show more' }).count(),
+  ).toBe(0)
+  const last = sessions.getByRole('button', { name: 'Session 20', exact: true })
   const bottom = await project.evaluate(
     (row) => row.getBoundingClientRect().bottom,
   )
@@ -149,6 +183,36 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   await project.click({ trial: true })
   await last.click({ trial: true })
   await sidebar.getByRole('button', { name: 'Settings' }).click({ trial: true })
+  const dialog = page.getByRole('dialog')
+  const results = dialog.getByRole('listbox', { name: 'Session results' })
+  await sessions.getByRole('button', { name: 'View all', exact: true }).click()
+  await results.getByRole('option').last().waitFor()
+  expect(await results.getByRole('option').count()).toBe(54)
+  await page.keyboard.press('Escape')
+  await sessions.getByRole('button', { name: 'Show less' }).click()
+  await sessions.getByRole('button', { name: /View all 54/ }).click()
+  await dialog.getByText('Calendar', { exact: true }).click()
+  const today = dialog.locator('[aria-current=date]')
+  await dialog.locator('[aria-current=date][title$="54 sessions"]').waitFor()
+  expect(await today.locator('i').count()).toBe(3)
+  await today.click()
+  await dialog.getByRole('combobox', { name: 'Session source' }).click()
+  await dialog.getByRole('option', { name: 'CLI', exact: true }).click()
+  expect(await results.getByRole('option').count()).toBe(27)
+  const search = dialog.getByLabel('Search titles and messages')
+  await search.fill('hidden phrase')
+  await dialog.locator('[aria-current=date][title$="1 session"]').waitFor()
+  expect(await today.locator('i').count()).toBe(1)
+  await search.press('Enter')
+  await page.locator('[data-message-id="message-53"]').waitFor()
+  const selected = sessions.getByRole('button', { name: /Session 54/ })
+  await selected.click({ trial: true })
+  expect(await selected.getAttribute('aria-current')).toBe('page')
+  // History restores across reloads. Return to Home before the next renderer fixture.
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Engine and model', exact: true })
+    .waitFor()
 }, 20_000)
 
 test('saving a model in Settings updates the engine picker on its next open', async () => {
@@ -677,108 +741,18 @@ test('resolving waits for pending navigation and reopening keeps the original br
   ).toBe(0)
 }, 20_000)
 
+test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
+  const { verifyWorkspaceDrafts } = await import(
+    './workspace-history-renderer.ts'
+  )
+  await verifyWorkspaceDrafts(page, initialSettings, openRenderer)
+}, 30000)
+
 test('the picker refreshes local agents and preserves the draft through failed probes and removal', async () => {
-  const script = await page.addInitScript((settings) => {
-    let catalog = 0
-    const probes: boolean[] = []
-    Object.assign(window, { probes })
-    window.vela = {
-      settings: async () => settings,
-      channels: async () => [],
-      projects: async () => [],
-      listDrivers: async () => {
-        catalog++
-        return [
-          { id: 'vela', available: true },
-          {
-            id: 'pi',
-            available: catalog === 3,
-            reason:
-              catalog === 2
-                ? 'Check the pi interpreter.'
-                : 'Executable pi is unavailable. Configure drivers.pi.command or install pi.',
-          },
-          { id: 'codex', available: catalog !== 1 && catalog !== 4 },
-          {
-            id: 'claude-code',
-            available: false,
-            reason:
-              'Detected claude. Install @agentclientprotocol/claude-agent-acp.',
-          },
-        ]
-      },
-      driverModels: async (driver, _session, refresh) => {
-        if (driver === 'vela') return { models: [], thinkingLevels: [] }
-        if (driver !== 'codex') throw Error('Unexpected probe')
-        probes.push(Boolean(refresh))
-        if (probes.length === 1)
-          throw Error('Authentication required. Check codex credentials.')
-        return {
-          models: [
-            { id: catalog < 5 ? 'native' : 'replacement', name: 'Local model' },
-          ],
-          thinkingLevels: [],
-        }
-      },
-      onEvent: () => () => {},
-    } as Partial<DesktopBridge> as DesktopBridge
-  }, initialSettings)
-  await openRenderer()
-  await script.dispose()
-  const input = page.getByRole('textbox', { name: 'Message Vela' })
-  await input.fill('Keep this draft')
-  const trigger = page.getByRole('button', { name: 'Engine and model' })
-  const picker = page.getByRole('dialog', { name: 'Engine and model' })
-  const apply = picker.getByRole('button', { name: 'Apply' })
-  const retry = picker.getByRole('button', { name: 'Retry' })
-  const codex = picker.getByRole('radio', { name: 'Codex' })
-  const local = picker.getByRole('button', { name: 'Local model' })
-  await trigger.click()
-  await picker.getByRole('group', { name: 'Model' }).waitFor()
-  expect(await picker.getByRole('radiogroup').count()).toBe(0)
-  expect(await picker.getByRole('alert').count()).toBe(0)
-  await page.keyboard.press('Escape')
-  await picker.waitFor({ state: 'hidden' })
-  await trigger.click()
-  await picker.getByText('Check the pi interpreter.').waitFor()
-  expect(await picker.getByRole('radio').count()).toBe(2)
-  await picker.getByText('Codex', { exact: true }).click()
-  await picker.getByText(/Authentication required/).waitFor()
-  expect(await apply.isDisabled()).toBe(true)
-  await retry.click()
-  await local.click()
-  expect(await codex.isChecked()).toBe(true)
-  expect(await picker.getByRole('radio').count()).toBe(3)
-  await picker.getByText('Vela', { exact: true }).click()
-  await picker.getByText('Codex', { exact: true }).click()
-  expect(await local.getAttribute('aria-pressed')).toBe('true')
-  await apply.click()
-  await picker.waitFor({ state: 'hidden' })
-  expect(await trigger.textContent()).toContain('Codex · native')
-  await trigger.click()
-  await picker.getByText(/Codex is unavailable/).waitFor()
-  expect(await codex.isChecked()).toBe(true)
-  expect(await apply.isDisabled()).toBe(true)
-  await retry.click()
-  await picker.getByText(/native is no longer listed/).waitFor()
-  expect(await apply.isDisabled()).toBe(true)
-  await local.click()
-  await apply.click()
-  await picker.waitFor({ state: 'hidden' })
-  expect(await trigger.textContent()).toContain('Codex · replacement')
-  for (let i = 0; i < 2; i++) {
-    await trigger.click()
-    await local.waitFor()
-    await page.keyboard.press('Escape')
-    await picker.waitFor({ state: 'hidden' })
-  }
-  expect(
-    await page.evaluate(
-      () =>
-        (window as Window & typeof globalThis & { probes: boolean[] }).probes,
-    ),
-  ).toEqual([false, true, false, true, false, false])
-  expect(await input.inputValue()).toBe('Keep this draft')
+  const { verifyEnginePickerRefresh } = await import(
+    './engine-picker-renderer.ts'
+  )
+  await verifyEnginePickerRefresh(page, initialSettings, openRenderer)
 }, 30_000)
 
 test('the engine picker keeps Apply visible above a scrolling model list at minimum size', async () => {

@@ -8,6 +8,14 @@ import type {
 import { normalizeWorkspacePathKey } from './preferences.ts'
 import { isLarkChannelEnabled } from './runtime-stream.ts'
 
+export function isBlankSession(record: SessionRecord) {
+  return (
+    !record.hasStoredEntries &&
+    record.leafMessageId === null &&
+    record.externalSessionId === null
+  )
+}
+
 export type SessionOwnership = {
   channel: 'local' | 'lark'
   chatId: string | null

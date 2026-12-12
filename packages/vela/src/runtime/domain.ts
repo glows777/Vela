@@ -102,7 +102,13 @@ interface ProjectRow {
   updated_at: string
 }
 
+// A null leaf also represents the root of an existing tree during Edit & resend.
+const sessionSelect = `SELECT sessions.*,
+  EXISTS(SELECT 1 FROM vela_messages m WHERE m.session_id=sessions.id) AS has_stored_entries
+  FROM sessions`
+
 interface SessionRow {
+  has_stored_entries: number
   worktree_id: string | null
   id: string
   project_id: string | null
@@ -161,6 +167,7 @@ function rowToSession(row: SessionRow): SessionRecord {
     model: row.model,
     thinkingLevel: row.thinking_level,
     location: parseJson<ExecutionLocation>(row.location_json),
+    hasStoredEntries: Boolean(row.has_stored_entries),
     leafMessageId: row.leaf_message_id,
     discoveredTools: parseJson<string[]>(row.discovered_tools_json) ?? [],
     parentSessionId: row.parent_session_id,
@@ -511,7 +518,7 @@ export class SessionStoreControl {
 
   get(id: string): SessionRecord | undefined {
     const row = this.db.get<Record<string, unknown>>(
-      'SELECT * FROM sessions WHERE id = ?',
+      `${sessionSelect} WHERE id = ?`,
       id,
     ) as SessionRow | undefined
     return row ? rowToSession(row) : undefined
@@ -531,7 +538,7 @@ export class SessionStoreControl {
     if (!options.includeArchived) {
       where.push('archived = 0')
     }
-    const sql = `SELECT * FROM sessions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC`
+    const sql = `${sessionSelect} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC`
     const rows = this.db.all<Record<string, unknown>>(
       sql,
       ...params,

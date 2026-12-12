@@ -45,6 +45,7 @@ export type SessionFailure = {
 export type Session = {
   worktreeId?: string
   workspaceCwd?: string
+  source?: 'CLI' | 'Desktop'
   canAttachWorktree?: boolean
   /** The channel that owns it: `local` or `lark`. */
   channel: string
@@ -481,6 +482,9 @@ export type ContextMenuItem =
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
 export interface DesktopBridge extends BranchBridge {
+  workspaceActivity(
+    input: MessageSearch.WorkspaceActivityInput,
+  ): Promise<MessageSearch.WorkspaceActivity[]>
   searchMessages(
     input: MessageSearch.MessageSearchInput,
   ): Promise<MessageSearch.DesktopMessageHit[]>

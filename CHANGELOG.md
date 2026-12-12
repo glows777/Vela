@@ -7,6 +7,11 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - Use an existing Claude Code, Codex or pi installation in local sessions without installing adapters. The daemon detects CLI and interpreter changes on subsequent use and keeps active turns running. [#816](https://github.com/glows777/Vela/issues/816)
+- Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. Update the daemon and clients together for protocol v11. [#818](https://github.com/glows777/Vela/issues/818)
+
+### Fixed
+
+- Skip automatic titles and their model requests for ephemeral sessions, including CLI `--no-session`. [#827](https://github.com/glows777/Vela/pull/827)
 
 ## [0.12.2] - 2026-12-12
 

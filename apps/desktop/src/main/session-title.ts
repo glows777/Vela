@@ -20,6 +20,7 @@ export async function nameFirstDesktopMessage(
   if (
     session.kind === 'hub' ||
     session.name?.trim() ||
+    session.hasStoredEntries ||
     session.leafMessageId !== null ||
     session.externalSessionId !== null
   )
