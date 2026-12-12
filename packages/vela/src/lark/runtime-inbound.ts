@@ -492,3 +492,5 @@ export async function processLarkInboundEvent(params: {
     throw error
   }
 }
+
+export const inboundTasks = new WeakMap<object, Set<Promise<void>>>()

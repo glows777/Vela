@@ -4,6 +4,7 @@ import type { ModelRegistry } from '../providers/models/index.ts'
 import type { ProviderConfig } from '../providers/models-config.ts'
 import type { DriverTurnResult } from '../runtime/driver.ts'
 import type { MemoryRegistry } from '../runtime/memory/index.ts'
+import { driverBusy } from '../runtime/update-admission.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
 import type { ProjectSettings } from './config/project-settings.ts'
@@ -154,7 +155,7 @@ export function createDriverSharedState(params: {
   memoryRegistry: MemoryRegistry
 }): DriverSharedState {
   const { options, logger, models, memoryRegistry } = params
-  return {
+  const state: DriverSharedState = {
     options,
     db: options.db,
     logger,
@@ -208,6 +209,18 @@ export function createDriverSharedState(params: {
     disposeController: new AbortController(),
     disposed: false,
   }
+  driverBusy.set(options.db, () =>
+    Boolean(
+      state.activeTurns.size ||
+        state.activeBashPromises.size ||
+        state.activeBash.size ||
+        state.pendingBackgroundTasks.size ||
+        state.thresholdCompactions.size ||
+        state.pendingSteerAttaches.size ||
+        state.sessionRunnerLocks.size,
+    ),
+  )
+  return state
 }
 
 export async function disposeDriverSharedState(

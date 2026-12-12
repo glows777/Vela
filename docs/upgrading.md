@@ -1,5 +1,11 @@
 # Upgrading Vela
 
+## Coordinated service updates
+
+An explicit update waits for the services managed by that installation, including services using other data directories. You can cancel while waiting. A timeout defers the update without terminating a job. During the handoff a new request may ask you to reconnect and retry. Vela preserves accepted input, pending approvals and schedules in each directory's database. Events that have not reached Vela depend on the channel's delivery guarantees.
+
+The one-shot updater records progress in `~/.local/state/vela/updates/operations.db`. If the updater exits unexpectedly, check the installed version and the running services separately. Recovery checks the installed release before restarting services. If the release or database compatibility is uncertain, follow the reported repair guidance. Automatic rollback only changes installation files and never restores a database snapshot.
+
 ## Database backups and recovery
 
 Before a writable open migrates an existing database, Vela saves a consistent SQLite snapshot beside it as `vela.db.bak-<timestamp>-<id>-schema<old>`. Vela creates the snapshot in a private temporary directory on the same filesystem and publishes it with owner-only file permissions (`0600`). The snapshot includes committed changes in the write-ahead log. If the backup fails, startup stops before applying the migration.

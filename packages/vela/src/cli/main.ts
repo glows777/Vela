@@ -10,6 +10,8 @@ import {
   startDaemonServer,
   stopDaemon,
 } from '../daemon/index.ts'
+import { installationStatus } from '../daemon/installation-registry.ts'
+import { resolveDaemonPaths } from '../daemon/paths.ts'
 import { STARTUP_FAILURE } from '../daemon/probe.ts'
 import { getAppVersion } from '../daemon/protocol.ts'
 import { defaultAgentDir } from '../driver/config/paths.ts'
@@ -17,6 +19,7 @@ import { newSessionId, resolveModel } from '../driver/diagnostics.ts'
 import type { ImageContent } from '../driver/index.ts'
 import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
 import { formatContextFileList } from './context-display.ts'
+import { transferInstallation } from './daemon-transfer.ts'
 import { errorMessage } from './error.ts'
 import { readAttachments } from './files.ts'
 import { redirectConsoleToStderr, writeStdout } from './json-event.ts'
@@ -104,6 +107,21 @@ if (args.daemon) {
       process.exit(1)
     }
   }
+  if (args.daemon === 'transfer') {
+    try {
+      const target = await transferInstallation(
+        resolveDaemonPaths(agentDir).agentDir,
+        (await import('../updates/coordinator.ts')).runUpdate,
+      )
+      await writeStdout(
+        `Vela daemon owner: ${target.kind} ${target.root} (core ${target.version})\n`,
+      )
+      process.exit(0)
+    } catch (error) {
+      console.error(errorMessage(error))
+      process.exit(1)
+    }
+  }
   if (args.daemon === 'start') {
     const hello = await startDaemon({
       agentDir,
@@ -131,6 +149,9 @@ if (args.daemon) {
       console.error(errorMessage(error))
       process.exit(1)
     },
+  )
+  await writeStdout(
+    `Command core: ${getAppVersion()}\n${installationStatus(status.agentDir)}`,
   )
   if (status.running) {
     await writeStdout(

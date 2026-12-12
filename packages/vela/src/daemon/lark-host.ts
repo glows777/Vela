@@ -7,6 +7,7 @@ import {
   parseChats,
 } from '../lark/chats.ts'
 import { createLarkChannelAdapter } from '../lark/runtime-adapter.ts'
+import { inboundTasks } from '../lark/runtime-inbound.ts'
 import type { LarkTransport } from '../lark/transport.ts'
 import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
 import { errorMessage, type VelaLogger } from '../shared/logger.ts'
@@ -92,6 +93,10 @@ export class DaemonLarkHost {
 
   configError(): string | undefined {
     return this.lastConfigError
+  }
+
+  get receiving() {
+    return this.currentAdapter && inboundTasks.get(this.currentAdapter)?.size
   }
 
   isRegistered(): boolean {

@@ -9,7 +9,7 @@ import { selectTools } from '../shared/tool-selection.ts'
 export { cliVersion as packageVersion } from './version.ts'
 export { selectTools }
 
-type DaemonSubcommand = 'start' | 'stop' | 'status' | 'run'
+type DaemonSubcommand = 'start' | 'stop' | 'status' | 'run' | 'transfer'
 
 export class RetiredCommandError extends Error {
   readonly exitCode = 2
@@ -76,14 +76,15 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version]\n       vela daemon [start | stop | status | run]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
 
 export const DAEMON_HELP = `vela daemon - manage the local single-writer Vela background daemon
 
 Usage:
   vela daemon start    Start the resident daemon (or report existing PID/socket)
   vela daemon stop     Gracefully stop the resident daemon and its child jobs
-  vela daemon status   Show whether the daemon is running, PID, and socket path
+  vela daemon status   Show installation, owner, running version, PID, and socket path
+  vela daemon transfer --confirm   Switch to this installation and start the service
   vela daemon run      Run the daemon server in the foreground (internal / systemd)
 `
 
@@ -92,7 +93,7 @@ export const HELP = `vela - terminal agent with pi-style extensions
 
 Usage:
   vela [options] [prompt...]
-  vela daemon [start | stop | status | run]
+  vela daemon [start | stop | status | run | transfer --confirm]
   vela setup [lark]
   vela setup github owner/repo [owner/repo...] --url https://origin
 
@@ -275,7 +276,19 @@ export function parseArgs(argv: string[]): CliArgs {
       }
     } else if (arg === 'daemon' && !args.daemon && args.messages.length === 0) {
       const next = argv[i + 1]
-      if (next === '--help' || next === '-h') {
+      if (next === 'transfer') {
+        if (
+          argv[i + 2] !== '--confirm' ||
+          i + 3 !== argv.length ||
+          (i !== 0 && !(i === 2 && argv[0] === '--agent-dir'))
+        ) {
+          throw new Error(
+            'Use "vela daemon transfer --confirm" to switch to this installation and start the service.',
+          )
+        }
+        args.daemon = 'transfer'
+        i += 2
+      } else if (next === '--help' || next === '-h') {
         args.daemonHelp = true
         i++
       } else if (
@@ -288,7 +301,7 @@ export function parseArgs(argv: string[]): CliArgs {
         i++
       } else if (next && !next.startsWith('-')) {
         throw new Error(
-          `Unknown daemon subcommand "${next}": expected start, stop, status, or run`,
+          `Unknown daemon subcommand "${next}": expected start, stop, status, run, or transfer`,
         )
       } else {
         args.daemon = 'status'

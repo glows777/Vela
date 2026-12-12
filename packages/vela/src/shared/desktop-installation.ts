@@ -90,12 +90,14 @@ export function currentDesktopInstallation(): DesktopInstallation | undefined {
   return app
 }
 
+export function isTransientDesktop(root: string): boolean {
+  return /^\/(?:private\/)?(?:tmp|var\/(?:tmp|folders))\/|^\/(?:Volumes|run\/user)\/|\/(?:AppTranslocation|\.Trash)\/|\/\.mount_/.test(
+    root,
+  )
+}
+
 export function requireWritableDesktop({ root }: DesktopInstallation): void {
-  if (
-    /^\/(?:private\/)?(?:tmp|var\/(?:tmp|folders))\/|^\/(?:Volumes|run\/user)\/|\/(?:AppTranslocation|\.Trash)\/|\/\.mount_/.test(
-      root,
-    )
-  ) {
+  if (isTransientDesktop(root)) {
     throw new Error(`Move ${root} to a permanent folder and reopen Vela.`)
   }
   try {

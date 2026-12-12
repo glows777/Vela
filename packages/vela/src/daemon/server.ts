@@ -17,6 +17,7 @@ import type { DocsPaths } from '../shared/docs-paths.ts'
 import { silentLogger, type VelaLogger } from '../shared/logger.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
 import { registerBuiltinExtensionHostModules } from './extension-host.ts'
+import { prepareRegistration } from './installation-registry.ts'
 import { DaemonLarkHost } from './lark-host.ts'
 import {
   acquireOwnerLock,
@@ -42,8 +43,10 @@ import {
 import {
   type ConnectedClient,
   createDaemonHandlers,
+  stopDaemonJobs,
 } from './server-handlers.ts'
 import { resolveSettingsOwnerHooks } from './settings-discovery.ts'
+import { updateGate } from './update-gate.ts'
 import {
   DaemonWebhooksHost,
   startDaemonConfigWatcher,
@@ -132,11 +135,13 @@ export async function startDaemonServer(
     paths.socketPath,
   )
 
+  let register: ReturnType<typeof prepareRegistration>
   let runtime: LocalVelaRuntime
   let webhooksHost: DaemonWebhooksHost | undefined
   let larkHost: DaemonLarkHost | undefined
   let initialConfigSig = 'missing'
   try {
+    register = prepareRegistration(paths, endpointEnv, instanceId)
     ensurePrivateSocketDir(paths.socketPath)
     const inode = () =>
       process.platform === 'win32'
@@ -282,7 +287,7 @@ export async function startDaemonServer(
 
   const onSigHup = () => {
     if (closing) return
-    void runtime.reloadConfig().catch((err) => {
+    void gate.reload().catch((err) => {
       logger.warn(
         `[daemon] SIGHUP config reload failed: ${err instanceof Error ? err.message : String(err)}`,
       )
@@ -371,23 +376,7 @@ export async function startDaemonServer(
         try {
           await larkHost?.stop().catch(() => {})
           await webhooksHost?.stop().catch(() => {})
-          const sessions = await runtime.sessions
-            .list({ includeArchived: true })
-            .catch(() => [])
-          await Promise.all(
-            sessions.map(async (session) => {
-              const jobs = await runtime.jobs.list(session.id).catch(() => [])
-              await Promise.all(
-                jobs
-                  .filter((job) => job.snapshot.state === 'running')
-                  .map((job) =>
-                    runtime.jobs
-                      .stop(session.id, job.snapshot.id)
-                      .catch(() => {}),
-                  ),
-              )
-            }),
-          )
+          if (reason !== 'update') await stopDaemonJobs(runtime)
           await runtime.dispose()
         } finally {
           if (signalHandlersAttached) {
@@ -399,6 +388,11 @@ export async function startDaemonServer(
           finalizeOwnership()
         }
       })()
+      if (reason === 'update') {
+        await stopServices
+        options.onClosed?.(reason)
+        return
+      }
       try {
         await Promise.race([
           stopServices,
@@ -443,17 +437,28 @@ export async function startDaemonServer(
     }
   })
 
-  const handlers = createDaemonHandlers({
+  const gate = updateGate({
     runtime,
     hello,
-    startedAtMs,
+    logger,
+    larkHost,
     webhooksHost,
-    getConfigWatcher: () => configWatcher,
-    requestClose: (reason) => void close(reason),
-    nextPromptId: () => nextPromptId++,
-    sessionOverrideOwners,
-    serializeSessionConfigure,
+    changing: () => Boolean(closing || sessionConfigureQueues.size),
+    close: () => close('update'),
   })
+  const handlers = gate.wrap(
+    createDaemonHandlers({
+      runtime,
+      hello,
+      startedAtMs,
+      webhooksHost,
+      getConfigWatcher: () => configWatcher,
+      requestClose: (reason) => void close(reason),
+      nextPromptId: () => nextPromptId++,
+      sessionOverrideOwners,
+      serializeSessionConfigure,
+    }),
+  )
 
   const server = createServer((socket) => {
     if (closing) {
@@ -724,6 +729,7 @@ export async function startDaemonServer(
       if (webhooksHost && !closing) {
         await webhooksHost.sync(runtime.getWebhookConfig(), false)
       }
+      if (!closing) register(hello)
     }
   } catch (error) {
     clearTimeout(larkInitTimer)
@@ -740,7 +746,7 @@ export async function startDaemonServer(
   if (!closing) {
     configWatcher = startDaemonConfigWatcher(
       paths.agentDir,
-      () => runtime.reloadConfig(),
+      gate.reload,
       undefined,
       (err) => {
         logger.warn(
@@ -758,6 +764,7 @@ export async function startDaemonServer(
     }
   }
 
+  void larkInitPromise.then(gate.markStarted)
   return {
     agentDir: paths.agentDir,
     socketPath: paths.socketPath,

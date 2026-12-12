@@ -7,7 +7,7 @@ vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id>]
      [-e <extension>]... [--no-extensions] [--no-session]
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
      [--agent-dir <dir>] [-h | --help] [-v | --version]
-vela daemon [start | stop | status | run]
+vela daemon [start | stop | status | run | transfer --confirm]
 vela setup [lark]
 vela setup github [owner/repo...] [--url https://public-origin]
 ```
@@ -30,7 +30,7 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 
 | Option | Description |
 |---|---|
-| `daemon [start\|stop\|status\|run]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
+| `daemon [start\|stop\|status\|run\|transfer --confirm]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
 | `prompt...` | Every argument that is not an option is a prompt. Several prompts are sent one after another. |
 | `@file` | Attach a file to the first prompt: images are detected by header; text is inlined as `<file name="…">…</file>`. A missing or unreadable file exits 1. |
 | `-p`, `--print` | Run the prompts, write the last assistant answer to stdout, then exit. |
@@ -100,10 +100,15 @@ If the connection drops, the interactive CLI keeps the current session and edito
 If a submission loses its acknowledgement, the CLI checks whether the daemon received it. When a recovered draft included images, the notice prompts you to reopen the session with the original `@file` arguments to attach the image data again.
 
 - `vela daemon start`: ensures the daemon is running and prints its PID and socket path.
-- `vela daemon status`: prints whether the daemon is running, its PID, app version, and socket path. If the socket is unreachable and ownership records indicate a live service or cannot be verified, the command exits 1. Check `VELA_DIR` and use the same `VELA_DAEMON_SOCKET` as the service.
+- `vela daemon status`: shows the command source, owner, installed and running core versions, PID, and socket path. If the socket is unreachable and ownership records indicate a live service or cannot be verified, the command exits 1. Check `VELA_DIR` and use the same `VELA_DAEMON_SOCKET` as the service.
+- `vela daemon transfer --confirm`: switches to the installation running this command. This starts a stopped service to verify the new owner. For a running service, Vela waits for idle, checks that the previous process exited, then verifies the replacement before recording it.
 - `vela daemon stop`: stops the daemon cleanly and reaps any active background jobs.
 - `vela daemon run`: runs the daemon in the foreground (used by auto-launch and systemd units).
 - `vela serve` and `--mode rpc` were retired in v0.9 and exit with code 2 (`connectRuntime()` from `@glows777/vela` replaces `--mode rpc`).
+
+The first successful launch from a global npm or Bun installation or packaged Desktop selects the installation for that directory. Source checkouts, temporary runs, translocated apps and SDK consumers do not claim it. Vela stores the binding and last socket under `~/.local/state/vela/installations`, independently of the live process lock. A later cold start verifies the original installation and reuses its socket unless you specify another endpoint.
+
+If the installation moved or its files changed, inspect `vela daemon status`. Restore the original installation or run `vela daemon transfer --confirm` from the verified replacement with the same `VELA_DIR`. Vela publishes the replacement only after startup succeeds. For an externally managed service, use the original service manager instead. Keep the private registry and its key together when backing up this account.
 
 ### Print mode
 
