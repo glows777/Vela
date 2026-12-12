@@ -2,6 +2,7 @@ import type { Session } from '../../shared/bridge.ts'
 import type { SessionBranchInfo } from '../../shared/session-branching.ts'
 import {
   discardComposerDraft,
+  hasComposerDraft,
   seedComposerDraft,
 } from '../components/composer-drafts.ts'
 import { errorMessage } from '../errors.ts'
@@ -21,6 +22,14 @@ const pendingEdits = new Map<string, Promise<void>>()
 const remembered = new Map<string, Map<string, string>>()
 const MAX_REMEMBERED_SESSIONS = 12
 const MAX_REMEMBERED_TIPS = 256
+
+export function hasSessionDraft(sessionId: string) {
+  return (
+    hasComposerDraft(`session:${sessionId}`) ||
+    edits.has(sessionId) ||
+    pendingEdits.has(sessionId)
+  )
+}
 
 export function branchEditFor(sessionId: string): BranchEdit | undefined {
   return edits.get(sessionId)

@@ -4,6 +4,7 @@ import { attachmentDrafts, drafts } from './components/composer-drafts.ts'
 import type { View } from './frame/app-navigation.ts'
 import type { Panel } from './panel.ts'
 import { branchEdits } from './session/branch-drafts.ts'
+import { loadProject, loadQuickChats } from './store.ts'
 import { vela } from './vela.ts'
 
 export type Resume = { view: View; panel: Panel; homePick?: string }
@@ -70,4 +71,13 @@ export function useUpdateSnapshot(
       off()
     }
   }, [view, panel, fullViewSessionId])
+}
+
+export function useUpdateRecovery(resume: Resume | undefined, ready: boolean) {
+  useEffect(() => {
+    if (!ready) return
+    void vela.update('ready')
+    if (resume?.view.name === 'project') void loadProject(resume.view.projectId)
+    if (resume?.view.name === 'quick') void loadQuickChats()
+  }, [resume, ready])
 }

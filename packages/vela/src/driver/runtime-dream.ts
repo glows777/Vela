@@ -42,7 +42,7 @@ export function recordRuntimeDreamTurn(options: {
 export function scheduleRuntimeAutoDream(options: {
   db: VelaDatabase
   activeDreams: Map<string, MemoryDream>
-  pendingDreamTasks: Set<Promise<void>>
+  pendingBackgroundTasks: Set<Promise<void>>
   localStore: MemoryStore
   projectId: string | null
   sessionId: string
@@ -88,7 +88,7 @@ export function scheduleRuntimeAutoDream(options: {
     })
     .then(() => undefined)
     .finally(() => {
-      options.pendingDreamTasks.delete(task)
+      options.pendingBackgroundTasks.delete(task)
     })
-  options.pendingDreamTasks.add(task)
+  options.pendingBackgroundTasks.add(task)
 }

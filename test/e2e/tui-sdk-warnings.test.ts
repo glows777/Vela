@@ -109,7 +109,11 @@ test('the same warning is shown once per interactive session', async () => {
   await tui.until(() => t.eventsOf('run_finished').length === 1)
   tui.submit('Second')
   await tui.until(() => t.eventsOf('run_finished').length === 2)
-  expect(f.requests).toHaveLength(2)
+  await t.runtime.waitForIdle()
+  expect(f.requests.filter((request) => request.stream)).toHaveLength(2)
+  const titles = f.requests.filter((request) => !request.stream)
+  expect(titles).toHaveLength(1)
+  expect(titles[0]?.tools).toBeUndefined()
   expect(tui.screen().match(/AI SDK Warning/g)?.length).toBe(1)
 })
 

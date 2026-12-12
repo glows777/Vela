@@ -78,6 +78,7 @@ const api: DesktopBridge = {
       return undefined
     }
   },
+  workspaceActivity: (input) => ask({ method: 'workspaceActivity', input }),
   searchMessages: (input) => ask({ method: 'searchMessages', input }),
   openMessage: (input) => ask({ method: 'openMessage', input }),
   messages: (input) => ask({ method: 'messages', input }),

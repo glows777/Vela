@@ -390,6 +390,7 @@ export class CliSessionClient {
       }
     }
     const res = await runtime.prompt(this.id, {
+      autoTitle: true,
       text,
       dedupeKey,
       ...(attachments.length > 0 ? { attachments } : {}),

@@ -105,7 +105,7 @@ vela daemon status                           # inspect daemon PID & socket path
 
 Local CLI sessions connect over `<VELA_DIR>/vela-ipc.sock` to a resident single-writer daemon (`vela.db` is opened only in that process, auto-started on demand).
 
-The CLI, Desktop and SDK reuse a compatible protocol v10 daemon across app versions, including at the previous default socket. `vela daemon start` reports the running instance. Check its version and actual socket with `vela daemon status`. A protocol mismatch or failed identity check leaves it running. Check `VELA_DIR` and any `VELA_DAEMON_SOCKET` override, then use a compatible client. See [upgrading a shared daemon](upgrading.md#upgrading-a-shared-daemon) before mixing releases or switching the service.
+The CLI, Desktop and SDK reuse a compatible protocol v11 daemon across app versions, including at the previous default socket. `vela daemon start` reports the running instance. Check its version and actual socket with `vela daemon status`. A protocol mismatch or failed identity check leaves it running. Check `VELA_DIR` and any `VELA_DAEMON_SOCKET` override, then use a compatible client. See [upgrading a shared daemon](upgrading.md#upgrading-a-shared-daemon) before mixing releases or switching the service.
 
 If the connection drops, the interactive CLI keeps the current session and editor draft open and briefly retries the existing socket. Once the daemon returns, missed replies appear in the transcript and you can submit again. If the daemon stays offline, use `/reconnect` to start it from the same window. With a draft in the editor, add `/reconnect` on a separate last line and press Enter to keep the draft. If the protocol changed, reopen the saved session with `vela --session <id>` using a compatible CLI.
 
@@ -143,6 +143,8 @@ Print mode has no UI: confirmation dialogs from extensions answer "no" and recor
 Each launch starts a new session with an id like `20261008-081430-df22` (local date, time and four random characters). CLI sessions are persisted in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), with long tool outputs spilled under the [project data directory](settings.md#data-directory).
 
 New CLI conversations belong to the working directory. Add that folder as a Workspace in Desktop to see its conversations. A Project opened in the same folder keeps its own threads. `--resume` and `--continue` select standalone sessions in the current folder. Opening an existing session by ID preserves its ownership.
+
+For a new saved standalone conversation, the first prompt provides an immediate title. Runs with `--no-session` skip automatic titles and their extra model request. After the first successful reply a configured native Vela model can refine the title in one background request. The request uses a bounded excerpt of the first exchange. A manual name takes precedence. Automatic naming keeps the conversation in its original position for `--continue`. External engines and offline replay keep the first title.
 
 On upgrade, conversations from legacy implicit CLI projects move to their Workspace with the same IDs and history. Sessions already owned by an explicit Project stay there. Workspace conversations use standalone session memory. Existing project memory files stay in their original directory.
 

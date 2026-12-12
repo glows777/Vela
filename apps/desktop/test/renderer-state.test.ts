@@ -14,7 +14,7 @@ import type {
   SettingsState,
 } from '../src/shared/bridge.ts'
 import type { SessionBranchInfo } from '../src/shared/session-branching.ts'
-import { installUpdateSettings, installUpdates } from './renderer-updates.ts'
+import { installUpdates, registerUpdateTests } from './renderer-updates.ts'
 
 let scratch: string
 let app: ElectronApplication
@@ -117,6 +117,7 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
           (_, i): Session => ({
             channel: 'local',
             sessionId: `session-${i}`,
+            source: i % 2 ? 'CLI' : 'Desktop',
             chatId: null,
             chatKind: 'quick',
             projectId: null,
@@ -127,6 +128,29 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
             updatedAt: '2026-01-01T00:00:00Z',
           }),
         ),
+      workspaceActivity: async ({ query }) =>
+        Array.from({ length: 54 }, (_, i) => ({
+          sessionId: `session-${i}`,
+          messageId: `message-${i}`,
+          createdAt: new Date().toISOString(),
+          preview: i === 53 ? 'Hidden phrase' : 'Another message',
+        })).filter((row) =>
+          row.preview.toLowerCase().includes(query.toLowerCase()),
+        ),
+      openMessage: async ({ sessionId, messageId }) => ({
+        session: (await bridge.sessions!('local')).find(
+          (s) => s.sessionId === sessionId,
+        )!,
+        messages: [
+          {
+            id: messageId,
+            sessionId,
+            role: 'user',
+            text: 'Hidden phrase',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }),
       onEvent: () => () => {},
     }
     window.vela = { ...window.vela, ...bridge }
@@ -137,8 +161,18 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   const sidebar = page.getByLabel('Sidebar')
   const project = sidebar.getByRole('button', { name: 'Gamma Local' })
   const sessions = sidebar.getByRole('region', { name: 'Sessions' })
-  const last = sessions.getByRole('button', { name: 'Session 54' })
-  await last.waitFor()
+  const rendered = sessions.getByRole('button', { name: /^Session \d+$/ })
+  await rendered.first().waitFor()
+  expect(await rendered.count()).toBe(5)
+  for (const n of [10, 15, 20]) {
+    await sessions.getByRole('button', { name: 'Show more' }).click()
+    await rendered.nth(n - 1).waitFor()
+    expect(await rendered.count()).toBe(n)
+  }
+  expect(
+    await sessions.getByRole('button', { name: 'Show more' }).count(),
+  ).toBe(0)
+  const last = sessions.getByRole('button', { name: 'Session 20', exact: true })
   const bottom = await project.evaluate(
     (row) => row.getBoundingClientRect().bottom,
   )
@@ -147,6 +181,36 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
   await project.click({ trial: true })
   await last.click({ trial: true })
   await sidebar.getByRole('button', { name: 'Settings' }).click({ trial: true })
+  const dialog = page.getByRole('dialog')
+  const results = dialog.getByRole('listbox', { name: 'Session results' })
+  await sessions.getByRole('button', { name: 'View all', exact: true }).click()
+  await results.getByRole('option').last().waitFor()
+  expect(await results.getByRole('option').count()).toBe(54)
+  await page.keyboard.press('Escape')
+  await sessions.getByRole('button', { name: 'Show less' }).click()
+  await sessions.getByRole('button', { name: /View all 54/ }).click()
+  await dialog.getByText('Calendar', { exact: true }).click()
+  const today = dialog.locator('[aria-current=date]')
+  await dialog.locator('[aria-current=date][title$="54 sessions"]').waitFor()
+  expect(await today.locator('i').count()).toBe(3)
+  await today.click()
+  await dialog.getByRole('combobox', { name: 'Session source' }).click()
+  await dialog.getByRole('option', { name: 'CLI', exact: true }).click()
+  expect(await results.getByRole('option').count()).toBe(27)
+  const search = dialog.getByLabel('Search titles and messages')
+  await search.fill('hidden phrase')
+  await dialog.locator('[aria-current=date][title$="1 session"]').waitFor()
+  expect(await today.locator('i').count()).toBe(1)
+  await search.press('Enter')
+  await page.locator('[data-message-id="message-53"]').waitFor()
+  const selected = sessions.getByRole('button', { name: /Session 54/ })
+  await selected.click({ trial: true })
+  expect(await selected.getAttribute('aria-current')).toBe('page')
+  // History restores across reloads. Return to Home before the next renderer fixture.
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Engine and model', exact: true })
+    .waitFor()
 }, 20_000)
 
 test('saving a model in Settings updates the engine picker on its next open', async () => {
@@ -700,92 +764,17 @@ test('resolving waits for pending navigation and reopening keeps the original br
   ).toBe(0)
 }, 20_000)
 
-test('saved settings allow one update and an unsaved Memory edit during the idle wait blocks restart', async () => {
-  const script = await page.addInitScript(
-    installUpdateSettings,
-    initialSettings,
+registerUpdateTests(
+  () => page,
+  () => pathToFileURL(join(scratch, 'index.html')).href,
+  initialSettings,
+  openRenderer,
+  openFixtureThread,
+)
+
+test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
+  const { verifyWorkspaceDrafts } = await import(
+    './workspace-history-renderer.ts'
   )
-  await openRenderer()
-  await script.dispose()
-  const sidebar = page.getByLabel('Sidebar')
-  await sidebar.getByRole('button', { name: 'Settings', exact: true }).click()
-  await page
-    .getByLabel('Settings sections')
-    .getByRole('button', { name: 'Lark' })
-    .click()
-  await page.getByLabel('App ID', { exact: true }).fill('test-app')
-  await page.getByLabel('App secret', { exact: true }).fill('fixture-only')
-  await button('Save credentials').click()
-  await page.getByText('Saved', { exact: true }).waitFor()
-  await page.evaluate(() => window.vela.update('check'))
-  await button('Update and restart when idle').click()
-  await page.getByText('Waiting for a background job.').waitFor()
-  expect(await page.evaluate(() => window.updateFixture.installs)).toBe(1)
-  await page.keyboard.press('Escape')
-  await page.getByRole('dialog').waitFor({ state: 'hidden' })
-  expect(await page.evaluate(() => window.updateFixture.snapshot())).toBe(true)
-  expect(await page.evaluate(() => document.body.inert)).toBe(true)
-  await page.evaluate(() => window.updateFixture.finish('failed'))
-  await page.waitForFunction(() => !document.body.inert)
-  await page.evaluate(() => window.vela.update('check'))
-  await button('Update and restart when idle').click()
-  await page.getByText('Waiting for a background job.').waitFor()
-  await page.keyboard.press('Escape')
-  await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
-  await button('New note').click()
-  const note = page.getByLabel('Note content')
-  await note.fill('Keep this note')
-  expect(await page.evaluate(() => window.updateFixture.snapshot())).toBe(false)
-  await page
-    .getByText('Save or close open editors before restarting.')
-    .waitFor()
-  await page.keyboard.press('Escape')
-  expect(await note.inputValue()).toBe('Keep this note')
-  expect(await note.isEditable()).toBe(true)
-}, 20_000)
-
-test('unsaved Instructions block confirmation and a saved editor permits restart', async () => {
-  await openFixtureThread()
-  await button('Project Settings').click()
-  await button('Instructions').click()
-  const editor = page.getByLabel('Project AGENTS.md instructions')
-  await editor.fill('Project instructions')
-  await page.evaluate(() => window.vela.update('check'))
-  await button('Update and restart when idle').click()
-  await page.getByText('Save or close open editors before updating.').waitFor()
-  expect(await page.evaluate(() => window.updateFixture.installs)).toBe(0)
-  await page.keyboard.press('Escape')
-  await editor.press('ControlOrMeta+s')
-  await page.getByText(/✓ Saved/).waitFor()
-  await page.evaluate(() => window.vela.update('check'))
-  await button('Update and restart when idle').click()
-  await page.getByText('Waiting for a background job.').waitFor()
-  await page.keyboard.press('Escape')
-  await editor.fill('Edited while waiting')
-  expect(await page.evaluate(() => window.updateFixture.snapshot())).toBe(false)
-  expect(await editor.inputValue()).toBe('Edited while waiting')
-}, 20_000)
-
-test('a broken restart snapshot does not print draft contents or report readiness', async () => {
-  const script = await page.addInitScript(() => {
-    window.vela = {
-      ...window.vela,
-      restoreUpdate: async () => '{invalid: "private-fixture-marker"}',
-    }
-  })
-  let exposed = false
-  const observe = (message: { text(): string }) => {
-    if (message.text().includes('private-fixture-marker')) exposed = true
-  }
-  page.on('console', observe)
-  try {
-    await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
-    await page.getByText(/Unable to restore Desktop drafts/).waitFor()
-    expect(await page.getByText(/private-fixture-marker/).count()).toBe(0)
-    expect(exposed).toBe(false)
-    expect(await page.evaluate(() => window.updateFixture.ready)).toBe(false)
-  } finally {
-    page.off('console', observe)
-    await script.dispose()
-  }
-}, 20_000)
+  await verifyWorkspaceDrafts(page, initialSettings, openRenderer)
+}, 30000)
