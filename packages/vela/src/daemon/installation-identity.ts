@@ -7,6 +7,7 @@ import {
   isTransientDesktop,
   resolveDesktopInstallation,
 } from '../shared/desktop-installation.ts'
+import { entryEnvironment } from '../shared/environment.ts'
 
 export interface Installation {
   id: string
@@ -122,6 +123,7 @@ export function inspectInstallation({
 export function currentInstallation(
   purpose: 'attribution' | 'launch' = 'attribution',
 ): Installation | undefined {
+  if (entryEnvironment && entryEnvironment.name !== 'Vela') return
   const module = fileURLToPath(import.meta.url)
   const desktop = currentDesktopInstallation()
   if (desktop) {

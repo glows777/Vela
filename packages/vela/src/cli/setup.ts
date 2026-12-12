@@ -199,7 +199,7 @@ Environment variables:
   ANTHROPIC_API_KEY             API key for the built-in anthropic provider
   OPENROUTER_API_KEY            API key for the built-in openrouter provider
   DEEPSEEK_API_KEY              API key for the built-in deepseek provider
-  VELA_DIR                      User directory (default: ~/.vela)
+  VELA_DIR                      User directory (release: ~/.vela, source: ~/.vela-dev/<checkout-id>)
   VELA_MODEL                    mock: offline demo model; faux:<scenario.json>: replay a recorded scenario
   VELA_RECORD                   Record this run as a faux scenario at the given path
   VELA_OFFLINE                  1: skip update checks and ripgrep / fd downloads

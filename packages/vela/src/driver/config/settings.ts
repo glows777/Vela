@@ -15,6 +15,7 @@ import { fileCredentialStore } from '../../providers/auth/store.ts'
 import type { CredentialStore } from '../../providers/auth/types.ts'
 import type { ProviderDefinition } from '../../providers/models/index.ts'
 import { loadModels } from '../../providers/models-config.ts'
+import { isReleaseProject } from '../../shared/environment.ts'
 import {
   type ContextFile,
   loadAgentContextFile,
@@ -113,7 +114,8 @@ export function projectTrustRequired(
   extensionConfigs: readonly ExtensionConfigDefinition[] = [],
 ): boolean {
   const projectDir = join(resolve(cwd), '.vela')
-  if (agentDir && resolve(agentDir) === projectDir) return false
+  if (isReleaseProject(cwd) || (agentDir && resolve(agentDir) === projectDir))
+    return false
   const userAgentsSkills = join(resolve(homeDir), '.agents', 'skills')
   return (
     [
@@ -140,7 +142,10 @@ export function loadConfig(options: LoadConfigOptions = {}): VelaConfig {
   const agentDir = resolve(options.agentDir ?? defaultAgentDir(env))
   // Run from the home directory, the project dir is ~/.vela: read it once, as user config
   const projectDir = join(cwd, '.vela')
-  const trusted = options.trusted === true && projectDir !== agentDir
+  const trusted =
+    options.trusted === true &&
+    projectDir !== agentDir &&
+    !isReleaseProject(cwd)
 
   const userFile = join(agentDir, 'config.json')
   assertNoLegacyConfigFiles(agentDir)

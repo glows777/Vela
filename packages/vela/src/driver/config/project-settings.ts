@@ -6,6 +6,7 @@ import {
   stripProjectPrivilegedKeys,
   type VelaSettings,
 } from '../../config/index.ts'
+import { isReleaseProject } from '../../shared/environment.ts'
 import type { ExecutionEnv, FileError, Result } from '../execution/types.ts'
 
 interface ProjectSettingsOptions {
@@ -42,7 +43,10 @@ export async function loadProjectSettings(
   const join = async (...parts: string[]) =>
     value(await environment.joinPath(parts, signal))
   const projectDir = await join(options.cwd, '.vela')
-  if (environment.id === 'node:local' && projectDir === options.agentDir)
+  if (
+    environment.id === 'node:local' &&
+    (projectDir === options.agentDir || isReleaseProject(options.cwd))
+  )
     return empty
   const file = await join(projectDir, 'config.json')
   const content = await environment.readTextFile(file, signal)

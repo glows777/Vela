@@ -302,9 +302,18 @@ test('protocol mismatch leaves the daemon running until explicit stop, then cold
 
   // Spawn 3 concurrent connect/ensure calls expecting a fresh daemon with real appVersion
   const [h1, h2, h3] = await Promise.all([
-    ensureDaemonRunning({ agentDir }),
-    ensureDaemonRunning({ agentDir }),
-    ensureDaemonRunning({ agentDir }),
+    ensureDaemonRunning({
+      agentDir,
+      hostEnv: { HOME: agentDir, VELA_TEST_ROOT: agentDir },
+    }),
+    ensureDaemonRunning({
+      agentDir,
+      hostEnv: { HOME: agentDir, VELA_TEST_ROOT: agentDir },
+    }),
+    ensureDaemonRunning({
+      agentDir,
+      hostEnv: { HOME: agentDir, VELA_TEST_ROOT: agentDir },
+    }),
   ])
   expect(h1.protocolVersion).toBe(DAEMON_PROTOCOL_VERSION)
   expect(h1.agentDir).toBe(oldHandle.hello.agentDir)
@@ -464,11 +473,15 @@ test('protocol NDJSON parser decodes split multi-byte UTF-8 and rejects oversize
 })
 
 test('VELA_DAEMON_SOCKET is honored consistently and cold start isolates caller env', async () => {
-  const agentDir = makeShortTempDir('vd-env-')
-  const sockDir = makeShortTempDir('vd-sockdir-')
+  const root = makeShortTempDir('vd-env-')
+  const agentDir = join(root, 'data')
+  const sockDir = join(root, 'endpoints')
   const customSock = join(sockDir, 'custom.sock')
   const hostEnv = {
     ...process.env,
+    HOME: root,
+    VELA_DIR: agentDir,
+    VELA_TEST_ROOT: root,
     VELA_DAEMON_SOCKET: customSock,
     OPENAI_API_BASE_URL: 'http://127.0.0.1:9999/v1',
     OPENAI_API_KEY: 'caller-1-secret',

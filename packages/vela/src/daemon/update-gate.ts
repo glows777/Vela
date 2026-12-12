@@ -120,6 +120,20 @@ export function updateGate(opts: {
       watch.unref()
       return { ...state, prepared: true, channels, webhooks }
     },
+    'dev.refresh': ({ instance }) => {
+      if (
+        hello.environment !== 'Vela Dev' ||
+        instance !== instanceId ||
+        prepared ||
+        stopping
+      )
+        throw Error('Cannot refresh this service. Check vela daemon status.')
+      const { busy } = inspect()
+      if (busy) return { busy }
+      control.admission.pauseForUpdate()
+      prepared = instance
+      return stop()
+    },
     'update.stop': ({ id, instance }) => {
       if (
         !prepared ||
@@ -130,21 +144,25 @@ export function updateGate(opts: {
         throw Error('Update admission expired')
       const { busy } = inspect()
       if (busy) return { stopping: false, busy }
-      stopping = true
-      clearInterval(watch)
-      // Seal transport intake before yielding. Its pending queue is empty.
-      const shutdown = larkHost?.stop()
-      setImmediate(
-        () =>
-          void Promise.resolve(shutdown)
-            .then(opts.close)
-            .catch((error) =>
-              logger.error(`[daemon] Update shutdown failed: ${error}`),
-            ),
-      )
-      return { stopping: true }
+      return stop()
     },
   }
+  function stop() {
+    stopping = true
+    clearInterval(watch)
+    // Seal transport intake before yielding. Its pending queue is empty.
+    const shutdown = larkHost?.stop()
+    setImmediate(
+      () =>
+        void Promise.resolve(shutdown)
+          .then(opts.close)
+          .catch((error) =>
+            logger.error(`[daemon] Update shutdown failed: ${error}`),
+          ),
+    )
+    return { stopping: true }
+  }
+
   return {
     markStarted: () => {
       started = true

@@ -8,6 +8,7 @@ import {
   type VelaSettings,
 } from './driver/index.ts'
 import { type McpServersFile, mcpConfig } from './mcp/index.ts'
+import { isReleaseProject } from './shared/environment.ts'
 
 export type {
   ExtensionEntry,
@@ -33,7 +34,10 @@ export function loadConfig(options: LoadConfigOptions = {}): VelaConfig {
       cwd: core.cwd,
       agentDir: core.agentDir,
       projectDir,
-      trusted: options.trusted === true && projectDir !== core.agentDir,
+      trusted:
+        options.trusted === true &&
+        projectDir !== core.agentDir &&
+        !isReleaseProject(core.cwd),
       env: options.env ?? {},
     },
   )

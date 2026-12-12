@@ -8,8 +8,15 @@ import {
   openSync,
   rmSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { canonicalLocalPath } from '../db/trust.ts'
+import {
+  assertPrivateFile,
+  entryEnvironment,
+  inside,
+  physical,
+} from '../shared/environment.ts'
 
 export interface DaemonPaths {
   agentDir: string
@@ -155,6 +162,28 @@ export function resolveDaemonPaths(
   const dir = canonicalLocalPath(agentDir)
   const rawOverride = socketPathOverride ?? hostEnv?.VELA_DAEMON_SOCKET
   const socketPath = rawOverride || defaultSocketPath(dir, 'vela-ipc')
+  const entry = entryEnvironment
+  if (entry && entry.name !== 'Vela') {
+    const expected = defaultSocketPath(dir, 'vela-ipc')
+    const parent =
+      socketPath !== expected ? physical(dirname(socketPath)) : undefined
+    if (
+      entry.agentDir !== dir ||
+      (parent &&
+        (entry.name === 'Vela Dev' ||
+          !inside(entry.root, parent) ||
+          inside(physical(join(homedir(), '.vela')), parent) ||
+          inside(physical(join(homedir(), '.vela-dev')), parent) ||
+          !socketPath.endsWith('.sock'))) ||
+      (socketPathOverride &&
+        hostEnv?.VELA_DAEMON_SOCKET &&
+        hostEnv.VELA_DAEMON_SOCKET !== socketPath)
+    )
+      throw Error(
+        `${entry.name} requires its own daemon endpoint at ${expected}. Clear VELA_DAEMON_SOCKET and --socket.`,
+      )
+    if (process.platform !== 'win32') assertPrivateFile(socketPath)
+  }
   assertSocketByteLimit(socketPath)
   return {
     agentDir: dir,

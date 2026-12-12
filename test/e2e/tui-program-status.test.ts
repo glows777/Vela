@@ -43,7 +43,7 @@ beforeEach(() => {
 afterEach(async () => {
   try {
     await Promise.all(closePanes.splice(0).map((close) => close()))
-    await stopDaemon({ agentDir: join(sandbox.path, '.vela'), hostEnv: {} })
+    await stopDaemon({ agentDir: join(sandbox.path, 'data'), hostEnv: {} })
   } finally {
     sandbox.cleanup()
   }
@@ -65,7 +65,8 @@ function launch(args: string[], model = 'mock', preload?: string) {
       env: {
         PATH: process.env.PATH,
         HOME: sandbox.path,
-        VELA_DIR: join(sandbox.path, '.vela'),
+        VELA_TEST_ROOT: sandbox.path,
+        VELA_DIR: join(sandbox.path, 'data'),
         VELA_MODEL: model,
         VELA_OFFLINE: '1',
         TERM: 'xterm-256color',
@@ -148,7 +149,7 @@ async function startBashFixture() {
     ],
   })
   const daemon = await startDaemonServer({
-    agentDir: join(sandbox.path, '.vela'),
+    agentDir: join(sandbox.path, 'data'),
     hostEnv: { PATH: process.env.PATH },
     registerSignalHandlers: false,
     defaultModel: model,
@@ -166,7 +167,7 @@ async function openPane(id: string, model = '', preload?: string) {
 }
 
 function configureNativeDriver(driver: string) {
-  const agentDir = join(sandbox.path, '.vela')
+  const agentDir = join(sandbox.path, 'data')
   const ledger = join(sandbox.path, 'peer.jsonl')
   mkdirSync(agentDir, { recursive: true })
   writeFileSync(
@@ -314,7 +315,7 @@ test.skipIf(process.platform === 'win32')(
   'each pane reports its displayed session, including a resumed wait and its outcome',
   async () => {
     const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
       registerSignalHandlers: false,
       defaultModel: createFauxModel({
@@ -401,7 +402,7 @@ test.skipIf(process.platform === 'win32')(
   'a restarted daemon restores the same TUI, its draft and its model override',
   async () => {
     const options = {
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: { PATH: process.env.PATH },
       registerSignalHandlers: false,
     }
@@ -451,7 +452,7 @@ test.skipIf(process.platform === 'win32')(
   async () => {
     const id = 'active-reconnect'
     const options = {
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: {},
       registerSignalHandlers: false,
       defaultModel: createFauxModel({
@@ -511,7 +512,7 @@ for (const scenario of ['unaccepted', 'accepted', 'unaccepted attachment']) {
     `lost submit reply: ${scenario}`,
     async () => {
       const options = {
-        agentDir: join(sandbox.path, '.vela'),
+        agentDir: join(sandbox.path, 'data'),
         hostEnv: {},
         registerSignalHandlers: false,
         defaultModel: createFauxModel({
@@ -599,7 +600,7 @@ test.skipIf(process.platform === 'win32')(
   'an incompatible daemon survives automatic and manual reconnect',
   async () => {
     const options = {
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: {},
       registerSignalHandlers: false,
     }
@@ -629,7 +630,7 @@ test.skipIf(process.platform === 'win32')(
   'daemon disconnect reports error and permits the /quit already in the editor',
   async () => {
     const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
       registerSignalHandlers: false,
       defaultModel: createFauxModel({
@@ -683,7 +684,7 @@ test.skipIf(process.platform === 'win32')(
       ],
     })
     const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
       registerSignalHandlers: false,
       defaultModel: model,
@@ -764,7 +765,7 @@ test.skipIf(process.platform === 'win32')(
 test.skipIf(process.platform === 'win32')(
   'a resumed CLI menu and another daemon client racing to answer produce one continuation',
   async () => {
-    const agentDir = join(sandbox.path, '.vela')
+    const agentDir = join(sandbox.path, 'data')
     const model = createFauxModel({
       responses: [
         fauxToolCall('wait_for_input', {
@@ -854,7 +855,7 @@ test.skipIf(process.platform === 'win32').each(['kept', 'erased'] as const)(
       return stream(request)
     }
     const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: {},
       defaultModel: model,
       registerSignalHandlers: false,
@@ -912,7 +913,7 @@ test
       ],
     })
     const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, '.vela'),
+      agentDir: join(sandbox.path, 'data'),
       hostEnv: {},
       defaultModel: model,
       registerSignalHandlers: false,

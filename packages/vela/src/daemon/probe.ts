@@ -1,5 +1,6 @@
 import { existsSync, fstatSync, readFileSync, readSync } from 'node:fs'
 import { createConnection } from 'node:net'
+import { entryEnvironment } from '../shared/environment.ts'
 import { readOwnerRecord } from './owner-lock.ts'
 import {
   assertSocketOwnership,
@@ -206,6 +207,20 @@ export function verifyDaemonIdentity(
       `Socket ${socketPath} belongs to ${hello?.agentDir ?? 'an unknown directory'}, expected ${agentDir}. Check VELA_DIR and VELA_DAEMON_SOCKET.`,
     )
   }
+  const expected = entryEnvironment?.name
+  if (
+    expected &&
+    (hello.environment
+      ? hello.environment !== expected
+      : expected === 'Vela Dev')
+  )
+    throw Error(
+      'Cannot verify ' +
+        expected +
+        ' daemon at ' +
+        socketPath +
+        '. Check VELA_DIR.',
+    )
   const owner = readOwnerRecord(daemonOwnerLockPath(agentDir))
   if (
     hello.socketPath !== socketPath ||
@@ -248,7 +263,7 @@ export function verifyDaemonVersion(
 
 function* candidateSockets(paths: DaemonPaths, hasExplicitSocket: boolean) {
   yield paths.socketPath
-  if (hasExplicitSocket) return
+  if (hasExplicitSocket || entryEnvironment?.name === 'Vela Dev') return
   yield defaultSocketPath(paths.agentDir, 'vela')
   const legacy = legacyFallbackSocketPath(paths.agentDir)
   if (!legacy) return

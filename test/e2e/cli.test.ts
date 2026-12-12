@@ -504,6 +504,7 @@ async function cli(
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
     HOME: agentDir,
+    VELA_TEST_ROOT: agentDir,
     VELA_DIR: agentDir,
     VELA_MODEL: options.model,
     ...options.env,
@@ -2031,6 +2032,7 @@ test.concurrent.if(hasScript)(
         env: {
           PATH: process.env.PATH ?? '',
           HOME: home.path,
+          VELA_TEST_ROOT: home.path,
           VELA_DIR: home.path,
           VELA_MODEL: `faux:${scenario('hello')}`,
         },
@@ -2182,6 +2184,7 @@ test.concurrent('a reader that closes stdout early makes the CLI exit quietly', 
         env: {
           PATH: process.env.PATH ?? '',
           HOME: home.path,
+          VELA_TEST_ROOT: home.path,
           VELA_DIR: home.path,
           VELA_MODEL: `faux:${file}`,
         },
@@ -2250,6 +2253,7 @@ test.concurrent('-p: SIGTERM stops a running bash command with its process group
     env: {
       PATH: process.env.PATH ?? '',
       HOME: home.path,
+      VELA_TEST_ROOT: home.path,
       VELA_DIR: home.path,
       VELA_MODEL: `faux:${scenarioFile}`,
     },

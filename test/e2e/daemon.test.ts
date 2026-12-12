@@ -58,6 +58,7 @@ async function runCli(
       PATH: process.env.PATH ?? '',
       HOME: options.agentDir,
       VELA_DIR: options.agentDir,
+      ...(!options.env?.HOME ? { VELA_TEST_ROOT: options.agentDir } : {}),
       ...options.env,
     },
     stdout: 'pipe',
@@ -271,7 +272,7 @@ function backups(agentDir: string): string[] {
   return readdirSync(agentDir).filter((file) => file.startsWith('vela.db.bak-'))
 }
 
-test('vela daemon start from source stops before upgrading the default release database', async () => {
+test('source startup isolates the release database and refuses explicit migration', async () => {
   const home = makeShortDir()
   const agentDir = join(home, '.vela')
   mkdirSync(agentDir)
@@ -282,10 +283,22 @@ test('vela daemon start from source stops before upgrading the default release d
       agentDir,
       env: { HOME: home, VELA_DIR: '' },
     })
-    expect(started.code).toBe(1)
-    expect(started.stderr).toMatch(/source checkout/i)
-    expect(started.stderr).toContain(path)
-    expect(started.stderr).toContain('VELA_DIR')
+    expect(started.code, started.stderr).toBe(0)
+    const dev = join(
+      home,
+      '.vela-dev',
+      readdirSync(join(home, '.vela-dev'))[0]!,
+    )
+    trackedAgentDirs.add(dev)
+    expect(existsSync(join(dev, 'vela.db'))).toBe(true)
+    const refused = await runCli(['daemon', 'start'], {
+      agentDir,
+      env: { HOME: home },
+    })
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain('Vela Dev')
+    expect(refused.stderr).toContain(canonicalLocalPath(agentDir))
+    expect(refused.stderr).toContain('VELA_DIR')
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(1)
     expect(backups(agentDir)).toEqual([])
   } finally {

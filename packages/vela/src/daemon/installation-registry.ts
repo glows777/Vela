@@ -12,6 +12,7 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { entryEnvironment } from '../shared/environment.ts'
 import {
   currentInstallation,
   type Installation,
@@ -127,6 +128,7 @@ export function registeredService(
   agentDir: string,
   pending = false,
 ): ServiceRecord | undefined {
+  if (entryEnvironment && entryEnvironment.name !== 'Vela') return
   return readRecord(recordPath(agentDir, pending), pending)
 }
 

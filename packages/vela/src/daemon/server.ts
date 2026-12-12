@@ -14,6 +14,7 @@ import { defaultAgentDir } from '../driver/config/paths.ts'
 import type { LarkTransport } from '../lark/transport.ts'
 import { createRuntime, type LocalVelaRuntime } from '../runtime-sdk.ts'
 import type { DocsPaths } from '../shared/docs-paths.ts'
+import { entryEnvironment, recordEnvironment } from '../shared/environment.ts'
 import { silentLogger, type VelaLogger } from '../shared/logger.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
 import { registerBuiltinExtensionHostModules } from './extension-host.ts'
@@ -51,6 +52,8 @@ import {
   DaemonWebhooksHost,
   startDaemonConfigWatcher,
 } from './webhooks-host.ts'
+
+declare const __VELA_APP_VERSION__: string | undefined
 
 export { DaemonAlreadyRunningError }
 
@@ -127,6 +130,7 @@ export async function startDaemonServer(
   assertSocketOrMissing(paths.socketPath)
   if (activeDaemonOwner(paths))
     throw new DaemonAlreadyRunningError(paths.socketPath)
+  const isolated = entryEnvironment && entryEnvironment.name !== 'Vela'
   const instanceId = randomUUID()
   const ownerLockPath = daemonOwnerLockPath(paths.agentDir)
   const releaseOwner = acquireOwnerLock(
@@ -157,7 +161,8 @@ export async function startDaemonServer(
       removeStaleSocketFile(paths.socketPath)
     }
 
-    if (options.enableWebhooks !== false) {
+    recordEnvironment()
+    if (!isolated && options.enableWebhooks !== false) {
       webhooksHost = new DaemonWebhooksHost(
         (event, defaultTarget) =>
           runtime.ingestWebhookEvent(event, defaultTarget),
@@ -217,6 +222,12 @@ export async function startDaemonServer(
   const protocolVersion = options.protocolVersion ?? DAEMON_PROTOCOL_VERSION
   const appVersion = options.appVersion ?? getAppVersion()
   const hello: DaemonHello = {
+    environment: entryEnvironment?.name,
+    build:
+      entryEnvironment?.build ??
+      (typeof __VELA_APP_VERSION__ === 'string'
+        ? `Desktop ${__VELA_APP_VERSION__}`
+        : undefined),
     protocolVersion,
     appVersion,
     pid: process.pid,

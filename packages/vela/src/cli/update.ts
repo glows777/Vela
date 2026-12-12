@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { getAppVersion } from '../daemon/protocol.ts'
+import { entryEnvironment } from '../shared/environment.ts'
 import { errorMessage } from './error.ts'
 import {
   type UpdateBindings,
@@ -198,6 +199,14 @@ export async function runUpdateCommand(
     (offline() || process.env.VELA_SKIP_VERSION_CHECK || process.env.CI)
   )
     return 0
+  if (entryEnvironment && entryEnvironment.name !== 'Vela') {
+    if (!automatic)
+      ui.print(
+        entryEnvironment.name +
+          ' · Source build. Update and rebuild the checkout. Release updates are disabled.',
+      )
+    return checkOnly ? 0 : 1
+  }
   if (!api && !process.versions.electron && !path.includes('/node_modules/')) {
     if (!automatic) ui.print(`Vela ${getAppVersion()} · ${instructions(path)}`)
     return checkOnly ? 0 : 1

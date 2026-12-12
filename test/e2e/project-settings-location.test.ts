@@ -290,6 +290,7 @@ test('real CLI launched from A resumes B and uses B declared prompt and default 
         env: {
           PATH: process.env.PATH ?? '',
           HOME: home,
+          VELA_TEST_ROOT: home,
           VELA_DIR: home,
           VELA_MODEL: `faux:${join(home, 'scenario.json')}`,
         },

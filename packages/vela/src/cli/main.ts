@@ -14,10 +14,10 @@ import { installationStatus } from '../daemon/installation-registry.ts'
 import { resolveDaemonPaths } from '../daemon/paths.ts'
 import { STARTUP_FAILURE } from '../daemon/probe.ts'
 import { getAppVersion } from '../daemon/protocol.ts'
-import { defaultAgentDir } from '../driver/config/paths.ts'
 import { newSessionId, resolveModel } from '../driver/diagnostics.ts'
 import type { ImageContent } from '../driver/index.ts'
 import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
+import { isReleaseProject, selectEnvironment } from '../shared/environment.ts'
 import { formatContextFileList } from './context-display.ts'
 import { transferInstallation } from './daemon-transfer.ts'
 import { errorMessage } from './error.ts'
@@ -63,6 +63,17 @@ try {
   throw error
 }
 
+const env = process.env
+const environment = (() => {
+  try {
+    const selected = selectEnvironment(env, args.agentDir)
+    if (!args.update) resolveDaemonPaths(selected.agentDir, undefined, env)
+    return selected
+  } catch (error) {
+    console.error(errorMessage(error))
+    process.exit(1)
+  }
+})()
 if (args.update) {
   const { cliUpdate } = await import('./update.ts')
   process.exit(await cliUpdate(args.update === 'check'))
@@ -76,9 +87,8 @@ if (args.daemonHelp) {
   process.exit(0)
 }
 
-const env = process.env
 const cwd = process.cwd()
-const agentDir = resolve(args.agentDir ?? defaultAgentDir(env))
+const { agentDir } = environment
 registerBuiltinExtensionHostModules({ startDaemonServer })
 
 if (args.daemon) {
@@ -155,12 +165,13 @@ if (args.daemon) {
     },
   )
   await writeStdout(
-    `Command core: ${getAppVersion()}\n${installationStatus(status.agentDir)}`,
+    `Environment: ${environment.name}\nDirectory: ${status.agentDir}\nCommand core: ${getAppVersion()}\n${installationStatus(status.agentDir)}`,
   )
   if (status.running) {
     await writeStdout(
       `Vela daemon running (pid ${status.pid}, version ${status.appVersion}, socket ${status.socketPath})\n`,
     )
+    await writeStdout(`Service build: ${status.build ?? status.appVersion}\n`)
     if (status.channels?.length) {
       const summary = status.channels
         .map(
@@ -574,6 +585,7 @@ try {
         ? { modelEnv: transientEnv }
         : {}),
       projectSettingsPath:
+        !isReleaseProject(cwd) &&
         existsSync(projectConfigPath) &&
         resolve(projectConfigPath) !== resolve(join(agentDir, 'config.json'))
           ? projectConfigPath

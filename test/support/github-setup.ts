@@ -65,6 +65,7 @@ export function githubFixture(entry = setupEntry) {
   const settingsPath = join(agentDir, 'config.json')
   const env = {
     HOME: root,
+    VELA_TEST_ROOT: root,
     VELA_DIR: agentDir,
     VELA_OFFLINE: '1',
     PATH: bin,

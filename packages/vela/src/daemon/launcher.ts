@@ -16,6 +16,7 @@ import {
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultAgentDir } from '../driver/config/paths.ts'
+import { entryEnvironment } from '../shared/environment.ts'
 import {
   checkConstraints,
   installationCommand,
@@ -284,6 +285,28 @@ async function waitForDaemonExit(
     : 'timeout'
 }
 
+// An already connected client must never undo a newer client's refresh on reconnect.
+let connectedDev = false
+function staleDevBuild(hello: DaemonHello) {
+  const entry = entryEnvironment
+  if (entry?.name !== 'Vela Dev') return false
+  // The same core can be started from source, dist or Vite. Compare the
+  // additional bundle digest only when both peers have that artifact.
+  const [local, artifact] = entry.build!.split('/')
+  const [running, bundle] = (hello.build ?? '').split('/')
+  return local !== running || Boolean(artifact && bundle && artifact !== bundle)
+}
+
+export function verifyDevBuild(hello: DaemonHello) {
+  if (staleDevBuild(hello))
+    throw Error(
+      'Vela Dev service build changed to ' +
+        hello.build +
+        '. Reopen this client to use the current build.',
+    )
+  if (entryEnvironment?.name === 'Vela Dev') connectedDev = true
+}
+
 /** Reuse a compatible owner. Only an absent daemon permits a cold start. */
 export async function ensureDaemonRunning(
   options: DaemonLifecycleOptions = {},
@@ -314,7 +337,8 @@ export async function launchDaemon(
     return hello
   }
   const existing = await discover()
-  if (existing) return existing
+  if (existing && !staleDevBuild(existing)) return existing
+  if (existing && connectedDev) verifyDevBuild(existing)
 
   const release = await acquireLock(paths.lockPath, timeoutMs)
   let logFd: number | undefined
@@ -322,7 +346,37 @@ export async function launchDaemon(
     const ownerDeadline = Date.now() + timeoutMs
     for (;;) {
       const hello = await discover()
-      if (hello) return hello
+      if (hello) {
+        if (!staleDevBuild(hello)) return hello
+        if (connectedDev) verifyDevBuild(hello)
+        const { busy, stopping } = await rpcOnce<{
+          busy?: string
+          stopping?: boolean
+        }>(
+          hello.socketPath,
+          'dev.refresh',
+          { instance: hello.instanceId },
+          timeoutMs,
+        )
+        if (!stopping)
+          throw Error(
+            'Vela Dev build ' +
+              entryEnvironment?.build +
+              ' pending. Service ' +
+              hello.build +
+              ' has ' +
+              (busy ?? 'active work') +
+              '. Retry after it finishes.',
+          )
+        while (activeDaemonOwner(paths)?.instanceId === hello.instanceId) {
+          if (Date.now() >= ownerDeadline)
+            throw Error(
+              'Vela Dev is still shutting down. Retry after it exits.',
+            )
+          await sleep(50)
+        }
+        continue
+      }
       const owner = activeDaemonOwner(paths)
       if (!owner) break
       const record = readPidRecord(paths.pidPath)
@@ -332,7 +386,10 @@ export async function launchDaemon(
       ) {
         // A foreground server can finish binding between discovery and the owner read.
         const ready = await discover()
-        if (ready) return ready
+        if (ready) {
+          verifyDevBuild(ready)
+          return ready
+        }
         throw new Error(
           `Vela daemon owner (pid ${owner.pid}) is active, but socket ${paths.socketPath} is unavailable. Check VELA_DAEMON_SOCKET and ${paths.logPath}.`,
         )
@@ -404,6 +461,7 @@ export async function launchDaemon(
       if (spawnError) break
       const hello = await discover(deadline - Date.now())
       if (hello) {
+        verifyDevBuild(hello)
         if (!installation || hello.pid !== child.pid) return hello
         const record = registeredService(paths.agentDir, Boolean(replacement))
         if (
@@ -557,6 +615,8 @@ export async function getDaemonStatus(
       pid: hello.pid,
       protocolVersion: hello.protocolVersion,
       appVersion: hello.appVersion,
+      environment: hello.environment,
+      build: hello.build,
       startedAt: hello.startedAt,
       uptimeMs: Math.max(0, Date.now() - Date.parse(hello.startedAt)),
     }

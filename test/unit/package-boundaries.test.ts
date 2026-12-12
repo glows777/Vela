@@ -424,7 +424,8 @@ test('print mode with AGENTS.md does not load @earendil-works/pi-tui', async () 
       env: {
         PATH: process.env.PATH ?? '',
         HOME: home,
-        VELA_DIR: join(home, '.vela'),
+        VELA_DIR: join(home, 'data'),
+        VELA_TEST_ROOT: work,
         VELA_MODEL: `faux:${scenario}`,
         VELA_OFFLINE: '1',
       },
@@ -434,9 +435,7 @@ test('print mode with AGENTS.md does not load @earendil-works/pi-tui', async () 
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
-  ]).finally(() =>
-    stopDaemon({ agentDir: join(home, '.vela') }).catch(() => {}),
-  )
+  ]).finally(() => stopDaemon({ agentDir: join(home, 'data') }).catch(() => {}))
   expect(code, stderr).toBe(0)
   expect(stdout.trim().length).toBeGreaterThan(0)
   expect(stderr).not.toContain('pi-tui must not load')
