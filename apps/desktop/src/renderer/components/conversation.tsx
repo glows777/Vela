@@ -1,81 +1,112 @@
 import { ArrowDown } from 'lucide-react'
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { Component, createRef, type ReactNode, type UIEvent } from 'react'
 import styles from './conversation.module.css'
 
 /** Where each conversation was left, so switching projects or sessions keeps its place. */
 const places = new Map<string, number>()
+const followDistance = 48
+const jumpDistance = 160
 
-/**
- * The scrolling conversation column. A conversation opens where it was left, or at
- * its newest turn; new turns follow only when the reader is at the bottom.
- */
-export function Conversation({
-  label,
-  place,
-  centered = false,
-  children,
-}: {
+type ConversationProps = {
   label: string
   place: string
   /** Centers messages in a 720px reading column while keeping the scrollbar at the pane edge. */
   centered?: boolean
   children: ReactNode
-}) {
-  const box = useRef<HTMLElement>(null)
-  const pinned = useRef(true)
-  const [showJump, setShowJump] = useState(false)
+}
 
-  useLayoutEffect(() => {
-    const node = box.current
+type ConversationState = { showJump: boolean }
+
+function distanceFromBottom(node: HTMLElement) {
+  return node.scrollHeight - node.clientHeight - node.scrollTop
+}
+
+/** The conversation opens at its saved place or newest turn and follows from near the bottom. */
+export class Conversation extends Component<
+  ConversationProps,
+  ConversationState,
+  boolean
+> {
+  state: ConversationState = { showJump: false }
+  private box = createRef<HTMLElement>()
+
+  componentDidMount() {
+    this.restorePlace()
+  }
+
+  getSnapshotBeforeUpdate() {
+    // The scroll event can still be pending, and this update can grow the transcript.
+    // Measure the live position against the old content before React changes the DOM.
+    const node = this.box.current
+    return node !== null && distanceFromBottom(node) <= followDistance
+  }
+
+  componentDidUpdate(
+    previous: ConversationProps,
+    _state: ConversationState,
+    follow: boolean,
+  ) {
+    if (previous.place !== this.props.place) this.restorePlace()
+    else if (follow) {
+      const node = this.box.current
+      if (node) node.scrollTop = node.scrollHeight
+    }
+  }
+
+  private restorePlace() {
+    const node = this.box.current
     if (!node) return
-    const saved = places.get(place)
-    node.scrollTop = saved ?? node.scrollHeight
-    const distance = node.scrollHeight - node.scrollTop - node.clientHeight
-    pinned.current = saved === undefined || distance < 48
-    setShowJump(saved !== undefined && distance > 160)
-  }, [place])
+    node.scrollTop = places.get(this.props.place) ?? node.scrollHeight
+    const distance = distanceFromBottom(node)
+    if (distance <= followDistance) node.scrollTop = node.scrollHeight
+    this.setShowJump(distance > jumpDistance)
+  }
 
-  useLayoutEffect(() => {
-    const node = box.current
-    if (node && pinned.current) node.scrollTop = node.scrollHeight
-  })
+  private setShowJump(showJump: boolean) {
+    this.setState((state) =>
+      state.showJump === showJump ? null : { showJump },
+    )
+  }
 
-  return (
-    <div className={styles.wrap}>
-      <section
-        ref={box}
-        className={[styles.conversation, centered ? styles.centered : '']
-          .filter(Boolean)
-          .join(' ')}
-        aria-label={label}
-        onScroll={(event) => {
-          const node = event.currentTarget
-          places.set(place, node.scrollTop)
-          const distance =
-            node.scrollHeight - node.scrollTop - node.clientHeight
-          pinned.current = distance < 48
-          setShowJump(distance > 160)
-        }}
-      >
-        {children}
-      </section>
-      {showJump ? (
-        <button
-          type="button"
-          className={styles.jumpBottom}
-          aria-label="Jump to bottom"
-          onClick={() => {
-            const node = box.current
-            if (!node) return
-            pinned.current = true
-            setShowJump(false)
-            node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
-          }}
+  private onScroll = (event: UIEvent<HTMLElement>) => {
+    const node = event.currentTarget
+    places.set(this.props.place, node.scrollTop)
+    this.setShowJump(distanceFromBottom(node) > jumpDistance)
+  }
+
+  private jumpToBottom = () => {
+    const node = this.box.current
+    if (!node) return
+    node.scrollTop = node.scrollHeight
+    this.setShowJump(false)
+  }
+
+  render() {
+    const { label, centered, children } = this.props
+    return (
+      <div className={styles.wrap}>
+        <section
+          ref={this.box}
+          className={[styles.conversation, centered ? styles.centered : '']
+            .filter(Boolean)
+            .join(' ')}
+          aria-label={label}
+          onScroll={this.onScroll}
         >
-          <ArrowDown size={13} aria-hidden="true" />
-          <span>Jump to bottom</span>
-        </button>
-      ) : null}
-    </div>
-  )
+          {children}
+        </section>
+        {this.state.showJump ? (
+          <button
+            type="button"
+            className={styles.jumpBottom}
+            aria-label="Jump to bottom"
+            onClick={this.jumpToBottom}
+          >
+            <ArrowDown size={13} aria-hidden="true" />
+            <span>Jump to bottom</span>
+          </button>
+        ) : null}
+      </div>
+    )
+  }
 }
