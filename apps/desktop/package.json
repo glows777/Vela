@@ -1,7 +1,7 @@
 {
   "name": "@vela/desktop",
   "productName": "Vela",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "description": "An AI coworker for your group chat.",
   "private": true,
   "license": "MIT",

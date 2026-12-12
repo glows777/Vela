@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-12
+
 ### Changed
 
 - Adjust thinking effort by dragging the level beside the model in the composer. Click it or use `/thinking` to open a stepped slider. The full model picker stages the level until you apply the change. [#811](https://github.com/glows777/Vela/issues/811)
