@@ -23,7 +23,7 @@
     "dev": "bun --watch run packages/vela/src/cli/main.ts",
     "start": "bun run packages/vela/src/cli/main.ts",
     "build": "bun scripts/build.ts",
-    "test": "bun test packages/*/test test/unit test/e2e scripts/eval",
+    "test": "bun test --parallel=4 packages/*/test test/unit test/e2e scripts/eval",
     "test:unit": "bun test packages/*/test test/unit",
     "test:e2e": "bun test test/e2e",
     "test:live": "VELA_LIVE=1 bun test test/live",
