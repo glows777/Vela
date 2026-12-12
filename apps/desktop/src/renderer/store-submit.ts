@@ -6,6 +6,7 @@ import type {
   Session,
   SubmitReceipt,
 } from '../shared/bridge.ts'
+import { firstMessageTitle } from '../shared/local-submit.ts'
 import { errorMessage } from './errors.ts'
 import {
   type LocalSendOutcome,
@@ -261,7 +262,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     let created: Session
     try {
       created = await deps.createSession(projectId, {
-        name: fallbackTitle.slice(0, 60),
+        name: firstMessageTitle(fallbackTitle),
         ...(options?.driver ? { driver: options.driver } : {}),
         cwd,
         ...(options?.driver !== undefined

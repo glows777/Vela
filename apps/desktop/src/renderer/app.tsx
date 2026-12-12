@@ -16,7 +16,6 @@ import {
   groupStandaloneSessions,
   normalizeWorkspacePath,
   resolveInspectableSession,
-  resolveStandaloneTargetCwd,
 } from './frame/workspace-groups.ts'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
@@ -76,6 +75,7 @@ export function App() {
     view,
     navigate,
     memoryNavigationGuard,
+    openQuickChat,
     newWorkspaceSession,
     focusSessionId,
     consumeComposerFocus,
@@ -85,7 +85,7 @@ export function App() {
     setFullViewState,
     setProjectFullViewSession,
     navigation,
-  } = useAppNavigation(setPanel, snapshot.sessions)
+  } = useAppNavigation(setPanel, snapshot)
   useApprovalDraftCleanup(snapshot)
   useViewFade(
     appRef,
@@ -142,8 +142,7 @@ export function App() {
   }, [sidebarCollapsed])
 
   const newSession = useCallback(() => {
-    navigate({ name: 'home' })
-    setFocusSignal((value) => value + 1)
+    navigate({ name: 'home' }, () => setFocusSignal((value) => value + 1))
   }, [navigate])
 
   const project =
@@ -165,44 +164,21 @@ export function App() {
       const isHubSession =
         sessionId !== undefined &&
         (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
-      navigate({ name: 'project', projectId })
-      setFullViewState((cur) =>
-        cur?.projectId === projectId && cur.sessionId === sessionId
-          ? cur
-          : undefined,
-      )
-      setPanel((cur) =>
-        sessionId && !isHubSession
-          ? { open: true, sessionId }
-          : { open: cur.open },
-      )
-      void loadProject(projectId)
+      navigate({ name: 'project', projectId }, () => {
+        setFullViewState((cur) =>
+          cur?.projectId === projectId && cur.sessionId === sessionId
+            ? cur
+            : undefined,
+        )
+        setPanel((cur) =>
+          sessionId && !isHubSession
+            ? { open: true, sessionId }
+            : { open: cur.open },
+        )
+        void loadProject(projectId)
+      })
     },
     [navigate, snapshot.projects, snapshot.sessions, setFullViewState],
-  )
-
-  const openQuickChat = useCallback(
-    (
-      sessionId?: string,
-      workspaceCwd?: string,
-      preserveNoWorkspace = false,
-    ) => {
-      const targetCwd = resolveStandaloneTargetCwd(
-        workspaceCwd,
-        pinnedWorkspaces,
-        homeDir,
-        preserveNoWorkspace,
-      )
-      navigate({
-        name: 'quick',
-        ...(targetCwd ? { workspaceCwd: targetCwd } : {}),
-      })
-      setPanel((cur) =>
-        sessionId ? { open: true, sessionId } : { open: cur.open },
-      )
-      void loadQuickChats()
-    },
-    [navigate, pinnedWorkspaces, homeDir],
   )
 
   const openWorkspace = useCallback(
@@ -332,8 +308,9 @@ export function App() {
 
   const openSettingsSection = useCallback(
     (section: SettingsSection) => {
-      setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
-      navigate({ name: 'settings' })
+      navigate({ name: 'settings' }, () => {
+        setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
+      })
     },
     [navigate],
   )

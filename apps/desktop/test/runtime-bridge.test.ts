@@ -234,6 +234,23 @@ test('first send names manually created workspace sessions and project Threads c
   )
 })
 
+test('generated session names use one line and end on a complete code point', async () => {
+  const { runtime } = await openTestRuntime()
+  const prefix = 'x'.repeat(59)
+  for (const [text, title] of [
+    ['Review\n  the\t  changes', 'Review the changes'],
+    [`${prefix}🚀tail`, `${prefix}🚀`],
+  ] as const) {
+    const { sessionId } = await createDesktopSession(runtime, {})
+    await submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+      method: 'submit',
+      channel: 'local',
+      message: { sessionId, text },
+    })
+    expect((await runtime.sessions.get(sessionId))?.name).toBe(title)
+  }
+})
+
 test('first send preserves a name supplied before a session starts', async () => {
   const { runtime } = await openTestRuntime()
   const session = await createDesktopSession(runtime, {

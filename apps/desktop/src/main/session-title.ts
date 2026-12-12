@@ -1,4 +1,5 @@
 import type { SessionRecord, VelaRuntime } from '@glows777/vela'
+import { firstMessageTitle } from '../shared/local-submit.ts'
 
 const namingByRuntime = new WeakMap<VelaRuntime, Map<string, symbol>>()
 
@@ -30,7 +31,7 @@ export async function nameFirstDesktopMessage(
   try {
     const current = await runtime.sessions.get(session.id)
     if (current && !current.name?.trim() && naming.get(session.id) === intent) {
-      await runtime.sessions.rename(session.id, title.slice(0, 60))
+      await runtime.sessions.rename(session.id, firstMessageTitle(title))
     }
   } catch (error) {
     console.warn('Could not name the submitted session', session.id, error)

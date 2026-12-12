@@ -3144,6 +3144,48 @@ const m2Pr1Journey = async (page: Page) => {
     'Quick chat nav item is not current while a Workspace folder is open (#699)',
   )
 
+  const workspaceSessions = () =>
+    page.evaluate(
+      async (cwd) =>
+        (await window.vela.sessions('local', 'quick')).filter(
+          (session) => (session.workspaceCwd ?? session.location?.cwd) === cwd,
+        ),
+      wsFolder,
+    )
+  const addSession = sidebar.getByRole('button', {
+    name: 'New session in m2-workspace',
+  })
+  await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
+  await page.getByRole('button', { name: 'New note' }).click()
+  await page.getByLabel('Note content').fill('Keep this draft')
+  await addSession.click()
+  await discard.getByRole('button', { name: 'Cancel' }).click()
+  await discard.waitFor({ state: 'hidden' })
+  assert.equal(
+    await page.getByLabel('Note content').inputValue(),
+    'Keep this draft',
+  )
+  assert.equal(
+    (await workspaceSessions()).length,
+    0,
+    'Cancel must not create a workspace session',
+  )
+  await page.getByText('Unsaved changes', { exact: true }).waitFor()
+  await addSession.click()
+  await discard.getByRole('button', { name: 'Discard unsaved changes' }).click()
+  await page
+    .getByRole('textbox', { name: 'Message Vela', exact: true })
+    .and(page.locator(':focus'))
+    .waitFor()
+  assert.equal(
+    (await workspaceSessions()).length,
+    1,
+    'Discard creates exactly one workspace session',
+  )
+  checks.push(
+    'Memory protects workspace creation before the daemon receives a request. Confirming focuses the new session.',
+  )
+
   await page.getByRole('button', { name: 'Workspace Settings' }).click()
   const wsDlg = page.getByRole('dialog')
   await wsDlg.getByLabel('Display name').fill('Marketing Site')

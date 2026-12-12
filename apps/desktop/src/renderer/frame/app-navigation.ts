@@ -1,5 +1,10 @@
-import { useCallback, useRef, useState } from 'react'
-import type { Session } from '../../shared/bridge.ts'
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useRef,
+  useState,
+} from 'react'
 import type { MessageTarget } from '../../shared/message-search.ts'
 import type { Panel } from '../panel.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
@@ -9,6 +14,8 @@ import {
   reportPageError,
   setErrorView,
 } from '../store.ts'
+import type { Snapshot } from '../store-state.ts'
+import { resolveStandaloneTargetCwd } from './workspace-groups.ts'
 
 type View =
   | { name: 'home' }
@@ -40,11 +47,12 @@ function initialView(): View {
 }
 
 export function useAppNavigation(
-  setPanel: (panel: Panel) => void,
-  sessions?: Record<string, Session>,
+  setPanel: Dispatch<SetStateAction<Panel>>,
+  { sessions, settings }: Snapshot,
 ) {
   const [view, setView] = useState<View>(initialView)
   const [focusSessionId, setFocusSessionId] = useState<string>()
+  const destination = useRef(view)
   const memoryNavigationGuard = useRef<(proceed: () => void) => void>(undefined)
   const inspector = useInspectorNavigation(
     view.name === 'project' ? view.projectId : undefined,
@@ -53,7 +61,7 @@ export function useAppNavigation(
   )
   const { setInspectorOpen } = inspector
   const navigate = useCallback(
-    (next: View) => {
+    (next: View, onProceed?: () => void) => {
       const proceed = () => {
         if (next.name === 'history')
           sessionStorage.setItem(historyKey, JSON.stringify(next.target))
@@ -62,7 +70,9 @@ export function useAppNavigation(
           next.name === 'project' ? `project:${next.projectId}` : next.name,
         )
         setInspectorOpen(false)
+        destination.current = next
         setView(next)
+        onProceed?.()
       }
       if (next.name !== 'memory' && memoryNavigationGuard.current)
         memoryNavigationGuard.current(proceed)
@@ -70,23 +80,44 @@ export function useAppNavigation(
     },
     [setInspectorOpen],
   )
+  const quickView = useCallback(
+    (cwd?: string, preserveNoWorkspace = false): View => {
+      const workspaceCwd = resolveStandaloneTargetCwd(
+        cwd,
+        settings?.pinnedWorkspaces,
+        settings?.homeDir,
+        preserveNoWorkspace,
+      )
+      return workspaceCwd ? { name: 'quick', workspaceCwd } : { name: 'quick' }
+    },
+    [settings?.pinnedWorkspaces, settings?.homeDir],
+  )
+  const openQuickChat = useCallback(
+    (sessionId?: string, cwd?: string, preserveNoWorkspace = false) => {
+      navigate(quickView(cwd, preserveNoWorkspace), () => {
+        setPanel((cur) =>
+          sessionId ? { open: true, sessionId } : { open: cur.open },
+        )
+        void loadQuickChats()
+      })
+    },
+    [navigate, quickView, setPanel],
+  )
   const newWorkspaceSession = useCallback(
     (cwd: string) => {
-      void createSession(null, { cwd })
-        .then((created) => {
-          setFocusSessionId(created.sessionId)
-          navigate({ name: 'quick', workspaceCwd: cwd })
-          setPanel({ open: true, sessionId: created.sessionId })
-          void loadQuickChats()
-        })
-        .catch((cause) =>
-          reportPageError(
-            view.name === 'project' ? `project:${view.projectId}` : view.name,
-            cause,
-          ),
-        )
+      const next = quickView(cwd)
+      navigate(next, () => {
+        void createSession(null, { cwd })
+          .then((created) => {
+            if (destination.current !== next) return
+            setFocusSessionId(created.sessionId)
+            setPanel({ open: true, sessionId: created.sessionId })
+            void loadQuickChats()
+          })
+          .catch((cause) => reportPageError('quick', cause))
+      })
     },
-    [navigate, setPanel, view],
+    [navigate, quickView, setPanel],
   )
   const consumeComposerFocus = useCallback(
     () => setFocusSessionId(undefined),
@@ -96,6 +127,7 @@ export function useAppNavigation(
     view,
     navigate,
     memoryNavigationGuard,
+    openQuickChat,
     newWorkspaceSession,
     focusSessionId,
     consumeComposerFocus,
