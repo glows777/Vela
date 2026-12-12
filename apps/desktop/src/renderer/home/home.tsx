@@ -13,6 +13,7 @@ import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   countWord,
   defaultHomePick,
+  displayState,
   formatShortTime,
   larkStartHint,
   needsYou,
@@ -450,7 +451,7 @@ export function Home({
                                   snapshot.settings?.homeDir,
                                 )}
                             {' · '}
-                            {stateWord[session.state]}
+                            {stateWord[displayState(session)]}
                           </span>
                         </span>
                         {when ? (

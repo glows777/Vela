@@ -284,11 +284,11 @@
   transition: background-color 120ms var(--vela-ease-standard);
 }
 
-.row:hover:not(:disabled) {
+.row:hover:not(:disabled):not([aria-current="page"]) {
   background: var(--vela-sidebar-hover);
 }
 
-.row:active:not(:disabled) {
+.row:active:not(:disabled):not([aria-current="page"]) {
   background: var(--vela-sidebar-selected);
 }
 

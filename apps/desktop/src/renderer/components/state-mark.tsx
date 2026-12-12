@@ -5,7 +5,6 @@ import {
   CircleHelp,
   CircleSlash,
 } from 'lucide-react'
-import type { Session } from '../../shared/bridge.ts'
 import styles from './state-mark.module.css'
 
 const marks = {
@@ -13,6 +12,7 @@ const marks = {
   queued: CircleDashed,
   waiting: CircleHelp,
   done: Check,
+  unstarted: CircleDashed,
   stopped: CircleSlash,
 } as const
 
@@ -21,7 +21,7 @@ export function StateMark({
   state,
   size = 16,
 }: {
-  state: Session['state']
+  state: keyof typeof marks
   size?: number
 }) {
   const Icon = marks[state]

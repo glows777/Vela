@@ -1,7 +1,7 @@
 import { ArrowRight } from 'lucide-react'
 import type { Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
-import { formatShortTime, stateWord } from '../format.ts'
+import { displayState, formatShortTime, stateWord } from '../format.ts'
 import styles from './session-card.module.css'
 
 /**
@@ -19,6 +19,7 @@ export function SessionCard({
   active?: boolean
   onOpen: () => void
 }) {
+  const state = displayState(session)
   const waiting = session.state === 'waiting' && session.waitingReason
   const when = formatShortTime(session.updatedAt)
   const fallbackTitle = kind === 'thread' ? 'New thread' : 'New session'
@@ -34,7 +35,7 @@ export function SessionCard({
   const name = [
     noun,
     session.task,
-    stateWord[session.state],
+    stateWord[state],
     waiting ? session.waitingReason : undefined,
   ]
     .filter(Boolean)
@@ -54,10 +55,10 @@ export function SessionCard({
       onClick={onOpen}
     >
       <span className={styles.head}>
-        <StateMark state={session.state} />
+        <StateMark state={state} />
         <span className={styles.title}>{session.task || fallbackTitle}</span>
-        <span className={styles.pill} data-state={session.state}>
-          {stateWord[session.state]}
+        <span className={styles.pill} data-state={state}>
+          {stateWord[state]}
         </span>
       </span>
       {waiting ? (

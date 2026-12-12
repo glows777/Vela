@@ -4,10 +4,19 @@ import type { Snapshot } from './store-state.ts'
 export const stateWord = {
   running: 'Working',
   queued: 'Working',
+  unstarted: 'Not started',
   waiting: 'Needs you',
   done: 'Done',
   stopped: 'Stopped',
 } as const
+
+export function displayState(session: Session) {
+  return session.channel === 'local' &&
+    session.blank &&
+    session.state === 'done'
+    ? 'unstarted'
+    : session.state
+}
 
 export const providerOf = (ref?: string) =>
   ref?.includes('/') ? ref.slice(0, ref.indexOf('/')) : ''
@@ -146,7 +155,14 @@ export function groupThreads(threads: readonly Session[]) {
     {
       label: 'Ready for review',
       sessions: active.filter(
-        (session) => session.state === 'done' || session.state === 'stopped',
+        (session) =>
+          displayState(session) === 'done' || session.state === 'stopped',
+      ),
+    },
+    {
+      label: 'Not started',
+      sessions: active.filter(
+        (session) => displayState(session) === 'unstarted',
       ),
     },
   ].filter((group) => group.sessions.length > 0)
