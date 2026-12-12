@@ -1,10 +1,12 @@
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
+import { externalRoleGuidance } from './driver/external/role-guidance.ts'
 import { createRuntimeTools } from './driver/runtime-tools.ts'
 import {
   resolveRunInputMeta,
   resolveRunSilenceAndDepth,
 } from './driver/runtime-turn.ts'
 import type { listenForRuntimeControl } from './mcp/control-endpoint.ts'
+import { getActiveChannelForSession } from './runtime/channel-binding-lookup.ts'
 import type { DriverTurnRequest } from './runtime/driver.ts'
 import { externalDriverLocation } from './runtime/external-driver-location.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
@@ -12,14 +14,23 @@ import type { CreateChildSession } from './runtime/worktrees/sessions.ts'
 import type { ExternalDriverId } from './shared/external-drivers.ts'
 import { toJsonSchema, validateToolInput } from './shared/tool-schema.ts'
 
-const hubTools = [
-  'session_start',
+const projectTools = [
   'session_list',
   'session_read',
   'session_message',
-  'session_forward',
+  'timers',
+  'subscriptions',
+  'send_file',
 ]
-const workerTools = ['subscriptions', 'timers', 'send_file', 'wait_for_input']
+const hubTools = [
+  ...projectTools,
+  'session_start',
+  'session_forward',
+  'skip_reply',
+]
+const workerTools = [...projectTools, 'wait_for_input']
+const channelWorkerTools = [...workerTools, 'skip_reply']
+type ProjectRole = 'hub' | 'work'
 
 export function createControlBridge(
   engine: VelaRuntimeEngine,
@@ -47,7 +58,7 @@ export function createControlBridge(
       const server = await endpoint
       signal.throwIfAborted()
       if (disposed) throw Error('Runtime Control bridge is closed')
-      function scope() {
+      function resolveScope() {
         signal.throwIfAborted()
         const caller = engine.sessions.get(id)
         const project =
@@ -60,21 +71,41 @@ export function createControlBridge(
           project.archived ||
           project.id !== session?.projectId
         )
-          throw Error('Runtime Control session is unavailable')
+          return
         const location = externalDriverLocation(
           engine.db,
           driver,
           caller.projectId,
           caller.location,
         )
-        const names =
+        const role: ProjectRole | undefined =
           caller.kind === 'hub' && project.hubSessionId === id
-            ? hubTools
+            ? 'hub'
             : caller.kind === 'work' || caller.kind === 'topic'
-              ? workerTools
-              : []
-        return { names, location }
+              ? 'work'
+              : undefined
+        return { role, location }
       }
+      function scope() {
+        const current = resolveScope()
+        if (!current) throw Error('Runtime Control session is unavailable')
+        return current
+      }
+      function scopedTools(role: ProjectRole | undefined) {
+        if (role === 'hub') return hubTools
+        if (role !== 'work') return []
+        return getActiveChannelForSession(engine.db, id, activeRun()?.runId)
+          ? channelWorkerTools
+          : workerTools
+      }
+      const role = resolveScope()?.role
+      const guidance =
+        role &&
+        externalRoleGuidance(
+          role,
+          session.projectId,
+          role === 'hub' ? hubTools : workerTools,
+        )
       const tools = createRuntimeTools({
         db: engine.db,
         blobs: engine.blobs,
@@ -89,7 +120,7 @@ export function createControlBridge(
               !run ||
               run !== activeRun() ||
               run.abortSignal.aborted ||
-              !scope().names.includes('session_start')
+              scope().role !== 'hub'
             )
               throw Error('Runtime Control scope changed before child creation')
             return publish(prepared, tree)
@@ -129,7 +160,7 @@ export function createControlBridge(
       })
       const grant = server.grant({
         async list() {
-          const { names } = scope()
+          const names = scopedTools(scope().role)
           return Promise.all(
             tools
               .filter((tool) => names.includes(tool.name))
@@ -145,16 +176,16 @@ export function createControlBridge(
           )
         },
         async call(name, input) {
-          const caller = scope()
+          const names = scopedTools(scope().role)
           const tool = tools.find(
-            (item) => item.name === name && caller.names.includes(name),
+            (item) => item.name === name && names.includes(name),
           )
           if (!tool) throw Error('Tool is unavailable for this session role')
           const run = activeRun()
           if (!run) throw Error('Runtime Control requires an active turn')
           const parsed = await validateToolInput(tool.inputSchema, input)
           const current = scope()
-          if (run !== activeRun() || !current.names.includes(name))
+          if (run !== activeRun() || !scopedTools(current.role).includes(name))
             throw Error('Runtime Control scope changed')
           return tool.execute(parsed, {
             sessionId: id,
@@ -168,7 +199,7 @@ export function createControlBridge(
         },
       })
       signal.addEventListener('abort', grant.revoke, { once: true })
-      return { url: grant.url, token: grant.token }
+      return { url: grant.url, token: grant.token, guidance }
     },
     async dispose() {
       disposed = true

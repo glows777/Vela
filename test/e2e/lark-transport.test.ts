@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mock } from 'node:test'
 import {
   createLarkChannelAdapter,
   createRuntime,
@@ -276,9 +277,9 @@ function receive(message: Record<string, unknown>) {
 }
 
 async function until(check: () => boolean, timeoutMs = 3000) {
-  const deadline = Date.now() + timeoutMs
+  const deadline = performance.now() + timeoutMs
   while (!check()) {
-    if (Date.now() > deadline)
+    if (performance.now() > deadline)
       throw new Error(
         `timed out; Lark calls: ${calls.map((c) => `${c.method} ${c.path}`).join(', ')}`,
       )
@@ -411,24 +412,50 @@ test('a topic handoff replies in thread and later posts go to the returned topic
   )
 })
 
-test(
-  'a Lark error code is reported with its code and message, not treated as success',
-  async () => {
-    // https://open.feishu.cn/document/server-docs/api-call-guide/generic-error-code: HTTP 200 with a nonzero code
-    routes = [
-      (c) =>
-        c.path === '/open-apis/im/v1/messages/om_in/reply' && {
-          code: 230002,
-          msg: 'Bot/User can NOT be out of the chat.',
-        },
-    ]
-    await start([fauxText('answer')])
+test('a Lark error code is reported with its code and message, not treated as success', async () => {
+  // https://open.feishu.cn/document/server-docs/api-call-guide/generic-error-code: HTTP 200 with a nonzero code
+  const replyPath = '/open-apis/im/v1/messages/om_in/reply'
+  routes = [
+    (c) =>
+      c.path === replyPath && {
+        code: 230002,
+        msg: 'Bot/User can NOT be out of the chat.',
+      },
+  ]
+  const { agentDir } = await start([fauxText('answer')])
+  const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+  const delivery = () =>
+    db.get<{
+      status: string
+      attempt: number
+      next_retry_at: string | null
+      last_error: string | null
+    }>(
+      "SELECT status, attempt, next_retry_at, last_error FROM outbox WHERE kind='reply'",
+    )
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  try {
     await receive({})
-    await until(() => reactions().length === 2, 20_000)
+    // Advance the runtime's wake timer through each persisted retry deadline.
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await until(() => delivery()?.attempt === attempt)
+      const row = delivery()!
+      expect(row.status).toBe('pending')
+      mock.timers.tick(Date.parse(row.next_retry_at!) - Date.now())
+    }
+    await until(() => reactions().length === 2)
     expect(reactions()).toEqual(['OnIt', 'CrossMark'])
-  },
-  { timeout: 25_000 },
-)
+    expect(delivery()).toMatchObject({ status: 'failed', attempt: 5 })
+    expect(delivery()?.last_error).toContain('230002')
+    expect(delivery()?.last_error).toContain(
+      'Bot/User can NOT be out of the chat.',
+    )
+    expect(calls.filter((c) => c.path === replyPath)).toHaveLength(5)
+  } finally {
+    mock.timers.reset()
+    db.close()
+  }
+}, 25_000)
 
 test('the typed Lark host uses real SDK history paging and explicit thread replies', async () => {
   sdk.WSClient.prototype.start = async function () {

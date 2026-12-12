@@ -108,6 +108,25 @@ export async function verifiedMergedTip(
   )
 }
 
+export const defaultBaseRef = 'origin/main'
+
+async function resolveCommit(env: ExecutionEnv, root: string, ref: string) {
+  const result = await runGit(env, root, [
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    '--end-of-options',
+    `${ref}^{commit}`,
+  ])
+  if (result.code === 1) return undefined
+  if (result.code !== 0)
+    throw Error(
+      `Could not verify Git ref "${ref}". Check the repository and try again.`,
+      { cause: result.stderr.trim() },
+    )
+  return result.stdout.trim()
+}
+
 export class BaseResolver {
   private readonly fetches = new Map<string, Promise<boolean>>()
 
@@ -115,18 +134,26 @@ export class BaseResolver {
     env: ExecutionEnv,
     environment: string,
     root: string,
-    base: string,
+    configuredBase?: string,
   ) {
+    const base = configuredBase ?? defaultBaseRef
+    const settingsHint =
+      'Set baseRef to an existing branch in .vela/config.json in the folder shown in Project / Workspace Settings.'
     // Accept branch/ref names, never options or rev expressions from project configuration.
-    await git(env, root, 'check-ref-format', `refs/heads/${base}`)
-    if (base.startsWith('-')) throw Error('Invalid base ref')
+    if (
+      base.startsWith('-') ||
+      (await runGit(env, root, ['check-ref-format', `refs/heads/${base}`]))
+        .code !== 0
+    )
+      throw Error(
+        `Worktree base "${base}" is not a valid Git ref. ${settingsHint}`,
+      )
     const remotes = (await git(env, root, 'remote')).split('\n').filter(Boolean)
     const short = base.replace(/^refs\/remotes\//, '')
     const remote = remotes
       .filter((name) => short.startsWith(`${name}/`))
       .sort((a, b) => b.length - a.length)[0]
-    let effective = base
-    let notice: string | undefined
+    let fallback: string | undefined
     if (remote) {
       const key = JSON.stringify([environment, root, remote])
       let fetching = this.fetches.get(key)
@@ -136,28 +163,53 @@ export class BaseResolver {
           .finally(() => this.fetches.delete(key))
         this.fetches.set(key, fetching)
       }
-      if (!(await fetching))
-        notice = `Fetch of ${remote} failed. Using local main.`
+      if (!(await fetching)) fallback = `Fetch of ${remote} failed.`
     } else if (
       base.startsWith('refs/remotes/') ||
       short.startsWith('origin/')
     ) {
-      notice = `No remote available for ${base}. Using local main.`
+      fallback = `No remote available for ${base}.`
     }
-    if (notice) effective = 'main'
-    const ref = notice
-      ? 'refs/heads/main'
-      : remote
-        ? `refs/remotes/${short}`
-        : effective
-    const commit = await git(
-      env,
-      root,
-      'rev-parse',
-      '--verify',
-      '--end-of-options',
-      `${ref}^{commit}`,
+
+    const ref = remote ? `refs/remotes/${short}` : base
+    const commit = fallback ? undefined : await resolveCommit(env, root, ref)
+    if (commit) return { baseRef: base, commit, notice: undefined }
+
+    const useDefault = configuredBase === undefined
+    const reason = fallback ?? `Remote base ${base} is unavailable.`
+    if (fallback || useDefault) {
+      const main = await resolveCommit(env, root, 'refs/heads/main')
+      if (main)
+        return {
+          baseRef: 'main',
+          commit: main,
+          notice: `${reason} Using local main.`,
+        }
+    }
+    if (useDefault) {
+      const symbolic = await runGit(env, root, [
+        'symbolic-ref',
+        '--quiet',
+        'HEAD',
+      ])
+      if (symbolic.code !== 0 && symbolic.code !== 1)
+        throw Error(
+          'Could not read the current Git branch. Check the repository and try again.',
+          { cause: symbolic.stderr.trim() },
+        )
+      const branch = symbolic.code === 0 ? symbolic.stdout.trim() : undefined
+      const head = await resolveCommit(env, root, branch ?? 'HEAD')
+      if (head) {
+        const name = branch?.replace(/^refs\/heads\//, '') ?? 'detached HEAD'
+        return {
+          baseRef: branch ?? head,
+          commit: head,
+          notice: `${reason} Using ${name}.`,
+        }
+      }
+    }
+    throw Error(
+      `Worktree base "${base}" could not be resolved to a commit. Create an initial commit if the repository is empty. ${settingsHint}`,
     )
-    return { baseRef: effective, commit, notice }
   }
 }

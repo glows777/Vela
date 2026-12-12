@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterAll, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -13,9 +13,10 @@ import { connectRuntime } from '../../packages/vela/src/daemon/client.ts'
 import { startDaemonServer } from '../../packages/vela/src/daemon/server.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
-afterEach(cleanupTestVelas)
+// Each case creates its own database and workspace. Drain the shared fixture registry after all cases finish.
+afterAll(cleanupTestVelas, 30_000)
 
-test('daemon enforces guarded prompts, queue, parked decisions and disabled Lark ownership', async () => {
+test.concurrent('daemon enforces guarded prompts, queue, parked decisions and disabled Lark ownership', async () => {
   const dir = tempDir('vela-branch-rpc-')
   const server = await startDaemonServer({
     agentDir: dir.path,
@@ -80,7 +81,7 @@ test('daemon enforces guarded prompts, queue, parked decisions and disabled Lark
   }
 }, 30000)
 
-test('a Lark project binding protects its hub and allows edits in a local work thread', async () => {
+test.concurrent('a Lark project binding protects its hub and allows edits in a local work thread', async () => {
   const t = createTestVela({ responses: [fauxText('reply')] })
   await t.ready()
   const project = await t.runtime.projects.create({
@@ -110,7 +111,7 @@ test('a Lark project binding protects its hub and allows edits in a local work t
   ).toBe('local')
 })
 
-test('editing the first turn restores the original leaf from null, then switches root siblings', async () => {
+test.concurrent('editing the first turn restores the original leaf from null, then switches root siblings', async () => {
   const t = createTestVela({
     responses: [fauxText('old reply'), fauxText('new reply')],
   })
@@ -151,7 +152,7 @@ test('editing the first turn restores the original leaf from null, then switches
   ).rejects.toThrow('changed')
 })
 
-test('summarized navigation excludes shell execution and session reset until the move completes', async () => {
+test.concurrent('summarized navigation excludes shell execution and session reset until the move completes', async () => {
   const entered = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const t = createTestVela({
@@ -186,7 +187,7 @@ test('summarized navigation excludes shell execution and session reset until the
   expect((await s.reset(t.sessionId)).leafMessageId).toBeNull()
 })
 
-test('branch info distinguishes message forks from other entries and pre-reset Pi turns', async () => {
+test.concurrent('branch info distinguishes message forks from other entries and pre-reset Pi turns', async () => {
   const t = createTestVela({ responses: [fauxText('reply')] })
   await t.run('question')
   const s = t.runtime.sessions
@@ -240,7 +241,7 @@ test('branch info distinguishes message forks from other entries and pre-reset P
   }
 })
 
-test('branch info preserves a verified ACP before cursor on an assistant message and excludes non-message entries', async () => {
+test.concurrent('branch info preserves a verified ACP before cursor on an assistant message and excludes non-message entries', async () => {
   const t = createTestVela()
   await t.ready()
   const id = t.sessionId
@@ -283,7 +284,7 @@ test('branch info preserves a verified ACP before cursor on an assistant message
   }
 })
 
-test('SDK fork and clone isolate the current checkout commit, plain sessions keep their cwd', async () => {
+test.concurrent('SDK fork and clone isolate the current checkout commit, plain sessions keep their cwd', async () => {
   const t = createTestVela({
     responses: [fauxText('source'), fauxText('main')],
   })

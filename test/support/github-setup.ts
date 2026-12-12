@@ -53,7 +53,7 @@ export interface GhState {
   lost?: boolean
   echoSecret?: boolean
 }
-export function githubFixture() {
+export function githubFixture(entry = setupEntry) {
   const root = mkdtempSync(join(tmpdir(), 'vela-github-setup-'))
   dirs.push(root)
   const agentDir = join(root, 'user')
@@ -87,7 +87,7 @@ export function githubFixture() {
   }
   const cli = async (args: string[], extra: Record<string, string> = {}) => {
     const child = Bun.spawn(
-      [process.execPath, '--no-env-file', setupEntry, ...args],
+      [process.execPath, '--no-env-file', entry, ...args],
       {
         cwd,
         env: { ...env, ...extra },

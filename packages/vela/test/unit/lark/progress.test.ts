@@ -34,7 +34,7 @@ async function until(check: () => boolean) {
   }
 }
 
-test('a transient live write failure is reported once and the card keeps updating', async () => {
+test.concurrent('a transient live write failure is reported once and the card keeps updating', async () => {
   const reports: unknown[] = []
   const cards: LarkCard[] = []
   let attempts = 0
@@ -60,7 +60,7 @@ test('a transient live write failure is reported once and the card keeps updatin
   expect(cards.at(-1)?.header.title.content).toBe('Finished')
 })
 
-test('a card that keeps failing live stops after its retry budget and reports once', async () => {
+test.concurrent('a card that keeps failing live stops after its retry budget and reports once', async () => {
   const reports: unknown[] = []
   let attempts = 0
   const progress = new LarkProgress(
@@ -85,7 +85,7 @@ test('a card that keeps failing live stops after its retry budget and reports on
   expect(attempts).toBe(5)
 })
 
-test('the first failed write may be the final card: it retries instead of giving up', async () => {
+test.concurrent('the first failed write may be the final card: it retries instead of giving up', async () => {
   const reports: unknown[] = []
   const cards: LarkCard[] = []
   let attempts = 0
@@ -110,7 +110,7 @@ test('the first failed write may be the final card: it retries instead of giving
   expect(reports).toEqual([])
 })
 
-test('a final card that keeps failing exhausts its own budget and rejects once', async () => {
+test.concurrent('a final card that keeps failing exhausts its own budget and rejects once', async () => {
   let attempts = 0
   const progress = new LarkProgress(
     transport(async () => {

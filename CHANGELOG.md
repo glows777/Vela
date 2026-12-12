@@ -7,10 +7,12 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - Wake project hubs when a background child completes or fails. Include a bounded result summary and support silent handling with `skip_reply` in local Vela hubs. [#800](https://github.com/glows777/Vela/issues/800)
+- Give external workers project coordination tools and external hubs scheduling, subscription and file tools. External hubs and channel-bound workers can complete a turn silently via `skip_reply`. Claude Code, Codex and pi receive static Hub and Worker guidance. [#801](https://github.com/glows777/Vela/issues/801)
 
 ### Fixed
 
 - Let project hubs forward human replies and explicit external answers to a child waiting for conversational input, and record who forwarded or answered the question. Project handoffs can now reach five hops. [#802](https://github.com/glows777/Vela/issues/802)
+- Fall back to the main checkout's current branch when the default managed worktree base and local `main` are unavailable. Report the missing base and how to configure it when no usable commit exists. [#797](https://github.com/glows777/Vela/issues/797)
 
 ## [0.12.1] - 2026-12-11
 

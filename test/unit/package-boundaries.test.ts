@@ -409,6 +409,11 @@ test('print mode with AGENTS.md does not load @earendil-works/pi-tui', async () 
   expect(probeErr).toContain('pi-tui must not load in print mode')
 
   const main = join(import.meta.dir, '../../packages/vela/src/cli/main.ts')
+  const scenario = join(work, 'print.json')
+  await writeFile(
+    scenario,
+    JSON.stringify({ responses: [{ text: 'Printed' }] }),
+  )
   const child = Bun.spawn(
     [process.execPath, '--preload', preload, main, '-p', 'hello'],
     {
@@ -420,7 +425,7 @@ test('print mode with AGENTS.md does not load @earendil-works/pi-tui', async () 
         PATH: process.env.PATH ?? '',
         HOME: home,
         VELA_DIR: join(home, '.vela'),
-        VELA_MODEL: 'mock',
+        VELA_MODEL: `faux:${scenario}`,
         VELA_OFFLINE: '1',
       },
     },
