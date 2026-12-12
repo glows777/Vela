@@ -78,7 +78,7 @@ export type {
 
 /**
  * Creates an in-process `LocalVelaRuntime` backed by `<agentDir>/vela.db` (or `:memory:` when `ephemeral: true`).
- * Implements the same `VelaRuntime` contract that `connectRuntime()` exposes over `vela.sock`.
+ * Implements the same `VelaRuntime` contract that `connectRuntime()` exposes over `vela-ipc.sock`.
  */
 export function createRuntime(
   options: CreateRuntimeOptions = {},

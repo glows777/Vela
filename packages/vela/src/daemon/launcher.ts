@@ -16,30 +16,25 @@ import {
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultAgentDir } from '../driver/config/paths.ts'
+import { readOwnerRecord } from './owner-lock.ts'
 import {
-  assertSocketOrMissing,
   daemonOwnerLockPath,
   ensurePrivateSocketDir,
-  removeStaleSocketFile,
   resolveDaemonPaths,
 } from './paths.ts'
 import {
+  activeDaemonOwner,
   isPidAlive,
   probeDaemonHello,
   probeReachableDaemon,
-  readOwnerRecord,
   readPidRecord,
   readStartupLog,
   rpcOnce,
   STARTUP_FAILURE,
   sleep,
+  verifyDaemonVersion,
 } from './probe.ts'
-import {
-  DAEMON_PROTOCOL_VERSION,
-  type DaemonHello,
-  type DaemonStatus,
-  getAppVersion,
-} from './protocol.ts'
+import type { DaemonHello, DaemonStatus } from './protocol.ts'
 
 const STALE_LOCK_MS = 60_000
 const DEFAULT_START_TIMEOUT_MS = 15_000
@@ -56,7 +51,7 @@ const TRANSIENT_CALLER_ENV_KEYS = [
   'VELA_RECORD',
 ] as const
 
-export function stripTransientDaemonEnv(
+function stripTransientDaemonEnv(
   env: Record<string, string | undefined>,
 ): Record<string, string | undefined> {
   const out = { ...env }
@@ -215,14 +210,11 @@ type DaemonExitOutcome = 'exited' | 'replaced' | 'timeout'
 async function waitForDaemonExit(
   socketPath: string,
   pidPath: string,
-  expected:
-    | { pid?: number; instanceId?: string; allowSignal?: boolean }
-    | undefined,
+  expected: DaemonHello,
   timeoutMs: number,
-  ownerPath?: string,
+  ownerPath: string,
 ): Promise<DaemonExitOutcome> {
-  const pid = expected?.pid
-  const expectedInstanceId = expected?.instanceId
+  const { pid, instanceId: expectedInstanceId } = expected
   const sameProcess = pid === process.pid
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -257,7 +249,7 @@ async function waitForDaemonExit(
     await sleep(50)
   }
   const currentPidRecord = readPidRecord(pidPath)
-  const currentOwnerRecord = ownerPath ? readOwnerRecord(ownerPath) : undefined
+  const currentOwnerRecord = readOwnerRecord(ownerPath)
   const ownerVerified =
     currentOwnerRecord?.pid === pid &&
     (!expectedInstanceId ||
@@ -266,7 +258,7 @@ async function waitForDaemonExit(
     !sameProcess &&
     pid !== undefined &&
     isPidAlive(pid) &&
-    (expected?.allowSignal === true || ownerVerified) &&
+    ownerVerified &&
     (!expectedInstanceId ||
       !currentPidRecord?.instanceId ||
       currentPidRecord.instanceId === expectedInstanceId)
@@ -285,13 +277,9 @@ async function waitForDaemonExit(
     : 'timeout'
 }
 
-/**
- * Ensures the resident daemon for `agentDir` is running and matches the current
- * protocol & app version (stopping and respawning mismatched daemons automatically).
- */
+/** Reuse a compatible owner. Only an absent daemon permits a cold start. */
 export async function ensureDaemonRunning(
   options: DaemonLifecycleOptions = {},
-  replaceMismatch = true,
 ): Promise<DaemonHello> {
   // vela-boundary: allow
   const rawHostEnv = options.hostEnv ?? process.env
@@ -301,169 +289,44 @@ export async function ensureDaemonRunning(
     options.socketPath ?? rawHostEnv.VELA_DAEMON_SOCKET,
   )
   const paths = resolveDaemonPaths(agentDir, options.socketPath, rawHostEnv)
-  const ownerPath = daemonOwnerLockPath(paths.agentDir)
-  assertSocketOrMissing(paths.socketPath)
-  const expectedProto = options.protocolVersion ?? DAEMON_PROTOCOL_VERSION
-  const expectedApp = options.appVersion ?? getAppVersion()
   const timeoutMs = options.timeoutMs ?? DEFAULT_START_TIMEOUT_MS
-
-  const assertMatchingAgentDir = (hello: DaemonHello | undefined): void => {
-    if (hello && hello.agentDir !== paths.agentDir) {
-      throw new Error(
-        `Socket ${paths.socketPath} belongs to ${hello.agentDir}, expected ${paths.agentDir}`,
-      )
-    }
-  }
-
-  const matches = (hello: DaemonHello | undefined): boolean =>
-    Boolean(
-      hello &&
-        hello.agentDir === paths.agentDir &&
-        hello.protocolVersion === expectedProto &&
-        hello.appVersion === expectedApp,
+  const discover = async (remainingMs = timeoutMs) => {
+    const hello = await probeReachableDaemon(
+      paths,
+      hasExplicitSocket,
+      remainingMs,
     )
-
-  const existingEndpoint = await probeReachableDaemon(
-    paths,
-    hasExplicitSocket,
-    500,
-  )
-  if (
-    existingEndpoint &&
-    existingEndpoint.socketPath === paths.socketPath &&
-    matches(existingEndpoint.hello)
-  ) {
-    return existingEndpoint.hello
+    if (hello) verifyDaemonVersion(hello, options)
+    return hello
   }
+  const existing = await discover()
+  if (existing) return existing
 
   const release = await acquireLock(paths.lockPath, timeoutMs)
   let logFd: number | undefined
   try {
-    let secondEndpoint = await probeReachableDaemon(
-      paths,
-      hasExplicitSocket,
-      500,
-    )
-    if (
-      secondEndpoint &&
-      secondEndpoint.socketPath === paths.socketPath &&
-      matches(secondEndpoint.hello)
-    ) {
-      return secondEndpoint.hello
-    }
-
-    if (!secondEndpoint) {
-      const ownerDeadline = Date.now() + timeoutMs
-      while (Date.now() < ownerDeadline) {
-        const owner = readOwnerRecord(ownerPath)
-        if (
-          !owner?.pid ||
-          owner.pid === process.pid ||
-          !isPidAlive(owner.pid)
-        ) {
-          break
-        }
-        const candidate = await probeReachableDaemon(
-          paths,
-          hasExplicitSocket,
-          300,
-        )
-        if (candidate) {
-          secondEndpoint = candidate
-          break
-        }
-        await sleep(50)
-      }
+    const ownerDeadline = Date.now() + timeoutMs
+    for (;;) {
+      const hello = await discover()
+      if (hello) return hello
+      const owner = activeDaemonOwner(paths)
+      if (!owner) break
+      const record = readPidRecord(paths.pidPath)
       if (
-        secondEndpoint &&
-        secondEndpoint.socketPath === paths.socketPath &&
-        matches(secondEndpoint.hello)
+        record?.instanceId === owner.instanceId ||
+        Date.now() >= ownerDeadline
       ) {
-        return secondEndpoint.hello
-      }
-      if (!secondEndpoint) {
-        const ownerAfterWait = readOwnerRecord(ownerPath)
-        if (
-          ownerAfterWait?.pid &&
-          ownerAfterWait.pid !== process.pid &&
-          isPidAlive(ownerAfterWait.pid)
-        ) {
-          throw new Error(
-            `Vela daemon owner (pid ${ownerAfterWait.pid}) is active, but socket ${paths.socketPath} did not become ready`,
-          )
-        }
-      }
-    }
-
-    if (secondEndpoint) {
-      const targetSocketPath = secondEndpoint.socketPath
-      const secondCheck = secondEndpoint.hello
-      if (!replaceMismatch) {
+        // A foreground server can finish binding between discovery and the owner read.
+        const ready = await discover()
+        if (ready) return ready
         throw new Error(
-          `Daemon version mismatch at ${targetSocketPath}: expected app ${expectedApp} protocol ${expectedProto}, got app ${secondCheck.appVersion} protocol ${secondCheck.protocolVersion}. Update your client or restart the daemon with "vela daemon stop" then "vela daemon start".`,
+          `Vela daemon owner (pid ${owner.pid}) is active, but socket ${paths.socketPath} is unavailable. Check VELA_DAEMON_SOCKET and ${paths.logPath}.`,
         )
       }
-      const pidRecord = readPidRecord(paths.pidPath)
-      const target = {
-        pid: secondCheck.pid ?? pidRecord?.pid,
-        instanceId: secondCheck.instanceId ?? pidRecord?.instanceId,
-        allowSignal: secondCheck.pid !== undefined,
-      }
-      try {
-        await rpcOnce(targetSocketPath, 'daemon.stop', undefined, 3000)
-      } catch {}
-      const outcome = await waitForDaemonExit(
-        targetSocketPath,
-        paths.pidPath,
-        target,
-        30_000,
-        ownerPath,
-      )
-      if (outcome === 'timeout') {
-        throw new Error(
-          `Timed out stopping mismatched Vela daemon (pid ${target.pid ?? 'unknown'})`,
-        )
-      }
-      if (outcome === 'replaced') {
-        const replacement = await probeDaemonHello(paths.socketPath, 500)
-        assertMatchingAgentDir(replacement)
-        if (replacement && matches(replacement)) {
-          if (targetSocketPath !== paths.socketPath) {
-            removeStaleSocketFile(targetSocketPath)
-          }
-          return replacement
-        }
-        const liveOwner = readOwnerRecord(ownerPath)
-        if (
-          liveOwner?.pid &&
-          liveOwner.pid !== process.pid &&
-          isPidAlive(liveOwner.pid)
-        ) {
-          throw new Error(
-            `Vela daemon was replaced concurrently by pid ${liveOwner.pid} with incompatible version/state`,
-          )
-        }
-      }
-      if (targetSocketPath !== paths.socketPath) {
-        removeStaleSocketFile(targetSocketPath)
-      }
+      await sleep(50)
     }
 
-    const latestOwner = readOwnerRecord(ownerPath)
-    if (
-      latestOwner?.pid &&
-      latestOwner.pid !== process.pid &&
-      isPidAlive(latestOwner.pid)
-    ) {
-      const liveHello = await probeDaemonHello(paths.socketPath, 500)
-      assertMatchingAgentDir(liveHello)
-      if (liveHello && matches(liveHello)) return liveHello
-      throw new Error(
-        `Vela daemon owner (pid ${latestOwner.pid}) is already active at ${paths.agentDir}`,
-      )
-    }
-
-    removeStaleSocketFile(paths.socketPath)
+    // Only the server holding daemon.owner can reclaim a stale socket.
     mkdirSync(paths.agentDir, { recursive: true, mode: 0o700 })
     ensurePrivateSocketDir(paths.socketPath)
     logFd = openSync(paths.logPath, 'a+', 0o600)
@@ -505,18 +368,8 @@ export async function ensureDaemonRunning(
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       if (spawnError) break
-      const hello = await probeDaemonHello(paths.socketPath, 300)
-      if (hello) {
-        if (matches(hello)) return hello
-        if (child.pid !== undefined && hello.pid === child.pid) {
-          try {
-            process.kill(child.pid, 'SIGTERM')
-          } catch {}
-          throw new Error(
-            `Spawned Vela daemon mismatch at ${paths.socketPath}: expected protocol ${expectedProto} app ${expectedApp} (${paths.agentDir}), got protocol ${hello.protocolVersion} app ${hello.appVersion} (${hello.agentDir})`,
-          )
-        }
-      }
+      const hello = await discover(deadline - Date.now())
+      if (hello) return hello
       if (childExited || spawnError) break
       await sleep(50)
     }
@@ -562,36 +415,31 @@ export async function stopDaemon(
   )
   const paths = resolveDaemonPaths(agentDir, options.socketPath, hostEnv)
   const ownerPath = daemonOwnerLockPath(paths.agentDir)
-  const reachable = await probeReachableDaemon(paths, hasExplicitSocket, 500)
-  const hello = reachable?.hello
-  const targetSocketPath = reachable?.socketPath ?? paths.socketPath
-  const ownerRecord = readOwnerRecord(ownerPath)
-  const liveOwner =
-    ownerRecord?.pid !== undefined && isPidAlive(ownerRecord.pid)
-      ? ownerRecord
-      : undefined
-  const pid = hello?.pid ?? liveOwner?.pid
-  const instanceId = hello?.instanceId ?? liveOwner?.instanceId
-  if (!hello && !liveOwner) {
-    removeStaleSocketFile(paths.socketPath)
-    if (existsSync(paths.pidPath)) {
-      rmSync(paths.pidPath, { force: true })
+  const hello = await probeReachableDaemon(
+    paths,
+    hasExplicitSocket,
+    options.timeoutMs ?? 5000,
+  )
+  if (!hello) {
+    const ownerRecord = activeDaemonOwner(paths)
+    if (ownerRecord) {
+      throw new Error(
+        `Cannot verify Vela daemon owner (pid ${ownerRecord.pid}) at ${paths.socketPath}. Check VELA_DAEMON_SOCKET before stopping the service.`,
+      )
     }
+    if (existsSync(paths.pidPath)) rmSync(paths.pidPath, { force: true })
     return false
   }
-  if (hello) {
-    try {
-      await rpcOnce(targetSocketPath, 'daemon.stop', undefined, 5000)
-    } catch {}
-  } else if (liveOwner?.pid && liveOwner.pid !== process.pid) {
-    try {
-      process.kill(liveOwner.pid, 'SIGTERM')
-    } catch {}
+  const { socketPath: targetSocketPath, pid, instanceId } = hello
+  try {
+    await rpcOnce(targetSocketPath, 'daemon.stop', undefined, 5000)
+  } catch {
+    // The daemon may have exited before acknowledging the request.
   }
   const outcome = await waitForDaemonExit(
     targetSocketPath,
     paths.pidPath,
-    { pid, instanceId, allowSignal: Boolean(hello?.pid || liveOwner) },
+    hello,
     options.timeoutMs ?? 30_000,
     ownerPath,
   )
@@ -600,7 +448,6 @@ export async function stopDaemon(
       `Failed to stop Vela daemon (pid ${pid ?? 'unknown'}, socket: ${targetSocketPath})`,
     )
   }
-  const latestHello = await probeDaemonHello(targetSocketPath, 150)
   const latestOwner = readOwnerRecord(ownerPath)
   const latestOwnerAlive =
     latestOwner?.pid !== undefined && isPidAlive(latestOwner.pid)
@@ -610,17 +457,7 @@ export async function stopDaemon(
       !latestOwner.instanceId ||
       latestOwner.instanceId !== instanceId)
   const latestPid = readPidRecord(paths.pidPath)
-  const replacedByNewPid = Boolean(
-    latestPid?.instanceId &&
-      (!instanceId || latestPid.instanceId !== instanceId),
-  )
-  if (
-    !replacedByNewOwner &&
-    !replacedByNewPid &&
-    (!latestHello || (instanceId && latestHello.instanceId === instanceId))
-  ) {
-    removeStaleSocketFile(targetSocketPath)
-  }
+  // The server owns socket cleanup. A new listener may already be bound here.
   if (
     existsSync(paths.pidPath) &&
     !replacedByNewOwner &&
@@ -643,8 +480,12 @@ export async function getDaemonStatus(
     options.socketPath ?? hostEnv.VELA_DAEMON_SOCKET,
   )
   const paths = resolveDaemonPaths(agentDir, options.socketPath, hostEnv)
-  const reachable = await probeReachableDaemon(paths, hasExplicitSocket, 500)
-  if (!reachable) {
+  const hello = await probeReachableDaemon(
+    paths,
+    hasExplicitSocket,
+    options.timeoutMs ?? 5000,
+  )
+  if (!hello) {
     return {
       running: false,
       logPath: paths.logPath,
@@ -652,7 +493,7 @@ export async function getDaemonStatus(
       socketPath: paths.socketPath,
     }
   }
-  const { socketPath: targetSocketPath, hello } = reachable
+  const targetSocketPath = hello.socketPath
   try {
     return await rpcOnce<DaemonStatus>(
       targetSocketPath,

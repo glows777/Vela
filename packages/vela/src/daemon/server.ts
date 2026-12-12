@@ -30,12 +30,12 @@ import {
   removeStaleSocketFile,
   resolveDaemonPaths,
 } from './paths.ts'
+import { activeDaemonOwner, probeReachableDaemon } from './probe.ts'
 import {
   createNdjsonParser,
   DAEMON_PROTOCOL_VERSION,
   type DaemonHello,
   getAppVersion,
-  probeSocketAlive,
   safeWriteWire,
   serializeError,
 } from './protocol.ts'
@@ -107,7 +107,7 @@ function readConfigStatSig(agentDir: string): string {
 
 /**
  * Starts the single-writer local daemon holding `createRuntime()` and listening
- * on `<agentDir>/vela.sock` (or fallback socket / Windows named pipe).
+ * on `<agentDir>/vela-ipc.sock` (or fallback socket / Windows named pipe).
  */
 export async function startDaemonServer(
   options: StartDaemonServerOptions = {},
@@ -122,6 +122,8 @@ export async function startDaemonServer(
 
   mkdirSync(paths.agentDir, { recursive: true, mode: 0o700 })
   assertSocketOrMissing(paths.socketPath)
+  if (activeDaemonOwner(paths))
+    throw new DaemonAlreadyRunningError(paths.socketPath)
   const instanceId = randomUUID()
   const ownerLockPath = daemonOwnerLockPath(paths.agentDir)
   const releaseOwner = acquireOwnerLock(
@@ -135,30 +137,19 @@ export async function startDaemonServer(
   let larkHost: DaemonLarkHost | undefined
   let initialConfigSig = 'missing'
   try {
-    if (process.platform !== 'win32') {
-      ensurePrivateSocketDir(paths.socketPath)
-      const preProbeIno = (() => {
-        try {
-          return lstatSync(paths.socketPath).ino
-        } catch {
-          return undefined
-        }
-      })()
-      if (await probeSocketAlive(paths.socketPath)) {
-        throw new DaemonAlreadyRunningError(paths.socketPath)
-      }
-      if (preProbeIno !== undefined) {
-        const postProbeIno = (() => {
-          try {
-            return lstatSync(paths.socketPath).ino
-          } catch {
-            return undefined
-          }
-        })()
-        if (postProbeIno === preProbeIno) {
-          removeStaleSocketFile(paths.socketPath)
-        }
-      }
+    ensurePrivateSocketDir(paths.socketPath)
+    const inode = () =>
+      process.platform === 'win32'
+        ? undefined
+        : lstatSync(paths.socketPath, { throwIfNoEntry: false })?.ino
+    const before = inode()
+    const existing = await probeReachableDaemon(
+      paths,
+      Boolean(options.socketPath ?? endpointEnv.VELA_DAEMON_SOCKET),
+    )
+    if (existing) throw new DaemonAlreadyRunningError(existing.socketPath)
+    if (before !== undefined && inode() === before) {
+      removeStaleSocketFile(paths.socketPath)
     }
 
     if (options.enableWebhooks !== false) {

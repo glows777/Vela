@@ -37,7 +37,7 @@ try {
 }
 ```
 
-`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages projects, concurrent sessions, extensions, models, timers, subscriptions, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela.sock` (or Windows named pipe).
+`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages projects, concurrent sessions, extensions, models, timers, subscriptions, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
 
 When `ephemeral` is `false` or omitted, `createRuntime()` loads `<agentDir>/config.json` and `<agentDir>/auth.json`, with `hostEnv` defaulting to `{}` (pass `hostEnv: process.env` explicitly if you want ambient API-key env vars or `VELA_DIR`). When `ephemeral: true`, it isolates completely from on-disk `config.json`, `auth.json`, and user MCP configuration unless explicitly passed.
 
@@ -94,7 +94,9 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 
 ## connectRuntime() and VelaRuntime
 
-`connectRuntime(options?: ConnectRuntimeOptions): Promise<VelaRuntime>` connects over `<agentDir>/vela.sock` (or Windows named pipe) to the resident single-writer daemon (`vela daemon`), auto-starting it unless configured otherwise. Both `createRuntime()` and `connectRuntime()` implement the JSON-serializable `VelaRuntime` contract (with `Uint8Array` blob payloads base64-encoded on IPC, sync unsubscribe functions for `events.subscribe` / `events.subscribeDeltas`, and `AbortSignal` support on `login` / `logout`).
+`connectRuntime(options?: ConnectRuntimeOptions): Promise<VelaRuntime>` connects over `<agentDir>/vela-ipc.sock` (or Windows named pipe) to the resident single-writer daemon (`vela daemon`), auto-starting it unless configured otherwise. Both `createRuntime()` and `connectRuntime()` implement the JSON-serializable `VelaRuntime` contract (with `Uint8Array` blob payloads base64-encoded on IPC, sync unsubscribe functions for `events.subscribe` / `events.subscribeDeltas`, and `AbortSignal` support on `login` / `logout`).
+
+`connectRuntime()` and `startDaemon()` reuse a verified protocol v10 daemon even when the app versions differ. `autoStart: false` uses the same discovery without starting a process. An explicit `socketPath` or `VELA_DAEMON_SOCKET` restricts discovery to that endpoint. An explicit version requirement must match. A failed handshake rejects the call and leaves the service running. A method missing from an older daemon fails at the call site. Use `getDaemonStatus()` to inspect the running version and socket before [switching releases](upgrading.md#upgrading-a-shared-daemon).
 
 Key `VelaRuntime` namespaces and methods:
 

@@ -98,7 +98,7 @@ Usage:
 
 Daemon:
   Local CLI invocations connect to a resident single-writer daemon on
-  <VELA_DIR>/vela.sock (auto-started on demand). Use \`vela daemon status|stop\`
+  <VELA_DIR>/vela-ipc.sock (auto-started on demand). Use \`vela daemon status|stop\`
   or the \`connectRuntime()\` SDK to interact with it.
 
 GitHub setup:

@@ -41,7 +41,7 @@ Start the background daemon:
 vela daemon start
 ```
 
-It runs as the single-writer local daemon on `<VELA_DIR>/vela.sock`. To run it under a service manager such as systemd, follow [Deploy `vela daemon`](docs/deploy.md).
+It runs as the single-writer local daemon on `<VELA_DIR>/vela-ipc.sock`. To run it under a service manager such as systemd, follow [Deploy `vela daemon`](docs/deploy.md).
 
 No API key yet? `VELA_MODEL=mock vela` runs a built-in offline demo model. See the [quickstart](docs/quickstart.md) for every setup screen and for manual provider configuration.
 

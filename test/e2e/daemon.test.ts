@@ -11,7 +11,7 @@ import {
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { connectRuntime } from '@glows777/vela'
-import { createFauxModel, fauxText } from '@glows777/vela/testing'
+import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
 import {
   startDaemonServer,
   stopDaemon,
@@ -440,3 +440,75 @@ test('-c continues the latest non-channel session matching canonical cwd', async
   expect(sessionHeader.id).toBe('sess-a')
   expect(readFileSync(scenarioPath, 'utf8')).toContain('answer A')
 })
+
+test.skipIf(process.platform === 'win32')(
+  'CLI and SDK reuse a legacy v10 daemon while its background job finishes',
+  async () => {
+    const dir = makeShortDir('vd-skew-')
+    const agentDir = canonicalLocalPath(dir)
+    const cwd = makeShortDir('vd-job-')
+    const daemon = await startDaemonServer({
+      agentDir,
+      socketPath: join(agentDir, 'vela.sock'),
+      appVersion: '0.12.1',
+      hostEnv: { PATH: process.env.PATH, HOME: dir },
+      enableLark: false,
+      enableWebhooks: false,
+      registerSignalHandlers: false,
+      defaultModel: createFauxModel({
+        responses: [
+          fauxToolCall('bash', {
+            command:
+              'echo $$ > job.pid.tmp && mv job.pid.tmp job.pid; while [ ! -f release ]; do sleep 0.05; done; echo "finished $$" > job.out',
+            run_in_background: true,
+          }),
+          fauxText('Started'),
+          fauxText('Delivered'),
+        ],
+      }),
+    })
+    try {
+      const { runtime } = daemon
+      const { id } = await runtime.sessions.create({
+        location: { environment: 'local', cwd },
+      })
+      await runtime.prompt(id, { text: 'Start job' })
+      await runtime.waitForIdle(id)
+      const pidPath = join(cwd, 'job.pid')
+      const deadline = Date.now() + 5000
+      while (!existsSync(pidPath) && Date.now() < deadline) await Bun.sleep(10)
+      const pid = Number(readFileSync(pidPath, 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      const started = await runCli(['daemon', 'start'], { agentDir })
+      expect(started.stdout).toContain(daemon.socketPath)
+      const response = await runCli(['-p', 'Another session'], {
+        agentDir,
+        cwd,
+        env: { VELA_MODEL: 'mock' },
+      })
+      expect(response.code).toBe(0)
+      const client = await connectRuntime({ agentDir })
+      try {
+        expect((await client.sessions.status(id)).runningJobs).toBe(1)
+        expect(JSON.parse(readFileSync(daemon.pidPath, 'utf8'))).toEqual(
+          daemon.hello,
+        )
+        process.kill(pid, 0)
+        writeFileSync(join(cwd, 'release'), '')
+        const done = Date.now() + 5000
+        while (
+          (await client.sessions.status(id)).runningJobs &&
+          Date.now() < done
+        )
+          await Bun.sleep(10)
+        expect(readFileSync(join(cwd, 'job.out'), 'utf8').trim()).toBe(
+          `finished ${pid}`,
+        )
+      } finally {
+        await client.dispose()
+      }
+    } finally {
+      await daemon.close()
+    }
+  },
+)

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { createConnection, type Socket } from 'node:net'
+import type { Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
@@ -402,24 +402,6 @@ export function parseChannelSubmitParams(p: unknown): {
 }
 
 const MAX_CLIENT_BUFFER_BYTES = 256 * 1024 * 1024
-
-export async function probeSocketAlive(socketPath: string): Promise<boolean> {
-  if (process.platform !== 'win32' && !existsSync(socketPath)) return false
-  return new Promise<boolean>((resolve) => {
-    const probe = createConnection(socketPath)
-    let done = false
-    const finish = (alive: boolean) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      probe.destroy()
-      resolve(alive)
-    }
-    const timer = setTimeout(() => finish(false), 400)
-    probe.on('connect', () => finish(true))
-    probe.on('error', () => finish(false))
-  })
-}
 
 export function safeWriteWire(socket: Socket, msg: DaemonWireMessage): void {
   if (socket.destroyed || !socket.writable) return

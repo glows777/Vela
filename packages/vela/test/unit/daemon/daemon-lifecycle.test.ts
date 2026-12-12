@@ -12,9 +12,11 @@ import {
   connectRuntime,
   getDaemonStatus,
   resolveDaemonPaths,
+  startDaemon,
   stopDaemon,
 } from '../../../src/daemon/index.ts'
 import {
+  defaultSocketPath,
   ensurePrivateSocketDir,
   legacyFallbackSocketPath,
 } from '../../../src/daemon/paths.ts'
@@ -111,7 +113,7 @@ process.stdout.write('READY\\n')
   })
 })
 
-test('launcher discovers, reports, stops, and upgrades a live daemon still using legacy fallback socket path', async () => {
+test('launcher discovers, reports and explicitly stops a live daemon still using legacy fallback socket path', async () => {
   if (process.platform === 'win32') return
   const shortBase = makeShortTempDir('vd-up-')
   const longDir = join(shortBase, 'l'.repeat(110))
@@ -149,53 +151,65 @@ test('ensurePrivateSocketDir validates ownership before fchmod and refuses symli
   expect(existsSync(join(base, 'sub'))).toBe(true)
 })
 
-test('connectRuntime upgrades live legacy daemon and rejects insecure fallback dirs or bad disconnect teardown', async () => {
-  if (process.platform === 'win32') return
-  const shortBase = makeShortTempDir('vd-r2-')
-  const longDir = join(shortBase, 'l'.repeat(110))
-  mkdirSync(longDir, { recursive: true, mode: 0o700 })
-  const newPaths = resolveDaemonPaths(longDir)
-  cleanupTasks.unshift(() => {
+for (const fallback of ['private', 'public']) {
+  test(`connectRuntime reuses the ${fallback} legacy fallback with and without auto-start`, async () => {
+    if (process.platform === 'win32') return
+    const shortBase = makeShortTempDir('vd-r2-')
+    const longDir = join(shortBase, 'l'.repeat(110))
+    mkdirSync(longDir, { recursive: true, mode: 0o700 })
+    const newPaths = resolveDaemonPaths(longDir)
+    const legacySock =
+      fallback === 'public'
+        ? legacyFallbackSocketPath(longDir)!
+        : defaultSocketPath(newPaths.agentDir, 'vela')
+    expect(legacySock).not.toBe(newPaths.socketPath)
+    const legacyDaemon = await startDaemonServer({
+      agentDir: longDir,
+      socketPath: legacySock,
+      hostEnv: {},
+      enableWebhooks: false,
+      enableLark: false,
+      registerSignalHandlers: false,
+    })
+    cleanupTasks.push(() => legacyDaemon.close('test').catch(() => {}))
+
+    for (const autoStart of [true, false]) {
+      const client = await connectRuntime({
+        agentDir: longDir,
+        hostEnv: {},
+        autoStart,
+      })
+      cleanupTasks.push(() => client.dispose())
+      expect(Array.isArray(await client.projects.list())).toBe(true)
+    }
+    expect(await startDaemon({ agentDir: longDir, hostEnv: {} })).toEqual(
+      legacyDaemon.hello,
+    )
     expect(existsSync(newPaths.socketPath)).toBe(false)
   })
-  const legacySock = legacyFallbackSocketPath(longDir)!
-  cleanupTasks.push(() => rmSync(legacySock, { force: true }))
+}
 
-  // #3: start daemon on legacy fallback path, then call default connectRuntime({ agentDir, hostEnv: {} })
-  const legacyDaemon = await startDaemonServer({
-    agentDir: longDir,
-    socketPath: legacySock,
-    hostEnv: {},
-    enableWebhooks: false,
-    enableLark: false,
+test('empty configure and disconnect survive invalid config and workers reject insecure socket dirs', async () => {
+  if (process.platform === 'win32') return
+  const longDir = join(makeShortTempDir(), 'l'.repeat(110))
+  const options = { agentDir: longDir, hostEnv: {} }
+  const daemon = await startDaemonServer({
+    ...options,
     registerSignalHandlers: false,
   })
-  cleanupTasks.push(() => legacyDaemon.close('test').catch(() => {}))
-
-  cleanupTasks.push(async () => {
-    await stopDaemon({ agentDir: longDir, hostEnv: {} })
-  })
-  const upgradedClient = await connectRuntime({
-    agentDir: longDir,
-    hostEnv: {},
-  })
-  cleanupTasks.push(() => upgradedClient.dispose())
-  expect(Array.isArray(await upgradedClient.projects.list())).toBe(true)
-  const statusAfter = await getDaemonStatus({ agentDir: longDir, hostEnv: {} })
-  expect(statusAfter.socketPath).toBe(newPaths.socketPath)
-
+  cleanupTasks.push(() => daemon.close())
+  const client = await connectRuntime(options)
+  cleanupTasks.push(() => client.dispose())
   // #2: invalid config.json must not block empty sessions.configure({}) release or disconnect cleanup
   writeFileSync(join(longDir, 'config.json'), '{not-valid-json', {
     mode: 0o600,
   })
-  const sess = await upgradedClient.sessions.create({
+  const sess = await client.sessions.create({
     location: { environment: 'local', cwd: longDir },
   })
+  await expect(client.sessions.configure(sess.id, {})).resolves.toBeUndefined()
   await expect(
-    upgradedClient.sessions.configure(sess.id, {}),
-  ).resolves.toBeUndefined()
-  await expect(
-    upgradedClient.sessions.configure(sess.id, { cwd: longDir }),
+    client.sessions.configure(sess.id, { cwd: longDir }),
   ).rejects.toThrow()
   writeFileSync(join(longDir, 'config.json'), '{}', { mode: 0o600 })
 
@@ -342,4 +356,98 @@ test('delta cursors are per daemon process: a restart starts at 1 and the client
   expect(newSeqs).toEqual([...newSeqs].sort((a, b) => a - b))
   // A client that replayed with the previous instance's cursor would drop every new frame.
   expect(oldMax).toBeGreaterThanOrEqual(Math.max(...newSeqs))
+})
+
+test('version pins and explicit socket selection cannot replace or stop another owner', async () => {
+  const agentDir = makeShortTempDir()
+  const options = { agentDir, hostEnv: {} }
+  const handle = await startDaemonServer({
+    ...options,
+    appVersion: '0.12.1',
+    registerSignalHandlers: false,
+  })
+  cleanupTasks.push(() => handle.close())
+  const pinned = { ...options, appVersion: '0.12.2' }
+  await expect(startDaemon(pinned)).rejects.toThrow(/app version mismatch/)
+  for (const autoStart of [true, false]) {
+    await expect(connectRuntime({ ...pinned, autoStart })).rejects.toThrow(
+      /app version mismatch/,
+    )
+  }
+  const other = { ...options, socketPath: join(agentDir, 'other.sock') }
+  await expect(connectRuntime(other)).rejects.toThrow(/VELA_DAEMON_SOCKET/)
+  await expect(stopDaemon(other)).rejects.toThrow(/VELA_DAEMON_SOCKET/)
+  expect(await startDaemon(options)).toEqual(handle.hello)
+  expect(existsSync(other.socketPath)).toBe(false)
+})
+
+test('an unverified hello cannot redirect startup or displace a listener', async () => {
+  const { createServer } = await import('node:net')
+  const paths = resolveDaemonPaths(makeShortTempDir())
+  const { agentDir, socketPath } = paths
+  const methods: string[] = []
+  let reply = 'invalid json\n'
+  const server = createServer((socket) => {
+    socket.once('data', (data) => {
+      methods.push(JSON.parse(data.toString()).method)
+      socket.end(reply)
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(socketPath, resolve)
+  })
+  cleanupTasks.push(
+    () => new Promise<void>((resolve) => server.close(() => resolve())),
+  )
+  const options = { agentDir, hostEnv: {} }
+  await expect(startDaemon(options)).rejects.toThrow(/Cannot verify/)
+  await expect(startDaemonServer(options)).rejects.toThrow(/Cannot verify/)
+  const hello = {
+    agentDir,
+    socketPath,
+    pid: process.pid,
+    instanceId: 'first',
+    appVersion: '0.12.1',
+    protocolVersion: 10,
+    startedAt: new Date().toISOString(),
+  }
+  writeFileSync(join(agentDir, 'daemon.owner'), JSON.stringify(hello))
+  for (const fields of [
+    { socketPath: 'other.sock' },
+    { instanceId: 'second' },
+  ]) {
+    reply = `${JSON.stringify({
+      type: 'res',
+      id: 1,
+      ok: true,
+      result: { ...hello, ...fields },
+    })}\n`
+    await expect(connectRuntime(options)).rejects.toThrow(/Cannot verify/)
+  }
+  expect(methods).toEqual(Array(4).fill('daemon.hello'))
+  expect(existsSync(paths.logPath)).toBe(false)
+  expect(existsSync(join(agentDir, 'vela.db'))).toBe(false)
+})
+
+test('a custom listener with missing ownership metadata still blocks a second writer', async () => {
+  const agentDir = makeShortTempDir()
+  const options = { agentDir, hostEnv: {} }
+  const daemon = await startDaemonServer({
+    ...options,
+    socketPath: join(agentDir, 'custom.sock'),
+    registerSignalHandlers: false,
+  })
+  cleanupTasks.push(() => daemon.close())
+  const owner = join(agentDir, 'daemon.owner')
+  rmSync(owner)
+  try {
+    await expect(startDaemon(options)).rejects.toThrow(/Cannot verify/)
+    await expect(startDaemonServer(options)).rejects.toThrow(/Cannot verify/)
+    await expect(stopDaemon(options)).rejects.toThrow(/Cannot verify/)
+    expect(existsSync(daemon.socketPath)).toBe(true)
+    expect(existsSync(daemon.pidPath)).toBe(true)
+  } finally {
+    writeFileSync(owner, JSON.stringify(daemon.hello))
+  }
 })

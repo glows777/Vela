@@ -132,10 +132,21 @@ export function removeStaleSocketFile(socketPath: string): void {
   rmSync(socketPath, { force: true })
 }
 
-/**
- * Resolves the IPC endpoint (`vela.sock` or Windows named pipe) and control files
- * (`daemon.lock`, `daemon.pid`, `daemon.log`) for an owner `agentDir`.
- */
+// Keep the 0.12.x address discoverable, but never bind it by default. Those
+// launchers can stop and signal any daemon they find there on version skew.
+export function defaultSocketPath(
+  dir: string,
+  name: 'vela' | 'vela-ipc',
+): string {
+  if (process.platform === 'win32')
+    return `\\\\.\\pipe\\${name}-${shortDirHash(dir)}`
+  const preferred = join(dir, `${name}.sock`)
+  return Buffer.byteLength(preferred) <= POSIX_SOCKET_MAX_BYTES
+    ? preferred
+    : join(privateFallbackSocketDir(), `${name}-${shortDirHash(dir)}.sock`)
+}
+
+/** Resolve the cold-start endpoint and the shared control files. */
 export function resolveDaemonPaths(
   agentDir: string,
   socketPathOverride?: string,
@@ -143,22 +154,8 @@ export function resolveDaemonPaths(
 ): DaemonPaths {
   const dir = canonicalLocalPath(agentDir)
   const rawOverride = socketPathOverride ?? hostEnv?.VELA_DAEMON_SOCKET
-  let socketPath: string
-  if (rawOverride) {
-    socketPath = rawOverride
-    assertSocketByteLimit(socketPath)
-  } else if (process.platform === 'win32') {
-    socketPath = `\\\\.\\pipe\\vela-${shortDirHash(dir)}`
-  } else {
-    const preferred = join(dir, 'vela.sock')
-    if (Buffer.byteLength(preferred) <= POSIX_SOCKET_MAX_BYTES) {
-      socketPath = preferred
-    } else {
-      const hashName = `vela-${shortDirHash(dir)}.sock`
-      socketPath = join(privateFallbackSocketDir(), hashName)
-      assertSocketByteLimit(socketPath)
-    }
-  }
+  const socketPath = rawOverride || defaultSocketPath(dir, 'vela-ipc')
+  assertSocketByteLimit(socketPath)
   return {
     agentDir: dir,
     socketPath,

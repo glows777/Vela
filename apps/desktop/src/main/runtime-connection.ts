@@ -198,6 +198,8 @@ export async function createManagedDaemonClient(
           lastError = error
         }
       }
+      const failure =
+        lastError instanceof Error ? lastError : new Error(String(lastError))
       if (!disposed && !stoppingForQuit) {
         publish({
           type: 'channel',
@@ -205,13 +207,11 @@ export async function createManagedDaemonClient(
           value: {
             type: 'channel_status',
             connected: false,
-            error: 'Background service disconnected.',
+            error: `Background service disconnected. ${failure.message}`,
           },
         })
       }
-      throw lastError instanceof Error
-        ? lastError
-        : new Error(String(lastError))
+      throw failure
     })().finally(() => {
       reconnecting = undefined
     })

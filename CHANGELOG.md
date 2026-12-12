@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep compatible daemons and background jobs running across CLI, SDK and Desktop version changes. New default sockets isolate older launchers. Follow the [shared daemon upgrade steps](docs/upgrading.md#upgrading-a-shared-daemon) before mixing installations. [#820](https://github.com/glows777/Vela/issues/820)
+
 ## [0.12.2] - 2026-12-12
 
 ### Added
