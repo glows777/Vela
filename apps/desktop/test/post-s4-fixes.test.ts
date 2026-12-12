@@ -68,9 +68,10 @@ test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @g
     'runtime-control.mjs',
   ]) {
     const source = asset === 'runtime-control.mjs' ? 'pi' : 'dist/agents'
-    expect(readFileSync(join(out, 'agents', asset))).toEqual(
-      readFileSync(join(desktopRoot, '../../packages/vela', source, asset)),
+    const expected = readFileSync(
+      join(desktopRoot, '../../packages/vela', source, asset),
     )
+    expect(readFileSync(join(out, 'agents', asset)).equals(expected)).toBe(true)
   }
 })
 
