@@ -63,6 +63,10 @@ try {
   throw error
 }
 
+if (args.update) {
+  const { cliUpdate } = await import('./update.ts')
+  process.exit(await cliUpdate(args.update === 'check'))
+}
 if (args.help || args.version) {
   process.stdout.write(args.help ? HELP : `${packageVersion()}\n`)
   process.exit(0)

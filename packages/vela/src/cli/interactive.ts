@@ -60,6 +60,7 @@ import { StatusLine } from './tui/status-line.ts'
 import { registerInteractiveSignalHandlers } from './tui/terminal-signals.ts'
 import { editorTheme, theme } from './tui/theme.ts'
 import type { InteractiveOptions, LogLevel } from './tui/types.ts'
+import { interactiveUpdate } from './tui/update.ts'
 import type { TuiConnection } from './tui-connection.ts'
 
 export type { InteractiveOptions } from './tui/types.ts'
@@ -93,6 +94,7 @@ export class InteractiveMode {
     return this.shuttingDown
   }
   private readonly setupAbort = new AbortController()
+  private readonly updates = interactiveUpdate(this, this.setupAbort.signal)
   private sessionDialogAbort = new AbortController()
   private waitingRunId?: string
   setupSummary?: string
@@ -336,6 +338,7 @@ export class InteractiveMode {
       }
     }
     if (this.shuttingDown) return
+    this.updates.discover(options)
     this.tui.requestRender()
   }
 
@@ -489,11 +492,7 @@ export class InteractiveMode {
     })
   }
 
-  private addNotice(
-    text: string,
-    level: LogLevel | 'dim' = 'info',
-    raw = false,
-  ): void {
+  addNotice(text: string, level: LogLevel | 'dim' = 'info', raw = false): void {
     this.log.addNotice(text, level, raw)
   }
 
@@ -553,10 +552,12 @@ export class InteractiveMode {
         cycleModel: (direction) => void cycleModel(this.modelHost(), direction),
         requestRender: () => this.tui.requestRender(),
       },
-      (text) =>
+      (text) => {
+        if (text.trim() === '/update') return this.updates.review()
         void this.submit(text).catch((error) => {
           if (!this.shuttingDown) this.addNotice(errorMessage(error), 'error')
-        }),
+        })
+      },
     )
   }
 

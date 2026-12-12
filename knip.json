@@ -27,6 +27,7 @@
         "src/extension-api.ts!",
         "src/testing/index.ts!",
         "src/cli/main.ts!",
+        "src/cli/update-worker.ts!",
         "src/driver/execution/docker-guest.ts!",
         "test/**/*.test.ts"
       ],

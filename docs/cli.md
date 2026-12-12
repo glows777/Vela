@@ -8,6 +8,7 @@ vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id>]
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
      [--agent-dir <dir>] [-h | --help] [-v | --version]
 vela daemon [start | stop | status | run | transfer --confirm]
+vela update [--check]
 vela setup [lark]
 vela setup github [owner/repo...] [--url https://public-origin]
 ```
@@ -31,7 +32,8 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 | Option | Description |
 |---|---|
 | `daemon [start\|stop\|status\|run\|transfer --confirm]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
-| `prompt...` | Every argument that is not an option is a prompt. Several prompts are sent one after another. |
+| `update [--check]` | Check the invoked installation or review an update. See [Updating Vela](#updating-vela). |
+| `prompt...` | Outside management commands, every argument that is not an option is a prompt. Several prompts are sent one after another. |
 | `@file` | Attach a file to the first prompt: images are detected by header; text is inlined as `<file name="…">…</file>`. A missing or unreadable file exits 1. |
 | `-p`, `--print` | Run the prompts, write the last assistant answer to stdout, then exit. |
 | `--mode text` | Same as `-p`. |
@@ -66,6 +68,16 @@ The tool options apply to every session the CLI opens (also after `/new` and `/r
 `read`, `write`, `edit` and `bash` are on by default; `grep`, `find` and `ls` are registered but off (like pi). `--tools +grep` turns one on, and `--tools -bash` turns a default tool off. Plain names and patterns replace the `tools` setting, while `+name` / `-name` entries apply on top of it. See [Tools](tools.md) and [Settings](settings.md#tools).
 
 An extension that fails to load is reported on stderr (or in the chat log) and skipped; Vela still starts. Extension loading, discovery and the `builtin:` names are described in [Extensions](extensions.md#where-extensions-load-from) and [Built-in extensions](built-in-extensions.md).
+
+## Updating Vela
+
+Run `vela update --check` to see which installation you invoked, its version, the latest stable release and any recorded service transition. It can run with the daemon stopped or unreachable. It does not start a daemon, open Desktop or install anything.
+
+Run `vela update` or type `/update` in the terminal editor to review an update. A global npm or Bun installation asks for confirmation in an interactive terminal. The bundled CLI opens Desktop for confirmation there. If a standalone update is already waiting, run the command again to review or cancel it. You can close the terminal after the worker starts. Use `vela update --check` to follow its progress. A package can be current while a service restart is pending or failed. See [installation ownership and transition steps](upgrading.md#updating-an-existing-installation).
+
+Only the exact argument lists `update` and `update --check` select management mode. For a literal prompt use `vela -p update`, `vela --mode json update` or pipe the text to `vela`. Longer prompts such as `vela update docs` retain their normal meaning. Model replies, chat messages and script input do not dispatch the local editor command.
+
+The interactive terminal checks for updates in the background and caches the target for 24 hours in `<VELA_DIR>/cli-update.json`. Explicit checks bypass the cache. Set `VELA_SKIP_VERSION_CHECK=1` to disable automatic checks. They are also skipped for CI, print and JSON modes, the SDK, setup and in-memory sessions. Set `VELA_OFFLINE=1` to avoid all update network requests.
 
 ## GitHub setup
 
@@ -249,6 +261,7 @@ In interactive mode, a line that starts with `/` is a command; any other text, i
 |---|---|
 | `/new` | Start a new session. |
 | `/resume` | Pick a saved session and switch to it. |
+| `/update` | Review an update for the installation running this terminal, including while disconnected. |
 | `/reconnect` | Reconnect this window to the daemon, starting it if needed. |
 | `/name [name]` | Show or set the session name. |
 | `/model [provider/id]` | Open the searchable model picker. Enter switches the current session and Ctrl+S also saves the user default. With an argument, switch the current session directly. |
@@ -307,7 +320,8 @@ Set `VELA_DEBUG=1` to see debug logs. In interactive mode they are appended to `
 | `VELA_MODEL` | `mock` uses the offline demo model; `faux:<file.json>` replays a recorded scenario. Overrides `model` and a resumed session's model; `--model` still wins. See [Testing](testing.md). |
 | `VELA_RECORD` | Record this run's model responses and user input as a faux scenario file, for replay with `VELA_MODEL=faux:<file>`. |
 | `VELA_DEBUG` | `1` enables debug logging (see above). |
-| `VELA_OFFLINE` | `1`, `true` or `yes`: never download `rg` / `fd` for the search tools. See [Tools](tools.md). |
+| `VELA_SKIP_VERSION_CHECK` | Set to `1` to skip automatic update discovery. |
+| `VELA_OFFLINE` | `1`, `true` or `yes`: skip update checks and never download `rg` / `fd` for the search tools. See [Tools](tools.md). |
 | `OPENAI_API_KEY` | API key of the built-in `openai` provider. |
 | `OPENAI_API_BASE_URL` | Base URL of the built-in `openai` provider, for proxies and OpenAI-compatible services. |
 | `ANTHROPIC_API_KEY` | API key of the built-in `anthropic` provider. |
