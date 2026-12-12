@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { buildAgents } from '../../scripts/build-agents.ts'
 
 test('standalone ACP assets delegate to the host CLIs without leaking Electron Node mode', async () => {
@@ -54,3 +55,33 @@ test('standalone ACP assets delegate to the host CLIs without leaking Electron N
     rmSync(dir, { recursive: true, force: true })
   }
 }, 15_000)
+
+test('both unpacked Desktop entry points resolve sibling agents, including the pi extension', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vela desktop assets-'))
+  try {
+    for (const entry of ['cli.mjs', 'daemon.mjs']) {
+      await Bun.build({
+        entrypoints: [
+          join(
+            import.meta.dir,
+            '../../packages/vela/src/driver/external/assets.ts',
+          ),
+        ],
+        target: 'node',
+        format: 'esm',
+        outdir: dir,
+        naming: entry,
+      })
+      const { agentAsset } = await import(pathToFileURL(join(dir, entry)).href)
+      for (const file of [
+        'claude-agent-acp.mjs',
+        'codex-acp.mjs',
+        'runtime-control.mjs',
+      ]) {
+        expect(agentAsset(file)).toBe(join(dir, 'agents', file))
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
