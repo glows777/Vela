@@ -28,7 +28,7 @@ import type {
 } from './owner-bridge.ts'
 import type { BranchBridge, BranchRequest } from './session-branching.ts'
 import type { TerminalAction, TerminalStatus } from './terminal.ts'
-import type { DesktopUpdate, UpdateAction } from './update.ts'
+import type { UpdateBridge } from './update.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export * from './owner-bridge.ts'
@@ -484,12 +484,7 @@ export type ContextMenuItem =
   | { type: 'separator' }
   | { id: string; label: string; enabled?: boolean; type?: 'normal' }
 
-export interface DesktopBridge extends BranchBridge {
-  update(action: UpdateAction): Promise<DesktopUpdate>
-  onUpdate(listener: (state: DesktopUpdate, open: boolean) => void): () => void
-  restoreUpdate(): Promise<string | undefined>
-  onUpdateSnapshot(save: () => string): () => void
-
+export interface DesktopBridge extends BranchBridge, UpdateBridge {
   workspaceActivity(
     input: MessageSearch.WorkspaceActivityInput,
   ): Promise<MessageSearch.WorkspaceActivity[]>
