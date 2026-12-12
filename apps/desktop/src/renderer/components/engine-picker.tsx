@@ -263,33 +263,35 @@ export function EnginePicker({
         {choices && (
           <>
             <div className={styles.heading}>Model</div>
-            <fieldset className={styles.list} aria-label="Model">
-              {[
-                ...(!handoffLabel || handoff
-                  ? [{ id: '', name: 'Engine default' }]
-                  : []),
-                ...choices.models,
-              ].map((m) => (
-                <button
-                  type="button"
-                  key={m.id}
-                  className={styles.option}
-                  disabled={saving}
-                  aria-pressed={(draft.model ?? '') === m.id}
-                  onClick={() =>
-                    setDraft({
-                      ...draft,
-                      driver,
-                      model: m.id || undefined,
-                      thinkingLevel: undefined,
-                    })
-                  }
-                >
-                  {m.name}
-                  {(draft.model ?? '') === m.id && <Check size={13} />}
-                </button>
-              ))}
-            </fieldset>
+            <div className={styles.list}>
+              <fieldset aria-label="Model">
+                {[
+                  ...(!handoffLabel || handoff
+                    ? [{ id: '', name: 'Engine default' }]
+                    : []),
+                  ...choices.models,
+                ].map((m) => (
+                  <button
+                    type="button"
+                    key={m.id}
+                    className={styles.option}
+                    disabled={saving}
+                    aria-pressed={(draft.model ?? '') === m.id}
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        driver,
+                        model: m.id || undefined,
+                        thinkingLevel: undefined,
+                      })
+                    }
+                  >
+                    {m.name}
+                    {(draft.model ?? '') === m.id && <Check size={13} />}
+                  </button>
+                ))}
+              </fieldset>
+            </div>
             <ThinkingSlider
               key={JSON.stringify([driver, draft.model])}
               levels={levels}

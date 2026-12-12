@@ -84,6 +84,18 @@
   overscroll-behavior: contain;
   animation: vela-popover-in 150ms var(--vela-ease-standard);
 }
+/* Only the model list gives up height when the full picker is constrained. */
+.popover:not(.quick):popover-open {
+  display: flex;
+  flex-direction: column;
+
+  > :not(.list) {
+    flex-shrink: 0;
+  }
+  > [role="radiogroup"] {
+    align-self: flex-start;
+  }
+}
 .above {
   position-area: block-start span-inline-end;
 }
@@ -97,13 +109,17 @@
   font-size: var(--vela-text-xs);
 }
 .list {
-  border: 0;
-  margin: 0;
-  padding: 0;
+  min-height: 0;
   max-height: 124px;
   overflow: auto;
   background: var(--vela-group-bg);
   border-radius: 7px;
+}
+.list fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
 }
 .option {
   display: flex;
