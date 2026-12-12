@@ -1022,7 +1022,22 @@ const longNameHeader = async (page: Page) => {
   await noOverflow(page)
   await themes(page, 'journey-1-long-name-minimum')
 
+  const threads = page.getByRole('complementary', { name: 'Threads' })
+  await threads.waitFor({ state: 'hidden' })
+  await bar.getByRole('button', { name: 'Show threads' }).click()
+  await threads.waitFor()
+  const input = page.locator('main').getByLabel('Message Vela in this project')
+  await input.click({ position: { x: 20, y: 12 } })
+  await threads.waitFor({ state: 'hidden' })
+  await input.fill('Narrow draft')
+  await page
+    .locator('main')
+    .getByRole('button', { name: 'Send', exact: true })
+    .click({ trial: true })
+  await input.fill('')
   await page.setViewportSize({ width: 1280, height: 800 })
+  await bar.getByRole('button', { name: 'Show threads' }).click()
+  await threads.waitFor()
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
   checks.push(
@@ -1351,6 +1366,11 @@ const journeyTwo = async (page: Page) => {
   await focus
     .getByRole('heading', { name: 'New thread', exact: true })
     .waitFor({ timeout: 10_000 })
+  await focus.getByText('Not started', { exact: true }).waitFor()
+  assert.equal(
+    await focus.getByRole('button', { name: 'Resolve thread' }).count(),
+    0,
+  )
   await renameSession(focus, 'Fix the retry backoff')
   await sendIn(
     page,
@@ -1473,6 +1493,18 @@ const journeyTwo = async (page: Page) => {
     'Finished bash collapses with decoded output, and the next turn streams thinking and text live.',
   )
 
+  await page.keyboard.press('Escape')
+  await focus.waitFor({ state: 'detached' })
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  await composerStop.waitFor()
+  await composerInput.and(page.locator(':focus')).waitFor()
+  await page.keyboard.type('keep going')
+  assert.equal(
+    await composerInput.inputValue(),
+    'keep going',
+    'Space types into the expanded Thread without stopping it',
+  )
+  await composerInput.fill('')
   await composerStop.click()
   await liveTurn.waitFor({ state: 'detached', timeout: 30_000 })
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
@@ -1576,7 +1608,7 @@ const journeyTwo = async (page: Page) => {
   await snapshot(page, 'journey-2-minimum')
   await page.setViewportSize({ width: 1280, height: 800 })
   checks.push(
-    'The panel floats over the chat at 800px without overflowing the window.',
+    'The expanded Thread fits at 800px without overflowing the window.',
   )
 }
 
@@ -1614,8 +1646,13 @@ const journeyThree = async (page: Page) => {
     .getByText('Which colour should I use?', { exact: true })
     .waitFor({ timeout: 30_000 })
   await themes(page, 'journey-3')
+  await focus.getByLabel('Custom reply').fill('Blue or green')
   await focus.getByRole('button', { name: 'Close expanded thread' }).click()
   await focus.waitFor({ state: 'detached' })
+  assert.equal(
+    await panel.getByLabel('Custom reply').inputValue(),
+    'Blue or green',
+  )
   await page
     .getByRole('banner')
     .getByText('Waiting for you', { exact: true })
@@ -1653,6 +1690,18 @@ const journeyThree = async (page: Page) => {
   )
   await waitForIdle(page, topic.sessionId)
   const drawerInput = panel.getByLabel('Message Vela')
+  assert.equal(await drawerInput.inputValue(), '')
+  assert.equal(
+    await panel.getByLabel('Custom reply').inputValue(),
+    'Blue or green',
+  )
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  assert.equal(
+    await focus.getByLabel('Custom reply').inputValue(),
+    'Blue or green',
+  )
+  await page.keyboard.press('Escape')
+  await focus.waitFor({ state: 'detached' })
   await drawerInput.fill('Blue')
   await drawerInput.press('Enter')
   await panel
@@ -1925,6 +1974,24 @@ const journeyFive = async (page: Page) => {
   await page.getByRole('heading', { name: 'Routines', exact: true }).waitFor()
   const alphaGroup = main.getByRole('region', { name: 'Alpha' })
   await alphaGroup.getByText('No routines yet.').waitFor()
+  const selected = sidebar.getByRole('button', { name: 'Routines' })
+  const background = () =>
+    selected.evaluate(async (node) => {
+      await Promise.all(
+        node.getAnimations().map((animation) => animation.finished),
+      )
+      return getComputedStyle(node).backgroundColor
+    })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await main.hover()
+  const activeColor = await background()
+  await selected.hover()
+  assert.equal(
+    await background(),
+    activeColor,
+    'Hover keeps the current row selected in dark mode',
+  )
+  await page.emulateMedia({ colorScheme: null })
   checks.push('Routines opens from the sidebar, grouped by project.')
 
   // A fresh project with 0 messages is available immediately as a routine target without any first-message gate.
@@ -2109,27 +2176,37 @@ const journeyFive = async (page: Page) => {
     'Undo restores a deleted routine; deleting again removes it and leaves the other one.',
   )
 
-  // A real rejection: yesterday's 09:00 is in the past, so the host refuses it.
   const yesterday = localTime(-86_400_000)
   await page.getByRole('button', { name: 'New routine' }).click()
   await dialog.getByRole('heading', { name: 'New routine' }).waitFor()
   await dialog.getByLabel('What Vela should do').fill('Write the weekly note')
+  const create = dialog.getByRole('button', { name: 'Create routine' })
+  await create.click({ trial: true })
   await dialog.getByLabel('Date').fill(yesterday.date)
   await dialog.getByLabel('Time').fill('09:00')
-  await clickThatCloses(
-    dialog.getByRole('button', { name: 'Create routine' }),
-    'Create routine',
-  )
   await dialog
     .getByRole('alert')
-    .getByText('A one-off routine must be in the future', { exact: true })
+    .filter({ hasText: 'Choose a future date and time.' })
     .waitFor()
+  assert(await create.isDisabled())
+  await assert.rejects(
+    page.evaluate(
+      ({ chatId, at }) =>
+        window.vela.createRoutine(
+          'local',
+          { chatId },
+          { message: 'Write the weekly note', schedule: { at } },
+        ),
+      { chatId: alpha.id, at: `${yesterday.date}T09:00` },
+    ),
+    /A one-off routine must be in the future/,
+  )
   assert.equal((await routinesIn(page, alpha.id)).routines.length, 1)
   await snapshot(page, 'journey-5-rejected')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await dialog.waitFor({ state: 'hidden' })
   checks.push(
-    'A schedule the host rejects shows the host’s message and adds nothing.',
+    'A past schedule is blocked in the dialog and rejected by the host.',
   )
 
   await noOverflow(page)
@@ -3008,6 +3085,14 @@ const m2Pr1Journey = async (page: Page) => {
   await page
     .getByLabel('Note content')
     .fill('Verify Memory page creates, saves, and deletes notes via daemon.')
+  const discard = page.getByRole('dialog', { name: 'Discard unsaved changes' })
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await discard.getByRole('button', { name: 'Cancel' }).click()
+  await discard.waitFor({ state: 'hidden' })
+  assert.equal(
+    await page.getByLabel('Note name').inputValue(),
+    'M2 verification note',
+  )
   await page.getByRole('button', { name: /Save/i }).click()
   await page.getByText('✓ Saved', { exact: true }).waitFor()
   await page
@@ -3015,6 +3100,19 @@ const m2Pr1Journey = async (page: Page) => {
     .getByRole('button', { name: /M2 verification note/ })
     .waitFor()
   await themes(page, 'm2-memory-page')
+  await page.getByLabel('Note content').fill('An unsaved edit')
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
+  await discard.getByRole('button', { name: 'Discard unsaved changes' }).click()
+  await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+  await sidebar.getByRole('button', { name: 'Memory', exact: true }).click()
+  await page
+    .getByRole('list', { name: 'Memory notes' })
+    .getByRole('button', { name: /M2 verification note/ })
+    .click()
+  assert.equal(
+    await page.getByLabel('Note content').inputValue(),
+    'Verify Memory page creates, saves, and deletes notes via daemon.',
+  )
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await page
     .getByRole('list', { name: 'Memory notes' })
@@ -3646,14 +3744,23 @@ const uxPolishJourney = async (page: Page) => {
     .getByTitle('New session', { exact: true })
     .and(sidebar.locator('[aria-current="page"]'))
   for (const entry of ['sidebar', 'palette']) {
-    await newSession.click()
+    if (entry === 'sidebar') await newSession.click()
+    else
+      await page.keyboard.press(
+        process.platform === 'darwin' ? 'Meta+n' : 'Control+n',
+      )
     await emptyRow.waitFor()
+    await sessionComposer.and(page.locator(':focus')).waitFor()
+    await page.keyboard.type('draft')
+    assert.equal(await sessionComposer.inputValue(), 'draft')
+    await sessionComposer.fill('')
     if (entry === 'sidebar') {
       await setNextContextMenuChoice('Delete session')
       await emptyRow.click({ button: 'right' })
     } else {
       await deleteFromPalette('New session')
     }
+    await emptyRow.waitFor({ state: 'detached' })
     await composer.waitFor()
     await page.waitForFunction(
       async (cwd) =>

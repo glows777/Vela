@@ -48,6 +48,15 @@ function makeThread(
   }
 }
 
+test('blank local Threads stay out of review until they have a conversation', () => {
+  const empty = makeThread({ sessionId: 'blank', blank: true })
+  const finished = makeThread({ sessionId: 'finished', blank: false })
+  expect(groupThreads([empty, finished]).activeGroups).toEqual([
+    { label: 'Ready for review', sessions: [finished] },
+    { label: 'Not started', sessions: [empty] },
+  ])
+})
+
 test('groupThreads orders active groups Waiting -> Working -> Ready and separates resolved', () => {
   const threads: Session[] = [
     makeThread({
