@@ -37,3 +37,10 @@ export type WorkerProgress =
   | Pick<DesktopUpdate, 'phase' | 'message'>
   | { snapshot: true }
   | { quit: true }
+
+export interface UpdateBridge {
+  update(action: UpdateAction): Promise<DesktopUpdate>
+  onUpdate(listener: (state: DesktopUpdate, open: boolean) => void): () => void
+  restoreUpdate(): Promise<string | undefined>
+  onUpdateSnapshot(save: () => string): () => void
+}
