@@ -31,6 +31,7 @@ const bin = join(home, '.local/bin')
 const launcher = join(bin, 'vela')
 const env = {
   HOME: home,
+  VELA_TEST_ROOT: home,
   VELA_DIR: agentDir,
   VELA_MODEL: 'mock',
   VELA_OFFLINE: '1',
