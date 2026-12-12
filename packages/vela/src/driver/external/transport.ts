@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { DriverTurnResult } from '../../runtime/driver.ts'
 import type { ImageContent } from '../../shared/messages.ts'
 import { signalProcessTree } from '../tools/process-tree.ts'
@@ -102,10 +103,23 @@ export function startExternalProcess(
     close() {
       closing ??= (async () => {
         fail(Error('External driver closed'))
-        await signalProcessTree(child, 'SIGKILL')
-        child.stdin.destroy()
-        child.stdout.destroy()
-        child.stderr.destroy()
+        try {
+          await signalProcessTree(child, 'SIGKILL')
+        } catch (cause) {
+          if (
+            process.platform !== 'darwin' ||
+            (cause as NodeJS.ErrnoException).code !== 'EPERM'
+          )
+            throw cause
+          // Darwin can deny a group signal between EOF and reaping the leader.
+          // Retry the group even after exit: descendants may still be alive.
+          await Promise.race([closed, delay(100)])
+          await signalProcessTree(child, 'SIGKILL')
+        } finally {
+          child.stdin.destroy()
+          child.stdout.destroy()
+          child.stderr.destroy()
+        }
         await closed
       })()
       return closing
