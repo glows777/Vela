@@ -80,6 +80,7 @@ export function SessionView({
   hideTopbar = false,
   backLabel = 'Back to group chat',
   composerLabel,
+  focusSignal,
   workspaceSelector,
   threadChrome,
   onBack,
@@ -107,6 +108,7 @@ export function SessionView({
   hideTopbar?: boolean
   backLabel?: string
   composerLabel?: string
+  focusSignal?: number
   workspaceSelector?: ComposerWorkspaceSelector
   threadChrome?: ThreadChrome
   onBack?: () => void
@@ -506,6 +508,7 @@ export function SessionView({
                   : 'Message Vela')
             }
             draftKey={`session:${session.sessionId}`}
+            focusSignal={focusSignal}
             running={running}
             hint={lark ? larkTopicComposer : hint}
             slashCommands={slashCommands}

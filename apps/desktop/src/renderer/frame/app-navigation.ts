@@ -1,9 +1,14 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { MessageTarget } from '../../shared/message-search.ts'
 import type { Panel } from '../panel.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
-import { setErrorView } from '../store.ts'
+import {
+  createSession,
+  loadQuickChats,
+  reportPageError,
+  setErrorView,
+} from '../store.ts'
 
 type View =
   | { name: 'home' }
@@ -39,6 +44,8 @@ export function useAppNavigation(
   sessions?: Record<string, Session>,
 ) {
   const [view, setView] = useState<View>(initialView)
+  const [focusSessionId, setFocusSessionId] = useState<string>()
+  const memoryNavigationGuard = useRef<(proceed: () => void) => void>(undefined)
   const inspector = useInspectorNavigation(
     view.name === 'project' ? view.projectId : undefined,
     setPanel,
@@ -47,16 +54,51 @@ export function useAppNavigation(
   const { setInspectorOpen } = inspector
   const navigate = useCallback(
     (next: View) => {
-      if (next.name === 'history')
-        sessionStorage.setItem(historyKey, JSON.stringify(next.target))
-      else sessionStorage.removeItem(historyKey)
-      setErrorView(
-        next.name === 'project' ? `project:${next.projectId}` : next.name,
-      )
-      setInspectorOpen(false)
-      setView(next)
+      const proceed = () => {
+        if (next.name === 'history')
+          sessionStorage.setItem(historyKey, JSON.stringify(next.target))
+        else sessionStorage.removeItem(historyKey)
+        setErrorView(
+          next.name === 'project' ? `project:${next.projectId}` : next.name,
+        )
+        setInspectorOpen(false)
+        setView(next)
+      }
+      if (next.name !== 'memory' && memoryNavigationGuard.current)
+        memoryNavigationGuard.current(proceed)
+      else proceed()
     },
     [setInspectorOpen],
   )
-  return { view, navigate, ...inspector }
+  const newWorkspaceSession = useCallback(
+    (cwd: string) => {
+      void createSession(null, { cwd })
+        .then((created) => {
+          setFocusSessionId(created.sessionId)
+          navigate({ name: 'quick', workspaceCwd: cwd })
+          setPanel({ open: true, sessionId: created.sessionId })
+          void loadQuickChats()
+        })
+        .catch((cause) =>
+          reportPageError(
+            view.name === 'project' ? `project:${view.projectId}` : view.name,
+            cause,
+          ),
+        )
+    },
+    [navigate, setPanel, view],
+  )
+  const consumeComposerFocus = useCallback(
+    () => setFocusSessionId(undefined),
+    [],
+  )
+  return {
+    view,
+    navigate,
+    memoryNavigationGuard,
+    newWorkspaceSession,
+    focusSessionId,
+    consumeComposerFocus,
+    ...inspector,
+  }
 }

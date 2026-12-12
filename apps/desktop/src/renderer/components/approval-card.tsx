@@ -5,6 +5,7 @@ import type {
 } from '../../shared/bridge.ts'
 import { Button } from '../ui/button.tsx'
 import styles from './approval-card.module.css'
+import { approvalDrafts } from './approval-drafts.ts'
 
 function formatPayloadPreview(input?: Record<string, unknown>): string | null {
   if (!input || Object.keys(input).length === 0) return null
@@ -30,8 +31,14 @@ export function ApprovalCard({
   duplicatePromptInMessages?: boolean
   onResolve: (input: ResolveApprovalInput) => Promise<boolean>
 }) {
-  const [replyText, setReplyText] = useState('')
-  const [noteText, setNoteText] = useState('')
+  const [draft, setDraft] = useState(
+    () => approvalDrafts.get(approval.id) ?? '',
+  )
+  const updateDraft = (text: string) => {
+    setDraft(text)
+    if (text) approvalDrafts.set(approval.id, text)
+    else approvalDrafts.delete(approval.id)
+  }
   const [submittingAction, setSubmittingAction] = useState<
     'approved' | 'denied' | null
   >(null)
@@ -60,6 +67,7 @@ export function ApprovalCard({
     setError('')
     try {
       const resolved = await onResolve(input)
+      approvalDrafts.delete(approval.id)
       if (!resolved) {
         setError('This request was already resolved.')
         setSubmittingAction(null)
@@ -129,7 +137,7 @@ export function ApprovalCard({
             className={styles.formRow}
             onSubmit={(event) => {
               event.preventDefault()
-              const trimmed = replyText.trim()
+              const trimmed = draft.trim()
               if (!trimmed) return
               void submitResolution({
                 approvalId: approval.id,
@@ -147,14 +155,14 @@ export function ApprovalCard({
                   ? 'Or type a custom answer…'
                   : 'Type your answer…'
               }
-              value={replyText}
+              value={draft}
               disabled={busy}
-              onChange={(event) => setReplyText(event.target.value)}
+              onChange={(event) => updateDraft(event.target.value)}
             />
             <Button
               type="submit"
               variant={approval.options?.length ? 'secondary' : 'primary'}
-              disabled={busy || replyText.trim().length === 0}
+              disabled={busy || draft.trim().length === 0}
             >
               {submittingAction === 'approved' ? 'Sending…' : 'Send reply'}
             </Button>
@@ -167,7 +175,7 @@ export function ApprovalCard({
             void submitResolution({
               approvalId: approval.id,
               decision: 'approved',
-              ...(noteText.trim() ? { reason: noteText.trim() } : {}),
+              ...(draft.trim() ? { reason: draft.trim() } : {}),
             })
           }}
         >
@@ -179,9 +187,9 @@ export function ApprovalCard({
             className={styles.textInput}
             aria-label="Optional note"
             placeholder="Optional note for Vela… (Enter to approve)"
-            value={noteText}
+            value={draft}
             disabled={busy}
-            onChange={(event) => setNoteText(event.target.value)}
+            onChange={(event) => updateDraft(event.target.value)}
           />
           <div className={styles.actions}>
             <Button type="submit" variant="primary" disabled={busy}>
@@ -195,7 +203,7 @@ export function ApprovalCard({
                 void submitResolution({
                   approvalId: approval.id,
                   decision: 'denied',
-                  ...(noteText.trim() ? { reason: noteText.trim() } : {}),
+                  ...(draft.trim() ? { reason: draft.trim() } : {}),
                 })
               }
             >

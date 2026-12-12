@@ -301,6 +301,7 @@ export function useMemoryNoteEditor({
     saveDraft,
     saving,
     savedFlash,
+    dirty: dirty.current,
     removeNote,
     guardDiscard,
     discardDialog,

@@ -19,6 +19,7 @@ export function MemoryNoteEditor({
   canSave,
   saving,
   savedFlash,
+  dirty,
   isMac,
   onChangeDraft,
   onSave,
@@ -32,6 +33,7 @@ export function MemoryNoteEditor({
   canSave: boolean
   saving: boolean
   savedFlash: boolean
+  dirty: boolean
   isMac: boolean
   onChangeDraft: (patch: Partial<MemoryDraftNote>) => void
   onSave: () => void
@@ -149,8 +151,17 @@ export function MemoryNoteEditor({
         onChange={(event) => onChangeDraft({ content: event.target.value })}
       />
       <div className={styles.editorFoot}>
+        <span role="status">
+          {saving
+            ? 'Saving…'
+            : dirty
+              ? 'Unsaved changes'
+              : draft.targetFilename
+                ? 'Saved'
+                : 'Not saved yet'}
+        </span>
         <span>
-          Saved privately for{' '}
+          Private to{' '}
           {draft.projectId
             ? formatMemoryScopeLabel(draft.projectId, projects)
             : 'all projects'}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
+import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou, sessionProjectId } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
 import { useAppNavigation } from './frame/app-navigation.ts'
@@ -35,7 +36,6 @@ import {
 import { useSettingsMenuEvent } from './settings/use-settings-menu-event.ts'
 import { FirstRun } from './setup/first-run.tsx'
 import {
-  createSession,
   deleteSession,
   loadProject,
   loadQuickChats,
@@ -75,6 +75,10 @@ export function App() {
   const {
     view,
     navigate,
+    memoryNavigationGuard,
+    newWorkspaceSession,
+    focusSessionId,
+    consumeComposerFocus,
     inspectorOpen,
     setInspectorOpen,
     fullViewSessionId,
@@ -82,6 +86,7 @@ export function App() {
     setProjectFullViewSession,
     navigation,
   } = useAppNavigation(setPanel, snapshot.sessions)
+  useApprovalDraftCleanup(snapshot)
   useViewFade(
     appRef,
     view,
@@ -205,20 +210,6 @@ export function App() {
       openQuickChat(undefined, cwd, preserveNoWorkspace)
     },
     [openQuickChat],
-  )
-
-  const newWorkspaceSession = useCallback(
-    (cwd: string) => {
-      void createSession(null, { cwd })
-        .then((created) => openQuickChat(created.sessionId, cwd))
-        .catch((cause) =>
-          reportPageError(
-            view.name === 'project' ? `project:${view.projectId}` : view.name,
-            cause,
-          ),
-        )
-    },
-    [openQuickChat, view],
   )
 
   const newContextualSession = useCallback(() => {
@@ -687,6 +678,8 @@ export function App() {
         ) : view.name === 'quick' ? (
           <QuickChatPage
             snapshot={snapshot}
+            focusSessionId={focusSessionId}
+            onComposerFocused={consumeComposerFocus}
             workspaceCwd={view.workspaceCwd}
             panel={panel}
             inspectorOpen={inspectorOpen}
@@ -733,6 +726,7 @@ export function App() {
                 <MemoryPage
                   projects={snapshot.projects}
                   requestedScope={memoryScopeRequest}
+                  navigationGuard={memoryNavigationGuard}
                 />
               ) : view.name === 'settings' ? (
                 <SettingsPage

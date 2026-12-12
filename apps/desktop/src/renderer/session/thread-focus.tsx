@@ -1,6 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import styles from './thread-focus.module.css'
@@ -21,6 +21,7 @@ export function ThreadFocus({
   children: ReactNode
 }) {
   const reduced = useReducedMotion() ?? false
+  const sheet = useRef<HTMLDivElement>(null)
   return (
     <DialogPrimitive.Root
       open={open}
@@ -48,8 +49,18 @@ export function ThreadFocus({
               forceMount
               aria-describedby={undefined}
               onEscapeKeyDown={escapeClosesPopoverFirst}
+              onOpenAutoFocus={(event) => {
+                event.preventDefault()
+                const input = sheet.current?.querySelector<HTMLElement>(
+                  '[data-approval-kind="question"] input:not(:disabled), textarea:not(:disabled)',
+                )
+                const target = input ?? sheet.current
+                target?.focus()
+              }}
             >
               <motion.div
+                ref={sheet}
+                tabIndex={-1}
                 className={styles.sheet}
                 initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
