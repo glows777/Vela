@@ -1,6 +1,6 @@
 # Deploy `vela daemon` and channel gateways
 
-`vela daemon run` runs the single-writer Vela daemon in the foreground without a terminal, serving CLI clients, SDK `connectRuntime()` callers over `<VELA_DIR>/vela.sock`, **Lark (`config.json` `lark`)**, and **`webhooks` (`POST /events/github` and `POST /events/generic`)** with automatic `config.json` / `SIGHUP` reload and live enablement via `vela.db`. (`vela serve` and the legacy SDK channel gateway are retired.)
+`vela daemon run` runs the single-writer Vela daemon in the foreground without a terminal, serving CLI clients, SDK `connectRuntime()` callers over `<VELA_DIR>/vela-ipc.sock`, **Lark (`config.json` `lark`)**, and **`webhooks` (`POST /events/github` and `POST /events/generic`)** with automatic `config.json` / `SIGHUP` reload and live enablement via `vela.db`. (`vela serve` and the legacy SDK channel gateway are retired.)
 
 The daemon has no sandbox: the operating-system account it runs under is the boundary, and anyone with access to its socket can use everything that account can. Run it as a dedicated user that holds only the files, keys and network access needed (see [Security](security.md#channel-senders)), from a systemd unit.
 
@@ -86,7 +86,7 @@ sudo systemctl enable --now vela
 systemctl status --no-pager vela
 ```
 
-`status` then shows `Active: active (running)` with the `vela daemon run` process as its main PID. `systemctl stop` sends SIGTERM; Vela reaps active background jobs, saves and closes sessions, removes `vela.sock` and exits 0.
+`status` then shows `Active: active (running)` with the `vela daemon run` process as its main PID. `systemctl stop` sends SIGTERM; Vela reaps active background jobs, saves and closes sessions, removes `vela-ipc.sock` and exits 0.
 
 ## 5. Logs
 

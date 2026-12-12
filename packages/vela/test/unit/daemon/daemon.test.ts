@@ -49,10 +49,9 @@ afterEach(async () => {
   }
 })
 
-test('resolveDaemonPaths falls back cleanly when agentDir/vela.sock exceeds POSIX limit', () => {
+test('resolveDaemonPaths falls back cleanly when agentDir/vela-ipc.sock exceeds POSIX limit', () => {
   const shortDir = makeShortTempDir()
   const shortPaths = resolveDaemonPaths(shortDir)
-  expect(shortPaths.socketPath).toBe(join(shortPaths.agentDir, 'vela.sock'))
   expect(shortPaths.lockPath).toBe(join(shortPaths.agentDir, 'daemon.lock'))
   expect(shortPaths.pidPath).toBe(join(shortPaths.agentDir, 'daemon.pid'))
   expect(shortPaths.logPath).toBe(join(shortPaths.agentDir, 'daemon.log'))
@@ -61,10 +60,15 @@ test('resolveDaemonPaths falls back cleanly when agentDir/vela.sock exceeds POSI
   mkdirSync(longDir, { recursive: true })
   const longPaths = resolveDaemonPaths(longDir)
   if (process.platform === 'win32') {
-    expect(longPaths.socketPath).toMatch(/^\\\\\.\\pipe\\vela-[0-9a-f]{12}$/)
+    const pipe = /^\\\\\.\\pipe\\vela-ipc-[0-9a-f]{12}$/
+    expect(shortPaths.socketPath).toMatch(pipe)
+    expect(longPaths.socketPath).toMatch(pipe)
   } else {
+    expect(shortPaths.socketPath).toBe(
+      join(shortPaths.agentDir, 'vela-ipc.sock'),
+    )
     expect(Buffer.byteLength(longPaths.socketPath)).toBeLessThanOrEqual(96)
-    expect(longPaths.socketPath).toMatch(/vela-[0-9a-f]{12}\.sock$/)
+    expect(longPaths.socketPath).toMatch(/vela-ipc-[0-9a-f]{12}\.sock$/)
     expect(longPaths.socketPath.startsWith('/tmp/')).toBe(true)
   }
 })
@@ -262,7 +266,7 @@ test('connectRuntime performs full RPC, event/delta streaming, blobs Uint8Array,
   await client.logout('openai')
 })
 
-test('ensureDaemonRunning auto-restarts on version mismatch and serializes concurrent cold starts', async () => {
+test('protocol mismatch leaves the daemon running until explicit stop, then cold starts serialize', async () => {
   const agentDir = makeShortTempDir('vd-ver-')
   cleanupTasks.push(async () => {
     await stopDaemon({ agentDir })
@@ -278,12 +282,23 @@ test('ensureDaemonRunning auto-restarts on version mismatch and serializes concu
   await expect(connectRuntime({ agentDir, autoStart: false })).rejects.toThrow(
     'vela daemon stop',
   )
-  await expect(ensureDaemonRunning({ agentDir }, false)).rejects.toThrow(
+  await expect(connectRuntime({ agentDir })).rejects.toThrow(
+    /protocol version mismatch/,
+  )
+  await expect(ensureDaemonRunning({ agentDir })).rejects.toThrow(
     'Update your client',
   )
   expect((await getDaemonStatus({ agentDir })).protocolVersion).toBe(
     DAEMON_PROTOCOL_VERSION - 1,
   )
+
+  expect(
+    await ensureDaemonRunning({
+      agentDir,
+      protocolVersion: oldHandle.hello.protocolVersion,
+    }),
+  ).toEqual(oldHandle.hello)
+  expect(await stopDaemon({ agentDir })).toBe(true)
 
   // Spawn 3 concurrent connect/ensure calls expecting a fresh daemon with real appVersion
   const [h1, h2, h3] = await Promise.all([

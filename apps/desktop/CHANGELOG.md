@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Reuse the running service on startup and reconnect when the protocol matches across app versions. Report connection failures without restarting the service. [#820](https://github.com/glows777/Vela/issues/820)
+
 - Choose installed local agents alongside Vela in the composer, Workspace Settings and Project Settings. The picker explains unavailable selections and lets you retry failed model discovery. Packaged pi sessions can load Project controls. [#816](https://github.com/glows777/Vela/issues/816)
 
 - Keep existing conversations accessible when editing the first message, preserve unnamed session titles across thinking level changes and confirm deletion of unsent drafts. [#827](https://github.com/glows777/Vela/pull/827)

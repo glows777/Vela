@@ -8,15 +8,15 @@ import type {
 } from '../runtime/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { cliRecoveryReaders, daemonInstances } from './cli-recovery.ts'
-import {
-  type DaemonCommandOverride,
-  ensureDaemonRunning,
-  stripTransientDaemonEnv,
-} from './launcher.ts'
+import { type DaemonCommandOverride, ensureDaemonRunning } from './launcher.ts'
 import { assertSocketOwnership, resolveDaemonPaths } from './paths.ts'
 import {
+  probeReachableDaemon,
+  verifyDaemonIdentity,
+  verifyDaemonVersion,
+} from './probe.ts'
+import {
   createNdjsonParser,
-  DAEMON_PROTOCOL_VERSION,
   type DaemonHello,
   type DaemonWireMessage,
   deserializeError,
@@ -57,8 +57,8 @@ interface ActiveClientLogin {
 }
 
 /**
- * Connects to the resident single-writer Vela daemon (`vela.sock` / named pipe),
- * starting or restarting it on demand, and returns a full `VelaRuntime` proxy.
+ * Connects to the resident single-writer Vela daemon over IPC,
+ * starting it on demand, and returns a full `VelaRuntime` proxy.
  */
 export async function connectRuntime(
   options: ConnectRuntimeOptions = {},
@@ -69,22 +69,24 @@ export async function connectRuntime(
   const paths = resolveDaemonPaths(agentDir, options.socketPath, hostEnv)
   const timeoutMs = options.timeoutMs ?? 15_000
 
-  if (options.autoStart !== false) {
-    await ensureDaemonRunning({
-      agentDir: paths.agentDir,
-      ...(options.socketPath ? { socketPath: options.socketPath } : {}),
-      hostEnv: stripTransientDaemonEnv(hostEnv),
-      ...(options.daemonCommand
-        ? { daemonCommand: options.daemonCommand }
-        : {}),
-      appVersion: options.appVersion,
-      protocolVersion: options.protocolVersion,
-      timeoutMs,
-    })
+  const endpoint =
+    options.autoStart === false
+      ? await probeReachableDaemon(
+          paths,
+          Boolean(options.socketPath ?? hostEnv.VELA_DAEMON_SOCKET),
+          timeoutMs,
+        )
+      : await ensureDaemonRunning({
+          ...options,
+          agentDir: paths.agentDir,
+          hostEnv,
+        })
+  if (!endpoint) {
+    throw new Error(
+      `No Vela daemon listening at ${paths.socketPath}. Check VELA_DAEMON_SOCKET or run "vela daemon start".`,
+    )
   }
-
-  const expectedProto = options.protocolVersion ?? DAEMON_PROTOCOL_VERSION
-  const socket = await openSocket(paths.socketPath, timeoutMs)
+  const socket = await openSocket(endpoint.socketPath, timeoutMs)
   const { runtime, verifyHello } = createSocketRuntimeClient(
     paths.agentDir,
     socket,
@@ -98,30 +100,14 @@ export async function connectRuntime(
         helloTimer = setTimeout(() => {
           reject(
             new Error(
-              `Timed out waiting for Vela daemon handshake at ${paths.socketPath}`,
+              `Timed out waiting for Vela daemon handshake at ${endpoint.socketPath}`,
             ),
           )
         }, timeoutMs)
       }),
     ])
-    if (hello.agentDir !== paths.agentDir) {
-      throw new Error(
-        `Socket ${paths.socketPath} belongs to ${hello.agentDir}, expected ${paths.agentDir}`,
-      )
-    }
-    if (hello.protocolVersion !== expectedProto) {
-      throw new Error(
-        `Daemon protocol version mismatch at ${paths.socketPath}: expected ${expectedProto}, got ${hello.protocolVersion}. Update your client or restart the daemon with "vela daemon stop" then "vela daemon start".`,
-      )
-    }
-    if (
-      options.appVersion !== undefined &&
-      hello.appVersion !== options.appVersion
-    ) {
-      throw new Error(
-        `Daemon app version mismatch at ${paths.socketPath}: expected ${options.appVersion}, got ${hello.appVersion}. Update your client or restart the daemon with "vela daemon stop" then "vela daemon start".`,
-      )
-    }
+    verifyDaemonIdentity(hello, paths.agentDir, endpoint.socketPath)
+    verifyDaemonVersion(hello, options)
     daemonInstances.set(runtime, hello.instanceId)
     return runtime
   } catch (error) {

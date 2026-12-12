@@ -1,5 +1,5 @@
 /**
- * Connect to the running `vela daemon` over `<agentDir>/vela.sock` (or Windows named pipe).
+ * Connect to the running `vela daemon` over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
  *
  * Start the daemon in another terminal first: `vela daemon start` (with a configured model,
  * or `VELA_MODEL=mock vela daemon run`).

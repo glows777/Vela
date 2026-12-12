@@ -13,6 +13,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Skip automatic titles and their model requests for ephemeral sessions, including CLI `--no-session`. [#827](https://github.com/glows777/Vela/pull/827)
 
+- Keep compatible daemons and background jobs running across CLI, SDK and Desktop version changes. New default sockets isolate older launchers. Daemon status now reports an unreachable owner when the socket override is missing or incorrect. Follow the [shared daemon upgrade steps](docs/upgrading.md#upgrading-a-shared-daemon) before mixing installations. [#820](https://github.com/glows777/Vela/issues/820)
+
 ## [0.12.2] - 2026-12-12
 
 ### Added

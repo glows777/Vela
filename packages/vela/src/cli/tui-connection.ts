@@ -1,8 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { readCliRecovery } from '../daemon/cli-recovery.ts'
 import { connectRuntime } from '../daemon/client.ts'
-import { ensureDaemonRunning } from '../daemon/launcher.ts'
-import { getAppVersion } from '../daemon/protocol.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from '../runtime/events.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { errorMessage } from './error.ts'
@@ -12,16 +10,14 @@ export function openReconnectSocket(
   agentDir: string,
   hostEnv: NodeJS.ProcessEnv,
 ) {
-  const options = { agentDir, hostEnv, appVersion: getAppVersion() }
-  return async (start: boolean, onDisconnect: (error: Error) => void) => {
-    if (start) await ensureDaemonRunning(options, false)
-    return connectRuntime({
-      ...options,
-      autoStart: false,
+  return (start: boolean, onDisconnect: (error: Error) => void) =>
+    connectRuntime({
+      agentDir,
+      hostEnv,
+      autoStart: start,
       onDisconnect,
-      timeoutMs: 1500,
+      timeoutMs: start ? undefined : 1500,
     })
-  }
 }
 
 interface ConnectionHost {

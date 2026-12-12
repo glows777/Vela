@@ -11,6 +11,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   connectRuntime,
+  DAEMON_PROTOCOL_VERSION,
   getDaemonStatus,
   startDaemonServer,
   stopDaemon,
@@ -417,7 +418,7 @@ test.skipIf(process.platform === 'win32')(
     await first.close()
     await pane.waitFor('Disconnected from Vela daemon')
     pane.write('\r')
-    const second = await startDaemonServer(options)
+    const second = await startDaemonServer({ ...options, appVersion: '0.12.1' })
     try {
       await pane.waitFor('Reconnected to Vela daemon')
       const restored = await second.runtime.sessions.inspect('restart-draft')
@@ -477,7 +478,7 @@ test.skipIf(process.platform === 'win32')(
     const pane = await openPane(id, '', preload)
     await first.close()
     await pane.waitFor('Could not reconnect:')
-    const second = await startDaemonServer(options)
+    const second = await startDaemonServer({ ...options, appVersion: '99.0.0' })
     try {
       await second.runtime.prompt(id, { text: 'Finish while offline' })
       await second.runtime.waitForIdle(id)
@@ -606,13 +607,18 @@ test.skipIf(process.platform === 'win32')(
     const pane = launch(['--session', 'version-check'])
     await pane.waitFor('mock/mock-model')
     await first.close()
-    const second = await startDaemonServer({ ...options, appVersion: '99.0.0' })
+    const second = await startDaemonServer({
+      ...options,
+      protocolVersion: DAEMON_PROTOCOL_VERSION + 1,
+    })
     try {
       await pane.waitFor('vela --session version-check')
       const from = pane.output().length
       pane.write('/reconnect\r')
       await pane.waitFor('version mismatch', from)
-      expect((await getDaemonStatus(options)).appVersion).toBe('99.0.0')
+      expect((await getDaemonStatus(options)).protocolVersion).toBe(
+        second.hello.protocolVersion,
+      )
     } finally {
       await second.close()
     }

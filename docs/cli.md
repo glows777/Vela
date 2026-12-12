@@ -18,7 +18,7 @@ An unknown option or a bad value prints the usage line and exits with code 2. Re
 
 | Option | Description |
 |---|---|
-| `daemon [start\|stop\|status\|run]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela.sock`). Default subcommand is `status`. See [daemon](#daemon). |
+| `daemon [start\|stop\|status\|run]` | Manage the resident single-writer local daemon (`<VELA_DIR>/vela-ipc.sock`). Default subcommand is `status`. See [daemon](#daemon). |
 | `prompt...` | Every argument that is not an option is a prompt. Several prompts are sent one after another. |
 | `@file` | Attach a file to the first prompt: images are detected by header; text is inlined as `<file name="…">…</file>`. A missing or unreadable file exits 1. |
 | `-p`, `--print` | Run the prompts, write the last assistant answer to stdout, then exit. |
@@ -79,16 +79,16 @@ vela daemon status                           # inspect daemon PID & socket path
 
 ### daemon
 
-Local CLI sessions connect over `<VELA_DIR>/vela.sock` to a resident single-writer daemon (`vela.db` is opened only in that process, auto-started on demand).
+Local CLI sessions connect over `<VELA_DIR>/vela-ipc.sock` to a resident single-writer daemon (`vela.db` is opened only in that process, auto-started on demand).
 
-The client uses daemon protocol v11. Normal startup replaces an older daemon at the same agent directory and socket. To restart manually, use `vela daemon stop` followed by `vela daemon start` with the same `VELA_DIR`. SDK clients that disable auto-start report a version mismatch.
+The CLI, Desktop and SDK reuse a compatible protocol v11 daemon across app versions, including at the previous default socket. `vela daemon start` reports the running instance. Check its version and actual socket with `vela daemon status`. A protocol mismatch or failed identity check leaves it running. Check `VELA_DIR` and any `VELA_DAEMON_SOCKET` override, then use a compatible client. See [upgrading a shared daemon](upgrading.md#upgrading-a-shared-daemon) before mixing releases or switching the service.
 
-If the connection drops, the interactive CLI keeps the current session and editor draft open and briefly retries the existing socket. Once the daemon returns, missed replies appear in the transcript and you can submit again. If the daemon stays offline, use `/reconnect` to start it from the same window. With a draft in the editor, add `/reconnect` on a separate last line and press Enter to keep the draft. If the new daemon belongs to another Vela version, reopen the saved session with `vela --session <id>` using the matching CLI.
+If the connection drops, the interactive CLI keeps the current session and editor draft open and briefly retries the existing socket. Once the daemon returns, missed replies appear in the transcript and you can submit again. If the daemon stays offline, use `/reconnect` to start it from the same window. With a draft in the editor, add `/reconnect` on a separate last line and press Enter to keep the draft. If the protocol changed, reopen the saved session with `vela --session <id>` using a compatible CLI.
 
 If a submission loses its acknowledgement, the CLI checks whether the daemon received it. When a recovered draft included images, the notice prompts you to reopen the session with the original `@file` arguments to attach the image data again.
 
 - `vela daemon start`: ensures the daemon is running and prints its PID and socket path.
-- `vela daemon status`: prints whether the daemon is running, its PID, app version, and socket path.
+- `vela daemon status`: prints whether the daemon is running, its PID, app version, and socket path. If the socket is unreachable and ownership records indicate a live service or cannot be verified, the command exits 1. Check `VELA_DIR` and use the same `VELA_DAEMON_SOCKET` as the service.
 - `vela daemon stop`: stops the daemon cleanly and reaps any active background jobs.
 - `vela daemon run`: runs the daemon in the foreground (used by auto-launch and systemd units).
 - `vela serve` and `--mode rpc` were retired in v0.9 and exit with code 2 (`connectRuntime()` from `@glows777/vela` replaces `--mode rpc`).
