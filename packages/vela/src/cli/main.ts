@@ -123,7 +123,12 @@ if (args.daemon) {
     )
     process.exit(0)
   }
-  const status = await getDaemonStatus({ agentDir, hostEnv: env })
+  const status = await getDaemonStatus({ agentDir, hostEnv: env }).catch(
+    (error: unknown) => {
+      console.error(errorMessage(error))
+      process.exit(1)
+    },
+  )
   if (status.running) {
     await writeStdout(
       `Vela daemon running (pid ${status.pid}, version ${status.appVersion}, socket ${status.socketPath})\n`,

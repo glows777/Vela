@@ -376,6 +376,7 @@ test('version pins and explicit socket selection cannot replace or stop another 
   }
   const other = { ...options, socketPath: join(agentDir, 'other.sock') }
   await expect(connectRuntime(other)).rejects.toThrow(/VELA_DAEMON_SOCKET/)
+  await expect(getDaemonStatus(other)).rejects.toThrow(/VELA_DAEMON_SOCKET/)
   await expect(stopDaemon(other)).rejects.toThrow(/VELA_DAEMON_SOCKET/)
   expect(await startDaemon(options)).toEqual(handle.hello)
   expect(existsSync(other.socketPath)).toBe(false)
@@ -444,10 +445,24 @@ test('a custom listener with missing ownership metadata still blocks a second wr
   try {
     await expect(startDaemon(options)).rejects.toThrow(/Cannot verify/)
     await expect(startDaemonServer(options)).rejects.toThrow(/Cannot verify/)
+    await expect(getDaemonStatus(options)).rejects.toThrow(/VELA_DAEMON_SOCKET/)
     await expect(stopDaemon(options)).rejects.toThrow(/Cannot verify/)
     expect(existsSync(daemon.socketPath)).toBe(true)
     expect(existsSync(daemon.pidPath)).toBe(true)
   } finally {
     writeFileSync(owner, JSON.stringify(daemon.hello))
+  }
+})
+
+test('status rejects malformed ownership records without changing them', async () => {
+  const paths = resolveDaemonPaths(makeShortTempDir())
+  for (const file of [join(paths.agentDir, 'daemon.owner'), paths.pidPath]) {
+    writeFileSync(file, 'broken')
+    const status = getDaemonStatus({ agentDir: paths.agentDir, hostEnv: {} })
+    await expect(status).rejects.toThrow(paths.agentDir)
+    await expect(status).rejects.toThrow(paths.socketPath)
+    await expect(status).rejects.toThrow('VELA_DAEMON_SOCKET')
+    expect(await Bun.file(file).text()).toBe('broken')
+    rmSync(file)
   }
 })

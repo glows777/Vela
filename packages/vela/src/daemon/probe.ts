@@ -146,6 +146,12 @@ export function readPidRecord(
   }
 }
 
+function ownerError(paths: DaemonPaths, detail: string): Error {
+  return new Error(
+    `Cannot verify Vela daemon owner in ${paths.agentDir} at socket ${paths.socketPath}. ${detail} Check VELA_DAEMON_SOCKET.`,
+  )
+}
+
 // A socket override can hide a live writer from default discovery. Never
 // reclaim an unreadable owner lock or ignore conflicting live PID metadata.
 export function activeDaemonOwner(paths: DaemonPaths) {
@@ -159,17 +165,35 @@ export function activeDaemonOwner(paths: DaemonPaths) {
   ) {
     if (isPidAlive(owner.pid)) return owner
   } else if (existsSync(ownerPath)) {
-    throw new Error(
-      `Cannot verify Vela daemon owner. Check ${ownerPath} before starting the daemon.`,
-    )
+    throw ownerError(paths, `Invalid or unreadable ${ownerPath}.`)
   }
   const record = readPidRecord(paths.pidPath)
   if (record?.pid && record.socketPath && isPidAlive(record.pid)) {
-    throw new Error(
-      `Cannot verify Vela daemon owner for live pid ${record.pid}. Check ${ownerPath} and ${paths.pidPath}.`,
+    throw ownerError(
+      paths,
+      `Live pid ${record.pid} in ${paths.pidPath} has no matching owner lock.`,
     )
   }
   return undefined
+}
+
+/** Status must distinguish a missing listener from an absent service. */
+export function assertDaemonStopped(paths: DaemonPaths): void {
+  const owner = activeDaemonOwner(paths)
+  if (owner) {
+    throw ownerError(
+      paths,
+      `The owner (pid ${owner.pid}) is active but unreachable.`,
+    )
+  }
+  if (!existsSync(paths.pidPath)) return
+  const pid = readPidRecord(paths.pidPath)?.pid
+  if (!pid || !Number.isSafeInteger(pid) || pid < 1 || isPidAlive(pid)) {
+    throw ownerError(
+      paths,
+      `Cannot confirm that the process recorded in ${paths.pidPath} has exited.`,
+    )
+  }
 }
 
 export function verifyDaemonIdentity(

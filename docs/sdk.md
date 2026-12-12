@@ -155,7 +155,7 @@ await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targ
 
 ### Daemon helpers
 
-- `getDaemonStatus(options?)`, `startDaemon(options?)`, `stopDaemon(options?)`: inspect, start, and stop the background daemon programmatically.
+- `getDaemonStatus(options?)`, `startDaemon(options?)`, `stopDaemon(options?)`: inspect, start, and stop the background daemon programmatically. With no reachable endpoint, `getDaemonStatus()` rejects if ownership records indicate a live process or cannot be verified. For an absent daemon it returns `running: false`. Use the original socket override for a custom endpoint.
 - `startDaemonServer(options?)` & `DaemonAlreadyRunningError`: host the single-writer daemon server directly inside a host process (used by CLI and Electron Desktop).
 - `EnvironmentRegistry` & `RuntimeWebhookReceiver`: manage Docker execution environments and authenticated GitHub/generic webhook ingestion.
 

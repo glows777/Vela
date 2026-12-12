@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { connectRuntime } from '@glows777/vela'
 import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
 import {
+  resolveDaemonPaths,
   startDaemonServer,
   stopDaemon,
 } from '../../packages/vela/src/daemon/index.ts'
@@ -113,6 +114,51 @@ test('vela daemon start / status / stop manages a single resident daemon PID', a
   expect(after.code).toBe(0)
   expect(after.stdout).toContain('Vela daemon stopped')
 })
+
+test.skipIf(process.platform === 'win32')(
+  'daemon status reports an unreachable custom owner without following its PID file',
+  async () => {
+    const agentDir = makeShortDir('vd-status-')
+    const paths = resolveDaemonPaths(agentDir)
+    const socketPath = join(agentDir, 'custom.sock')
+    const env = { VELA_DAEMON_SOCKET: socketPath }
+    const daemon = await startDaemonServer({
+      agentDir,
+      socketPath,
+      hostEnv: {},
+      enableLark: false,
+      enableWebhooks: false,
+      registerSignalHandlers: false,
+    })
+    try {
+      for (const override of [undefined, join(agentDir, 'wrong.sock')]) {
+        const status = await runCli(['daemon', 'status'], {
+          agentDir,
+          env: override ? { VELA_DAEMON_SOCKET: override } : {},
+        })
+        expect(status.code).toBe(1)
+        expect(status.stdout).toBe('')
+        expect(status.stderr).toContain(paths.agentDir)
+        expect(status.stderr).toContain(override ?? paths.socketPath)
+        expect(status.stderr).toContain('VELA_DAEMON_SOCKET')
+        expect(status.stderr).toContain(`pid ${daemon.hello.pid}`)
+        expect(status.stderr).not.toContain('at getDaemonStatus')
+      }
+      const restored = await runCli(['daemon', 'status'], { agentDir, env })
+      expect(restored.code).toBe(0)
+      expect(restored.stdout).toContain(`pid ${daemon.hello.pid}`)
+      expect(restored.stdout).toContain(socketPath)
+      expect(JSON.parse(readFileSync(paths.pidPath, 'utf8'))).toEqual(
+        daemon.hello,
+      )
+    } finally {
+      await daemon.close()
+    }
+    const cold = await runCli(['daemon', 'status'], { agentDir, env })
+    expect(cold.code).toBe(0)
+    expect(cold.stdout).toContain(`Vela daemon stopped (socket ${socketPath})`)
+  },
+)
 
 test('saving terminal thinking visibility preserves the prompt snapshot of another daemon session', async () => {
   const agentDir = makeShortDir('vd-pref-')

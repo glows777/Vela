@@ -24,6 +24,7 @@ import {
 } from './paths.ts'
 import {
   activeDaemonOwner,
+  assertDaemonStopped,
   isPidAlive,
   probeDaemonHello,
   probeReachableDaemon,
@@ -486,6 +487,7 @@ export async function getDaemonStatus(
     options.timeoutMs ?? 5000,
   )
   if (!hello) {
+    assertDaemonStopped(paths)
     return {
       running: false,
       logPath: paths.logPath,

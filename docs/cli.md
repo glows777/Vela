@@ -88,7 +88,7 @@ If the connection drops, the interactive CLI keeps the current session and edito
 If a submission loses its acknowledgement, the CLI checks whether the daemon received it. When a recovered draft included images, the notice prompts you to reopen the session with the original `@file` arguments to attach the image data again.
 
 - `vela daemon start`: ensures the daemon is running and prints its PID and socket path.
-- `vela daemon status`: prints whether the daemon is running, its PID, app version, and socket path.
+- `vela daemon status`: prints whether the daemon is running, its PID, app version, and socket path. If the socket is unreachable and ownership records indicate a live service or cannot be verified, the command exits 1. Check `VELA_DIR` and use the same `VELA_DAEMON_SOCKET` as the service.
 - `vela daemon stop`: stops the daemon cleanly and reaps any active background jobs.
 - `vela daemon run`: runs the daemon in the foreground (used by auto-launch and systemd units).
 - `vela serve` and `--mode rpc` were retired in v0.9 and exit with code 2 (`connectRuntime()` from `@glows777/vela` replaces `--mode rpc`).
