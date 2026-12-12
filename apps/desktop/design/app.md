@@ -15,14 +15,15 @@ The interface cleanly separates two first-class work units backed by Vela's runt
   - Composer and Settings share one Engine and model popover with Vela, Claude Code, Codex and pi segments. Project Settings → General shows Main Session and Worker Threads side by side. Workspace Settings saves choices for new sessions in that pinned directory. An engine change on a conversation with history offers a new Thread or Session with recent transcript excerpts.
   - Bottom composer toolbar supports direct Workspace/folder selection (`Choose folder…`), Model and Thinking level switching, file/image attachments (picker, paste, drag-and-drop), and TUI-parity `/` slash command autocomplete and execution.
   - Left sidebar groups independent sessions under collapsible **Workspace** folders (with vertical tree guide lines and `Quick chats` below). Pinned Workspaces live in `desktop-preferences.json`.
-  - Clicking row `+` or pressing `⌘N` creates a blank session immediately with **zero modal**, auto-naming from the first message. Clicking `SESSIONS +` opens a `520px` **Add Workspace** modal.
+  - Clicking row `+` or pressing `⌘N` opens a blank session with the composer focused. Desktop uses the first message as the title unless the user has already named the session. Clicking `SESSIONS +` opens a `520px` **Add Workspace** modal.
 
 A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. First send creates the checkout. Thread cards show the branch, dirty state and linked PR; the Thread header shows a quiet `PR #N` / `Changes` badge only when there is something to look at (§4 Threads). Resolve previews changes before releasing a clean checkout. Delete lists changed paths and local files at risk before accepting a destructive confirmation.
 
 ## 2. Layout, Unified Warm Modals & Full-Page Views
 
 - **Flush `52px` Three-Column Titlebar**: All three columns align on a `52px` top rule (`--vela-header-height`, the macOS 26 toolbar height). On macOS (`titleBarStyle: 'hiddenInset'`), traffic lights sit centered in the header at `{ x: 20, y: 19 }` and the top bar is draggable (`-webkit-app-region: drag` with `no-drag` on interactive controls).
-- **Right `Threads` Drawer**: Default `464px` on viewports `>= 1280px` and `380px` on `< 1280px` (adapting live on `resize`), draggable `340–620px` (double-click resets), toggled with `⌘I` (`200ms` slide). Shows 3 active groups (`Waiting on you -> Working -> Ready for review`) plus collapsed `▸ Resolved`, drill-in push/pop transitions, and a one-row Thread header with **`Expand`** (a centred sheet) and a `⋯` menu for Rename, **`Resolve` / `Reopen`** and Delete (§4 Threads).
+- **Threads drawer**. The drawer defaults to 464px at window widths of 1280px and above, or 380px on smaller windows. Drag to resize it within 340–620px and double-click to reset. At 980px or less, the list starts closed. Open it with the toolbar or `⇧⌘I`. Focusing the main composer dismisses the overlay. Opening a specific Thread still takes you straight to it.
+- The drawer groups active Threads under **Waiting on you**, **Working**, **Ready for review** and **Not started**. **Resolved** stays collapsed by default. Empty local Threads have no Resolve action. Their first message supplies the title unless the user named them.
 - **Sidebar Footer**: Compact `Lark on · N groups` status row tucked above the footer, linking directly to `Settings > Lark`, with `Settings ⌘,` pinned at the bottom.
 - **One Palette Across Modals & Surfaces** (values in [`tokens.json`](tokens.json); colour roles in §4):
   - Light: `#eef4f0` sidebar (glass `rgba(236,244,239,0.78)` on macOS), `#ffffff` paper, modals and cards, `#f4f8f6` grouped wells, `#143c3e` evergreen ink, `#e26044` vermilion signal, `#c2efcf` mint selection.
@@ -77,6 +78,12 @@ Settings keeps its section list (mint for the open section) and uses the same pa
 
 - A Thread wears **one header row**, in the drawer and expanded alike: back chevron (drawer only), the title, and a quiet state (icon + state word + current step, vermilion when it needs you; no pill). On the right: at most one contextual action (`Stop` while it runs or waits, `Resolve` when it is done), expand (drawer only), a `⋯` native menu (Rename, Resolve/Reopen, Show changes for a worktree, Delete), and close. The branch name moves to a tooltip: a worktree Thread shows a small badge only when there is something to look at (`PR #27`, or `Changes` for uncommitted work), and the badge opens the Inspector's Changes.
 - **Expand** lifts the same conversation into a centred sheet over the project (`880px` wide, equal margins, `18px` radius, dialog shadow) while the page behind is dimmed and blurred. Escape or close puts it back in the drawer, still selected. The page-level full view remains only for the Inspector's Changes and Branch Tree, which need the right column.
+
+Expanding a Thread focuses the pending question or the message composer. A draft answer follows its question between Home, the drawer and the expanded sheet until the request ends. Closing the app clears unsent answers.
+
+Memory asks before discarding an unsaved note when you leave the page. The editor shows save status separately from the note's scope.
+
+A new one-off routine starts about an hour ahead in the target project's time zone. The form flags past times before submission. A new repeating routine defaults to 09:00.
 
 ### Type and shape
 
