@@ -14,6 +14,7 @@ import {
 } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { saveTrust } from '../../packages/vela/src/db/trust.ts'
+import { responsesReply } from '../support/responses.ts'
 import { tempDir } from '../support/vela.ts'
 
 const ROOT = resolve(import.meta.dir, '../..')
@@ -1886,6 +1887,49 @@ test.concurrent('loaded context files are named at startup', async () => {
   expect(hidden.stderr).not.toContain('[context]')
   expect(hidden.stderr).not.toContain(parent)
 })
+
+for (const flags of [['-p'], ['--mode', 'json']]) {
+  test.concurrent(`--no-session ${flags.join(' ')} sends only the streamed turn and no title request`, async () => {
+    const requests: boolean[] = []
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(request) {
+        const body = (await request.json()) as { stream?: boolean }
+        requests.push(Boolean(body.stream))
+        return responsesReply(body)
+      },
+    })
+    try {
+      const home = tempDir('vela-no-title-')
+      dirs.push(home)
+      await Bun.write(
+        join(home.path, 'config.json'),
+        JSON.stringify({
+          model: 'local/test-model',
+          providers: {
+            local: {
+              api: 'openai-responses',
+              baseUrl: `http://127.0.0.1:${server.port}/v1`,
+              apiKey: 'test',
+              models: [{ id: 'test-model' }],
+            },
+          },
+        }),
+      )
+      const result = await cli(['--no-session', ...flags, 'Explain the list'], {
+        agentDir: home.path,
+        model: '',
+      })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('OK')
+      expect(requests).toEqual([true])
+      expect(existsSync(join(home.path, 'vela.db'))).toBe(false)
+    } finally {
+      server.stop(true)
+    }
+  })
+}
 
 test.concurrent('--no-session keeps the session in memory', async () => {
   const { code, dataDir } = await cli(['-p', 'hello', '--no-session'], {

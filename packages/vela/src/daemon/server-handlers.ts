@@ -156,6 +156,7 @@ export function createDaemonHandlers(deps: {
       }),
     'sessions.reset': (p) => runtime.sessions.reset(p.id),
     'sessions.status': (p) => runtime.sessions.status(p.id),
+    'sessions.activity': (p) => runtime.sessions.activity(p),
     'sessions.searchMessages': (p) => runtime.sessions.searchMessages(p),
     'sessions.messages': (p) => runtime.sessions.messages(p),
     'sessions.configure': (p, client) =>

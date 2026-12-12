@@ -560,6 +560,11 @@ export function mapLocalRuntimeEvent(
     sessionId: event.sessionId,
     ...('runId' in event && event.runId ? { runId: event.runId } : {}),
   }
+  const sessionFrame: Event = {
+    type: 'local',
+    channel: 'local',
+    value: { ...base, type: 'session', data: desktopSession },
+  }
   switch (event.type) {
     case 'run_started':
       return [
@@ -571,11 +576,7 @@ export function mapLocalRuntimeEvent(
             run: { type: 'started', runId: event.runId },
           },
         },
-        {
-          type: 'local',
-          channel: 'local',
-          value: { ...base, type: 'session', data: desktopSession },
-        },
+        sessionFrame,
         {
           type: 'local',
           channel: 'local',
@@ -600,6 +601,9 @@ export function mapLocalRuntimeEvent(
     }
     case 'branch_changed':
       return [
+        ...(event.navigation && desktopSession.chatKind === 'quick'
+          ? [sessionFrame]
+          : []),
         {
           type: 'local',
           channel: 'local',
@@ -617,11 +621,7 @@ export function mapLocalRuntimeEvent(
           channel: 'local',
           value: { ...base, type: 'session_reset', data: {} },
         },
-        {
-          type: 'local',
-          channel: 'local',
-          value: { ...base, type: 'session', data: desktopSession },
-        },
+        sessionFrame,
       ]
     case 'tool_started':
       return [
@@ -716,13 +716,7 @@ export function mapLocalRuntimeEvent(
       ]
     case 'approval_requested':
     case 'approval_resolved':
-      return [
-        {
-          type: 'local',
-          channel: 'local',
-          value: { ...base, type: 'session', data: desktopSession },
-        },
-      ]
+      return [sessionFrame]
     case 'run_finished': {
       const outcome =
         event.status === 'failed' || event.status === 'interrupted'
@@ -775,11 +769,7 @@ export function mapLocalRuntimeEvent(
             run: { type: 'finished', runId: event.runId, outcome },
           },
         },
-        {
-          type: 'local',
-          channel: 'local',
-          value: { ...base, type: 'session', data: desktopSession },
-        },
+        sessionFrame,
         {
           type: 'local',
           channel: 'local',

@@ -262,7 +262,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
     let created: Session
     try {
       created = await deps.createSession(projectId, {
-        name: firstMessageTitle(fallbackTitle),
+        ...(projectId ? { name: firstMessageTitle(fallbackTitle) } : {}),
         ...(options?.driver ? { driver: options.driver } : {}),
         cwd,
         ...(options?.driver !== undefined

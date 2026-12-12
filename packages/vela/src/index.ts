@@ -211,6 +211,10 @@ export type {
   MessageSearchResult,
 } from './runtime/message-search.ts'
 export type {
+  SessionActivity,
+  SessionActivityInput,
+} from './runtime/session-activity.ts'
+export type {
   CreateWorktreeInput,
   GitDiffFile,
   SessionDiff,

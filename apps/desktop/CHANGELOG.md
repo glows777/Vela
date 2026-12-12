@@ -8,10 +8,17 @@
 - Desktop releases include a signed update manifest and verified macOS and Linux archives. First installation still uses the macOS DMG or the Linux archive. [#826](https://github.com/glows777/Vela/issues/826)
 - Check Desktop releases from the app menu, About or the bundled CLI. Confirm once to install a verified build when managed services are idle and restore drafts after restart. [#825](https://github.com/glows777/Vela/issues/825)
 
+- Browse shared workspace conversations by date, search title or message text and filter by CLI or Desktop. Show up to 20 recent sessions inline and open the full history from the workspace count. [#818](https://github.com/glows777/Vela/issues/818)
+
 ### Fixed
 
 - Desktop updates recheck unsaved edits before stopping services and encrypt draft contents for restart. Saved settings no longer block updates. [#825](https://github.com/glows777/Vela/issues/825)
 - Reuse the running service on startup and reconnect when the protocol matches across app versions. Report connection failures without restarting the service. [#820](https://github.com/glows777/Vela/issues/820)
+
+- Keep existing conversations accessible when editing the first message, preserve unnamed session titles across thinking level changes and confirm deletion of unsent drafts. [#827](https://github.com/glows777/Vela/pull/827)
+
+- Distinguish unnamed conversations by their first message and hide unused empty rows without deleting history. [#815](https://github.com/glows777/Vela/issues/815)
+
 - Long workspace session lists now scroll without covering project rows in the sidebar. [#814](https://github.com/glows777/Vela/issues/814)
 
 ## [0.12.3] - 2026-12-12

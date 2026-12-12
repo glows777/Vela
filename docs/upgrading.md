@@ -37,13 +37,17 @@ The shared coordinator waits for affected services to become idle. Only previous
 
 ## Upgrading a shared daemon
 
-With the startup fix in #820, CLI, SDK and Desktop clients can keep using a running 0.12.1 or 0.12.2 daemon over protocol v10. Updating a client leaves the running version and its jobs in place. For a protocol mismatch, use a compatible client until you can restart the service. For an unavailable operation, update the service before using that feature.
+CLI, SDK and Desktop reuse a verified daemon when the protocol matches. Vela 0.12.1 and 0.12.2 use protocol v10. Clients built with workspace history require v11 and leave an older daemon running on mismatch. Updating a client leaves the running version and its jobs in place. For a protocol mismatch, use a compatible client until you can restart the service. For an unavailable operation, update the service before using that feature.
 
 1. Upgrade each entry point sharing `VELA_DIR`, including scripts, project dependencies and Desktop. Until then, keep old clients closed or give them a separate `VELA_DIR` with no shared socket override. Unpatched clients can stop an older **or newer** daemon on version skew, even sending `SIGTERM` if the stop request fails.
 2. Run `vela daemon status` from the updated CLI with the same directory and socket settings. If identity cannot be verified, check the settings, owner and daemon log before proceeding. Leave the socket and lock files in place.
 3. Wait for active runs and background jobs to finish. To switch versions, use the service manager for a managed installation. Otherwise run `vela daemon stop`, then `vela daemon start` and `vela daemon status` with the intended build. Stopping terminates active jobs.
 
 New daemons default to `vela-ipc.sock` (a private hashed socket on long paths or a named pipe on Windows). Updated clients also discover the previous `vela.sock` and legacy fallback paths. An old client can report “stopped” or time out waiting for the new owner because it only checks the old addresses. Upgrade that client. **Do not point it at the new socket**, reuse a shared `VELA_DAEMON_SOCKET` or SDK `socketPath`, or link the socket names together. These bypass isolation. Old `daemon stop` commands can also signal the owner by PID. If an old client starts first in an idle directory, it can still start its own old daemon.
+
+## Workspace history
+
+Upgrade clients and the daemon together for protocol v11, which adds `sessions.activity`. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
 
 ## Schema 4 message search
 

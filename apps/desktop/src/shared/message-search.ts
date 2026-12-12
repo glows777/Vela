@@ -14,6 +14,18 @@ export type DesktopMessageHit = MessageTarget & {
 
 export type MessageSearchInput = { query: string; projectId?: string }
 
+export type WorkspaceActivityInput = {
+  cwd: string
+  query: string
+  titleMatches: string[]
+}
+export type WorkspaceActivity = {
+  sessionId: string
+  messageId: string
+  createdAt: string
+  preview: string
+}
 export type MessageSearchRequest =
+  | { method: 'workspaceActivity'; input: WorkspaceActivityInput }
   | { method: 'searchMessages'; input: MessageSearchInput }
   | { method: 'openMessage'; input: MessageTarget }

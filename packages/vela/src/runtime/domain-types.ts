@@ -46,6 +46,8 @@ export interface SessionRecord {
   model: string | null
   thinkingLevel: string | null
   location: ExecutionLocation | null
+  /** Includes saved branches when the current position precedes the first message. */
+  hasStoredEntries?: boolean
   leafMessageId: string | null
   discoveredTools: string[]
   parentSessionId: string | null

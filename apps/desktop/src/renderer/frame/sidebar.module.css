@@ -676,3 +676,48 @@
 .row[aria-current="page"] .icon {
   color: inherit;
 }
+
+button.workspaceCount {
+  padding: 4px 5px;
+  border: 0;
+  border-radius: var(--vela-radius-sm);
+  background: transparent;
+  cursor: default;
+}
+
+.moreBar {
+  display: flex;
+  align-items: center;
+  margin: 0 1px 4px 24px;
+  scroll-margin-bottom: 5px;
+}
+
+.moreBar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px;
+  cursor: default;
+  border: none;
+  border-radius: var(--vela-radius-sm);
+  background: transparent;
+  white-space: nowrap;
+  color: var(--vela-teal);
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+}
+
+.moreBar .all {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.moreBar button:hover,
+button.workspaceCount:hover {
+  background: var(--vela-sidebar-selected);
+  color: var(--vela-ink);
+}
+
+.treeRow[data-older] {
+  margin-top: 5px;
+}

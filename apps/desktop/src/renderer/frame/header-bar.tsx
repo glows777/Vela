@@ -1,4 +1,4 @@
-import { Info, PanelLeft, PanelRight, Settings } from 'lucide-react'
+import { History, Info, PanelLeft, PanelRight, Settings } from 'lucide-react'
 import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { Select } from '../ui/select.tsx'
@@ -40,6 +40,7 @@ export function HeaderBar({
   onToggleSidebar,
   onTogglePanel,
   onToggleInspector,
+  onHistory,
   onOpenProjectSettings,
 }: {
   project?: Project
@@ -58,6 +59,7 @@ export function HeaderBar({
   onToggleSidebar?: () => void
   onTogglePanel?: () => void
   onToggleInspector?: () => void
+  onHistory?: () => void
   onOpenProjectSettings?: (projectId: string) => void
 }) {
   const fullDetail =
@@ -169,6 +171,12 @@ export function HeaderBar({
             Waiting for you
           </p>
         ) : null}
+        {onHistory && (
+          <button type="button" onClick={onHistory} className={styles.history}>
+            <History size={15} />
+            View all
+          </button>
+        )}
         <div className={styles.group}>
           {workspaceSwitcher?.activeCwd &&
           workspaceSwitcher.onOpenWorkspaceSettings ? (
