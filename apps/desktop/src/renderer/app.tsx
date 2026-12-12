@@ -49,11 +49,7 @@ import {
   useStore,
 } from './store.ts'
 import { showUndo } from './ui/undo-bar.tsx'
-import {
-  type Resume,
-  useUpdateRecovery,
-  useUpdateSnapshot,
-} from './update-drafts.ts'
+import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 
 const isMac = navigator.platform.startsWith('Mac')
 
@@ -93,11 +89,7 @@ export function App({ resume }: { resume?: Resume }) {
     setProjectFullViewSession,
     navigation,
   } = useAppNavigation(setPanel, snapshot, resume?.view)
-  useUpdateRecovery(
-    resume,
-    Boolean(snapshot.ready && snapshot.connections.local?.connected),
-  )
-  useUpdateSnapshot(view, panel, fullViewSessionId)
+  useUpdateLifecycle(resume, snapshot, view, panel, fullViewSessionId)
   useApprovalDraftCleanup(snapshot)
   useViewFade(
     appRef,
