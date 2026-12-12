@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
-import { needsYou, sessionProjectId } from './format.ts'
+import { needsYou, sessionProjectId, unusedSession } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
 import { useAppNavigation } from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
@@ -13,10 +13,11 @@ import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
 import {
   findPinnedHomeWorkspace,
-  groupStandaloneSessions,
   normalizeWorkspacePath,
   resolveInspectableSession,
+  useWorkspaceGroups,
 } from './frame/workspace-groups.ts'
+import { WorkspaceHistory } from './history/workspace-history.tsx'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
 import { MemoryPage } from './memory/memory-page.tsx'
@@ -64,6 +65,7 @@ export function App() {
     tab: ProjectSettingsTab
     seq: number
   }>()
+  const [historyCwd, setHistoryCwd] = useState<string>()
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [renamingSession, setRenamingSession] = useState<Session>()
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget>()
@@ -101,29 +103,20 @@ export function App() {
     seq: number
   }>({ scope: 'all', seq: 0 })
 
-  const pinnedWorkspaces = useMemo(
-    () => snapshot.settings?.pinnedWorkspaces ?? [],
-    [snapshot.settings?.pinnedWorkspaces],
-  )
-  const workspacePreferences = useMemo(
-    () => snapshot.settings?.workspacePreferences ?? {},
-    [snapshot.settings?.workspacePreferences],
-  )
-  const homeDir = snapshot.settings?.homeDir
-  const pinnedHomeCwd = useMemo(
-    () => findPinnedHomeWorkspace(pinnedWorkspaces, homeDir),
-    [pinnedWorkspaces, homeDir],
-  )
-  const { workspaces, quickChats } = useMemo(
-    () =>
-      groupStandaloneSessions(
-        snapshot.sessions,
-        pinnedWorkspaces,
-        homeDir,
-        workspacePreferences,
-      ),
-    [snapshot.sessions, pinnedWorkspaces, homeDir, workspacePreferences],
-  )
+  const selectedId =
+    view.name === 'quick'
+      ? panel.sessionId
+      : view.name === 'history' && !view.target.projectId
+        ? view.target.sessionId
+        : undefined
+  const {
+    workspaces,
+    quickChats,
+    pinnedWorkspaces,
+    workspacePreferences,
+    homeDir,
+    pinnedHomeCwd,
+  } = useWorkspaceGroups(snapshot, selectedId)
 
   useEffect(() => {
     void start()
@@ -421,22 +414,32 @@ export function App() {
     onNewSession: newSession,
   })
 
-  const removeSession = useCallback((sessionId: string) => {
-    void deleteSession(sessionId)
-      .then((deleted) => {
-        if (deleted)
+  const currentView = useRef(view)
+  currentView.current = view
+  const removeSession = useCallback(
+    (sessionId: string) => {
+      void deleteSession(sessionId)
+        .then((deleted) => {
+          if (!deleted) return
+          const active = currentView.current
+          if (
+            active.name === 'history' &&
+            active.target.sessionId === sessionId
+          )
+            navigate({ name: 'home' })
           setPanel((cur) =>
             cur.sessionId === sessionId ? { open: cur.open } : cur,
           )
-      })
-      .catch((cause) => reportPageError('quick', cause))
-  }, [])
+        })
+        .catch((cause) => reportPageError('quick', cause))
+    },
+    [navigate],
+  )
   const requestDeleteSession = useCallback(
     (session: Session, trigger?: HTMLButtonElement) => {
-      const emptyUnnamed =
-        session.blank && !session.task.trim() && session.state === 'done'
       // Worktree deletion has its own checkout confirmation in the store.
-      if (emptyUnnamed || session.worktreeId) removeSession(session.sessionId)
+      if (unusedSession(session) || session.worktreeId)
+        removeSession(session.sessionId)
       else setDeleteTarget({ session, trigger })
     },
     [removeSession],
@@ -540,6 +543,13 @@ export function App() {
 
   const mod = isMac ? '⌘' : 'Ctrl+'
 
+  const history = workspaces.find((w) => w.cwd === historyCwd)
+  const activeCwd =
+    view.name === 'quick'
+      ? view.workspaceCwd
+      : workspaces.find((w) =>
+          w.sessions.some((s) => s.sessionId === selectedId),
+        )?.cwd
   const headerBar = (
     <HeaderBar
       project={project}
@@ -559,6 +569,7 @@ export function App() {
                     'Message'
                   : undefined
       }
+      onHistory={activeCwd ? () => setHistoryCwd(activeCwd) : undefined}
       fullViewTitle={
         inProjectFullView ? fullViewSession?.task || 'New thread' : undefined
       }
@@ -605,15 +616,19 @@ export function App() {
         projects={snapshot.projects}
         sessions={snapshot.sessions}
         connections={snapshot.connections}
-        pinnedWorkspaces={pinnedWorkspaces}
-        workspacePreferences={workspacePreferences}
-        homeDir={homeDir}
-        activeWorkspaceCwd={
-          view.name === 'quick' ? view.workspaceCwd : undefined
-        }
-        activeSessionId={panel.sessionId}
+        workspaces={workspaces}
+        quickChats={quickChats}
+        onHistory={setHistoryCwd}
+        activeWorkspaceCwd={activeCwd}
+        activeSessionId={selectedId}
         needsCount={allNeeds.length}
-        current={view.name === 'project' ? view.projectId : view.name}
+        current={
+          view.name === 'project'
+            ? view.projectId
+            : view.name === 'history' && activeCwd
+              ? 'quick'
+              : view.name
+        }
         collapsed={sidebarCollapsed}
         sidebarShortcut={`${mod}\\`}
         onToggleCollapse={toggleSidebar}
@@ -648,6 +663,7 @@ export function App() {
             <MessageSearchSession
               key={JSON.stringify(view.target)}
               target={view.target}
+              currentTitle={snapshot.sessions[view.target.sessionId]?.task}
               projects={snapshot.projects}
               onContinue={openSession}
             />
@@ -729,6 +745,16 @@ export function App() {
           </div>
         )}
       </InspectorNavigation.Provider>
+      {history && (
+        <WorkspaceHistory
+          workspace={history}
+          onClose={() => setHistoryCwd(undefined)}
+          onOpen={openStandaloneSession}
+          onMessage={(target) => navigate({ name: 'history', target })}
+          onRename={setRenamingSession}
+          onDelete={requestDeleteSession}
+        />
+      )}
       <AppDialogs
         paletteOpen={paletteOpen}
         paletteItems={paletteItems}

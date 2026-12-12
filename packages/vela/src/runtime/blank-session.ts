@@ -9,6 +9,7 @@ export function requireBlankSession(
   if (!session) throw Error('Session no longer exists')
   if (
     session.archived ||
+    session.hasStoredEntries ||
     session.leafMessageId !== null ||
     session.externalSessionId !== null ||
     db.get(

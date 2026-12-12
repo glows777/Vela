@@ -5,10 +5,16 @@
 ### Added
 
 - Run the full CLI from Vela Desktop on macOS and Linux. Install an optional launcher in Settings → General → Command line without changing shell profiles or replacing another `vela`. [#824](https://github.com/glows777/Vela/issues/824)
+- Browse shared workspace conversations by date, search title or message text and filter by CLI or Desktop. Show up to 20 recent sessions inline and open the full history from the workspace count. [#818](https://github.com/glows777/Vela/issues/818)
 
 ### Fixed
 
 - Reuse the running service on startup and reconnect when the protocol matches across app versions. Report connection failures without restarting the service. [#820](https://github.com/glows777/Vela/issues/820)
+
+- Keep existing conversations accessible when editing the first message, preserve unnamed session titles across thinking level changes and confirm deletion of unsent drafts. [#827](https://github.com/glows777/Vela/pull/827)
+
+- Distinguish unnamed conversations by their first message and hide unused empty rows without deleting history. [#815](https://github.com/glows777/Vela/issues/815)
+
 - Long workspace session lists now scroll without covering project rows in the sidebar. [#814](https://github.com/glows777/Vela/issues/814)
 
 ## [0.12.3] - 2026-12-12
