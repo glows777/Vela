@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Use an existing Claude Code, Codex or pi installation in local sessions without installing adapters. The daemon detects CLI and interpreter changes on subsequent use and keeps active turns running. [#816](https://github.com/glows777/Vela/issues/816)
+
 ## [0.12.2] - 2026-12-12
 
 ### Added
