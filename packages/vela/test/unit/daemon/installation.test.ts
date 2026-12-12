@@ -239,16 +239,13 @@ test('service managers keep authority after shutdown, including stale PID metada
   })
   try {
     const deadline = Date.now() + 10000
-    let status = ''
+    // An owner lock precedes the listener. Status intentionally rejects that gap.
     while (Date.now() < deadline && proc.exitCode === null) {
-      status = await cli(bun, ['status'], managed)
-      if (
-        status.includes('Owner: external') &&
-        status.includes('Vela daemon running')
-      )
-        break
+      if ((await probeDaemonHello(socket))?.pid === proc.pid) break
       await Bun.sleep(30)
     }
+    const status = await cli(bun, ['status'], managed)
+    expect(status).toContain('Vela daemon running')
     expect(status).toContain('Owner: external')
     await rpcOnce(socket, 'daemon.stop', undefined, 3000)
     expect(await proc.exited).toBe(0)
