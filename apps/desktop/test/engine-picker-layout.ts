@@ -133,6 +133,22 @@ export async function checkPickerLayout(page: Page) {
   const name = 'Worker Threads engine and model'
   const worker = await open(name)
   await worker.getByRole('button', { name: 'Use Main Session' }).waitFor()
+  await worker.getByRole('button', { name: 'Model 2' }).click()
+  await page.keyboard.press('Escape')
+  await worker.waitFor({ state: 'hidden' })
+  expect(
+    await page
+      .getByRole('dialog')
+      .filter({ has: button(name) })
+      .isVisible(),
+  ).toBe(true)
+  expect(await button(name).textContent()).toBe('Claude Code')
+  await open(name)
+  expect(
+    await worker
+      .getByRole('button', { name: 'Engine default' })
+      .getAttribute('aria-pressed'),
+  ).toBe('true')
   const last = worker.getByRole('button', { name: 'Model 5' })
   await last.click()
   expect(await last.getAttribute('aria-pressed')).toBe('true')
