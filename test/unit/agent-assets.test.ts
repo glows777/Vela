@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -57,7 +58,7 @@ test('standalone ACP assets delegate to the host CLIs without leaking Electron N
 }, 15_000)
 
 test('both unpacked Desktop entry points resolve sibling agents, including the pi extension', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'vela desktop assets-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vela desktop assets-')))
   try {
     for (const entry of ['cli.mjs', 'daemon.mjs']) {
       await Bun.build({
