@@ -2,8 +2,14 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { connectRuntime, stopDaemon, type VelaRuntime } from '@glows777/vela'
+import {
+  connectRuntime,
+  startDaemonServer,
+  type VelaRuntime,
+} from '@glows777/vela'
+import { createFauxModel } from '@glows777/vela/testing'
 import type { Page } from 'playwright'
+import { fakeLark } from '../src/main/testing/lark.ts'
 import {
   verifyEarlierScroll,
   verifyJumpToBottomDuringStream,
@@ -43,7 +49,7 @@ async function parallelTopics(
   rt: VelaRuntime,
   agentDir: string,
   chatId: string,
-  scenario: string,
+  model: ReturnType<typeof createFauxModel>,
 ) {
   const root = (await rt.bindings.list({ channel: 'lark' })).find(
     (b) => b.externalId === chatId && !b.threadId,
@@ -54,24 +60,19 @@ async function parallelTopics(
     project?.cwd && project.dataDir && project.cwd.startsWith(`${agentDir}/`),
   )
   await repository(project.cwd)
-  await writeFile(
-    scenario,
-    JSON.stringify({
-      responses: [
-        ...Array.from({ length: 2 }, () => ({
-          toolCalls: [
-            {
-              name: 'bash',
-              input: {
-                command: 'git branch --show-current > review.txt && sleep 2',
-              },
-            },
-          ],
-        })),
-        { hang: true },
-        { hang: true },
+  model.push(
+    ...Array.from({ length: 2 }, () => ({
+      toolCalls: [
+        {
+          name: 'bash',
+          input: {
+            command: 'git branch --show-current > review.txt && sleep 2',
+          },
+        },
       ],
-    }),
+    })),
+    { hang: true },
+    { hang: true },
   )
   const opened = await Promise.all(
     ['Review parser', 'Review renderer'].map((title) =>
@@ -128,17 +129,19 @@ async function parallelTopics(
 export async function verifyWorktreeJourney(
   scratch: string,
   launch: (
-    env: Record<string, string>,
+    env: Record<string, string | undefined>,
   ) => Promise<{ page: Page; close(): Promise<void> }>,
   themes: (page: Page, name: string) => Promise<void>,
   send: (page: Page, label: string, text: string) => Promise<void>,
+  journeyEnv: (
+    overrides: Record<string, string | undefined>,
+  ) => Record<string, string>,
 ) {
   const dir = await mkdtemp(join(scratch, 'worktree-acceptance-'))
   const agentDir = join(dir, 'owner'),
     transport = join(dir, 'transport'),
     repo = join(dir, 'Atlas'),
     noMain = join(dir, 'No Main'),
-    scenario = join(dir, 'model.json'),
     chatId = 'oc_parallel'
   await Promise.all([
     mkdir(agentDir),
@@ -177,47 +180,79 @@ export async function verifyWorktreeJourney(
       },
     }),
   )
-  await writeFile(
-    scenario,
-    JSON.stringify({
-      chunkSize: 8,
-      chunkDelayMs: 12,
-      responses: [
-        { text: 'Workspace checkout ready.' },
-        { text: 'Home checkout ready.' },
-        {
-          text: [
-            ...Array.from(
-              { length: 65 },
-              (_, i) => `Source paragraph ${i + 1}.`,
-            ),
-            'Checkout ready.',
-          ].join('\n\n'),
-        },
-        {
-          text: [
-            ...Array.from(
-              { length: 110 },
-              (_, i) => `Alternate paragraph ${i + 1}.`,
-            ),
-            'Alternate reply.',
-          ].join('\n\n'),
-        },
-        { text: 'Thread review ready.' },
-      ],
-    }),
+  const sourceParagraphs = Array.from(
+    { length: 65 },
+    (_, i) => `Source paragraph ${i + 1}.`,
   )
-  const app = await launch({
+  const initialParagraphs = sourceParagraphs.slice(0, 48)
+  const pauseAfter = initialParagraphs.join('\n\n').length + 2
+  const lastVisibleParagraph = initialParagraphs.at(-1)!
+  const growth = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const model = createFauxModel({
+    chunkSize: 8,
+    chunkDelayMs: 12,
+    responses: [
+      { text: 'Workspace checkout ready.' },
+      { text: 'Home checkout ready.' },
+      { text: [...sourceParagraphs, 'Checkout ready.'].join('\n\n') },
+      {
+        text: [
+          ...Array.from(
+            { length: 110 },
+            (_, i) => `Alternate paragraph ${i + 1}.`,
+          ),
+          'Alternate reply.',
+        ].join('\n\n'),
+      },
+      { text: 'Thread review ready.' },
+    ],
+  })
+  const fixtureModel = {
+    ...model,
+    async doStream(options: unknown) {
+      const pending = model.doStream(options)
+      const request = model.calls.at(-1)
+      const reply: {
+        stream: ReadableStream<{ type: string; delta?: string }>
+      } = await pending
+      if (!request?.lastUserText.includes('Prepare checkout')) return reply
+      let streamed = 0
+      const stream = reply.stream.pipeThrough(
+        new TransformStream({
+          async transform(part: { type: string; delta?: string }, controller) {
+            // Let the reader act on the live reply before it grows or commits.
+            if (part.type === 'text-delta') {
+              if (streamed >= pauseAfter) await growth.promise
+              streamed += part.delta?.length ?? 0
+            }
+            if (part.type === 'text-end') await finish.promise
+            controller.enqueue(part)
+          },
+        }),
+      )
+      return { ...reply, stream }
+    },
+  }
+  const env = {
     VELA_DIR: agentDir,
-    VELA_MODEL: `faux:${scenario}`,
+    VELA_MODEL: undefined,
     VELA_DESKTOP_PREFERENCES_PATH: join(dir, 'preferences.json'),
-    VELA_DESKTOP_LARK: 'fake',
-    VELA_DESKTOP_LARK_DIR: transport,
     LARK_APP_ID: 'cli_desktop_fake',
     LARK_APP_SECRET: 'fixture-only',
+  }
+  const daemon = await startDaemonServer({
+    agentDir,
+    hostEnv: journeyEnv(env),
+    registerSignalHandlers: false,
+    enableWebhooks: false,
+    larkTransport: fakeLark(transport),
+    defaultModel: fixtureModel,
   })
+  let app: Awaited<ReturnType<typeof launch>> | undefined
   let rt: VelaRuntime | undefined
   try {
+    app = await launch(env)
     const page = app.page
     await page.setViewportSize({ width: 1360, height: 880 })
     await page.goto(new URL('index.html', page.url()).href)
@@ -363,7 +398,12 @@ export async function verifyWorktreeJourney(
     await themes(page, 'd2-worktree-toggle')
     await send(page, 'Message Vela', 'Prepare checkout')
     await verifyStreamFollow(page)
-    await verifyJumpToBottomDuringStream(page)
+    await verifyJumpToBottomDuringStream(
+      page,
+      lastVisibleParagraph,
+      growth.resolve,
+    )
+    finish.resolve()
     await page.getByText('Checkout ready.', { exact: true }).last().waitFor()
     await page
       .locator('[data-role="user"]')
@@ -546,7 +586,7 @@ export async function verifyWorktreeJourney(
       await readFile(join(local.path, 'review.txt'), 'utf8'),
       'draft',
     )
-    const [topic] = await parallelTopics(rt, agentDir, chatId, scenario)
+    const [topic] = await parallelTopics(rt, agentDir, chatId, model)
     const refused = (id: string) =>
       page.evaluate(async (sessionId) => {
         try {
@@ -561,7 +601,7 @@ export async function verifyWorktreeJourney(
         }
       }, id)
     assert.match(await refused(topic!), /does not belong to Local/)
-    await writeFile(scenario, JSON.stringify({ responses: [{ hang: true }] }))
+    model.push({ hang: true })
     const busy = await rt.sessions.create({
       location: { environment: 'local', cwd: dir },
     })
@@ -576,8 +616,13 @@ export async function verifyWorktreeJourney(
       'Desktop branch mutation guards passed for a running Local session and a Lark-owned thread through preload and owner IPC.',
     )
   } finally {
-    await rt?.dispose()
-    await app.close()
-    await stopDaemon({ agentDir }).catch(() => {})
+    growth.resolve()
+    finish.resolve()
+    try {
+      await rt?.dispose()
+      await app?.close()
+    } finally {
+      await daemon.close('worktree journey finished')
+    }
   }
 }

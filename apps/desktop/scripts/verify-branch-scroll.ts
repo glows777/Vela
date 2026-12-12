@@ -50,25 +50,24 @@ export async function verifyStreamFollow(page: Page) {
   )
 }
 
-export async function verifyJumpToBottomDuringStream(page: Page) {
+export async function verifyJumpToBottomDuringStream(
+  page: Page,
+  lastVisibleParagraph: string,
+  releaseGrowth: () => void,
+) {
   const transcript = page.locator('main [aria-label="Session messages"]')
-  await page.waitForFunction(
-    () => {
-      const node = document.querySelector<HTMLElement>(
-        'main [aria-label="Session messages"]',
-      )
-      return Boolean(
-        node?.querySelector('[data-streaming="true"]') && node.scrollTop > 200,
-      )
-    },
-    undefined,
-    { timeout: 15_000 },
-  )
-  await transcript.evaluate((node) => {
+  await transcript
+    .locator('[data-streaming="true"]')
+    .getByText(lastVisibleParagraph, { exact: true })
+    .waitFor({ timeout: 15_000 })
+  const top = await transcript.evaluate((node) => {
+    const previous = node.scrollTop
     node.scrollTop = 0
+    return previous
   })
+  assert(top > 200, `Expected a live transcript to scroll up from ${top}px`)
   const jump = page.getByRole('button', { name: 'Jump to bottom' })
-  const height = await jump.evaluate(
+  const { height, distance } = await jump.evaluate(
     (button) => {
       const node = button.previousElementSibling!
       if (!node.querySelector('[data-streaming="true"]'))
@@ -76,15 +75,13 @@ export async function verifyJumpToBottomDuringStream(page: Page) {
       const height = node.scrollHeight
       const control = button as HTMLButtonElement
       control.click()
-      return height
+      return { height, distance: height - node.clientHeight - node.scrollTop }
     },
     undefined,
     { timeout: 15_000 },
   )
-  const distance = await transcript.evaluate(
-    (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
-  )
   assert(distance <= 4, `Jump to bottom left a ${distance}px gap`)
+  releaseGrowth()
   await page.waitForFunction(
     (startHeight) => {
       const node = document.querySelector<HTMLElement>(

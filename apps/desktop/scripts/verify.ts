@@ -5962,7 +5962,14 @@ async function packaged(appPath: string) {
   }
 }
 async function groupDiscoveryJourney() {
-  await verifyLarkDiscovery(scratch, launchDev, themes, sendIn, checks)
+  await verifyLarkDiscovery(
+    scratch,
+    launchDev,
+    themes,
+    sendIn,
+    checks,
+    journeyEnv,
+  )
 }
 try {
   const option = process.argv.indexOf('--packaged')

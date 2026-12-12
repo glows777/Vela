@@ -21,14 +21,17 @@ async function waitForBridge(page: Page, read: () => Promise<unknown>) {
 export async function verifyLarkDiscovery(
   scratch: string,
   launch: (
-    env: Record<string, string>,
+    env: Record<string, string | undefined>,
   ) => Promise<{ page: Page; close(): Promise<void> }>,
   themes: (page: Page, name: string) => Promise<void>,
   send: (page: Page, label: string, text: string) => Promise<void>,
   checks: string[],
+  journeyEnv: (
+    overrides: Record<string, string | undefined>,
+  ) => Record<string, string>,
 ) {
   if (process.env.VELA_DESKTOP_VERIFY_BRANCHING === '1') {
-    await verifyWorktreeJourney(scratch, launch, themes, send)
+    await verifyWorktreeJourney(scratch, launch, themes, send, journeyEnv)
     checks.push(
       'Root edit and cancel, sibling switching, bookmark, and managed fork through Electron and daemon.',
     )
@@ -453,7 +456,7 @@ export async function verifyLarkDiscovery(
     await app.close()
     await stopDaemon({ agentDir: dir }).catch(() => {})
   }
-  await verifyWorktreeJourney(scratch, launch, themes, send)
+  await verifyWorktreeJourney(scratch, launch, themes, send, journeyEnv)
   checks.push(
     'Settings Off refuses discovery and preserves a running Local turn. After Settings On, New project lists enabled groups, cancels without writing, protects running sessions, and saves only the confirmed new group.',
   )
