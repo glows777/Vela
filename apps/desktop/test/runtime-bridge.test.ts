@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import {
   type VelaRuntime,
 } from '@glows777/vela'
 import { createFauxModel } from '@glows777/vela/testing'
+import { desktopMessageSearch } from '../src/main/message-search.ts'
 import {
   createDesktopSession,
   DesktopClientIdTracker,
@@ -30,6 +31,8 @@ import {
   resolveSessionOwnershipFresh,
 } from '../src/main/runtime-listing.ts'
 import { handleDesktopRoutineRequest } from '../src/main/runtime-routines.ts'
+import { recentSessions } from '../src/renderer/format.ts'
+import { initialSnapshot } from '../src/renderer/store-state.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -161,6 +164,189 @@ test('Quick Chat creates and deletes projectless sessions', async () => {
   )
   expect(submitted.outcome).toBe('posted')
   expect(submitted.sessionId).toBe(quick.sessionId)
+})
+
+test('first send names manually created workspace sessions and project Threads consistently across lists, Home and search', async () => {
+  const { runtime } = await openTestRuntime()
+  const cwd = realpathSync(tempDir('vela-first-title-'))
+  const project = await openLocalDesktopProject(runtime, { cwd })
+  await runtime.trust.approve(cwd, true)
+  const workspace = await createDesktopSession(runtime, { cwd })
+  const thread = await createDesktopSession(runtime, { projectId: project.id })
+
+  for (const [session, text] of [
+    [workspace, 'Explain the cache policy'],
+    [thread, 'Fix the keyboard focus'],
+  ] as const) {
+    await submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+      method: 'submit',
+      channel: 'local',
+      message: { sessionId: session.sessionId, text },
+    })
+    await runtime.waitForIdle(session.sessionId)
+    const listed = await listDesktopSessions(runtime, 'local', undefined, [cwd])
+    expect(
+      listed.find((entry) => entry.sessionId === session.sessionId)?.task,
+    ).toBe(text)
+    expect(
+      recentSessions({
+        ...initialSnapshot,
+        sessions: Object.fromEntries(
+          listed.map((entry) => [entry.sessionId, entry]),
+        ),
+      }).find((entry) => entry.sessionId === session.sessionId)?.task,
+    ).toBe(text)
+    const hits = await desktopMessageSearch(
+      runtime,
+      {
+        method: 'searchMessages',
+        input: { query: text },
+      },
+      [cwd],
+    )
+    expect(hits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sessionId: session.sessionId,
+          sessionTitle: text,
+        }),
+      ]),
+    )
+  }
+
+  await renameDesktopSession(runtime, {
+    sessionId: thread.sessionId,
+    name: 'My focus fix',
+  })
+  for (const session of [workspace, thread]) {
+    await submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+      method: 'submit',
+      channel: 'local',
+      message: { sessionId: session.sessionId, text: 'A later request' },
+    })
+    await runtime.waitForIdle(session.sessionId)
+  }
+  expect((await runtime.sessions.get(workspace.sessionId))?.name).toBe(
+    'Explain the cache policy',
+  )
+  expect((await runtime.sessions.get(thread.sessionId))?.name).toBe(
+    'My focus fix',
+  )
+})
+
+test('generated session names use one line and end on a complete code point', async () => {
+  const { runtime } = await openTestRuntime()
+  const prefix = 'x'.repeat(59)
+  for (const [text, title] of [
+    ['Review\n  the\t  changes', 'Review the changes'],
+    [`${prefix}🚀tail`, `${prefix}🚀`],
+  ] as const) {
+    const { sessionId } = await createDesktopSession(runtime, {})
+    await submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+      method: 'submit',
+      channel: 'local',
+      message: { sessionId, text },
+    })
+    expect((await runtime.sessions.get(sessionId))?.name).toBe(title)
+  }
+})
+
+test('first send preserves a name supplied before a session starts', async () => {
+  const { runtime } = await openTestRuntime()
+  const session = await createDesktopSession(runtime, {
+    name: 'Keep this title',
+  })
+  await submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+    method: 'submit',
+    channel: 'local',
+    message: {
+      sessionId: session.sessionId,
+      text: 'A different first request',
+    },
+  })
+  expect((await runtime.sessions.get(session.sessionId))?.name).toBe(
+    'Keep this title',
+  )
+})
+
+test('an explicit rename wins while the first-send title reads an older session', async () => {
+  const { runtime } = await openTestRuntime()
+  const session = await createDesktopSession(runtime, {})
+  const get = runtime.sessions.get.bind(runtime.sessions)
+  let reads = 0
+  let releaseRead!: () => void
+  const readGate = new Promise<void>((resolve) => {
+    releaseRead = resolve
+  })
+  let markReading!: () => void
+  const reading = new Promise<void>((resolve) => {
+    markReading = resolve
+  })
+  runtime.sessions.get = async (id) => {
+    const record = await get(id)
+    if (id === session.sessionId && ++reads === 2) {
+      markReading()
+      await readGate
+    }
+    return record
+  }
+  const submitted = submitDesktopMessage(
+    runtime,
+    false,
+    new DesktopClientIdTracker(),
+    {
+      method: 'submit',
+      channel: 'local',
+      message: { sessionId: session.sessionId, text: 'Automatic first title' },
+    },
+  )
+  try {
+    await reading
+    await renameDesktopSession(runtime, {
+      sessionId: session.sessionId,
+      name: 'My explicit title',
+    })
+  } finally {
+    releaseRead()
+  }
+  expect((await submitted).outcome).toBe('posted')
+  expect((await get(session.sessionId))?.name).toBe('My explicit title')
+})
+
+test('a title write failure does not reject an accepted first message', async () => {
+  const { runtime } = await openTestRuntime()
+  const session = await createDesktopSession(runtime, {})
+  const warning = spyOn(console, 'warn').mockImplementation(() => {})
+  runtime.sessions.rename = async () => {
+    throw Error('Title write unavailable')
+  }
+  try {
+    const submitted = await submitDesktopMessage(
+      runtime,
+      false,
+      new DesktopClientIdTracker(),
+      {
+        method: 'submit',
+        channel: 'local',
+        message: {
+          sessionId: session.sessionId,
+          text: 'Keep the accepted message',
+        },
+      },
+    )
+    expect(submitted.outcome).toBe('posted')
+    await runtime.waitForIdle(session.sessionId)
+    const messages = await runtime.sessions.messages({
+      sessionId: session.sessionId,
+    })
+    expect(
+      messages.messages.some(
+        (message) => message.text === 'Keep the accepted message',
+      ),
+    ).toBe(true)
+  } finally {
+    warning.mockRestore()
+  }
 })
 
 test('cancelRoutine and stopDesktopTarget enforce project and session ownership boundaries', async () => {

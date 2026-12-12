@@ -62,7 +62,8 @@ export function useMemoryNoteEditor({
     trigger?: HTMLButtonElement | null
   }>()
   const savedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const dirty = useRef(false)
+  const [dirty, setDirtyState] = useState(false)
+  const dirtyRef = useRef(false)
   const draftKey = useRef<string>(undefined)
   const draftToken = useRef(0)
   const revision = useRef(0)
@@ -77,7 +78,8 @@ export function useMemoryNoteEditor({
 
   const setDirty = useCallback(
     (value: boolean) => {
-      dirty.current = value
+      dirtyRef.current = value
+      setDirtyState(value)
       onDirtyChange?.(value)
     },
     [onDirtyChange],
@@ -112,7 +114,7 @@ export function useMemoryNoteEditor({
         selectedNote,
         draftKey.current,
         creatingNew,
-        dirty.current,
+        dirtyRef.current,
       )
     )
       return
@@ -126,13 +128,13 @@ export function useMemoryNoteEditor({
     setDraft(selectedNote && draftFromNote(selectedNote))
   }, [creatingNew, selectedNote, setDirty])
 
-  const guardDiscard = (
-    proceed: () => void,
-    trigger?: HTMLButtonElement | null,
-  ) => {
-    if (dirty.current) setConfirmDiscard({ proceed, trigger })
-    else proceed()
-  }
+  const guardDiscard = useCallback(
+    (proceed: () => void, trigger?: HTMLButtonElement | null) => {
+      if (dirtyRef.current) setConfirmDiscard({ proceed, trigger })
+      else proceed()
+    },
+    [],
+  )
 
   const selectNote = (note: MemoryNote, trigger?: HTMLButtonElement | null) => {
     if (draftKey.current !== memoryNoteKey(note)) {
@@ -301,6 +303,7 @@ export function useMemoryNoteEditor({
     saveDraft,
     saving,
     savedFlash,
+    dirty,
     removeNote,
     guardDiscard,
     discardDialog,

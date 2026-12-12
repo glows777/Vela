@@ -11,13 +11,19 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useEffectEvent,
   useId,
   useRef,
   useState,
 } from 'react'
 import type { Project, Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
-import { formatShortTime, groupThreads, stateWord } from '../format.ts'
+import {
+  displayState,
+  formatShortTime,
+  groupThreads,
+  stateWord,
+} from '../format.ts'
 import type { Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
@@ -64,6 +70,7 @@ export function ThreadsDrawer({
   onToggleArchive,
   onOpenFullView,
   onClose,
+  onRestore,
   onUpdateKey,
   onNewSession,
   onOpenPalette,
@@ -84,6 +91,7 @@ export function ThreadsDrawer({
   onToggleArchive?: (sessionId: string, archived: boolean) => void
   onOpenFullView: (sessionId: string) => void
   onClose: () => void
+  onRestore: () => void
   onUpdateKey?: () => void
   onNewSession?: () => void
   onOpenPalette?: () => void
@@ -111,6 +119,26 @@ export function ThreadsDrawer({
   const [dragging, setDragging] = useState(false)
   const asideRef = useRef<HTMLElement>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+  const initializedProjectRef = useRef<string | undefined>(undefined)
+  const restoreOnWideRef = useRef(false)
+
+  useEffect(() => {
+    if (open) restoreOnWideRef.current = false
+  }, [open])
+
+  useEffect(() => {
+    if (initializedProjectRef.current === project.id) return
+    initializedProjectRef.current = project.id
+    restoreOnWideRef.current = false
+    if (
+      window.innerWidth <= RAIL_OVERLAY_BREAKPOINT &&
+      open &&
+      !activeThreadId
+    ) {
+      restoreOnWideRef.current = true
+      onClose()
+    }
+  }, [project.id, open, activeThreadId, onClose])
 
   useEffect(() => {
     if (!open) return
@@ -144,8 +172,28 @@ export function ThreadsDrawer({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, activeThread, onBackToList, onClose])
 
+  const handleResize = useEffectEvent(() => {
+    const nextWidth = window.innerWidth
+    if (
+      viewportWidth > RAIL_OVERLAY_BREAKPOINT &&
+      nextWidth <= RAIL_OVERLAY_BREAKPOINT &&
+      open
+    ) {
+      restoreOnWideRef.current = true
+      onClose()
+    } else if (
+      viewportWidth <= RAIL_OVERLAY_BREAKPOINT &&
+      nextWidth > RAIL_OVERLAY_BREAKPOINT &&
+      restoreOnWideRef.current
+    ) {
+      restoreOnWideRef.current = false
+      onRestore()
+    }
+    setViewportWidth(nextWidth)
+  })
+
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth)
+    const onResize = () => handleResize()
     window.addEventListener('resize', onResize)
     return () => {
       window.removeEventListener('resize', onResize)
@@ -217,7 +265,8 @@ export function ThreadsDrawer({
     const action = await vela.showContextMenu([
       { id: 'open', label: 'Open thread' },
       { id: 'full', label: 'Expand thread' },
-      ...(onToggleArchive
+      ...(onToggleArchive &&
+      (displayState(thread) !== 'unstarted' || thread.archived)
         ? [
             {
               id: 'archive',
@@ -238,6 +287,7 @@ export function ThreadsDrawer({
   }
 
   const renderThreadRow = (thread: Session, isResolved = false) => {
+    const state = displayState(thread)
     const when = formatShortTime(thread.updatedAt)
     const metaId = `${drawerId}-${thread.sessionId}`
     return (
@@ -261,7 +311,7 @@ export function ThreadsDrawer({
           }}
         >
           <span className={styles.rowTop}>
-            <StateMark state={thread.state} />
+            <StateMark state={state} />
             <span className={styles.rowTitle}>
               {thread.task || 'New thread'}
             </span>
@@ -273,7 +323,7 @@ export function ThreadsDrawer({
           </span>
         </button>
         <span id={metaId} className={styles.rowMeta}>
-          <span>{isResolved ? 'Resolved' : stateWord[thread.state]}</span>
+          <span>{isResolved ? 'Resolved' : stateWord[state]}</span>
           <CheckoutBadge session={thread} />
           {when ? (
             <>

@@ -37,6 +37,7 @@ import {
   resolveSessionOwnership,
   type SessionOwnership,
 } from './runtime-session-scope.ts'
+import { nameFirstDesktopMessage, sessionNaming } from './session-title.ts'
 import { checkCheckoutConfirmation } from './session-worktree.ts'
 
 export {
@@ -369,12 +370,19 @@ export async function renameDesktopSession(
   runtime: VelaRuntime,
   input: { sessionId: string; name: string },
 ): Promise<Session | undefined> {
-  const session = await requireLocalSession(runtime, input.sessionId)
-  const renamed = await runtime.sessions.rename(
-    session.id,
-    input.name.trim() || null,
-  )
-  return hydrateLocalDesktopSession(runtime, renamed)
+  const naming = sessionNaming(runtime)
+  const intent = Symbol()
+  naming.set(input.sessionId, intent)
+  try {
+    const session = await requireLocalSession(runtime, input.sessionId)
+    const renamed = await runtime.sessions.rename(
+      session.id,
+      input.name.trim() || null,
+    )
+    return hydrateLocalDesktopSession(runtime, renamed)
+  } finally {
+    if (naming.get(input.sessionId) === intent) naming.delete(input.sessionId)
+  }
 }
 
 export async function setDesktopSessionArchived(
@@ -563,6 +571,13 @@ export async function submitDesktopMessage(
     })
     if (msg.clientMessageId && res.inserted) {
       clientIdTracker.trackPrompt(res.eventId, msg.clientMessageId)
+    }
+    if (res.inserted) {
+      await nameFirstDesktopMessage(
+        runtime,
+        session,
+        text || msg.attachments?.[0]?.name || 'Attachment session',
+      )
     }
     return {
       outcome: 'posted' as const,

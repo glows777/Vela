@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type {
   Project,
   Routine,
   RoutineSchedule,
   Weekday,
 } from '../../shared/bridge.ts'
+import { localRoutineInstant } from '../../shared/routine-time.ts'
 import { projectName } from '../format.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
@@ -12,6 +13,7 @@ import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
 import styles from './routine-dialog.module.css'
+import { defaultRoutineDateTime, oneOffRoutineError } from './routine-form.ts'
 
 const weekdays: { day: Weekday; label: string }[] = [
   { day: 'mon', label: 'Mon' },
@@ -35,6 +37,7 @@ type Place = {
 export function RoutineDialog({
   open,
   targets,
+  timezones,
   editing,
   onOpenChange,
   onSaved,
@@ -42,6 +45,7 @@ export function RoutineDialog({
   open: boolean
   /** Projects a new routine can point at; Edit keeps the routine's own target. */
   targets: Project[]
+  timezones: ReadonlyMap<string, string>
   editing?: { project: Project; routine: Routine }
   onOpenChange: (open: boolean) => void
   onSaved: (projectId: string) => void
@@ -49,38 +53,76 @@ export function RoutineDialog({
   const [message, setMessage] = useState('')
   const [mode, setMode] = useState<'once' | 'repeat'>('once')
   const [date, setDate] = useState('')
-  const [time, setTime] = useState('09:00')
+  const [onceTime, setOnceTime] = useState('')
+  const [repeatTime, setRepeatTime] = useState('09:00')
   const [days, setDays] = useState<Weekday[]>([])
   const [places, setPlaces] = useState<Place[]>()
   const [where, setWhere] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const [, refreshTime] = useState(0)
+  const scheduleEditedRef = useRef(false)
+  const time = mode === 'once' ? onceTime : repeatTime
+  const setTime = mode === 'once' ? setOnceTime : setRepeatTime
+  const targetProject = places?.find((place) => place.key === where)?.project
+  const timezone =
+    editing?.routine.timezone ??
+    timezones.get(targetProject?.id ?? targets[0]?.id ?? '') ??
+    Intl.DateTimeFormat().resolvedOptions().timeZone
 
   useEffect(() => {
     if (!open) return
     const routine = editing?.routine
     const schedule = routine?.schedule
     const once = schedule === undefined || 'at' in schedule
-    const today = new Date()
-    const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+    const next = defaultRoutineDateTime(
+      routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    )
     setMessage(routine?.message ?? '')
     setMode(once ? 'once' : 'repeat')
     // A stored one-off `at` is the UTC instant the host resolved; `scheduleText` is the
     // wall clock it shows in its own timezone, which is what these fields hold.
-    setDate(once ? (routine?.scheduleText.slice(0, 10) ?? todayIso) : '')
-    setTime(
-      once
-        ? (routine?.scheduleText.slice(11, 16) ?? '09:00')
-        : schedule && !('at' in schedule)
-          ? schedule.time
-          : '09:00',
+    setDate(
+      once ? (routine?.scheduleText.slice(0, 10) ?? next.date) : next.date,
     )
+    setOnceTime(
+      once ? (routine?.scheduleText.slice(11, 16) ?? next.time) : next.time,
+    )
+    setRepeatTime(schedule && !('at' in schedule) ? schedule.time : '09:00')
     setDays(schedule && !('at' in schedule) ? (schedule.days ?? []) : [])
     setPlaces(undefined)
     setWhere('')
     setPending(false)
     setError('')
+    scheduleEditedRef.current = false
   }, [open, editing])
+
+  useEffect(() => {
+    if (!open || editing || scheduleEditedRef.current) return
+    const next = defaultRoutineDateTime(timezone)
+    setDate(next.date)
+    setOnceTime(next.time)
+  }, [open, editing, timezone])
+
+  useEffect(() => {
+    if (!open || mode !== 'once' || !date || !onceTime) return
+    let at: number
+    try {
+      at = Date.parse(localRoutineInstant(`${date}T${onceTime}`, timezone))
+    } catch {
+      return
+    }
+    if (at <= Date.now()) return
+    let timeout: number
+    const expire = () => {
+      const remaining = at - Date.now()
+      if (remaining <= 0) refreshTime((value) => value + 1)
+      else
+        timeout = window.setTimeout(expire, Math.min(remaining, 2_147_483_647))
+    }
+    expire()
+    return () => window.clearTimeout(timeout)
+  }, [open, mode, date, onceTime, timezone])
 
   // Where a new routine answers: each project's default target plus active sessions/topics.
   useEffect(() => {
@@ -149,13 +191,23 @@ export function RoutineDialog({
     }
   }, [open, editing, targets])
 
+  const scheduleError =
+    mode === 'once' ? oneOffRoutineError(date, time, timezone) : ''
   const ready =
     message.trim() !== '' &&
+    !scheduleError &&
     (mode === 'once' ? date !== '' && time !== '' : time !== '') &&
     (editing !== undefined || (where !== '' && (places?.length ?? 0) > 0))
 
   const save = async () => {
     if (!ready || pending) return
+    if (mode === 'once') {
+      const validation = oneOffRoutineError(date, time, timezone)
+      if (validation) {
+        refreshTime((value) => value + 1)
+        return
+      }
+    }
     const order = weekdays.map(({ day }) => day)
     const sorted = [...days].sort(
       (one, other) => order.indexOf(one) - order.indexOf(other),
@@ -268,7 +320,14 @@ export function RoutineDialog({
                     className={styles.input}
                     type="date"
                     value={date}
-                    onChange={(event) => setDate(event.target.value)}
+                    aria-invalid={Boolean(scheduleError)}
+                    aria-describedby={
+                      scheduleError ? 'routine-schedule-error' : undefined
+                    }
+                    onChange={(event) => {
+                      scheduleEditedRef.current = true
+                      setDate(event.target.value)
+                    }}
                   />
                 </div>
                 <div className={styles.field}>
@@ -280,7 +339,14 @@ export function RoutineDialog({
                     className={styles.input}
                     type="time"
                     value={time}
-                    onChange={(event) => setTime(event.target.value)}
+                    aria-invalid={Boolean(scheduleError)}
+                    aria-describedby={
+                      scheduleError ? 'routine-schedule-error' : undefined
+                    }
+                    onChange={(event) => {
+                      scheduleEditedRef.current = true
+                      setTime(event.target.value)
+                    }}
                   />
                 </div>
               </div>
@@ -336,6 +402,16 @@ export function RoutineDialog({
                 <p className={styles.note}>No day selected means every day.</p>
               </>
             )}
+            {scheduleError ? (
+              <p
+                id="routine-schedule-error"
+                className={styles.error}
+                role="alert"
+              >
+                {scheduleError}
+              </p>
+            ) : null}
+            <p className={styles.note}>Times in {timezone}.</p>
           </fieldset>
           {editing ? (
             <div className={styles.field}>

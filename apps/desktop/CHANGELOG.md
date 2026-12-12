@@ -10,6 +10,9 @@
 
 ### Fixed
 
+- Expand a Thread without accidentally stopping the task with Space or Enter. Pending replies survive view changes, and Memory asks before discarding unsaved edits. [#809](https://github.com/glows777/Vela/issues/809)
+- New workspace sessions focus the composer. Empty Threads show **Not started**. The first message names an unnamed local session or Thread. Narrow windows keep the main composer accessible, and selected sidebar rows stay legible on hover.
+- One-off routines start with a future time in the project's time zone. The form flags past times before submission.
 - Reopening the engine picker immediately shows model changes saved in Settings. Resolving or deleting a session clears its Edit & resend draft, and the Branch Tree shares the conversation’s branch updates. ([#794](https://github.com/glows777/Vela/issues/794))
 - Start worktree conversations in local Git repositories that use a branch such as `master` and have no `main`. An empty repository shows how to create a usable base. [#797](https://github.com/glows777/Vela/issues/797)
 - Conversation updates and streamed replies keep your reading position after you scroll up. Views near the bottom continue following new output. ([#804](https://github.com/glows777/Vela/issues/804))

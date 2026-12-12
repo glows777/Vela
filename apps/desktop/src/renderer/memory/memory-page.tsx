@@ -1,5 +1,13 @@
 import { Plus, Search } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import recallUrl from '../../assets/vela-recall.webp'
 import type {
   MemoryLintReport,
@@ -57,9 +65,11 @@ const RECALL_CROP = { x: 0.16, y: 0.16, width: 0.72, height: 0.43 }
 export function MemoryPage({
   projects,
   requestedScope,
+  navigationGuard,
 }: {
   projects: readonly Project[]
   requestedScope?: { scope: MemoryScopeFilter; seq: number }
+  navigationGuard?: RefObject<((proceed: () => void) => void) | undefined>
 }) {
   const [scope, setScope] = useState<MemoryScopeFilter>(
     () => requestedScope?.scope ?? 'all',
@@ -166,6 +176,7 @@ export function MemoryPage({
     saveDraft,
     saving,
     savedFlash,
+    dirty,
     removeNote,
     guardDiscard,
     discardDialog,
@@ -185,6 +196,10 @@ export function MemoryPage({
       ),
   })
 
+  useImperativeHandle(navigationGuard ?? null, () => guardDiscard, [
+    guardDiscard,
+  ])
+
   const changeScope = useCallback(
     (next: MemoryScopeFilter) => {
       activeScopeRef.current = next
@@ -199,8 +214,8 @@ export function MemoryPage({
     if (!requestedScope || requestedScope.seq === appliedScopeSeqRef.current)
       return
     appliedScopeSeqRef.current = requestedScope.seq
-    changeScope(requestedScope.scope)
-  }, [changeScope, requestedScope])
+    guardDiscard(() => changeScope(requestedScope.scope))
+  }, [changeScope, requestedScope, guardDiscard])
 
   const lintIssues = useMemo(
     () => flattenMemoryLintIssues(lintReports),
@@ -408,6 +423,7 @@ export function MemoryPage({
                   canSave={canSave}
                   saving={saving}
                   savedFlash={savedFlash}
+                  dirty={dirty}
                   isMac={isMac}
                   onChangeDraft={changeDraft}
                   onSave={() => void saveDraft()}

@@ -11,7 +11,7 @@ import {
 import type { ContextType, RefObject } from 'react'
 import type { ContextMenuItem, Project, Session } from '../../shared/bridge.ts'
 import { StateMark } from '../components/state-mark.tsx'
-import { stateWord } from '../format.ts'
+import { displayState, stateWord } from '../format.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import { CheckoutBadge } from './checkout-controls.tsx'
@@ -84,6 +84,7 @@ export function SessionTopbar({
   onStop: () => void
   onOpenLarkChat: () => void
 }) {
+  const state = displayState(session)
   const renameForm = (
     <form
       className={styles.renameForm}
@@ -115,7 +116,10 @@ export function SessionTopbar({
     if (lark && project)
       items.push({ id: 'lark', label: 'Open the group in Lark' })
     if (!lark) items.push({ id: 'rename', label: 'Rename session' })
-    if (threadChrome.onToggleArchive)
+    if (
+      threadChrome.onToggleArchive &&
+      (state !== 'unstarted' || session.archived)
+    )
       items.push({
         id: 'archive',
         label: session.archived ? 'Reopen thread' : 'Resolve thread',
@@ -165,11 +169,11 @@ export function SessionTopbar({
           {showStatusChip && !renaming ? (
             <p
               className={styles.quietState}
-              data-state={session.state}
+              data-state={state}
               data-failed={activeFailure ? 'true' : undefined}
             >
-              <StateMark state={session.state} size={13} />
-              <span>{stateWord[session.state]}</span>
+              <StateMark state={state} size={13} />
+              <span>{stateWord[state]}</span>
               {stage ? (
                 <>
                   <span aria-hidden="true">·</span>
@@ -190,7 +194,7 @@ export function SessionTopbar({
               Stop
             </Button>
           ) : threadChrome.onToggleArchive &&
-            session.state === 'done' &&
+            state === 'done' &&
             !session.archived ? (
             <Button
               type="button"
@@ -274,11 +278,11 @@ export function SessionTopbar({
         {showStatusChip ? (
           <p
             className={styles.state}
-            data-state={session.state}
+            data-state={state}
             data-failed={activeFailure ? 'true' : undefined}
           >
-            <StateMark state={session.state} />
-            <span>{stateWord[session.state]}</span>
+            <StateMark state={state} />
+            <span>{stateWord[state]}</span>
             {stage ? (
               <>
                 <span aria-hidden="true">·</span>

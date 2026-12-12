@@ -1,9 +1,21 @@
-import { useCallback, useState } from 'react'
-import type { Session } from '../../shared/bridge.ts'
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useRef,
+  useState,
+} from 'react'
 import type { MessageTarget } from '../../shared/message-search.ts'
 import type { Panel } from '../panel.ts'
 import { useInspectorNavigation } from '../session/inspector-navigation.ts'
-import { setErrorView } from '../store.ts'
+import {
+  createSession,
+  loadQuickChats,
+  reportPageError,
+  setErrorView,
+} from '../store.ts'
+import type { Snapshot } from '../store-state.ts'
+import { resolveStandaloneTargetCwd } from './workspace-groups.ts'
 
 type View =
   | { name: 'home' }
@@ -35,10 +47,13 @@ function initialView(): View {
 }
 
 export function useAppNavigation(
-  setPanel: (panel: Panel) => void,
-  sessions?: Record<string, Session>,
+  setPanel: Dispatch<SetStateAction<Panel>>,
+  { sessions, settings }: Snapshot,
 ) {
   const [view, setView] = useState<View>(initialView)
+  const [focusSessionId, setFocusSessionId] = useState<string>()
+  const destination = useRef(view)
+  const memoryNavigationGuard = useRef<(proceed: () => void) => void>(undefined)
   const inspector = useInspectorNavigation(
     view.name === 'project' ? view.projectId : undefined,
     setPanel,
@@ -46,17 +61,76 @@ export function useAppNavigation(
   )
   const { setInspectorOpen } = inspector
   const navigate = useCallback(
-    (next: View) => {
-      if (next.name === 'history')
-        sessionStorage.setItem(historyKey, JSON.stringify(next.target))
-      else sessionStorage.removeItem(historyKey)
-      setErrorView(
-        next.name === 'project' ? `project:${next.projectId}` : next.name,
-      )
-      setInspectorOpen(false)
-      setView(next)
+    (next: View, onProceed?: () => void) => {
+      const proceed = () => {
+        if (next.name === 'history')
+          sessionStorage.setItem(historyKey, JSON.stringify(next.target))
+        else sessionStorage.removeItem(historyKey)
+        setErrorView(
+          next.name === 'project' ? `project:${next.projectId}` : next.name,
+        )
+        setInspectorOpen(false)
+        destination.current = next
+        setView(next)
+        onProceed?.()
+      }
+      if (next.name !== 'memory' && memoryNavigationGuard.current)
+        memoryNavigationGuard.current(proceed)
+      else proceed()
     },
     [setInspectorOpen],
   )
-  return { view, navigate, ...inspector }
+  const quickView = useCallback(
+    (cwd?: string, preserveNoWorkspace = false): View => {
+      const workspaceCwd = resolveStandaloneTargetCwd(
+        cwd,
+        settings?.pinnedWorkspaces,
+        settings?.homeDir,
+        preserveNoWorkspace,
+      )
+      return workspaceCwd ? { name: 'quick', workspaceCwd } : { name: 'quick' }
+    },
+    [settings?.pinnedWorkspaces, settings?.homeDir],
+  )
+  const openQuickChat = useCallback(
+    (sessionId?: string, cwd?: string, preserveNoWorkspace = false) => {
+      navigate(quickView(cwd, preserveNoWorkspace), () => {
+        setPanel((cur) =>
+          sessionId ? { open: true, sessionId } : { open: cur.open },
+        )
+        void loadQuickChats()
+      })
+    },
+    [navigate, quickView, setPanel],
+  )
+  const newWorkspaceSession = useCallback(
+    (cwd: string) => {
+      const next = quickView(cwd)
+      navigate(next, () => {
+        void createSession(null, { cwd })
+          .then((created) => {
+            if (destination.current !== next) return
+            setFocusSessionId(created.sessionId)
+            setPanel({ open: true, sessionId: created.sessionId })
+            void loadQuickChats()
+          })
+          .catch((cause) => reportPageError('quick', cause))
+      })
+    },
+    [navigate, quickView, setPanel],
+  )
+  const consumeComposerFocus = useCallback(
+    () => setFocusSessionId(undefined),
+    [],
+  )
+  return {
+    view,
+    navigate,
+    memoryNavigationGuard,
+    openQuickChat,
+    newWorkspaceSession,
+    focusSessionId,
+    consumeComposerFocus,
+    ...inspector,
+  }
 }

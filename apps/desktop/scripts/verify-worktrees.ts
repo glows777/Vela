@@ -289,6 +289,12 @@ export async function verifyWorktreeJourney(
       await themes(page, 'd2-worktree-first-send-error')
       throw Error(await alert.innerText())
     }
+    await sidebar
+      .getByRole('button', {
+        name: 'First worktree message from a workspace',
+        exact: true,
+      })
+      .waitFor()
     const worktreeRecord = (await rt.worktrees.list({ projectId: null })).find(
       (record) => record.repoRoot === noMain,
     )
@@ -528,7 +534,13 @@ export async function verifyWorktreeJourney(
     })
     await threadComposer.fill(threadMessage)
     await threadComposer.press('Enter')
-    await panel.getByText(threadMessage, { exact: true }).waitFor()
+    await panel
+      .getByLabel('Session messages')
+      .getByText(threadMessage, { exact: true })
+      .waitFor()
+    await panel
+      .getByRole('heading', { name: threadMessage, exact: true })
+      .waitFor()
     await panel
       .getByText('Thread review ready.', { exact: true })
       .last()

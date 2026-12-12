@@ -6,6 +6,7 @@
   color: var(--vela-ink);
 }
 
+.unstarted,
 .queued {
   color: var(--vela-muted);
 }

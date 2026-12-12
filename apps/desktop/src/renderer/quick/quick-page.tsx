@@ -31,6 +31,8 @@ import { vela } from '../vela.ts'
 /** Standalone 2-column direct-session canvas (Quick chat or a Workspace folder) + on-demand Inspector. */
 export function QuickChatPage({
   snapshot,
+  focusSessionId,
+  onComposerFocused,
   workspaceCwd,
   panel,
   inspectorOpen = false,
@@ -47,6 +49,8 @@ export function QuickChatPage({
   onOpenLarkSettings,
 }: {
   snapshot: Snapshot
+  focusSessionId?: string
+  onComposerFocused?: () => void
   workspaceCwd?: string
   panel: Panel
   inspectorOpen?: boolean
@@ -83,6 +87,12 @@ export function QuickChatPage({
   const active = panel.sessionId
     ? sessions.find((s) => s.sessionId === panel.sessionId)
     : sessions[0]
+
+  useEffect(() => {
+    if (focusSessionId && active?.sessionId === focusSessionId) {
+      onComposerFocused?.()
+    }
+  }, [focusSessionId, active?.sessionId, onComposerFocused])
 
   useEffect(() => {
     if (!panel.sessionId && active) {
@@ -147,6 +157,7 @@ export function QuickChatPage({
               snapshot={snapshot}
               place="quick"
               session={active}
+              focusSignal={focusSessionId === active.sessionId ? 1 : 0}
               branches={branches}
               hideTopbar
               emptyCopy={

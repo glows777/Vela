@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
+import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou, sessionProjectId } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
 import { useAppNavigation } from './frame/app-navigation.ts'
@@ -15,7 +16,6 @@ import {
   groupStandaloneSessions,
   normalizeWorkspacePath,
   resolveInspectableSession,
-  resolveStandaloneTargetCwd,
 } from './frame/workspace-groups.ts'
 import { Home } from './home/home.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
@@ -35,7 +35,6 @@ import {
 import { useSettingsMenuEvent } from './settings/use-settings-menu-event.ts'
 import { FirstRun } from './setup/first-run.tsx'
 import {
-  createSession,
   deleteSession,
   loadProject,
   loadQuickChats,
@@ -75,13 +74,19 @@ export function App() {
   const {
     view,
     navigate,
+    memoryNavigationGuard,
+    openQuickChat,
+    newWorkspaceSession,
+    focusSessionId,
+    consumeComposerFocus,
     inspectorOpen,
     setInspectorOpen,
     fullViewSessionId,
     setFullViewState,
     setProjectFullViewSession,
     navigation,
-  } = useAppNavigation(setPanel, snapshot.sessions)
+  } = useAppNavigation(setPanel, snapshot)
+  useApprovalDraftCleanup(snapshot)
   useViewFade(
     appRef,
     view,
@@ -137,8 +142,7 @@ export function App() {
   }, [sidebarCollapsed])
 
   const newSession = useCallback(() => {
-    navigate({ name: 'home' })
-    setFocusSignal((value) => value + 1)
+    navigate({ name: 'home' }, () => setFocusSignal((value) => value + 1))
   }, [navigate])
 
   const project =
@@ -160,44 +164,21 @@ export function App() {
       const isHubSession =
         sessionId !== undefined &&
         (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
-      navigate({ name: 'project', projectId })
-      setFullViewState((cur) =>
-        cur?.projectId === projectId && cur.sessionId === sessionId
-          ? cur
-          : undefined,
-      )
-      setPanel((cur) =>
-        sessionId && !isHubSession
-          ? { open: true, sessionId }
-          : { open: cur.open },
-      )
-      void loadProject(projectId)
+      navigate({ name: 'project', projectId }, () => {
+        setFullViewState((cur) =>
+          cur?.projectId === projectId && cur.sessionId === sessionId
+            ? cur
+            : undefined,
+        )
+        setPanel((cur) =>
+          sessionId && !isHubSession
+            ? { open: true, sessionId }
+            : { open: cur.open },
+        )
+        void loadProject(projectId)
+      })
     },
     [navigate, snapshot.projects, snapshot.sessions, setFullViewState],
-  )
-
-  const openQuickChat = useCallback(
-    (
-      sessionId?: string,
-      workspaceCwd?: string,
-      preserveNoWorkspace = false,
-    ) => {
-      const targetCwd = resolveStandaloneTargetCwd(
-        workspaceCwd,
-        pinnedWorkspaces,
-        homeDir,
-        preserveNoWorkspace,
-      )
-      navigate({
-        name: 'quick',
-        ...(targetCwd ? { workspaceCwd: targetCwd } : {}),
-      })
-      setPanel((cur) =>
-        sessionId ? { open: true, sessionId } : { open: cur.open },
-      )
-      void loadQuickChats()
-    },
-    [navigate, pinnedWorkspaces, homeDir],
   )
 
   const openWorkspace = useCallback(
@@ -205,20 +186,6 @@ export function App() {
       openQuickChat(undefined, cwd, preserveNoWorkspace)
     },
     [openQuickChat],
-  )
-
-  const newWorkspaceSession = useCallback(
-    (cwd: string) => {
-      void createSession(null, { cwd })
-        .then((created) => openQuickChat(created.sessionId, cwd))
-        .catch((cause) =>
-          reportPageError(
-            view.name === 'project' ? `project:${view.projectId}` : view.name,
-            cause,
-          ),
-        )
-    },
-    [openQuickChat, view],
   )
 
   const newContextualSession = useCallback(() => {
@@ -341,8 +308,9 @@ export function App() {
 
   const openSettingsSection = useCallback(
     (section: SettingsSection) => {
-      setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
-      navigate({ name: 'settings' })
+      navigate({ name: 'settings' }, () => {
+        setSettingsRequest((prev) => ({ section, seq: prev.seq + 1 }))
+      })
     },
     [navigate],
   )
@@ -687,6 +655,8 @@ export function App() {
         ) : view.name === 'quick' ? (
           <QuickChatPage
             snapshot={snapshot}
+            focusSessionId={focusSessionId}
+            onComposerFocused={consumeComposerFocus}
             workspaceCwd={view.workspaceCwd}
             panel={panel}
             inspectorOpen={inspectorOpen}
@@ -733,6 +703,7 @@ export function App() {
                 <MemoryPage
                   projects={snapshot.projects}
                   requestedScope={memoryScopeRequest}
+                  navigationGuard={memoryNavigationGuard}
                 />
               ) : view.name === 'settings' ? (
                 <SettingsPage

@@ -1,5 +1,12 @@
 import { AnimatePresence } from 'motion/react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type FocusEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { Project } from '../../shared/bridge.ts'
 import { workerChoice } from '../../shared/engine.ts'
 import { ApprovalCard } from '../components/approval-card.tsx'
@@ -20,6 +27,7 @@ import {
 } from '../format.ts'
 import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
+import { RAIL_OVERLAY_BREAKPOINT } from '../session/panel-width.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { visibleStream } from '../session/stream-state.ts'
@@ -137,6 +145,16 @@ export function ProjectPage({
     setFocusState({ projectId: project.id, sessionId })
   }
   const closeFocus = () => setFocusState(undefined)
+  const closeOverlayOnComposerFocus = (event: FocusEvent<HTMLDivElement>) => {
+    if (
+      panel.open &&
+      !fullViewSessionId &&
+      window.innerWidth <= RAIL_OVERLAY_BREAKPOINT &&
+      event.target instanceof HTMLTextAreaElement
+    ) {
+      onPanel({ ...panel, open: false })
+    }
+  }
   useEffect(() => {
     if (fullViewSessionId) setFocusState(undefined)
   }, [fullViewSessionId])
@@ -222,7 +240,10 @@ export function ProjectPage({
 
     return (
       <div className={styles.page}>
-        <div className={styles.center}>
+        <div
+          className={styles.center}
+          onFocusCapture={closeOverlayOnComposerFocus}
+        >
           {header}
           <main className={styles.centerBody}>
             {fullViewThread ? (
@@ -407,6 +428,7 @@ export function ProjectPage({
               setFullViewSessionId(undefined)
               onPanel({ open: false, sessionId: panel.sessionId })
             }}
+            onRestore={() => onPanel({ ...panel, open: true })}
             onUpdateKey={onUpdateKey}
           />
         ) : null}
@@ -542,7 +564,10 @@ export function ProjectPage({
       : undefined
   return (
     <div className={styles.page}>
-      <div className={styles.center}>
+      <div
+        className={styles.center}
+        onFocusCapture={closeOverlayOnComposerFocus}
+      >
         {header}
         <main className={styles.centerBody}>
           <div className={styles.chat}>
@@ -691,6 +716,7 @@ export function ProjectPage({
           setFullViewSessionId(undefined)
           onPanel({ open: false, sessionId: panel.sessionId })
         }}
+        onRestore={() => onPanel({ ...panel, open: true })}
         onUpdateKey={onUpdateKey}
         onNewSession={onNewSession}
         onOpenPalette={onOpenPalette}
