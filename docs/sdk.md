@@ -299,7 +299,7 @@ Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, t
 
 Use `sessions.activity({ sessionIds, query? })` for a bounded message preview and anchor per local calendar day and conversation. It uses the active branch of each non-archived session. Only visible user and assistant messages count. A literal search narrows the matching dates. Use `firstUserOnly: true` for the earliest matching user message per session. Pass the resulting `messageId` to `sessions.messages({ sessionId, aroundMessageId })` to revisit that exchange.
 
-`prompt(id, { text, autoTitle: true })` opts a new unnamed standalone conversation into initial naming. The CLI and Desktop request this for local conversations. A configured native Vela model may issue one additional non-streaming summary request using up to 1,000 characters from the first user message and 500 from the reply. This request runs in the background. Failure leaves the initial name intact. `waitForIdle(id)` waits for that session's worker, while `waitForIdle()` also waits for background tasks.
+`prompt(id, { text, autoTitle: true })` opts a new saved unnamed standalone conversation into initial naming. In-memory sessions skip naming. Use `session.hasStoredEntries` to distinguish an unused session from a saved tree with a null active leaf. The CLI and Desktop request this for local conversations. A configured native Vela model may issue one additional non-streaming summary request using up to 1,000 characters from the first user message and 500 from the reply. This request runs in the background. Failure leaves the initial name intact. `waitForIdle(id)` waits for that session's worker, while `waitForIdle()` also waits for background tasks.
 
 ## API stability
 

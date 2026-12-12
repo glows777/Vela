@@ -4,8 +4,7 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 export const drafts = new Map<string, string>()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 
-export function hasSessionDraft(id: string) {
-  const key = `session:${id}`
+export function hasComposerDraft(key: string) {
   return Boolean(drafts.get(key)?.trim() || attachmentDrafts.get(key)?.length)
 }
 

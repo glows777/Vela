@@ -25,12 +25,12 @@ import type {
   MessageTarget,
   WorkspaceActivity,
 } from '../../shared/message-search.ts'
-import { hasSessionDraft } from '../components/composer-drafts.ts'
 import { errorMessage } from '../errors.ts'
 import {
   normalizeWorkspacePath,
   type WorkspaceGroup,
 } from '../frame/workspace-groups.ts'
+import { hasSessionDraft } from '../session/branch-drafts.ts'
 import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
@@ -370,7 +370,9 @@ export function WorkspaceHistory({
                     hit?.preview ||
                     (hasSessionDraft(session.sessionId)
                       ? 'Draft'
-                      : 'No messages yet')
+                      : session.blank === false
+                        ? 'No messages on the current branch'
+                        : 'No messages yet')
                   return (
                     <Fragment key={session.sessionId}>
                       {show && <h3 role="presentation">{group}</h3>}

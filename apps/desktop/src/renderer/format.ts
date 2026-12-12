@@ -1,5 +1,5 @@
 import type { Message, Project, Session } from '../shared/bridge.ts'
-import { hasSessionDraft } from './components/composer-drafts.ts'
+import { hasSessionDraft } from './session/branch-drafts.ts'
 import type { Snapshot } from './store-state.ts'
 
 export const stateWord = {
@@ -101,18 +101,21 @@ export function isKeyError(message: string, errorKind?: string): boolean {
 const newestFirst = (one: Session, other: Session) =>
   other.updatedAt.localeCompare(one.updatedAt)
 
+export function unusedSession(session: Session) {
+  return (
+    session.channel === 'local' &&
+    session.projectId === null &&
+    session.blank === true &&
+    !session.task.trim() &&
+    !session.hasActivity &&
+    session.state === 'done' &&
+    !hasSessionDraft(session.sessionId)
+  )
+}
+
 /** Retain a new blank session while selected or drafted, without deleting any history. */
 export function visibleSession(session: Session, activeId?: string) {
-  return (
-    session.channel !== 'local' ||
-    session.projectId !== null ||
-    !session.blank ||
-    !!session.task.trim() ||
-    session.hasActivity ||
-    session.state !== 'done' ||
-    session.sessionId === activeId ||
-    hasSessionDraft(session.sessionId)
-  )
+  return session.sessionId === activeId || !unusedSession(session)
 }
 
 const started = (session: Session) =>

@@ -7,6 +7,7 @@ import type {
 import { type EngineChoice, isEngine } from '../shared/engine.ts'
 import {
   getLarkProjectIds,
+  isBlankSession,
   resolveSessionOwnership,
 } from './runtime-session-scope.ts'
 
@@ -98,8 +99,7 @@ export async function applySessionEngine(
   if (!ownership) throw Error('Session is unavailable')
   const driver = choice.driver
   if (!isEngine(driver)) throw Error('Choose a supported engine')
-  const blank =
-    source.leafMessageId === null && source.externalSessionId === null
+  const blank = isBlankSession(source)
   if (blank && !handoff)
     return {
       record: await rt.sessions.setDriver(id, driver, {

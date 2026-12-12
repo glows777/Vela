@@ -15,7 +15,7 @@ import {
   resolveDesktopApproval,
 } from './runtime-approvals.ts'
 import { getLarkProjectIds, toDesktopSession } from './runtime-bridge.ts'
-import { standaloneWorkspace } from './runtime-listing.ts'
+import { standaloneTitle, standaloneWorkspace } from './runtime-listing.ts'
 import {
   cloneDesktopSession,
   exportDesktopSession,
@@ -490,7 +490,14 @@ export async function handleDesktopOwnerRequest(
         request.handoff,
       )
       return {
-        ...toDesktopSession(result.record, result.ownership),
+        ...toDesktopSession(
+          result.record,
+          result.ownership,
+          undefined,
+          result.ownership.chatKind === 'quick'
+            ? await standaloneTitle(rt, result.record)
+            : undefined,
+        ),
         workspaceCwd: await standaloneWorkspace(rt, result.record),
       }
     }

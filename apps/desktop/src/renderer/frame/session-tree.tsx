@@ -2,7 +2,7 @@ import { ArrowUpRight, ChevronDown, ChevronUp } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
-import { hasSessionDraft } from '../components/composer-drafts.ts'
+import { hasSessionDraft } from '../session/branch-drafts.ts'
 import { velaMotion } from '../ui/motion.ts'
 import styles from './sidebar.module.css'
 

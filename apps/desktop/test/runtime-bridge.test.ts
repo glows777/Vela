@@ -33,6 +33,7 @@ import {
   listDesktopSessions,
   resolveSessionOwnershipFresh,
 } from '../src/main/runtime-listing.ts'
+import { handleDesktopOwnerRequest } from '../src/main/runtime-owner.ts'
 import { handleDesktopRoutineRequest } from '../src/main/runtime-routines.ts'
 import { recentSessions } from '../src/renderer/format.ts'
 import { initialSnapshot } from '../src/renderer/store-state.ts'
@@ -1062,4 +1063,20 @@ test('pinning a folder surfaces CLI titles without renaming or leaking unrelated
     session: { sessionId: id, task: 'Check the visible history' },
   })
   expect(await runtime.sessions.get(id)).toEqual(before)
+  const updated = await handleDesktopOwnerRequest(
+    runtime,
+    cwd,
+    {
+      method: 'applySessionEngine',
+      sessionId: id,
+      choice: { driver: 'vela', thinkingLevel: 'high' },
+      handoff: false,
+    },
+    () => {},
+  )
+  expect(updated).toMatchObject({
+    task: 'Check the visible history',
+    engine: { thinkingLevel: 'high' },
+  })
+  expect((await runtime.sessions.get(id))?.name).toBeNull()
 })

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
-import { needsYou, sessionProjectId } from './format.ts'
+import { needsYou, sessionProjectId, unusedSession } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
 import { useAppNavigation } from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
@@ -437,10 +437,9 @@ export function App() {
   )
   const requestDeleteSession = useCallback(
     (session: Session, trigger?: HTMLButtonElement) => {
-      const emptyUnnamed =
-        session.blank && !session.task.trim() && session.state === 'done'
       // Worktree deletion has its own checkout confirmation in the store.
-      if (emptyUnnamed || session.worktreeId) removeSession(session.sessionId)
+      if (unusedSession(session) || session.worktreeId)
+        removeSession(session.sessionId)
       else setDeleteTarget({ session, trigger })
     },
     [removeSession],

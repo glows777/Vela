@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
 import {
+  attachmentDrafts,
   discardComposerDraft,
   seedComposerDraft,
 } from '../src/renderer/components/composer-drafts.ts'
+import { unusedSession } from '../src/renderer/format.ts'
 import { groupStandaloneSessions } from '../src/renderer/frame/workspace-groups.ts'
 import {
   dotCount,
@@ -11,6 +13,10 @@ import {
   shiftDay,
   startMonth,
 } from '../src/renderer/history/model.ts'
+import {
+  clearSessionBranchDrafts,
+  startBranchEdit,
+} from '../src/renderer/session/branch-drafts.ts'
 import type { Session } from '../src/shared/bridge.ts'
 
 const now = new Date(2026, 0, 2, 11)
@@ -57,6 +63,31 @@ test('workspace history hides idle empty sessions while preserving drafts, curre
   } finally {
     discardComposerDraft('session:draft')
   }
+})
+
+test('only a truly unused session can skip confirmation', async () => {
+  const row = session('empty', { blank: true })
+  const key = 'session:empty'
+  expect(unusedSession(row)).toBe(true)
+  expect(unusedSession({ ...row, hasActivity: true })).toBe(false)
+  expect(unusedSession({ ...row, blank: undefined })).toBe(false)
+  try {
+    attachmentDrafts.set(key, [
+      { id: 'a', name: 'notes.txt', size: 12, isImage: false },
+    ])
+    expect(unusedSession(row)).toBe(false)
+    discardComposerDraft(key)
+    const gate = Promise.withResolvers<{ text: string; leaf: null }>()
+    const edit = startBranchEdit(row.sessionId, 'first', () => gate.promise)
+    expect(unusedSession(row)).toBe(false)
+    gate.resolve({ text: '', leaf: null })
+    await edit
+    expect(unusedSession(row)).toBe(false)
+  } finally {
+    discardComposerDraft(key)
+    clearSessionBranchDrafts(row.sessionId)
+  }
+  expect(unusedSession(row)).toBe(true)
 })
 
 test('dates use local days across year boundaries and count conversations once per day and per period', () => {

@@ -115,7 +115,7 @@ Each launch starts a new session with an id like `20261008-081430-df22` (local d
 
 New CLI conversations belong to the working directory. Add that folder as a Workspace in Desktop to see its conversations. A Project opened in the same folder keeps its own threads. `--resume` and `--continue` select standalone sessions in the current folder. Opening an existing session by ID preserves its ownership.
 
-For a new standalone conversation, the first prompt provides an immediate title. After the first successful reply a configured native Vela model can refine the title in one background request. The request uses a bounded excerpt of the first exchange. A manual name takes precedence. Automatic naming keeps the conversation in its original position for `--continue`. External engines and offline replay keep the first title.
+For a new saved standalone conversation, the first prompt provides an immediate title. Runs with `--no-session` skip automatic titles and their extra model request. After the first successful reply a configured native Vela model can refine the title in one background request. The request uses a bounded excerpt of the first exchange. A manual name takes precedence. Automatic naming keeps the conversation in its original position for `--continue`. External engines and offline replay keep the first title.
 
 On upgrade, conversations from legacy implicit CLI projects move to their Workspace with the same IDs and history. Sessions already owned by an explicit Project stay there. Workspace conversations use standalone session memory. Existing project memory files stay in their original directory.
 

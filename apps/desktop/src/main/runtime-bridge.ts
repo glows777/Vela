@@ -33,6 +33,7 @@ import {
 } from './runtime-session-history.ts'
 import {
   getLarkProjectIds,
+  isBlankSession,
   requireLocalSession,
   resolveSessionOwnership,
   type SessionOwnership,
@@ -84,7 +85,7 @@ export function toDesktopSession(
     typeof lastRun === 'string' || lastRun == null ? lastRun : lastRun.status
   const active = Boolean(status?.activeRunId || session.state === 'running')
   const computedHasActivity =
-    Boolean(hasActivity) ||
+    Boolean(hasActivity || session.hasStoredEntries) ||
     active ||
     Boolean(lastRunStatus) ||
     session.state !== 'idle' ||
@@ -116,12 +117,11 @@ export function toDesktopSession(
       model: session.model ?? undefined,
       thinkingLevel: session.thinkingLevel ?? undefined,
     },
-    blank: session.leafMessageId === null && session.externalSessionId === null,
+    blank: isBlankSession(session),
     ...(session.worktreeId ? { worktreeId: session.worktreeId } : {}),
     ...(!session.projectId &&
     !session.worktreeId &&
-    !session.leafMessageId &&
-    !session.externalSessionId &&
+    isBlankSession(session) &&
     session.location?.environment === 'local'
       ? {
           canAttachWorktree: probeLocalProjectChecks(session.location.cwd)

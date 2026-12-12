@@ -736,3 +736,10 @@ test('resolving waits for pending navigation and reopening keeps the original br
     await threads.getByRole('textbox', { name: 'Edit message' }).count(),
   ).toBe(0)
 }, 20_000)
+
+test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
+  const { verifyWorkspaceDrafts } = await import(
+    './workspace-history-renderer.ts'
+  )
+  await verifyWorkspaceDrafts(page, initialSettings, openRenderer)
+}, 30000)

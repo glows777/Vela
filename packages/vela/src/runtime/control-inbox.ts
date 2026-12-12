@@ -109,6 +109,7 @@ export function submitPromptInRuntime(params: {
   const result = db.transaction(() => {
     const title =
       input.autoTitle === true &&
+      db.path !== ':memory:' &&
       source === 'user' &&
       wake &&
       !passive &&

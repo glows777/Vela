@@ -13,6 +13,7 @@ import { toDesktopMessage } from './runtime-history.ts'
 import {
   firstTitles,
   getLarkContext,
+  standaloneTitle,
   standaloneWorkspace,
 } from './runtime-listing.ts'
 import { resolveSessionOwnership } from './runtime-session-scope.ts'
@@ -126,7 +127,7 @@ export async function desktopMessageSearch(
         scope,
         undefined,
         scope.chatKind === 'quick'
-          ? (await firstTitles(rt, [record])).get(record.id)
+          ? await standaloneTitle(rt, record)
           : undefined,
       ),
     },

@@ -51,6 +51,20 @@ export async function firstTitles(rt: VelaRuntime, records: SessionRecord[]) {
   return new Map(rows.map((r) => [r.sessionId, firstMessageTitle(r.preview)]))
 }
 
+export async function standaloneTitle(
+  rt: VelaRuntime,
+  record: SessionRecord,
+  titles?: ReadonlyMap<string, string>,
+) {
+  if (record.name?.trim()) return
+  if (!record.leafMessageId)
+    return record.hasStoredEntries ? 'Untitled conversation' : undefined
+  return (
+    (titles ?? (await firstTitles(rt, [record]))).get(record.id) ||
+    'Untitled conversation'
+  )
+}
+
 export async function buildDesktopSession(
   recordOrId: SessionRecord | string,
   context: LarkContext | undefined,
@@ -84,15 +98,8 @@ export async function buildDesktopSession(
 
   const status = await rt.sessions.status(record.id).catch(() => undefined)
   let fallbackTask: string | undefined
-  if (
-    ownership.chatKind === 'quick' &&
-    !record.name?.trim() &&
-    record.leafMessageId
-  ) {
-    fallbackTask =
-      (titles ?? (await firstTitles(rt, [record]))).get(record.id) ||
-      'Untitled conversation'
-  }
+  if (ownership.chatKind === 'quick')
+    fallbackTask = await standaloneTitle(rt, record, titles)
   if (ownership.topic && !record.name?.trim()) {
     const firstPage = await rt.sessions
       .messages({ sessionId: record.id, limit: 1 })

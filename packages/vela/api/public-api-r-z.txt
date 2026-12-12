@@ -380,6 +380,7 @@
     driver: string
     externalSessionId: string | null
     followupStreak: number
+    hasStoredEntries?: boolean | undefined
     id: string
     kind: SessionKind
     leafMessageId: string | null
