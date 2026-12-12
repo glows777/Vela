@@ -5,7 +5,7 @@ import {
   nextOccurrence,
   routineLocalTime,
   routineTimezone,
-} from './routine-time.ts'
+} from '../shared/routine-time.ts'
 
 const localCreator = { id: 'local-user', name: 'You' }
 const larkCreator = { id: 'vela-app', name: 'Vela app' }

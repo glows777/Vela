@@ -1,5 +1,5 @@
 import { Clock, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project, Routine } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
 import { RoutineDialog } from '../routines/routine-dialog.tsx'
@@ -19,6 +19,10 @@ export function ProjectSettingsRoutines({
   addTriggerSeq: number
 }) {
   const [timezone, setTimezone] = useState('')
+  const timezones = useMemo(
+    () => new Map(timezone ? [[project.id, timezone]] : []),
+    [project.id, timezone],
+  )
   const [routines, setRoutines] = useState<Routine[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -158,6 +162,7 @@ export function ProjectSettingsRoutines({
       <RoutineDialog
         open={dialogOpen}
         targets={dialogTarget?.targets ?? EMPTY_TARGETS}
+        timezones={timezones}
         editing={dialogTarget?.editing}
         onOpenChange={(next) => {
           setDialogOpen(next)

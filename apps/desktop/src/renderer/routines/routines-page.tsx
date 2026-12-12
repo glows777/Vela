@@ -222,6 +222,15 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
     () => groups.filter((group) => !group.error).map((group) => group.project),
     [groups],
   )
+  const timezones = useMemo(
+    () =>
+      new Map(
+        groups.flatMap((group) =>
+          group.timezone ? [[group.project.id, group.timezone]] : [],
+        ),
+      ),
+    [groups],
+  )
 
   if (!loaded || !snapshot.ready) {
     return (
@@ -342,6 +351,7 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
       <RoutineDialog
         open={creating || editing !== undefined}
         targets={targets}
+        timezones={timezones}
         editing={editing}
         onOpenChange={(open) => {
           if (!open) {

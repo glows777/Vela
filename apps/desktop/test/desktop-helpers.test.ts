@@ -5,12 +5,6 @@ import { join } from 'node:path'
 import { isDisconnectError } from '../src/main/disconnect-error.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import {
-  localRoutineInstant,
-  nextOccurrence,
-  routineLocalTime,
-  routineTimezone,
-} from '../src/main/routine-time.ts'
-import {
   formatClock,
   formatShortTime,
   isKeyError,
@@ -28,6 +22,12 @@ import {
   reconcileLocalMessages,
   submitLocalFlow,
 } from '../src/renderer/store-state.ts'
+import {
+  localRoutineInstant,
+  nextOccurrence,
+  routineLocalTime,
+  routineTimezone,
+} from '../src/shared/routine-time.ts'
 
 const dirs: string[] = []
 afterEach(() => {
