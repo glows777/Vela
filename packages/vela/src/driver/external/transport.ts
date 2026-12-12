@@ -63,6 +63,7 @@ export interface ExternalPeer {
 }
 
 export interface Launcher {
+  identity: string
   command: string
   args: string[]
   env: NodeJS.ProcessEnv

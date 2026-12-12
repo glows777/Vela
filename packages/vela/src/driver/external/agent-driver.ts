@@ -15,6 +15,7 @@ import { agentAsset } from './assets.ts'
 import { branchMetadata } from './branch-metadata.ts'
 import { nativeDecisions } from './decisions.ts'
 import {
+  authenticationError,
   clearExternalMode,
   idleExternalSession,
   isAcpInvalidParams,
@@ -40,6 +41,8 @@ import {
 
 interface Entry {
   key: string
+  launch: Launcher
+  generation: number
   lifetime: AbortController
   process?: ReturnType<typeof startExternalProcess>
   ready: Promise<ExternalPeer>
@@ -110,12 +113,19 @@ export function createExternalAgentDriver(
       Boolean(getBoundChannelForSession(engine.db, id, run?.runId)) ||
       run?.trigger === 'channel' ||
       Boolean(run?.inputs.some((item) => item.source === 'channel'))
-    const { launch, generation } = launcher(channel)
+    // A live prompt (including a parked approval) owns its process until it settles.
+    const active = entries.get(id)
+    const pinned =
+      run &&
+      active &&
+      (active.run?.runId === run.runId || active.decisions.runId === run.runId)
+    const { launch, generation } = pinned ? active : launcher(channel)
     return {
       session,
       cwd,
       launch,
-      key: JSON.stringify([cwd, channel, generation]),
+      generation,
+      key: JSON.stringify([cwd, channel, generation, launch.identity]),
     }
   }
   function close(id: string, entry = entries.get(id)) {
@@ -206,6 +216,8 @@ export function createExternalAgentDriver(
     )
     const entry: Entry = {
       key,
+      launch,
+      generation: ctx.generation,
       lifetime,
       ready,
       users: 0,
@@ -278,7 +290,7 @@ export function createExternalAgentDriver(
           )
         } catch (error) {
           await close(id, entry)
-          throw error
+          throw authenticationError(name, error) ?? error
         }
         if (context(id, run ?? entry.run).key !== entry.key) {
           await close(id, entry)
@@ -294,8 +306,9 @@ export function createExternalAgentDriver(
         try {
           return await withSignal(fn(peer, entry, ctx.cwd), operation)
         } catch (error) {
-          if (operation.aborted) await close(id, entry)
-          throw error
+          const auth = authenticationError(name, error)
+          if (operation.aborted || auth) await close(id, entry)
+          throw auth ?? error
         }
       } finally {
         entry.users--
@@ -599,6 +612,10 @@ export function createExternalAgentDriver(
               },
             )
           })
+          if (result.status === 'failed' && result.error) {
+            const auth = authenticationError(name, result.error)
+            if (auth) throw auth
+          }
           const outcome = run.abortSignal.aborted
             ? { status: 'stopped' as const }
             : projectResult(
