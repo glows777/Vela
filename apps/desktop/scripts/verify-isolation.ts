@@ -22,6 +22,7 @@ import {
   stopDaemon,
 } from '@glows777/vela'
 import { _electron, type ElectronApplication } from 'playwright'
+import { DAEMON_PROTOCOL_VERSION } from '../../../packages/vela/src/daemon/protocol.ts'
 import { MIGRATIONS } from '../../../packages/vela/src/db/migrations.ts'
 import { VelaDatabase } from '../../../packages/vela/src/db/sqlite.ts'
 import { verificationEnv } from './verification-env.ts'
@@ -97,7 +98,7 @@ async function until(check: () => boolean | Promise<boolean>) {
     await Bun.sleep(100)
   }
 }
-async function job(dir: string) {
+async function job(dir: string, connect = connectRuntime) {
   const cwd = mkdtempSync(join(scratch, 'job-'))
   const scenario = join(cwd, 'job.json')
   writeFileSync(
@@ -121,7 +122,7 @@ async function job(dir: string) {
       ],
     }),
   )
-  const client = await connectRuntime({
+  const client = await connect({
     agentDir: dir,
     hostEnv: {},
     autoStart: false,
@@ -233,7 +234,11 @@ try {
     }
   }
   const version = schema(join(prod, 'vela.db'))
-  assert.match(run(current, 'start'), new RegExp(`pid ${before.pid}`))
+  if (before.protocolVersion === DAEMON_PROTOCOL_VERSION) {
+    assert.match(run(current, 'start'), new RegExp(`pid ${before.pid}`))
+  } else {
+    assert.match(run(current, 'start', {}, true), /protocol version mismatch/i)
+  }
   assert.deepEqual(read(prod), before)
   const custom = join(home, 'custom')
   dirs.add(custom)
@@ -248,7 +253,13 @@ try {
   assert.match(run(desktop, 'start', { VELA_DIR: aliasProd }, true), /VELA_DIR/)
   assert.match(run(current, 'status', { VELA_DIR: custom }), /running/)
   run(current, 'stop', { VELA_DIR: custom })
-  const finish = await job(prod)
+  // Exercise the old service with its own SDK. Never override protocol checks.
+  const releasedSdk = await import(join(released, 'dist/index.js'))
+  const finish = await job(prod, releasedSdk.connectRuntime)
+  if (before.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
+    assert.match(run(current, 'start', {}, true), /protocol version mismatch/i)
+    assert.deepEqual(read(prod), before)
+  }
   const dev = directory(source(root))
   assert.equal(directory(desktop), dev)
   assert.equal(directory(dist), dev)
