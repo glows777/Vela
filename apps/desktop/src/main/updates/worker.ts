@@ -5,6 +5,7 @@ import {
   requireWritableDesktop,
   resolveDesktopInstallation,
 } from '@glows777/vela/internal/shared/desktop-installation'
+import { selectEnvironment } from '@glows777/vela/internal/shared/environment'
 import {
   cancelUpdate,
   readUpdate,
@@ -20,6 +21,8 @@ function report(value: WorkerProgress) {
 }
 
 async function main() {
+  if (selectEnvironment(process.env).name !== 'Vela')
+    throw Error('Release updates are disabled for development and test builds.')
   const current = currentDesktopInstallation()
   if (!current) throw Error('Run updates from an installed Vela Desktop build.')
   const [mode, digest] = process.argv.slice(2)

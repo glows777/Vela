@@ -67,6 +67,10 @@ export function UpdateNotice({ className }: { className: string }) {
   )
 }
 
+export function useServiceBuild() {
+  return useContext(Updates)?.service
+}
+
 export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
   const state = useContext(Updates)
   const [blocked, setBlocked] = useState(false)
@@ -100,66 +104,74 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
             )}
           </div>
         </div>
-        <div className={styles.cardRow}>
-          <div className={styles.rowActions}>
-            {state.digest && dialog && (
-              <Button size="sm" variant="ghost" onClick={() => act('notes')}>
-                Release notes
-              </Button>
+        {!state.disabled && (
+          <>
+            <div className={styles.cardRow}>
+              <div className={styles.rowActions}>
+                {state.digest && dialog && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => act('notes')}
+                  >
+                    Release notes
+                  </Button>
+                )}
+                {busy && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => act('cancel')}
+                  >
+                    Cancel update
+                  </Button>
+                )}
+                {available && dialog && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const editing = updateBlocked()
+                      setBlocked(editing)
+                      if (!editing) act({ install: available })
+                    }}
+                  >
+                    Update and restart when idle
+                  </Button>
+                )}
+                {!busy &&
+                  (!available || !dialog) &&
+                  state.phase !== 'switching' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={state.phase === 'checking'}
+                      onClick={() => act('check')}
+                    >
+                      {state.phase === 'failed' ? 'Retry' : 'Check for Updates'}
+                    </Button>
+                  )}
+              </div>
+            </div>
+            {blocked && available && (
+              <p role="alert" className={styles.cardRow}>
+                Save or close open editors before updating.
+              </p>
             )}
-            {busy && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => act('cancel')}
-              >
-                Cancel update
-              </Button>
-            )}
-            {available && dialog && (
-              <Button
-                size="sm"
-                onClick={() => {
-                  const editing = updateBlocked()
-                  setBlocked(editing)
-                  if (!editing) act({ install: available })
-                }}
-              >
-                Update and restart when idle
-              </Button>
-            )}
-            {!busy &&
-              (!available || !dialog) &&
-              state.phase !== 'switching' && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={state.phase === 'checking'}
-                  onClick={() => act('check')}
-                >
-                  {state.phase === 'failed' ? 'Retry' : 'Check for Updates'}
-                </Button>
-              )}
-          </div>
-        </div>
-        {blocked && available && (
-          <p role="alert" className={styles.cardRow}>
-            Save or close open editors before updating.
-          </p>
+            <div className={styles.cardRow}>
+              <div className={styles.cardMain}>
+                <Switch
+                  className={styles.rowSwitch}
+                  label="Automatically check for updates"
+                  checked={state.automatic}
+                  onCheckedChange={(automatic) => act({ automatic })}
+                />
+                <span className={styles.cardSub}>
+                  Vela always asks before installing.
+                </span>
+              </div>
+            </div>
+          </>
         )}
-        <div className={styles.cardRow}>
-          <div className={styles.cardMain}>
-            <Switch
-              className={styles.rowSwitch}
-              label="Automatically check for updates"
-              checked={state.automatic}
-              onCheckedChange={(automatic) => act({ automatic })}
-            />
-            <span className={styles.cardSub}>
-              Vela always asks before installing.
-            </span>
-          </div>
-        </div>
       </div>
     </>
   )

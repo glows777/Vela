@@ -8,7 +8,7 @@ import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import aboutStyles from './about.module.css'
 import styles from './settings-page.module.css'
-import { UpdateControls } from './updates.tsx'
+import { UpdateControls, useServiceBuild } from './updates.tsx'
 
 /** Vela facing the reader: she signs the colophon. */
 const HELLO_CROP = { x: 0.14, y: 0.15, width: 0.72, height: 0.42 }
@@ -31,6 +31,7 @@ const FALLBACK_APP_INFO: AppInfo = {
 
 /** Application identity, version, external links, and runtime diagnostics. */
 export function About({ settings }: { settings: SettingsState }) {
+  const service = useServiceBuild() ?? 'Checking…'
   const info = settings.appInfo ?? FALLBACK_APP_INFO
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
@@ -55,6 +56,8 @@ export function About({ settings }: { settings: SettingsState }) {
     setError('')
     const diagnostics = [
       `${info.name} ${info.version}`,
+      `Service: ${service}`,
+      `Directory: ${settings.folder}`,
       `Vela SDK: ${info.sdkVersion}`,
       `Electron: ${info.electron}`,
       `Chromium: ${info.chrome}`,
@@ -78,6 +81,7 @@ export function About({ settings }: { settings: SettingsState }) {
 
   const runtimeRows = [
     { label: 'Vela Desktop', value: info.version },
+    { label: 'Directory', value: settings.folder },
     { label: 'Vela SDK', value: info.sdkVersion },
     { label: 'Electron', value: info.electron },
     { label: 'Chromium', value: info.chrome },

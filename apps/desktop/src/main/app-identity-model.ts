@@ -59,6 +59,7 @@ function normalizeVersion(value: string | undefined, fallback: string): string {
 
 /** Builds serializable app version, brand, and runtime metadata. */
 export function buildAppInfo(input: {
+  name?: string
   version?: string
   sdkVersion?: string
   versions: {
@@ -72,7 +73,7 @@ export function buildAppInfo(input: {
   const version = normalizeVersion(input.version, '0.0.0')
   const sdkVersion = normalizeVersion(input.sdkVersion, version)
   return {
-    name: APP_IDENTITY.name,
+    name: input.name ?? APP_IDENTITY.name,
     version,
     sdkVersion,
     description: APP_IDENTITY.description,
@@ -100,15 +101,16 @@ export function formatAboutCredits(info: AppInfo): string {
 /** Builds the platform-aware native application menu descriptor tree. */
 export function buildApplicationMenuDescriptors(
   platform: NodeJS.Platform,
-  options: { isDev: boolean },
+  options: { isDev: boolean; name?: string },
 ): AppMenuDescriptor[] {
+  const name = options.name ?? APP_IDENTITY.name
   const isMac = platform === 'darwin'
   const leadingMenus: AppMenuDescriptor[] = isMac
     ? [
         {
-          label: APP_IDENTITY.name,
+          label: name,
           submenu: [
-            { label: `About ${APP_IDENTITY.name}`, role: 'about' },
+            { label: `About ${name}`, role: 'about' },
             { label: 'Check for Updates…', action: 'check_updates' },
             { type: 'separator' },
             {
@@ -119,11 +121,11 @@ export function buildApplicationMenuDescriptors(
             { type: 'separator' },
             { label: 'Services', role: 'services' },
             { type: 'separator' },
-            { label: `Hide ${APP_IDENTITY.name}`, role: 'hide' },
+            { label: `Hide ${name}`, role: 'hide' },
             { label: 'Hide Others', role: 'hideOthers' },
             { label: 'Show All', role: 'unhide' },
             { type: 'separator' },
-            { label: `Quit ${APP_IDENTITY.name}`, role: 'quit' },
+            { label: `Quit ${name}`, role: 'quit' },
           ],
         },
         {
@@ -191,7 +193,7 @@ export function buildApplicationMenuDescriptors(
       ? []
       : ([
           { type: 'separator' },
-          { label: `About ${APP_IDENTITY.name}`, action: 'open_about' },
+          { label: `About ${name}`, action: 'open_about' },
           { label: 'Check for Updates…', action: 'check_updates' },
         ] satisfies AppMenuDescriptor[])),
   ]

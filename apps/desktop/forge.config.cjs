@@ -35,7 +35,10 @@ module.exports = {
       '../../docs',
       '../../examples',
     ],
-    appBundleId: 'dev.vela.desktop',
+    appBundleId:
+      process.env.VELA_DESKTOP_RELEASE === '1'
+        ? 'dev.vela.desktop'
+        : 'dev.vela.desktop.dev',
     appCategoryType: 'public.app-category.developer-tools',
   },
   hooks: {

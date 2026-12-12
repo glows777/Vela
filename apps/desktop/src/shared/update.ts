@@ -14,6 +14,7 @@ export type DesktopUpdate = {
   version: string
   core: string
   service?: string
+  disabled?: boolean
   automatic: boolean
   phase:
     | 'idle'
