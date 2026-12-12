@@ -1069,7 +1069,12 @@ const renameSession = async (main: Locator, name: string) => {
   const heading = main.getByRole('heading', { name, exact: true })
   for (let attempt = 0; attempt < 4; attempt++) {
     const open = main.getByRole('button', { name: 'Rename session' })
+    const menu = main.getByRole('button', { name: 'Thread actions' })
     if ((await open.count()) > 0) await open.click().catch(() => {})
+    else if ((await menu.count()) > 0) {
+      await setNextContextMenuChoice('Rename session')
+      await menu.click().catch(() => {})
+    }
     const field = main.getByLabel('Session name', { exact: true })
     await field.waitFor({ timeout: 10_000 }).catch(() => {})
     if ((await field.count()) === 0) continue
@@ -1140,7 +1145,10 @@ const cardIn = (page: Page, title: string) =>
  * product signal — the answer, the alert, the restored draft.
  */
 const sendIn = async (page: Page, label: string, text: string) => {
-  const form = page.locator('form').filter({ has: page.getByLabel(label) })
+  // An expanded Thread sits over the project's own composer; type into the one in front.
+  const sheet = page.getByRole('dialog').filter({ has: page.getByLabel(label) })
+  const scope = (await sheet.count()) > 0 ? sheet : page
+  const form = scope.locator('form').filter({ has: page.getByLabel(label) })
   const field = form.getByLabel(label)
   await field.fill(text)
   await field.press('Enter')
@@ -1327,10 +1335,11 @@ const waitForSessionState = async (
   throw new Error(`Session "${task}" never reached ${state}`)
 }
 
-/** Journey 2: thread created in Threads drawer, inspected in Full view; running, Stop, continue, then fail. */
+/** Journey 2: thread created in Threads drawer, inspected in the expanded thread; running, Stop, continue, then fail. */
 const journeyTwo = async (page: Page) => {
   const alpha = await projectNamed(page, 'Alpha')
   const main = page.locator('main')
+  const focus = page.getByRole('dialog')
   const panel = page.getByRole('complementary', { name: 'Threads' })
   await waitForIdle(page, await latestSessionId(page, alpha.id))
   const backToList = panel.getByRole('button', { name: 'Back to threads' })
@@ -1338,16 +1347,11 @@ const journeyTwo = async (page: Page) => {
   await panel.getByRole('heading', { name: 'Threads', exact: true }).waitFor()
 
   await panel.getByRole('button', { name: 'New thread' }).click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
-  await page
-    .getByRole('banner')
-    .getByText('New thread', { exact: true })
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  await focus
+    .getByRole('heading', { name: 'New thread', exact: true })
     .waitFor({ timeout: 10_000 })
-  await main
-    .getByRole('heading', { name: 'New session', exact: true })
-    .waitFor()
-  await renameSession(main, 'Fix the retry backoff')
+  await renameSession(focus, 'Fix the retry backoff')
   await sendIn(
     page,
     'Message Vela',
@@ -1360,26 +1364,26 @@ const journeyTwo = async (page: Page) => {
     'Fix the retry backoff',
     'done',
   ))!
-  // Return briefly to Main session to verify the inline Thread card renders with active highlight on click.
-  await main.getByRole('button', { name: 'Main session' }).click()
+  // Close the expanded thread to verify the inline Thread card renders with active highlight on click.
+  await focus.getByRole('button', { name: 'Close expanded thread' }).click()
+  await focus.waitFor({ state: 'detached' })
   const inlineCard = main
     .getByRole('region', { name: 'Project threads' })
     .getByRole('button', { name: /Fix the retry backoff/ })
   await inlineCard.waitFor({ timeout: 30_000 })
   await inlineCard.click()
   assert.equal(await inlineCard.getAttribute('aria-current'), 'true')
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
-  await main
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  await focus
     .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
     .waitFor()
   checks.push(
-    'Creating and renaming a Thread updates the inline Main session card, drawer list, and Full view.',
+    'Creating and renaming a Thread updates the inline Main session card, drawer list, and the expanded thread.',
   )
-  await main
+  await focus
     .getByText('I will read the retry module first.', { exact: true })
     .waitFor({ timeout: 30_000 })
-  const thoughtBtn = main.getByRole('button', { name: 'Thought', exact: true })
+  const thoughtBtn = focus.getByRole('button', { name: 'Thought', exact: true })
   await thoughtBtn.waitFor()
   assert.equal(
     await thoughtBtn.getAttribute('aria-expanded'),
@@ -1388,7 +1392,7 @@ const journeyTwo = async (page: Page) => {
   )
   await thoughtBtn.click()
   assert.equal(await thoughtBtn.getAttribute('aria-expanded'), 'true')
-  await main
+  await focus
     .getByText('Let me inspect the retry interval and sleep command.', {
       exact: true,
     })
@@ -1401,11 +1405,11 @@ const journeyTwo = async (page: Page) => {
   await waitForIdle(page, topic.sessionId)
   await sendIn(page, 'Message Vela', 'Keep going')
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'running')
-  const stateLine = main.locator('[data-state]')
+  const stateLine = focus.locator('[data-state]')
   await stateLine
     .getByText('bash', { exact: true })
     .waitFor({ timeout: 30_000 })
-  const runningBash = main.locator(
+  const runningBash = focus.locator(
     '[data-tool-name="bash"][data-tool-status="running"]',
   )
   await runningBash.waitFor({ timeout: 30_000 })
@@ -1418,17 +1422,17 @@ const journeyTwo = async (page: Page) => {
     liveBashText && !liveBashText.includes('"content"'),
     'Live bash card decodes cumulative stdout snapshots instead of raw JSON',
   )
-  const composerStop = main.locator('form button[aria-label="Stop"]')
+  const composerStop = focus.locator('form button[aria-label="Stop"]')
   await composerStop.waitFor()
-  await main.locator('span').getByText('Working', { exact: true }).waitFor()
-  const composerInput = main.getByLabel('Message Vela')
+  await focus.locator('span').getByText('Working', { exact: true }).waitFor()
+  const composerInput = focus.getByLabel('Message Vela')
   await composerInput.fill('Steer while bash runs')
-  const composerSend = main.locator('form button[aria-label="Send"]')
+  const composerSend = focus.locator('form button[aria-label="Send"]')
   await composerSend.waitFor()
   assert.equal(await composerStop.count(), 0)
   await composerSend.click()
   await composerStop.waitFor()
-  await main
+  await focus
     .getByText('Steer while bash runs', { exact: true })
     .waitFor({ timeout: 30_000 })
   checks.push(
@@ -1439,19 +1443,19 @@ const journeyTwo = async (page: Page) => {
   await stateLine
     .getByText('bash', { exact: true })
     .waitFor({ state: 'detached', timeout: 30_000 })
-  const doneBashToggle = main.locator(
+  const doneBashToggle = focus.locator(
     '[data-tool-name="bash"][data-tool-status="done"] button',
   )
   await doneBashToggle.waitFor({ timeout: 30_000 })
   assert.equal(await doneBashToggle.getAttribute('aria-expanded'), 'false')
   await doneBashToggle.click()
   assert.equal(await doneBashToggle.getAttribute('aria-expanded'), 'true')
-  const doneBashOutput = main
+  const doneBashOutput = focus
     .locator('[data-tool-name="bash"][data-tool-status="done"] pre')
     .last()
   await doneBashOutput.getByText('tick-2').waitFor({ timeout: 30_000 })
   await doneBashToggle.click()
-  const liveTurn = main.locator('[data-streaming="true"]')
+  const liveTurn = focus.locator('[data-streaming="true"]')
   await liveTurn.waitFor({ timeout: 30_000 })
   await liveTurn
     .getByText('Streaming live reply before stop.', { exact: true })
@@ -1464,7 +1468,7 @@ const journeyTwo = async (page: Page) => {
   await liveTurn
     .getByText('Checking streamed live reasoning.', { exact: true })
     .waitFor()
-  await main.locator('span').getByText('Working', { exact: true }).waitFor()
+  await focus.locator('span').getByText('Working', { exact: true }).waitFor()
   checks.push(
     'Finished bash collapses with decoded output, and the next turn streams thinking and text live.',
   )
@@ -1487,19 +1491,21 @@ const journeyTwo = async (page: Page) => {
     true,
     'Submitted steering message persisted in daemon message history',
   )
-  await main.locator('span').getByText('Stopped', { exact: true }).waitFor()
-  assert.equal(await main.getByRole('button', { name: 'Stop' }).count(), 0)
+  await focus.locator('span').getByText('Stopped', { exact: true }).waitFor()
+  assert.equal(await focus.getByRole('button', { name: 'Stop' }).count(), 0)
   checks.push(
     'Stop ends the run: the state word says Stopped and Stop is gone.',
   )
 
   await sendIn(page, 'Message Vela', 'Try that again')
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'running')
-  await main.getByText('Retrying', { exact: true }).waitFor({ timeout: 30_000 })
+  await focus
+    .getByText('Retrying', { exact: true })
+    .waitFor({ timeout: 30_000 })
   checks.push('A retried request shows Retrying while it waits.')
 
   // The backoff ended and the retried request is in flight, unanswered: the label must be gone (#571)
-  await main
+  await focus
     .getByText('Retrying', { exact: true })
     .waitFor({ state: 'detached', timeout: 30_000 })
   assert.equal(
@@ -1518,12 +1524,12 @@ const journeyTwo = async (page: Page) => {
     'Retrying ends with its backoff, while the retried request is still pending.',
   )
 
-  await main.getByRole('button', { name: 'Stop' }).first().click()
+  await focus.getByRole('button', { name: 'Stop' }).first().click()
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'stopped')
   await waitForIdle(page, topic.sessionId)
 
   await sendIn(page, 'Message Vela', 'Continue')
-  await main
+  await focus
     .getByText('Continued after the stop.', { exact: true })
     .waitFor({ timeout: 30_000 })
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'done')
@@ -1531,14 +1537,14 @@ const journeyTwo = async (page: Page) => {
 
   await waitForIdle(page, topic.sessionId)
   await sendIn(page, 'Message Vela', 'Now fail')
-  const failure = main.getByRole('alert')
+  const failure = focus.getByRole('alert')
   await failure.waitFor({ timeout: 30_000 })
   await failure
     .getByText('Vela stopped on an error.', { exact: true })
     .waitFor()
-  await main.locator('span').getByText('Stopped', { exact: true }).waitFor()
+  await focus.locator('span').getByText('Stopped', { exact: true }).waitFor()
   await failure.getByRole('button', { name: 'Retry', exact: true }).waitFor()
-  const errorOrder = await main
+  const errorOrder = await focus
     .getByRole('region', { name: 'Session messages' })
     .evaluate((region) => {
       const children = [...region.children]
@@ -1553,7 +1559,7 @@ const journeyTwo = async (page: Page) => {
     'The card carries what the provider said',
   )
   assert.equal(
-    await main
+    await focus
       .locator('[data-role="assistant"]')
       .getByText(/Check the error above/)
       .count(),
@@ -1577,7 +1583,7 @@ const journeyTwo = async (page: Page) => {
 /** Journey 3: a thread that asks a question, from Home to the answer and Resolve/Reopen. */
 const journeyThree = async (page: Page) => {
   const alpha = await projectNamed(page, 'Alpha')
-  const main = page.locator('main')
+  const focus = page.getByRole('dialog')
   const panel = page.getByRole('complementary', { name: 'Threads' })
   const topic = await waitForSessionState(
     page,
@@ -1586,7 +1592,7 @@ const journeyThree = async (page: Page) => {
     'stopped',
   )
 
-  await main
+  await focus
     .getByRole('heading', { name: 'Fix the retry backoff', exact: true })
     .waitFor()
   await waitForIdle(page, topic.sessionId)
@@ -1594,7 +1600,7 @@ const journeyThree = async (page: Page) => {
 
   // The failed run's card is gone once the next run starts, so its recorded reply
   // is back: the failure keeps exactly one visible record at a time.
-  await main
+  await focus
     .locator('[data-role="assistant"]')
     .getByText(/Task failed: invalid api key/)
     .waitFor({ timeout: 30_000 })
@@ -1603,10 +1609,13 @@ const journeyThree = async (page: Page) => {
   )
 
   await waitForSessionState(page, alpha.id, 'Fix the retry backoff', 'waiting')
-  await main.locator('span').getByText('Needs you', { exact: true }).waitFor()
-  await main
+  await focus.locator('span').getByText('Needs you', { exact: true }).waitFor()
+  await focus
     .getByText('Which colour should I use?', { exact: true })
     .waitFor({ timeout: 30_000 })
+  await themes(page, 'journey-3')
+  await focus.getByRole('button', { name: 'Close expanded thread' }).click()
+  await focus.waitFor({ state: 'detached' })
   await page
     .getByRole('banner')
     .getByText('Waiting for you', { exact: true })
@@ -1614,9 +1623,7 @@ const journeyThree = async (page: Page) => {
   checks.push(
     'A thread that needs an answer shows Needs you, its question and the header label.',
   )
-  await themes(page, 'journey-3')
 
-  await page.getByRole('button', { name: 'Show threads' }).click()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel
     .getByRole('region', { name: 'Waiting on you' })
@@ -1668,7 +1675,9 @@ const journeyThree = async (page: Page) => {
   })
   await resolvedItem.waitFor({ timeout: 10_000 })
   await resolvedItem.click()
-  await panel.getByRole('button', { name: 'Reopen thread' }).click()
+  await setNextContextMenuChoice('Reopen thread')
+  await panel.getByRole('button', { name: 'Thread actions' }).click()
+  await panel.getByRole('button', { name: 'Resolve thread' }).waitFor()
   checks.push(
     'Resolve moves a thread into collapsed Resolved, and Reopen restores it.',
   )
@@ -1688,6 +1697,11 @@ const journeyThree = async (page: Page) => {
 const journeyFour = async (page: Page) => {
   const sidebar = page.getByLabel('Sidebar')
   const main = page.locator('main')
+  const focus = page.getByRole('dialog')
+  const closeFocus = async () => {
+    await focus.getByRole('button', { name: 'Close expanded thread' }).click()
+    await focus.waitFor({ state: 'detached' })
+  }
   const panel = page.getByRole('complementary', { name: 'Threads' })
   await sidebar.getByRole('button', { name: 'New project' }).click()
   const dialog = page.getByRole('dialog')
@@ -1707,13 +1721,13 @@ const journeyFour = async (page: Page) => {
   const betaProject = await projectNamed(page, 'Beta')
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
   await panel.getByRole('button', { name: 'New thread' }).click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
-  await main
-    .getByRole('heading', { name: 'New session', exact: true })
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  await focus
+    .getByRole('heading', { name: 'New thread', exact: true })
     .waitFor()
-  const betaName = main.getByLabel('Session name', { exact: true })
-  await main.getByRole('button', { name: 'Rename session' }).click()
+  const betaName = focus.getByLabel('Session name', { exact: true })
+  await setNextContextMenuChoice('Rename session')
+  await focus.getByRole('button', { name: 'Thread actions' }).click()
   await betaName.fill('Write the Beta notes')
 
   // The issue's own scenario: a sidebar refresh that reloads the whole session list must leave an
@@ -1731,22 +1745,20 @@ const journeyFour = async (page: Page) => {
   await snapshot(page, 'journey-4-rename-after-reload')
 
   // Leave the thread for Reload probe (remounting SessionView), then come back and verify the draft survives.
-  await page.getByRole('button', { name: 'Show threads' }).click()
+  await closeFocus()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel.getByRole('button', { name: /Reload probe/ }).click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
-  await main
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  await focus
     .getByRole('heading', { name: 'Reload probe', exact: true })
     .waitFor()
-  await page.getByRole('button', { name: 'Show threads' }).click()
+  await closeFocus()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel
     .getByRole('listitem')
     .getByRole('button', { name: /New thread/ })
     .click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
   await betaName.waitFor({ timeout: 10_000 })
   assert.equal(
     await betaName.inputValue(),
@@ -1758,10 +1770,10 @@ const journeyFour = async (page: Page) => {
     'The restored name field takes focus',
   )
   await betaName.press('Enter')
-  await main
+  await focus
     .getByRole('heading', { name: 'Write the Beta notes', exact: true })
     .waitFor({ timeout: 30_000 })
-  await page.getByRole('button', { name: 'Show threads' }).click()
+  await closeFocus()
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   const betaRow = panel.getByRole('button', { name: /Write the Beta notes/ })
   await betaRow.waitFor({ timeout: 30_000 })
@@ -1775,8 +1787,7 @@ const journeyFour = async (page: Page) => {
     probeId,
   )
 
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
   await sendIn(page, 'Message Vela', 'Write the Beta notes')
   const betaTopic = await waitForSessionState(
     page,
@@ -1786,6 +1797,7 @@ const journeyFour = async (page: Page) => {
   )
   await waitForIdle(page, betaTopic.sessionId)
   checks.push("Asking Beta for a thread completes inside Beta's thread.")
+  await closeFocus()
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await page
@@ -1833,9 +1845,9 @@ const journeyFour = async (page: Page) => {
   checks.push("Alpha's Threads drawer lists the thread started in it.")
 
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
-  await main.getByLabel('Message Vela').fill('an unsent reply')
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  await focus.getByLabel('Message Vela').fill('an unsent reply')
+  await closeFocus()
   await page.getByRole('button', { name: 'Home', exact: true }).click()
   await page
     .getByRole('region', { name: 'Recent sessions' })
@@ -1859,22 +1871,23 @@ const journeyFour = async (page: Page) => {
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await panel.getByRole('button', { name: /Fix the retry backoff/ }).click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
   assert.equal(
-    await main.getByLabel('Message Vela').inputValue(),
+    await focus.getByLabel('Message Vela').inputValue(),
     'an unsent reply',
     "The session's own draft comes back",
   )
-  await main.getByLabel('Message Vela').fill('')
+  await focus.getByLabel('Message Vela').fill('')
+  await closeFocus()
   checks.push('An unsent reply stays with the session it was typed in.')
 
   await sidebar.getByRole('button', { name: 'Beta Local' }).click()
-  if (
-    (await panel.getByRole('button', { name: 'Back to threads' }).count()) > 0
-  ) {
-    await panel.getByRole('button', { name: 'Back to threads' }).click()
-  }
+  // Switching projects resets the drawer to the list on its own, so the back button can go
+  // away under the click.
+  await panel
+    .getByRole('button', { name: 'Back to threads' })
+    .click({ timeout: 2_000 })
+    .catch(() => {})
   await panel.getByRole('button', { name: /Write the Beta notes/ }).waitFor()
   assert.equal(
     await panel.getByRole('button', { name: /Fix the retry backoff/ }).count(),
@@ -2188,7 +2201,6 @@ const journeySeven = async (
   const sidebar = page.getByLabel('Sidebar')
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
-  const main = page.locator('main')
   const panel = page.getByRole('complementary', { name: 'Threads' })
   const alphaProject = await projectNamed(page, 'Alpha')
   const showThreads = page.getByRole('button', { name: 'Show threads' })
@@ -2196,14 +2208,14 @@ const journeySeven = async (
   const backToThreads = panel.getByRole('button', { name: 'Back to threads' })
   if ((await backToThreads.count()) > 0) await backToThreads.click()
   await panel.getByRole('button', { name: 'New thread' }).click()
-  await panel.getByRole('button', { name: 'Full view' }).click()
-  await panel.waitFor({ state: 'detached' })
-  await renameSession(main, 'Keep the reasoning open')
+  await panel.getByRole('button', { name: 'Expand thread' }).click()
+  const focus = page.getByRole('dialog')
+  await renameSession(focus, 'Keep the reasoning open')
   const sessionId = await latestSessionId(page, alphaProject.id)
   await waitForIdle(page, sessionId)
 
   await sendIn(page, 'Message Vela', 'Reason about this before you answer')
-  const liveTurn = main.locator('[data-streaming="true"]')
+  const liveTurn = focus.locator('[data-streaming="true"]')
   await liveTurn.waitFor({ timeout: 30_000 })
   const liveToggle = liveTurn.getByRole('button', {
     name: /^(Thinking…|Thought)$/,
@@ -2233,7 +2245,7 @@ const journeySeven = async (
   )
 
   // The answer is committed as a message, which replaces the live turn's reasoning block.
-  const committed = main
+  const committed = focus
     .locator('[data-role="assistant"]:not([data-streaming])')
     .last()
   await committed
@@ -2270,7 +2282,7 @@ const journeySeven = async (
   )
   await waitForIdle(page, sessionId)
   await sendIn(page, 'Message Vela', 'Reason once more, then answer')
-  await main
+  await focus
     .getByText(secondReasoningAnswer, { exact: true })
     .waitFor({ timeout: 30_000 })
   await waitForSessionState(
@@ -2281,7 +2293,7 @@ const journeySeven = async (
   )
 
   // Two turns of reasoning now sit in one conversation: opening one leaves the other alone (#637).
-  const turns = main.locator(
+  const turns = focus.locator(
     '[data-role="assistant"]:not([data-streaming]) [data-thinking-session]',
   )
   await turns.nth(1).waitFor({ timeout: 30_000 })
@@ -2321,7 +2333,7 @@ const journeySeven = async (
   // The other half of the focus rule: a reader who leaves the toggle for the composer keeps that
   // focus. Opening the reasoning and where the keyboard is are separate claims (#637).
   await sendIn(page, 'Message Vela', 'Reason once more, then answer elsewhere')
-  const thirdLive = main.locator('[data-streaming="true"]')
+  const thirdLive = focus.locator('[data-streaming="true"]')
   await thirdLive.waitFor({ timeout: 30_000 })
   const thirdLiveToggle = thirdLive.getByRole('button', {
     name: /^(Thinking…|Thought)$/,
@@ -2346,7 +2358,7 @@ const journeySeven = async (
   )
   await thirdLive.getByText(movedAwayReasoningLine).first().waitFor()
   // Scope the checks to the assistant message that stays after the live turn hands it over.
-  const committedThird = main
+  const committedThird = focus
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: movedAwayReasoningAnswer })
     .last()
@@ -2356,7 +2368,7 @@ const journeySeven = async (
   })
   // The reader moves on to write the next message while this one is still streaming, and the
   // answer has still not committed: the move comes first, the commit after it (review round 2).
-  const composer = main.getByLabel('Message Vela')
+  const composer = focus.getByLabel('Message Vela')
   await composer.click()
   const movedAway = await page.evaluate((answer) => {
     const active = document.activeElement as HTMLElement | null
@@ -2422,7 +2434,7 @@ const journeySeven = async (
     'Message Vela',
     'Answer once more while I read the old answer',
   )
-  const fourthLive = main.locator('[data-streaming="true"]')
+  const fourthLive = focus.locator('[data-streaming="true"]')
   await fourthLive.waitFor({ timeout: 30_000 })
   const fourthLiveToggle = fourthLive.getByRole('button', {
     name: /^(Thinking…|Thought)$/,
@@ -2446,7 +2458,7 @@ const journeySeven = async (
     'Turning to the fourth turn reasoning puts the keyboard on its live toggle',
   )
   await fourthLive.getByText(leftForTextReasoningLine).first().waitFor()
-  const committedFourth = main
+  const committedFourth = focus
     .locator('[data-role="assistant"]:not([data-streaming])')
     .filter({ hasText: leftForTextReasoningAnswer })
     .last()
@@ -2460,7 +2472,13 @@ const journeySeven = async (
     .getByText(movedAwayReasoningAnswer, { exact: true })
     .click()
   assert.equal(
-    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    await page.evaluate(() => {
+      // Inside the expanded thread the sheet itself, not a control, takes a click on plain text.
+      const active = document.activeElement
+      return active?.getAttribute('role') === 'dialog'
+        ? 'BODY'
+        : (active?.tagName ?? 'nothing')
+    }),
     'BODY',
     'Clicking message text leaves the keyboard on the page body',
   )
@@ -2484,7 +2502,13 @@ const journeySeven = async (
     'Committing after a click on plain text does not pull the keyboard onto the toggle',
   )
   assert.equal(
-    await page.evaluate(() => document.activeElement?.tagName ?? 'nothing'),
+    await page.evaluate(() => {
+      // Inside the expanded thread the sheet itself, not a control, takes a click on plain text.
+      const active = document.activeElement
+      return active?.getAttribute('role') === 'dialog'
+        ? 'BODY'
+        : (active?.tagName ?? 'nothing')
+    }),
     'BODY',
     'The reader who clicked plain text still has no control focused',
   )

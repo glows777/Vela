@@ -1,4 +1,3 @@
-import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Project } from '../../shared/bridge.ts'
@@ -15,7 +14,6 @@ import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   larkGroupComposer,
-  projectName,
   projectSessions,
   projectTimeline,
   shortHomePath,
@@ -41,23 +39,11 @@ import {
   watchLarkProject,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { LarkOff } from './lark-off.tsx'
 import styles from './project-page.module.css'
+import { ProjectReadyCard } from './project-ready-card.tsx'
+import { ProjectThreadFocus } from './project-thread-focus.tsx'
 import { SessionCard } from './session-card.tsx'
-
-const STARTER_ASKS = [
-  {
-    prompt: 'Summarize what this repository is for and how it is structured.',
-    kind: 'Quick overview',
-  },
-  {
-    prompt: 'Find where tests and build scripts live in this folder.',
-    kind: 'Starts a session',
-  },
-  {
-    prompt: 'Review recent changes or open issues to tackle next.',
-    kind: 'Starts a session',
-  },
-] as const
 
 /**
  * Local and Lark projects both keep the Main session / group timeline in the center
@@ -136,6 +122,25 @@ export function ProjectPage({
     )
   }
 
+  // The drawer's expand button lifts one Thread into a large sheet over this project.
+  const [focusState, setFocusState] = useState<{
+    projectId: string
+    sessionId: string
+  }>()
+  const focusSessionId =
+    focusState?.projectId === project.id && !fullViewSessionId
+      ? focusState.sessionId
+      : undefined
+  const openFocus = (sessionId: string) => {
+    setFullViewSessionId(undefined)
+    onPanel({ open: true, sessionId })
+    setFocusState({ projectId: project.id, sessionId })
+  }
+  const closeFocus = () => setFocusState(undefined)
+  useEffect(() => {
+    if (fullViewSessionId) setFocusState(undefined)
+  }, [fullViewSessionId])
+
   const localSessions =
     project.channel === 'local' ? projectSessions(snapshot, project) : []
   const hubSession =
@@ -186,80 +191,16 @@ export function ProjectPage({
             onPanel({ open: true, sessionId }),
           )
     const readyCard = (
-      <section className={styles.readyCard}>
-        <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
-        <p className={styles.empty}>
-          Start in{' '}
-          <code>
-            {shortHomePath(
-              projectLoc.cwd,
-              projectLoc.environment === 'local' ? homeDir : undefined,
-            )}
-          </code>
-          . Ask a short question or try one below.
-        </p>
-        {project.checks ? (
-          <ul className={styles.checks} aria-label="Folder checklist">
-            {[
-              {
-                ok: project.checks.folderExists,
-                label: project.checks.folderExists
-                  ? 'Folder is ready on disk'
-                  : 'Folder could not be reached on disk',
-              },
-              {
-                ok: project.checks.hasGit,
-                label: project.checks.hasGit
-                  ? 'Git repository detected'
-                  : 'No git repository detected yet',
-              },
-              {
-                ok: project.checks.hasAgentsMd,
-                label: project.checks.hasAgentsMd
-                  ? 'AGENTS.md found'
-                  : 'No AGENTS.md yet (add one to guide Vela)',
-              },
-            ].map((check) => (
-              <li
-                key={check.label}
-                className={styles.checkRow}
-                data-check-ok={check.ok ? 'true' : 'false'}
-              >
-                <span
-                  className={check.ok ? styles.checkOk : styles.checkWarn}
-                  aria-hidden="true"
-                >
-                  {check.ok ? <Check size={13} /> : <AlertCircle size={13} />}
-                </span>
-                <span>{check.label}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        <div className={styles.trySection}>
-          <p className={styles.tryLabel}>Try one</p>
-          <div className={styles.chips}>
-            {STARTER_ASKS.map((item) => (
-              <button
-                key={item.prompt}
-                type="button"
-                className={styles.chip}
-                onClick={() => {
-                  void sendToCoordinator(item.prompt).catch((cause) =>
-                    reportPageError(`project:${project.id}`, cause),
-                  )
-                }}
-              >
-                <span className={styles.chipText}>{item.prompt}</span>
-                <span className={styles.chipKind}>
-                  {item.kind}
-                  <ArrowRight size={13} aria-hidden="true" />
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      </section>
+      <ProjectReadyCard
+        project={project}
+        cwd={projectLoc.cwd}
+        homeDir={projectLoc.environment === 'local' ? homeDir : undefined}
+        onPickStarter={(prompt) => {
+          void sendToCoordinator(prompt).catch((cause) =>
+            reportPageError(`project:${project.id}`, cause),
+          )
+        }}
+      />
     )
     const inlineThreadCards =
       activeThreads.length > 0 ? (
@@ -430,7 +371,7 @@ export function ProjectPage({
             project={project}
             threads={threads}
             open={panel.open && !inspectorOpen}
-            activeThreadId={panel.sessionId}
+            activeThreadId={focusSessionId ? undefined : panel.sessionId}
             branches={drawerBranches}
             hint={formatLoc(projectLoc)}
             onSelectThread={(sessionId) => {
@@ -461,10 +402,7 @@ export function ProjectPage({
                 reportPageError(`project:${project.id}`, cause),
               )
             }}
-            onOpenFullView={(sessionId) => {
-              setFullViewSessionId(sessionId)
-              onPanel({ open: true, sessionId })
-            }}
+            onOpenFullView={openFocus}
             onClose={() => {
               setFullViewSessionId(undefined)
               onPanel({ open: false, sessionId: panel.sessionId })
@@ -472,6 +410,27 @@ export function ProjectPage({
             onUpdateKey={onUpdateKey}
           />
         ) : null}
+        <ProjectThreadFocus
+          snapshot={snapshot}
+          project={project}
+          sessions={threads}
+          focusSessionId={focusSessionId}
+          panelOpen={panel.open}
+          hint={(thread) => formatLoc(thread.location ?? projectLoc)}
+          branches={drawerBranches}
+          onClose={closeFocus}
+          onOpenFocus={openFocus}
+          onPanel={onPanel}
+          onUpdateKey={onUpdateKey}
+          onNewSession={onNewSession}
+          onOpenPalette={onOpenPalette}
+          onOpenModelsSettings={onOpenModelsSettings}
+          onOpenLarkSettings={onOpenLarkSettings}
+          onOpenInspector={onOpenInspector}
+          onSessionConfigChanged={() =>
+            setInspectorRefreshKey((cur) => cur + 1)
+          }
+        />
       </div>
     )
   }
@@ -717,7 +676,7 @@ export function ProjectPage({
         project={project}
         threads={topics}
         open={panel.open}
-        activeThreadId={panel.sessionId}
+        activeThreadId={focusSessionId ? undefined : panel.sessionId}
         emptyCopy="When you start bigger work, Vela opens a topic in the group."
         onSelectThread={(sessionId) => {
           setFullViewSessionId(undefined)
@@ -727,10 +686,7 @@ export function ProjectPage({
           setFullViewSessionId(undefined)
           onPanel({ open: panel.open })
         }}
-        onOpenFullView={(sessionId) => {
-          setFullViewSessionId(sessionId)
-          onPanel({ open: true, sessionId })
-        }}
+        onOpenFullView={openFocus}
         onClose={() => {
           setFullViewSessionId(undefined)
           onPanel({ open: false, sessionId: panel.sessionId })
@@ -741,56 +697,23 @@ export function ProjectPage({
         onOpenModelsSettings={onOpenModelsSettings}
         onOpenLarkSettings={onOpenLarkSettings}
       />
-    </div>
-  )
-}
-
-function LarkOff({
-  snapshot,
-  project,
-  header,
-  onOpenLarkSettings,
-}: {
-  snapshot: Snapshot
-  project: Project
-  header?: ReactNode
-  onOpenLarkSettings?: () => void
-}) {
-  const error = snapshot.connections.lark?.error
-  return (
-    <div className={styles.page}>
-      <div className={styles.center}>
-        {header}
-        <main className={styles.centerBody}>
-          <div className={styles.chat}>
-            <section className={styles.emptyCard} role="status">
-              <h2 className={styles.offTitle}>Lark is off.</h2>
-              <p className={styles.empty}>
-                {projectName(project)} is a Lark group, and this app cannot
-                reach Lark right now, so it does not read the group or its
-                topics. Local projects keep working.
-              </p>
-              {error ? (
-                <p className={styles.error} role="alert">
-                  {error}
-                </p>
-              ) : null}
-              {onOpenLarkSettings ? (
-                <div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={onOpenLarkSettings}
-                  >
-                    Open Lark Settings
-                  </Button>
-                </div>
-              ) : null}
-            </section>
-          </div>
-        </main>
-      </div>
+      <ProjectThreadFocus
+        snapshot={snapshot}
+        project={project}
+        sessions={topics}
+        focusSessionId={focusSessionId}
+        panelOpen={panel.open}
+        onClose={closeFocus}
+        onOpenFocus={openFocus}
+        onPanel={onPanel}
+        onUpdateKey={onUpdateKey}
+        onNewSession={onNewSession}
+        onOpenPalette={onOpenPalette}
+        onOpenModelsSettings={onOpenModelsSettings}
+        onOpenLarkSettings={onOpenLarkSettings}
+        onOpenInspector={onOpenInspector}
+        onSessionConfigChanged={() => setInspectorRefreshKey((cur) => cur + 1)}
+      />
     </div>
   )
 }

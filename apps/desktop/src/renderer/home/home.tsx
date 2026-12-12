@@ -5,15 +5,18 @@ import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
 import { workerChoice } from '../../shared/engine.ts'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
+import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
+  countWord,
   defaultHomePick,
   formatShortTime,
   larkStartHint,
   needsYou,
+  plural,
   projectName,
   projectOf,
   projectTag,
@@ -31,7 +34,6 @@ import type { Snapshot } from '../store.ts'
 import { pinWorkspace, reportPageError, startSession } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
-import { HalftonePortrait } from './halftone-portrait.tsx'
 import styles from './home.module.css'
 
 function standaloneSessionLabel(
@@ -51,28 +53,11 @@ function standaloneSessionLabel(
   return `${workspaceDisplayName(cwd, workspacePreferences)} · Workspace`
 }
 
-const COUNT_WORDS = [
-  '',
-  'One',
-  'Two',
-  'Three',
-  'Four',
-  'Five',
-  'Six',
-  'Seven',
-  'Eight',
-  'Nine',
-]
-
 function homeHeadline(projectCount: number, needsCount: number): string {
   if (projectCount === 0 && needsCount === 0) return 'Give Vela a task'
   if (needsCount === 0) return 'All clear'
   if (needsCount === 1) return 'One thing needs you'
-  return `${COUNT_WORDS[needsCount] ?? needsCount} things need you`
-}
-
-function plural(count: number, word: string): string {
-  return `${count} ${count === 1 ? word : `${word}s`}`
+  return `${countWord(needsCount)} things need you`
 }
 
 function homeSummary(snapshot: Snapshot, workspaceCount: number): string {

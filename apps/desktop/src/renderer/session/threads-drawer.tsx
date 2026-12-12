@@ -1,12 +1,8 @@
 import {
-  ArrowLeft,
-  Check,
   ChevronDown,
   ChevronRight,
-  Maximize2,
   MessageSquareDashed,
   Plus,
-  RotateCcw,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -220,7 +216,7 @@ export function ThreadsDrawer({
     const title = thread.task || 'New thread'
     const action = await vela.showContextMenu([
       { id: 'open', label: 'Open thread' },
-      { id: 'full', label: 'Open full view' },
+      { id: 'full', label: 'Expand thread' },
       ...(onToggleArchive
         ? [
             {
@@ -333,70 +329,7 @@ export function ThreadsDrawer({
             />
           ) : null}
 
-          {activeThread ? (
-            <header className={styles.head}>
-              <div className={styles.headLeft}>
-                <button
-                  type="button"
-                  className={styles.backBtn}
-                  aria-label="Back to threads"
-                  onClick={onBackToList}
-                >
-                  <ArrowLeft size={14} aria-hidden="true" />
-                  <span>Threads</span>
-                </button>
-                <span className={styles.detailTitle} title={activeThread.task}>
-                  {activeThread.task || 'New thread'}
-                </span>
-                <CheckoutBadge session={activeThread} />
-              </div>
-              <div className={styles.actions}>
-                {onToggleArchive ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label={
-                      activeThread.archived ? 'Reopen thread' : 'Resolve thread'
-                    }
-                    title={activeThread.archived ? 'Reopen' : 'Resolve'}
-                    onClick={() =>
-                      onToggleArchive(
-                        activeThread.sessionId,
-                        !activeThread.archived,
-                      )
-                    }
-                  >
-                    {activeThread.archived ? (
-                      <RotateCcw size={13} aria-hidden="true" />
-                    ) : (
-                      <Check size={13} aria-hidden="true" />
-                    )}
-                    <span>{activeThread.archived ? 'Reopen' : 'Resolve'}</span>
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Full view"
-                  title="Open in full view"
-                  onClick={() => onOpenFullView(activeThread.sessionId)}
-                >
-                  <Maximize2 size={13} aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Close threads"
-                  onClick={onClose}
-                >
-                  <X size={15} aria-hidden="true" />
-                </Button>
-              </div>
-            </header>
-          ) : (
+          {activeThread ? null : (
             <header className={styles.head}>
               <div className={styles.headLeft}>
                 <h2 className={styles.title}>Threads</h2>
@@ -470,7 +403,16 @@ export function ThreadsDrawer({
                 <SessionView
                   key={activeThread.sessionId}
                   compact
-                  hideTitle
+                  threadChrome={{
+                    onBack: onBackToList,
+                    onToggleArchive: onToggleArchive
+                      ? (archived) =>
+                          onToggleArchive(activeThread.sessionId, archived)
+                      : undefined,
+                    onExpand: () => onOpenFullView(activeThread.sessionId),
+                    onClose,
+                    closeLabel: 'Close threads',
+                  }}
                   snapshot={snapshot}
                   place={`project:${project.id}`}
                   session={activeThread}

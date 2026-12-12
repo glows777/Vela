@@ -454,6 +454,55 @@ export function hasSessionPendingWake(
   return rows.some((row) => !excludeIds.has(row.id))
 }
 
+export function currentForwardOrigin(
+  db: VelaDatabase,
+  hubId: string,
+  runId: string,
+  answer: string,
+  verifiedHuman: boolean,
+): { senderName: string; messageId?: string } | undefined {
+  const inputs = db.all<{
+    source: 'user' | 'channel' | 'webhook'
+    senderId: string | null
+    senderName: string | null
+    messageId: string | null
+    text: string | null
+  }>(
+    `SELECT source,
+            json_extract(payload_json, '$.senderId') AS senderId,
+            json_extract(payload_json, '$.senderName') AS senderName,
+            json_extract(payload_json, '$.messageId') AS messageId,
+            COALESCE(json_extract(payload_json, '$.rawText'),
+                     json_extract(payload_json, '$.text')) AS text
+     FROM inbox_events
+     WHERE session_id = ? AND run_id = ? AND wake = 1
+       AND status IN ('processing', 'done')
+       AND ((source = 'webhook' AND json_extract(payload_json, '$.type') = 'webhook')
+         OR (source = 'channel' AND json_extract(payload_json, '$.type') = 'channel')
+         OR (source = 'user' AND passive = 0 AND ? = 1))`,
+    hubId,
+    runId,
+    Number(verifiedHuman),
+  )
+  const matches = inputs.filter((item) => item.text?.trim() === answer)
+  if (matches.length === 1) {
+    const item = matches[0]!
+    if (item.source === 'channel' && item.senderId?.trim()) {
+      return {
+        senderName: item.senderName?.trim() || item.senderId,
+        messageId: item.messageId ?? undefined,
+      }
+    }
+    if (item.source === 'user') return { senderName: 'User' }
+  }
+  // A relay can carry the answer even when its wording has no unique human source.
+  if (
+    inputs.some((item) => item.source !== 'channel' || item.senderId?.trim())
+  ) {
+    return { senderName: 'Hub (forwarded)' }
+  }
+}
+
 export function listProcessingInboxForRun(
   db: VelaDatabase,
   runId: string,

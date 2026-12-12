@@ -2,46 +2,24 @@
   width: 100%;
   height: 100%;
   overflow-y: auto;
-  padding: 20px 28px 40px;
+  padding: clamp(24px, 8vh, 80px) 28px 48px;
   background: var(--vela-white);
 }
 
 .column {
   display: flex;
   flex-direction: column;
-  gap: var(--vela-space-5);
+  gap: 24px;
   width: 100%;
-  max-width: 960px;
+  max-width: 920px;
   margin: 0 auto;
-}
-
-.head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--vela-space-4);
-  flex-wrap: wrap;
-}
-
-.headline {
-  margin: 0;
-  color: var(--vela-ink);
-  font-size: var(--vela-text-page-title);
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
-}
-
-.sub {
-  margin: 6px 0 0;
-  color: var(--vela-muted);
-  font-size: var(--vela-text-sm);
 }
 
 .headControls {
   display: flex;
   align-items: center;
   gap: var(--vela-space-2);
+  margin-left: auto;
 }
 
 .filterBar {
@@ -159,9 +137,9 @@
 
 .card {
   overflow: hidden;
-  border-radius: var(--vela-radius-inner);
-  background: var(--vela-group-bg);
-  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-paper);
+  box-shadow: 0 0 0 0.5px var(--vela-hairline);
 }
 
 .noteList {
@@ -195,7 +173,7 @@
 }
 
 .noteItem[aria-current="true"] {
-  background: var(--vela-surface-active);
+  background: var(--vela-nav-selected);
 }
 
 .noteTitle {
@@ -206,6 +184,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.noteItem[aria-current="true"] .noteTitle {
+  color: var(--vela-on-nav-selected);
 }
 
 .noteMeta {

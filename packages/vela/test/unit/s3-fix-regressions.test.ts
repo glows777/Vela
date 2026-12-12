@@ -506,7 +506,7 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
         callerSessionId: sess.id,
         title: 'hop',
         brief: 'subtask',
-        currentHandoffDepth: 2,
+        currentHandoffDepth: 4,
       },
     )
     expect(started.sessionId).toBeString()
@@ -522,7 +522,7 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
           callerSessionId: sess.id,
           title: 'too-deep',
           brief: 'overflow',
-          currentHandoffDepth: 3,
+          currentHandoffDepth: 5,
         },
       ),
     ).rejects.toThrow(/limit reached/i)

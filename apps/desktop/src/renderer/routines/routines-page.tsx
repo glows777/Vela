@@ -1,13 +1,18 @@
-import { Clock, Trash2 } from 'lucide-react'
+import { Clock, Pencil, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import yawnUrl from '../../assets/vela-yawn.webp'
 import type { Project, Routine } from '../../shared/bridge.ts'
-import { projectName, projectTag } from '../format.ts'
+import { PageHero } from '../components/page-hero.tsx'
+import { countWord, projectName, projectTag } from '../format.ts'
 import { errorMessage, type Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import { RoutineDialog } from './routine-dialog.tsx'
 import styles from './routines-page.module.css'
+
+/** Vela mid-yawn: nothing on the clock. */
+const YAWN_CROP = { x: 0.14, y: 0.17, width: 0.72, height: 0.42 }
 
 /** One project's routines, or why the page cannot show them. */
 type Group = {
@@ -226,27 +231,38 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
     )
   }
 
+  const scheduled = groups.flatMap((group) => group.routines ?? [])
+  const next = scheduled
+    .filter((routine) => routine.nextRun)
+    .sort((a, b) => (a.nextRun ?? '').localeCompare(b.nextRun ?? ''))[0]
+  const title =
+    groups.length === 0
+      ? 'No projects yet'
+      : scheduled.length === 0
+        ? 'Nothing scheduled'
+        : scheduled.length === 1
+          ? 'One routine'
+          : `${countWord(scheduled.length)} routines`
+  const meta =
+    groups.length === 0
+      ? 'Create or connect a project to give Vela a routine.'
+      : next
+        ? `Next: ${next.message} · ${next.nextRun}`
+        : 'A routine is a message Vela sends itself at a set time. It answers it like any other message.'
+
   return (
     <div className={styles.page}>
       <div className={styles.column}>
-        <div className={styles.bar}>
-          <p className={styles.lead}>
-            A routine is a message Vela sends itself at a set time. It answers
-            it like any other message.
-          </p>
+        <PageHero art={yawnUrl} crop={YAWN_CROP} title={title} meta={meta}>
           <Button
             type="button"
+            variant="primary"
             disabled={targets.length === 0}
             onClick={() => setCreating(true)}
           >
             New routine
           </Button>
-        </div>
-        {groups.length === 0 ? (
-          <p className={styles.note}>
-            Create or connect a project to give Vela a routine.
-          </p>
-        ) : null}
+        </PageHero>
         {groups.map((group) => (
           <section
             key={group.project.id}
@@ -273,43 +289,47 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
               <ul className={styles.list}>
                 {group.routines.map((routine) => (
                   <li key={routine.id} className={styles.row}>
-                    <Clock
-                      className={styles.clock}
-                      size={16}
-                      aria-hidden="true"
-                    />
+                    <span className={styles.clock} aria-hidden="true">
+                      <Clock size={14} />
+                    </span>
                     <div className={styles.what}>
                       <p className={styles.message}>{routine.message}</p>
                       <p className={styles.meta}>
-                        {routine.target} · set by {routine.creator.name}
+                        <span>{routine.scheduleText}</span>
+                        <span aria-hidden="true"> · </span>
+                        <span>
+                          Next: {routine.nextRun ?? 'no future occurrence'}
+                        </span>
+                        <span aria-hidden="true"> · </span>
+                        <span>
+                          {routine.target} · set by {routine.creator.name}
+                        </span>
                       </p>
                     </div>
-                    <div className={styles.when}>
-                      <p className={styles.schedule}>{routine.scheduleText}</p>
-                      <p className={styles.meta}>
-                        Next: {routine.nextRun ?? 'no future occurrence'}
-                      </p>
+                    <div className={styles.rowActions}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Edit routine: ${routine.message}`}
+                        title="Edit"
+                        onClick={() =>
+                          setEditing({ project: group.project, routine })
+                        }
+                      >
+                        <Pencil size={14} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Delete routine: ${routine.message}`}
+                        title="Delete"
+                        onClick={() => void remove(group, routine)}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </Button>
                     </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`Edit routine: ${routine.message}`}
-                      onClick={() =>
-                        setEditing({ project: group.project, routine })
-                      }
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`Delete routine: ${routine.message}`}
-                      onClick={() => void remove(group, routine)}
-                    >
-                      <Trash2 size={16} aria-hidden="true" />
-                    </Button>
                   </li>
                 ))}
               </ul>

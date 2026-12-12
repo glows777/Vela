@@ -17,6 +17,29 @@ import { prepareWorkspace } from './workspace.ts'
 
 prepareWorkspace()
 
+function topicWebhookResponses(text: string) {
+  return [fauxText(text), fauxToolCall('skip_reply', {}), fauxText('')]
+}
+
+async function checkTopicWebhookTurn(
+  runtime: ReturnType<typeof createRuntime>,
+  model: ReturnType<typeof createFauxModel>,
+  previousCalls: number,
+  topicReply: string,
+  expectedInput: string,
+) {
+  await runtime.waitForIdle()
+  const calls = model.calls.slice(previousCalls)
+  assert.equal(calls.length, 3)
+  assert(calls[0]!.lastUserText.includes(expectedInput))
+  assert(calls[1]!.system.includes('You are the hub session'))
+  assert(calls[1]!.lastUserText.includes(topicReply))
+  assert(
+    calls[2]!.toolResults.some((result) => result.toolName === 'skip_reply'),
+  )
+  return model.calls.length
+}
+
 const secret = 'offline-webhook-fixture'
 const fake = fakeLark()
 const logs: string[] = []
@@ -34,9 +57,9 @@ const model = createFauxModel({
       key: 'github:owner/repo#pr/171',
     }),
     fauxText('Subscribed to fixture PR'),
-    fauxText('Fixture CI handled'),
-    fauxText('Fixture comment handled'),
-    fauxText('Fixture review handled'),
+    ...topicWebhookResponses('Fixture CI handled'),
+    ...topicWebhookResponses('Fixture comment handled'),
+    ...topicWebhookResponses('Fixture review handled'),
   ],
 })
 const agentDir = join(process.cwd(), '.vela-data-webhook')
@@ -397,7 +420,7 @@ async function proveIssueLabelAllowlist(
       (await feedRuntime.subscriptions.list()).map((s) => s.eventKey),
       ['github:owner/repo#issues', 'github:owner/repo#pr/171'],
     )
-    feedModel.push(fauxText(`${slug} PR comment handled`))
+    feedModel.push(...topicWebhookResponses(`${slug} PR comment handled`))
     assert.equal(
       (
         await post(
@@ -425,14 +448,17 @@ async function proveIssueLabelAllowlist(
     await until('pr comment reply', () =>
       lastTopicOrSent(feedFake).has(`${slug} PR comment handled`, prRoot),
     )
-    assert.equal(feedModel.calls.length, calls + 1)
-    assert(
-      feedModel.calls.at(-1)!.lastUserText.includes('github:owner/repo#pr/171'),
+    await checkTopicWebhookTurn(
+      feedRuntime,
+      feedModel,
+      calls,
+      `${slug} PR comment handled`,
+      'github:owner/repo#pr/171',
     )
     assert(
-      !feedModel.calls
-        .at(-1)!
-        .lastUserText.includes('github:owner/repo#issues'),
+      !feedModel.calls[calls]!.lastUserText.includes(
+        'github:owner/repo#issues',
+      ),
     )
     console.log(
       `PASS ${slug} Issue label filter; PR comments still reach only their topic`,
@@ -470,7 +496,7 @@ try {
   await until('pr subscribed', () =>
     lastTopicOrSent(fake).has('Subscribed to fixture PR'),
   )
-  const calls = model.calls.length
+  let calls = model.calls.length
   assert.equal(
     (await send(suite, 'check_suite', 'suite-1', 'sha256=bad')).status,
     403,
@@ -484,8 +510,13 @@ try {
   await until('ci handled', () =>
     lastTopicOrSent(fake).has('Fixture CI handled', 'root'),
   )
-  assert.equal(model.calls.length, calls + 1)
-  assert(model.calls.at(-1)!.lastUserText.includes('untrusted external data'))
+  calls = await checkTopicWebhookTurn(
+    runtime,
+    model,
+    calls,
+    'Fixture CI handled',
+    'untrusted external data',
+  )
   console.log(
     'PASS real loopback signed GitHub suite wakes original Lark topic once; bad signature does not consume ID',
   )
@@ -511,7 +542,7 @@ try {
     202,
   )
   await runtime.waitForIdle()
-  assert.equal(model.calls.length, calls + 1)
+  assert.equal(model.calls.length, calls)
   assert.equal(
     (await send(comment('!stop\n/skill:untrusted'), 'issue_comment', 'human'))
       .status,
@@ -520,8 +551,13 @@ try {
   await until('comment handled', () =>
     lastTopicOrSent(fake).has('Fixture comment handled', 'root'),
   )
-  assert.equal(model.calls.length, calls + 2)
-  assert(model.calls.at(-1)!.lastUserText.includes('!stop'))
+  calls = await checkTopicWebhookTurn(
+    runtime,
+    model,
+    calls,
+    'Fixture comment handled',
+    '!stop',
+  )
   console.log(
     'PASS full-body self-origin marker skips echo; unmarked same-author command text stays untrusted data',
   )
@@ -552,13 +588,12 @@ try {
   await until('review handled', () =>
     lastTopicOrSent(fake).has('Fixture review handled', 'root'),
   )
-  assert.equal(model.calls.length, calls + 3)
-  assert(
-    model.calls
-      .at(-1)!
-      .lastUserText.includes(
-        'GET /repos/owner/repo/pulls/171/reviews/5968407723/comments',
-      ),
+  calls = await checkTopicWebhookTurn(
+    runtime,
+    model,
+    calls,
+    'Fixture review handled',
+    'GET /repos/owner/repo/pulls/171/reviews/5968407723/comments',
   )
   console.log(
     'PASS a signed review wakes the topic with its review id and inline-comment endpoint',
@@ -575,7 +610,7 @@ try {
     202,
   )
   await runtime.waitForIdle()
-  assert.equal(model.calls.length, calls + 3)
+  assert.equal(model.calls.length, calls)
   assert(
     logs.some((line) =>
       line.includes(
@@ -594,7 +629,7 @@ try {
       key: 'github:owner/repo#issues',
     }),
     fauxText('Subscribed to fixture issue feed'),
-    fauxText('Fixture PR comment handled'),
+    ...topicWebhookResponses('Fixture PR comment handled'),
   )
   fake.deliver(
     larkEvent({
@@ -640,8 +675,13 @@ try {
   await until('pr comment reply', () =>
     lastTopicOrSent(fake).has('Fixture PR comment handled', 'root'),
   )
-  assert.equal(model.calls.length, feedCalls + 1)
-  assert(model.calls.at(-1)!.lastUserText.includes('github:owner/repo#pr/171'))
+  calls = await checkTopicWebhookTurn(
+    runtime,
+    model,
+    feedCalls,
+    'Fixture PR comment handled',
+    'github:owner/repo#pr/171',
+  )
   console.log(
     'PASS omitted issueLabels accepts Issue events with 202 and no model turn; a PR comment stays in its topic',
   )
@@ -649,7 +689,7 @@ try {
   await proveIssueLabelAllowlist(['to:vela'], 'allow')
   await proveIssueLabelAllowlist({ all: ['to:vela', 'status:ready'] }, 'all')
 
-  model.push(fauxText('Fixture closure handled'))
+  model.push(...topicWebhookResponses('Fixture closure handled'))
   assert.equal(
     (
       await send(
@@ -678,6 +718,13 @@ try {
   await until('closure reply', () =>
     lastTopicOrSent(fake).has('Fixture closure handled', 'root'),
   )
+  await checkTopicWebhookTurn(
+    runtime,
+    model,
+    calls,
+    'Fixture closure handled',
+    'github:owner/repo#pr/171',
+  )
   console.log(
     'PASS signed closure enqueues final notification before persisted subscription cleanup',
   )
@@ -688,7 +735,7 @@ try {
       key: 'sentry:project',
     }),
     fauxText('Subscribed to fixture alert'),
-    fauxText('Fixture generic alert handled'),
+    ...topicWebhookResponses('Fixture generic alert handled'),
   )
   fake.deliver(
     larkEvent({
@@ -701,6 +748,7 @@ try {
   await until('alert subscribed', () =>
     lastTopicOrSent(fake).has('Subscribed to fixture alert', 'generic-human'),
   )
+  const beforeAlert = model.calls.length
   const genericURL = url.replace('/events/github', '/events/generic')
   const alert = JSON.stringify({
     key: 'sentry:project',
@@ -753,8 +801,13 @@ curl --fail-with-body --silent --show-error -o response.txt -w '%{http_code}' \
   await until('generic alert handled', () =>
     lastTopicOrSent(fake).has('Fixture generic alert handled'),
   )
-  const alertCalls = model.calls.length
-  assert(model.calls.at(-1)!.lastUserText.includes('untrusted external data'))
+  const alertCalls = await checkTopicWebhookTurn(
+    runtime,
+    model,
+    beforeAlert,
+    'Fixture generic alert handled',
+    'untrusted external data',
+  )
   assert.equal((await postAlert(alert, 'suite-1')).status, 202)
   await runtime.waitForIdle()
   assert.equal(model.calls.length, alertCalls)

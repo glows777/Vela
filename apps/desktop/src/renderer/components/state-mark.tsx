@@ -17,12 +17,18 @@ const marks = {
 } as const
 
 /** The icon that goes with a session's one state word (app.md, states). */
-export function StateMark({ state }: { state: Session['state'] }) {
+export function StateMark({
+  state,
+  size = 16,
+}: {
+  state: Session['state']
+  size?: number
+}) {
   const Icon = marks[state]
   return (
     <Icon
       className={[styles.mark, styles[state]].join(' ')}
-      size={16}
+      size={size}
       aria-hidden="true"
     />
   )

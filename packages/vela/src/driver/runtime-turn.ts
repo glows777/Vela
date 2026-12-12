@@ -2,6 +2,7 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { DriverInboxItem, DriverTurnRequest } from '../runtime/driver.ts'
 import type { BlobStore } from '../runtime/index.ts'
 import type { MemoryStore } from '../runtime/memory/index.ts'
+import { handoffDepthFromPayload } from '../runtime/run-state.ts'
 import {
   withTurnText,
   worktreePrefix,
@@ -109,15 +110,18 @@ export async function formatInboxItemText(
     }
     return { text: combined, humanText: combined || undefined }
   }
+  if (p.type === 'session_forward') {
+    const sender = typeof p.senderName === 'string' ? p.senderName : undefined
+    const text = String(p.text ?? '')
+    if (sender) return { text: `${sender}: ${text}` }
+    return { text: item.source === 'channel' ? `User: ${text}` : text }
+  }
   if (item.source === 'channel') {
     const sender = typeof p.senderName === 'string' ? p.senderName : 'User'
     if (item.passive) {
       return {
         text: `[Passive group message from ${sender}] ${String(p.text ?? '')}`,
       }
-    }
-    if (p.type === 'session_forward') {
-      return { text: `${sender}: ${String(p.text ?? '')}` }
     }
     const rawBody = String(p.text ?? '')
     if (p.preformatted === true) {
@@ -269,10 +273,7 @@ function extractInputMeta(
           : {}),
       }
     }
-    const depth = Number(p.depth ?? p.handoffDepth ?? 0)
-    if (Number.isFinite(depth) && depth > handoffDepth) {
-      handoffDepth = depth
-    }
+    handoffDepth = Math.max(handoffDepth, handoffDepthFromPayload(p))
     if (Array.isArray(p.attachments)) {
       for (const att of p.attachments) {
         if (

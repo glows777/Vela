@@ -183,7 +183,7 @@ export async function applySessionEngine(
   try {
     await rt.prompt(target.id, {
       text,
-      source: 'handoff',
+      source: 'user',
       dedupeKey: `engine-handoff:${target.id}`,
       ...(tree ? { worktree: true } : {}),
     })

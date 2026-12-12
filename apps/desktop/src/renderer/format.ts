@@ -229,3 +229,26 @@ export function projectTimeline(
   }
   return items
 }
+
+const COUNT_WORDS = [
+  'No',
+  'One',
+  'Two',
+  'Three',
+  'Four',
+  'Five',
+  'Six',
+  'Seven',
+  'Eight',
+  'Nine',
+]
+
+/** A small count as a capitalised word for headlines ("Two things need you"). */
+export function countWord(count: number): string {
+  return COUNT_WORDS[count] ?? String(count)
+}
+
+/** `3 projects`, `1 project`. */
+export function plural(count: number, word: string): string {
+  return `${count} ${count === 1 ? word : `${word}s`}`
+}

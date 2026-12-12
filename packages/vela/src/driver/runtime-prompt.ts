@@ -33,23 +33,26 @@ export function buildRuntimePromptSections(options: {
       if (has('timers')) {
         parts.push('Manage scheduled wake-ups with timers directly.')
       }
-      if (has('session_start') && has('session_forward')) {
-        parts.push(
-          'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start instead of doing it here; forward follow-ups to an existing child with session_forward. ' +
-            HANDOFF_RULES,
-        )
-      } else if (has('session_start')) {
+      if (has('session_start')) {
         parts.push(
           'For any other request (an investigation, multi-step work, writing or changing files, or a longer exchange), start a child session with session_start instead of doing it here. ' +
             HANDOFF_RULES,
+          'Managed worktrees are the default for Git projects, with worktree: false to share the project checkout.',
         )
-      } else if (has('session_forward')) {
-        parts.push('Forward follow-ups to child sessions with session_forward.')
       }
-      if (has('session_start'))
-        parts.push(
-          'Independent repository tasks can run concurrently. Start each in its own worker with worktree: true, and keep the hub checkout on its base branch.',
-        )
+      const coordination = [
+        has('session_forward') &&
+          'session_forward for user-facing follow-ups, visible in the child thread when channel-bound',
+        has('session_message') && 'session_message for internal coordination',
+      ].filter(Boolean)
+      if (coordination.length) parts.push(`Use ${coordination.join(' and ')}.`)
+      parts.push(
+        'Background children report completion and failure to the hub automatically, so keep updates brief and limited to outcomes, milestones, or blockers needing a human decision' +
+          (has('skip_reply')
+            ? ', and use skip_reply for other inter-session updates.'
+            : '.'),
+      )
+      if (!options.hasChannelBinding) parts.push(INTER_SESSION_NOTE)
       const inspectTools = ['session_list', 'session_read'].filter(has)
       if (inspectTools.length > 0) {
         parts.push(
@@ -61,26 +64,25 @@ export function buildRuntimePromptSections(options: {
       const parts = [
         CHILD_BASE,
         'For repository work in a managed worktree, make changes and run tests in the assigned checkout. Other workers may be editing their own branches concurrently.',
+        'Background completions and failures automatically notify the hub.',
       ]
       if (has('wait_for_input')) {
         parts.push(
-          'When you need a decision from the user, call wait_for_input with the question and include options when there are meaningful choices. Ask one clear question in your reply and end the run.',
+          'Use wait_for_input only for a direct human reply or choice in the current chat or Desktop thread. Ask one clear question, include options when useful, and end the turn.',
+          'For GitHub issues, PR reviews, CI, or other external events, ' +
+            (has('subscriptions') ? 'set up subscriptions and ' : '') +
+            'end the turn normally.',
         )
       }
-      const coordTools = [
-        'session_list',
-        'session_read',
-        'session_message',
-      ].filter(has)
-      if (coordTools.length > 0) {
-        const list =
-          coordTools.length === 3
-            ? 'session_list, session_read, and session_message'
-            : coordTools.join(' and ')
+      const inspectTools = ['session_list', 'session_read'].filter(has)
+      if (inspectTools.length > 0) {
         parts.push(
-          has('session_message')
-            ? `Use ${list} to coordinate with sibling sessions or report back to target="hub" only when needed.`
-            : `Use ${list} to inspect sibling session state when needed.`,
+          `Use ${inspectTools.join(' and ')} to inspect sibling sessions.`,
+        )
+      }
+      if (has('session_message')) {
+        parts.push(
+          'Use session_message to coordinate with sibling sessions or escalate early to target="hub". Leave end-of-turn status reporting to the automatic notification.',
         )
       }
       sections.projectSession = parts.join(' ')
@@ -88,7 +90,7 @@ export function buildRuntimePromptSections(options: {
   }
   if (options.hasChannelBinding) {
     sections.channelGuide = has('skip_reply')
-      ? `For untagged group discussion (\`[Passive group message...]\`) or background session notes that need no outward reply, call skip_reply and end the run. A person's message addressed to you always gets a reply. ${INTER_SESSION_NOTE}`
+      ? `For untagged group discussion (\`[Passive group message...]\`), inter-session updates, or child status notifications that need no outward reply, call skip_reply and end the run. A person's message addressed to you always gets a reply. ${INTER_SESSION_NOTE}`
       : INTER_SESSION_NOTE
   }
   if (
@@ -108,7 +110,7 @@ export function buildRuntimePromptSections(options: {
   return sections
 }
 
-export function preserveChannelControlTools(
+export function preserveRuntimeControlTools(
   selection: readonly string[],
   options: {
     hasChannelBinding?: boolean
@@ -117,11 +119,12 @@ export function preserveChannelControlTools(
     excludeTools?: readonly string[]
   },
 ): string[] {
-  if (!options.hasChannelBinding) return [...selection]
+  const projectHub = options.projectId && options.sessionKind === 'hub'
+  if (!options.hasChannelBinding && !projectHub) return [...selection]
   const excluded = new Set(options.excludeTools ?? [])
   const preserved = [
     'skip_reply',
-    ...(options.projectId
+    ...(options.hasChannelBinding && options.projectId
       ? [
           'session_list',
           'session_read',

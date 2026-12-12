@@ -17,12 +17,12 @@ import {
   SessionStoreControl,
 } from './domain.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import { enqueueInboxEvent } from './inbox.ts'
+import { externalQuestion } from './external-question.ts'
+import { currentForwardOrigin, enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
+import { MAX_HANDOFF_DEPTH } from './run-state.ts'
 import { normalizeWaitForInput, type WaitForInput } from './wait-for-input.ts'
 import { resolveOutboxTargetInDb } from './worker.ts'
-
-const MAX_HANDOFF_DEPTH = 3
 
 const OUTSIDE_WORKSPACE_MSG =
   'Choose a file inside this workspace using a relative path.'
@@ -313,6 +313,7 @@ export function forwardToProjectSession(
   ctx: ControlOpsContext,
   input: {
     callerSessionId: string
+    callerRunId?: string
     targetSessionId: string
     text: string
     replyToMessageId?: string
@@ -377,17 +378,39 @@ export function forwardToProjectSession(
     target.id,
   )
 
+  let senderName = verifiedHuman ? input.humanProvenance?.senderName : undefined
+  let forwardMessageId = input.replyToMessageId
   ctx.db.transaction(() => {
-    if (target.state === 'waiting_human') {
+    if (sessions.get(target.id)?.state === 'waiting_human') {
       const pending = listRuntimePendingApprovals(ctx.db, target.id)
       if (
-        !verifiedHuman ||
         pending.some(
-          (a) => a.toolName !== 'wait_for_input' || a.toolCallRowId !== null,
+          (a) =>
+            a.toolName !== 'wait_for_input' ||
+            a.toolCallRowId !== null ||
+            externalQuestion(a.input)?.kind === 'permission',
         )
       ) {
         throw new Error(
-          `Session ${target.id} is waiting for human input or tool approval and cannot accept a forwarded message`,
+          `Session ${target.id} is waiting for tool approval. Ask an authorized person to resolve it on the approval card in the target thread or through an authenticated client.`,
+        )
+      }
+      if (caller.id === project.hubSessionId && input.callerRunId) {
+        const origin = currentForwardOrigin(
+          ctx.db,
+          caller.id,
+          input.callerRunId,
+          text,
+          Boolean(verifiedHuman),
+        )
+        senderName = origin?.senderName
+        forwardMessageId = origin?.messageId
+      } else if (verifiedHuman) {
+        senderName = senderName?.trim() || 'User'
+      }
+      if (!senderName) {
+        throw new Error(
+          `Session ${target.id} is waiting for human input. Forward a human reply or an answer received via an external event.`,
         )
       }
       const resolvedWait = resolveWaitForInputOnUserReplyInTx(
@@ -396,13 +419,13 @@ export function forwardToProjectSession(
         {
           sessionId: target.id,
           replyText: text,
-          decidedBy: input.humanProvenance?.senderName,
+          decidedBy: senderName,
         },
       )
       if (resolvedWait === 'native') return
       if (!resolvedWait) {
         throw new Error(
-          `Session ${target.id} is waiting for human input or tool approval and cannot accept a forwarded message`,
+          `Session ${target.id} is waiting for human input. Use the pending question or approval control in the target thread.`,
         )
       }
     }
@@ -417,9 +440,7 @@ export function forwardToProjectSession(
         text,
         callerSessionId: caller.id,
         handoffDepth: nextDepth,
-        ...(verifiedHuman && input.humanProvenance?.senderName
-          ? { senderName: input.humanProvenance.senderName }
-          : {}),
+        ...(senderName ? { senderName } : {}),
         ...(targetBinding
           ? {
               channel: targetBinding.channel,
@@ -437,10 +458,10 @@ export function forwardToProjectSession(
         channel: targetBinding.channel,
         externalChatId: targetBinding.external_id,
         threadId: targetBinding.thread_id,
-        replyToMessageId: input.replyToMessageId,
-        forwardMessageId: input.replyToMessageId,
+        replyToMessageId: forwardMessageId,
+        forwardMessageId,
         kind: 'forward',
-        text,
+        text: forwardMessageId || !senderName ? text : `${senderName}: ${text}`,
       })
     }
   })
@@ -542,6 +563,7 @@ export function sendProjectSessionMessage(
   ctx: ControlOpsContext,
   input: {
     callerSessionId: string
+    callerRunId?: string
     target: string
     text: string
     currentHandoffDepth?: number
@@ -595,6 +617,13 @@ export function sendProjectSessionMessage(
         text: `Message from Vela's ${callerLabel} (not from a person):\n${text}`,
       },
     })
+    if (target.id === project.hubSessionId && input.callerRunId) {
+      ctx.db.run(
+        `INSERT OR IGNORE INTO kv_meta (key, value_json, updated_at) VALUES (?, 'true', ?)`,
+        `run_hub_message:${input.callerRunId}`,
+        new Date().toISOString(),
+      )
+    }
     if (
       project.hubSessionId &&
       caller.id !== project.hubSessionId &&

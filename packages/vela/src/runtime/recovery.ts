@@ -1,15 +1,14 @@
 import type { VelaDatabase } from '../db/index.ts'
 import { cancelPendingApprovalsForSession } from './approvals.ts'
 import type { BackgroundJobManager } from './background-jobs.ts'
+import { recordChildStatusNoteForHubInTx } from './child-status.ts'
 import type { SessionRecord, SessionStoreControl } from './domain.ts'
 import {
   type AgentDriver,
   abortLiveProcessOwner,
-  type DriverInboxItem,
   isOwnerLive,
 } from './driver.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
-import type { RunEndStatus } from './events.ts'
 import {
   enqueueInboxEvent,
   hasSessionPendingWake,
@@ -354,60 +353,6 @@ export function recoverRuntimeState(params: {
   return { interruptedJobs, recoveredRuns, requeuedInboxRuns, sessionsToWake }
 }
 
-export function recordChildStatusNoteForHubInTx(
-  db: VelaDatabase,
-  claimed: {
-    session: SessionRecord
-    runId: string
-    inputs: readonly DriverInboxItem[]
-  },
-  status: RunEndStatus,
-  detail?: string,
-): void {
-  const { session } = claimed
-  if (
-    !session.projectId ||
-    (session.kind !== 'topic' && session.kind !== 'work')
-  ) {
-    return
-  }
-  const allPassive =
-    claimed.inputs.length > 0 && claimed.inputs.every((item) => item.passive)
-  if (allPassive) return
-  const project = db.get<{ hub_session_id: string | null }>(
-    'SELECT hub_session_id FROM projects WHERE id = ?',
-    session.projectId,
-  )
-  const hubId = project?.hub_session_id
-  if (!hubId || hubId === session.id) return
-  const label = session.name
-    ? `Session "${session.name}" (${session.id})`
-    : `Session ${session.id}`
-  const clipped = detail ? detail.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
-  const line =
-    status === 'stopped'
-      ? `${label} was stopped`
-      : status === 'failed'
-        ? `${label} failed: ${clipped || 'error'}`
-        : status === 'waiting_human'
-          ? `${label} is waiting for input: ${clipped || 'approval'}`
-          : `${label} finished: ${clipped || '(no reply)'}`
-  enqueueInboxEvent(db, {
-    sessionId: hubId,
-    projectId: session.projectId,
-    source: 'handoff',
-    dedupeKey: `child-status:${claimed.runId}:${status}`,
-    wake: false,
-    payload: {
-      type: 'handoff_note',
-      childSessionId: session.id,
-      runId: claimed.runId,
-      status,
-      text: line,
-    },
-  })
-}
-
 async function stopExternalSessionRuns(params: {
   db: VelaDatabase
   activeOwners: ReadonlySet<string>
@@ -582,7 +527,7 @@ export function stopSessionRunsInDb(
         db,
         { session, runId: latestStoppedRun.id, inputs: [] },
         'stopped',
-        reason,
+        { detail: reason },
       )
     }
     return { cancelled: updated.changes > 0, liveOtherRuns: false }
