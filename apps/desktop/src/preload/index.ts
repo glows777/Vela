@@ -17,6 +17,7 @@ const api: DesktopBridge = {
     ask({ method: 'branchAction', sessionId, action }),
   channels: () => ask({ method: 'channels' }),
   settings: () => ask({ method: 'settings' }),
+  terminal: (action) => ask({ method: 'terminal', action }),
   saveModel: (input) => ask({ method: 'saveModel', input }),
   saveLark: (input) => ask({ method: 'saveLark', input }),
   savePreferences: (input) => ask({ method: 'savePreferences', input }),

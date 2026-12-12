@@ -16,6 +16,7 @@ import type {
   RuntimeSessionInspection,
   VelaRuntime,
 } from '../runtime-sdk-types.ts'
+import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import type { CliArgs } from './setup.ts'
 import type { QuestionPicker } from './tui/question-picker.ts'
@@ -143,6 +144,7 @@ export async function openCliRuntime(options: {
     })
   }
   return connectRuntime({
+    daemonCommand: desktopDaemonCommand(),
     agentDir: options.agentDir,
     hostEnv: options.hostEnv,
     onDisconnect: options.onDisconnect,

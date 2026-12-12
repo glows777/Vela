@@ -18,6 +18,14 @@ const photonWasm = join(
 )
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@glows777/vela/internal/desktop-installation': join(
+        desktopDir,
+        '../../packages/vela/dist/shared/desktop-installation.js',
+      ),
+    },
+  },
   define: {
     __VELA_APP_VERSION__: JSON.stringify(velaDesktopVersion),
     __VELA_SDK_VERSION__: JSON.stringify(velaSdkVersion),

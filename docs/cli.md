@@ -14,6 +14,18 @@ vela setup github [owner/repo...] [--url https://public-origin]
 
 An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve` and `--mode rpc`) also exit with code 2 and point to `vela daemon` and `connectRuntime()`. There is no `--` separator: every argument that starts with `-` (except a lone `-`) is read as an option. To send a prompt that starts with `-`, pipe it through stdin.
 
+## Run the CLI from Desktop
+
+Packaged Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same background service and history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
+
+1. Move Vela.app to a permanent, writable Applications folder or extract the complete Linux archive to a writable folder you intend to keep. Reopen Vela there.
+2. Open **Settings → General → Command line**. Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
+3. Choose **Install launcher** to create `~/.local/bin/vela`. Run `~/.local/bin/vela --help` to verify it. Desktop leaves your shell profiles alone. To use the short name, add `~/.local/bin` to PATH yourself if needed. Append it after existing entries to preserve their priority.
+
+If Desktop finds another `vela` or the destination is occupied, it shows the bundled command you can run directly. Copy the entire command, including `ELECTRON_RUN_AS_NODE=1`, and append CLI arguments. Keep an existing npm or Bun installation if you use it. To switch, first resolve the conflict with its original installer or adjust PATH, then reopen Desktop.
+
+Choose **Remove launcher** before moving or deleting the app. Reinstalling the app at the same path keeps the launcher working. After a move, Desktop leaves the previous launcher untouched. Inspect `~/.local/bin/vela` and its target, move the stale file aside yourself if appropriate, then choose **Refresh** and install again. Desktop refuses to remove edited files, replacements, symbolic links and launchers for another app. Removing a launcher leaves sessions, configuration and running services intact.
+
 ## Options
 
 | Option | Description |

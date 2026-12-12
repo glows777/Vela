@@ -27,6 +27,7 @@ import type {
   WorkspacePreference,
 } from './owner-bridge.ts'
 import type { BranchBridge, BranchRequest } from './session-branching.ts'
+import type { TerminalAction, TerminalStatus } from './terminal.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
 
 export * from './owner-bridge.ts'
@@ -494,6 +495,7 @@ export interface DesktopBridge extends BranchBridge, EngineCatalogBridge {
   channels(): Promise<{ name: string; description: string }[]>
   /** Vela's configuration, without the contents of config.json or auth.json. */
   settings(): Promise<SettingsState>
+  terminal(action: TerminalAction): Promise<TerminalStatus | undefined>
   /** Checks the key with one small request, then saves the choice; returns the new state. */
   saveModel(input: ModelSetup): Promise<SettingsState>
   saveLark(input: LarkSetup): Promise<SettingsState>
@@ -654,6 +656,7 @@ export type Request =
   | EngineCatalogRequest
   | { method: 'channels' }
   | { method: 'settings' }
+  | { method: 'terminal'; action: TerminalAction }
   | { method: 'saveLark'; input: LarkSetup }
   | { method: 'saveModel'; input: ModelSetup }
   | { method: 'savePreferences'; input: Partial<DesktopPreferences> }

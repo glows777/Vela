@@ -11,7 +11,8 @@ module.exports = {
     },
     asar: {
       unpackDir: '.vite/build/agents',
-      unpack: '**/.vite/build/{daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
+      unpack:
+        '**/.vite/build/{cli.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
     },
     extraResource: [
       'src/assets/icon.png',
@@ -47,6 +48,10 @@ module.exports = {
     new VitePlugin({
       build: [
         { entry: 'src/main/index.ts', config: 'vite.main.config.mjs' },
+        {
+          entry: '../../packages/vela/dist/cli/main.js',
+          config: 'vite.cli.config.mjs',
+        },
         { entry: 'src/main/daemon.ts', config: 'vite.daemon.config.mjs' },
         { entry: 'src/preload/index.ts', config: 'vite.preload.config.mjs' },
       ],

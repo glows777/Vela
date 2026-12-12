@@ -4,6 +4,7 @@
 
 ### Added
 
+- Run the full CLI from Vela Desktop on macOS and Linux. Install an optional launcher in Settings → General → Command line without changing shell profiles or replacing another `vela`. [#824](https://github.com/glows777/Vela/issues/824)
 - Browse shared workspace conversations by date, search title or message text and filter by CLI or Desktop. Show up to 20 recent sessions inline and open the full history from the workspace count. [#818](https://github.com/glows777/Vela/issues/818)
 
 ### Fixed

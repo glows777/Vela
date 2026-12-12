@@ -5,6 +5,7 @@ import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { Row } from './row.tsx'
 import styles from './settings-page.module.css'
+import { Terminal } from './terminal.tsx'
 
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -70,6 +71,7 @@ export function General({ settings }: { settings: SettingsState }) {
           />
         </div>
       </div>
+      <Terminal />
       <p className={styles.groupLabel}>Lifecycle</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>
