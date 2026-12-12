@@ -3640,12 +3640,12 @@ const uxPolishJourney = async (page: Page) => {
   await banner.getByRole('heading', { name: 'ux-ws', exact: true }).waitFor()
 
   // Bottom Composer: Thinking selector (drop-up), `/` TUI-parity slash menu, and file attachment.
-  const thinkingTrigger = page.getByRole('combobox', {
+  const thinkingTrigger = page.getByRole('button', {
     name: 'Thinking level',
     exact: true,
   })
   await thinkingTrigger.click()
-  const thinkingMenu = page.getByRole('listbox', {
+  const thinkingMenu = page.getByRole('slider', {
     name: 'Thinking level',
     exact: true,
   })
@@ -3654,9 +3654,20 @@ const uxPolishJourney = async (page: Page) => {
   const tTriggerBox = (await thinkingTrigger.boundingBox())!
   assert(
     tBox.y + tBox.height <= tTriggerBox.y + 4,
-    'Composer Thinking listbox opens upward above trigger',
+    'Composer thinking slider opens upward above its trigger',
   )
-  await thinkingMenu.getByRole('option', { name: 'high', exact: true }).click()
+  const levelDialog = page.getByRole('dialog', { name: 'Thinking level' })
+  assert.equal(
+    await levelDialog.getByRole('group', { name: 'Model' }).count(),
+    0,
+  )
+  await levelDialog.getByText('High', { exact: true }).click()
+  assert.equal(await thinkingTrigger.textContent(), 'High')
+  await themes(page, 'd2-thinking-level')
+  await thinkingMenu.press('Home')
+  await thinkingMenu.press('Escape')
+  await levelDialog.waitFor({ state: 'hidden' })
+  assert.equal(await thinkingTrigger.textContent(), 'High')
 
   await setNextOpenDialogPaths([uxNote])
   await page.getByRole('button', { name: 'Attach files', exact: true }).click()
