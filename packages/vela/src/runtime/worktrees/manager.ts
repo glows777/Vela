@@ -10,6 +10,7 @@ import {
 } from '../../shared/execution.ts'
 import {
   BaseResolver,
+  defaultBaseRef,
   git,
   localBranchExists,
   mainCheckout,
@@ -189,12 +190,16 @@ export class WorktreeManager {
       throw Error(
         `Worktree branch ${requested} ${existing ? 'was recreated outside Vela' : 'is missing'}`,
       )
-    const baseRef = options.baseRef ?? settings.baseRef ?? 'origin/main'
+    const configuredBase = options.baseRef ?? settings.baseRef
     const base = options.forkBase
       ? { ...options.forkBase, notice: undefined }
       : existing
-        ? { baseRef, commit: undefined, notice: undefined }
-        : await this.bases.resolve(env, environment, repoRoot, baseRef)
+        ? {
+            baseRef: configuredBase ?? defaultBaseRef,
+            commit: undefined,
+            notice: undefined,
+          }
+        : await this.bases.resolve(env, environment, repoRoot, configuredBase)
     // Fetches may overlap. Git mutations share the repo config and admin directory.
     const key = JSON.stringify([environment, repoRoot])
     const previous = this.writers.get(key) ?? Promise.resolve()
