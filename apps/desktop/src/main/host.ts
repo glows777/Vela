@@ -82,6 +82,7 @@ import {
   createSessionStreamDispatcher,
   type SessionStreamDispatcher,
 } from './runtime-stream-dispatcher.ts'
+import { handleTerminal } from './terminal-request.ts'
 import {
   type DesktopTrayHost,
   startDesktopTrayHost,
@@ -720,6 +721,7 @@ export async function startHost(options?: {
     }
 
     const handle = async (request: Request, sender?: WebContents) => {
+      if (request.method === 'terminal') return handleTerminal(request.action)
       if (request.method === 'showContextMenu') {
         return showNativeContextMenu(sender, request.items)
       }

@@ -15,6 +15,7 @@ import { getAppVersion } from '../daemon/protocol.ts'
 import { defaultAgentDir } from '../driver/config/paths.ts'
 import { newSessionId, resolveModel } from '../driver/diagnostics.ts'
 import type { ImageContent } from '../driver/index.ts'
+import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
 import { formatContextFileList } from './context-display.ts'
 import { errorMessage } from './error.ts'
 import { readAttachments } from './files.ts'
@@ -104,13 +105,15 @@ if (args.daemon) {
     }
   }
   if (args.daemon === 'start') {
-    const hello = await startDaemon({ agentDir, hostEnv: env }).catch(
-      (error: unknown) => {
-        // The launcher's error already carries the daemon's own startup message (bad config, etc.)
-        console.error(errorMessage(error))
-        process.exit(1)
-      },
-    )
+    const hello = await startDaemon({
+      agentDir,
+      hostEnv: env,
+      daemonCommand: desktopDaemonCommand(),
+    }).catch((error: unknown) => {
+      // The launcher's error already carries the daemon's own startup message (bad config, etc.)
+      console.error(errorMessage(error))
+      process.exit(1)
+    })
     await writeStdout(
       `Vela daemon running (pid ${hello.pid}, socket ${hello.socketPath})\n`,
     )

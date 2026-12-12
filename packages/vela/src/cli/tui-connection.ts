@@ -3,6 +3,7 @@ import { readCliRecovery } from '../daemon/cli-recovery.ts'
 import { connectRuntime } from '../daemon/client.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from '../runtime/events.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
+import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
 import { errorMessage } from './error.ts'
 import type { CliSessionClient, SubmissionDraft } from './runtime-client.ts'
 
@@ -14,6 +15,7 @@ export function openReconnectSocket(
     connectRuntime({
       agentDir,
       hostEnv,
+      daemonCommand: desktopDaemonCommand(),
       autoStart: start,
       onDisconnect,
       timeoutMs: start ? undefined : 1500,

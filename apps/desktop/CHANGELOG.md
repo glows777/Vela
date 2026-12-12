@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Run the full CLI from Vela Desktop on macOS and Linux. Install an optional launcher in Settings → General → Command line without changing shell profiles or replacing another `vela`. [#824](https://github.com/glows777/Vela/issues/824)
+
 ### Fixed
 
 - Reuse the running service on startup and reconnect when the protocol matches across app versions. Report connection failures without restarting the service. [#820](https://github.com/glows777/Vela/issues/820)
