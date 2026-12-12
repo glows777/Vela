@@ -160,3 +160,21 @@
   background: var(--vela-sidebar-selected);
   color: var(--vela-ink);
 }
+
+.history {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  background: var(--vela-fill-quiet);
+  border: none;
+  color: var(--vela-ink);
+  height: 28px;
+  border-radius: var(--vela-radius-pill);
+  padding: 0 11px;
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.history:hover {
+  background: var(--vela-sidebar-selected);
+}

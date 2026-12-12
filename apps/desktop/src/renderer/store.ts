@@ -9,6 +9,7 @@ import type {
   Session,
   SettingsState,
 } from '../shared/bridge.ts'
+import { discardComposerDraft } from './components/composer-drafts.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
 import {
@@ -580,6 +581,7 @@ export async function deleteSession(
     })
     if (deleted) {
       clearLocalSessionState(sessionId)
+      discardComposerDraft(`session:${sessionId}`)
       clearSessionBranchDrafts(sessionId)
       publish(deleteSessionSnapshotState(snapshot, sessionId))
       report('')

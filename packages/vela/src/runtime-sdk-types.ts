@@ -72,6 +72,10 @@ import type {
   MessageSearchResult,
 } from './runtime/message-search.ts'
 import type {
+  SessionActivity,
+  SessionActivityInput,
+} from './runtime/session-activity.ts'
+import type {
   DriverInfo,
   DriverModelOptions,
 } from './shared/external-drivers.ts'
@@ -176,6 +180,8 @@ export interface RuntimePromptInput {
     mimeType?: string
     inlineOnly?: boolean
   }>
+  /** Name a new standalone conversation and suggest a title after its first reply. */
+  autoTitle?: boolean
   metadata?: Record<string, unknown>
 }
 
@@ -283,6 +289,8 @@ export interface VelaRuntime {
     delete(id: string, options?: { force?: boolean }): Promise<boolean>
     reset(id: string): Promise<SessionRecord>
     status(id: string): Promise<SessionStatusInfo>
+    /** One preview per session and local day on the active branch. */
+    activity(input: SessionActivityInput): Promise<SessionActivity[]>
     searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>
     messages(input: {
       aroundMessageId?: string

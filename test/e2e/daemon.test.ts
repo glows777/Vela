@@ -488,7 +488,7 @@ test('-c continues the latest non-channel session matching canonical cwd', async
 })
 
 test.skipIf(process.platform === 'win32')(
-  'CLI and SDK reuse a legacy v10 daemon while its background job finishes',
+  'CLI and SDK reuse a compatible daemon on the legacy socket while its background job finishes',
   async () => {
     const dir = makeShortDir('vd-skew-')
     const agentDir = canonicalLocalPath(dir)

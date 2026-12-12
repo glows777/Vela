@@ -3,7 +3,12 @@ import type {
   Session,
   WorkspacePreference,
 } from '../../shared/bridge.ts'
-import { projectName, sessionProjectId, shortHomePath } from '../format.ts'
+import {
+  projectName,
+  sessionProjectId,
+  shortHomePath,
+  visibleSession,
+} from '../format.ts'
 import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
@@ -124,6 +129,7 @@ export function buildAppPaletteItems({
     .filter(
       (item) =>
         !item.archived &&
+        visibleSession(item, activeStandaloneSession?.sessionId) &&
         (item.channel === 'local' || item.topic !== undefined),
     )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))

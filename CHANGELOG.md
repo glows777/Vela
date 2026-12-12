@@ -8,8 +8,11 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Remember the managing installation and socket for each daemon across restarts. Inspect ownership with `vela daemon status` and explicitly switch with `vela daemon transfer --confirm`. [#821](https://github.com/glows777/Vela/issues/821)
 - Coordinate explicit updates across service directories, wait for active work, and verify restarted services before reporting success. [#822](https://github.com/glows777/Vela/issues/822)
+- Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. Update the daemon and clients together for protocol v11. [#818](https://github.com/glows777/Vela/issues/818)
 
 ### Fixed
+
+- Skip automatic titles and their model requests for ephemeral sessions, including CLI `--no-session`. [#827](https://github.com/glows777/Vela/pull/827)
 
 - Keep compatible daemons and background jobs running across CLI, SDK and Desktop version changes. New default sockets isolate older launchers. Daemon status now reports an unreachable owner when the socket override is missing or incorrect. Follow the [shared daemon upgrade steps](docs/upgrading.md#upgrading-a-shared-daemon) before mixing installations. [#820](https://github.com/glows777/Vela/issues/820)
 
