@@ -67,5 +67,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - run: bun run desktop:check
       - run: bun run desktop:package
       - uses: ./.github/actions/verify-linux-desktop

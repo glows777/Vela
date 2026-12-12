@@ -35,7 +35,7 @@ beforeAll(async () => {
     entry,
     `const { app, BrowserWindow } = require('electron')
 app.whenReady().then(() => {
-  const window = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: { backgroundThrottling: false } })
+  const window = new BrowserWindow({ show: process.platform === 'linux', width: 1280, height: 800, useContentSize: true, webPreferences: { backgroundThrottling: false } })
   return window.loadURL('about:blank')
 })`,
   )
@@ -48,6 +48,7 @@ app.whenReady().then(() => {
     ],
   })
   page = await app.firstWindow()
+  await page.setViewportSize({ width: 1280, height: 800 })
   page.setDefaultTimeout(5_000)
 }, 60_000)
 

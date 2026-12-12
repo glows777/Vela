@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Publishes the 0.12.2 Desktop release (paper-and-ink redesign, stepped thinking slider, one-row thread header and expanded sheet, paper-styled Routines/Memory/About/Settings, and fixes from #794, #797, #804, #809, #811) after fixing the Linux release check.
+
 ## [0.12.2] - 2026-12-12
 
 ### Changed
