@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withEnvironment } from './build-environment.mjs'
 
@@ -36,6 +36,25 @@ export const daemon = {
     ),
   },
   plugins: [
+    {
+      name: 'local-agents',
+      apply: 'build',
+      buildStart() {
+        const root = dirname(velaPackageJson)
+        for (const file of [
+          'dist/agents/claude-agent-acp.mjs',
+          'dist/agents/codex-acp.mjs',
+          'dist/agents/NOTICE.txt',
+          'pi/runtime-control.mjs',
+        ]) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `agents/${basename(file)}`,
+            source: readFileSync(join(root, file)),
+          })
+        }
+      },
+    },
     {
       name: 'photon-wasm',
       apply: 'build',

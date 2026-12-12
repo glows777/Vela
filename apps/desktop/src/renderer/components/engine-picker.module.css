@@ -84,8 +84,23 @@
   overscroll-behavior: contain;
   animation: vela-popover-in 150ms var(--vela-ease-standard);
 }
+/* Keep the controls fixed while the warnings and model list share the remaining height. */
+.popover:not(.quick):popover-open {
+  display: flex;
+  flex-direction: column;
+
+  > :not(.list, .issues) {
+    flex-shrink: 0;
+  }
+  > [role="radiogroup"] {
+    align-self: flex-start;
+  }
+}
 .above {
   position-area: block-start span-inline-end;
+}
+.popover p {
+  overflow-wrap: anywhere;
 }
 .popover p,
 .heading {
@@ -93,10 +108,11 @@
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
 }
+.issues {
+  overflow: auto;
+}
 .list {
-  border: 0;
-  margin: 0;
-  padding: 0;
+  min-height: 28px;
   max-height: 124px;
   overflow: auto;
   background: var(--vela-group-bg);
@@ -126,6 +142,7 @@
 .popover footer {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
   margin-top: 8px;
 }
 @media (prefers-reduced-motion: reduce) {
