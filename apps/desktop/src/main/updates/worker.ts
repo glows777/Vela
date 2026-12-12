@@ -76,6 +76,9 @@ async function main() {
     )
   }
   requireWritableDesktop(current)
+  // Extract and hash app.asar as a physical file. This flag stays in the
+  // detached worker, so the relaunched GUI can still load modules from ASAR.
+  process.noAsar = true
   const stage = await stageDesktop(
     current,
     target,

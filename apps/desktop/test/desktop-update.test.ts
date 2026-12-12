@@ -10,8 +10,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { createPackage } from '@electron/asar'
 import { create } from 'tar'
 import {
   activationResult,
@@ -72,7 +74,7 @@ function resolve(executable: string) {
   }
 }
 
-async function fixture(machine = 62) {
+async function fixture(machine = 62, asar = false) {
   const base = scratch()
   const name = 'Vela-linux-x64'
   const exe = join(base, name, 'Vela')
@@ -92,6 +94,13 @@ async function fixture(machine = 62) {
       Buffer.concat([header, Buffer.from(version)]),
       { mode: 0o755 },
     )
+  }
+  if (asar) {
+    const app = scratch()
+    writeFileSync(join(app, 'main.js'), 'export default 42')
+    const resources = join(source, name, 'resources')
+    mkdirSync(resources)
+    await createPackage(app, join(resources, 'app.asar'))
   }
   const file = join(source, 'update.tgz')
   await create({ cwd: source, file, gzip: true }, [name])
@@ -117,6 +126,42 @@ async function fixture(machine = 62) {
   const signal = new AbortController().signal
   return { base, exe, build, deps, signal }
 }
+
+test('Electron updater extracts app.asar as one file and fingerprints its physical bytes', async () => {
+  const { base, exe, build } = await fixture(62, true)
+  const input = join(base, 'input.json')
+  writeFileSync(input, JSON.stringify({ exe, build }))
+  const messages: unknown[] = []
+  const helper = Bun.spawn(
+    [
+      createRequire(import.meta.url)('electron'),
+      join(import.meta.dir, 'fixtures/update-worker.mjs'),
+      '--apply',
+      build.sha256,
+      input,
+    ],
+    {
+      env: {
+        HOME: base,
+        VELA_DIR: join(base, 'data'),
+        ELECTRON_RUN_AS_NODE: '1',
+      },
+      serialization: 'json',
+      ipc: (message) => messages.push(message),
+      stderr: 'pipe',
+      timeout: 10000,
+    },
+  )
+  const [code, errors] = await Promise.all([
+    helper.exited,
+    new Response(helper.stderr).text(),
+  ])
+  expect(code, errors).toBe(0)
+  expect(messages).toContainEqual({
+    phase: 'cancelled',
+    message: 'Verified staged archive',
+  })
+}, 15000)
 
 test('same-Core update waits for idle and GUI exit, supports rollback and preserves a separate CLI', async () => {
   const { base, exe, build, deps, signal } = await fixture()
