@@ -47,6 +47,8 @@
     "desktop:verify": "bun run --cwd apps/desktop verify"
   },
   "devDependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.1",
+    "@agentclientprotocol/codex-acp": "2.14.0",
     "@biomejs/biome": "2.5.8",
     "@types/bun": "1.4.0",
     "@types/node": "^25",

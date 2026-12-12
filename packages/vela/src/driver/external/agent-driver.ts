@@ -1,6 +1,5 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { getBoundChannelForSession } from '../../runtime/channel-binding-lookup.ts'
 import type { AgentDriver, DriverTurnRequest } from '../../runtime/driver.ts'
 import { externalDriverLocation } from '../../runtime/external-driver-location.ts'
@@ -12,6 +11,7 @@ import { updateSessionColumn } from '../session/db-store.ts'
 import type { ForkOptions } from '../session/options.ts'
 import { newSessionId } from '../session/session-id.ts'
 import { openAcp } from './acp.ts'
+import { agentAsset } from './assets.ts'
 import { branchMetadata } from './branch-metadata.ts'
 import { nativeDecisions } from './decisions.ts'
 import {
@@ -173,12 +173,7 @@ export function createExternalAgentDriver(
           throw Error('External driver launch context changed before spawn')
         let config = launch
         if (name === 'pi' && control) {
-          args.push(
-            '--extension',
-            fileURLToPath(
-              new URL('../../../pi/runtime-control.mjs', import.meta.url),
-            ),
-          )
+          args.push('--extension', agentAsset('runtime-control.mjs'))
           config = {
             ...launch,
             env: {
