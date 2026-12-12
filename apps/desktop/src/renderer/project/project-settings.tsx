@@ -28,6 +28,7 @@ import { getProjectUsage, revealDesktopPath } from '../owner-api.ts'
 import { errorMessage, updateProjectSettings } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import styles from './project-settings.module.css'
@@ -304,19 +305,7 @@ export function ProjectSettingsDialog({
             </DialogPrimitive.Overlay>
             <DialogPrimitive.Content
               aria-describedby={undefined}
-              onEscapeKeyDown={(event) => {
-                const trigger = document.activeElement
-                const listId = trigger?.matches('[role="combobox"]')
-                  ? trigger.getAttribute('aria-controls')
-                  : null
-                if (
-                  document.querySelector('[popover]:popover-open') ||
-                  (listId &&
-                    document.getElementById(listId)?.matches(':popover-open'))
-                ) {
-                  event.preventDefault()
-                }
-              }}
+              onEscapeKeyDown={escapeClosesPopoverFirst}
               asChild
               forceMount
             >

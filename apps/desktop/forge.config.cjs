@@ -10,6 +10,7 @@ module.exports = {
       NSHumanReadableCopyright: 'Copyright © 2026 glows777',
     },
     asar: {
+      unpackDir: '.vite/build/agents',
       unpack:
         '**/.vite/build/{cli.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
     },

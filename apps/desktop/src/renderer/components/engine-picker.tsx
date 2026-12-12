@@ -6,6 +6,7 @@ import {
   type EngineModels,
   engines,
 } from '../../shared/engine.ts'
+import { errorMessage } from '../errors.ts'
 import { useStore } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -45,6 +46,8 @@ export function EnginePicker({
   const id = useId()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
+  const drafts = useRef(new Map<string, EngineChoice>())
+  const refreshDriver = useRef<string | undefined>(undefined)
   const [catalog, setCatalog] = useState<EngineAvailability[]>()
   const [choices, setChoices] = useState<EngineModels>()
   const [catalogError, setCatalogError] = useState('')
@@ -53,42 +56,94 @@ export function EnginePicker({
   const driver = draft.driver ?? inheritDriver
   const current = value.driver ?? inheritDriver
   const docker = environment && environment !== 'local'
-  const reason = (engine: string) => {
-    if (docker && engine !== 'vela') return 'Requires a local workspace'
-    const entry = catalog?.find((item) => item.id === engine)
-    if (catalog && !entry?.available)
-      return entry?.reason ?? 'Engine unavailable'
+  const installed = (id: string) =>
+    catalog?.find((entry) => entry.id === id)?.available
+  const visible = engines.filter(
+    ({ value }) =>
+      value === 'vela' ||
+      value === driver ||
+      value === current ||
+      (!docker && installed(value)),
+  )
+  const selected = catalog?.find((entry) => entry.id === driver)
+  const restricted = docker && driver !== 'vela'
+  const available = selected?.available && !restricted
+  const nameOf = (id: string) =>
+    engines.find((e) => e.value === id)?.label ?? id
+  const issues: string[] = []
+  if (catalog && !available) {
+    if (restricted)
+      issues.push(
+        `${nameOf(driver)} requires a local workspace. Choose Vela for Docker.`,
+      )
+    else
+      issues.push(
+        selected?.reason ??
+          `${nameOf(driver)} is unavailable on the daemon host. Check its installation or choose another engine.`,
+      )
+  } else if (!docker && driver === 'vela') {
+    for (const entry of catalog ?? []) {
+      if (!entry.available && entry.reason) issues.push(entry.reason)
+    }
   }
-  const available = Boolean(catalog && !reason(driver))
-  useEffect(() => {
-    if (!open) return
-    let active = true
+  const missingModel = Boolean(
+    choices &&
+      draft.model &&
+      !choices.models.some((item) => item.id === draft.model),
+  )
+  if (missingModel)
+    issues.push(
+      `${draft.model} is no longer listed by ${nameOf(driver)}. Choose a model or retry.`,
+    )
+  const reload = (refresh = false) => {
+    refreshDriver.current = refresh ? driver : undefined
+    setCatalog(undefined)
+    setChoices(undefined)
     setCatalogError('')
+    setError('')
+  }
+  useEffect(() => {
+    if (!open || catalog || catalogError) return
+    let active = true
     void vela
       .listDrivers()
       .then((rows) => {
-        if (active) setCatalog(rows)
+        if (!active) return
+        // Older daemons give every absent executable an installation hint.
+        setCatalog(
+          rows.map((row) =>
+            row.reason &&
+            /^(Executable .* is unavailable\.|Detected .*\. Install @agentclientprotocol\/)/.test(
+              row.reason,
+            )
+              ? { ...row, reason: undefined }
+              : row,
+          ),
+        )
       })
       .catch((e) => {
-        if (active) setCatalogError(String(e))
+        if (active) setCatalogError(errorMessage(e))
       })
     return () => {
       active = false
     }
-  }, [open])
+  }, [open, catalog, catalogError])
   useEffect(() => {
     let active = true
     setChoices(undefined)
     setError('')
-    if (open && available)
+    if (open && available) {
+      const refresh = refreshDriver.current === driver
+      refreshDriver.current = undefined
       void vela
-        .driverModels(driver, sessionId)
+        .driverModels(driver, sessionId, refresh)
         .then((rows) => {
           if (active) setChoices(rows)
         })
         .catch((e) => {
-          if (active) setError(String(e))
+          if (active) setError(errorMessage(e))
         })
+    }
     return () => {
       active = false
     }
@@ -100,12 +155,12 @@ export function EnginePicker({
       await onChange(next)
       popover.current?.hidePopover()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
       setSaving(false)
     }
   }
-  const name = engines.find((e) => e.value === current)?.label ?? current
+  const name = nameOf(current)
   const settings = useStore().settings
   const model = (choice: EngineChoice, engine: string) =>
     choice.model ?? (engine === 'vela' ? settings?.model : undefined)
@@ -161,47 +216,59 @@ export function EnginePicker({
           const shown = e.newState === 'open'
           setOpen(shown)
           if (shown) {
+            drafts.current.clear()
             setDraft(value)
-            setError('')
-            setCatalog(undefined)
+            reload()
           }
         }}
       >
-        <MacSegmented
-          label="Engine"
-          value={driver}
-          options={engines.map((e) => ({
-            ...e,
-            disabled: !catalog || Boolean(reason(e.value)),
-            title: reason(e.value),
-          }))}
-          onChange={(driver) => {
-            setDraft({ driver })
-            setChoices(undefined)
-          }}
-          disabled={saving}
-        />
+        {catalog && visible.length > 1 && (
+          <MacSegmented
+            label="Engine"
+            value={driver}
+            options={visible.map((e) => ({
+              ...e,
+              disabled:
+                !installed(e.value) || Boolean(docker && e.value !== 'vela'),
+            }))}
+            onChange={(next) => {
+              drafts.current.set(driver, draft)
+              setDraft(drafts.current.get(next) ?? { driver: next })
+              setChoices(undefined)
+              setError('')
+            }}
+            disabled={saving}
+          />
+        )}
         {inheritLabel && (
           <button
             className={styles.option}
             type="button"
-            disabled={saving}
+            disabled={saving || Boolean(docker && inheritDriver !== 'vela')}
             onClick={() => void choose({})}
           >
             {inheritLabel}
           </button>
         )}
+        {issues.length > 0 && (
+          <div className={styles.issues}>
+            {issues.map((issue) => (
+              <p role="alert" key={issue}>
+                {issue}
+              </p>
+            ))}
+          </div>
+        )}
         {catalogError || error ? (
           <p role="alert">{catalogError || error}</p>
         ) : !catalog || (available && !choices) ? (
           <p role="status">Loading choices…</p>
-        ) : reason(driver) ? (
-          <p>{reason(driver)}</p>
         ) : null}
         {choices && (
           <>
             <div className={styles.heading}>Model</div>
-            <fieldset className={styles.list} aria-label="Model">
+            {/* biome-ignore lint/a11y/useSemanticElements: Electron clips the last model when a fieldset shrinks in a flex column. */}
+            <div className={styles.list} role="group" aria-label="Model">
               {[
                 ...(!handoffLabel || handoff
                   ? [{ id: '', name: 'Engine default' }]
@@ -227,7 +294,7 @@ export function EnginePicker({
                   {(draft.model ?? '') === m.id && <Check size={13} />}
                 </button>
               ))}
-            </fieldset>
+            </div>
             <ThinkingSlider
               key={JSON.stringify([driver, draft.model])}
               levels={levels}
@@ -240,10 +307,22 @@ export function EnginePicker({
           </>
         )}
         <footer>
+          {(catalogError || error || (!restricted && issues.length > 0)) && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={saving}
+              onClick={() => reload(true)}
+            >
+              Retry
+            </Button>
+          )}
           <Button
             size="sm"
             type="button"
-            disabled={disabled || saving || !available || !choices}
+            disabled={
+              disabled || saving || !available || !choices || missingModel
+            }
             onClick={() => void choose({ ...draft, driver })}
           >
             {handoff || 'Apply'}

@@ -14,6 +14,10 @@ import type {
   SettingsState,
 } from '../src/shared/bridge.ts'
 import type { SessionBranchInfo } from '../src/shared/session-branching.ts'
+import {
+  checkPickerLayout,
+  pickerLayoutFixture,
+} from './engine-picker-layout.ts'
 
 let scratch: string
 let app: ElectronApplication
@@ -743,3 +747,22 @@ test('workspace drafts survive navigation, root edits stay reachable, and deleti
   )
   await verifyWorkspaceDrafts(page, initialSettings, openRenderer)
 }, 30000)
+
+test('the picker refreshes local agents and preserves the draft through failed probes and removal', async () => {
+  const { verifyEnginePickerRefresh } = await import(
+    './engine-picker-renderer.ts'
+  )
+  await verifyEnginePickerRefresh(page, initialSettings, openRenderer)
+}, 30_000)
+
+test('the engine picker keeps Apply visible above a scrolling model list at minimum size', async () => {
+  const script = await page.addInitScript(pickerLayoutFixture, initialSettings)
+  try {
+    await page.setViewportSize({ width: 800, height: 600 })
+    await openRenderer()
+    await checkPickerLayout(page)
+  } finally {
+    await script.dispose()
+    await page.setViewportSize({ width: 1280, height: 800 })
+  }
+}, 20_000)
