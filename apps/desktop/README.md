@@ -2,7 +2,7 @@
 
 Electron desktop app hosting the Vela UI over the single-writer daemon (`connectRuntime()` + `daemon.mjs`).
 
-Packaged macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-the-cli-from-desktop). Choose **Settings → General → Command line** to install or remove its optional launcher.
+Released macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-the-cli-from-desktop). Choose **Settings → General → Command line** to install or remove its optional launcher.
 
 Open Inspector (⌘I on macOS, Ctrl+I on Linux) and select **Changes** to review a local Git session. Managed worktrees also offer **Branch changes**, including commits since the merge base. Click a checkout badge to open Changes directly. In a project’s Threads drawer, the badge opens that thread in Full view alongside its diff.
 
@@ -13,6 +13,10 @@ bun run desktop:check
 bun run desktop:verify
 bun run desktop:package
 ```
+
+Development, `bun run desktop:preview` and double-clicking a locally packaged app all select [Vela Dev](../../docs/cli.md#development-and-verification). The release job sets `VELA_DESKTOP_RELEASE=1` for Forge packaging. Forge start ignores it. Development packages have a separate macOS bundle ID and cannot install a launcher over the released CLI.
+
+For a focused macOS isolation check, build the local package and run `bun apps/desktop/scripts/verify-isolation.ts apps/desktop/out/Vela-darwin-arm64/Vela.app /path/to/unpacked/npm/package`. Use a trusted unpacked 0.12.x Vela release. The script copies its code into a temporary fixture, uses the checkout's dependencies and runs a faux background job alongside Dev and two Test apps. It also checks linked worktrees, rebuilds, reconnect and schema upgrades. Verification passes `VELA_TEST_ROOT` to its child processes with a disposable HOME and `VELA_DIR` inside the root. Keep that variable local to the test process.
 
 ### Workspace history
 

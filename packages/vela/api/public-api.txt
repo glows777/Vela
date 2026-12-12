@@ -424,6 +424,8 @@
   interface DaemonHello
     agentDir: string
     appVersion: string
+    build?: string | undefined
+    environment?: string | undefined
     instanceId?: string | undefined
     pid: number
     protocolVersion: number
@@ -448,7 +450,9 @@
   interface DaemonStatus
     agentDir: string
     appVersion?: string | undefined
+    build?: string | undefined
     channels?: ChannelStatusInfo[] | undefined
+    environment?: string | undefined
     logPath?: string | undefined
     pid?: number | undefined
     protocolVersion?: number | undefined

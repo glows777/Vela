@@ -34,6 +34,7 @@ export function setupUpdates(options: {
   agentDir?: string
 }) {
   const info = getAppInfo()
+  const release = info.name === 'Vela'
   const dir = app.getPath('userData')
   const scope = createHash('sha256')
     .update(JSON.stringify([process.execPath, process.env.VELA_DIR]))
@@ -44,9 +45,12 @@ export function setupUpdates(options: {
   let state: DesktopUpdate = {
     version: info.version,
     core: info.sdkVersion,
-    automatic: loadPreferences(dir).automaticUpdates !== false,
+    disabled: !release,
+    automatic: release && loadPreferences(dir).automaticUpdates !== false,
     phase: 'idle',
-    message: 'Check for a new Desktop release.',
+    message: release
+      ? 'Check for a new Desktop release.'
+      : `Release updates are disabled for ${info.name}.`,
   }
   let worker: ChildProcess | undefined
   let target: DesktopTarget | null = null
@@ -66,7 +70,7 @@ export function setupUpdates(options: {
     })
   }
   async function check(automatic = false) {
-    if (worker || state.phase === 'checking' || restoring) return
+    if (!release || worker || state.phase === 'checking' || restoring) return
     if (
       !current ||
       current.version !== info.version ||
@@ -246,7 +250,9 @@ export function setupUpdates(options: {
       })
       publish({
         service: status.running
-          ? (status.appVersion ?? 'Unknown version')
+          ? [status.appVersion ?? 'Unknown version', status.build]
+              .filter(Boolean)
+              .join(' · ')
           : 'Not running',
       })
     } catch (error) {
@@ -312,6 +318,7 @@ export function setupUpdates(options: {
         }
       } else if (
         typeof action === 'object' &&
+        release &&
         'automatic' in action &&
         typeof action.automatic === 'boolean'
       ) {
@@ -337,11 +344,12 @@ export function setupUpdates(options: {
     return state
   })
   try {
-    current = app.isPackaged ? currentDesktopInstallation() : undefined
+    current =
+      release && app.isPackaged ? currentDesktopInstallation() : undefined
   } catch (error) {
     fail(error)
   }
-  if (existsSync(pending)) {
+  if (release && existsSync(pending)) {
     try {
       restoring = JSON.parse(readFileSync(pending, 'utf8'))
       if (!options.hostReady)

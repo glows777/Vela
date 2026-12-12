@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path'
 export { verifyDesktopArtifact } from '../../src/main/updates/feed.ts'
 
 const { exe, build } = JSON.parse(readFileSync(process.argv[4], 'utf8'))
+// This fixture emulates an installed release. No network, real package or user profile is used.
+export const selectEnvironment = () => ({ name: 'Vela' })
 export const checkDesktopFeed = async () => build
 export const currentDesktopInstallation = () => resolveDesktopInstallation(exe)
 let staged

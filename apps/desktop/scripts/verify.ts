@@ -26,6 +26,7 @@ import {
 import tokens from '../design/tokens.json'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
 import { runQuitJourney } from './quit-journey.ts'
+import { verificationEnv } from './verification-env.ts'
 import { verifyControls } from './verify-controls.ts'
 import { verifyLarkDiscovery } from './verify-lark-discovery.ts'
 import { seedLarkChat, verifyLarkSettings } from './verify-lark-settings.ts'
@@ -40,6 +41,8 @@ declare global {
   }
 }
 
+// The verification driver also makes SDK calls during cleanup.
+delete process.env.VELA_DAEMON_SOCKET
 const root = resolve(import.meta.dir, '..')
 const evidence =
   process.env.VELA_DESKTOP_EVIDENCE ??
@@ -47,9 +50,8 @@ const evidence =
 const scratch = await realpath(
   await mkdtemp(resolve(tmpdir(), 'vela-desktop-')),
 )
-const home = resolve(process.env.VELA_DESKTOP_HOME ?? resolve(scratch, 'home'))
-const dataParent = resolve(process.env.VELA_DIR ?? scratch)
-await mkdir(dataParent, { recursive: true })
+const home = resolve(scratch, 'home')
+const dataParent = scratch
 const data = await mkdtemp(resolve(dataParent, 'vela-data-'))
 /** First run and the Lark journeys each need a data directory of their own. */
 let firstRunData: string | undefined
@@ -277,7 +279,7 @@ await Bun.write(
 )
 const verifyFixturesFile = resolve(scratch, 'verify-fixtures.json')
 const env = {
-  ...process.env,
+  ...verificationEnv(scratch),
   HOME: home,
   VELA_DIR: data,
   VELA_MODEL: `faux:${scenario}`,
@@ -2710,7 +2712,9 @@ async function stopScratchDaemon(agentDir: string) {
   }).stdout
   const pids = listing
     .split('\n')
-    .filter((line) => line.includes(`daemon.mjs --agent-dir ${agentDir}`))
+    .filter((line) =>
+      line.trimEnd().endsWith(`daemon.mjs --agent-dir ${agentDir}`),
+    )
     .map((line) => Number(line.trim().split(/\s+/)[0]))
     .filter((pid) => Number.isFinite(pid))
   await stopDaemon({ agentDir, timeoutMs: 5_000 }).catch(() => {})
@@ -4238,7 +4242,7 @@ async function firstRunJourney() {
       {
         cwd: project,
         env: {
-          ...(process.env as Record<string, string>),
+          ...verificationEnv(scratch),
           HOME: home,
           VELA_DIR: dir,
           VELA_MODEL: '',
@@ -5892,6 +5896,7 @@ async function packaged(appPath: string) {
     await page.waitForLoadState('networkidle')
     await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await rendererSafety(page)
+    assert.equal(await app.evaluate(({ app }) => app.getName()), 'Vela Test')
     const settings = await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]!
       return { minimum: window.getMinimumSize() }

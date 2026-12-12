@@ -21,6 +21,8 @@ declare const __VELA_SDK_VERSION__: string | undefined
 export interface DaemonHello {
   protocolVersion: number
   appVersion: string
+  environment?: string
+  build?: string
   pid: number
   instanceId?: string
   agentDir: string
@@ -36,6 +38,8 @@ export interface DaemonStatus {
   pid?: number
   protocolVersion?: number
   appVersion?: string
+  environment?: string
+  build?: string
   startedAt?: string
   uptimeMs?: number
   channels?: ChannelStatusInfo[]

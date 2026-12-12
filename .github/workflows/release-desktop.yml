@@ -22,6 +22,8 @@ env:
 
 jobs:
   package:
+    env:
+      VELA_DESKTOP_RELEASE: '1'
     environment: desktop-release
     strategy:
       fail-fast: false

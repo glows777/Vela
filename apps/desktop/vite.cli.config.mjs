@@ -1,15 +1,12 @@
-import { readFileSync } from 'node:fs'
-import { defineConfig } from 'vite'
-import daemon from './vite.daemon.config.mjs'
+import { withEnvironment } from './build-environment.mjs'
+import { daemon } from './vite.daemon.config.mjs'
 
-const { version } = JSON.parse(
-  readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
-)
+const version = JSON.parse(daemon.define.__VELA_APP_VERSION__)
 const coreVersion = JSON.parse(daemon.define.__VELA_SDK_VERSION__)
 
 // Share the daemon's Node bundle settings and its adjacent WASM and guest assets.
-export default defineConfig({
-  define: { ...daemon.define, __VELA_APP_VERSION__: JSON.stringify(version) },
+export default withEnvironment({
+  define: daemon.define,
   plugins: [
     {
       name: 'desktop-versions',

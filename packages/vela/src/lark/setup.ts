@@ -1,3 +1,4 @@
+import { entryEnvironment } from '../shared/environment.ts'
 import { type LarkTransport, larkChatName, larkTransport } from './transport.ts'
 
 /** Wait for a human to mention this bot in a group on the temporary connection. */
@@ -69,6 +70,10 @@ export async function connectLarkSetup(
   appSecret: string,
   signal?: AbortSignal,
 ) {
+  if (entryEnvironment && entryEnvironment.name !== 'Vela')
+    throw Error(
+      `Real Lark connections are disabled in ${entryEnvironment.name}.`,
+    )
   const response = await fetch(
     'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
     {

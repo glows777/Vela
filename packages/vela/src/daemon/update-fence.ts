@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { canonicalLocalPath } from '../db/trust.ts'
+import { entryEnvironment } from '../shared/environment.ts'
 import { isPidAlive } from './probe.ts'
 
 const receipt = z.object({
@@ -43,7 +44,11 @@ const receipt = z.object({
 export type UpdateReceipt = z.infer<typeof receipt>
 
 function journalPath() {
-  return join(homedir(), '.local', 'state', 'vela', 'updates')
+  const home =
+    entryEnvironment && entryEnvironment.name !== 'Vela'
+      ? entryEnvironment.agentDir
+      : homedir()
+  return join(home, '.local', 'state', 'vela', 'updates')
 }
 
 // One short SQLite transaction serializes competing helpers, cancellation and

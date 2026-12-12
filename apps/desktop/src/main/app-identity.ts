@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
+import { entryEnvironment } from '@glows777/vela/internal/shared/environment'
 import {
   app,
   dialog,
@@ -39,6 +40,7 @@ export function getAppInfo(): AppInfo {
     ? app.getVersion()
     : (buildAppVersion ?? app.getVersion())
   return buildAppInfo({
+    name: entryEnvironment?.name,
     version,
     sdkVersion: buildSdkVersion ?? version,
     versions: process.versions,
@@ -137,6 +139,7 @@ export function configureAppIdentity(options: {
 
   const descriptors = buildApplicationMenuDescriptors(process.platform, {
     isDev: !app.isPackaged,
+    name: info.name,
   })
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(toElectronMenuTemplate(descriptors, handleAction)),

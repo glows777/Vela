@@ -85,6 +85,8 @@ test('oauth producer suffix flows to context hooks and CLI --export reads vela.d
 
   const env = {
     ...process.env,
+    HOME: agentDir.path,
+    VELA_TEST_ROOT: agentDir.path,
     VELA_DIR: agentDir.path,
     OPENAI_API_KEY: '',
     ANTHROPIC_API_KEY: '',

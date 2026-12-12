@@ -10,6 +10,7 @@ import { createLarkChannelAdapter } from '../lark/runtime-adapter.ts'
 import { inboundTasks } from '../lark/runtime-inbound.ts'
 import type { LarkTransport } from '../lark/transport.ts'
 import type { LocalVelaRuntime } from '../runtime-sdk-types.ts'
+import { entryEnvironment } from '../shared/environment.ts'
 import { errorMessage, type VelaLogger } from '../shared/logger.ts'
 import { routineTimezone } from '../shared/routine-time.ts'
 
@@ -494,9 +495,10 @@ export class DaemonLarkHost {
       })
 
     this.lastStartError = undefined
+    const isolated = entryEnvironment && entryEnvironment.name !== 'Vela'
     const adapter = createLarkChannelAdapter({
-      appId,
-      appSecret,
+      appId: isolated ? '' : appId,
+      appSecret: isolated ? '' : appSecret,
       owners,
       chats,
       logger,

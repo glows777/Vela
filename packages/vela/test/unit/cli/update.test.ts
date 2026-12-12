@@ -47,6 +47,7 @@ test('check and source instructions work with an unreachable daemon and no agent
           PATH: process.env.PATH,
           HOME: home.path,
           VELA_DIR: agent,
+          VELA_TEST_ROOT: home.path,
           VELA_DAEMON_SOCKET: join(home.path, 'missing.sock'),
         },
         stdout: 'pipe',

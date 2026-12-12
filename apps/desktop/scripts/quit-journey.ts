@@ -17,6 +17,7 @@
  * The development binary needs `.vite/build/` from a prior `electron-forge start`; `verify.ts`
  * calls this once that build exists, and `bun run --cwd apps/desktop verify:quit` runs it alone.
  */
+
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
@@ -25,6 +26,7 @@ import { resolve } from 'node:path'
 import { getDaemonStatus, stopDaemon } from '@glows777/vela'
 import electronPath from 'electron'
 import { type Browser, chromium, type Page } from 'playwright'
+import { verificationEnv } from './verification-env.ts'
 
 const TRACE = 'Desktop shutdown: '
 
@@ -60,7 +62,9 @@ function daemonPids(agentDir: string): number[] {
   }).stdout
   return listing
     .split('\n')
-    .filter((line) => line.includes(`daemon.mjs --agent-dir ${agentDir}`))
+    .filter((line) =>
+      line.trimEnd().endsWith(`daemon.mjs --agent-dir ${agentDir}`),
+    )
     .map((line) => Number(line.trim().split(/\s+/)[0]))
     .filter((pid) => Number.isFinite(pid))
 }
@@ -151,7 +155,7 @@ export async function runQuitJourney(
       }),
     )
     const env: Record<string, string> = {
-      ...(process.env as Record<string, string>),
+      ...verificationEnv(scratch),
       HOME: home,
       VELA_DIR: data,
       VELA_MODEL: `faux:${scenario}`,
@@ -387,7 +391,7 @@ export async function runQuitJourney(
   }
 
   const daemonRunning = async (data: string) =>
-    (await getDaemonStatus({ agentDir: data, hostEnv: process.env })).running
+    (await getDaemonStatus({ agentDir: data, hostEnv: {} })).running
 
   const forget = async (data: string, profile: string) => {
     await stopCheckDaemon(data)
@@ -452,7 +456,7 @@ export async function runQuitJourney(
     const pids = daemonPids(agentDir)
     await stopDaemon({
       agentDir,
-      hostEnv: process.env,
+      hostEnv: {},
       timeoutMs: 5_000,
     }).catch(() => {})
     for (const pid of pids) {
@@ -486,7 +490,9 @@ export async function runQuitJourney(
     // Electron's. The journey runs one instance at a time, and a misaddressed event would
     // fail the exit assertion below rather than pass silently.
     const bundleId = options.executablePath
-      ? 'dev.vela.desktop'
+      ? process.env.VELA_DESKTOP_RELEASE === '1'
+        ? 'dev.vela.desktop'
+        : 'dev.vela.desktop.dev'
       : 'com.github.Electron'
 
     // 1-3. The ways the OS or a reader asks the app to quit, with nothing to confirm.
@@ -684,6 +690,8 @@ async function firstWindow(browser: Browser): Promise<Page> {
 
 /** Standalone entry: `bun scripts/verify-quit.ts [--packaged <app-executable>]`. */
 if (import.meta.main) {
+  // The verification driver also makes SDK calls during cleanup.
+  delete process.env.VELA_DAEMON_SOCKET
   const root = resolve(import.meta.dir, '..')
   const packagedAt = process.argv.indexOf('--packaged')
   const executablePath =

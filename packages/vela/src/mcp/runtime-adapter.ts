@@ -5,6 +5,7 @@ import type {
   RuntimeMcpAdapter,
   RuntimeMcpLease,
 } from '../driver/runtime-adapter.ts'
+import { isReleaseProject } from '../shared/environment.ts'
 import {
   loadMcpServers,
   type McpServerEntry,
@@ -72,7 +73,7 @@ export function createRuntimeMcpAdapter(
       const loaded = loadMcpServers({
         agentDir,
         projectDir: join(cwd, '.vela'),
-        trusted: isLocal && trusted,
+        trusted: isLocal && trusted && !isReleaseProject(cwd),
         allowedServers: isLocal ? undefined : new Set(allowedServers),
         env: mergedEnv,
         skipUserConfig: options.skipUserConfig,

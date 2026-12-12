@@ -16,6 +16,7 @@ import { resolveMemoryDirs } from '../runtime/memory/index.ts'
 import { projectWorkspace } from '../runtime/project-workspace.ts'
 import type { MaterializedSkillLocation } from '../runtime/skill-materializer.ts'
 import { checkoutAdmin } from '../runtime/worktrees/identity.ts'
+import { isReleaseProject } from '../shared/environment.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
 import { readLocalSystemFile } from './config/runtime-resources.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
@@ -208,7 +209,7 @@ export async function loadTrustedRuntimeResources(options: {
     }
   }
 
-  if (!trusted) {
+  if (!trusted || (isLocal && isReleaseProject(targetCwd))) {
     if (
       options.loadUntrustedContextFiles &&
       options.hostContextFiles === undefined &&

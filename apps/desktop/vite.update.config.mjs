@@ -1,8 +1,8 @@
-import { defineConfig } from 'vite'
-import main from './vite.main.config.mjs'
+import { withEnvironment } from './build-environment.mjs'
+import { main } from './vite.main.config.mjs'
 
 // The outliving Node entry must carry the same release trust anchor as Desktop.
-export default defineConfig({
+export default withEnvironment({
   define: main.define,
   resolve: main.resolve,
   build: {

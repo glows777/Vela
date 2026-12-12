@@ -9,7 +9,11 @@ import type {
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { cliRecoveryReaders, daemonInstances } from './cli-recovery.ts'
 import { servicePaths } from './installation-launch.ts'
-import { type DaemonCommandOverride, ensureDaemonRunning } from './launcher.ts'
+import {
+  type DaemonCommandOverride,
+  ensureDaemonRunning,
+  verifyDevBuild,
+} from './launcher.ts'
 import { assertSocketOwnership } from './paths.ts'
 import {
   probeReachableDaemon,
@@ -109,6 +113,7 @@ export async function connectRuntime(
     ])
     verifyDaemonIdentity(hello, paths.agentDir, endpoint.socketPath)
     verifyDaemonVersion(hello, options)
+    verifyDevBuild(hello)
     daemonInstances.set(runtime, hello.instanceId)
     return runtime
   } catch (error) {

@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { startDaemonServer } from '@glows777/vela'
+import { resolveDaemonPaths } from '@glows777/vela/internal/daemon/paths'
+import { selectEnvironment } from '@glows777/vela/internal/shared/environment'
 import {
   settingsTransport,
   verifySettingsCredentials,
@@ -90,10 +92,13 @@ function resolveDaemonDocs() {
 }
 
 async function main(): Promise<void> {
+  const args = parseCliArgs(process.argv.slice(2))
+  const { agentDir } = selectEnvironment(process.env, args.agentDir)
+  const { socketPath } = args
+  resolveDaemonPaths(agentDir, socketPath, process.env)
   delete process.env.ELECTRON_RUN_AS_NODE
   const hostEnv: Record<string, string | undefined> = { ...process.env }
   delete hostEnv.ELECTRON_RUN_AS_NODE
-  const { agentDir, socketPath } = parseCliArgs(process.argv.slice(2))
   const defaultModel = await resolveDefaultModel()
   const docs = resolveDaemonDocs()
   const fakeMode = process.env.VELA_DESKTOP_LARK === 'fake'

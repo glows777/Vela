@@ -1,5 +1,12 @@
+import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveDaemonPaths } from '@glows777/vela/internal/daemon/paths'
+import {
+  assertPrivateFile,
+  isolatedPath,
+  selectEnvironment,
+} from '@glows777/vela/internal/shared/environment'
 import {
   app,
   BrowserWindow,
@@ -25,6 +32,24 @@ import {
   resolveTheme,
   windowMaterialOptions,
 } from './window-material.ts'
+
+const environment = selectEnvironment(process.env)
+resolveDaemonPaths(environment.agentDir, undefined, process.env)
+if (environment.name !== 'Vela') {
+  const { root, agentDir, name } = environment
+  const profile = isolatedPath(
+    root,
+    app.commandLine.getSwitchValue('user-data-dir') ||
+      path.join(agentDir, 'electron'),
+  )
+  assertPrivateFile(path.join(profile, 'desktop-preferences.json'))
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  app.setName(name)
+  app.setPath('userData', profile)
+  app.setPath('sessionData', profile)
+  app.setPath('crashDumps', path.join(profile, 'Crashpad'))
+  app.setAppLogsPath(path.join(profile, 'logs'))
+}
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -57,7 +82,7 @@ const createWindow = (
     screen.getAllDisplays().map((display) => display.workArea),
   )
   const window = new BrowserWindow({
-    title: 'Vela',
+    title: environment.name,
     ...bounds,
     minWidth: MIN_WINDOW_WIDTH,
     minHeight: MIN_WINDOW_HEIGHT,
@@ -78,6 +103,8 @@ const createWindow = (
     },
   })
 
+  if (environment.name !== 'Vela')
+    window.on('page-title-updated', (event) => event.preventDefault())
   let shown = false
   const reveal = () => {
     if (shown || window.isDestroyed()) return
@@ -175,9 +202,7 @@ const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
   return createWindow(hostError, hostController?.initialTheme())
 }
 
-const primary =
-  !app.isPackaged ||
-  app.requestSingleInstanceLock({ executable: process.execPath })
+const primary = app.requestSingleInstanceLock({ executable: process.execPath })
 async function startDesktop() {
   let hostError = false
   try {
@@ -187,6 +212,17 @@ async function startDesktop() {
   } catch (error) {
     hostError = true
     console.error('Vela startup failed:', error)
+    if (
+      environment.name === 'Vela Dev' &&
+      error instanceof Error &&
+      error.message.startsWith('Vela Dev build ')
+    ) {
+      void dialog.showMessageBox({
+        type: 'warning',
+        message: 'Vela Dev is still working',
+        detail: error.message,
+      })
+    }
   }
   session.defaultSession.setPermissionRequestHandler(
     (_contents, _permission, respond) => respond(false),

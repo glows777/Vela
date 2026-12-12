@@ -17,7 +17,7 @@ An unknown option or a bad value prints the usage line and exits with code 2. Re
 
 ## Run the CLI from Desktop
 
-Packaged Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same background service and history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
+Released Vela Desktop includes the full CLI on macOS and Linux. No separate Node, Bun or Vela installation is required. The CLI and Desktop share the same background service and history when they use the same `VELA_DIR` (default `~/.vela`). A launcher uses the app's bundled Core version, shown by `vela --version`. The Desktop version can differ.
 
 1. Move Vela.app to a permanent, writable Applications folder or extract the complete Linux archive to a writable folder you intend to keep. Reopen Vela there.
 2. Open **Settings → General → Command line**. Check `command -v vela` in your terminal as well. Desktop can see a different PATH from your shell.
@@ -82,6 +82,20 @@ The interactive terminal checks for updates in the background and caches the tar
 ## GitHub setup
 
 `vela setup github owner/repo --url https://public-origin` configures user-level webhook settings and creates or updates repository hooks through the active account in GitHub CLI 2.57 or newer. Several repository arguments are supported. Missing arguments are prompted only in a terminal; non-interactive missing input exits 2. Setup runs without starting a model, extensions or channels. Success and cancellation exit 0; local configuration or remote API failures exit 1. Missing/unauthed `gh` saves local settings, prints manual values (including the secret), and exits 1. See [GitHub webhook setup](channels.md#github-webhook-setup) for secret storage, permissions, retries and verification.
+
+## Development and verification
+
+| Entry | Data and background service |
+| --- | --- |
+| Vela | Released Desktop, its CLI and independently installed CLIs share `~/.vela` or the selected custom directory. Running one from a checkout leaves that choice unchanged. |
+| Vela Dev | `bun run start`, checkout `dist`, Desktop development, preview and local packages use `~/.vela-dev/<checkout-id>`. The ID hashes the physical checkout path. Branch changes and symlink aliases keep it stable. Moving a checkout or creating another worktree gives it a new directory. A local app keeps the ID of the checkout that built it. |
+| Vela Test | Verification scripts create a fresh temporary root and HOME per run. The app, its CLI and service share that root across a restart. The driver removes its own fixtures on exit. |
+
+Use `bun run start daemon status` in each checkout and `vela daemon status` for the installed command. Compare the directory, service build, PID and socket. Desktop shows the directory and running build in Settings → About. To restart Dev after its work finishes, use `bun run start daemon stop` and `bun run start daemon start` in the same checkout.
+
+Run `bun run build` to refresh checkout dist. Rebuild a local Desktop package with `bun run desktop:package`. On the next start a changed Dev build requests an idle restart. If work is active the new client reports the reason and leaves the old service running. Retry after the work finishes. Reopen older clients if they report a changed build. Matching clients reuse the same service in either launch order.
+
+Clear conflicting `VELA_DIR`, `--agent-dir`, `VELA_DAEMON_SOCKET` and Desktop preference or profile overrides before retrying. Keep configuration, `auth.json` and database files private to their directory. A `.vela-environment` marker records the environment of a custom or isolated service directory. If it conflicts, use the original entry or a fresh directory. Dev and Test disable release updates, real Lark connections and the webhook listener. Test journeys can supply fake transports.
 
 ## Run modes
 

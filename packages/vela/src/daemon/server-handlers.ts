@@ -79,6 +79,8 @@ export function createDaemonHandlers(deps: {
         pid: hello.pid,
         protocolVersion: hello.protocolVersion,
         appVersion: hello.appVersion,
+        environment: hello.environment,
+        build: hello.build,
         startedAt: hello.startedAt,
         uptimeMs: Math.max(0, Date.now() - startedAtMs),
         channels: await runtime.channels.list(),

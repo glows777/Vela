@@ -139,6 +139,7 @@ for (const mode of ['text', 'json']) {
           PATH: process.env.PATH,
           TMPDIR: process.env.TMPDIR,
           HOME: join(cwd, 'home'),
+          VELA_TEST_ROOT: cwd,
           VELA_DIR: join(cwd, 'agent'),
           VELA_MODEL: `faux:${join(cwd, 'scenario.json')}`,
         },

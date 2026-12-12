@@ -10,6 +10,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { entryEnvironment } from '../shared/environment.ts'
 import { migrateMessageSearch } from './message-search-index.ts'
 import type { MigrationDatabase } from './migration-database.ts'
 import { INITIAL_SCHEMA_SQL, SCHEMA_VERSION } from './schema.ts'
@@ -113,7 +114,9 @@ function backUpBeforeMigration(path: string, version: number): void {
   if (
     existsSync(releaseDb) &&
     realpathSync(path) === realpathSync(releaseDb) &&
-    existsSync(new URL('../../src/db/migrations.ts', import.meta.url))
+    (entryEnvironment
+      ? entryEnvironment.name !== 'Vela'
+      : existsSync(new URL('../../src/db/migrations.ts', import.meta.url)))
   ) {
     throw new Error(
       `This Vela source checkout would migrate the default database "${path}" from schema ${version} to ${SCHEMA_VERSION}. Older releases may no longer open it. Set VELA_DIR to a separate development directory or use a compatible published CLI to upgrade this database.`,

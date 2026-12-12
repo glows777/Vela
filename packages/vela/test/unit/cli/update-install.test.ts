@@ -33,6 +33,15 @@ function archive(home: string, version: string) {
   }
   write('package.json', JSON.stringify(manifest))
   const transpiler = new Bun.Transpiler({ loader: 'ts', target: 'node' })
+  write(
+    'dist/shared/environment.js',
+    transpiler.transformSync(
+      readFileSync(
+        join(import.meta.dir, '../../../src/shared/environment.ts'),
+        'utf8',
+      ),
+    ),
+  )
   for (const file of [
     'error',
     'update',

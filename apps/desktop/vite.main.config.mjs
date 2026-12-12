@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { withEnvironment } from './build-environment.mjs'
 
 const require = createRequire(import.meta.url)
 const desktopDir = dirname(fileURLToPath(import.meta.url))
@@ -17,7 +17,7 @@ const photonWasm = join(
   'photon_rs_bg.wasm',
 )
 
-export default defineConfig({
+export const main = {
   resolve: {
     alias: {
       '@glows777/vela/internal/desktop-installation': join(
@@ -66,4 +66,5 @@ export default defineConfig({
       },
     },
   },
-})
+}
+export default withEnvironment(main)

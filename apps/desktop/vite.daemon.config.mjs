@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { withEnvironment } from './build-environment.mjs'
 
 const require = createRequire(import.meta.url)
 const velaPackageJson = join(
@@ -21,9 +21,19 @@ const dockerGuest = join(
   'guest.cjs',
 )
 
-export default defineConfig({
+export const daemon = {
+  resolve: {
+    alias: {
+      '@glows777/vela/internal': join(dirname(velaPackageJson), 'dist'),
+    },
+  },
   define: {
     __VELA_SDK_VERSION__: JSON.stringify(velaSdkVersion),
+    __VELA_APP_VERSION__: JSON.stringify(
+      JSON.parse(
+        readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+      ).version,
+    ),
   },
   plugins: [
     {
@@ -91,4 +101,5 @@ export default defineConfig({
       },
     },
   },
-})
+}
+export default withEnvironment(daemon)
