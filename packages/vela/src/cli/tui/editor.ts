@@ -107,7 +107,8 @@ export class VelaEditor extends Editor {
 
   pauseSubmission(offline: boolean, text = this.getText()): void {
     this.disableSubmit =
-      offline && !['/reconnect', '/quit', '/exit'].includes(text.trim())
+      offline &&
+      !['/reconnect', '/update', '/quit', '/exit'].includes(text.trim())
   }
 
   override handleInput(data: string): void {

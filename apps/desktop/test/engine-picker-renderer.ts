@@ -12,6 +12,7 @@ export async function verifyEnginePickerRefresh(
     const probes: boolean[] = []
     Object.assign(window, { probes })
     window.vela = {
+      ...window.vela,
       settings: async () => settings,
       channels: async () => [],
       projects: async () => [],

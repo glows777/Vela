@@ -311,6 +311,12 @@ export function ProjectSettingsDialog({
             >
               <motion.div
                 className={styles.dialog}
+                data-update-blocked={
+                  activeTabDirty ||
+                  instructionsSaving ||
+                  generalPending ||
+                  (Boolean(localProject) && nameInput.trim() !== currentTitle)
+                }
                 aria-label={`${displayTitle} · Project Settings`}
                 initial={
                   reduced ? { opacity: 0 } : { opacity: 0, scale: 0.965 }

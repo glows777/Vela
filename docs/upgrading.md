@@ -5,6 +5,17 @@
 An explicit update waits for the services managed by that installation, including services using other data directories. You can cancel while waiting. A timeout defers the update without terminating a job. During the handoff a new request may ask you to reconnect and retry. Vela preserves accepted input, pending approvals and schedules in each directory's database. Events that have not reached Vela depend on the channel's delivery guarantees.
 
 The one-shot updater records progress in `~/.local/state/vela/updates/operations.db`. If the updater exits unexpectedly, check the installed version and the running services separately. Recovery checks the installed release before restarting services. If the release or database compatibility is uncertain, follow the reported repair guidance. Automatic rollback only changes installation files and never restores a database snapshot.
+## Updating Desktop
+
+Use **Vela → Check for Updates…** on macOS, **Help → Check for Updates…** on Linux, or **Settings → About**. The bundled `vela update` opens the same confirmation. Its `vela update --check` prints the available Desktop version without opening the window or starting a service. An independently installed CLI has its own update path.
+
+Desktop checks its release channel at startup when online and caches the result for a day. Turn off **Automatically check for updates** in About to use manual checks only. Select the quiet sidebar notice to review the target, release notes, bundled Core and running service. **Update and restart when idle** confirms once. Vela verifies the signed download and waits for services owned by this installation to finish active work. Close the window to keep waiting or choose **Cancel update** before the switch begins.
+
+Save open editors before the switch. Vela checks again after the idle wait, before stopping any services. During the restart Vela temporarily saves session selection in a private file in Desktop user data. It encrypts unsent messages, attachment drafts and approval replies using the operating system’s secure storage. If that storage is unavailable, unlock it or save your drafts elsewhere and clear them before retrying. It removes that file after the new window connects. Update restarts skip the ordinary stop-on-quit preference. The service version can differ from bundled Core when another installation manages it.
+
+For the first upgrade from a version without this feature, install the signed macOS DMG or extract the Linux archive. Keep a dedicated, user-owned `Vela.app` or `Vela-linux-x64` in a writable folder. An app running off the mounted DMG, a renamed Linux directory or a system-managed installation may require manual replacement. Keep other files outside the application directory.
+
+If verification fails, check connectivity and use **Retry**. If the new window does not open, launch Vela manually and check About and `vela daemon status`. A successful file installation can still leave a service needing attention. An interrupted directory swap may leave the old application in a hidden `.vela-update-*/previous` beside its installation. Keep those files until you verify the active build and service. Follow the database recovery guidance below before considering an older build.
 
 ## Database backups and recovery
 
@@ -13,6 +24,16 @@ Before a writable open migrates an existing database, Vela saves a consistent SQ
 When running from source, use a separate directory such as `VELA_DIR=~/.vela-dev bun run start`. Source startup stops if it would upgrade an existing database in the default `~/.vela` directory.
 
 If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop the daemon and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
+
+## Updating an existing installation
+
+Check `vela --help` first. Older CLIs can send `update` as a prompt. For the first transition, let active work finish, stop affected services through their owner and use the original installer. For a global npm install use `npm install -g @glows777/vela@latest`. For a Bun global use `bun add -g @glows777/vela@latest`. Older Desktop builds require the updated application package. Check `command -v vela` and `vela --version` before restarting services.
+
+Once the [update commands](cli.md#updating-vela) are available, choose the entry you want to upgrade. The bundled CLI updates Desktop and its bundled Core together. Independent global installs stay separate. If the command selected by `PATH` points elsewhere, put the intended installation's `bin` directory first and retry. A project dependency stays under its project's package manager. Run temporary commands again with the desired version. For a pnpm global use `pnpm add -g @glows777/vela@latest` with its original prefix. Rebuild source checkouts and use the external manager for externally supervised services.
+
+On macOS and Linux the standalone updater checks the registry's stable release, pins its version and SHA-512 integrity, and prepares both the target and the previous release before service handoff. The registry must serve both versions. npm uses the verified archive and original prefix. Bun uses an exact registry dependency and checks its text lockfile against the verified digest. Both managers run with lifecycle scripts disabled. Keep the registry reachable until installation finishes.
+
+The shared coordinator waits for affected services to become idle. Only previously running services should restart. Check the installed version and the service switch result separately. If a switch fails, follow the reported recovery instructions before retrying. Never replace a newer database with an older snapshot merely to match the CLI.
 
 ## Upgrading a shared daemon
 

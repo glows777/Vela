@@ -1,12 +1,20 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, nativeTheme, screen, session } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeTheme,
+  screen,
+  session,
+} from 'electron'
 import { EVENT, type ThemePreference } from '../shared/bridge.ts'
 import { configureAppIdentity, resolveAppIconPath } from './app-identity.ts'
 import { installDefaultContextMenu } from './context-menu.ts'
 import { type DesktopHostController, startHost } from './host.ts'
 import { loadPreferences, savePreferences } from './preferences.ts'
 import { createShutdownController } from './shutdown.ts'
+import { setupUpdates } from './updates/controller.ts'
 import {
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
@@ -20,6 +28,8 @@ import {
 
 const mainDir = path.dirname(fileURLToPath(import.meta.url))
 
+let updates: ReturnType<typeof setupUpdates> | undefined
+let switching = false
 let hostController: DesktopHostController | undefined
 /** The pre-listen trace is what the verification scripts read; keep the wording stable. */
 const trace = (message: string) => {
@@ -107,7 +117,11 @@ const createWindow = (
   window.on('resize', scheduleBoundsSave)
   window.on('move', scheduleBoundsSave)
   window.on('close', (event) => {
-    if (isMac && shutdown.phase !== 'allowed') {
+    if (
+      (isMac || updates?.active) &&
+      !switching &&
+      shutdown.phase !== 'allowed'
+    ) {
       event.preventDefault()
       window.hide()
     }
@@ -161,7 +175,10 @@ const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
   return createWindow(hostError, hostController?.initialTheme())
 }
 
-void app.whenReady().then(async () => {
+const primary =
+  !app.isPackaged ||
+  app.requestSingleInstanceLock({ executable: process.execPath })
+async function startDesktop() {
   let hostError = false
   try {
     hostController = await startHost({
@@ -183,8 +200,19 @@ void app.whenReady().then(async () => {
       window.webContents.send(EVENT, { type: 'system_theme_changed' })
     }
   })
+  updates = setupUpdates({
+    show: () => showOrCreateMainWindow(hostError),
+    hostReady: !hostError,
+    agentDir: hostController?.agentDir,
+    async quit() {
+      await hostController?.dispose()
+      switching = true
+      setImmediate(() => app.quit())
+    },
+  })
   createWindow(hostError, hostController?.initialTheme())
   configureAppIdentity({
+    onCheckUpdates: () => updates?.request(),
     mainDir,
     onOpenSettings: (section) => {
       const win = showOrCreateMainWindow(hostError)
@@ -203,11 +231,39 @@ void app.whenReady().then(async () => {
   app.on('activate', () => {
     showOrCreateMainWindow(hostError)
   })
-})
+}
+
+if (!primary) app.quit()
+else void app.whenReady().then(startDesktop)
 
 app.on('window-all-closed', () => {
   trace('Desktop shutdown: window-all-closed')
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', (event) => shutdown.handleBeforeQuit(event))
+app.on('second-instance', (_event, args, _cwd, data) => {
+  if (args.includes('--vela-desktop-update')) {
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !('executable' in data) ||
+      data.executable !== process.execPath
+    ) {
+      dialog.showErrorBox(
+        'Another Vela installation is open',
+        'Quit it before updating the Desktop installation selected in your terminal.',
+      )
+    } else if (updates) updates.request()
+    else process.argv.push('--vela-desktop-update')
+  } else if (updates) showOrCreateMainWindow(!hostController)
+})
+
+app.on('before-quit', (event) => {
+  if (!primary || switching) return
+  if (updates?.active) {
+    event.preventDefault()
+    for (const window of BrowserWindow.getAllWindows()) window.hide()
+    return
+  }
+  shutdown.handleBeforeQuit(event)
+})

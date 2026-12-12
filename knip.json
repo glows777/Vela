@@ -27,6 +27,7 @@
         "src/extension-api.ts!",
         "src/testing/index.ts!",
         "src/cli/main.ts!",
+        "src/cli/update-worker.ts!",
         "src/driver/execution/docker-guest.ts!",
         "test/**/*.test.ts"
       ],
@@ -36,6 +37,7 @@
       "entry": [
         "src/main/index.ts",
         "src/main/daemon.ts",
+        "src/main/updates/worker.ts",
         "src/renderer/specimen.tsx",
         "scripts/*.ts",
         "forge.config.cjs",

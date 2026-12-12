@@ -20,6 +20,7 @@ export class RetiredCommandError extends Error {
 }
 
 export interface CliArgs {
+  update?: 'check' | 'install'
   agentDir?: string
   daemon?: DaemonSubcommand
   daemonHelp?: boolean
@@ -76,7 +77,7 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
 
 export const DAEMON_HELP = `vela daemon - manage the local single-writer Vela background daemon
 
@@ -93,6 +94,7 @@ export const HELP = `vela - terminal agent with pi-style extensions
 
 Usage:
   vela [options] [prompt...]
+  vela update [--check]          Review this installation or only check for updates
   vela daemon [start | stop | status | run | transfer --confirm]
   vela setup [lark]
   vela setup github owner/repo [owner/repo...] --url https://origin
@@ -200,7 +202,8 @@ Environment variables:
   VELA_DIR                      User directory (default: ~/.vela)
   VELA_MODEL                    mock: offline demo model; faux:<scenario.json>: replay a recorded scenario
   VELA_RECORD                   Record this run as a faux scenario at the given path
-  VELA_OFFLINE                  1: never download ripgrep / fd
+  VELA_OFFLINE                  1: skip update checks and ripgrep / fd downloads
+  VELA_SKIP_VERSION_CHECK       1: disable automatic update checks
   VELA_DEBUG                    1: debug logging (interactive mode: ~/.vela/debug.log)
 `
 
@@ -235,6 +238,13 @@ export function parseArgs(argv: string[]): CliArgs {
     noContextFiles: false,
     noTools: false,
     excludeTools: [],
+  }
+  if (
+    argv[0] === 'update' &&
+    (argv.length === 1 || (argv.length === 2 && argv[1] === '--check'))
+  ) {
+    args.update = argv.length === 1 ? 'install' : 'check'
+    return args
   }
   if (argv[0] === 'serve') {
     throw new RetiredCommandError(

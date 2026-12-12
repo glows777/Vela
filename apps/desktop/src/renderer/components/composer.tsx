@@ -397,6 +397,7 @@ export function Composer({
           </ul>
         ) : null}
         <textarea
+          data-draft={draftKey}
           ref={field}
           className={styles.text}
           aria-label={label}

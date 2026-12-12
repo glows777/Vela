@@ -96,6 +96,7 @@ export async function verifyWorkspaceDrafts(
         )
         const listeners = new Set<(event: Event) => void>()
         window.vela = {
+          ...window.vela,
           ...host,
           settings: async () => settings,
           channels: async () => [{ name: 'local', description: 'Local' }],

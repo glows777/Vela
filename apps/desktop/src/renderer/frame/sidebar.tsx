@@ -27,6 +27,7 @@ import {
   projectTag,
   sessionProjectId,
 } from '../format.ts'
+import { UpdateNotice } from '../settings/updates.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { vela } from '../vela.ts'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
@@ -612,6 +613,7 @@ export function Sidebar({
           </section>
         </div>
         <div className={styles.footer}>
+          <UpdateNotice className={styles.larkRow} />
           {lark ? (
             <>
               <button

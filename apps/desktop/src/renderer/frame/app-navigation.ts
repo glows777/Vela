@@ -17,7 +17,7 @@ import {
 import type { Snapshot } from '../store-state.ts'
 import { resolveStandaloneTargetCwd } from './workspace-groups.ts'
 
-type View =
+export type View =
   | { name: 'home' }
   | { name: 'quick'; workspaceCwd?: string }
   | { name: 'routines' }
@@ -49,8 +49,9 @@ function initialView(): View {
 export function useAppNavigation(
   setPanel: Dispatch<SetStateAction<Panel>>,
   { sessions, settings }: Snapshot,
+  resume?: View,
 ) {
-  const [view, setView] = useState<View>(initialView)
+  const [view, setView] = useState<View>(resume ?? initialView)
   const [focusSessionId, setFocusSessionId] = useState<string>()
   const destination = useRef(view)
   const memoryNavigationGuard = useRef<(proceed: () => void) => void>(undefined)

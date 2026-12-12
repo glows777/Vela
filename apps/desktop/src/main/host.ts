@@ -95,6 +95,7 @@ const larkChatLink = (chatId: string) =>
 
 export interface DesktopHostController {
   readonly userDataDir: string
+  readonly agentDir: string
   initialTheme(): ThemePreference
   notifyWindowVisibilityChanged(): void
   dispose(): Promise<void>
@@ -781,6 +782,7 @@ export async function startHost(options?: {
     }
 
     return {
+      agentDir: conn.agentDir,
       userDataDir,
       initialTheme: () => loadPreferences(userDataDir).theme,
       notifyWindowVisibilityChanged: () => trayHost?.refreshMenu(),

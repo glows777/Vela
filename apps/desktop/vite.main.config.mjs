@@ -24,10 +24,14 @@ export default defineConfig({
         desktopDir,
         '../../packages/vela/dist/shared/desktop-installation.js',
       ),
+      '@glows777/vela/internal': join(desktopDir, '../../packages/vela/dist'),
     },
   },
   define: {
     __VELA_APP_VERSION__: JSON.stringify(velaDesktopVersion),
+    __VELA_DESKTOP_UPDATE_PUBLIC_KEY__: JSON.stringify(
+      process.env.VELA_DESKTOP_UPDATE_PUBLIC_KEY ?? '',
+    ),
     __VELA_SDK_VERSION__: JSON.stringify(velaSdkVersion),
   },
   plugins: [

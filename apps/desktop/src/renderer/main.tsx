@@ -4,7 +4,9 @@ import '../styles/base.css'
 import styles from './app.module.css'
 import { App } from './app.tsx'
 import { Wordmark } from './frame/wordmark.tsx'
+import { UpdateProvider } from './settings/updates.tsx'
 import { applyStoredTheme, installSystemThemeSync } from './theme.ts'
+import { restoreDrafts } from './update-drafts.ts'
 import { vela } from './vela.ts'
 
 // macOS paints the window material behind the page; styles opt into it with this flag.
@@ -25,12 +27,23 @@ function HostError() {
 
 const root = document.getElementById('root')
 if (!root) throw new Error('Missing renderer root')
-createRoot(root).render(
-  <StrictMode>
-    {new URLSearchParams(location.search).has('hostError') ? (
-      <HostError />
-    ) : (
-      <App />
-    )}
-  </StrictMode>,
-)
+void vela
+  .restoreUpdate()
+  .then((data) => {
+    const resume = data ? restoreDrafts(data) : undefined
+    createRoot(root).render(
+      <StrictMode>
+        <UpdateProvider>
+          {new URLSearchParams(location.search).has('hostError') ? (
+            <HostError />
+          ) : (
+            <App resume={resume} />
+          )}
+        </UpdateProvider>
+      </StrictMode>,
+    )
+  })
+  .catch(() => {
+    root.textContent =
+      'Unable to restore Desktop drafts. Keep your user data and restart Vela.'
+  })

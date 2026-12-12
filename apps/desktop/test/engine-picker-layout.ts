@@ -56,7 +56,7 @@ export function pickerLayoutFixture(settings: SettingsState) {
     },
     onEvent: () => () => {},
   }
-  window.vela = bridge as DesktopBridge
+  window.vela = { ...window.vela, ...bridge }
 }
 
 // Measure before interacting. Playwright would scroll a clipped button into view on click.

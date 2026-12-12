@@ -18,6 +18,7 @@ import {
   checkPickerLayout,
   pickerLayoutFixture,
 } from './engine-picker-layout.ts'
+import { installUpdates, registerUpdateTests } from './renderer-updates.ts'
 
 let scratch: string
 let app: ElectronApplication
@@ -52,6 +53,7 @@ app.whenReady().then(() => {
     ],
   })
   page = await app.firstWindow()
+  await page.addInitScript(installUpdates)
   await page.setViewportSize({ width: 1280, height: 800 })
   page.setDefaultTimeout(5_000)
 }, 60_000)
@@ -155,7 +157,7 @@ test('a long workspace list scrolls without covering sidebar projects', async ()
       }),
       onEvent: () => () => {},
     }
-    window.vela = bridge as DesktopBridge
+    window.vela = { ...window.vela, ...bridge }
   }, initialSettings)
   await openRenderer()
   await script.dispose()
@@ -232,7 +234,7 @@ test('saving a model in Settings updates the engine picker on its next open', as
       },
       onEvent: () => () => {},
     }
-    window.vela = bridge as DesktopBridge
+    window.vela = { ...window.vela, ...bridge }
   }, initialSettings)
   await openRenderer()
   await script.dispose()
@@ -275,6 +277,7 @@ test('saving a model in Settings updates the engine picker on its next open', as
 test('thinking levels follow the draft model and stay staged until Apply', async () => {
   const script = await page.addInitScript((settings) => {
     window.vela = {
+      ...window.vela,
       settings: async () => settings,
       channels: async () => [],
       projects: async () => [],
@@ -485,6 +488,30 @@ async function openBranchFixture(project?: Project) {
       }
       const bridge: Partial<DesktopBridge> = {
         settings: async () => settings,
+        getProjectInstructions: async () => ({
+          path: '/fixture/AGENTS.md',
+          content: '',
+          exists: true,
+          trusted: true,
+          environment: 'local',
+        }),
+        saveProjectInstructions: async (_, content) => ({
+          path: '/fixture/AGENTS.md',
+          content,
+          exists: true,
+          trusted: true,
+          environment: 'local',
+        }),
+        getProjectUsage: async () => ({
+          runs: 0,
+          records: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostUsd: 0,
+          unknownCostRecords: 0,
+        }),
         channels: async () => [{ name: 'local', description: 'Local' }],
         projects: async () => (project ? [project] : []),
         sessions: async () => [
@@ -561,7 +588,7 @@ async function openBranchFixture(project?: Project) {
           }
         },
       }
-      window.vela = bridge as DesktopBridge
+      window.vela = { ...window.vela, ...bridge }
       window.branchFixture = {
         requests,
         change(state) {
@@ -740,6 +767,14 @@ test('resolving waits for pending navigation and reopening keeps the original br
     await threads.getByRole('textbox', { name: 'Edit message' }).count(),
   ).toBe(0)
 }, 20_000)
+
+registerUpdateTests(
+  () => page,
+  () => pathToFileURL(join(scratch, 'index.html')).href,
+  initialSettings,
+  openRenderer,
+  openFixtureThread,
+)
 
 test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
   const { verifyWorkspaceDrafts } = await import(

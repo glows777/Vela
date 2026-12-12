@@ -2,8 +2,18 @@ const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { dirname, join } = require('node:path')
 
+const keychain = process.env.VELA_DESKTOP_SIGNING_KEYCHAIN
+
 module.exports = {
   packagerConfig: {
+    osxSign: keychain
+      ? {
+          keychain,
+          identity: 'Developer ID Application:',
+          continueOnError: false,
+          optionsForFile: () => ({ hardenedRuntime: true }),
+        }
+      : false,
     icon: 'src/assets/icon',
     appCopyright: 'Copyright © 2026 glows777',
     extendInfo: {
@@ -12,7 +22,7 @@ module.exports = {
     asar: {
       unpackDir: '.vite/build/agents',
       unpack:
-        '**/.vite/build/{cli.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
+        '**/.vite/build/{cli.mjs,desktop-update.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
     },
     extraResource: [
       'src/assets/icon.png',
@@ -31,7 +41,7 @@ module.exports = {
   },
   hooks: {
     postPackage: async (_config, { platform, outputPaths }) => {
-      if (platform !== 'darwin') return
+      if (platform !== 'darwin' || keychain) return
       for (const outputPath of outputPaths) {
         execFileSync('codesign', [
           '--force',
@@ -51,6 +61,10 @@ module.exports = {
         {
           entry: '../../packages/vela/dist/cli/main.js',
           config: 'vite.cli.config.mjs',
+        },
+        {
+          entry: 'src/main/updates/worker.ts',
+          config: 'vite.update.config.mjs',
         },
         { entry: 'src/main/daemon.ts', config: 'vite.daemon.config.mjs' },
         { entry: 'src/preload/index.ts', config: 'vite.preload.config.mjs' },

@@ -49,11 +49,12 @@ import {
   useStore,
 } from './store.ts'
 import { showUndo } from './ui/undo-bar.tsx'
+import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 
 const isMac = navigator.platform.startsWith('Mac')
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
-export function App() {
+export function App({ resume }: { resume?: Resume }) {
   const snapshot = useStore()
   const [creating, setCreating] = useState(false)
   const [addingWorkspace, setAddingWorkspace] = useState(false)
@@ -71,7 +72,7 @@ export function App() {
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
-  const [panel, setPanel] = useState<Panel>({ open: true })
+  const [panel, setPanel] = useState<Panel>(resume?.panel ?? { open: true })
   const appRef = useRef<HTMLDivElement>(null)
   const {
     view,
@@ -87,7 +88,8 @@ export function App() {
     setFullViewState,
     setProjectFullViewSession,
     navigation,
-  } = useAppNavigation(setPanel, snapshot)
+  } = useAppNavigation(setPanel, snapshot, resume?.view)
+  useUpdateLifecycle(resume, snapshot, view, panel, fullViewSessionId)
   useApprovalDraftCleanup(snapshot)
   useViewFade(
     appRef,
@@ -728,6 +730,7 @@ export function App() {
                 />
               ) : (
                 <Home
+                  resumePick={resume?.homePick}
                   snapshot={snapshot}
                   focusSignal={focusSignal}
                   onOpenProject={openProjectPage}

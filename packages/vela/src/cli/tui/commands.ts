@@ -5,6 +5,7 @@ import { keyLabel } from './editor.ts'
 
 /** Commands the TUI handles itself (besides extension and CLI slash commands), for autocomplete */
 const TUI_COMMANDS = [
+  { name: 'update', description: 'Review an update for this installation' },
   { name: 'new', description: 'Start a new session' },
   {
     name: 'reconnect',

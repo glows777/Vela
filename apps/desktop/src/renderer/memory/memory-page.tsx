@@ -259,7 +259,10 @@ export function MemoryPage({
   )
 
   return (
-    <div className={styles.page}>
+    <div
+      className={styles.page}
+      data-update-blocked={dirty || saving || undefined}
+    >
       <div className={styles.column}>
         <PageHero
           art={recallUrl}
