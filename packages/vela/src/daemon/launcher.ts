@@ -356,6 +356,16 @@ export async function launchDaemon(
       ...hostEnv,
       ...(!installation ? options.daemonCommand?.env : {}),
     }
+    // A managed launch still needs Desktop's explicit offline test model. Never
+    // forward an arbitrary command environment into a registered installation.
+    const fixture = options.daemonCommand?.env?.VELA_MODEL
+    if (
+      installation?.kind === 'desktop' &&
+      installation.executable === options.daemonCommand?.command &&
+      (fixture === 'mock' || fixture?.startsWith('faux:'))
+    ) {
+      childEnv.VELA_MODEL = fixture
+    }
     delete childEnv.VELA_UPDATE_TOKEN
     childEnv.VELA_INSTALLATION_PROOF = 'transient'
     if (options.socketPath) childEnv.VELA_DAEMON_SOCKET = options.socketPath

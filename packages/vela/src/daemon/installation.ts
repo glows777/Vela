@@ -2,7 +2,6 @@ import {
   currentInstallation,
   type Installation,
   inspectInstallation,
-  verifyInstallation,
 } from './installation-identity.ts'
 import {
   assertManaged,
