@@ -612,7 +612,11 @@ export interface DesktopBridge extends BranchBridge {
   inspectSession(sessionId: string): Promise<SessionInspectionSummary>
   compactSession(sessionId: string, instructions?: string): Promise<boolean>
   listDrivers(): Promise<EngineAvailability[]>
-  driverModels(driver: string, sessionId?: string): Promise<EngineModels>
+  driverModels(
+    driver: string,
+    sessionId?: string,
+    refresh?: boolean,
+  ): Promise<EngineModels>
   applySessionEngine(
     sessionId: string,
     choice: EngineChoice,
@@ -763,7 +767,12 @@ export type Request =
   | { method: 'inspectSession'; sessionId: string }
   | { method: 'compactSession'; sessionId: string; instructions?: string }
   | { method: 'listDrivers' }
-  | { method: 'driverModels'; driver: string; sessionId?: string }
+  | {
+      method: 'driverModels'
+      driver: string
+      sessionId?: string
+      refresh?: boolean
+    }
   | {
       method: 'applySessionEngine'
       sessionId: string

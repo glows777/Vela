@@ -87,6 +87,9 @@
 .above {
   position-area: block-start span-inline-end;
 }
+.popover p {
+  overflow-wrap: anywhere;
+}
 .popover p,
 .heading {
   margin: 9px 0 4px;
@@ -126,6 +129,7 @@
 .popover footer {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
   margin-top: 8px;
 }
 @media (prefers-reduced-motion: reduce) {
