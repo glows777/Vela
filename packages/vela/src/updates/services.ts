@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import type { InstallationService as UpdateService } from '../daemon/installation-registry.ts'
 import { readOwnerRecord } from '../daemon/owner-lock.ts'
 import { daemonOwnerLockPath } from '../daemon/paths.ts'
 import { isPidAlive, rpcOnce, sleep } from '../daemon/probe.ts'
@@ -14,14 +15,7 @@ import { canonicalLocalPath } from '../db/trust.ts'
 import { errorMessage } from '../shared/logger.ts'
 import { record } from './operation.ts'
 
-export interface UpdateService {
-  agentDir: string
-  socketPath: string
-  installationId: string
-  manager: 'vela' | 'external'
-  running: boolean
-  hello?: DaemonHello
-}
+export type { UpdateService }
 
 function verifyHello(
   service: UpdateService,

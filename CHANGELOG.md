@@ -6,6 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Remember the managing installation and socket for each daemon across restarts. Inspect ownership with `vela daemon status` and explicitly switch with `vela daemon transfer --confirm`. [#821](https://github.com/glows777/Vela/issues/821)
 - Coordinate explicit updates across service directories, wait for active work, and verify restarted services before reporting success. [#822](https://github.com/glows777/Vela/issues/822)
 
 ### Fixed

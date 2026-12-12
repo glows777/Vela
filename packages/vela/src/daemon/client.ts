@@ -8,8 +8,9 @@ import type {
 } from '../runtime/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { cliRecoveryReaders, daemonInstances } from './cli-recovery.ts'
+import { servicePaths } from './installation-launch.ts'
 import { type DaemonCommandOverride, ensureDaemonRunning } from './launcher.ts'
-import { assertSocketOwnership, resolveDaemonPaths } from './paths.ts'
+import { assertSocketOwnership } from './paths.ts'
 import {
   probeReachableDaemon,
   verifyDaemonIdentity,
@@ -66,7 +67,7 @@ export async function connectRuntime(
   // vela-boundary: allow
   const hostEnv = options.hostEnv ?? process.env
   const agentDir = options.agentDir ?? defaultAgentDir(hostEnv)
-  const paths = resolveDaemonPaths(agentDir, options.socketPath, hostEnv)
+  const paths = servicePaths(agentDir, options.socketPath, hostEnv)
   const timeoutMs = options.timeoutMs ?? 15_000
 
   const endpoint =

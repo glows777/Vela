@@ -60,6 +60,10 @@ export function journal<T>(fn: (db: DatabaseSync) => T): T {
     const result = fn(db)
     db.exec('COMMIT')
     return result
+  } catch (error) {
+    // Bun can retain the writer lock past close while a statement exists.
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
   } finally {
     db.close()
   }
@@ -94,49 +98,92 @@ function fenced(op: UpdateReceipt) {
   )
 }
 
-// Check in the launcher, then again under daemon.owner. Only the latter
-// consumes the single-use, directory-specific grant before opening vela.db.
+function checkFence(
+  db: DatabaseSync,
+  dir: string,
+  installationId?: string,
+  grant?:
+    | { token: string; consumeFor?: string }
+    | { registeredInstance: string },
+) {
+  const row = db
+    .prepare('SELECT installation,grant_id,instance FROM fences WHERE dir=?')
+    .get(dir)
+  let authorized = false
+  for (const key of new Set([
+    installationId,
+    row?.installation as string | undefined,
+  ])) {
+    if (!key) continue
+    const op = lookup(db, key)
+    if (!op) {
+      if (row?.installation === key)
+        throw Error(
+          'Invalid update fence. Repair the installation before starting Vela.',
+        )
+      continue
+    }
+    if (!fenced(op)) continue
+    if (
+      !grant ||
+      row?.installation !== key ||
+      op.phase !== 'restarting' ||
+      !isPidAlive(op.pid) ||
+      ('token' in grant
+        ? row.grant_id !== grant.token
+        : row.instance !== grant.registeredInstance)
+    ) {
+      throw Error(
+        `Vela update in progress for ${key}. Check update status before retrying.`,
+      )
+    }
+    authorized = true
+  }
+  if (grant && !authorized)
+    throw Error('Vela restart grant is missing or expired. Retry the update.')
+  if (grant && 'consumeFor' in grant && grant.consumeFor) {
+    db.prepare('UPDATE fences SET grant_id=NULL, instance=? WHERE dir=?').run(
+      grant.consumeFor,
+      dir,
+    )
+  }
+}
+
+// Only the server under daemon.owner consumes the grant before opening vela.db.
 export function assertUpdateAllowed(
   agentDir: string,
   installationId?: string,
   token?: string,
   instance?: string,
 ): void {
-  if (!existsSync(join(journalPath(), 'operations.db'))) return
+  if (!token && !existsSync(join(journalPath(), 'operations.db'))) return
   const dir = canonicalLocalPath(agentDir)
-  journal((db) => {
-    const row = db
-      .prepare('SELECT installation,grant_id FROM fences WHERE dir=?')
-      .get(dir)
-    for (const key of new Set([
+  journal((db) =>
+    checkFence(
+      db,
+      dir,
       installationId,
-      row?.installation as string | undefined,
-    ])) {
-      if (!key) continue
-      const op = lookup(db, key)
-      if (!op) {
-        if (row?.installation === key)
-          throw Error(
-            'Invalid update fence. Repair the installation before starting Vela.',
-          )
-        continue
-      }
-      if (!fenced(op)) continue
-      if (
-        !token ||
-        row?.installation !== key ||
-        row.grant_id !== token ||
-        op.phase !== 'restarting' ||
-        !isPidAlive(op.pid)
-      )
-        throw Error(
-          `Vela update in progress for ${key}. Check update status before retrying.`,
-        )
-      if (instance)
-        db.prepare(
-          'UPDATE fences SET grant_id=NULL, instance=? WHERE dir=?',
-        ).run(instance, dir)
-    }
+      token ? { token, consumeFor: instance } : undefined,
+    ),
+  )
+}
+
+// Serialize first registration with the transition to inventory collection.
+// A consumed grant belongs to exactly one replacement until commit.
+export function registerUnderFence(
+  dir: string,
+  installationId: string,
+  registeredInstance: string | undefined,
+  publish: () => void,
+) {
+  journal((db) => {
+    checkFence(
+      db,
+      dir,
+      installationId,
+      registeredInstance ? { registeredInstance } : undefined,
+    )
+    publish()
   })
 }
 

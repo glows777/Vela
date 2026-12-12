@@ -17,6 +17,7 @@ import type { DocsPaths } from '../shared/docs-paths.ts'
 import { silentLogger, type VelaLogger } from '../shared/logger.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
 import { registerBuiltinExtensionHostModules } from './extension-host.ts'
+import { prepareRegistration } from './installation-registry.ts'
 import { DaemonLarkHost } from './lark-host.ts'
 import {
   acquireOwnerLock,
@@ -45,7 +46,6 @@ import {
   stopDaemonJobs,
 } from './server-handlers.ts'
 import { resolveSettingsOwnerHooks } from './settings-discovery.ts'
-import { assertUpdateAllowed } from './update-fence.ts'
 import { updateGate } from './update-gate.ts'
 import {
   DaemonWebhooksHost,
@@ -135,14 +135,13 @@ export async function startDaemonServer(
     paths.socketPath,
   )
 
+  let register: ReturnType<typeof prepareRegistration>
   let runtime: LocalVelaRuntime
   let webhooksHost: DaemonWebhooksHost | undefined
   let larkHost: DaemonLarkHost | undefined
   let initialConfigSig = 'missing'
   try {
-    const token = endpointEnv.VELA_UPDATE_TOKEN
-    assertUpdateAllowed(paths.agentDir, undefined, token, instanceId)
-    if (token) delete endpointEnv.VELA_UPDATE_TOKEN
+    register = prepareRegistration(paths, endpointEnv, instanceId)
     ensurePrivateSocketDir(paths.socketPath)
     const inode = () =>
       process.platform === 'win32'
@@ -730,6 +729,7 @@ export async function startDaemonServer(
       if (webhooksHost && !closing) {
         await webhooksHost.sync(runtime.getWebhookConfig(), false)
       }
+      if (!closing) register(hello)
     }
   } catch (error) {
     clearTimeout(larkInitTimer)

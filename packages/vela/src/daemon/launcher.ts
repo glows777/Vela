@@ -16,12 +16,16 @@ import {
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultAgentDir } from '../driver/config/paths.ts'
-import { readOwnerRecord } from './owner-lock.ts'
 import {
-  daemonOwnerLockPath,
-  ensurePrivateSocketDir,
-  resolveDaemonPaths,
-} from './paths.ts'
+  checkConstraints,
+  installationCommand,
+  type Replacement,
+  selectInstallation,
+  servicePaths,
+} from './installation-launch.ts'
+import { registeredService } from './installation-registry.ts'
+import { readOwnerRecord } from './owner-lock.ts'
+import { daemonOwnerLockPath, ensurePrivateSocketDir } from './paths.ts'
 import {
   activeDaemonOwner,
   assertDaemonStopped,
@@ -50,6 +54,8 @@ const TRANSIENT_CALLER_ENV_KEYS = [
   'VELA_MODEL',
   'VELA_OFFLINE',
   'VELA_RECORD',
+  'VELA_UPDATE_TOKEN',
+  'VELA_INSTALLATION_PROOF',
 ] as const
 
 function stripTransientDaemonEnv(
@@ -282,6 +288,13 @@ async function waitForDaemonExit(
 export async function ensureDaemonRunning(
   options: DaemonLifecycleOptions = {},
 ): Promise<DaemonHello> {
+  return launchDaemon(options)
+}
+
+export async function launchDaemon(
+  options: DaemonLifecycleOptions,
+  replacement?: Replacement,
+): Promise<DaemonHello> {
   // vela-boundary: allow
   const rawHostEnv = options.hostEnv ?? process.env
   const hostEnv = stripTransientDaemonEnv(rawHostEnv)
@@ -289,7 +302,7 @@ export async function ensureDaemonRunning(
   const hasExplicitSocket = Boolean(
     options.socketPath ?? rawHostEnv.VELA_DAEMON_SOCKET,
   )
-  const paths = resolveDaemonPaths(agentDir, options.socketPath, rawHostEnv)
+  const paths = servicePaths(agentDir, options.socketPath, rawHostEnv)
   const timeoutMs = options.timeoutMs ?? DEFAULT_START_TIMEOUT_MS
   const discover = async (remainingMs = timeoutMs) => {
     const hello = await probeReachableDaemon(
@@ -327,34 +340,44 @@ export async function ensureDaemonRunning(
       await sleep(50)
     }
 
+    const installation = selectInstallation(paths, replacement)
+    if (installation)
+      checkConstraints(
+        installation,
+        options.appVersion,
+        options.protocolVersion,
+      )
     // Only the server holding daemon.owner can reclaim a stale socket.
     mkdirSync(paths.agentDir, { recursive: true, mode: 0o700 })
     ensurePrivateSocketDir(paths.socketPath)
     logFd = openSync(paths.logPath, 'a+', 0o600)
     const logStart = fstatSync(logFd).size
-    const { command, args } = options.daemonCommand
-      ? {
-          command: options.daemonCommand.command,
-          args: [
-            ...(options.daemonCommand.args ?? []),
-            '--agent-dir',
-            paths.agentDir,
-          ],
-        }
-      : resolveDaemonSpawnCommand(paths.agentDir)
     const childEnv: NodeJS.ProcessEnv = {
       ...hostEnv,
-      ...(options.daemonCommand?.env ?? {}),
+      ...(!installation ? options.daemonCommand?.env : {}),
     }
-    if (options.socketPath) {
-      childEnv.VELA_DAEMON_SOCKET = options.socketPath
-    }
+    delete childEnv.VELA_UPDATE_TOKEN
+    childEnv.VELA_INSTALLATION_PROOF = 'transient'
+    if (options.socketPath) childEnv.VELA_DAEMON_SOCKET = options.socketPath
+    const { command, args } = installation
+      ? installationCommand(paths, installation, childEnv, replacement)
+      : options.daemonCommand
+        ? {
+            command: options.daemonCommand.command,
+            args: [
+              ...(options.daemonCommand.args ?? []),
+              '--agent-dir',
+              paths.agentDir,
+            ],
+          }
+        : resolveDaemonSpawnCommand(paths.agentDir)
     let childExited:
       | { code: number | null; signal: NodeJS.Signals | null }
       | undefined
     let spawnError: Error | undefined
     const child = spawn(command, args, {
       detached: true,
+      ...(installation ? { cwd: installation.root } : {}),
       stdio: ['ignore', logFd, logFd],
       env: childEnv,
     })
@@ -370,7 +393,19 @@ export async function ensureDaemonRunning(
     while (Date.now() < deadline) {
       if (spawnError) break
       const hello = await discover(deadline - Date.now())
-      if (hello) return hello
+      if (hello) {
+        if (!installation || hello.pid !== child.pid) return hello
+        const record = registeredService(paths.agentDir, Boolean(replacement))
+        if (
+          record &&
+          record.instanceId === hello.instanceId &&
+          record.owner.fingerprint === installation.fingerprint &&
+          hello.appVersion === installation.version &&
+          hello.socketPath === paths.socketPath
+        ) {
+          return hello
+        }
+      }
       if (childExited || spawnError) break
       await sleep(50)
     }
@@ -414,7 +449,7 @@ export async function stopDaemon(
   const hasExplicitSocket = Boolean(
     options.socketPath ?? hostEnv.VELA_DAEMON_SOCKET,
   )
-  const paths = resolveDaemonPaths(agentDir, options.socketPath, hostEnv)
+  const paths = servicePaths(agentDir, options.socketPath, hostEnv)
   const ownerPath = daemonOwnerLockPath(paths.agentDir)
   const hello = await probeReachableDaemon(
     paths,
@@ -480,7 +515,7 @@ export async function getDaemonStatus(
   const hasExplicitSocket = Boolean(
     options.socketPath ?? hostEnv.VELA_DAEMON_SOCKET,
   )
-  const paths = resolveDaemonPaths(agentDir, options.socketPath, hostEnv)
+  const paths = servicePaths(agentDir, options.socketPath, hostEnv)
   const hello = await probeReachableDaemon(
     paths,
     hasExplicitSocket,

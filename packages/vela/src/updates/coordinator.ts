@@ -65,10 +65,17 @@ async function restart(
   version: string,
 ) {
   record(op, 'restarting', `Checking Vela ${version}`)
-  for (const s of services) {
-    if (op.previous.includes(s.agentDir)) await startOne(plan, op, s, version)
+  // Recovery inventory describes the current listeners. Restart and commit
+  // must preserve the set that was running before the interrupted switch.
+  const original = services.map((s) =>
+    s.running === op.previous.includes(s.agentDir)
+      ? s
+      : { ...s, running: op.previous.includes(s.agentDir) },
+  )
+  for (const s of original) {
+    if (s.running) await startOne(plan, op, s, version)
   }
-  await plan.commit?.(services, version)
+  await plan.commit?.(original, version)
 }
 
 // A later daemon can decline the handoff after earlier peers exited. Their
