@@ -445,7 +445,7 @@ export async function verifyWorktreeJourney(
     await sidebar.getByTitle('Branching source', { exact: true }).click()
     await button('Engine and model').click()
     const picker = page.getByRole('dialog', { name: 'Engine and model' })
-    await picker.getByRole('listbox', { name: 'Thinking level' }).waitFor()
+    await picker.getByRole('slider', { name: 'Thinking level' }).waitFor()
     assert.equal(
       await picker.getByRole('button', { name: 'Engine default' }).count(),
       0,

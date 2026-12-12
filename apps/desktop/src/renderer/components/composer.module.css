@@ -54,6 +54,8 @@
 }
 
 .composer {
+  anchor-name: --composer;
+  anchor-scope: --composer;
   position: relative;
   display: flex;
   flex: none;

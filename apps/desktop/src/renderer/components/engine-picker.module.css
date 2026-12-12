@@ -1,4 +1,5 @@
 .triggerGroup {
+  anchor-scope: --level;
   display: inline-flex;
   align-items: center;
   min-width: 0;
@@ -32,15 +33,33 @@
   flex: none;
 }
 .thinkingTrigger {
-  color: var(--vela-muted);
+  anchor-name: --level;
+  flex: none;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: ew-resize;
 }
+.meter {
+  display: inline-flex;
+  align-items: end;
+  gap: 1.4px;
+}
+.meter i {
+  width: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.thinkingTrigger[aria-expanded="true"] {
+  background: var(--vela-nav-selected);
+  color: var(--vela-on-nav-selected);
+}
+
 .trigger:hover,
-.thinkingTrigger:hover {
+.thinkingTrigger:hover:not([aria-expanded="true"]) {
   background: var(--vela-fill-quiet);
   color: var(--vela-ink);
 }
-.option:hover,
-.level:hover {
+.option:hover {
   background: var(--vela-menu-hover);
 }
 .popover {
@@ -83,8 +102,7 @@
   background: var(--vela-group-bg);
   border-radius: 7px;
 }
-.option,
-.level {
+.option {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -98,19 +116,12 @@
   font: inherit;
   font-size: var(--vela-text-xs);
   text-align: left;
-}
-.option {
   width: 100%;
   overflow-wrap: anywhere;
 }
-.levels {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-}
-.level[aria-selected="true"],
 .option[aria-pressed="true"] {
-  background: var(--vela-sidebar-selected);
+  background: var(--vela-nav-selected);
+  color: var(--vela-on-nav-selected);
 }
 .popover footer {
   display: flex;
@@ -121,4 +132,47 @@
   .popover {
     animation: none;
   }
+}
+
+.quick {
+  --width: min(var(--size), calc(100dvw - 20px));
+  --size: 335px;
+  --x: clamp(
+    10px,
+    calc(anchor(--level center) - var(--width) / 2),
+    calc(100dvw - var(--width) - 10px)
+  );
+  position-area: none;
+  inset: auto auto
+    min(calc(100dvh - 108px), anchor(--composer top, anchor(--level top)))
+    var(--x);
+  margin: 0 0 10px;
+  width: var(--width);
+  padding: 10px 9px 9px;
+  background: var(--vela-white);
+}
+.quick:has([data-count="3"]) {
+  --size: 236px;
+}
+.quick:has([data-count="5"]) {
+  --size: 310px;
+}
+.quick:has([data-count="7"]) {
+  --size: 343px;
+}
+
+.quick:has([data-count]):not(:has([role="alert"])) {
+  overflow: visible;
+}
+.quick:has([data-count])::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  background: var(--vela-white);
+  box-shadow: 1px 1px 0 var(--vela-glass-edge);
+  transform: translateX(-50%) rotate(45deg);
+  border-radius: 0 0 2px;
 }

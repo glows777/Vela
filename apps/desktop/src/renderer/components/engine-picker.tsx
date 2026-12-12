@@ -1,16 +1,18 @@
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { type Ref, useEffect, useId, useRef, useState } from 'react'
-import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import {
   type EngineAvailability,
   type EngineChoice,
   type EngineModels,
   engines,
 } from '../../shared/engine.ts'
+import { useStore } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import styles from './engine-picker.module.css'
+import { ThinkingPicker } from './thinking-picker.tsx'
+import { levelsFor, ThinkingSlider } from './thinking-slider.tsx'
 
 export function EnginePicker({
   label,
@@ -104,13 +106,10 @@ export function EnginePicker({
     }
   }
   const name = engines.find((e) => e.value === current)?.label ?? current
-  const levels =
-    choices?.models.find((m) => m.id === draft.model)?.thinkingLevels ??
-    (choices?.thinkingLevels.length
-      ? choices.thinkingLevels
-      : driver === 'vela'
-        ? THINKING_LEVELS
-        : [])
+  const settings = useStore().settings
+  const model = (choice: EngineChoice, engine: string) =>
+    choice.model ?? (engine === 'vela' ? settings?.model : undefined)
+  const levels = choices ? levelsFor(choices, driver, model(draft, driver)) : []
   const handoff = driver !== current ? handoffLabel : undefined
   return (
     <>
@@ -133,19 +132,23 @@ export function EnginePicker({
           <ChevronsUpDown size={12} />
         </button>
         {compact && (
-          <button
-            ref={thinkingRef}
-            type="button"
-            role="combobox"
-            aria-label="Thinking level"
-            aria-expanded={open}
-            aria-controls={id}
-            popoverTarget={id}
-            disabled={disabled}
-            className={styles.thinkingTrigger}
-          >
-            {value.thinkingLevel || 'Thinking'}
-          </button>
+          <ThinkingPicker
+            key={JSON.stringify([
+              sessionId,
+              current,
+              model(value, current),
+              environment,
+            ])}
+            triggerRef={thinkingRef}
+            driver={current}
+            model={model(value, current)}
+            value={value}
+            sessionId={sessionId}
+            disabled={
+              disabled || saving || Boolean(docker && current !== 'vela')
+            }
+            onChange={onChange}
+          />
         )}
       </span>
       <dialog
@@ -209,6 +212,7 @@ export function EnginePicker({
                   type="button"
                   key={m.id}
                   className={styles.option}
+                  disabled={saving}
                   aria-pressed={(draft.model ?? '') === m.id}
                   onClick={() =>
                     setDraft({
@@ -224,41 +228,22 @@ export function EnginePicker({
                 </button>
               ))}
             </fieldset>
-            {levels.length > 0 && (
-              <>
-                <div className={styles.heading}>Thinking level</div>
-                <div
-                  className={styles.levels}
-                  role="listbox"
-                  aria-label="Thinking level"
-                >
-                  {levels.map((level) => (
-                    <button
-                      key={level}
-                      type="button"
-                      role="option"
-                      aria-selected={draft.thinkingLevel === level}
-                      className={styles.level}
-                      disabled={saving}
-                      onClick={() => {
-                        const next = { ...draft, driver, thinkingLevel: level }
-                        setDraft(next)
-                        if (compact && !handoff) void choose(next)
-                      }}
-                    >
-                      {level}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
+            <ThinkingSlider
+              key={JSON.stringify([driver, draft.model])}
+              levels={levels}
+              value={draft.thinkingLevel}
+              disabled={saving || disabled}
+              onChange={(thinkingLevel) =>
+                setDraft({ ...draft, driver, thinkingLevel })
+              }
+            />
           </>
         )}
         <footer>
           <Button
             size="sm"
             type="button"
-            disabled={saving || !available}
+            disabled={disabled || saving || !available || !choices}
             onClick={() => void choose({ ...draft, driver })}
           >
             {handoff || 'Apply'}

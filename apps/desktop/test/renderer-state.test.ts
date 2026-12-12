@@ -150,6 +150,144 @@ test('saving a model in Settings updates the engine picker on its next open', as
   ).toBe(0)
 }, 20_000)
 
+test('thinking levels follow the draft model and stay staged until Apply', async () => {
+  const script = await page.addInitScript((settings) => {
+    window.vela = {
+      settings: async () => settings,
+      channels: async () => [],
+      projects: async () => [],
+      listDrivers: async () => [{ id: 'vela', available: true }],
+      driverModels: async () => ({
+        thinkingLevels: [],
+        models: [
+          {
+            id: settings.model!,
+            name: 'Original',
+            thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+          },
+          {
+            id: 'test-provider/replacement',
+            name: 'Replacement',
+            thinkingLevels: ['off', 'high', 'max'],
+          },
+          {
+            id: 'test-provider/all',
+            name: 'All',
+            thinkingLevels: [
+              'off',
+              'minimal',
+              'low',
+              'medium',
+              'high',
+              'xhigh',
+              'max',
+            ],
+          },
+          { id: 'test-provider/fixed', name: 'Fixed', thinkingLevels: ['off'] },
+        ],
+      }),
+      onEvent: () => () => {},
+    } as Partial<DesktopBridge> as DesktopBridge
+  }, initialSettings)
+  await openRenderer()
+  await script.dispose()
+  const engine = page.getByRole('button', { name: 'Engine and model' })
+  const trigger = page.getByRole('button', { name: 'Thinking level' })
+  const picker = page.getByRole('dialog', { name: 'Engine and model' })
+  const slider = page.getByRole('slider', { name: 'Thinking level' })
+  await engine.click()
+  await slider.waitFor()
+  expect(await slider.getAttribute('aria-valuetext')).toBe('Default')
+  expect(await slider.getAttribute('max')).toBe('4')
+  await picker.getByRole('button', { name: 'Fixed', exact: true }).click()
+  expect(await slider.count()).toBe(0)
+  await picker.getByRole('button', { name: 'All', exact: true }).click()
+  expect(await slider.getAttribute('max')).toBe('6')
+  await picker.getByRole('button', { name: 'Replacement', exact: true }).click()
+  expect(await slider.getAttribute('max')).toBe('2')
+  await picker.getByText('Max', { exact: true }).click()
+  expect(await trigger.textContent()).toBe('Thinking')
+  expect(await slider.getAttribute('aria-valuetext')).toBe('Max')
+  const list = (await picker
+    .getByRole('group', { name: 'Model' })
+    .boundingBox())!
+  const stops = picker.locator('[data-stop]')
+  const off = (await stops.first().boundingBox())!
+  const max = (await stops.last().boundingBox())!
+  expect(off.x).toBeCloseTo(list.x, 0)
+  expect(max.x + max.width).toBeCloseTo(list.x + list.width, 0)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  try {
+    const selected = stops.last()
+    await page.mouse.move(0, 0)
+    const background = () =>
+      selected.evaluate((el) => getComputedStyle(el).backgroundColor)
+    const mint = await background()
+    await selected.hover()
+    expect(await background()).toBe(mint)
+  } finally {
+    await page.emulateMedia({ colorScheme: null })
+  }
+  await picker.getByRole('button', { name: 'Apply' }).click()
+  await picker.waitFor({ state: 'hidden' })
+  expect(await trigger.textContent()).toBe('Max')
+
+  const box = (await trigger.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x - 36, y, { steps: 4 })
+  await slider.waitFor()
+  expect(await slider.getAttribute('aria-valuetext')).toBe('High')
+  await page.mouse.up()
+  await slider.waitFor({ state: 'hidden' })
+  await trigger.filter({ hasText: 'High' }).waitFor()
+  await trigger.click()
+  await slider.waitFor()
+  const rail = (await slider.boundingBox())!
+  await page.mouse.move(rail.x + rail.width / 2, rail.y + 15)
+  await page.mouse.down()
+  await page.mouse.move(rail.x + rail.width - 4, rail.y + 15, { steps: 5 })
+  expect(await slider.getAttribute('aria-valuetext')).toBe('Max')
+  expect(await trigger.textContent()).toBe('High')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await slider.waitFor({ state: 'hidden' })
+  expect(await trigger.textContent()).toBe('High')
+  await trigger.click()
+  await slider.press('Home')
+  await slider.press('Enter')
+  await slider.waitFor({ state: 'hidden' })
+  await trigger.filter({ hasText: 'Off' }).waitFor()
+
+  // Release before the model probe returns, then cancel the pending choice.
+  await page.evaluate(() => {
+    const load = window.vela.driverModels
+    window.vela.driverModels = async (...args) => {
+      window.vela.driverModels = load
+      await new Promise<void>((resolve) =>
+        window.addEventListener('release-probe', () => resolve(), {
+          once: true,
+        }),
+      )
+      return load(...args)
+    }
+  })
+  await trigger.hover()
+  await page.mouse.down()
+  await page.mouse.move(x + 72, y, { steps: 4 })
+  await page.mouse.up()
+  const quick = page.getByRole('dialog', { name: 'Thinking level' })
+  await quick.getByRole('status').waitFor()
+  await page.keyboard.press('Escape')
+  await quick.waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.dispatchEvent(new Event('release-probe')))
+  await trigger.click()
+  await slider.waitFor()
+  expect(await slider.getAttribute('aria-valuetext')).toBe('Off')
+}, 20_000)
+
 declare global {
   interface Window {
     branchFixture: {
