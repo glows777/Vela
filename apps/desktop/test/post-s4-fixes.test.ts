@@ -60,6 +60,19 @@ test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @g
   expect(daemon).toContain('resolveDockerGuestPath')
   expect(daemon).not.toMatch(/new URL\([^)]*guest\.cjs/)
   expect(daemon).toContain('@glows777/vela/testing')
+  expect(daemon).not.toMatch(/new URL\([^)]*runtime-control\.mjs/)
+  for (const asset of [
+    'claude-agent-acp.mjs',
+    'codex-acp.mjs',
+    'NOTICE.txt',
+    'runtime-control.mjs',
+  ]) {
+    const source = asset === 'runtime-control.mjs' ? 'pi' : 'dist/agents'
+    const expected = readFileSync(
+      join(desktopRoot, '../../packages/vela', source, asset),
+    )
+    expect(readFileSync(join(out, 'agents', asset)).equals(expected)).toBe(true)
+  }
 })
 
 test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carries waitingRunId', async () => {

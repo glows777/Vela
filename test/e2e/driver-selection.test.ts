@@ -194,3 +194,38 @@ for (const mode of ['sdk', 'socket']) {
     }
   })
 }
+
+test('failed probes keep their diagnosis on exit and retry after an external repair', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-probe-'))
+  const command = join(dir, 'launcher')
+  const fixture = join(import.meta.dir, '../fixtures/driver-models.mjs')
+  writeFileSync(
+    join(dir, 'config.json'),
+    JSON.stringify({
+      drivers: { codex: { command }, pi: { command } },
+    }),
+  )
+  writeFileSync(command, '#!/bin/sh\necho sensitive-output >&2\nexit 2\n', {
+    mode: 0o755,
+  })
+  const rt = createRuntime({
+    agentDir: dir,
+    hostEnv: { HOME: dir, PATH: '/usr/bin:/bin' },
+  })
+  try {
+    await expect(rt.drivers.models('pi')).rejects.toThrow(
+      /^Could not load pi models\..*retry\.$/,
+    )
+    const launcher = (mode: string) =>
+      `#!/bin/sh\nexec "${process.execPath}" "${fixture}" ${mode} "${dir}/launch.log"\n`
+    writeFileSync(command, launcher('auth-required'))
+    await expect(rt.drivers.models('codex')).rejects.toThrow(
+      /^Authentication required\. Check codex credentials.*retry\.$/,
+    )
+    writeFileSync(command, launcher('codex'))
+    expect((await rt.drivers.models('codex')).models[0]?.id).toBe('a')
+  } finally {
+    await rt.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -1,13 +1,13 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable'
 import type {
   DriverModelOptions,
   ExternalDriverId,
 } from '../../shared/external-drivers.ts'
-import { signalProcessTree } from '../tools/process-tree.ts'
-
 import { connectAcp } from './acp.ts'
+import { authenticationError } from './driver-helpers.ts'
 import { piFrames } from './pi-wire.ts'
+import { type Launcher, startExternalProcess, withSignal } from './transport.ts'
 
 type Options = Omit<DriverModelOptions, 'source'>
 
@@ -105,7 +105,7 @@ async function piOptions(
 
 export async function probeDriverModels(
   id: ExternalDriverId,
-  launcher: { command: string; args: string[]; env: NodeJS.ProcessEnv },
+  launcher: Launcher,
   cwd: string,
   sessionId: string | null,
   lifetime: AbortSignal,
@@ -114,46 +114,38 @@ export async function probeDriverModels(
   const args =
     id === 'pi'
       ? [
-          ...launcher.args,
           '--mode',
           'rpc',
           ...(sessionId ? ['--session', sessionId] : ['--no-session']),
         ]
-      : launcher.args
-  const child = spawn(launcher.command, args, {
-    cwd,
-    env: launcher.env,
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-    stdio: 'pipe',
-    signal: lifetime,
-  })
-  child.stderr.resume()
-  const failure = new Promise<never>((_, reject) => {
-    child.once('error', reject)
-    child.stdin.on('error', reject)
-  })
-  const closed = new Promise<void>((resolve) =>
-    child.once('close', () => resolve()),
-  )
-  let timer: ReturnType<typeof setTimeout> | undefined
+      : []
+  const { child, ended, close } = startExternalProcess(launcher, cwd, args)
+  const timeout = AbortSignal.timeout(15_000)
+  let options: Options
   try {
-    return await Promise.race([
+    options = await withSignal(
       id === 'pi' ? piOptions(child) : acpOptions(child, cwd, sessionId),
-      failure,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(Error(`${id} model discovery timed out`)),
-          15_000,
-        )
-      }),
-    ])
+      AbortSignal.any([lifetime, ended, timeout]),
+    )
+  } catch (error) {
+    lifetime.throwIfAborted()
+    if (timeout.aborted)
+      throw Error(
+        `${id} model discovery timed out. Check that the CLI starts on the daemon host and retry.`,
+      )
+    // CLI output and protocol errors can contain credentials. Only relay known diagnostics.
+    throw (
+      authenticationError(id, error) ??
+      Error(
+        `Could not load ${id} models. Check that the CLI starts and supports model discovery on the daemon host, then retry.`,
+      )
+    )
   } finally {
-    clearTimeout(timer)
-    await signalProcessTree(child, 'SIGKILL')
-    child.stdin.destroy()
-    child.stdout.destroy()
-    child.stderr.destroy()
-    await closed
+    await close()
   }
+  if (!options.models.length)
+    throw Error(
+      `${id} returned no models. Check its provider configuration on the daemon host and retry.`,
+    )
+  return options
 }
