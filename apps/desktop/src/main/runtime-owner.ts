@@ -481,7 +481,10 @@ export async function handleDesktopOwnerRequest(
     case 'listDrivers':
       return rt.drivers.list()
     case 'driverModels':
-      return rt.drivers.models(request.driver, { sessionId: request.sessionId })
+      return rt.drivers.models(request.driver, {
+        sessionId: request.sessionId,
+        refresh: request.refresh,
+      })
     case 'applySessionEngine': {
       const result = await applySessionEngine(
         rt,

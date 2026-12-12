@@ -1,4 +1,3 @@
-import { statSync } from 'node:fs'
 import type { VelaSettings } from './config/schema.ts'
 import { createExternalAgentDriver } from './driver/external/agent-driver.ts'
 import { discoverDrivers } from './driver/external/discovery.ts'
@@ -123,7 +122,6 @@ export function createDriverCatalog(
       )
       const cwd = location?.cwd ?? engine.agentDir
       const launch = discovered.launch(id, Boolean(channel))
-      const stat = statSync(launch.command)
       const key = JSON.stringify([
         id,
         sid,
@@ -131,9 +129,7 @@ export function createDriverCatalog(
         session?.model,
         cwd,
         channel ?? null,
-        stat.ino,
-        stat.mtimeMs,
-        stat.size,
+        launch.identity,
       ])
       const old = cache.get(key)
       if (!options?.refresh && old && Date.now() - old.started < 60_000)

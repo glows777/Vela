@@ -158,6 +158,16 @@ The CLI fills built-in sections from environment variables first (`TAVILY_API_KE
 
 `lark.timezone` is the single IANA timezone for scheduled wake-ups (for example `Asia/Shanghai`); omitted, it uses the process timezone. Startup rejects invalid names. Reminder creation accepts local dates/times in this zone, and both tool confirmations and `!timers` show it explicitly. Recurring schedules follow the configured wall time; changing the zone shifts their UTC occurrences. Saved one-off instants do not change. See [scheduled wake-ups](channels.md#scheduled-wake-ups-m4) for weekday, DST and cancellation behavior.
 
+## Local agents
+
+If you already use Claude Code, Codex or pi, open **Engine and model** in a local workspace. Vela uses the CLI, configuration and credentials available to the user running the daemon. Both Desktop and the independent CLI include the Claude Code and Codex ACP adapters. They run your existing `claude` and `codex` executables. Vela speaks RPC to `pi` directly and supplies its Runtime Control extension for Projects.
+
+Vela checks absolute directories on the daemon's `PATH`, common user and system locations such as `~/.local/bin`, Homebrew and npm global bins, and Node installations under `$NVM_DIR/versions/node` or `~/.nvm/versions/node`. A CLI with a Node shebang can use the Node executable beside it even when Desktop started without NVM on its path. Discovery never sources your shell startup files. Settings or credentials exported only in a terminal may be unavailable to a GUI daemon.
+
+Reopen the picker after installing, replacing or removing a CLI. Running turns can finish. If a saved choice is missing, repair it or choose another engine explicitly. For a launch, authentication or model discovery error, run the CLI under the daemon's account, fix the problem there, then select **Retry**. Only the selected engine is queried for models. Docker sessions require Vela. [Channel credential restrictions](security.md) still apply.
+
+The optional owner setting `drivers.<id>.command` replaces the launcher. For `claude-code` and `codex`, specify an ACP command. For `pi`, specify the pi CLI. A configured command takes precedence even if it is missing. Vela passes `args` and `env` to the launcher. Workspace configuration cannot supply these overrides.
+
 ## Data directory
 
 Vela keeps per-project data outside the project, in `~/.vela/projects/`. The directory name is the absolute path of the working folder with the leading separator dropped and `/`, `\` and `:` replaced by `-`, wrapped in `--`, followed by the first 8 hex characters of the path's SHA-256. For `/home/me/code/app`:
