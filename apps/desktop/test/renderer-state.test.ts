@@ -94,6 +94,59 @@ const initialSettings: SettingsState = {
   },
 }
 
+test('a long workspace list scrolls without covering sidebar projects', async () => {
+  const script = await page.addInitScript((settings) => {
+    const bridge: Partial<DesktopBridge> = {
+      settings: async () => ({ ...settings, pinnedWorkspaces: ['/workspace'] }),
+      channels: async () => [{ name: 'local', description: 'Local' }],
+      connection: async () => ({ connected: true }),
+      projects: async () =>
+        ['Alpha', 'Beta', 'Gamma'].map(
+          (name): Project => ({
+            id: name,
+            channel: 'local',
+            name,
+            cwd: `/${name}`,
+          }),
+        ),
+      sessions: async () =>
+        Array.from(
+          { length: 54 },
+          (_, i): Session => ({
+            channel: 'local',
+            sessionId: `session-${i}`,
+            chatId: null,
+            chatKind: 'quick',
+            projectId: null,
+            workspaceCwd: '/workspace',
+            task: `Session ${i + 1}`,
+            state: 'done',
+            requester: { id: 'local-user', name: 'You' },
+            updatedAt: '2026-01-01T00:00:00Z',
+          }),
+        ),
+      onEvent: () => () => {},
+    }
+    window.vela = bridge as DesktopBridge
+  }, initialSettings)
+  await openRenderer()
+  await script.dispose()
+
+  const sidebar = page.getByLabel('Sidebar')
+  const project = sidebar.getByRole('button', { name: 'Gamma Local' })
+  const sessions = sidebar.getByRole('region', { name: 'Sessions' })
+  const last = sessions.getByRole('button', { name: 'Session 54' })
+  await last.waitFor()
+  const bottom = await project.evaluate(
+    (row) => row.getBoundingClientRect().bottom,
+  )
+  const top = await sessions.evaluate((el) => el.getBoundingClientRect().top)
+  expect(top).toBeGreaterThanOrEqual(bottom)
+  await project.click({ trial: true })
+  await last.click({ trial: true })
+  await sidebar.getByRole('button', { name: 'Settings' }).click({ trial: true })
+}, 20_000)
+
 test('saving a model in Settings updates the engine picker on its next open', async () => {
   const script = await page.addInitScript((settings) => {
     const bridge: Partial<DesktopBridge> = {

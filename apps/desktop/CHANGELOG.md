@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Long workspace session lists now scroll without covering project rows in the sidebar. [#814](https://github.com/glows777/Vela/issues/814)
+
 ## [0.12.3] - 2026-12-12
 
 ### Changed
