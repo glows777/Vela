@@ -23,6 +23,24 @@ export type EngineModels = {
   thinkingLevels: string[]
 }
 
+export type EngineCatalogRequest =
+  | { method: 'listDrivers' }
+  | {
+      method: 'driverModels'
+      driver: string
+      sessionId?: string
+      refresh?: boolean
+    }
+
+export interface EngineCatalogBridge {
+  listDrivers(): Promise<EngineAvailability[]>
+  driverModels(
+    driver: string,
+    sessionId?: string,
+    refresh?: boolean,
+  ): Promise<EngineModels>
+}
+
 export function workerChoice(project: {
   defaultDriver?: string
   defaultModel?: string | null

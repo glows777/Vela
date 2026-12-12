@@ -2,6 +2,7 @@
 import { chmod, cp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
+import { buildAgents } from './build-agents.ts'
 import { buildDockerGuest } from './build-docker-guest.ts'
 
 const root = resolve(import.meta.dir, '..')
@@ -41,6 +42,7 @@ if (import.meta.main) {
     await copyPackageAssets(root, dir, name === 'vela')
     if (name === 'vela') {
       await chmod(join(dir, 'dist/cli/main.js'), 0o755)
+      await buildAgents(join(dir, 'dist/agents'))
     }
   }
   // Build into the clean package directory; development artifacts cannot enter the tarball.
