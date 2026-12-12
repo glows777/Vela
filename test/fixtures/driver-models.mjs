@@ -13,6 +13,16 @@ appendFileSync(
 )
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line)
+  if (protocol === 'auth-required') {
+    console.log(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: request.id,
+        error: { code: -32000, message: 'fixture-secret' },
+      }),
+    )
+    continue
+  }
   if (protocol === 'pi') {
     const data =
       request.type === 'get_available_models'

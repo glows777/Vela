@@ -137,6 +137,10 @@ export async function packWorkspaces(root: string, work: string) {
             'package/dist/testing/index.d.ts',
             'package/dist/runtime/docker/adapter.js',
             'package/dist/docker/guest.cjs',
+            'package/dist/agents/claude-agent-acp.mjs',
+            'package/dist/agents/codex-acp.mjs',
+            'package/dist/agents/NOTICE.txt',
+            'package/pi/runtime-control.mjs',
           ]
         : []),
     ])

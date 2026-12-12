@@ -91,8 +91,8 @@ const api: DesktopBridge = {
   compactSession: (sessionId, instructions) =>
     ask({ method: 'compactSession', sessionId, instructions }),
   listDrivers: () => ask({ method: 'listDrivers' }),
-  driverModels: (driver, sessionId) =>
-    ask({ method: 'driverModels', driver, sessionId }),
+  driverModels: (driver, sessionId, refresh) =>
+    ask({ method: 'driverModels', driver, sessionId, refresh }),
   applySessionEngine: (sessionId, choice, handoff) =>
     ask({ method: 'applySessionEngine', sessionId, choice, handoff }),
   setSessionModel: (sessionId, modelRef) =>
