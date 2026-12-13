@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { createInterface } from 'node:readline'
 import { z } from 'zod'
+import { jsonLines } from '../json-lines.ts'
 import { type NativeProbe, withSignal } from '../transport.ts'
 
 type Payload = Record<string, unknown>
@@ -53,18 +53,16 @@ export function connect(
     { once: true },
   )
   async function read() {
-    for await (const line of createInterface({
-      input: child.stdout,
-      crlfDelay: Infinity,
-    })) {
+    for await (const line of jsonLines(child.stdout, 'Claude')) {
       if (signal.aborted) return
-      if (!line.trim()) continue
       let frame: Payload
       try {
         frame = JSON.parse(line)
       } catch {
         throw Error('Claude returned invalid stream JSON')
       }
+      if (!frame || typeof frame.type !== 'string')
+        throw Error('Claude returned an invalid stream frame')
       if (frame.type !== 'control_response') {
         receive(frame)
         continue
@@ -86,7 +84,14 @@ export function connect(
       'Claude closed its stream. Check the installed Claude Code version and configuration.',
     )
   }
-  void read().catch(fail)
+  void read().catch((error) => {
+    // Validation paths can contain provider-supplied keys. Keep them out of run errors.
+    fail(
+      error instanceof z.ZodError
+        ? Error('Claude returned an invalid stream frame')
+        : error,
+    )
+  })
   function send(frame: Payload) {
     signal.throwIfAborted()
     return withSignal(
