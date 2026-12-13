@@ -3,6 +3,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { dirname, join } from 'node:path'
 
 const require = createRequire(import.meta.url)
+const historySdk = dirname(require.resolve('@anthropic-ai/claude-agent-sdk'))
 const adapters = [
   require.resolve('@agentclientprotocol/claude-agent-acp/package.json'),
 ]
@@ -33,17 +34,28 @@ function notices() {
       visit(realpathSync(child))
     }
   }
+  visit(join(historySdk, 'package.json'))
   for (const manifest of adapters) visit(manifest)
   return [...sections.values()].join('\n\n')
 }
 
 /** Ship only standalone Node entry points. Vela supplies the native CLI paths. */
 export async function buildAgents(outdir: string) {
-  for (const manifest of adapters) {
+  const entries = adapters.map((manifest) => {
     const pkg = JSON.parse(readFileSync(manifest, 'utf8'))
     const [name, entry] = Object.entries<string>(pkg.bin)[0]!
+    return { name, entrypoint: join(dirname(manifest), entry) }
+  })
+  entries.push({
+    name: 'claude-history',
+    entrypoint: join(
+      import.meta.dir,
+      '../packages/vela/src/driver/external/claude/history.mjs',
+    ),
+  })
+  for (const { name, entrypoint } of entries) {
     const built = await Bun.build({
-      entrypoints: [join(dirname(manifest), entry)],
+      entrypoints: [entrypoint],
       outdir,
       naming: `${name}.mjs`,
       target: 'node',
