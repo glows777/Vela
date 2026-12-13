@@ -3,7 +3,17 @@ import { forkSession, getSessionMessages } from '@anthropic-ai/claude-agent-sdk'
 
 // Run once in a child with its own CLAUDE_CONFIG_DIR. Only opaque identifiers
 // cross stdout. The transcript stays in Claude's store.
-async function history({ id, dir, fork, entry }) {
+async function history({
+  id,
+  dir,
+  fork,
+  entry,
+}: {
+  id: string
+  dir: string
+  fork: boolean
+  entry?: string
+}) {
   const messages = await getSessionMessages(id, { dir })
   if (!messages.length) return { found: false }
   if (messages.some((row) => row.session_id !== id))
@@ -14,12 +24,13 @@ async function history({ id, dir, fork, entry }) {
   if (entry !== undefined) {
     const [position, uuid, extra] = entry.split(':')
     const index = messages.findIndex((row) => row.uuid === uuid)
-    const role = { before: 'user', after: 'assistant' }[position]
+    if (position !== 'before' && position !== 'after')
+      throw Error('Invalid Claude fork position')
+    const role = position === 'before' ? 'user' : 'assistant'
     if (
       extra !== undefined ||
-      !role ||
       index < 0 ||
-      messages[index].type !== role ||
+      messages[index]?.type !== role ||
       messages.some((row, i) => i !== index && row.uuid === uuid)
     )
       throw Error('Claude fork point is missing or ambiguous')
@@ -41,8 +52,8 @@ async function history({ id, dir, fork, entry }) {
     child.some(
       (row, i) =>
         row.session_id !== sessionId ||
-        row.type !== messages[i].type ||
-        !isDeepStrictEqual(row.message, messages[i].message),
+        row.type !== messages[i]?.type ||
+        !isDeepStrictEqual(row.message, messages[i]?.message),
     )
   )
     throw Error('Claude fork does not match the selected history')

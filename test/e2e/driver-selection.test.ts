@@ -113,6 +113,12 @@ for (const mode of ['sdk', 'socket']) {
             protocol: 'pi-rpc',
           }),
           expect.objectContaining({
+            id: 'claude-code',
+            available: true,
+            registered: true,
+            protocol: 'claude-stream-json',
+          }),
+          expect.objectContaining({
             id: 'codex',
             available: true,
             registered: true,
@@ -148,9 +154,22 @@ for (const mode of ['sdk', 'socket']) {
           .map((line) => JSON.parse(line))
       expect(launches()).toMatchObject([
         { args: ['--mode', 'rpc', '--no-session'] },
-        { args: [], localToken: 'fixture-local', cwd: realpathSync(dir) },
+        {
+          args: expect.arrayContaining([
+            '--no-session-persistence',
+            'stream-json',
+          ]),
+          localToken: 'fixture-local',
+          cwd: realpathSync(dir),
+        },
         { args: ['app-server', '--listen', 'stdio://'] },
-        { args: ['--hide-claude-auth'], bedrock: '1' },
+        {
+          args: expect.arrayContaining([
+            '--no-session-persistence',
+            'stream-json',
+          ]),
+          bedrock: '1',
+        },
       ])
       expect(launches()[3]).not.toHaveProperty('localToken')
       await rt.projects.update(project.id, {

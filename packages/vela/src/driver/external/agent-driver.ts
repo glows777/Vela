@@ -10,17 +10,12 @@ import type { VelaLogger } from '../../shared/logger.ts'
 import { updateSessionColumn } from '../session/db-store.ts'
 import type { ForkOptions } from '../session/options.ts'
 import { newSessionId } from '../session/session-id.ts'
-import {
-  branchMetadata,
-  mapTransportEntries,
-  resolveForkPoint,
-} from './branch-metadata.ts'
+import { mapPiEntry, resolveForkPoint } from './branch-metadata.ts'
 import { nativeDecisions } from './decisions.ts'
 import {
   authenticationError,
   clearExternalMode,
   idleExternalSession,
-  isAcpInvalidParams,
   isBlankExternal,
   parseBlankMode,
   parseBlankModel,
@@ -62,20 +57,11 @@ interface Entry {
   timer?: ReturnType<typeof setTimeout>
   cancelTimer?: ReturnType<typeof setTimeout>
   decisions: ReturnType<typeof nativeDecisions>
-  mapping?: {
-    user: Set<string | null>
-    assistant: Set<string | null>
-    ambiguous: boolean
-  }
   turn?: ReturnType<typeof externalTurn>
   parked?: {
     before?: string[]
     inputId: string
-    mapping: {
-      user: Set<string | null>
-      assistant: Set<string | null>
-      ambiguous: boolean
-    }
+    ambiguous: boolean
   }
   run?: DriverTurnRequest
   cancel?: Promise<void>
@@ -94,15 +80,6 @@ export function createExternalAgentDriver(
     activeRun: () => DriverTurnRequest | undefined,
   ) => Promise<RuntimeControlConnection | undefined>,
 ): AgentDriver {
-  function metadata(id: string) {
-    return branchMetadata(engine.db, id, () => {
-      engine.eventBus.append({
-        sessionId: id,
-        projectId: engine.sessions.get(id)?.projectId ?? null,
-        payload: { type: 'branch_changed', navigation: false },
-      })
-    })
-  }
   const entries = new Map<string, Entry>()
   const draining = new Set<Promise<void>>()
   const branches = new Map<string, Promise<void>>()
@@ -228,14 +205,7 @@ export function createExternalAgentDriver(
         lifetime.signal.throwIfAborted()
         if (context(id, entry.run ?? openingRun).key !== key)
           throw Error('External driver launch context changed before spawn')
-        return openPeer(
-          name,
-          { ...options, control },
-          {
-            cursor: metadata(id).cursor,
-            chunk: (role, native) => entry.mapping?.[role].add(native ?? null),
-          },
-        )
+        return openPeer(name, { ...options, control })
       },
     )
     const entry: Entry = {
@@ -253,8 +223,6 @@ export function createExternalAgentDriver(
         throw Error('External session closed during initialization')
       engine.db.transaction(() => {
         bindOpenedPeer(engine.db, name, options, peer, native)
-        if (!native && name !== 'pi')
-          metadata(id).capability(peer.id, !!peer.branch)
       })
       if (!openOpts?.skipMode && name !== 'pi') {
         const savedMode = readExternalMode(engine.db, id)
@@ -423,12 +391,7 @@ export function createExternalAgentDriver(
               true,
             )
             if (staged) options.cwd = cwd
-            return openPeer(
-              name,
-              options,
-              { cursor: metadata(id).cursor, chunk: () => {} },
-              stageDir,
-            )
+            return openPeer(name, options, stageDir)
           }
           const peer = await withSignal(
             useExisting ? entry.ready : branchPeer(),
@@ -437,10 +400,7 @@ export function createExternalAgentDriver(
               useExisting ? entry.lifetime.signal : spawned!.signal,
             ]),
           )
-          if (!native && name !== 'pi')
-            metadata(id).capability(source, !!peer.branch)
-          if (!peer.branch)
-            throw Error('This adapter does not advertise session/fork')
+          if (!peer.branch) throw Error('This driver does not support forks')
           await target.revalidate()
           const point = await resolveForkPoint(
             engine.db,
@@ -448,7 +408,6 @@ export function createExternalAgentDriver(
             source,
             peer,
             name,
-            native,
             entryId,
             options.position,
           )
@@ -468,19 +427,12 @@ export function createExternalAgentDriver(
               : await withSignal(peer.branch(point, cwd), timeout).catch(
                   (cause) => {
                     if (
-                      !native &&
-                      name !== 'pi' &&
-                      point &&
-                      isAcpInvalidParams(cause)
-                    )
-                      metadata(id).invalidateCursor(source, point)
-                    if (
                       timeout.aborted ||
                       spawned?.signal.aborted ||
                       entry?.lifetime.signal.aborted
                     )
                       throw Error(
-                        `Lost the fork response for native session ${source}. The adapter may have created a child; its identity is unknown.`,
+                        `Lost the fork response for native session ${source}. The driver may have created a child; its identity is unknown.`,
                         { cause },
                       )
                     throw cause
@@ -489,7 +441,7 @@ export function createExternalAgentDriver(
           if (result.cancelled) return { cancelled: true }
           childNative = result.file
           if (!childNative?.trim() || childNative === source)
-            throw Error('The adapter returned no distinct child identity')
+            throw Error('The driver returned no distinct child identity')
           if (staged && entryId !== undefined && peer.id !== childNative)
             await rm(peer.id, { force: true }).catch(() => {})
           if (name === 'pi')
@@ -505,7 +457,7 @@ export function createExternalAgentDriver(
               childNative,
             )
           )
-            throw Error('The adapter returned a child identity already in use')
+            throw Error('The driver returned a child identity already in use')
           const parent = ctx.session
           const child = engine.db.transaction(() => {
             const child = target.publish({
@@ -609,20 +561,17 @@ export function createExternalAgentDriver(
             const before = prior
               ? prior.before
               : await peer.forkMessages?.().catch(() => undefined)
-            const mapping = prior
-              ? prior.mapping
-              : {
-                  user: new Set<string | null>(),
-                  assistant: new Set<string | null>(),
-                  ambiguous: run.inputs.length !== 1,
-                }
             const inputId = prior
               ? prior.inputId
               : `external-input-${run.inputs[0]!.id}`
-            entry.mapping = mapping
-            entry.parked = { before, mapping, inputId }
+            const park = {
+              before,
+              inputId,
+              ambiguous: prior?.ambiguous ?? run.inputs.length !== 1,
+            }
+            entry.parked = park
             const result = await entry.decisions.turn(run, (continuation) => {
-              if (continuation) mapping.ambiguous = true
+              if (continuation) park.ambiguous = true
               const turn = externalTurn(engine.db, name, peer, native, () =>
                 entry.turn === turn && !entry.lifetime.signal.aborted
                   ? entry.run
@@ -647,29 +596,27 @@ export function createExternalAgentDriver(
               entry.turn?.pause()
               parked = true
             }
-            if (
-              !native &&
-              !mapping.ambiguous &&
-              outcome.status === 'completed'
-            ) {
-              await mapTransportEntries(
-                metadata(run.sessionId),
-                peer,
-                before,
-                mapping,
-                inputId,
-                run.runId,
-                outcome.silent,
-              )
+            if (!native && !park.ambiguous && outcome.status === 'completed') {
+              await mapPiEntry(engine.db, run.sessionId, peer, before, inputId)
             }
 
+            if (
+              native &&
+              outcome.status === 'completed' &&
+              (result.before || result.after)
+            ) {
+              engine.eventBus.append({
+                sessionId: run.sessionId,
+                projectId: run.projectId,
+                payload: { type: 'branch_changed', navigation: false },
+              })
+            }
             return outcome
           } finally {
             clearTimeout(entry.cancelTimer)
             run.abortSignal.removeEventListener('abort', abort)
             if (!parked) {
               entry.parked = undefined
-              entry.mapping = undefined
               entry.turn = undefined
             }
             entry.run = undefined

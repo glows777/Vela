@@ -121,13 +121,6 @@ export function sessionBranchControls(
       const points = canFork
         ? nativePoints(engine.db, id, source.externalSessionId!)
         : undefined
-      const acpFork =
-        !hosted &&
-        !!source.externalSessionId &&
-        engine.db.get<{ value_json: string }>(
-          'SELECT value_json FROM kv_meta WHERE key=?',
-          `acp-fork:${id}`,
-        )?.value_json === JSON.stringify(source.externalSessionId)
       const rows = engine.db.all<{
         id: string
         seq: number
@@ -137,13 +130,9 @@ export function sessionBranchControls(
         label: string | null
         text: string | null
         piId: string | null
-        cursor: string | null
-        position: string | null
       }>(
         `SELECT m.id,m.seq,m.parent_id,m.role,m.kind,m.label,substr(v.text,1,140) AS text,
-        json_extract(m.details_json,'$.piEntryId') AS piId,CASE WHEN json_extract(m.details_json,'$.acpFork.nativeId')=? THEN json_extract(m.details_json,'$.acpFork.cursorId') END AS cursor,
-        json_extract(m.details_json,'$.acpFork.position') AS position FROM vela_messages m LEFT JOIN vela_search_visible v ON v.session_id=m.session_id AND v.id=m.id WHERE m.session_id=? ORDER BY m.seq`,
-        source.externalSessionId,
+        json_extract(m.details_json,'$.piEntryId') AS piId FROM vela_messages m LEFT JOIN vela_search_visible v ON v.session_id=m.session_id AND v.id=m.id WHERE m.session_id=? ORDER BY m.seq`,
         id,
       )
       const byId = new Map(rows.map((row) => [row.id, row]))
@@ -176,15 +165,11 @@ export function sessionBranchControls(
         visibleParents.set(row.id, visible ? row.id : parentId)
         if (!visible) continue
         const role = row.kind === 'message' ? (row.role ?? row.kind) : row.kind
-        const cursor = row.kind === 'message' && acpFork && row.cursor
-        const forkPosition = cursor
-          ? row.position === 'after'
-            ? 'at'
-            : 'before'
-          : row.kind === 'message' &&
-              row.role === 'user' &&
-              (isNative ||
-                (source.driver === 'pi' && row.piId && active.has(row.id)))
+        const forkPosition =
+          row.kind === 'message' &&
+          row.role === 'user' &&
+          (isNative ||
+            (source.driver === 'pi' && row.piId && active.has(row.id)))
             ? 'before'
             : undefined
         entries.push({
@@ -203,8 +188,7 @@ export function sessionBranchControls(
         leafId: source.leafMessageId,
         canClone: isNative
           ? entries.some((e) => e.active)
-          : !!source.externalSessionId &&
-            (source.driver === 'pi' || acpFork || canFork),
+          : !!source.externalSessionId && (source.driver === 'pi' || canFork),
         busy: branchBusy(engine, id),
         entries,
       }

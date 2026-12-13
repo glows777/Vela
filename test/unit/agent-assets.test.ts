@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   mkdirSync,
@@ -15,45 +15,19 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { buildAgents } from '../../scripts/build-agents.ts'
 
-test('standalone ACP assets delegate to the host CLIs without leaking Electron Node mode', async () => {
+test('the standalone Claude history asset ships with notices and no agent executables', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-agent-assets-'))
   try {
     await buildAgents(dir)
     expect(readdirSync(dir).sort()).toEqual([
       'NOTICE.txt',
-      'claude-agent-acp.mjs',
       'claude-history.mjs',
     ])
     const notices = readFileSync(join(dir, 'NOTICE.txt'), 'utf8')
     expect(notices).toContain('@anthropic-ai/claude-agent-sdk@0.3.341')
     expect(notices).toContain('Anthropic PBC')
     expect(notices).not.toContain('@openai/codex@')
-    const native = join(dir, 'native fixture')
-    writeFileSync(
-      native,
-      '#!/bin/sh\ntest -z "$ELECTRON_RUN_AS_NODE" && echo "$1"\n',
-      { mode: 0o755 },
-    )
-    for (const [name, variable, flag] of [
-      ['claude-agent-acp', 'CLAUDE_CODE_EXECUTABLE', '--cli'],
-    ] as const) {
-      expect(notices).toContain(`@agentclientprotocol/${name}@`)
-      const output = execFileSync(
-        'node',
-        [join(dir, `${name}.mjs`), flag, 'delegated'],
-        {
-          cwd: dir,
-          env: {
-            HOME: dir,
-            PATH: process.env.PATH,
-            ELECTRON_RUN_AS_NODE: '1',
-            [variable]: native,
-          },
-          timeout: 5000,
-        },
-      )
-      expect(output.toString().trim()).toBe('delegated')
-    }
+    expect(notices).not.toContain('@agentclientprotocol/')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -76,7 +50,7 @@ test('both unpacked Desktop entry points resolve sibling agents, including the p
         naming: entry,
       })
       const { agentAsset } = await import(pathToFileURL(join(dir, entry)).href)
-      for (const file of ['claude-agent-acp.mjs', 'runtime-control.mjs']) {
+      for (const file of ['claude-history.mjs', 'runtime-control.mjs']) {
         expect(agentAsset(file)).toBe(join(dir, 'agents', file))
       }
     }

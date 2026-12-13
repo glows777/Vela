@@ -62,8 +62,9 @@ test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @g
   expect(daemon).toContain('@glows777/vela/testing')
   expect(daemon).not.toMatch(/new URL\([^)]*runtime-control\.mjs/)
   expect(existsSync(join(out, 'agents', 'codex-acp.mjs'))).toBe(false)
+  expect(existsSync(join(out, 'agents', 'claude-agent-acp.mjs'))).toBe(false)
   for (const asset of [
-    'claude-agent-acp.mjs',
+    'claude-history.mjs',
     'NOTICE.txt',
     'runtime-control.mjs',
   ]) {

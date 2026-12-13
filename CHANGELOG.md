@@ -6,7 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Breaking Changes
 
-- Codex sessions now use the installed Codex App Server in Desktop and the SDK. Replace adapter commands with the native `codex` executable and start a new session for legacy ACP conversations. Existing history stays on disk. New native sessions support resume, steering, approvals and verified forks. [#837](https://github.com/glows777/Vela/issues/837)
+- Claude Code and Codex now run through their installed CLIs. SDK clients should handle `claude-stream-json` and `codex-app-server` in `DriverInfo.protocol` and replace [adapter launcher overrides](docs/settings.md#local-agents). Start new sessions for older ACP conversations. Existing transcripts remain available. New native sessions support restart, verified forks, permissions and steering. [#837](https://github.com/glows777/Vela/issues/837) [#838](https://github.com/glows777/Vela/issues/838)
 
 ### Added
 

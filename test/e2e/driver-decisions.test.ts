@@ -38,7 +38,9 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       await rt.waitForIdle(id)
       expect((await rt.sessions.get(id))?.state).toBe('waiting_human')
       const [card] = await rt.approvals.list(id)
-      expect(card?.summary).toContain('Choose')
+      expect(card?.summary).toContain(
+        driver === 'claude-code' ? 'Allow Claude to use Read' : 'Choose',
+      )
       if (driver === 'claude-code') {
         // A prompt can reach the daemon before the CLI has rendered its picker.
         await expect(rt.prompt(id, { text: 'please allow' })).rejects.toThrow(
@@ -49,7 +51,7 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       await rt.approvals.resolve({
         approvalId: card!.id,
         decision: 'approved',
-        optionId: 'once',
+        optionId: driver === 'claude-code' ? 'allow' : 'once',
       })
       await rt.waitForIdle(id)
       expect((await rt.sessions.get(id))?.state).toBe('idle')
@@ -66,7 +68,7 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
           ? { value: 'once' }
           : driver === 'codex'
             ? { action: 'accept', content: { choice: 'once' } }
-            : { outcome: { outcome: 'selected', optionId: 'once' } },
+            : { behavior: 'allow', updatedInput: { path: 'fixture' } },
       )
       const events = await rt.events.list({ sessionId: id })
       expect(
@@ -85,7 +87,7 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         inputTokens: 12,
         outputTokens: 3,
       })
-      if (driver === 'codex') {
+      if (driver !== 'pi') {
         await rt.prompt(id, { text: 'native decision two fields' })
         await rt.waitForIdle(id)
         const [choice] = await rt.approvals.list(id)
@@ -153,7 +155,10 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
             ? { cancelled: true }
             : driver === 'codex'
               ? { action: decision === 'denied' ? 'decline' : 'cancel' }
-              : { outcome: { outcome: 'cancelled' } },
+              : {
+                  behavior: 'deny',
+                  message: 'Permission was not granted by the user.',
+                },
         )
       }
       await rt.prompt(id, { text: 'native decision' })

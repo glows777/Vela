@@ -2,14 +2,18 @@ import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const [protocol, log, ...args] = process.argv.slice(2)
+if (protocol === 'claude-code' && args[0] === 'auth') {
+  console.log(JSON.stringify({ apiProvider: 'bedrock', loggedIn: true }))
+  process.exit(0)
+}
 appendFileSync(
   log,
-  JSON.stringify({
+  `${JSON.stringify({
     args,
     cwd: process.cwd(),
     localToken: process.env.CLAUDE_CODE_OAUTH_TOKEN,
     bedrock: process.env.CLAUDE_CODE_USE_BEDROCK,
-  }) + '\n',
+  })}\n`,
 )
 for await (const line of createInterface({ input: process.stdin })) {
   const request = JSON.parse(line)
@@ -50,35 +54,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     )
     continue
   }
-  const result =
-    request.method === 'initialize'
-      ? {
-          protocolVersion: 1,
-          agentCapabilities: {
-            sessionCapabilities: { options: {}, resume: {} },
-          },
-          authMethods: [],
-          _meta: { steering: { supported: true } },
-        }
-      : {
-          configOptions: [
-            {
-              id: 'model',
-              category: 'model',
-              name: 'Model',
-              type: 'select',
-              currentValue: 'a',
-              options: [{ value: 'a', name: 'ACP fixture' }],
-            },
-            {
-              id: 'reasoning_effort',
-              category: 'thought_level',
-              name: 'Thinking',
-              type: 'select',
-              currentValue: 'low',
-              options: [{ value: 'low', name: 'Low' }],
-            },
-          ],
-        }
-  console.log(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
+  const { account, models } = await import('./claude.mjs')
+  console.log(
+    JSON.stringify({
+      type: 'control_response',
+      response: {
+        request_id: request.request_id,
+        subtype: 'success',
+        response: { account, models },
+      },
+    }),
+  )
 }

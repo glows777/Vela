@@ -31,7 +31,7 @@ function install(file: string, text: string) {
   renameSync(`${file}.new`, file)
 }
 
-test('source launchers use locked ACP, preserve channel policy and defer to explicit commands', () => {
+test('source launchers use native CLIs, preserve channel policy and defer to explicit commands', () => {
   const dir = home()
   const bin = join(dir, '.local/bin')
   mkdirSync(bin, { recursive: true })
@@ -43,21 +43,14 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
     CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '4',
   }
   const drivers = discoverDrivers({}, hostEnv)
-  for (const [id, cli, key, adapter] of [
-    ['claude-code', 'claude', 'CLAUDE_CODE_EXECUTABLE', 'claude-agent-acp'],
-  ] as const) {
-    const native = join(bin, cli)
-    install(native, '#!/bin/sh\nexit 1\n')
-    const local = drivers.launch(id, false)
-    expect(local.command).toBe(process.execPath)
-    expect(local.args[0]).toEndWith(
-      `/@agentclientprotocol/${adapter}/dist/index.js`,
-    )
-    expect(local.env[key]).toBe(native)
-    expect(local.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
-    install(native, '#!/bin/sh\nexit 2\n')
-    expect(drivers.launch(id, false).identity).not.toBe(local.identity)
-  }
+  const claude = join(bin, 'claude')
+  install(claude, '#!/bin/sh\nexit 1\n')
+  const local = drivers.launch('claude-code', false)
+  expect(local.command).toBe(claude)
+  expect(local.args).toEqual([])
+  expect(local.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+  install(claude, '#!/bin/sh\nexit 2\n')
+  expect(drivers.launch('claude-code', false).identity).not.toBe(local.identity)
   const native = join(bin, 'codex')
   const node = join(bin, 'node')
   install(native, '#!/usr/bin/env node\n')
@@ -89,7 +82,42 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
   const channel = drivers.launch('claude-code', true)
   expect(channel.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
   expect(channel.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBeUndefined()
-  expect(channel.args.at(-1)).toBe('--hide-claude-auth')
+  expect(channel.args).toEqual([])
+  const shim = join(dir, 'node_modules/.bin/claude-agent-acp')
+  const owner = {
+    command: node,
+    args: [shim],
+    env: { CLAUDE_CODE_EXECUTABLE: claude },
+  }
+  const managed = (
+    config: typeof owner | { command: string; args: string[] },
+  ) =>
+    discoverDrivers({ drivers: { 'claude-code': config } }, hostEnv).launch(
+      'claude-code',
+      false,
+    )
+  expect(managed(owner)).toMatchObject({ command: claude, args: [] })
+  expect(owner.args).toEqual([shim])
+  for (const invalid of [
+    { command: node, args: [shim] },
+    { ...owner, args: [shim, 'extra'] },
+    { ...owner, command: shim, args: [] },
+    { ...owner, command: 'bun' },
+    { ...owner, args: ['--hide-claude-auth'] },
+    { ...owner, env: { CLAUDE_CODE_EXECUTABLE: shim } },
+  ])
+    expect(() => managed(invalid)).toThrow('native claude')
+  const alias = join(bin, 'alias')
+  install(join(bin, 'claude-agent-acp'), '#!/bin/sh\nexit 1\n')
+  symlinkSync(join(bin, 'claude-agent-acp'), alias)
+  expect(() => managed({ command: alias, args: [] })).toThrow('native claude')
+  expect(() =>
+    managed({
+      ...owner,
+      env: { CLAUDE_CODE_EXECUTABLE: join(bin, 'missing') },
+    }),
+  ).toThrow('not found')
+
   const override = discoverDrivers(
     { drivers: { codex: { command: 'custom-codex', args: ['--custom'] } } },
     hostEnv,

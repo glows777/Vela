@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { AskExternal } from '../decisions.ts'
+import { elicit } from '../questions.ts'
 import type { connect } from './wire.ts'
 
 const tool = z.object({
@@ -13,6 +14,28 @@ const denied = {
   message: 'Permission was not granted by the user.',
 }
 async function decide(raw: unknown, ask: AskExternal, signal: AbortSignal) {
+  const form = z
+    .object({
+      subtype: z.literal('elicitation'),
+      mcp_server_name: z.string(),
+      message: z.string(),
+      mode: z.enum(['form', 'url']).optional(),
+      requested_schema: z.record(z.string(), z.unknown()).optional(),
+    })
+    .safeParse(raw)
+  if (form.success) {
+    const { message, mode, requested_schema, mcp_server_name } = form.data
+    if (mode === 'url' || !requested_schema) return { action: 'cancel' }
+    return elicit(
+      {
+        mode: 'form',
+        message: `${mcp_server_name}: ${message}`,
+        requestedSchema: requested_schema,
+      },
+      ask,
+      signal,
+    )
+  }
   const parsed = tool.safeParse(raw)
   if (!parsed.success) return denied
   const request = parsed.data

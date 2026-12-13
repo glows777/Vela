@@ -1,38 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type {
-  CreateElicitationRequest,
-  CreateElicitationResponse,
-  RequestPermissionRequest,
-  RequestPermissionResponse,
-} from '@agentclientprotocol/sdk/unstable'
 import { z } from 'zod'
 import type { ExternalQuestion } from '../../runtime/external-question.ts'
 import type { AskExternal } from './decisions.ts'
 
-export async function permission(
-  req: RequestPermissionRequest,
-  ask?: AskExternal,
-  signal?: AbortSignal,
-): Promise<RequestPermissionResponse> {
-  if (!ask || !req.options.length) return { outcome: { outcome: 'cancelled' } }
-  const response = await ask(
-    {
-      kind: 'permission',
-      request: req,
-      fields: [
-        {
-          key: 'option',
-          question: req.toolCall.title || 'Choose a permission option',
-          type: 'string',
-          required: true,
-          options: req.options.map((o) => ({ id: o.optionId, label: o.name })),
-        },
-      ],
-    },
-    signal,
-  )
-  return response as RequestPermissionResponse
-}
 const options = z.array(z.object({ const: z.string(), title: z.string() }))
 const property = z.object({
   type: z.enum(['string', 'boolean', 'number', 'integer', 'array']),
@@ -57,10 +27,10 @@ const form = z.object({
   required: z.array(z.string()).nullish(),
 })
 export async function elicit(
-  req: CreateElicitationRequest,
+  req: { mode: string; message: string; requestedSchema: unknown },
   ask?: AskExternal,
   signal?: AbortSignal,
-): Promise<CreateElicitationResponse> {
+): Promise<Record<string, unknown>> {
   if (!ask || req.mode !== 'form') return { action: 'cancel' }
   const schema = form.parse(req.requestedSchema)
   const fields: ExternalQuestion['fields'] = Object.entries(
@@ -109,15 +79,15 @@ export async function elicit(
       ...constraints,
     }
   })
-  if (!fields.length) return { action: 'accept', content: {} }
-  return (await ask(
+  if (!fields.length) return { action: 'decline' }
+  return ask(
     {
       kind: 'form',
       request: req,
       fields,
     },
     signal,
-  )) as CreateElicitationResponse
+  )
 }
 export async function piDialog(
   frame: {

@@ -1,20 +1,7 @@
-import { basename, dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
+import { agentAsset } from '../assets.ts'
 import { type NativeOpen, withSignal } from '../transport.ts'
-
-function helperPath() {
-  const file = fileURLToPath(import.meta.url)
-  const dir = dirname(file)
-  if (file.endsWith('.ts')) return join(dir, 'history.mjs')
-  return join(
-    ['cli.mjs', 'daemon.mjs'].includes(basename(file))
-      ? dir
-      : resolve(dir, '../../..'),
-    'agents',
-    'claude-history.mjs',
-  )
-}
 
 export function claudeHistory(options: NativeOpen, id: string) {
   const { launch, cwd } = options
@@ -32,7 +19,7 @@ export function claudeHistory(options: NativeOpen, id: string) {
   }
   async function run(fork: boolean, entry?: string) {
     const { child } = options.spawn(
-      [helperPath()],
+      [agentAsset('claude-history.mjs')],
       {
         identity: 'claude-history',
         command: process.execPath,

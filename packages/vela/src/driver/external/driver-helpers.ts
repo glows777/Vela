@@ -79,11 +79,10 @@ export function parseBlankMode(mode: string): string {
   return next
 }
 
-/** ACP authRequired or a direct refusal from the native CLI. An empty model list is inconclusive. */
+/** A direct refusal from the native CLI. An empty model list is inconclusive. */
 export function authenticationError(id: ExternalDriverId, cause: unknown) {
   const message = cause instanceof Error ? cause.message : String(cause)
   if (
-    (cause instanceof Error && 'code' in cause && cause.code === -32000) ||
     /\b(authentication required|not authenticated|not logged in|login required|invalid api key|unauthenticated|401 unauthorized)\b/i.test(
       message,
     )
@@ -93,15 +92,6 @@ export function authenticationError(id: ExternalDriverId, cause: unknown) {
       `Authentication required. Check ${cli} credentials on the daemon host and retry.`,
     )
   }
-}
-
-export function isAcpInvalidParams(error: unknown): boolean {
-  let current: unknown = error
-  while (typeof current === 'object' && current !== null) {
-    if ('code' in current && current.code === -32602) return true
-    current = 'cause' in current ? current.cause : null
-  }
-  return false
 }
 
 export function idleExternalSession<
