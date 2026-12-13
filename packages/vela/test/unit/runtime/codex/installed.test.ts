@@ -1,0 +1,293 @@
+import { expect, test } from 'bun:test'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  openCodex,
+  probeCodex,
+} from '../../../../src/driver/external/codex/index.ts'
+import { listenForRuntimeControl } from '../../../../src/mcp/control-endpoint.ts'
+import { harness, input } from './harness.ts'
+
+const binary = process.env.VELA_TEST_CODEX
+test.skipIf(!binary)(
+  'installed App Server probes without inference, persists, forks at an earlier turn and resumes cold',
+  async () => {
+    const { options, target, home, close, closeLast } = harness(binary)
+    const endpoint = await listenForRuntimeControl()
+    const calls:string[]=[]
+    const questions:string[]=[]
+    options.ask=async request=>{
+      questions.push(request.kind)
+      return {outcome:{outcome:'selected',optionId:questions.length===1?'accept':'decline'}}
+    }
+    const grant = (name: string) =>
+      endpoint.grant({
+        list: async () => [
+          { name, inputSchema: { type: 'object', properties: {} } },
+        ],
+        call: async () => {calls.push(name);return {ok:true}},
+      })
+    const parent = grant('parent_tool')
+    const worker = grant('worker_tool')
+    const other = grant('other_tool')
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const requests: string[] = []
+    const provider = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (!req.url.endsWith('/responses')) return Response.json({ data: [] })
+        requests.push(await req.text())
+        if (requests.length === 4) {
+          entered.resolve()
+          await release.promise
+        }
+        const id = crypto.randomUUID()
+        const response = {
+          id,
+          object: 'response',
+          status: 'in_progress',
+          output: [],
+        }
+        const call=requests.length===7||requests.length===9
+        const item = call ? {
+          type:'function_call',id:`fc_${id}`,name:'worker_tool',namespace:'mcp__vela_runtime',call_id:`call_${id}`,arguments:'',status:'in_progress'
+        }:{
+          type: 'message',
+          role: 'assistant',
+          id: `msg_${id}`,
+          content: [],
+          status: 'in_progress',
+        }
+        const text = `reply ${requests.length}`
+        const done = call?{...item,arguments:'{}',status:'completed'}:{
+          ...item,
+          status: 'completed',
+          content: [{ type: 'output_text', text, annotations: [] }],
+        }
+        const usage = {
+          input_tokens: 30,
+          output_tokens: 8,
+          total_tokens: 38,
+          input_tokens_details: { cached_tokens: 5 },
+          output_tokens_details: { reasoning_tokens: 1 },
+        }
+        const stream = [
+          { type: 'response.created', response },
+          { type: 'response.output_item.added', item, output_index: 0 },
+          call?{type:'response.function_call_arguments.delta',delta:'{}',output_index:0,item_id:item.id}:{
+            type: 'response.output_text.delta',
+            delta: text,
+            output_index: 0,
+            item_id: item.id,
+            content_index: 0,
+          },
+          { type: 'response.output_item.done', item: done, output_index: 0 },
+          {
+            type: 'response.completed',
+            response: {
+              ...response,
+              status: 'completed',
+              output: [done],
+              usage,
+            },
+          },
+        ]
+          .map(
+            (e, sequence_number) =>
+              'event: ' +
+              e.type +
+              '\ndata: ' +
+              JSON.stringify({ ...e, sequence_number }) +
+              '\n\n',
+          )
+          .join('')
+        return new Response(stream, {
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      },
+    })
+    try {
+      writeFileSync(
+        join(home, 'config.toml'),
+        `model_provider="mock"
+model="gpt-5.4"
+check_for_update_on_startup=false
+[analytics]
+enabled=false
+[model_providers.mock]
+name="mock"
+base_url="http://127.0.0.1:${provider.port}/v1"
+wire_api="responses"
+[mcp_servers.other]
+url="${other.url}"
+http_headers={Authorization="Bearer ${other.token}"}
+`,
+      )
+      expect((await probeCodex(options)).models.length).toBeGreaterThan(0)
+      expect(requests).toHaveLength(0)
+      await close()
+      const peer = await openCodex({ ...options, control: parent })
+      const first = await peer.prompt(input('first marker'), () => {})
+      expect(first.replyText).toBe('reply 1')
+      expect(requests[0]?.includes('parent_tool')).toBe(true)
+      expect(requests[0]?.includes('other_tool')).toBe(true)
+      expect(requests[0]?.includes(parent.token)).toBe(false)
+      const second = await peer.prompt(input('second marker'), () => {})
+      expect(second.before).toBe(first.after)
+      expect(second.report?.usage?.inputTokens).toBe(25)
+      const reader = await openCodex({
+        ...options,
+        branching: true,
+        previous: peer.id,
+        history: 'confirmed',
+      })
+      const fork = await reader.branch(first.after, target)
+      expect(fork.file).not.toBe(peer.id)
+      await closeLast()
+      const child = await openCodex({
+        ...options,
+        control: worker,
+        previous: fork.file,
+        cwd: target,
+        history: 'confirmed',
+      })
+      const result = await child.prompt(input('third marker'), () => {})
+      expect(result.before).toBe(first.after)
+      expect(result.replyText).toBe('reply 3')
+      expect(result.report?.usage?.inputTokens).toBe(25)
+      expect(requests[2]).toContain('first marker')
+      expect(requests[2]).not.toContain('second marker')
+      expect(requests[2]?.includes('parent_tool')).toBe(false)
+      expect(requests[2]?.includes('worker_tool')).toBe(true)
+      expect(requests[2]?.includes('other_tool')).toBe(true)
+      const start = input('steer start')
+      const follow = input('steer marker')
+      const running = child.prompt(start, () => {})
+      await Promise.race([entered.promise, running])
+      expect(await child.steer(follow)).toBe(true)
+      release.resolve()
+      const steered = await running
+      expect(steered.inputIds).toEqual([start.id, follow.id])
+      expect(requests[4]?.includes('steer marker')).toBe(true)
+      expect(steered.replyText).toBe('reply 5')
+      // Steering cancels the blocked response. Codex reports only the replacement.
+      expect(steered.report?.usage?.inputTokens).toBe(25)
+      expect(
+        (await peer.prompt(input('independent parent'), () => {})).replyText,
+      ).toBe('reply 6')
+      expect(requests[5]?.includes('second marker')).toBe(true)
+      expect(requests[5]?.includes('third marker')).toBe(false)
+      expect(requests[5]?.includes('parent_tool')).toBe(true)
+      expect(requests[5]?.includes('worker_tool')).toBe(false)
+      const approved=await child.prompt(input('accept tool'),()=>{})
+      expect(approved.report?.usage?.inputTokens).toBe(50)
+      expect(questions).toEqual(['permission'])
+      expect(calls).toEqual(['worker_tool'])
+      const denied=await child.prompt(input('deny tool'),()=>{})
+      expect(denied.replyText).toBe('reply 10')
+      expect(questions).toEqual(['permission','permission'])
+      expect(calls).toEqual(['worker_tool'])
+      await close()
+      worker.revoke()
+      const detached=await openCodex({...options,previous:fork.file,cwd:target,history:'confirmed'})
+      await detached.prompt(input('no grant'),()=>{})
+      const last=JSON.stringify(JSON.parse(requests[10]!).tools)
+      expect(last.includes('worker_tool')).toBe(false)
+      expect(last.includes('other_tool')).toBe(true)
+    } finally {
+      release.resolve()
+      provider.stop(true)
+      await endpoint.close()
+    }
+  },
+  15000,
+)
+
+test.skipIf(!binary)(
+  'installed Codex honors trusted workspace, approval policy, network and tmp restrictions and confirms mode changes',
+  async () => {
+    const { options, home, close } = harness(binary)
+    const config = `model_provider="mock"
+model="gpt-5.4"
+check_for_update_on_startup=false
+approval_policy="never"
+approvals_reviewer="user"
+[analytics]
+enabled=false
+[model_providers.mock]
+name="mock"
+base_url="http://127.0.0.1:1/v1"
+wire_api="responses"
+[projects."${options.cwd}"]
+trust_level="trusted"
+`
+    writeFileSync(join(home, 'config.toml'), config)
+    const { connect, Refusal } = await import(
+      '../../../../src/driver/external/codex/wire.ts'
+    )
+    const { openThread } = await import(
+      '../../../../src/driver/external/codex/thread.ts'
+    )
+    const { z } = await import('zod')
+    const wire = await connect(options)
+    const native = await openThread(wire, options)
+    expect(native.settings!.sandbox.type).toBe('workspaceWrite')
+    expect(native.settings!.approvalPolicy).toBe('never')
+    expect(native.settings!.approvalsReviewer).toBe('user')
+    const late = await wire
+      .request(
+        'turn/steer',
+        {
+          threadId: native.id,
+          expectedTurnId: crypto.randomUUID(),
+          input: [{ type: 'text', text: 'late', text_elements: [] }],
+        },
+        z.unknown(),
+      )
+      .catch((error) => error)
+    expect(late).toBeInstanceOf(Refusal)
+    expect(late instanceof Refusal && late.inactive).toBe(true)
+    await close()
+    writeFileSync(
+      join(home, 'config.toml'),
+      'sandbox_mode="workspace-write"\n' +
+        config +
+        `
+[sandbox_workspace_write]
+network_access=true
+exclude_slash_tmp=true
+exclude_tmpdir_env_var=true
+`,
+    )
+    const peer = await openCodex({
+      ...options,
+      previous: native.id,
+      history: 'unsent',
+    })
+    expect(peer.id).not.toBe(native.id)
+    await peer.set('mode', 'read-only')
+    await peer.set('mode', 'workspace-write')
+    await close()
+    writeFileSync(
+      join(home, 'config.toml'),
+      `sandbox_mode="read-only"\n${config}`,
+    )
+    const available=await probeCodex(options)
+    const model=available.models.find(m=>m.thinkingLevels?.length)
+    expect(model).toBeDefined()
+    for(const entry of available.models){
+      expect(entry.thinkingLevels).not.toContain('ultra')
+      expect(entry.thinkingLevels).not.toContain('persistent')
+    }
+    const restricted = await openCodex(options)
+    await restricted.set('model',model!.id)
+    await restricted.set('thought_level',model!.thinkingLevels![0]!)
+    await expect(restricted.set('thought_level','persistent')).rejects.toThrow('Unsupported')
+    await expect(restricted.set('mode', 'workspace-write')).rejects.toThrow(
+      'exceeds',
+    )
+  },
+  15000,
+)

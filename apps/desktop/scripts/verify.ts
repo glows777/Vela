@@ -5996,7 +5996,6 @@ async function packaged(appPath: string) {
     assert.deepEqual((await readdir(agents)).sort(), [
       'NOTICE.txt',
       'claude-agent-acp.mjs',
-      'codex-acp.mjs',
       'runtime-control.mjs',
     ])
     const licenses = await readdir(resources)

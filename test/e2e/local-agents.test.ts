@@ -45,7 +45,6 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
   const drivers = discoverDrivers({}, hostEnv)
   for (const [id, cli, key, adapter] of [
     ['claude-code', 'claude', 'CLAUDE_CODE_EXECUTABLE', 'claude-agent-acp'],
-    ['codex', 'codex', 'CODEX_PATH', 'codex-acp'],
   ] as const) {
     const native = join(bin, cli)
     install(native, '#!/bin/sh\nexit 1\n')
@@ -59,16 +58,34 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
     install(native, '#!/bin/sh\nexit 2\n')
     expect(drivers.launch(id, false).identity).not.toBe(local.identity)
   }
+  const native=join(bin,'codex')
+  const node=join(bin,'node')
+  install(native,'#!/usr/bin/env node\n')
+  install(node,'#!/bin/sh\nexit 1\n')
+  const direct=drivers.launch('codex',false)
+  expect(direct.command).toBe(native)
+  expect(direct.args).toEqual([])
+  expect(direct.env.PATH).toBe(bin)
+  expect(direct.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+  install(node,'#!/bin/sh\nexit 2\n')
+  const replaced=drivers.launch('codex',false)
+  expect(replaced.identity).not.toBe(direct.identity)
+  install(native,'#!/usr/bin/env node\n// new\n')
+  expect(drivers.launch('codex',false).identity).not.toBe(replaced.identity)
+  expect(discoverDrivers({},{...hostEnv,CODEX_PATH:native}).launch('codex',false).command).toBe(native)
+  for(const command of ['codex-acp',join(bin,'codex-acp.mjs')]){
+    expect(()=>discoverDrivers({drivers:{codex:{command}}},hostEnv).launch('codex',false)).toThrow('native codex executable')
+  }
   const channel = drivers.launch('claude-code', true)
   expect(channel.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
   expect(channel.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBeUndefined()
   expect(channel.args.at(-1)).toBe('--hide-claude-auth')
   const override = discoverDrivers(
-    { drivers: { codex: { command: 'custom-acp', args: ['--custom'] } } },
+    { drivers: { codex: { command: 'custom-codex', args: ['--custom'] } } },
     hostEnv,
   )
   expect(() => override.launch('codex', false)).toThrow(/configured/)
-  install(join(bin, 'custom-acp'), '#!/bin/sh\nexit 0\n')
+  install(join(bin, 'custom-codex'), '#!/bin/sh\nexit 0\n')
   expect(
     override.launch('codex', false).env.ELECTRON_RUN_AS_NODE,
   ).toBeUndefined()
@@ -76,7 +93,7 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
     {
       drivers: {
         codex: {
-          command: 'custom-acp',
+          command: 'custom-codex',
           args: ['adapter.mjs'],
           env: { ELECTRON_RUN_AS_NODE: '1' },
         },
@@ -86,7 +103,7 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
   )
   expect(custom.launch('codex', false).env.ELECTRON_RUN_AS_NODE).toBe('1')
   expect(override.launch('codex', false)).toMatchObject({
-    command: join(bin, 'custom-acp'),
+    command: join(bin, 'custom-codex'),
     args: ['--custom'],
   })
 })

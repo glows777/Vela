@@ -1,0 +1,160 @@
+import { z } from 'zod'
+import type { ExternalPeer, NativeReport } from '../transport.ts'
+import type { NativeEvents } from '../transport.ts'
+import type { Frame } from './wire.ts'
+
+const count = z.number().int().nonnegative()
+const tokens = z.object({
+  inputTokens: count,
+  outputTokens: count,
+  cachedInputTokens: count,
+  cacheWriteInputTokens: count.default(0),
+  reasoningOutputTokens: count,
+  totalTokens: count,
+})
+const usage = z.object({ last: tokens, total: tokens })
+const item = z.looseObject({
+  type: z.string(),
+  id: z.string(),
+  text: z.string().optional(),
+  phase: z.string().nullish(),
+  status: z.string().optional(),
+  tool: z.string().optional(),
+  summary: z.array(z.string()).optional(),
+})
+const tools = new Set([
+  'commandExecution',
+  'fileChange',
+  'mcpToolCall',
+  'dynamicToolCall',
+  'webSearch',
+  'collabAgentToolCall',
+  'imageGeneration',
+  'imageView',
+])
+
+export function items(
+  delta: Parameters<ExternalPeer['prompt']>[1],
+  tool: Parameters<ExternalPeer['prompt']>[2],
+  events?: NativeEvents,
+) {
+  const blocks = new Map<
+    string,
+    { index: number; type: string; text: string; done: boolean; name: string }
+  >()
+  const reasoning = new Set<string>()
+  let answer = ''
+  const observed = new Set<string>()
+  let lastTotal = -1
+  let spent: NativeReport['usage']
+  function observe({ method, params: p }: Frame) {
+    if (method === 'thread/tokenUsage/updated') {
+      // The first total after resume or fork already includes earlier turns.
+      const { last, total } = usage.parse(p.tokenUsage)
+      if (total.totalTokens <= lastTotal) return
+      lastTotal = total.totalTokens
+      const input =
+        last.inputTokens - last.cachedInputTokens - last.cacheWriteInputTokens
+      if (input < 0) throw Error('Inconsistent Codex cache token counts')
+      spent ??= {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cachedReadTokens: 0,
+        cachedWriteTokens: 0,
+        thoughtTokens: 0,
+      }
+      spent.inputTokens += input
+      spent.outputTokens += last.outputTokens
+      spent.totalTokens += last.totalTokens
+      spent.cachedReadTokens =
+        (spent.cachedReadTokens ?? 0) + last.cachedInputTokens
+      spent.cachedWriteTokens =
+        (spent.cachedWriteTokens ?? 0) + last.cacheWriteInputTokens
+      spent.thoughtTokens =
+        (spent.thoughtTokens ?? 0) + last.reasoningOutputTokens
+      return
+    }
+    if (method === 'item/started' || method === 'item/completed') {
+      const i = item.parse(p.item)
+      const done = method === 'item/completed'
+      const existing = blocks.get(i.id)
+      if (existing?.done || (existing && !done)) return
+      const block = existing ?? {
+        index: blocks.size,
+        type: i.type,
+        text: '',
+        done: false,
+        name: i.tool ?? i.type,
+      }
+      block.done = done
+      blocks.set(i.id, block)
+      if (i.type === 'userMessage' && typeof i.clientId === 'string') {
+        if (!observed.has(i.clientId)) answer = ''
+        observed.add(i.clientId)
+      } else if (i.type === 'reasoning') {
+        if (!done) {
+          if (!reasoning.size) events?.reasoning(true)
+          reasoning.add(i.id)
+        } else {
+          if (reasoning.delete(i.id) && !reasoning.size)
+            events?.reasoning(false)
+          if (!block.text && i.summary?.length)
+            delta('thinking_delta', i.summary.join('\n'), block.index)
+        }
+      } else if (
+        i.type === 'agentMessage' &&
+        done &&
+        i.phase !== 'commentary' &&
+        i.delivery !== 'async'
+      ) {
+        answer = i.text ?? block.text
+        if (!block.text && answer) delta('text_delta', answer, block.index)
+      } else if (tools.has(i.type)) {
+        tool?.({
+          id: i.id,
+          name: block.name,
+          status: done ? (i.status ?? 'completed') : 'in_progress',
+          input: i.arguments ?? i.command ?? i.changes ?? i.query,
+          output: i.result ?? i.error ?? i.aggregatedOutput ?? i.contentItems,
+        })
+      }
+      return
+    }
+    if (typeof p.itemId !== 'string') return
+    const b = blocks.get(p.itemId)
+    if (!b || b.done) return
+    if (
+      method === 'item/mcpToolCall/progress' ||
+      method === 'item/commandExecution/outputDelta' ||
+      method === 'item/fileChange/outputDelta'
+    ) {
+      tool?.({
+        id: p.itemId,
+        name: b.name,
+        status: 'in_progress',
+        content: p.message ?? p.delta,
+      })
+    } else if (
+      typeof p.delta === 'string' &&
+      ((method === 'item/agentMessage/delta' && b.type === 'agentMessage') ||
+        (method === 'item/reasoning/summaryTextDelta' &&
+          b.type === 'reasoning'))
+    ) {
+      b.text += p.delta
+      delta(
+        b.type === 'agentMessage' ? 'text_delta' : 'thinking_delta',
+        p.delta,
+        b.index,
+      )
+    }
+  }
+  return {
+    observe,
+    finish() {
+      if (reasoning.size) events?.reasoning(false)
+      reasoning.clear()
+      return { answer, usage: spent, observed }
+    },
+  }
+}

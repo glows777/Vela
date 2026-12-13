@@ -25,6 +25,11 @@ const send = (value) => {
   process.stdout.write(bytes.subarray(0, split))
   process.stdout.write(bytes.subarray(split))
 }
+if(driver==='codex'){
+  const {appServer}=await import('./codex.mjs')
+  await appServer(log,record,send)
+  process.exit(0)
+}
 const acp = (id, result) => send({ jsonrpc: '2.0', id, result })
 const response = (req, data) =>
   send({ type: 'response', id: req.id, command: req.type, success: true, data })
@@ -170,7 +175,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           resume: {},
           options: {},
           systemPrompt: {},
-          ...(driver === 'codex' && { fork: {} }),
         },
       },
       authMethods: [],
@@ -184,14 +188,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     identity = req.params.sessionId
     completed = loadCount()
     acp(req.id, { configOptions })
-  } else if (method === 'session/fork') {
-    if (req.params.cursorId === 'reject-point')
-      send({
-        jsonrpc: '2.0',
-        id: req.id,
-        error: { code: -32602, message: 'Rejected fixture boundary' },
-      })
-    else acp(req.id, { sessionId: `child-${req.id}-${process.pid}` })
   } else if (method === 'get_fork_messages')
     response(req, { messages: piMessages() })
   else if (method === 'session/options') acp(req.id, { configOptions })
@@ -246,43 +242,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           },
         ]),
       )
-    if (
-      driver === 'codex' &&
-      ['first', 'reject point', 'revoke first', 'bridge-silence'].includes(
-        bridgeInput,
-      )
-    ) {
-      const notify = (update) =>
-        send({
-          jsonrpc: '2.0',
-          method: 'session/update',
-          params: { sessionId: identity, update },
-        })
-      if (text === 'revoke first')
-        notify({
-          sessionUpdate: 'cursor_update',
-          cursorId: 'cursor-first',
-          capabilities: null,
-        })
-      const mid = `message-${text}`
-      const cursorId =
-        text === 'reject point' ? 'reject-point' : `cursor-${text}`
-      notify({
-        sessionUpdate: 'user_message_chunk',
-        messageId: mid,
-        content: { type: 'text', text },
-      })
-      notify({
-        sessionUpdate: 'cursor_update',
-        cursorId,
-        anchor: {
-          type: 'user_message',
-          messageId: mid,
-          position: 'before',
-        },
-        capabilities: { fork: {} },
-      })
-    }
     if (text === 'exit') process.exit(7)
     if (pi) {
       response(req, { disposition: text === 'handled' ? 'handled' : 'started' })
@@ -297,34 +256,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           method: 'select',
           title: 'Choose the route',
           options: ['once', 'other'],
-        })
-      else if (driver === 'codex')
-        send({
-          jsonrpc: '2.0',
-          id: 'dialog-1',
-          method: 'elicitation/create',
-          params: {
-            sessionId: identity,
-            mode: 'form',
-            message: 'Choose the route',
-            requestedSchema: {
-              type: 'object',
-              properties: {
-                choice: { type: 'string', enum: ['once', 'other'] },
-                ...(text.includes('two fields') && {
-                  quantity: {
-                    type: 'integer',
-                    minimum: 1,
-                    maximum: 5,
-                    title: 'Quantity',
-                  },
-                }),
-              },
-              required: text.includes('two fields')
-                ? ['choice', 'quantity']
-                : ['choice'],
-            },
-          },
         })
       else
         send({

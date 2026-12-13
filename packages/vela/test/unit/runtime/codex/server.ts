@@ -1,0 +1,199 @@
+import { strict as assert } from 'node:assert'
+import { createInterface } from 'node:readline'
+
+const threadId = 'source'
+const turnId = 'active'
+const scenario = process.env.SCENARIO
+const send = (frame: unknown) =>
+  process.stdout.write(`${JSON.stringify(frame)}\n`)
+const emit = (method: string, params: object, id?: number) =>
+  send({ id, method, params: { threadId, turnId, ...params } })
+function item(
+  type: string,
+  id: string,
+  props: object = {},
+  method = 'item/completed',
+) {
+  emit(method, { item: { type, id, ...props } })
+}
+function finish(status = 'completed') {
+  emit('turn/completed', { turn: { id: turnId, status } })
+}
+function usage(totalTokens: number) {
+  const last = {
+    inputTokens: 20,
+    cachedInputTokens: 5,
+    cacheWriteInputTokens: 2,
+    outputTokens: 8,
+    reasoningOutputTokens: 1,
+    totalTokens: 28,
+  }
+  emit('thread/tokenUsage/updated', {
+    tokenUsage: { last, total: { ...last, totalTokens } },
+  })
+}
+function thread(id: string, cwd: string) {
+  return {
+    thread: {
+      id,
+      cwd,
+      sessionId: 'wrong-id',
+      forkedFromId: id === 'child' ? threadId : null,
+      ephemeral: false,
+    },
+    cwd,
+    model: 'fast',
+    approvalPolicy: 'untrusted',
+    approvalsReviewer: 'user',
+    sandbox: { type: 'readOnly', networkAccess: false },
+  }
+}
+function prompt(text: string) {
+  if (text === 'exit') process.exit(1)
+  if (text === 'fail') return finish('failed')
+  if (text === 'approval' || text === 'stop') {
+    emit(
+      'mcpServer/elicitation/request',
+      {
+        mode: 'form',
+        serverName: 'vela_runtime',
+        message: 'Allow task?',
+        requestedSchema: { type: 'object', properties: {} },
+        _meta: { codex_approval_kind: 'mcp_tool_call' },
+      },
+      45,
+    )
+    return
+  }
+  emit('turn/completed', {
+    threadId: 'another',
+    turn: { id: turnId, status: 'failed' },
+  })
+  emit('turn/completed', { turn: { id: 'previous', status: 'failed' } })
+  item('agentMessage', 'progress', { text: 'checking', phase: 'commentary' })
+  item('reasoning', 'reason', {}, 'item/started')
+  emit('item/reasoning/textDelta', { itemId: 'reason', delta: 'private' })
+  emit('item/reasoning/summaryTextDelta', {
+    itemId: 'reason',
+    delta: 'summary',
+  })
+  item('reasoning', 'reason', { summary: ['summary'] })
+  item(
+    'mcpToolCall',
+    'tool',
+    { tool: 'session_list', arguments: {} },
+    'item/started',
+  )
+  emit('item/mcpToolCall/progress', { itemId: 'tool', message: 'working' })
+  item('mcpToolCall', 'tool', { tool: 'session_list', result: 'tool output' })
+  usage(280)
+  usage(280)
+}
+assert(!process.argv.join(' ').includes('fake-token'))
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params: p, result } = JSON.parse(line)
+  const reply = (value: unknown) => send({ id, result: value })
+  if (!method) {
+    assert.equal(id, 45)
+    item('agentMessage', 'answer', { text: result.action })
+    finish()
+    continue
+  }
+  switch (method) {
+    case 'initialize':
+      reply({ userAgent: 'fixture' })
+      break
+    case 'initialized':
+      break
+    case 'configRequirements/read':
+      reply({ requirements: { allowedSandboxModes: ['read-only'] } })
+      break
+    case 'permissionProfile/list':
+      reply({ data: [{ id: ':read-only', allowed: true }], nextCursor: null })
+      break
+    case 'config/read':
+      reply({ config: {} })
+      break
+    case 'model/list': {
+      const model = p.cursor ? 'slow' : 'fast'
+      reply({
+        data: [
+          {
+            model,
+            displayName: model,
+            hidden: false,
+            isDefault: !!p.cursor,
+            supportedReasoningEfforts: [
+              { reasoningEffort: p.cursor ? 'high' : 'none' },
+              { reasoningEffort: 'ultra' },
+            ],
+          },
+        ],
+        nextCursor: p.cursor && scenario !== 'repeat' ? null : 'next',
+      })
+      break
+    }
+    case 'thread/start':
+      assert(!p.approvalPolicy && !p.sandbox && !p.approvalsReviewer)
+      if (p.config)
+        assert.equal(
+          p.config.mcp_servers.vela_runtime.http_headers.Authorization,
+          'Bearer fake-token',
+        )
+      reply(thread(threadId, p.cwd))
+      break
+    case 'thread/turns/list': {
+      const more = !p.cursor && (p.threadId === 'source' || scenario === 'tip')
+      reply({
+        data: [{ id: p.cursor ? 'two' : 'one', status: 'completed' }],
+        nextCursor: more ? 'more' : null,
+      })
+      break
+    }
+    case 'thread/fork':
+      assert.equal(p.lastTurnId, 'one')
+      reply(thread('child', p.cwd))
+      break
+    case 'thread/settings/update':{
+      assert.equal(p.effort,'none')
+      const initial=thread(threadId,process.cwd())
+      emit('thread/settings/updated',{threadSettings:{...initial,sandboxPolicy:initial.sandbox,effort:p.effort}})
+      reply({})
+      break
+    }
+    case 'turn/start':
+      assert.equal(p.threadId, threadId)
+      assert(!p.sandboxPolicy && !p.approvalPolicy && !p.approvalsReviewer)
+      item('userMessage', 'first', { clientId: p.clientUserMessageId })
+      prompt(p.input[0].text)
+      reply({ turn: { id: turnId } })
+      break
+    case 'turn/steer':
+      assert.equal(p.expectedTurnId, turnId)
+      if (scenario === 'inactive' || scenario === 'uncertain') {
+        send({
+          id,
+          error:
+            scenario === 'inactive'
+              ? { code: -32600, message: 'no active turn to steer' }
+              : { code: -32602, message: 'secret-failure' },
+        })
+        finish()
+        break
+      }
+      if (scenario !== 'missing')
+        item('userMessage', 'second', { clientId: p.clientUserMessageId })
+      usage(308)
+      item('agentMessage', 'answer', { text: 'final', phase: 'final_answer' })
+      finish()
+      reply({ turnId })
+      break
+    case 'turn/interrupt':
+      assert.equal(p.turnId, turnId)
+      reply({})
+      finish('interrupted')
+      break
+    default:
+      throw Error(`Unexpected method ${method}`)
+  }
+}

@@ -12,7 +12,7 @@ import type { Launcher } from './transport.ts'
 
 const adapters = {
   'claude-code': ['claude', 'CLAUDE_CODE_EXECUTABLE', 'claude-agent-acp.mjs'],
-  codex: ['codex', 'CODEX_PATH', 'codex-acp.mjs'],
+
 } as const
 
 export function discoverDrivers(
@@ -27,10 +27,13 @@ export function discoverDrivers(
     const env = { ...hostEnv, ...config?.env }
     if (!config?.command || config.env?.ELECTRON_RUN_AS_NODE === undefined)
       delete env.ELECTRON_RUN_AS_NODE
-    const adapter = id === 'pi' || config?.command ? undefined : adapters[id]
-    const override = config?.command ?? (adapter && env[adapter[1]])
-    const name = override ?? adapter?.[0] ?? 'pi'
+    const adapter = id === 'claude-code' && !config?.command ? adapters[id]:undefined
+    const override = config?.command ?? (id==='codex'?env.CODEX_PATH:adapter && env[adapter[1]])
+    const name = override ?? adapter?.[0] ?? id
     const args = [...(config?.args ?? [])]
+    if(id==='codex'&&[name,...args].some(v=>/(?:^|[\\/])codex-acp(?:[\\/.@]|$)/i.test(v)))
+      return {reason:'Codex ACP is no longer supported. Set drivers.codex.command or CODEX_PATH to the native codex executable and remove adapter arguments.'}
+    if(id==='codex'&&args.includes('app-server'))return {reason:'Remove app-server from drivers.codex.args. Vela supplies the stdio subcommand.'}
     const label = override ? `drivers.${id} launcher` : name
     try {
       const found = executable(name, env)
@@ -76,7 +79,7 @@ export function discoverDrivers(
         const { launch, reason } = resolve(id)
         return {
           id,
-          protocol: id === 'pi' ? 'pi-rpc' : 'acp',
+          protocol: id === 'pi' ? 'pi-rpc' : id==='codex'?'codex-app-server':'acp',
           available: Boolean(launch),
           registered: false,
           capabilities: {
@@ -94,7 +97,7 @@ export function discoverDrivers(
       if (!launch)
         throw Error(
           reason ??
-            `Install ${id === 'pi' ? 'pi' : adapters[id][0]} on the daemon host and retry.`,
+            `Install ${id === 'claude-code' ? 'claude' : id} on the daemon host and retry.`,
         )
       const { args, env } = launch
       if (channel) {

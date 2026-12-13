@@ -248,7 +248,7 @@ test.concurrent('branch info preserves a verified ACP before cursor on an assist
   const db = openDatabase({ path: join(t.agentDir, 'vela.db') })
   try {
     db.run(
-      "UPDATE sessions SET driver='codex',external_session_id='acp-session' WHERE id=?",
+      "UPDATE sessions SET driver='claude-code',external_session_id='acp-session' WHERE id=?",
       id,
     )
     db.run(

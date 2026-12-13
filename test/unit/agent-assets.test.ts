@@ -20,11 +20,11 @@ test('standalone ACP assets delegate to the host CLIs without leaking Electron N
     expect(readdirSync(dir).sort()).toEqual([
       'NOTICE.txt',
       'claude-agent-acp.mjs',
-      'codex-acp.mjs',
     ])
     const notices = readFileSync(join(dir, 'NOTICE.txt'), 'utf8')
     expect(notices).toContain('@anthropic-ai/claude-agent-sdk@')
     expect(notices).not.toContain('@openai/codex@')
+    expect(notices).not.toContain('codex-acp')
     const native = join(dir, 'native fixture')
     writeFileSync(
       native,
@@ -33,7 +33,6 @@ test('standalone ACP assets delegate to the host CLIs without leaking Electron N
     )
     for (const [name, variable, flag] of [
       ['claude-agent-acp', 'CLAUDE_CODE_EXECUTABLE', '--cli'],
-      ['codex-acp', 'CODEX_PATH', 'cli'],
     ] as const) {
       expect(notices).toContain(`@agentclientprotocol/${name}@`)
       const output = execFileSync(
@@ -76,7 +75,6 @@ test('both unpacked Desktop entry points resolve sibling agents, including the p
       const { agentAsset } = await import(pathToFileURL(join(dir, entry)).href)
       for (const file of [
         'claude-agent-acp.mjs',
-        'codex-acp.mjs',
         'runtime-control.mjs',
       ]) {
         expect(agentAsset(file)).toBe(join(dir, 'agents', file))

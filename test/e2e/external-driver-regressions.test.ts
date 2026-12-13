@@ -266,7 +266,7 @@ test('branchMetadata disambiguates before/after pairs by role and invalidates st
       'INSERT INTO sessions (id, kind, driver, archived, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?)',
       sid,
       'chat',
-      'codex',
+      'claude-code',
       now,
       now,
     )
@@ -517,7 +517,7 @@ test('external driver controls enforce busy guards, blank persistence, mode life
       JSON.stringify({
         drivers: {
           pi: { command: process.execPath, args: [script, 'pi', log] },
-          codex: { command: process.execPath, args: [script, 'codex', log] },
+          codex: { command: process.execPath, args: [join(import.meta.dir,'../fixtures/driver-turns.mjs'), 'codex', log] },
         },
         ...extra,
       }),
@@ -551,14 +551,14 @@ test('external driver controls enforce busy guards, blank persistence, mode life
 
     // Blank codex session: setMode persists in kv_meta without spawning, then setDriver('pi') still allowed & clears mode
     await rt.sessions.setDriver(piBlank.id, 'codex', { model: 'bad-model' })
-    await rt.sessions.setMode(piBlank.id, 'plan')
+    await rt.sessions.setMode(piBlank.id, 'read-only')
     expect(existsSync(log)).toBe(false)
     expect(
       db.get<{ value_json: string }>(
         'SELECT value_json FROM kv_meta WHERE key = ?',
         `external-mode:${piBlank.id}`,
       )?.value_json,
-    ).toBe('"plan"')
+    ).toBe('"read-only"')
     await rt.sessions.setDriver(piBlank.id, 'pi')
     const afterSwitch = (await rt.sessions.get(piBlank.id))!
     expect(afterSwitch.driver).toBe('pi')
@@ -570,14 +570,14 @@ test('external driver controls enforce busy guards, blank persistence, mode life
     ).toBeUndefined()
 
     // Mode persists across restart/open and clears on sessions.reset
-    const acpModeSess = await rt.sessions.create({
+    const codexModeSess = await rt.sessions.create({
       kind: 'chat',
       driver: 'codex',
       location: { environment: 'local', cwd: work },
     })
-    await rt.sessions.setMode(acpModeSess.id, 'plan')
-    await rt.prompt(acpModeSess.id, { text: 'hello' })
-    await rt.waitForIdle(acpModeSess.id)
+    await rt.sessions.setMode(codexModeSess.id, 'read-only')
+    await rt.prompt(codexModeSess.id, { text: 'hello' })
+    await rt.waitForIdle(codexModeSess.id)
     const launchesBeforeReset = readFileSync(log, 'utf8')
       .trim()
       .split('\n')
@@ -585,15 +585,14 @@ test('external driver controls enforce busy guards, blank persistence, mode life
     expect(
       launchesBeforeReset.some(
         (e) =>
-          e.method === 'session/set_config_option' &&
-          e.params?.value === 'plan',
+          e.req?.method === 'thread/settings/update' && e.req.params.sandboxPolicy?.type==='readOnly',
       ),
     ).toBe(true)
-    await rt.sessions.reset(acpModeSess.id)
+    await rt.sessions.reset(codexModeSess.id)
     expect(
       db.get(
         'SELECT 1 FROM kv_meta WHERE key = ?',
-        `external-mode:${acpModeSess.id}`,
+        `external-mode:${codexModeSess.id}`,
       ),
     ).toBeUndefined()
 
@@ -702,7 +701,7 @@ test('waiting_human parked turn emits branch_changed and ACP -32602 invalidates 
     join(dir, 'config.json'),
     JSON.stringify({
       drivers: {
-        codex: { command: process.execPath, args: [script, 'codex', log] },
+        'claude-code': { command: process.execPath, args: [script, 'claude-code', log] },
       },
     }),
   )
@@ -716,7 +715,7 @@ test('waiting_human parked turn emits branch_changed and ACP -32602 invalidates 
   try {
     const acpBranch = await rt.sessions.create({
       kind: 'chat',
-      driver: 'codex',
+      driver: 'claude-code',
       location: { environment: 'local', cwd: work },
     })
     await rt.prompt(acpBranch.id, { text: 'park-decision' })
