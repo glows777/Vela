@@ -8,7 +8,10 @@ import {
 import { Conversation } from '../components/conversation.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
-import { useEngineDraft } from '../components/use-engine-draft.ts'
+import {
+  standaloneEngineSetup,
+  useEngineDraft,
+} from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   groupStandaloneSessions,
@@ -116,6 +119,11 @@ export function QuickChatPage({
   )
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
+  const setup = standaloneEngineSetup(
+    snapshot.settings?.setup.required,
+    draft.value,
+    modelTriggerRef,
+  )
 
   const slashCommands = useMemo(
     () => buildDesktopSlashCommands(undefined, { hasSession: false }),
@@ -194,6 +202,7 @@ export function QuickChatPage({
                 <Composer
                   key={workspaceCwd ? `ws:${normalizedTarget}` : 'quick-empty'}
                   label={label}
+                  hint={setup?.hint}
                   draftKey={
                     workspaceCwd
                       ? `quick:ws:${normalizedTarget}`
@@ -226,8 +235,9 @@ export function QuickChatPage({
                       thinkingTriggerRef={thinkingTriggerRef}
                     />
                   )}
-                  onSend={(text, attachments) =>
-                    sendInNewLocalSession(
+                  onSend={(text, attachments) => {
+                    if (setup) return setup.choose()
+                    return sendInNewLocalSession(
                       null,
                       text,
                       (sessionId) => onPanel({ open: panel.open, sessionId }),
@@ -238,7 +248,7 @@ export function QuickChatPage({
                         ...draft.choice,
                       },
                     )
-                  }
+                  }}
                 />
                 {snapshot.error ? (
                   <PageError

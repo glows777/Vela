@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- Start a standalone chat with an installed agent from the setup screen and reopen it without configuring a Vela model or API key. [#840](https://github.com/glows777/Vela/issues/840)
+
 - Desktop updates recheck unsaved edits before stopping services and encrypt draft contents for restart. Saved settings no longer block updates. [#825](https://github.com/glows777/Vela/issues/825)
 - Reuse the running service on startup and reconnect when the protocol matches across app versions. Report connection failures without restarting the service. [#820](https://github.com/glows777/Vela/issues/820)
 

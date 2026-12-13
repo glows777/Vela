@@ -236,7 +236,7 @@ export type SettingsState = {
   folder: string
   /** The files a model choice writes. */
   files: { config: string; auth: string }
-  /** Nothing can answer before a model and its credential are saved. */
+  /** Whether the built-in Vela engine needs model setup. */
   setup: {
     required: boolean
     reason?: 'no-model' | 'missing-credential' | 'unknown-model'

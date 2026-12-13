@@ -808,3 +808,12 @@ test('one native reply preserves each source jump and fork target', async () => 
   )
   await verifyNativeReplyTargets(page, initialSettings, openRenderer)
 }, 20000)
+
+test('first run offers installed agents and restores standalone chat without a Vela model', async () => {
+  const { verifyInstalledAgentSetup } = await import('./first-run-renderer.ts')
+  await verifyInstalledAgentSetup(
+    page,
+    pathToFileURL(join(scratch, 'index.html')).href,
+    initialSettings,
+  )
+}, 20000)

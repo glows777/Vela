@@ -34,7 +34,7 @@ import {
   type SettingsSection,
 } from './settings/settings-page.tsx'
 import { useSettingsMenuEvent } from './settings/use-settings-menu-event.ts'
-import { FirstRun } from './setup/first-run.tsx'
+import { FirstRun, useFirstRun } from './setup/first-run.tsx'
 import {
   deleteSession,
   loadProject,
@@ -380,7 +380,7 @@ export function App({ resume }: { resume?: Resume }) {
   const inProjectFullView = Boolean(fullViewSession)
 
   const hasSessionsRail = Boolean(project)
-  const ready = snapshot.settings?.setup.required === false
+  const { ready, onContinue } = useFirstRun(snapshot)
 
   const toggleThreadsPanel = useCallback(() => {
     if (inspectorOpen) {
@@ -540,8 +540,8 @@ export function App({ resume }: { resume?: Resume }) {
 
   if (!snapshot.settings)
     return <BootScreen error={snapshot.error} onRetry={() => void refresh()} />
-  if (snapshot.settings.setup.required)
-    return <FirstRun settings={snapshot.settings} />
+  if (!ready)
+    return <FirstRun settings={snapshot.settings} onContinue={onContinue} />
 
   const mod = isMac ? '⌘' : 'Ctrl+'
 

@@ -235,6 +235,7 @@ export const QUICK_PICK = '__quick__'
 
 /** The Home picker defaults to Quick chat or the most recently active project. */
 export function defaultHomePick(snapshot: Snapshot): string {
+  if (snapshot.settings?.setup.required) return QUICK_PICK
   const latest = Object.values(snapshot.sessions)
     .filter((session) => !session.archived)
     .sort(newestFirst)[0]
