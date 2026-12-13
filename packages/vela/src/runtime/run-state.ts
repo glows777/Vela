@@ -28,10 +28,15 @@ export function hasRunProgressInTx(
 ): boolean {
   return Boolean(
     db.get(
-      'SELECT 1 FROM vela_messages WHERE session_id = ? AND run_id = ? LIMIT 1',
-      sessionId,
+      "SELECT 1 FROM inbox_events WHERE run_id=? AND session_id=? AND json_extract(payload_json,'$.externalSendId') IS NOT NULL LIMIT 1",
       runId,
+      sessionId,
     ) ??
+      db.get(
+        'SELECT 1 FROM vela_messages WHERE session_id = ? AND run_id = ? LIMIT 1',
+        sessionId,
+        runId,
+      ) ??
       db.get(
         'SELECT 1 FROM vela_tool_calls WHERE session_id = ? AND run_id = ? LIMIT 1',
         sessionId,

@@ -6,8 +6,9 @@ import type {
 } from '../../shared/external-drivers.ts'
 import { connectAcp } from './acp.ts'
 import { authenticationError } from './driver-helpers.ts'
+import { nativePeers, processScope } from './peers.ts'
 import { piFrames } from './pi-wire.ts'
-import { type Launcher, startExternalProcess, withSignal } from './transport.ts'
+import { type Launcher, withSignal } from './transport.ts'
 
 type Options = Omit<DriverModelOptions, 'source'>
 
@@ -109,6 +110,7 @@ export async function probeDriverModels(
   cwd: string,
   sessionId: string | null,
   lifetime: AbortSignal,
+  channel = false,
 ): Promise<Options> {
   lifetime.throwIfAborted()
   const args =
@@ -119,14 +121,31 @@ export async function probeDriverModels(
           ...(sessionId ? ['--session', sessionId] : ['--no-session']),
         ]
       : []
-  const { child, ended, close } = startExternalProcess(launcher, cwd, args)
+  const scope = processScope(launcher, cwd)
   const timeout = AbortSignal.timeout(15_000)
+  const signal = AbortSignal.any([lifetime, scope.signal, timeout])
   let options: Options
   try {
-    options = await withSignal(
-      id === 'pi' ? piOptions(child) : acpOptions(child, cwd, sessionId),
-      AbortSignal.any([lifetime, ended, timeout]),
-    )
+    const native = nativePeers[id]
+    if (native) {
+      options = await withSignal(
+        native.probe({
+          launch: launcher,
+          cwd,
+          previous: sessionId,
+          signal,
+          channel,
+          spawn: scope.spawn,
+        }),
+        signal,
+      )
+    } else {
+      const { child, ended } = scope.spawn(args)
+      options = await withSignal(
+        id === 'pi' ? piOptions(child) : acpOptions(child, cwd, sessionId),
+        AbortSignal.any([signal, ended]),
+      )
+    }
   } catch (error) {
     lifetime.throwIfAborted()
     if (timeout.aborted)
@@ -141,7 +160,7 @@ export async function probeDriverModels(
       )
     )
   } finally {
-    await close()
+    await scope.close()
   }
   if (!options.models.length)
     throw Error(

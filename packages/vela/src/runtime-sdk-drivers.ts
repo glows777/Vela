@@ -140,6 +140,7 @@ export function createDriverCatalog(
         cwd,
         session?.driver === id ? session.externalSessionId : null,
         lifetime.signal,
+        Boolean(channel),
       )
       if (cache.size >= 128) cache.delete(cache.keys().next().value!)
       cache.set(key, { started: Date.now(), result })

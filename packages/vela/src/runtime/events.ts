@@ -168,6 +168,12 @@ export type RuntimeEvent = RuntimeEventPayload & {
 /** A high-frequency in-memory streaming frame before the event bus stamps its cursor. */
 export type StreamDeltaFrame =
   | {
+      type: 'reasoning_state'
+      sessionId: string
+      runId: string
+      active: boolean
+    }
+  | {
       type: 'text_delta'
       sessionId: string
       runId: string

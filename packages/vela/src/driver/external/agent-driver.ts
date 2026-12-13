@@ -10,9 +10,11 @@ import type { VelaLogger } from '../../shared/logger.ts'
 import { updateSessionColumn } from '../session/db-store.ts'
 import type { ForkOptions } from '../session/options.ts'
 import { newSessionId } from '../session/session-id.ts'
-import { openAcp } from './acp.ts'
-import { agentAsset } from './assets.ts'
-import { branchMetadata } from './branch-metadata.ts'
+import {
+  branchMetadata,
+  mapTransportEntries,
+  resolveForkPoint,
+} from './branch-metadata.ts'
 import { nativeDecisions } from './decisions.ts'
 import {
   authenticationError,
@@ -27,15 +29,26 @@ import {
   readExternalMode,
   writeExternalMode,
 } from './driver-helpers.ts'
-import { openPi } from './pi.ts'
+import {
+  deliveryAttempted,
+  externalTurn,
+  UncertainDeliveryError,
+} from './external-turn.ts'
+import {
+  bindOpenedPeer,
+  nativeBinding,
+  nativePoint,
+  saveBinding,
+} from './native-session.ts'
+import { nativePeers, openPeer, processScope } from './peers.ts'
 import { verifyPiFile } from './pi-file.ts'
-import { projectInput, projectResult } from './projection.ts'
+import { projectInput } from './projection.ts'
 import type { RuntimeControlConnection } from './role-guidance.ts'
+import { externalInboxSteers, hostedSteering } from './steering.ts'
 import {
   type ExternalPeer,
   type Launcher,
-  type NativeToolUpdate,
-  startExternalProcess,
+  type NativeOpen,
   withSignal,
 } from './transport.ts'
 
@@ -43,8 +56,7 @@ interface Entry {
   key: string
   launch: Launcher
   generation: number
-  lifetime: AbortController
-  process?: ReturnType<typeof startExternalProcess>
+  lifetime: ReturnType<typeof processScope>
   ready: Promise<ExternalPeer>
   users: number
   timer?: ReturnType<typeof setTimeout>
@@ -55,7 +67,7 @@ interface Entry {
     assistant: Set<string | null>
     ambiguous: boolean
   }
-  thinking: string
+  turn?: ReturnType<typeof externalTurn>
   parked?: {
     before?: string[]
     inputId: string
@@ -65,7 +77,6 @@ interface Entry {
       ambiguous: boolean
     }
   }
-  tools: Map<string, NativeToolUpdate>
   run?: DriverTurnRequest
   cancel?: Promise<void>
 }
@@ -95,7 +106,7 @@ export function createExternalAgentDriver(
   const entries = new Map<string, Entry>()
   const draining = new Set<Promise<void>>()
   const branches = new Map<string, Promise<void>>()
-  const branchProcesses = new Set<ReturnType<typeof startExternalProcess>>()
+  const branchProcesses = new Set<ReturnType<typeof processScope>>()
   let disposed = false
   function context(id: string, run?: DriverTurnRequest) {
     if (disposed) throw Error('External driver has been disposed')
@@ -125,16 +136,23 @@ export function createExternalAgentDriver(
       cwd,
       launch,
       generation,
-      key: JSON.stringify([cwd, channel, generation, launch.identity]),
+      channel,
+      key: JSON.stringify([
+        cwd,
+        channel,
+        generation,
+        launch.identity,
+        session.projectId,
+        session.kind,
+      ]),
     }
   }
-  function close(id: string, entry = entries.get(id)) {
+  function close(id: string, entry = entries.get(id), error?: Error) {
     if (!entry) return Promise.resolve()
     clearTimeout(entry.timer)
     clearTimeout(entry.cancelTimer)
     if (entries.get(id) === entry) entries.delete(id)
-    entry.lifetime.abort(Error('External driver closed'))
-    const done = entry.process?.close() ?? Promise.resolve()
+    const done = entry.lifetime.close(error)
     draining.add(done)
     void done.then(
       () => draining.delete(done),
@@ -156,62 +174,68 @@ export function createExternalAgentDriver(
     skipThinking?: boolean
     skipMode?: boolean
   }
+  const native = !!nativePeers[name]
+  function peerOptions(
+    id: string,
+    ctx: ReturnType<typeof context>,
+    scope: Entry['lifetime'],
+    ask: NativeOpen['ask'],
+    revoke: NativeOpen['revoke'],
+    branching = false,
+  ): NativeOpen {
+    const { session, launch, cwd, channel } = ctx
+    const previous = session.externalSessionId
+    const binding =
+      native && previous ? nativeBinding(engine.db, id, previous) : undefined
+    if (branching && native && binding?.history !== 'confirmed')
+      throw Error('Cannot fork without confirmed native history')
+    return {
+      launch,
+      cwd,
+      channel,
+      previous,
+      signal: scope.signal,
+      spawn: scope.spawn,
+      sessionId: id,
+      agentDir: engine.agentDir,
+      history: binding?.history ?? 'new',
+      sourceCwd: binding?.sourceCwd,
+      historyRoot: binding?.historyRoot,
+      ask,
+      revoke,
+      branching,
+      model: session.model,
+      thinkingLevel: session.thinkingLevel,
+      mode: readExternalMode(engine.db, id) ?? null,
+    }
+  }
   function open(
     id: string,
     ctx: ReturnType<typeof context>,
     openingRun?: DriverTurnRequest,
     openOpts?: OpenOptions,
   ) {
-    const { cwd, session, launch, key } = ctx
-    const previous = session.externalSessionId
-    const args =
-      name === 'pi'
-        ? [
-            '--mode',
-            'rpc',
-            '--session-dir',
-            join(engine.agentDir, 'pi-sessions'),
-            ...(previous ? ['--session', previous] : []),
-          ]
-        : []
-    const lifetime = new AbortController()
+    const { session, launch, key } = ctx
+    const revoke = (error: Error) => {
+      if (entries.get(id) === entry)
+        void close(id, entry, error).catch((error) => log.error(String(error)))
+    }
+    const lifetime = processScope(launch, ctx.cwd, revoke)
     const decisions = nativeDecisions(engine, lifetime.signal, () => entry.run)
+    const options = peerOptions(id, ctx, lifetime, decisions.ask, revoke)
     const ready = openBridge(id, name, lifetime.signal, () => entry.run).then(
       (control) => {
         lifetime.signal.throwIfAborted()
         if (context(id, entry.run ?? openingRun).key !== key)
           throw Error('External driver launch context changed before spawn')
-        let config = launch
-        if (name === 'pi' && control) {
-          args.push('--extension', agentAsset('runtime-control.mjs'))
-          config = {
-            ...launch,
-            env: {
-              ...launch.env,
-              VELA_RUNTIME_CONTROL_URL: control.url,
-              VELA_RUNTIME_CONTROL_TOKEN: control.token,
-              VELA_RUNTIME_ROLE_GUIDANCE: control.guidance,
-            },
-          }
-        }
-        const process = startExternalProcess(config, cwd, args)
-        entry.process = process
-        process.ended.addEventListener(
-          'abort',
-          () => {
-            lifetime.abort(process.ended.reason)
-            if (entries.get(id) === entry)
-              void close(id, entry).catch((error) => log.error(String(error)))
+        return openPeer(
+          name,
+          { ...options, control },
+          {
+            cursor: metadata(id).cursor,
+            chunk: (role, native) => entry.mapping?.[role].add(native ?? null),
           },
-          { once: true },
         )
-        return name === 'pi'
-          ? openPi(process.child, previous, decisions.ask)
-          : openAcp(process.child, cwd, previous, control, decisions.ask, {
-              cursor: metadata(id).cursor,
-              chunk: (role, native) =>
-                entry.mapping?.[role].add(native ?? null),
-            })
       },
     )
     const entry: Entry = {
@@ -222,23 +246,16 @@ export function createExternalAgentDriver(
       ready,
       users: 0,
       decisions,
-      thinking: '',
-      tools: new Map(),
     }
     entries.set(id, entry)
     entry.ready = ready.then(async (peer) => {
       if (!peer.id || entries.get(id) !== entry)
         throw Error('External session closed during initialization')
-      const saved = engine.db.run(
-        'UPDATE sessions SET external_session_id=? WHERE id=? AND driver=? AND external_session_id IS ?',
-        peer.id,
-        id,
-        name,
-        previous,
-      )
-      if (!saved.changes)
-        throw Error('Session identity changed during initialization')
-      if (name !== 'pi') metadata(id).capability(peer.id, !!peer.branch)
+      engine.db.transaction(() => {
+        bindOpenedPeer(engine.db, name, options, peer, native)
+        if (!native && name !== 'pi')
+          metadata(id).capability(peer.id, !!peer.branch)
+      })
       if (!openOpts?.skipMode && name !== 'pi') {
         const savedMode = readExternalMode(engine.db, id)
         if (savedMode) await peer.set('mode', savedMode)
@@ -307,7 +324,7 @@ export function createExternalAgentDriver(
           return await withSignal(fn(peer, entry, ctx.cwd), operation)
         } catch (error) {
           const auth = authenticationError(name, error)
-          if (operation.aborted || auth) await close(id, entry)
+          if (run || operation.aborted || auth) await close(id, entry)
           throw auth ?? error
         }
       } finally {
@@ -349,6 +366,8 @@ export function createExternalAgentDriver(
       branches.has(id)
     )
       throw Error('The source driver must be idle before branching')
+    if (native && entryId !== undefined)
+      nativePoint(engine.db, id, source, entryId, options.position)
     const operation = workspaces.run(
       id,
       options.sessionId ?? newSessionId(),
@@ -357,24 +376,13 @@ export function createExternalAgentDriver(
         const cwd = target.location?.cwd ?? ctx.cwd
         const staged = name === 'pi' && !!ctx.session.worktreeId
         const entry = entries.get(id)
-        const useExisting = entry && entry.key === ctx.key && !staged
+        const useExisting = entry && entry.key === ctx.key && !staged && !native
         const piRoot = join(engine.agentDir, 'pi-sessions')
         if (staged) await mkdir(piRoot, { recursive: true })
         const stageDir = staged
           ? await mkdtemp(join(piRoot, 'fork-'))
           : undefined
-        const args =
-          name === 'pi'
-            ? [
-                '--mode',
-                'rpc',
-                '--session-dir',
-                stageDir ?? piRoot,
-                staged ? '--fork' : '--session',
-                source,
-              ]
-            : []
-        let spawned: ReturnType<typeof startExternalProcess> | undefined
+        let spawned: ReturnType<typeof processScope> | undefined
         let childNative: string | undefined
         let published = false
         if (useExisting) {
@@ -383,70 +391,80 @@ export function createExternalAgentDriver(
         }
         try {
           if (!useExisting) {
-            spawned = startExternalProcess(
-              ctx.launch,
-              staged ? cwd : ctx.cwd,
-              args,
-            )
+            spawned = processScope(ctx.launch, staged ? cwd : ctx.cwd)
             branchProcesses.add(spawned)
           }
+          const branchPeer = () => {
+            const scope = spawned!
+            const options = peerOptions(
+              id,
+              ctx,
+              scope,
+              async () => {
+                throw Error('Cannot ask a question while branching')
+              },
+              (error) => {
+                void scope
+                  .close(error)
+                  .catch((error) => log.error(String(error)))
+              },
+              true,
+            )
+            if (staged) options.cwd = cwd
+            return openPeer(
+              name,
+              options,
+              { cursor: metadata(id).cursor, chunk: () => {} },
+              stageDir,
+            )
+          }
           const peer = await withSignal(
-            useExisting
-              ? entry.ready
-              : name === 'pi'
-                ? openPi(spawned!.child, staged ? null : source)
-                : openAcp(
-                    spawned!.child,
-                    ctx.cwd,
-                    source,
-                    undefined,
-                    undefined,
-                    {
-                      cursor: metadata(id).cursor,
-                      chunk: () => {},
-                    },
-                    true,
-                  ),
-            AbortSignal.timeout(30_000),
+            useExisting ? entry.ready : branchPeer(),
+            AbortSignal.any([
+              AbortSignal.timeout(30_000),
+              useExisting ? entry.lifetime.signal : spawned!.signal,
+            ]),
           )
-          if (name !== 'pi') metadata(id).capability(source, !!peer.branch)
+          if (!native && name !== 'pi')
+            metadata(id).capability(source, !!peer.branch)
           if (!peer.branch)
             throw Error('This adapter does not advertise session/fork')
           await target.revalidate()
-          let point: string | undefined
-          if (entryId !== undefined) {
-            const row = metadata(id).point(entryId)
-            if (name === 'pi') {
-              if (options.position === 'at')
-                throw Error('Pi forks before a user entry')
-              point = row ? (row.piId ?? undefined) : entryId
-              if (!point || !(await peer.forkMessages!()).includes(point))
-                throw Error('No verified Pi user entry for that fork point')
-            } else {
-              if (
-                !row?.cursor ||
-                (row.position === 'after' ? 'at' : 'before') !==
-                  (options.position ?? 'before')
-              )
-                throw Error('No recorded forkable ACP cursor at that boundary')
-              point = row.cursor
-            }
-          }
-          const timeout = AbortSignal.timeout(30_000)
+          const point = await resolveForkPoint(
+            engine.db,
+            id,
+            source,
+            peer,
+            name,
+            native,
+            entryId,
+            options.position,
+          )
+          const timeout = AbortSignal.any([
+            AbortSignal.timeout(30_000),
+            useExisting ? entry.lifetime.signal : spawned!.signal,
+          ])
           const result: {
             cancelled: boolean
             file?: string
             selectedText?: string
+            sourceCwd?: string
+            historyRoot?: string
           } =
             staged && entryId === undefined
               ? { cancelled: false, file: peer.id }
               : await withSignal(peer.branch(point, cwd), timeout).catch(
                   (cause) => {
-                    if (name !== 'pi' && point && isAcpInvalidParams(cause))
+                    if (
+                      !native &&
+                      name !== 'pi' &&
+                      point &&
+                      isAcpInvalidParams(cause)
+                    )
                       metadata(id).invalidateCursor(source, point)
                     if (
                       timeout.aborted ||
-                      spawned?.ended.aborted ||
+                      spawned?.signal.aborted ||
                       entry?.lifetime.signal.aborted
                     )
                       throw Error(
@@ -458,7 +476,7 @@ export function createExternalAgentDriver(
                 )
           if (result.cancelled) return { cancelled: true }
           childNative = result.file
-          if (!childNative || childNative === source)
+          if (!childNative?.trim() || childNative === source)
             throw Error('The adapter returned no distinct child identity')
           if (staged && entryId !== undefined && peer.id !== childNative)
             await rm(peer.id, { force: true }).catch(() => {})
@@ -477,14 +495,29 @@ export function createExternalAgentDriver(
           )
             throw Error('The adapter returned a child identity already in use')
           const parent = ctx.session
-          const child = target.publish({
-            projectId: parent.projectId,
-            kind: parent.projectId || parent.kind === 'work' ? 'work' : 'chat',
-            driver: name,
-            model: parent.model,
-            thinkingLevel: parent.thinkingLevel,
-            externalSessionId: childNative,
-            location: target.location ?? { environment: 'local', cwd },
+          const child = engine.db.transaction(() => {
+            const child = target.publish({
+              projectId: parent.projectId,
+              kind:
+                parent.projectId || parent.kind === 'work' ? 'work' : 'chat',
+              driver: name,
+              model: parent.model,
+              thinkingLevel: parent.thinkingLevel,
+              externalSessionId: childNative,
+              location: target.location ?? { environment: 'local', cwd },
+            })
+            if (native)
+              saveBinding(engine.db, child.id, {
+                nativeId: childNative!,
+                history: 'confirmed',
+                sourceCwd: result.sourceCwd,
+                historyRoot:
+                  result.historyRoot ??
+                  peer.historyRoot ??
+                  nativeBinding(engine.db, id, source).historyRoot,
+                fork: true,
+              })
+            return child
           })
           published = true
           return {
@@ -526,7 +559,8 @@ export function createExternalAgentDriver(
       await barrier
     }
   }
-  return {
+  const { steerInbox, steer } = hostedSteering(engine, entries, context, close)
+  const driver: AgentDriver = {
     name,
     capabilities: {
       executionEnv: 'self',
@@ -535,147 +569,117 @@ export function createExternalAgentDriver(
       approval: true,
     },
     async runTurn(run) {
-      return use(run.sessionId, run, async (peer, entry, cwd) => {
-        const input = await promptInput(engine, run, cwd)
-        run.abortSignal.throwIfAborted()
-        if (context(run.sessionId, run).key !== entry.key)
-          throw Error('External driver launch context changed before prompt')
-        entry.run = run
-        const abort = () => {
-          void cancel(run.sessionId).catch((error) => log.error(String(error)))
+      if (deliveryAttempted(run, native))
+        return {
+          status: 'interrupted',
+          error:
+            'External delivery was not acknowledged. Check history before retrying.',
         }
-        run.abortSignal.addEventListener('abort', abort, { once: true })
-        let parked = false
-        try {
-          projectInput(engine.db, run)
-          const prior = entry.parked
-          const before = prior
-            ? prior.before
-            : await peer.forkMessages?.().catch(() => undefined)
-          const mapping = prior
-            ? prior.mapping
-            : {
-                user: new Set<string | null>(),
-                assistant: new Set<string | null>(),
-                ambiguous: run.inputs.length !== 1,
-              }
-          const inputId = prior
-            ? prior.inputId
-            : `external-input-${run.inputs[0]!.id}`
-          entry.mapping = mapping
-          entry.parked = { before, mapping, inputId }
-          const result = await entry.decisions.turn(run, (continuation) => {
-            if (continuation) mapping.ambiguous = true
-            entry.thinking = ''
-            entry.tools.clear()
-            return peer.prompt(
-              continuation ? { text: continuation, images: [] } : input,
-              (type, delta, contentIndex) => {
-                if (type === 'thinking_delta') entry.thinking += delta
-                entry.run?.onDelta({
-                  type,
-                  delta,
-                  contentIndex,
-                  sessionId: run.sessionId,
-                  runId: run.runId,
-                })
-              },
-              (update) => {
-                const previous = entry.tools.get(update.id)
-                const tool = {
-                  ...previous,
-                  ...Object.fromEntries(
-                    Object.entries(update).filter(([, v]) => v != null),
-                  ),
-                  id: update.id,
-                  name: update.name || previous?.name || 'Tool',
-                }
-                entry.tools.set(update.id, tool)
-                if (!previous)
-                  entry.run?.onEvent({
-                    type: 'tool_started',
-                    runId: run.runId,
-                    toolCallId: tool.id,
-                    toolName: tool.name,
-                    input: tool.input ?? {},
-                  })
-                if (update.status === 'completed' || update.status === 'failed')
-                  entry.run?.onEvent({
-                    type: 'tool_finished',
-                    runId: run.runId,
-                    toolCallId: tool.id,
-                    toolName: tool.name,
-                    isError: update.status === 'failed',
-                    result: tool.output,
-                    details: tool.content,
-                  })
-              },
+      const outcome = await use(
+        run.sessionId,
+        run,
+        async (peer, entry, cwd) => {
+          const input = await promptInput(engine, run, cwd)
+          run.abortSignal.throwIfAborted()
+          if (context(run.sessionId, run).key !== entry.key)
+            throw Error('External driver launch context changed before prompt')
+          entry.run = run
+          const abort = () => {
+            void cancel(run.sessionId).catch((error) =>
+              log.error(String(error)),
             )
-          })
-          if (result.status === 'failed' && result.error) {
-            const auth = authenticationError(name, result.error)
-            if (auth) throw auth
           }
-          const outcome = run.abortSignal.aborted
-            ? { status: 'stopped' as const }
-            : projectResult(
-                engine.db,
-                run,
-                result,
-                name,
-                peer.id,
-                entry.thinking,
-                [...entry.tools.values()],
+          run.abortSignal.addEventListener('abort', abort, { once: true })
+          let parked = false
+          try {
+            if (entry.parked) projectInput(engine.db, run)
+            const prior = entry.parked
+            const before = prior
+              ? prior.before
+              : await peer.forkMessages?.().catch(() => undefined)
+            const mapping = prior
+              ? prior.mapping
+              : {
+                  user: new Set<string | null>(),
+                  assistant: new Set<string | null>(),
+                  ambiguous: run.inputs.length !== 1,
+                }
+            const inputId = prior
+              ? prior.inputId
+              : `external-input-${run.inputs[0]!.id}`
+            entry.mapping = mapping
+            entry.parked = { before, mapping, inputId }
+            const result = await entry.decisions.turn(run, (continuation) => {
+              if (continuation) mapping.ambiguous = true
+              const turn = externalTurn(engine.db, name, peer, native, () =>
+                entry.turn === turn && !entry.lifetime.signal.aborted
+                  ? entry.run
+                  : undefined,
               )
-          if (outcome.status === 'waiting_human') {
-            parked = true
-          } else {
-            entry.parked = undefined
-          }
-          if (!mapping.ambiguous && outcome.status === 'completed') {
-            const meta = metadata(run.sessionId)
-            if (before && peer.forkMessages) {
-              const prior = new Set(before)
-              const next = (await peer.forkMessages().catch(() => [])).filter(
-                (native) => !prior.has(native),
+              entry.turn = turn
+              return turn.prompt(
+                continuation
+                  ? { ...input, text: continuation, images: [] }
+                  : input,
               )
-              if (next.length === 1)
-                meta.map(peer.id, inputId, { piEntryId: next[0] })
+            })
+            if (result.status === 'failed' && result.error) {
+              const auth = authenticationError(name, result.error)
+              if (auth) throw auth
             }
-            for (const role of ['user', 'assistant'] as const) {
-              if (role === 'assistant' && outcome.silent) continue
-              const [native] = mapping[role]
-              if (native && mapping[role].size === 1)
-                meta.map(
-                  peer.id,
-                  role === 'user' ? inputId : `external-reply-${run.runId}`,
-                  { acpMessageId: native },
-                )
+            const outcome = run.abortSignal.aborted
+              ? { status: 'stopped' as const }
+              : result.status === 'waiting_human'
+                ? result
+                : entry.turn!.finish(result)
+            if (outcome.status === 'waiting_human') {
+              parked = true
+            } else {
+              entry.parked = undefined
             }
+            if (
+              !native &&
+              !mapping.ambiguous &&
+              outcome.status === 'completed'
+            ) {
+              await mapTransportEntries(
+                metadata(run.sessionId),
+                peer,
+                before,
+                mapping,
+                inputId,
+                run.runId,
+                outcome.silent,
+              )
+            }
+
+            return outcome
+          } finally {
+            clearTimeout(entry.cancelTimer)
+            run.abortSignal.removeEventListener('abort', abort)
+            if (!parked) {
+              entry.parked = undefined
+              entry.mapping = undefined
+              entry.turn = undefined
+            }
+            entry.run = undefined
+            entry.cancel = undefined
           }
-          return outcome
-        } catch (error) {
-          entry.parked = undefined
-          await close(run.sessionId, entry)
-          throw error
-        } finally {
-          clearTimeout(entry.cancelTimer)
-          run.abortSignal.removeEventListener('abort', abort)
-          if (!parked) entry.mapping = undefined
-          entry.run = undefined
-          entry.cancel = undefined
-        }
+        },
+      ).catch((error) => {
+        if (error instanceof UncertainDeliveryError)
+          return { status: 'interrupted' as const, error: error.message }
+        throw error
       })
+      if (
+        native &&
+        outcome.status !== 'completed' &&
+        outcome.status !== 'waiting_human'
+      )
+        await close(run.sessionId)
+      return outcome
     },
-    async steer(id, text, images) {
-      const entry = entries.get(id)
-      if (!entry?.run || context(id, entry.run).key !== entry.key) return false
-      if (entry.mapping) entry.mapping.ambiguous = true
-      return (await entry.ready).steer({
-        text,
-        images: images?.map((image) => ({ ...image, type: 'image' })) ?? [],
-      })
-    },
+    steer,
     abort: cancel,
     control: {
       async setModel(id, ref) {
@@ -770,4 +774,6 @@ export function createExternalAgentDriver(
       await Promise.all(draining)
     },
   }
+  externalInboxSteers.set(driver, steerInbox)
+  return driver
 }

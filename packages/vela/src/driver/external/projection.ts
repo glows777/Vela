@@ -8,7 +8,8 @@ import { appendExternalMessageInTx } from '../../runtime/external-transcript.ts'
 import type { ProviderUsage } from '../../shared/provider-types.ts'
 import { resolveRunSilenceAndDepth } from '../runtime-turn.ts'
 import { insertUsageRecord } from '../session/db-store.ts'
-import type { NativeReport } from './transport.ts'
+import { nativeBinding, saveBinding } from './native-session.ts'
+import type { NativeReport, NativeResult } from './transport.ts'
 
 export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
   db.transaction(() => {
@@ -17,12 +18,16 @@ export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
         item.payload.rawText ??
         item.payload.text ??
         (item.source === 'approval' ? item.payload.reason : undefined)
-      if (typeof text !== 'string' || !text) continue
+      if (
+        (typeof text !== 'string' || !text) &&
+        !Array.isArray(item.payload.attachments)
+      )
+        continue
       appendExternalMessageInTx(
         db,
         run,
         `external-input-${item.id}`,
-        { role: 'user', content: text },
+        { role: 'user', content: typeof text === 'string' ? text : '' },
         {
           ...(typeof item.payload.clientMessageId === 'string' && {
             clientMessageIds: [item.payload.clientMessageId],
@@ -38,16 +43,20 @@ export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
 export function projectResult(
   db: VelaDatabase,
   run: DriverTurnRequest,
-  result: DriverTurnResult & { report?: NativeReport },
+  result: NativeResult,
   driver: string,
   nativeId: string,
   thinking: string,
   tools: unknown[],
-) {
-  if (result.status !== 'completed' || result.silent) return result
-  if (resolveRunSilenceAndDepth(db, run.runId, 0).isSilent)
-    return { ...result, silent: true }
-  if (!run.onTerminalCommitInTx) return result
+  native?: { final: boolean; beforeId?: string },
+): DriverTurnResult {
+  const completed = result.status === 'completed'
+  const silent =
+    completed &&
+    (result.silent || resolveRunSilenceAndDepth(db, run.runId, 0).isSilent)
+  const terminal = completed && (!native || native.final)
+  if (!completed && !result.report) return result
+  if (silent && !result.report && !native) return { ...result, silent: true }
   return db.transaction(() => {
     if (
       !db.get(
@@ -57,7 +66,32 @@ export function projectResult(
       )
     )
       throw new LostRunOwnershipError(run.runId)
-    const messageId = `external-reply-${run.runId}`
+    const messageId =
+      native && result.resultId
+        ? `external-result-${JSON.stringify([nativeId, result.resultId])}`
+        : `external-reply-${run.runId}`
+    if (
+      native &&
+      db.get(
+        'SELECT 1 FROM usage_records WHERE session_id=? AND message_id=?',
+        run.sessionId,
+        messageId,
+      )
+    )
+      throw Error('Received a stale native result')
+    if (native && completed) {
+      const binding = nativeBinding(db, run.sessionId, nativeId)
+      if (native.final)
+        saveBinding(db, run.sessionId, { ...binding, history: 'confirmed' })
+      if (result.before && native.beforeId)
+        db.run(
+          "UPDATE vela_messages SET details_json=json_patch(coalesce(details_json,'{}'),?) WHERE session_id=? AND id=? AND role='user' AND run_id=?",
+          JSON.stringify({ nativeFork: { nativeId, point: result.before } }),
+          run.sessionId,
+          native.beforeId,
+          run.runId,
+        )
+    }
     const report = result.report ?? {}
     const key = `external-usage:${run.sessionId}`
     const saved = db.get<{ value_json: string }>(
@@ -88,18 +122,22 @@ export function projectResult(
     const cacheWriteTokens = stats
       ? delta(stats.cacheWrite, baseline?.cacheWrite)
       : (report.usage?.cachedWriteTokens ?? undefined)
-    const cost = stats
-      ? delta(stats.cost, baseline?.cost)
-      : report.cost?.currency === 'USD'
-        ? delta(
-            report.cost.amount,
-            report.costBefore?.currency === 'USD'
-              ? report.costBefore.amount
-              : prior?.cost?.currency === 'USD'
-                ? prior.cost.amount
-                : 0,
-          )
+    const cost = native
+      ? report.cost?.currency === 'USD'
+        ? report.cost.amount
         : undefined
+      : stats
+        ? delta(stats.cost, baseline?.cost)
+        : report.cost?.currency === 'USD'
+          ? delta(
+              report.cost.amount,
+              report.costBefore?.currency === 'USD'
+                ? report.costBefore.amount
+                : prior?.cost?.currency === 'USD'
+                  ? prior.cost.amount
+                  : 0,
+            )
+          : undefined
     const session = db.get<{ model: string | null }>(
       'SELECT model FROM sessions WHERE id=?',
       run.sessionId,
@@ -121,36 +159,45 @@ export function projectResult(
       },
       raw: {
         driver,
-        source: stats
-          ? 'get_session_stats'
-          : report.usage
-            ? 'PromptResponse.usage'
-            : 'unreported',
+        source: native
+          ? 'native'
+          : stats
+            ? 'get_session_stats'
+            : report.usage
+              ? 'PromptResponse.usage'
+              : 'unreported',
         report,
       },
     }
-    appendExternalMessageInTx(
-      db,
-      run,
-      messageId,
-      {
-        role: 'assistant',
-        content: [
-          ...(thinking ? [{ type: 'thinking' as const, text: thinking }] : []),
-          { type: 'text', text: result.replyText ?? '' },
-        ],
-      },
-      { ...(tools.length && { tools }) },
-      {
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheWriteTokens,
-        costUsd: cost,
-        model,
-        usage,
-      },
-    )
+    if (completed && !silent)
+      appendExternalMessageInTx(
+        db,
+        run,
+        messageId,
+        {
+          role: 'assistant',
+          content: [
+            ...(thinking
+              ? [{ type: 'thinking' as const, text: thinking }]
+              : []),
+            { type: 'text', text: result.replyText ?? '' },
+          ],
+        },
+        {
+          ...(tools.length && { tools }),
+          ...(native &&
+            result.after && { nativeFork: { nativeId, point: result.after } }),
+        },
+        {
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          costUsd: cost,
+          model,
+          usage,
+        },
+      )
     insertUsageRecord(
       db,
       run.sessionId,
@@ -166,21 +213,26 @@ export function projectResult(
       },
       { runId: run.runId, messageId },
     )
-    db.run(
-      'INSERT INTO kv_meta(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at',
-      key,
-      JSON.stringify({
-        nativeId,
-        cost: report.cost ?? prior?.cost,
-        stats: stats ?? prior?.stats,
-      }),
-      new Date().toISOString(),
-    )
-    run.onTerminalCommitInTx!({
-      status: 'completed',
-      replyText: result.replyText,
-      assistantMessageId: messageId,
-    })
-    return { ...result, assistantMessageId: messageId, committedInTx: true }
+    if (!native)
+      db.run(
+        'INSERT INTO kv_meta(key,value_json,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at',
+        key,
+        JSON.stringify({
+          nativeId,
+          cost: report.cost ?? prior?.cost,
+          stats: stats ?? prior?.stats,
+        }),
+        new Date().toISOString(),
+      )
+    if (!terminal) return result
+    const outcome = silent
+      ? { status: 'completed' as const, silent: true }
+      : {
+          status: 'completed' as const,
+          replyText: result.replyText,
+          assistantMessageId: messageId,
+        }
+    run.onTerminalCommitInTx?.(outcome)
+    return { ...outcome, committedInTx: !!run.onTerminalCommitInTx }
   })
 }

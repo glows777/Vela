@@ -188,14 +188,9 @@ export function createRuntime(
         : createLazyRuntimeMcpAdapter(hostEnv, logger, isEphemeral)
 
     let closeDriverSession: ((sid: string) => Promise<void>) | undefined
-    let trySteerDriverInboxEvent:
-      | ((
-          sid: string,
-          inboxEventId: string,
-          text: string,
-          images?: Array<{ data: string; mimeType: string }>,
-        ) => boolean)
-      | undefined
+    let trySteerDriverInboxEvent: Parameters<
+      typeof trySteerSessionInboxEvent
+    >[0]['trySteerDriverInboxEvent']
     const engine: VelaRuntimeEngine = new VelaRuntimeEngine({
       db,
       agentDir,
@@ -218,6 +213,7 @@ export function createRuntime(
           images,
           steerEngineSession: (s, t, img, skip): Promise<boolean> =>
             engine.steerSession(s, t, img, skip),
+          getDriver: (name) => engine.getDriver(name),
           trySteerDriverInboxEvent,
         }),
       logger,

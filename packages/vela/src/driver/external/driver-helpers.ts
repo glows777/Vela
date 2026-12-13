@@ -175,5 +175,10 @@ export async function promptInput(
         )
     }
   }
-  return { text: text.join('\n\n'), images }
+  return {
+    id: crypto.randomUUID(),
+    inputIds: run.inputs.map((item) => item.id),
+    text: text.join('\n\n'),
+    images,
+  }
 }
