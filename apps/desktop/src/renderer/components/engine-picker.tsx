@@ -108,18 +108,7 @@ export function EnginePicker({
     void vela
       .listDrivers()
       .then((rows) => {
-        if (!active) return
-        // Older daemons give every absent executable an installation hint.
-        setCatalog(
-          rows.map((row) =>
-            row.reason &&
-            /^(Executable .* is unavailable\.|Detected .*\. Install @agentclientprotocol\/)/.test(
-              row.reason,
-            )
-              ? { ...row, reason: undefined }
-              : row,
-          ),
-        )
+        if (active) setCatalog(rows)
       })
       .catch((e) => {
         if (active) setCatalogError(errorMessage(e))
