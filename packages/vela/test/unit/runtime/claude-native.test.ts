@@ -136,6 +136,7 @@ function fixture() {
   return {
     options,
     state,
+    output,
     frame,
     sent,
     commands,
@@ -516,4 +517,47 @@ test('Claude preserves distinct answers with identical text for the shared combi
   expect(parts.map((part) => part.replyText)).toEqual(['same', 'same'])
   expect(parts.map((part) => part.resultId)).toEqual([first.uuid, second.uuid])
   expect(parts.map((part) => part.report?.cost?.amount)).toEqual([1, 1])
+})
+
+test('Claude preserves UTF-8 across split frames and ignores blank lines', async () => {
+  const f = fixture()
+  const peer = await openClaude(f.options)
+  const a = input('split')
+  const text: string[] = []
+  const turn = peer.prompt(a, (_, value) => text.push(value))
+  f.start(a)
+  const bytes = Buffer.from(
+    `\n\r\n${JSON.stringify(f.result([a], '🌱', 1))}\r\n`,
+  )
+  const split = bytes.indexOf('🌱') + 1
+  f.output.write(bytes.subarray(0, split))
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  f.output.write(bytes.subarray(split))
+  expect((await turn).replyText).toBe('🌱')
+  expect(text).toEqual(['🌱'])
+})
+
+test('Claude rejects malformed frames without exposing the provider body', async () => {
+  for (const [line, diagnostic] of [
+    ['private-provider-body {', 'Claude returned invalid stream JSON'],
+    ['"private-provider-body"', 'Claude returned an invalid stream frame'],
+    [
+      '{"type":"control_response","response":{"request_id":"private-provider-body"}}',
+      'Claude returned an invalid stream frame',
+    ],
+  ] as const) {
+    const f = fixture()
+    const peer = await openClaude(f.options)
+    const deltas: string[] = []
+    const turn = peer.prompt(input('malformed'), (_, value) =>
+      deltas.push(value),
+    )
+    f.output.write(`${line}\n`)
+    await expect(turn).rejects.toThrow(diagnostic)
+    const reason = f.lifetime.signal.reason
+    expect(reason.message).toBe(diagnostic)
+    expect(reason.stack).not.toContain('private-provider-body')
+    expect(reason.cause).toBeUndefined()
+    expect(deltas).toEqual([])
+  }
 })
