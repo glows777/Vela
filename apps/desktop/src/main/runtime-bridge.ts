@@ -16,6 +16,7 @@ import type {
   Request,
   Session,
 } from '../shared/bridge.ts'
+import { usesNativeReceipts } from '../shared/engine.ts'
 import type { CheckoutPreview } from '../shared/worktree.ts'
 import { toLocalProject } from './local-project.ts'
 import { probeLocalProjectChecks } from './project-checks.ts'
@@ -530,6 +531,10 @@ export async function submitDesktopMessage(
       legacyImages: msg.images,
     })
 
+    const native = usesNativeReceipts(session.driver)
+    const clientMessageId =
+      msg.clientMessageId ?? (native ? crypto.randomUUID() : undefined)
+    let steerRunId: string | undefined
     if (
       msg.expectedLeafId === undefined &&
       session.kind !== 'hub' &&
@@ -538,7 +543,10 @@ export async function submitDesktopMessage(
       const status = await runtime.sessions
         .status(session.id)
         .catch(() => undefined)
-      if (status?.activeRunId) {
+      if (native) {
+        // Runtime rechecks the run and owns any queue fallback for this same inbox item.
+        steerRunId = status?.activeRunId ?? undefined
+      } else if (status?.activeRunId) {
         const steerImages =
           stored.steerImages.length > 0 ? stored.steerImages : undefined
         const cancelSteerTrack = msg.clientMessageId
@@ -568,12 +576,13 @@ export async function submitDesktopMessage(
       ...(stored.promptAttachments.length > 0
         ? { attachments: stored.promptAttachments }
         : {}),
-      ...(msg.clientMessageId ? { clientMessageId: msg.clientMessageId } : {}),
-      dedupeKey: msg.clientMessageId,
+      ...(steerRunId ? { steerRunId } : {}),
+      ...(clientMessageId ? { clientMessageId } : {}),
+      dedupeKey: clientMessageId,
       source: 'user',
       metadata: resolvedProjectId ? { projectId: resolvedProjectId } : {},
     })
-    if (msg.clientMessageId && res.inserted) {
+    if (!native && msg.clientMessageId && res.inserted) {
       clientIdTracker.trackPrompt(res.eventId, msg.clientMessageId)
     }
     if (res.inserted) {

@@ -48,7 +48,7 @@ export function ApprovalCard({
   const rawTitle =
     approval.question || approval.summary || 'Vela needs your input'
   const title =
-    isQuestion && duplicatePromptInMessages
+    isQuestion && !approval.replyMode && duplicatePromptInMessages
       ? approval.options?.length
         ? 'Choose an option'
         : 'Your reply'
@@ -133,40 +133,48 @@ export function ApprovalCard({
             </div>
           ) : null}
 
-          <form
-            className={styles.formRow}
-            onSubmit={(event) => {
-              event.preventDefault()
-              const trimmed = draft.trim()
-              if (!trimmed) return
-              void submitResolution({
-                approvalId: approval.id,
-                decision: 'approved',
-                reason: trimmed,
-              })
-            }}
-          >
-            <input
-              type="text"
-              className={styles.textInput}
-              aria-label="Custom reply"
-              placeholder={
-                approval.options?.length
-                  ? 'Or type a custom answer…'
-                  : 'Type your answer…'
-              }
-              value={draft}
-              disabled={busy}
-              onChange={(event) => updateDraft(event.target.value)}
-            />
-            <Button
-              type="submit"
-              variant={approval.options?.length ? 'secondary' : 'primary'}
-              disabled={busy || draft.trim().length === 0}
+          {approval.replyMode === 'choice' ? (
+            approval.options?.length ? null : (
+              <p role="alert">
+                No permission options available. Stop this run and try again.
+              </p>
+            )
+          ) : (
+            <form
+              className={styles.formRow}
+              onSubmit={(event) => {
+                event.preventDefault()
+                const trimmed = draft.trim()
+                if (!trimmed) return
+                void submitResolution({
+                  approvalId: approval.id,
+                  decision: 'approved',
+                  reason: trimmed,
+                })
+              }}
             >
-              {submittingAction === 'approved' ? 'Sending…' : 'Send reply'}
-            </Button>
-          </form>
+              <input
+                type="text"
+                className={styles.textInput}
+                aria-label="Custom reply"
+                placeholder={
+                  approval.options?.length
+                    ? 'Or type a custom answer…'
+                    : 'Type your answer…'
+                }
+                value={draft}
+                disabled={busy}
+                onChange={(event) => updateDraft(event.target.value)}
+              />
+              <Button
+                type="submit"
+                variant={approval.options?.length ? 'secondary' : 'primary'}
+                disabled={busy || draft.trim().length === 0}
+              >
+                {submittingAction === 'approved' ? 'Sending…' : 'Send reply'}
+              </Button>
+            </form>
+          )}
         </>
       ) : (
         <form

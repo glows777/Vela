@@ -7,6 +7,7 @@ import type {
   Session,
   SettingsState,
 } from '../shared/bridge.ts'
+import { usesNativeReceipts } from '../shared/engine.ts'
 import type { SessionProgress } from './session/progress.ts'
 import {
   clientMessageIdsOf,
@@ -311,10 +312,27 @@ export function mergeSessionMessages(
   return byTime([...merged.values()])
 }
 
+/** A native call may already be streaming or finished when its transcript row lands. */
+function preserveToolActivity(
+  message: Message,
+  previous: Message['tools'],
+): Message {
+  if (!message.tools?.length || !previous?.length) return message
+  const prior = new Map(previous.map((tool) => [tool.id, tool]))
+  const tools = message.tools.map((tool) => {
+    const live = prior.get(tool.id)
+    if (tool.status !== 'pending' || !live || live.status === 'pending')
+      return tool
+    return { ...live, ...tool, status: live.status }
+  })
+  return { ...message, tools }
+}
+
 export function reconcileLocalMessages(
   existingList: Message[],
   incoming: Message[],
   liveSinceReadStart?: ReadonlySet<string>,
+  driver?: string,
 ): Message[] {
   if (incoming.length === 0) {
     return existingList.filter(
@@ -338,7 +356,7 @@ export function reconcileLocalMessages(
     if (clientMessageIdsOf(m).some((id) => incomingClientIds.has(id))) {
       continue
     }
-    if (m.role === 'user') {
+    if (m.role === 'user' && !usesNativeReceipts(driver)) {
       const trimmed = m.text.trim()
       const idx = newIncomingUsers.findIndex(
         (inc, i) =>
@@ -354,27 +372,9 @@ export function reconcileLocalMessages(
     pendingUnmatched.push(m)
   }
   const existingById = new Map(existingList.map((m) => [m.id, m]))
-  const mergedIncoming = incoming.map((inc) => {
-    if (!inc.tools?.length) return inc
-    const prevTools = existingById.get(inc.id)?.tools
-    if (!prevTools?.length) return inc
-    const prevById = new Map(prevTools.map((t) => [t.id, t]))
-    let changed = false
-    const nextTools = inc.tools.map((tool) => {
-      if (tool.status !== 'pending') return tool
-      const prev = prevById.get(tool.id)
-      if (prev?.status !== 'running') return tool
-      changed = true
-      return {
-        ...tool,
-        status: 'running' as const,
-        ...(prev.output !== undefined && tool.output === undefined
-          ? { output: prev.output }
-          : {}),
-      }
-    })
-    return changed ? { ...inc, tools: nextTools } : inc
-  })
+  const mergedIncoming = incoming.map((inc) =>
+    preserveToolActivity(inc, existingById.get(inc.id)?.tools),
+  )
   const incomingIds = new Set(mergedIncoming.map((m) => m.id))
   const newerLive = existingList.filter(
     (m) =>
@@ -450,10 +450,12 @@ export function applyLocalEventState(params: {
     // The host sends a Local commit as the message and then the stream event that clears the live
     // turn, so on their own those frames leave one render holding the answer twice (#645). Hand the
     // step over in this same publish, keyed on the commit and its run, not on the words.
+    const handedOver = commitLiveStep(snapshot.streams, message, value.runId)
+    const live = handedOver && snapshot.streams[message.sessionId]
     mergeMessages(
       message.sessionId,
-      [message],
-      commitLiveStep(snapshot.streams, message, value.runId),
+      [preserveToolActivity(message, live?.tools)],
+      handedOver,
     )
     return
   }
@@ -573,17 +575,28 @@ export async function submitLocalFlow(params: {
     params.report('')
     return 'accepted'
   } catch (cause) {
+    const current = params.getSnapshot()
+    // An authoritative receipt can beat a failed IPC response back to the renderer.
+    if (
+      current.messages[sessionId]?.some(
+        (row) =>
+          !row.id.startsWith('pending:') &&
+          clientMessageIdsOf(row).includes(clientMessageId),
+      )
+    ) {
+      params.report('')
+      return 'accepted'
+    }
     if (isUncertainSubmitError(cause)) {
       params.onUnknown(sessionId)
       params.report(params.formatError(cause))
       return 'unknown'
     }
-    const current = params.getSnapshot()
     params.publish({
       messages: {
         ...current.messages,
         [sessionId]: (current.messages[sessionId] ?? []).filter(
-          (message) => message.clientMessageId !== clientMessageId,
+          (message) => message.id !== `pending:${clientMessageId}`,
         ),
       },
     })

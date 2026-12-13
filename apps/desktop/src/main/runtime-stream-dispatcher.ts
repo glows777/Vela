@@ -78,6 +78,9 @@ function sameStreamDelta(a: StreamDeltaEvent, b: StreamDeltaEvent): boolean {
   if (typeof aSeq === 'number' && typeof bSeq === 'number' && aSeq !== bSeq) {
     return false
   }
+  if (a.type === 'reasoning_state' && b.type === 'reasoning_state') {
+    return a.active === b.active
+  }
   if ('delta' in a && 'delta' in b) {
     if (a.delta !== b.delta) return false
     if (a.type === 'tool_output_delta' && b.type === 'tool_output_delta') {

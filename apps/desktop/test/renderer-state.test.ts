@@ -801,3 +801,10 @@ test('the engine picker keeps Apply visible above a scrolling model list at mini
     await page.setViewportSize({ width: 1280, height: 800 })
   }
 }, 20_000)
+
+test('one native reply preserves each source jump and fork target', async () => {
+  const { verifyNativeReplyTargets } = await import(
+    './native-replies-renderer.ts'
+  )
+  await verifyNativeReplyTargets(page, initialSettings, openRenderer)
+}, 20000)

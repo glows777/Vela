@@ -32,6 +32,10 @@ In a local workspace, open **Engine and model** to choose Vela or an installed C
 
 To adjust thinking effort, drag the level next to the model name left or right. Click it or run `/thinking` to see the available levels. Click a label, drag the slider, or use the arrow keys and press Enter. Escape discards a preview. To change the model and level together, open the model picker and apply both choices.
 
+While Codex or Claude Code is working, **Waiting for response…** means no activity has arrived yet. **Thinking…** appears when the agent reports reasoning. Expand it to read a summary when the agent provides one.
+
+If the agent accepts a follow-up while it is working, Desktop shows the answers together in order. Each part keeps its own **Fork** action when the agent supports that fork point. A queued message starts a separate turn.
+
 A conversation follows new messages and streamed replies while you are near the bottom. Scroll up to read earlier messages in place. **Jump to bottom** moves immediately to the newest message and resumes following the reply.
 
 Run `VELA_DESKTOP_VERIFY_MESSAGE_SEARCH=1 bun run desktop:verify` for the focused Electron search journey or `VELA_DESKTOP_VERIFY_BRANCHING=1 bun run desktop:verify` for the branching and worktree journey. The default development verification runs both.

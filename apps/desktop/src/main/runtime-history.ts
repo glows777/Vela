@@ -1,8 +1,9 @@
 import { Buffer } from 'node:buffer'
-import type { VelaRuntime } from '@glows777/vela'
+import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
 import type { Message, MessageToolCall, Request } from '../shared/bridge.ts'
 import {
   compareMessagesChronological,
+  extractMessageText,
   listAllSessionFailureMessages,
 } from './runtime-session-history.ts'
 import { resolveMessageSource } from './runtime-session-scope.ts'
@@ -10,6 +11,7 @@ import {
   extractThinkingText,
   extractToolCalls,
   foldToolResults,
+  formatToolOutputPreview,
 } from './runtime-stream.ts'
 
 const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
@@ -86,7 +88,7 @@ export type BridgedMessage = {
 }
 
 /** Runtime may add model context to these user inputs. Fetch the persisted human text for display. */
-export function needsVisibleUserText(text: string): boolean {
+function needsVisibleUserText(text: string): boolean {
   return text.startsWith('[Managed worktree] ') || hasBackgroundNotePrefix(text)
 }
 
@@ -105,6 +107,95 @@ export function visibleUserMessageText(
   return text
 }
 
+export function needsCommitMetadata(
+  event: Extract<RuntimeEvent, { type: 'message_committed' }>,
+): boolean {
+  return (
+    Boolean(event.details?.tools?.length) ||
+    (event.message.role === 'user' &&
+      needsVisibleUserText(extractMessageText(event.message.content)))
+  )
+}
+
+function nativePartOf(
+  details: unknown,
+  runId: string | null,
+): Message['nativePart'] {
+  if (
+    !runId ||
+    !details ||
+    typeof details !== 'object' ||
+    !('nativePart' in details)
+  )
+    return
+  const part = details.nativePart
+  if (
+    part &&
+    typeof part === 'object' &&
+    'final' in part &&
+    typeof part.final === 'boolean'
+  )
+    return {
+      runId,
+      final: part.final,
+      ...('messageIds' in part &&
+      Array.isArray(part.messageIds) &&
+      part.messageIds.every((id) => typeof id === 'string')
+        ? { messageIds: part.messageIds }
+        : {}),
+    }
+}
+
+/** Native tool updates are persisted alongside the answer, outside the model content. */
+function nativeTools(details: unknown, tools: MessageToolCall[]) {
+  if (
+    !details ||
+    typeof details !== 'object' ||
+    !('tools' in details) ||
+    !Array.isArray(details.tools)
+  )
+    return
+  const seen = new Set(tools.map((tool) => tool.id))
+  for (const item of details.tools) {
+    if (
+      !item ||
+      typeof item.id !== 'string' ||
+      typeof item.name !== 'string' ||
+      seen.has(item.id)
+    )
+      continue
+    seen.add(item.id)
+    const output = formatToolOutputPreview(item.output ?? item.content)
+    tools.push({
+      id: item.id,
+      name: item.name,
+      input: item.input,
+      status:
+        item.status === 'failed'
+          ? 'error'
+          : item.status === 'completed'
+            ? 'done'
+            : 'pending',
+      ...(item.status === 'failed' ? { isError: true } : {}),
+      ...(output ? { output } : {}),
+    })
+  }
+}
+
+function attachmentLabel(details: unknown): string {
+  if (
+    !details ||
+    typeof details !== 'object' ||
+    !('attachments' in details) ||
+    !Array.isArray(details.attachments)
+  )
+    return ''
+  const names = details.attachments.flatMap((item) =>
+    typeof item?.name === 'string' ? [item.name] : [],
+  )
+  return names.length ? `[Attached: ${names.join(', ')}]` : ''
+}
+
 export function toDesktopMessage(
   msg: BridgedMessage,
   clientMessageId?: string,
@@ -114,12 +205,22 @@ export function toDesktopMessage(
   if (msg.kind === 'custom_message' && msg.display !== true) return undefined
   const text =
     msg.role === 'user'
-      ? visibleUserMessageText(msg.text, msg.details)
+      ? visibleUserMessageText(msg.text, msg.details) ||
+        attachmentLabel(msg.details)
       : msg.text
   const thinking =
     msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
   const tools = msg.role === 'assistant' ? extractToolCalls(msg.content) : []
-  if (!text && !thinking && tools.length === 0 && msg.role === 'assistant') {
+  const nativePart =
+    msg.role === 'assistant' ? nativePartOf(msg.details, msg.runId) : undefined
+  if (nativePart) nativeTools(msg.details, tools)
+  if (
+    !nativePart &&
+    !text &&
+    !thinking &&
+    tools.length === 0 &&
+    msg.role === 'assistant'
+  ) {
     return undefined
   }
   const persistedIds = msg.clientMessageIds?.filter(
@@ -139,6 +240,7 @@ export function toDesktopMessage(
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),
     ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
+    ...(nativePart ? { nativePart } : {}),
     ...(thinking ? { thinking } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(msg.delivery?.messageId

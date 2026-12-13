@@ -8,6 +8,10 @@ export type EngineId = (typeof engines)[number]['value']
 export function isEngine(value: unknown): value is EngineId {
   return engines.some((engine) => engine.value === value)
 }
+export function usesNativeReceipts(driver?: string): boolean {
+  return driver === 'codex' || driver === 'claude-code'
+}
+
 export type EngineChoice = {
   driver?: string
   model?: string

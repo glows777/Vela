@@ -1,5 +1,9 @@
 import type { Message, Project, Session } from '../shared/bridge.ts'
 import { hasSessionDraft } from './session/branch-drafts.ts'
+import {
+  type DisplayMessage,
+  groupNativeReplies,
+} from './session/native-replies.ts'
 import type { Snapshot } from './store-state.ts'
 
 export const stateWord = {
@@ -145,9 +149,11 @@ export function projectSessions(
 export function visibleMessages(
   snapshot: Snapshot,
   sessionId: string,
-): Message[] {
-  return (snapshot.messages[sessionId] ?? []).filter(
-    (message) => !snapshot.hidden[message.id],
+): DisplayMessage[] {
+  return groupNativeReplies(
+    (snapshot.messages[sessionId] ?? []).filter(
+      (message) => !snapshot.hidden[message.id],
+    ),
   )
 }
 

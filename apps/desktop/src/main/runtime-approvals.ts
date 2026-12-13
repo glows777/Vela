@@ -48,6 +48,19 @@ export function toPendingApproval(record: ApprovalRecord): PendingApproval {
     record.input && typeof record.input === 'object'
       ? (record.input as Record<string, unknown>)
       : undefined
+  const native =
+    isQuestion && input?.native && typeof input.native === 'object'
+      ? (input.native as { kind?: unknown })
+      : undefined
+  const replyMode: PendingApproval['replyMode'] =
+    native?.kind === 'permission'
+      ? 'choice'
+      : native?.kind === 'form'
+        ? 'answer'
+        : undefined
+  const visibleInput = replyMode ? { ...input } : input
+  // The provider request and accumulated answers stay in Runtime.
+  if (replyMode && visibleInput) delete visibleInput.native
   const question = isQuestion ? readNonEmptyString(input?.question) : undefined
   const reason = isQuestion ? readNonEmptyString(input?.reason) : undefined
   const options = isQuestion ? parseQuestionOptions(input?.options) : undefined
@@ -63,7 +76,10 @@ export function toPendingApproval(record: ApprovalRecord): PendingApproval {
     ...(question ? { question } : {}),
     ...(reason ? { reason } : {}),
     ...(options ? { options } : {}),
-    ...(input && Object.keys(input).length > 0 ? { input } : {}),
+    ...(replyMode ? { replyMode } : {}),
+    ...(visibleInput && Object.keys(visibleInput).length
+      ? { input: visibleInput }
+      : {}),
     createdAt: record.createdAt,
   }
 }
@@ -134,11 +150,10 @@ export async function resolveDesktopApproval(
 ): Promise<boolean> {
   const pending = await rt.approvals.list()
   const target = pending.find((item) => item.id === input.approvalId)
-  if (target) {
-    const isVisible = await createVisibilityChecker(rt)
-    if (!(await isVisible(target.sessionId))) {
-      throw new Error('Approval belongs to a channel that is not enabled')
-    }
+  if (!target) return false
+  const isVisible = await createVisibilityChecker(rt)
+  if (!(await isVisible(target.sessionId))) {
+    throw new Error('Approval belongs to a channel that is not enabled')
   }
   const trimmedReason = input.reason?.trim()
   const result = await rt.approvals.resolve({
