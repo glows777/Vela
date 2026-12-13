@@ -32,7 +32,11 @@ export function harness(installed?: string) {
       no_proxy: '127.0.0.1',
     },
   }
-  const options: NativeOpen = {launch,agentDir:cwd,sessionId:"fixture",channel:false,
+  const options: NativeOpen = {
+    launch,
+    agentDir: cwd,
+    sessionId: 'fixture',
+    channel: false,
     cwd,
     previous: null,
     signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]),

@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { z } from 'zod'
-import { settings } from './settings.ts'
 import type { NativeOpen } from '../transport.ts'
+import { settings } from './settings.ts'
 import { Refusal, type Wire } from './wire.ts'
 
 const turn = z.object({
@@ -67,15 +67,10 @@ export async function openThread(wire: Wire, options: NativeOpen) {
     throw Error('Missing native Codex binding. Start a new session.')
   if (options.branching && !previous)
     throw Error('A persisted Codex source is required to branch')
-  let missing = false
   const prior =
     previous && !options.branching
       ? await history(wire, previous).catch((error) => {
-          if (
-            !(error instanceof Refusal) ||
-            options.history !== 'unsent' ||
-            options.branching
-          )
+          if (!(error instanceof Refusal) || options.history !== 'unsent')
             throw error
           return []
         })
@@ -94,10 +89,19 @@ export async function openThread(wire: Wire, options: NativeOpen) {
     model,
     config: await config(wire, root, control),
   })
+  function directory(path: string) {
+    try {
+      return realpathSync(path)
+    } catch {
+      throw Error(
+        'Unable to verify the Codex working directory. Check the project checkout.',
+      )
+    }
+  }
   function check(result: z.infer<typeof session>, root: string) {
     if (
-      realpathSync(result.cwd) !== realpathSync(root) ||
-      realpathSync(result.thread.cwd) !== realpathSync(root)
+      directory(result.cwd) !== directory(root) ||
+      directory(result.thread.cwd) !== directory(root)
     )
       throw Error('Codex returned a different working directory')
     if (model && model !== result.model)
@@ -118,12 +122,10 @@ export async function openThread(wire: Wire, options: NativeOpen) {
           .catch((error) => {
             if (
               options.history !== 'unsent' ||
-              options.branching ||
               prior.length ||
               !(error instanceof Refusal && error.missing)
             )
               throw error
-            missing = true
             return undefined
           })
       : undefined
@@ -135,14 +137,14 @@ export async function openThread(wire: Wire, options: NativeOpen) {
         session,
       ))
     const id = check(response, cwd)
-    if (previous && !missing && id !== previous)
+    if (resumed && id !== previous)
       throw Error('Codex resumed a different thread')
 
-    return { id, settings: response, model: response.model }
+    return { id, settings: response }
   }
   const opened =
     options.branching && previous
-      ? { id: previous, settings: undefined, model: undefined }
+      ? { id: previous, settings: undefined }
       : await acquire()
   const { id } = opened
   const tip = prior.at(-1)

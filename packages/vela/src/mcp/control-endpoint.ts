@@ -13,7 +13,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 
 interface ControlTools {
-  instructions?:string
+  instructions?: string
   list(): Promise<Tool[]>
   call(name: string, input: Record<string, unknown>): Promise<unknown>
 }
@@ -48,7 +48,7 @@ export async function listenForRuntimeControl() {
     }
     const server = new Server(
       { name: 'vela_runtime', version: '1' },
-      { capabilities: { tools: {} }, instructions:tools.instructions },
+      { capabilities: { tools: {} }, instructions: tools.instructions },
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: await current().list(),

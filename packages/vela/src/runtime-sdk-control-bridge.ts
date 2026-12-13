@@ -159,7 +159,7 @@ export function createControlBridge(
         },
       })
       const grant = server.grant({
-        instructions:driver==='codex'?guidance:undefined,
+        instructions: driver === 'codex' ? guidance : undefined,
         async list() {
           const names = scopedTools(scope().role)
           return Promise.all(

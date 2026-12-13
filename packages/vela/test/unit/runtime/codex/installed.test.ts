@@ -12,20 +12,28 @@ const binary = process.env.VELA_TEST_CODEX
 test.skipIf(!binary)(
   'installed App Server probes without inference, persists, forks at an earlier turn and resumes cold',
   async () => {
-    const { options, target, home, close, closeLast } = harness(binary)
+    const { options, target, home, close, closeLast, launch } = harness(binary)
     const endpoint = await listenForRuntimeControl()
-    const calls:string[]=[]
-    const questions:string[]=[]
-    options.ask=async request=>{
+    const calls: string[] = []
+    const questions: string[] = []
+    options.ask = async (request) => {
       questions.push(request.kind)
-      return {outcome:{outcome:'selected',optionId:questions.length===1?'accept':'decline'}}
+      return {
+        outcome: {
+          outcome: 'selected',
+          optionId: questions.length === 1 ? 'accept' : 'decline',
+        },
+      }
     }
     const grant = (name: string) =>
       endpoint.grant({
         list: async () => [
           { name, inputSchema: { type: 'object', properties: {} } },
         ],
-        call: async () => {calls.push(name);return {ok:true}},
+        call: async () => {
+          calls.push(name)
+          return { ok: true }
+        },
       })
     const parent = grant('parent_tool')
     const worker = grant('worker_tool')
@@ -50,22 +58,32 @@ test.skipIf(!binary)(
           status: 'in_progress',
           output: [],
         }
-        const call=requests.length===7||requests.length===9
-        const item = call ? {
-          type:'function_call',id:`fc_${id}`,name:'worker_tool',namespace:'mcp__vela_runtime',call_id:`call_${id}`,arguments:'',status:'in_progress'
-        }:{
-          type: 'message',
-          role: 'assistant',
-          id: `msg_${id}`,
-          content: [],
-          status: 'in_progress',
-        }
+        const call = requests.length === 7 || requests.length === 9
+        const item = call
+          ? {
+              type: 'function_call',
+              id: `fc_${id}`,
+              name: 'worker_tool',
+              namespace: 'mcp__vela_runtime',
+              call_id: `call_${id}`,
+              arguments: '',
+              status: 'in_progress',
+            }
+          : {
+              type: 'message',
+              role: 'assistant',
+              id: `msg_${id}`,
+              content: [],
+              status: 'in_progress',
+            }
         const text = `reply ${requests.length}`
-        const done = call?{...item,arguments:'{}',status:'completed'}:{
-          ...item,
-          status: 'completed',
-          content: [{ type: 'output_text', text, annotations: [] }],
-        }
+        const done = call
+          ? { ...item, arguments: '{}', status: 'completed' }
+          : {
+              ...item,
+              status: 'completed',
+              content: [{ type: 'output_text', text, annotations: [] }],
+            }
         const usage = {
           input_tokens: 30,
           output_tokens: 8,
@@ -76,13 +94,20 @@ test.skipIf(!binary)(
         const stream = [
           { type: 'response.created', response },
           { type: 'response.output_item.added', item, output_index: 0 },
-          call?{type:'response.function_call_arguments.delta',delta:'{}',output_index:0,item_id:item.id}:{
-            type: 'response.output_text.delta',
-            delta: text,
-            output_index: 0,
-            item_id: item.id,
-            content_index: 0,
-          },
+          call
+            ? {
+                type: 'response.function_call_arguments.delta',
+                delta: '{}',
+                output_index: 0,
+                item_id: item.id,
+              }
+            : {
+                type: 'response.output_text.delta',
+                delta: text,
+                output_index: 0,
+                item_id: item.id,
+                content_index: 0,
+              },
           { type: 'response.output_item.done', item: done, output_index: 0 },
           {
             type: 'response.completed',
@@ -181,21 +206,28 @@ http_headers={Authorization="Bearer ${other.token}"}
       expect(requests[5]?.includes('third marker')).toBe(false)
       expect(requests[5]?.includes('parent_tool')).toBe(true)
       expect(requests[5]?.includes('worker_tool')).toBe(false)
-      const approved=await child.prompt(input('accept tool'),()=>{})
+      const approved = await child.prompt(input('accept tool'), () => {})
       expect(approved.report?.usage?.inputTokens).toBe(50)
       expect(questions).toEqual(['permission'])
       expect(calls).toEqual(['worker_tool'])
-      const denied=await child.prompt(input('deny tool'),()=>{})
+      const denied = await child.prompt(input('deny tool'), () => {})
       expect(denied.replyText).toBe('reply 10')
-      expect(questions).toEqual(['permission','permission'])
+      expect(questions).toEqual(['permission', 'permission'])
       expect(calls).toEqual(['worker_tool'])
       await close()
       worker.revoke()
-      const detached=await openCodex({...options,previous:fork.file,cwd:target,history:'confirmed'})
-      await detached.prompt(input('no grant'),()=>{})
-      const last=JSON.stringify(JSON.parse(requests[10]!).tools)
+      const detached = await openCodex({
+        ...options,
+        previous: fork.file,
+        cwd: target,
+        history: 'confirmed',
+      })
+      await detached.prompt(input('no grant'), () => {})
+      const last = JSON.stringify(JSON.parse(requests[10]!).tools)
       expect(last.includes('worker_tool')).toBe(false)
       expect(last.includes('other_tool')).toBe(true)
+      await close()
+      await warmSdkFork(options.cwd, launch.env, requests)
     } finally {
       release.resolve()
       provider.stop(true)
@@ -274,20 +306,103 @@ exclude_tmpdir_env_var=true
       join(home, 'config.toml'),
       `sandbox_mode="read-only"\n${config}`,
     )
-    const available=await probeCodex(options)
-    const model=available.models.find(m=>m.thinkingLevels?.length)
+    const available = await probeCodex(options)
+    const model = available.models.find((m) => m.thinkingLevels?.length)
     expect(model).toBeDefined()
-    for(const entry of available.models){
+    for (const entry of available.models) {
       expect(entry.thinkingLevels).not.toContain('ultra')
       expect(entry.thinkingLevels).not.toContain('persistent')
     }
     const restricted = await openCodex(options)
-    await restricted.set('model',model!.id)
-    await restricted.set('thought_level',model!.thinkingLevels![0]!)
-    await expect(restricted.set('thought_level','persistent')).rejects.toThrow('Unsupported')
+    await restricted.set('model', model!.id)
+    await restricted.set('thought_level', model!.thinkingLevels![0]!)
+    await expect(restricted.set('thought_level', 'persistent')).rejects.toThrow(
+      'Unsupported',
+    )
     await expect(restricted.set('mode', 'workspace-write')).rejects.toThrow(
       'exceeds',
     )
   },
   15000,
 )
+
+test.skipIf(!binary)(
+  'installed native Codex probes and opens with no account or configuration',
+  async () => {
+    const { options, launch, close } = harness(binary)
+    Object.assign(launch.env, {
+      HTTP_PROXY: 'http://127.0.0.1:1',
+      HTTPS_PROXY: 'http://127.0.0.1:1',
+    })
+    const catalog = await probeCodex(options)
+    expect(catalog.models.length).toBeGreaterThan(0)
+    await close()
+    const peer = await openCodex(options)
+    expect(peer.id).toBeTruthy()
+  },
+  15000,
+)
+
+async function warmSdkFork(
+  cwd: string,
+  hostEnv: NodeJS.ProcessEnv,
+  requests: string[],
+) {
+  const { createRuntime } = await import('../../../../src/index.ts')
+  const agentDir = join(cwd, 'vela')
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(agentDir, { recursive: true })
+  writeFileSync(
+    join(agentDir, 'config.json'),
+    JSON.stringify({ drivers: { codex: { command: binary } } }),
+  )
+  const runtime = createRuntime({ agentDir, hostEnv })
+  const start = requests.length
+  try {
+    const project = await runtime.projects.create({
+      name: 'Native fork',
+      cwd,
+      defaultDriver: 'codex',
+    })
+    const id = project.hubSessionId!
+    async function send(sessionId: string, text: string) {
+      await runtime.prompt(sessionId, { text })
+      await runtime.waitForIdle(sessionId)
+      const messages = (await runtime.sessions.messages({ sessionId })).messages
+      expect(messages.at(-1)?.role).toBe('assistant')
+      return messages.at(-1)!.id
+    }
+    const first = await send(id, 'Main initial')
+    await send(id, 'Main later')
+    expect(
+      (await runtime.drivers.models('codex', { sessionId: id })).models.length,
+    ).toBeGreaterThan(0)
+    const fork = await runtime.sessions.fork(id, first, { position: 'at' })
+    expect(fork.cancelled).toBe(false)
+    await send(fork.sessionId!, 'Worker input')
+    await send(id, 'Main again')
+    const [main, , worker, parent] = requests.slice(start)
+    expect(main?.includes('You are the hub session for this project.')).toBe(
+      true,
+    )
+    expect(
+      worker?.includes('This session works on one task inside a project.'),
+    ).toBe(true)
+    expect(worker?.includes('You are the hub session for this project.')).toBe(
+      false,
+    )
+    expect(worker?.includes('Main initial')).toBe(true)
+    expect(worker?.includes('Main later')).toBe(false)
+    expect(worker?.includes('session_start')).toBe(false)
+    expect(parent?.includes('session_start')).toBe(true)
+    expect(parent?.includes('Main later')).toBe(true)
+    expect(parent?.includes('Worker input')).toBe(false)
+    expect(await runtime.projects.usage(project.id)).toMatchObject({
+      records: 4,
+      inputTokens: 100,
+      outputTokens: 32,
+    })
+  } finally {
+    await runtime.dispose()
+  }
+}

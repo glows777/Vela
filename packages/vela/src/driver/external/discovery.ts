@@ -1,5 +1,5 @@
 import { statSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { basename, dirname, isAbsolute } from 'node:path'
 import type { VelaSettings } from '../../config/schema.ts'
 import {
   type DriverInfo,
@@ -10,10 +10,18 @@ import { agentAsset } from './assets.ts'
 import { executable, fileIdentity } from './executable.ts'
 import type { Launcher } from './transport.ts'
 
-const adapters = {
-  'claude-code': ['claude', 'CLAUDE_CODE_EXECUTABLE', 'claude-agent-acp.mjs'],
-
+const claudeAdapter = [
+  'claude',
+  'CLAUDE_CODE_EXECUTABLE',
+  'claude-agent-acp.mjs',
+] as const
+const protocols = {
+  codex: 'codex-app-server',
+  'claude-code': 'acp',
+  pi: 'pi-rpc',
 } as const
+const migration =
+  'Codex ACP is no longer supported. Set drivers.codex.command to the native codex executable and remove adapter arguments.'
 
 export function discoverDrivers(
   settings: VelaSettings,
@@ -27,13 +35,43 @@ export function discoverDrivers(
     const env = { ...hostEnv, ...config?.env }
     if (!config?.command || config.env?.ELECTRON_RUN_AS_NODE === undefined)
       delete env.ELECTRON_RUN_AS_NODE
-    const adapter = id === 'claude-code' && !config?.command ? adapters[id]:undefined
-    const override = config?.command ?? (id==='codex'?env.CODEX_PATH:adapter && env[adapter[1]])
-    const name = override ?? adapter?.[0] ?? id
+    const adapter =
+      id === 'claude-code' && !config?.command ? claudeAdapter : undefined
+    let override =
+      config?.command ??
+      (id === 'codex' ? env.CODEX_PATH : adapter && env[adapter[1]])
     const args = [...(config?.args ?? [])]
-    if(id==='codex'&&[name,...args].some(v=>/(?:^|[\\/])codex-acp(?:[\\/.@]|$)/i.test(v)))
-      return {reason:'Codex ACP is no longer supported. Set drivers.codex.command or CODEX_PATH to the native codex executable and remove adapter arguments.'}
-    if(id==='codex'&&args.includes('app-server'))return {reason:'Remove app-server from drivers.codex.args. Vela supplies the stdio subcommand.'}
+    if (id === 'codex') {
+      const shim = args[0]
+      const legacy = (value: string) =>
+        /(?:^|[\\/\s])codex-acp(?:[\\/.@\s]|$)/i.test(value)
+      if ((override && legacy(override)) || args.some(legacy)) {
+        // Only the stock Node shim with an explicit CLI path is unambiguous.
+        const path = config?.env?.CODEX_PATH
+        if (
+          !config?.command ||
+          !/^node(?:\.exe)?$/i.test(basename(config.command)) ||
+          args.length !== 1 ||
+          !shim ||
+          !isAbsolute(shim) ||
+          basename(shim) !== 'codex-acp' ||
+          basename(dirname(shim)) !== '.bin' ||
+          !path ||
+          !isAbsolute(path) ||
+          legacy(path)
+        )
+          return { reason: migration }
+        override = path
+        args.length = 0
+        delete env.ELECTRON_RUN_AS_NODE
+      }
+      if (args.includes('app-server'))
+        return {
+          reason:
+            'Remove app-server from drivers.codex.args. Vela supplies the stdio subcommand.',
+        }
+    }
+    const name = override ?? adapter?.[0] ?? id
     const label = override ? `drivers.${id} launcher` : name
     try {
       const found = executable(name, env)
@@ -79,7 +117,7 @@ export function discoverDrivers(
         const { launch, reason } = resolve(id)
         return {
           id,
-          protocol: id === 'pi' ? 'pi-rpc' : id==='codex'?'codex-app-server':'acp',
+          protocol: protocols[id],
           available: Boolean(launch),
           registered: false,
           capabilities: {

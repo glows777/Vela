@@ -154,10 +154,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(p.lastTurnId, 'one')
       reply(thread('child', p.cwd))
       break
-    case 'thread/settings/update':{
-      assert.equal(p.effort,'none')
-      const initial=thread(threadId,process.cwd())
-      emit('thread/settings/updated',{threadSettings:{...initial,sandboxPolicy:initial.sandbox,effort:p.effort}})
+    case 'thread/settings/update': {
+      assert.equal(p.effort, 'none')
+      const initial = thread(threadId, process.cwd())
+      emit('thread/settings/updated', {
+        threadSettings: {
+          ...initial,
+          sandboxPolicy: initial.sandbox,
+          effort: p.effort,
+        },
+      })
       reply({})
       break
     }

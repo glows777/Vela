@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Codex sessions now use the installed Codex App Server in Desktop and the SDK. Replace adapter commands with the native `codex` executable and start a new session for legacy ACP conversations. Existing history stays on disk. New native sessions support resume, steering, approvals and verified forks. [#837](https://github.com/glows777/Vela/issues/837)
+
 ### Added
 
 - Target a running external session with `prompt` and `steerRunId`. Accepted inputs share one reply, with separate usage for each native result. Stream reasoning activity without synthetic text. Upgrade clients and daemon together for protocol v12. [#836](https://github.com/glows777/Vela/issues/836)

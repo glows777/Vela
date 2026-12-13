@@ -160,13 +160,17 @@ The CLI fills built-in sections from environment variables first (`TAVILY_API_KE
 
 ## Local agents
 
-If you already use Claude Code, Codex or pi, open **Engine and model** in a local workspace. Vela uses the CLI, configuration and credentials available to the user running the daemon. Both Desktop and the independent CLI include the Claude Code and Codex ACP adapters. They run your existing `claude` and `codex` executables. Vela speaks RPC to `pi` directly and supplies its Runtime Control extension for Projects.
+If you already use Claude Code, Codex or pi, open **Engine and model** in a local workspace. Vela uses the CLI, configuration and credentials available to the user running the daemon. Desktop and SDK sessions use the installed `codex app-server` over stdio. Both distributions include the Claude Code ACP adapter for the installed `claude` executable. Vela speaks RPC to `pi` directly and supplies its Runtime Control extension for Projects.
 
 Vela checks absolute directories on the daemon's `PATH`, common user and system locations such as `~/.local/bin`, Homebrew and npm global bins, and Node installations under `$NVM_DIR/versions/node` or `~/.nvm/versions/node`. A CLI with a Node shebang can use the Node executable beside it even when Desktop started without NVM on its path. Discovery never sources your shell startup files. Settings or credentials exported only in a terminal may be unavailable to a GUI daemon.
 
 Reopen the picker after installing, replacing or removing a CLI. Running turns can finish. If a saved choice is missing, repair it or choose another engine explicitly. For a launch, authentication or model discovery error, run the CLI under the daemon's account, fix the problem there, then select **Retry**. Only the selected engine is queried for models. Docker sessions require Vela. [Channel credential restrictions](security.md) still apply.
 
-The optional owner setting `drivers.<id>.command` replaces the launcher. For `claude-code` and `codex`, specify an ACP command. For `pi`, specify the pi CLI. A configured command takes precedence even if it is missing. Vela passes `args` and `env` to the launcher. Workspace configuration cannot supply these overrides.
+The optional owner setting `drivers.<id>.command` replaces the launcher. For `claude-code`, specify an ACP command. For `pi` and `codex`, specify the native CLI. A configured command takes precedence even if it is missing. Vela passes `args` and `env` to the launcher. Workspace configuration cannot supply these overrides.
+
+For Codex, set `drivers.codex.command` to the native executable, or set `CODEX_PATH` when using automatic discovery. Vela supplies `app-server --listen stdio://`. Remove old adapter arguments. An owner override using Node with a single absolute `.bin/codex-acp` argument and an explicit absolute `drivers.codex.env.CODEX_PATH` runs that native executable directly. This compatibility rule leaves the configuration file unchanged. Other Codex ACP launchers require manual replacement.
+
+Codex uses its own project trust, sandbox, approval and reviewer settings. The `default` mode preserves these settings. Where supported, `read-only` restricts access and `workspace-write` restores the original workspace policy only if the session already had it. Vela reserves the MCP server name `vela_runtime` for scoped Project tools. Rename a conflicting server in Codex configuration.
 
 ## Data directory
 

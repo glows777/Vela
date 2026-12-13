@@ -38,7 +38,12 @@ test('one turn covers both confirmed sends even when completion races steer ACK'
     first,
     (_, text) => deltas.push(text),
     (tool) => tools.push(tool.status!),
-    { result:()=>{throw Error('Unexpected intermediate answer')},reasoning: (v) => states.push(v) },
+    {
+      result: () => {
+        throw Error('Unexpected intermediate answer')
+      },
+      reasoning: (v) => states.push(v),
+    },
   )
   expect(await peer.steer(second)).toBe(true)
   const result = await running

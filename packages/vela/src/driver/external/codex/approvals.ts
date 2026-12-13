@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { AskExternal } from '../transport.ts'
 import { elicit } from '../questions.ts'
+import type { AskExternal } from '../transport.ts'
 import type { Frame } from './wire.ts'
 
 const questions = z.array(

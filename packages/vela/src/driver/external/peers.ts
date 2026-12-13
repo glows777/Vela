@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { ExternalDriverId } from '../../shared/external-drivers.ts'
 import { openAcp } from './acp.ts'
 import { agentAsset } from './assets.ts'
-import { openCodex,probeCodex } from './codex/index.ts'
+import { openCodex, probeCodex } from './codex/index.ts'
 import { openPi } from './pi.ts'
 import {
   type ExternalPeer,
@@ -20,7 +20,7 @@ export const nativePeers: Partial<
       probe(options: NativeProbe): Promise<NativeOptions>
     }
   >
-> = {codex:{open:openCodex,probe:probeCodex}}
+> = { codex: { open: openCodex, probe: probeCodex } }
 
 export function processScope(
   launch: NativeProbe['launch'],

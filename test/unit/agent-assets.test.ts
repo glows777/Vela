@@ -73,10 +73,7 @@ test('both unpacked Desktop entry points resolve sibling agents, including the p
         naming: entry,
       })
       const { agentAsset } = await import(pathToFileURL(join(dir, entry)).href)
-      for (const file of [
-        'claude-agent-acp.mjs',
-        'runtime-control.mjs',
-      ]) {
+      for (const file of ['claude-agent-acp.mjs', 'runtime-control.mjs']) {
         expect(agentAsset(file)).toBe(join(dir, 'agents', file))
       }
     }

@@ -25,9 +25,9 @@ const send = (value) => {
   process.stdout.write(bytes.subarray(0, split))
   process.stdout.write(bytes.subarray(split))
 }
-if(driver==='codex'){
-  const {appServer}=await import('./codex.mjs')
-  await appServer(log,record,send)
+if (driver === 'codex') {
+  const { appServer } = await import('./codex.mjs')
+  await appServer(log, record, send)
   process.exit(0)
 }
 const acp = (id, result) => send({ jsonrpc: '2.0', id, result })

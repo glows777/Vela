@@ -517,7 +517,14 @@ test('external driver controls enforce busy guards, blank persistence, mode life
       JSON.stringify({
         drivers: {
           pi: { command: process.execPath, args: [script, 'pi', log] },
-          codex: { command: process.execPath, args: [join(import.meta.dir,'../fixtures/driver-turns.mjs'), 'codex', log] },
+          codex: {
+            command: process.execPath,
+            args: [
+              join(import.meta.dir, '../fixtures/driver-turns.mjs'),
+              'codex',
+              log,
+            ],
+          },
         },
         ...extra,
       }),
@@ -585,7 +592,8 @@ test('external driver controls enforce busy guards, blank persistence, mode life
     expect(
       launchesBeforeReset.some(
         (e) =>
-          e.req?.method === 'thread/settings/update' && e.req.params.sandboxPolicy?.type==='readOnly',
+          e.req?.method === 'thread/settings/update' &&
+          e.req.params.sandboxPolicy?.type === 'readOnly',
       ),
     ).toBe(true)
     await rt.sessions.reset(codexModeSess.id)
@@ -701,7 +709,10 @@ test('waiting_human parked turn emits branch_changed and ACP -32602 invalidates 
     join(dir, 'config.json'),
     JSON.stringify({
       drivers: {
-        'claude-code': { command: process.execPath, args: [script, 'claude-code', log] },
+        'claude-code': {
+          command: process.execPath,
+          args: [script, 'claude-code', log],
+        },
       },
     }),
   )

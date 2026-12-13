@@ -1,6 +1,5 @@
 import { z } from 'zod'
-import type { ExternalPeer, NativeReport } from '../transport.ts'
-import type { NativeEvents } from '../transport.ts'
+import type { ExternalPeer, NativeEvents, NativeReport } from '../transport.ts'
 import type { Frame } from './wire.ts'
 
 const count = z.number().int().nonnegative()
@@ -43,7 +42,10 @@ export function items(
     { index: number; type: string; text: string; done: boolean; name: string }
   >()
   const reasoning = new Set<string>()
-  let answer = ''
+  // A single Codex turn can include more than one final message across
+  // steers. The block map deduplicates by item ID, including terminal replay.
+  const answers: string[] = []
+  let answered = 0
   const observed = new Set<string>()
   let lastTotal = -1
   let spent: NativeReport['usage']
@@ -82,7 +84,10 @@ export function items(
       if (existing?.done || (existing && !done)) return
       const block = existing ?? {
         index: blocks.size,
-        type: i.type,
+        type:
+          i.phase === 'commentary' || i.delivery === 'async'
+            ? 'commentary'
+            : i.type,
         text: '',
         done: false,
         name: i.tool ?? i.type,
@@ -90,7 +95,6 @@ export function items(
       block.done = done
       blocks.set(i.id, block)
       if (i.type === 'userMessage' && typeof i.clientId === 'string') {
-        if (!observed.has(i.clientId)) answer = ''
         observed.add(i.clientId)
       } else if (i.type === 'reasoning') {
         if (!done) {
@@ -108,7 +112,9 @@ export function items(
         i.phase !== 'commentary' &&
         i.delivery !== 'async'
       ) {
-        answer = i.text ?? block.text
+        const answer = i.text ?? block.text
+        if (answer.trim()) answers.push(answer)
+        answered = observed.size
         if (!block.text && answer) delta('text_delta', answer, block.index)
       } else if (tools.has(i.type)) {
         tool?.({
@@ -154,7 +160,7 @@ export function items(
     finish() {
       if (reasoning.size) events?.reasoning(false)
       reasoning.clear()
-      return { answer, usage: spent, observed }
+      return { answer: answers.join('\n\n'), usage: spent, observed, answered }
     },
   }
 }

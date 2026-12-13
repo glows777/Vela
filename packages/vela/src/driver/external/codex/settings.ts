@@ -28,58 +28,97 @@ export const settings = z.object({
   cwd: z.string(),
 })
 type Settings = z.infer<typeof settings>
-const effective=settings.omit({sandbox:true}).extend({
-  sandboxPolicy:sandbox,effort:z.string().nullish()
+const effective = settings.omit({ sandbox: true }).extend({
+  sandboxPolicy: sandbox,
+  effort: z.string().nullish(),
 })
 
-export function threadSettings(wire:Wire,threadId:string,initial:Settings){
-  let current=initial.sandbox
-  let model=initial.model
-  let effort:string|undefined
+export function threadSettings(
+  wire: Wire,
+  threadId: string,
+  initial: Settings,
+) {
+  let current = initial.sandbox
+  let model = initial.model
+  let effort: string | undefined
   let pending: ReturnType<typeof Promise.withResolvers<unknown>> | undefined
-  function mode(value:string){
-    if (value==='workspace-write'&&initial.sandbox.type!=='workspaceWrite')
-      throw Error('Workspace write exceeds the native Codex sandbox. Check project trust.')
-    const target=value==='read-only'?{type:'readOnly' as const,networkAccess:false}:initial.sandbox
-    if(isDeepStrictEqual(current,target))return current
+  function mode(value: string) {
+    if (
+      value === 'workspace-write' &&
+      initial.sandbox.type !== 'workspaceWrite'
+    )
+      throw Error(
+        'Workspace write exceeds the native Codex sandbox. Check project trust.',
+      )
+    const target =
+      value === 'read-only'
+        ? { type: 'readOnly' as const, networkAccess: false }
+        : initial.sandbox
+    if (isDeepStrictEqual(current, target)) return current
     // Do not flatten custom filesystem restrictions into a legacy policy.
-    const profile=initial.activePermissionProfile?.id
-    if((profile&&![':workspace',':read-only'].includes(profile))||
-       !['readOnly','workspaceWrite'].includes(initial.sandbox.type))
-      throw Error('Cannot override this Codex permission profile. Use Codex default.')
+    const profile = initial.activePermissionProfile?.id
+    if (
+      (profile && ![':workspace', ':read-only'].includes(profile)) ||
+      !['readOnly', 'workspaceWrite'].includes(initial.sandbox.type)
+    )
+      throw Error(
+        'Cannot override this Codex permission profile. Use Codex default.',
+      )
     return target
   }
   return {
-    updated(data:unknown){pending?.resolve(data)},
-    get model(){return model},
-    get effort(){return effort},
-    async set(category:'mode'|'model'|'thought_level',value:string){
-      if(pending)throw Error('Codex settings update in progress')
-      const target=category==='mode'?mode(value):current
-      const nextModel=category==='model'?value:model
-      const nextEffort=category==='thought_level'?value:effort
-      if(target===current&&nextModel===model&&nextEffort===effort)return
-      pending=Promise.withResolvers<unknown>()
-      try{
-        const expected=nextEffort==='off'?'none':nextEffort
-        await wire.request('thread/settings/update',{
-          threadId,
-          ...(target!==current&&{sandboxPolicy:target}),
-          ...(nextModel!==model&&{model:nextModel}),
-          ...(nextEffort!==effort&&{effort:expected})
-        },z.object({}))
-        const data=await withSignal(pending.promise,AbortSignal.any([wire.signal,AbortSignal.timeout(5000)]))
-        const actual=effective.safeParse(data).data
-        if(!actual||!isDeepStrictEqual(actual.sandboxPolicy,target)||
-          !isDeepStrictEqual(initial.approvalPolicy,actual.approvalPolicy)||
-          initial.approvalsReviewer!==actual.approvalsReviewer||
-          initial.cwd!==actual.cwd||actual.model!==nextModel||
-          (expected!==undefined&&actual.effort!==expected))
-          throw Error('Codex did not honor the requested settings. Check project permissions and model support.')
-        current=target
-        model=nextModel
-        effort=nextEffort
-      }finally{pending=undefined}
-    }
+    updated(data: unknown) {
+      pending?.resolve(data)
+    },
+    get model() {
+      return model
+    },
+    get effort() {
+      return effort
+    },
+    async set(category: 'mode' | 'model' | 'thought_level', value: string) {
+      if (pending) throw Error('Codex settings update in progress')
+      const target = category === 'mode' ? mode(value) : current
+      const nextModel = category === 'model' ? value : model
+      const nextEffort = category === 'thought_level' ? value : effort
+      if (target === current && nextModel === model && nextEffort === effort)
+        return
+      pending = Promise.withResolvers<unknown>()
+      try {
+        const expected = nextEffort === 'off' ? 'none' : nextEffort
+        await wire.request(
+          'thread/settings/update',
+          {
+            threadId,
+            ...(target !== current && { sandboxPolicy: target }),
+            ...(nextModel !== model && { model: nextModel }),
+            ...(nextEffort !== effort && { effort: expected }),
+          },
+          z.object({}),
+        )
+        const data = await withSignal(
+          pending.promise,
+          AbortSignal.any([wire.signal, AbortSignal.timeout(5000)]),
+        )
+        const actual = effective.safeParse(data).data
+        if (
+          !actual ||
+          !isDeepStrictEqual(actual.sandboxPolicy, target) ||
+          !isDeepStrictEqual(initial.approvalPolicy, actual.approvalPolicy) ||
+          initial.approvalsReviewer !== actual.approvalsReviewer ||
+          initial.cwd !== actual.cwd ||
+          actual.model !== nextModel ||
+          (expected !== undefined && actual.effort !== expected)
+        )
+          throw Error(
+            'Codex did not honor the requested settings. Check project permissions and model support.',
+          )
+        current = target
+        model = nextModel
+        effort = nextEffort
+      } finally {
+        pending = undefined
+      }
+    },
   }
 }

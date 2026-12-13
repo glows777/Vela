@@ -1,10 +1,4 @@
 import { z } from 'zod'
-import { type ExternalPeer, withSignal } from '../transport.ts'
-import { decide } from './approvals.ts'
-import { items } from './items.ts'
-import { catalog } from './models.ts'
-import { threadSettings } from './settings.ts'
-import { openThread } from './thread.ts'
 import type {
   NativeEvents,
   NativeOpen,
@@ -13,6 +7,12 @@ import type {
   NativeResult,
   ExternalPrompt as Prompt,
 } from '../transport.ts'
+import { type ExternalPeer, withSignal } from '../transport.ts'
+import { decide } from './approvals.ts'
+import { items } from './items.ts'
+import { catalog } from './models.ts'
+import { threadSettings } from './settings.ts'
+import { openThread } from './thread.ts'
 import { connect, type Frame, Refusal } from './wire.ts'
 
 export async function probeCodex(options: NativeProbe): Promise<NativeOptions> {
@@ -74,33 +74,42 @@ export async function openCodex(options: NativeOpen) {
     },
     { once: true },
   )
-  const available = await catalog(wire, null, options.cwd)
+  const available = options.branching
+    ? undefined
+    : await catalog(wire, null, options.cwd)
 
-  const thread=await openThread(wire,options)
-  const settings=thread.settings && threadSettings(wire,thread.id,thread.settings)
-  changed=frame=>{
-    if(frame.params.threadId===thread.id)settings?.updated(frame.params.threadSettings)
+  const thread = await openThread(wire, options)
+  const settings =
+    thread.settings && threadSettings(wire, thread.id, thread.settings)
+  changed = (frame) => {
+    if (frame.params.threadId === thread.id)
+      settings?.updated(frame.params.threadSettings)
   }
-  async function set(category:Parameters<ExternalPeer['set']>[0],value:string){
-    if(active||!settings)throw Error('Cannot change Codex options during a turn or branch')
-    if(category==='mode'){
-      if(!available.modes?.some(m=>m.id===value))throw Error('Unavailable Codex sandbox mode. Check managed policy.')
-    }else{
-      const model=category==='model'?value:settings.model
-      const level=category==='thought_level'?value:settings.effort
-      const choice=available.models.find(m=>m.id===model)
-      if(!choice)throw Error('Unavailable Codex model. Refresh model options.')
-      if(level!==undefined&&!choice.thinkingLevels?.includes(level))throw Error('Unsupported Codex effort for the selected model')
+  async function set(
+    category: Parameters<ExternalPeer['set']>[0],
+    value: string,
+  ) {
+    if (active || !settings || !available)
+      throw Error('Cannot change Codex options during a turn or branch')
+    if (category === 'mode') {
+      if (!available.modes?.some((m) => m.id === value))
+        throw Error('Unavailable Codex sandbox mode. Check managed policy.')
+    } else {
+      const model = category === 'model' ? value : settings.model
+      const level = category === 'thought_level' ? value : settings.effort
+      const choice = available.models.find((m) => m.id === model)
+      if (!choice)
+        throw Error('Unavailable Codex model. Refresh model options.')
+      if (level !== undefined && !choice.thinkingLevels?.includes(level))
+        throw Error('Unsupported Codex effort for the selected model')
     }
-    try{
-      await settings.set(category,value)
-    }catch(error){
+    try {
+      await settings.set(category, value)
+    } catch (error) {
       options.revoke(Error('Codex settings change failed. Reopen the session.'))
       throw error
     }
   }
-  if(settings&&options.mode)await set('mode',options.mode)
-  if(settings&&options.thinkingLevel)await set('thought_level',options.thinkingLevel)
   function event(run: Turn, frame: Frame) {
     const { method, params: p, id } = frame
     if (method === 'serverRequest/resolved') {
@@ -167,8 +176,8 @@ export async function openCodex(options: NativeOpen) {
         run.ready.resolve()
         const turn = await withSignal(run.terminal.promise, wire.signal)
         await Promise.all(run.steers)
-        const { answer, usage, observed } = run.blocks.finish()
-        const report = { model:settings?.model, usage }
+        const { answer, usage, observed, answered } = run.blocks.finish()
+        const report = { model: settings?.model, usage }
         if (run.cancelled || turn.status === 'interrupted')
           return { status: 'stopped', report }
         if (turn.status === 'failed')
@@ -178,7 +187,10 @@ export async function openCodex(options: NativeOpen) {
               'Codex turn failed. Check provider and authentication on the daemon host.',
             report,
           }
-        if (run.ids.some((id) => !observed.has(id)))
+        if (
+          run.ids.some((id) => !observed.has(id)) ||
+          (answered > 0 && answered < observed.size)
+        )
           throw Error(
             'Codex completed without confirming every input. Check native history before retrying.',
           )

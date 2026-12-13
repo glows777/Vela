@@ -92,10 +92,10 @@ for (const driver of ['vela', 'claude-code', 'codex', 'pi'])
             inputTokens: 12 * n,
             outputTokens: 3 * n,
           })
-          if(driver==='codex'){
+          if (driver === 'codex') {
             expect(usage.unknownCostRecords).toBe(n)
             expect(rows.at(-1)?.cost_usd).toBeNull()
-          }else if (driver !== 'vela') {
+          } else if (driver !== 'vela') {
             expect(usage.knownCostUsd).toBeCloseTo(n * 0.01)
             expect(rows.at(-1)?.cost_usd).toBeCloseTo(0.01)
           }
