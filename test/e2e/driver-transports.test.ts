@@ -258,10 +258,34 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         expect(calls('session/new')).toHaveLength(1)
       }
 
+      const beforeExit = (await finishes(id)).length
+      const beforeSend = calls('turn/start').length
       await send('exit')
-      expect((await finishes(id)).at(-1)).toBe('failed')
+      if (driver === 'codex') {
+        expect((await finishes(id)).slice(beforeExit)).toEqual(['interrupted'])
+        // Recovery must not replay an accepted input whose outcome is unknown.
+        await rt.dispose()
+        rt = start()
+      } else {
+        expect((await finishes(id)).at(-1)).toBe('failed')
+      }
       await send('retry')
-      expect((await finishes(id)).at(-1)).toBe('completed')
+      if (driver === 'codex') {
+        expect((await finishes(id)).slice(beforeExit)).toEqual([
+          'interrupted',
+          'completed',
+        ])
+        expect(
+          calls('turn/start')
+            .slice(beforeSend)
+            .map(({ req }) => [req.params.threadId, req.params.input[0].text]),
+        ).toEqual([
+          [identity, 'exit'],
+          [identity, 'retry'],
+        ])
+      } else {
+        expect((await finishes(id)).at(-1)).toBe('completed')
+      }
       if (forkedChild) {
         const childIdentity = (await rt.sessions.get(forkedChild))!
           .externalSessionId

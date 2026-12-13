@@ -152,13 +152,14 @@ export async function appServer(log, record, send) {
       reply({})
     } else if (method === 'turn/start') {
       text = p.input[0].text
-      if (text === 'exit') process.exit(7)
       turnId = text === 'reject point' ? text : crypto.randomUUID()
       const turns = read(threadId)
       if (text === 'revoke first') turns.shift()
       write([...turns, { id: turnId, status: 'interrupted' }])
       reply({ turn: { id: turnId } })
       user(p.clientUserMessageId)
+      // Simulate losing the writer after accepting input but before a terminal result.
+      if (text === 'exit') process.exit(7)
       if (text.includes('native decision') && !text.includes('continuation')) {
         const extra = text.includes('two fields')
         emit(

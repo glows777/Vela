@@ -170,7 +170,11 @@ The optional owner setting `drivers.<id>.command` replaces the launcher. For `cl
 
 For Codex, set `drivers.codex.command` to the native executable, or set `CODEX_PATH` when using automatic discovery. Vela supplies `app-server --listen stdio://`. Remove old adapter arguments. An owner override using Node with a single absolute `.bin/codex-acp` argument and an explicit absolute `drivers.codex.env.CODEX_PATH` runs that native executable directly. This compatibility rule leaves the configuration file unchanged. Other Codex ACP launchers require manual replacement.
 
-Codex uses its own project trust, sandbox, approval and reviewer settings. The `default` mode preserves these settings. Where supported, `read-only` restricts access and `workspace-write` restores the original workspace policy only if the session already had it. Vela reserves the MCP server name `vela_runtime` for scoped Project tools. Rename a conflicting server in Codex configuration.
+Codex uses its own project trust, sandbox, approval and reviewer settings. The `default` mode preserves these settings. The SDK can request `read-only` to restrict access or `workspace-write` to restore the original workspace policy if the session already had it. The modes reported by discovery are subject to the active checkout’s trust and permission profile. Keep `default` for custom profiles and externally managed sandboxes. Vela rejects incompatible changes.
+
+Choose a thinking level supported by both the active Codex model and Vela. Codex `none` appears as `off`. Vela cannot save `ultra` or `persistent`, so they are omitted from the choices. Options saved before the first prompt are checked against Codex when the session opens.
+
+Vela reserves the MCP server name `vela_runtime` for scoped Project tools. Rename a conflicting server in Codex configuration.
 
 ## Data directory
 
