@@ -1,5 +1,5 @@
-import { createInterface } from 'node:readline'
 import { z } from 'zod'
+import { jsonLines } from '../json-lines.ts'
 import type { NativeProbe } from '../transport.ts'
 
 export type Params = Record<string, unknown>
@@ -80,11 +80,7 @@ export async function connect(
       )
   }
   async function read() {
-    for await (const line of createInterface({
-      input: child.stdout,
-      crlfDelay: Infinity,
-    })) {
-      if (!line.trim()) continue
+    for await (const line of jsonLines(child.stdout, 'Codex')) {
       const frame = JSON.parse(line)
       if (typeof frame.method === 'string') {
         if (onEvent) onEvent({ ...frame, params: frame.params ?? {} })

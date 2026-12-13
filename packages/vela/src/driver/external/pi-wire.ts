@@ -1,20 +1,14 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Readable } from 'node:stream'
 
+import { jsonLines } from './json-lines.ts'
+
 export async function* piFrames(stream: Readable) {
-  const limit = 8 * 1024 * 1024
-  let pending = ''
-  for await (const chunk of stream.setEncoding('utf8')) {
-    const lines = (pending + chunk).split('\n')
-    pending = lines.pop()!
-    if (Buffer.byteLength(pending) > limit)
-      throw Error('Pi response exceeds 8 MiB')
-    for (const line of lines) {
-      if (Buffer.byteLength(line) > limit)
-        throw Error('Pi response exceeds 8 MiB')
-      if (line.trim()) yield JSON.parse(line)
-    }
-  }
+  for await (const line of jsonLines(stream, 'Pi', {
+    maxMiB: 8,
+    requireNewline: true,
+  }))
+    yield JSON.parse(line)
 }
 
 interface PiEvent {
