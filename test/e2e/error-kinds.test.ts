@@ -9,7 +9,12 @@ import {
   fauxHang,
   fauxText,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { KEYS, startTui, stopTuis } from '../support/terminal.ts'
+import {
+  KEYS,
+  seedCliSession,
+  startTui,
+  stopTuis,
+} from '../support/terminal.ts'
 import {
   captureConsole,
   cleanupTestVelas,
@@ -202,6 +207,7 @@ for (const scenario of cases) {
 
   test(`${scenario.name}: print mode keeps the raw error and adds one hint`, async () => {
     const t = fixture()
+    await seedCliSession(t)
     await t.ready()
     const { result, output } = await captureConsole(() =>
       runPrintMode({
@@ -218,6 +224,7 @@ for (const scenario of cases) {
 
   test(`${scenario.name}: TUI keeps the raw error and displays the hint`, async () => {
     const t = fixture()
+    await seedCliSession(t)
     await t.ready()
     const tui = await startTui(t, { sessionId: 'default' })
     await tui.started
@@ -307,6 +314,7 @@ for (const followUpFails of [false, true]) {
           : fauxText('Follow-up done'),
       ],
     })
+    await seedCliSession(t)
     await t.ready()
     let queued = false
     const unsub = t.runtime.events.subscribe((event) => {

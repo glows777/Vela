@@ -22,7 +22,7 @@ In the SDK, `createRuntime({ agentDir })` stores sessions in `<agentDir>/vela.db
 
 ## Continue or switch sessions
 
-The CLI's `-c`, `-r`, `--session` and `--no-session` flags choose which session a run opens; see [CLI](cli.md#sessions). In print and JSON modes use `--session` or `-c`.
+The CLI opens standalone local Vela conversations only. Use Desktop or the SDK for Project, channel and external agent sessions. The `-c`, `-r`, `--session`, `--fork` and `--no-session` flags choose which session a run opens. See [CLI](cli.md#sessions). In print and JSON modes use `--session` or `-c`.
 
 In interactive mode:
 

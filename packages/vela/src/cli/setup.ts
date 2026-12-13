@@ -118,6 +118,8 @@ Modes:
                                 (also used when stdin or stdout is redirected)
   --mode <text|json>            text: like -p; json: one RuntimeEvent / StreamDelta JSON line per event
 
+Conversations use standalone Vela sessions only. Open Project, channel and external agent sessions in Desktop.
+
 Options:
   -c, --continue                Continue the most recent session for the current directory
   -r, --resume                  Pick a saved session (interactive mode only)

@@ -3,6 +3,7 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { cliSessions } from '../daemon/cli-sessions.ts'
 import { registerBuiltinExtensionHostModules } from '../daemon/extension-host.ts'
 import {
   getDaemonStatus,
@@ -359,10 +360,7 @@ try {
     if (args.extensions.length > 0 || args.noExtensions) {
       const probeId = `list-models-${newSessionId()}`
       probeSessionId = probeId
-      await runtime.sessions.create({
-        id: probeId,
-        location: { environment: 'local', cwd },
-      })
+      await createCliSession(runtime, probeId, cwd)
       const resolvedExts = args.extensions.map((ext) =>
         /^[+-]?builtin:/.test(ext) ? ext : resolve(cwd, ext),
       )
@@ -428,6 +426,12 @@ try {
     }
   }
 
+  // Interactive trust can persist a decision before the TUI opens the target.
+  if (mode === 'interactive') {
+    if (args.session) await cliSessions(runtime).check(args.session, true)
+    if (args.fork) await cliSessions(runtime).check(args.fork)
+  }
+
   const trust = await resolveTrust({
     cwd,
     agentDir,
@@ -447,9 +451,7 @@ try {
     if (!runtime || args.noSession) {
       return
     }
-    const targets = new Set(configuredSessionIds)
-    if (activeSessionId) targets.add(activeSessionId)
-    for (const sid of targets) {
+    for (const sid of configuredSessionIds) {
       await runtime.sessions.configure(sid, {}).catch(() => {})
     }
   }
@@ -457,11 +459,12 @@ try {
   let forkedId: string | undefined
   if (args.fork) {
     try {
-      const source = await runtime.sessions.get(args.fork)
-      if (!source) throw new Error(`Session ${args.fork} has no saved history`)
+      await cliSessions(runtime).check(args.fork)
       const cloned = await runtime.sessions.clone(args.fork, {
         sessionId: newSessionId(),
       })
+      if (cloned.cancelled || !cloned.sessionId)
+        throw new Error('Clone cancelled')
       forkedId = cloned.sessionId
     } catch (error) {
       console.error(`[fork] ${error instanceof Error ? error.message : error}`)
@@ -472,11 +475,7 @@ try {
   let sessionId = forkedId ?? args.session
   let resume = args.session !== undefined
   if (!sessionId && args.continue) {
-    const summaries = await runtime.sessions.listSummaries({
-      projectId: null,
-      cwd,
-      excludeChannels: true,
-    })
+    const summaries = await cliSessions(runtime).list(cwd)
     if (summaries[0]) {
       sessionId = summaries[0].id
       resume = true
@@ -485,11 +484,11 @@ try {
   if (!sessionId) {
     sessionId = newSessionId()
   }
-  activeSessionId = sessionId
 
   if (mode === 'print' || mode === 'json') {
-    const existing = await runtime.sessions.get(sessionId)
+    const existing = await cliSessions(runtime).check(sessionId, true)
     if (!existing) await createCliSession(runtime, sessionId, cwd)
+    activeSessionId = sessionId
     const client = new CliSessionClient(runtime, sessionId)
     try {
       await runtime.ready().catch(() => {})

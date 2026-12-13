@@ -1,3 +1,4 @@
+import { cliAdmission } from './daemon/cli-sessions.ts'
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import { externalInboxSteers } from './driver/external/steering.ts'
 import { hasLiveSessionJobs } from './runtime/background-jobs.ts'
@@ -66,7 +67,11 @@ export function createWorktreeSessionControl(
     diff: sessionDiffControl(engine, resolveEnv),
     async prompt(
       id: string,
-      { worktree = false, ...input }: RuntimePromptInput,
+      {
+        worktree = false,
+        [cliAdmission]: checkCliSession,
+        ...input
+      }: RuntimePromptInput & { [cliAdmission]?: () => void },
     ) {
       if (typeof worktree !== 'boolean')
         throw Error('worktree must be a boolean')
@@ -100,6 +105,7 @@ export function createWorktreeSessionControl(
           if (engine.sessions.get(id)?.leafMessageId !== input.expectedLeafId)
             throw Error('The active branch changed. Refresh before resending.')
         }
+        checkCliSession?.()
         const result = engine.submitPrompt({ ...input, sessionId: id })
         if (result.inserted && steerRunId && steer)
           delivery = steer(id, result.event.id, steerRunId)

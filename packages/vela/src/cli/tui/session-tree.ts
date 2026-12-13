@@ -1,3 +1,4 @@
+import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
 import {
@@ -152,6 +153,7 @@ export async function forkCommand(
     position = users.find((row) => row.id === entryId)?.forkPosition
   }
   try {
+    if (!clone) await cliSessions(session.runtime).check(session.id)
     const result = clone
       ? await session.runtime.sessions.clone(session.id, {
           sessionId: host.options.newSessionId(),

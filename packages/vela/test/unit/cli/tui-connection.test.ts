@@ -61,6 +61,24 @@ async function terminal(
   }
 }
 
+test('reconnect checks the replacement session before restoring CLI overrides', async () => {
+  const initial = await socket()
+  const next = await socket()
+  const client = new CliSessionClient(initial, id)
+  try {
+    await client.configure({ model: 'mock' })
+    await next.sessions.setDriver(id, 'pi')
+    const configure = spyOn(next.sessions, 'configure')
+    await expect(client.reattach(next)).rejects.toThrow(
+      'unavailable in the CLI',
+    )
+    expect(configure).not.toHaveBeenCalled()
+    expect(client.runtime).toBe(initial)
+  } finally {
+    client.dispose()
+  }
+})
+
 test('a CLI refresh begun by run_finished reports the completed turn as idle', async () => {
   const t = createTestVela({ sessionId: id, responses: [fauxText('answer')] })
   await t.ready()

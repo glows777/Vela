@@ -1,8 +1,9 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
+import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { CliSessionInspection } from '../../driver/runtime-types.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { CliSessionClient, createCliSession } from '../runtime-client.ts'
-import { errorMessage, oneLine, sanitize } from './components.ts'
+import { oneLine, sanitize } from './components.ts'
 import { isModelUsable } from './model-availability.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
 
@@ -12,11 +13,7 @@ export async function pickSavedSessionInTui(params: {
   addNotice(text: string, level?: LogLevel | 'dim'): void
   select(title: string, items: SelectItem[]): Promise<string | undefined>
 }): Promise<string | undefined> {
-  const saved = await params.runtime.sessions.listSummaries({
-    cwd: params.cwd,
-    projectId: null,
-    excludeChannels: true,
-  })
+  const saved = await cliSessions(params.runtime).list(params.cwd)
   if (!saved.length) {
     params.addNotice('No saved sessions', 'dim')
     return undefined
@@ -45,29 +42,11 @@ export async function prepareInteractiveSession(
   resumeFailure?: string
   setupNext: boolean
 }> {
-  let resumed = false
-  let resumeFailure: string | undefined
-  try {
-    const existing = await runtime.sessions.get(sessionId)
-    if (resume) {
-      if (existing) {
-        resumed = true
-      } else {
-        resumeFailure = `Session ${sessionId} not found`
-        await createCliSession(runtime, sessionId, options.cwd)
-      }
-    } else if (!existing) {
-      await createCliSession(runtime, sessionId, options.cwd)
-    }
-  } catch (error) {
-    resumeFailure = errorMessage(error)
-    const fallbackExisting = await runtime.sessions
-      .get(sessionId)
-      .catch(() => undefined)
-    if (!fallbackExisting) {
-      await createCliSession(runtime, sessionId, options.cwd)
-    }
-  }
+  const existing = await cliSessions(runtime).check(sessionId, true)
+  const resumed = resume && existing
+  const resumeFailure =
+    resume && !existing ? `Session ${sessionId} not found` : undefined
+  if (!existing) await createCliSession(runtime, sessionId, options.cwd)
 
   const session = new CliSessionClient(
     runtime,

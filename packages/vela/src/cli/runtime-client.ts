@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { daemonInstances, readCliRecovery } from '../daemon/cli-recovery.ts'
+import { cliSessions } from '../daemon/cli-sessions.ts'
 import { connectRuntime } from '../daemon/index.ts'
 import { canonicalLocalPath } from '../db/trust.ts'
 import type { ImageContent } from '../driver/index.ts'
@@ -60,6 +61,8 @@ export function createCliSession(
 ) {
   return runtime.sessions.create({
     id,
+    driver: 'vela',
+    projectId: null,
     location: { environment: 'local', cwd: canonicalLocalPath(cwd) },
   })
 }
@@ -291,6 +294,7 @@ export class CliSessionClient {
   }
 
   async reattach(runtime: VelaRuntime): Promise<void> {
+    await cliSessions(runtime).check(this.id)
     this.unsubEvents()
     this.runtime = runtime
     this.unsubEvents = this.subscribeRuns()
@@ -389,7 +393,7 @@ export class CliSessionClient {
         })
       }
     }
-    const res = await runtime.prompt(this.id, {
+    const res = await cliSessions(runtime).prompt(this.id, {
       autoTitle: true,
       text,
       dedupeKey,

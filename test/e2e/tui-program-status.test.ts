@@ -7,7 +7,7 @@ import {
   test,
 } from 'bun:test'
 import { EventEmitter, once } from 'node:events'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import {
   connectRuntime,
@@ -16,7 +16,6 @@ import {
   startDaemonServer,
   stopDaemon,
 } from '../../packages/vela/src/daemon/index.ts'
-import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
   createFauxModel,
   fauxError,
@@ -166,141 +165,122 @@ async function openPane(id: string, model = '', preload?: string) {
   return pane
 }
 
-function configureNativeDriver(driver: string) {
+async function startExternalDefault() {
   const agentDir = join(sandbox.path, 'data')
-  const ledger = join(sandbox.path, 'peer.jsonl')
+  const marker = join(sandbox.path, 'launched')
   mkdirSync(agentDir, { recursive: true })
   writeFileSync(
     join(agentDir, 'config.json'),
     JSON.stringify({
-      defaultDriver: driver,
+      defaultDriver: 'pi',
       drivers: {
-        [driver]: {
+        pi: {
           command: process.execPath,
           args: [
-            join(import.meta.dir, '../fixtures/driver-turns.mjs'),
-            driver,
-            ledger,
+            '-e',
+            `require("fs").writeFileSync(${JSON.stringify(marker)}, "launched")`,
           ],
         },
       },
     }),
   )
-  return {
+  const daemon = await startDaemonServer({
     agentDir,
-    decisions: () =>
-      readFileSync(ledger, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line))
-        .filter((row) => row.decision)
-        .map((row) => row.decision),
-  }
+    hostEnv: { VELA_OFFLINE: '1' },
+    registerSignalHandlers: false,
+    defaultModel: createFauxModel({
+      responses: [fauxText('Standalone answer')],
+    }),
+  })
+  closePanes.push(() => daemon.close())
+  return { runtime: daemon.runtime, marker }
 }
 
 test.skipIf(process.platform === 'win32')(
-  'native permission accepts only listed choices in the editor',
+  'TUI new, clone and fork stay standalone with an external owner default',
   async () => {
-    const { agentDir, decisions } = configureNativeDriver('claude-code')
-    const id = 'native-permission'
-    const pane = await openPane(id, 'mock')
-    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
-    try {
-      for (const key of ['Once\r', '\x1b[B', '2\r', '\x1b']) {
-        const from = pane.output().length
-        pane.write('native decision\r')
-        await pane.waitFor('2. Reject', from)
-        pane.write('please allow\r')
-        await pane.waitFor('Choose a listed permission option', from)
-        expect(pane.output().slice(from)).not.toContain('Type another answer')
-        expect(pane.output().slice(from)).not.toContain(
-          'type a number or reply',
-        )
-        expect(
-          db.all(
-            "SELECT id FROM approvals WHERE session_id=? AND status='pending'",
-            id,
-          ),
-        ).toHaveLength(1)
-        expect(
-          db.all(
-            "SELECT id FROM inbox_events WHERE session_id=? AND source='user' AND payload_json LIKE '%please allow%'",
-            id,
-          ),
-        ).toHaveLength(0)
-        pane.write(key)
-        if (key === '\x1b[B') {
-          await pane.waitFor('→ 2. Reject', from)
-          pane.write('\r')
-        }
-        await pane.waitFor(report(key === '\x1b' ? 'idle' : 'done'), from)
-      }
-      expect(decisions().slice(0, 3)).toEqual(
-        ['once', 'reject', 'reject'].map((optionId) => ({
-          outcome: { outcome: 'selected', optionId },
-        })),
-      )
-      expect(db.all('SELECT id FROM runs WHERE session_id=?', id)).toHaveLength(
-        4,
-      )
-      const from = pane.output().length
-      pane.write('native decision\r')
-      await pane.waitFor('2. Reject', from)
-      pane.write('/unknown-command\r')
-      await pane.waitFor('Choose a listed permission option', from)
-      pane.write('/exit\r')
-      await pane.waitFor(report('clear'), from)
-      expect(await pane.exited).toBe(0)
-      expect(
-        db.all(
-          "SELECT id FROM approvals WHERE session_id=? AND status='pending'",
-          id,
-        ),
-      ).toHaveLength(1)
-      expect(
-        db.all(
-          "SELECT id FROM inbox_events WHERE session_id=? AND source='user' AND payload_json LIKE '%/unknown-command%'",
-          id,
-        ),
-      ).toHaveLength(0)
-    } finally {
-      db.close()
-    }
+    const { runtime, marker } = await startExternalDefault()
+    const pane = await openPane('first')
+    pane.write('Hello\r')
+    await pane.waitFor('Standalone answer')
+    await pane.waitFor(report('done'))
+    pane.write('/clone\r')
+    await pane.waitFor('Cloned to a new session')
+    pane.write('/fork\r')
+    await pane.waitFor('Fork from before')
+    pane.write('\r')
+    await pane.waitFor('Forked to a new session')
+    pane.write('\x03')
+    const from = pane.output().length
+    pane.write('/new\r')
+    await pane.waitFor(' · session ', from)
+    const sessions = await runtime.sessions.list()
+    expect(sessions).toHaveLength(4)
+    for (const session of sessions)
+      expect(session).toMatchObject({
+        driver: 'vela',
+        projectId: null,
+        kind: 'chat',
+      })
+    expect(sessions.filter((s) => s.parentSessionId)).toHaveLength(2)
+    expect(existsSync(marker)).toBe(false)
   },
 )
 
-for (const driver of ['pi', 'codex'])
-  test.skipIf(process.platform === 'win32')(
-    `native ${driver} accepts a typed choice and restores the answers`,
-    async () => {
-      const { decisions } = configureNativeDriver(driver)
-      const pane = await openPane(`native-${driver}`, 'mock')
-      pane.write('native decision two fields\r')
-      await pane.waitFor('2. other')
-      expect(pane.output()).not.toContain('Choose the route choice')
-      pane.write('other\r')
-      if (driver === 'codex') {
-        await pane.waitFor('Choose the route Quantity')
-        pane.write('3\r')
-      }
-      await pane.waitFor(report('done'))
-      expect(decisions()).toEqual([
-        driver === 'pi'
-          ? { value: 'other' }
-          : { action: 'accept', content: { choice: 'other', quantity: 3 } },
-      ])
-      pane.write('\x04')
-      expect(await pane.exited).toBe(0)
-      const resumed = launch(['-c'])
-      await resumed.waitFor('decision received')
-      const transcript = Bun.stripANSI(resumed.output())
-      expect(transcript).toMatch(
-        driver === 'codex'
-          ? /native decision two fields[\s\S]*\bother\b[\s\S]*\b3\b[\s\S]*decision received/
-          : /\bother\b[\s\S]*decision received/,
-      )
-    },
-  )
+test.skipIf(process.platform === 'win32')(
+  'TUI rejects blank channel and external sessions before configuration',
+  async () => {
+    const { runtime, marker } = await startExternalDefault()
+    await runtime.sessions.create({ id: 'external' })
+    await runtime.sessions.create({ id: 'bound', driver: 'vela' })
+    await runtime.bindings.upsert({
+      sessionId: 'bound',
+      channel: 'fixture',
+      kind: 'direct',
+      externalId: 'dm',
+    })
+    const configure = spyOn(runtime.sessions, 'configure')
+    for (const id of ['external', 'bound']) {
+      const pane = launch(['--session', id, 'hello'])
+      await pane.waitFor(`Session ${id} is unavailable in the CLI`)
+      expect(await pane.exited).toBe(1)
+    }
+    expect(configure).not.toHaveBeenCalled()
+    expect(existsSync(marker)).toBe(false)
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an SDK driver change while editing or admitting a CLI prompt cannot launch an agent',
+  async () => {
+    const { runtime, marker } = await startExternalDefault()
+    const id = 'changed'
+    const pane = await openPane(id)
+    await runtime.sessions.setDriver(id, 'pi')
+    pane.write('!echo should-not-run\r')
+    await pane.waitFor('is unavailable in the CLI')
+    expect((await runtime.sessions.get(id))?.hasStoredEntries).toBe(false)
+    await runtime.sessions.setDriver(id, 'vela')
+    const prompt = runtime.prompt
+    const submitted = spyOn(runtime, 'prompt').mockImplementationOnce(
+      async (target, input) => {
+        await runtime.sessions.setDriver(target, 'pi')
+        return prompt(target, input)
+      },
+    )
+    const from = pane.output().length
+    pane.write('Do not send to pi\r')
+    await pane.waitFor('is unavailable in the CLI', from)
+    expect(submitted).toHaveBeenCalledTimes(1)
+    expect((await runtime.sessions.get(id))?.hasStoredEntries).toBe(false)
+    expect(
+      (await runtime.events.list({ sessionId: id })).some(
+        (e) => e.type === 'run_started',
+      ),
+    ).toBe(false)
+    expect(existsSync(marker)).toBe(false)
+  },
+)
 
 async function resumePane(pane: ReturnType<typeof launch>, id: string) {
   const from = pane.output().length

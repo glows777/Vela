@@ -14,7 +14,7 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { startTui, stopTuis } from '../support/terminal.ts'
+import { seedCliSession, startTui, stopTuis } from '../support/terminal.ts'
 import {
   captureConsole,
   cleanupTestVelas,
@@ -247,6 +247,7 @@ test('in the TUI, /status cost matches the footer for the same session', async (
     model: 'fake/priced',
     providers: { fake: provider },
   })
+  await seedCliSession(t)
   await t.run('hi')
   const tui = await startTui(t, { sessionId: t.sessionId })
   try {
@@ -265,6 +266,7 @@ test('in the TUI, /status cost matches the footer for the same session', async (
 
 test('the TUI header names the CLI version', async () => {
   const t = createTestVela()
+  await seedCliSession(t)
   await t.ready()
   const tui = await startTui(t, { sessionId: t.sessionId })
   try {
@@ -279,6 +281,7 @@ test('in the TUI, /status prints the session overview into the chat', async () =
   const t = createTestVela({
     responses: [fauxText('ok', { usage: { input: 1000, output: 20 } })],
   })
+  await seedCliSession(t)
   await t.run('hi')
   const tui = await startTui(t, { sessionId: t.sessionId })
   try {

@@ -3,7 +3,7 @@
 This page documents the `vela` command: its options, run modes, the interactive terminal UI, slash commands and environment variables.
 
 ```sh
-vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id>]
+vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>]
      [-e <extension>]... [--no-extensions] [--no-session]
      [--approve | --no-approve] [--model provider/id] [--thinking <level>]
      [--agent-dir <dir>] [-h | --help] [-v | --version]
@@ -156,9 +156,11 @@ Print mode has no UI: confirmation dialogs from extensions answer "no" and recor
 
 Each launch starts a new session with an id like `20261008-081430-df22` (local date, time and four random characters). CLI sessions are persisted in SQLite at `$VELA_DIR/vela.db` (`~/.vela/vela.db`), with long tool outputs spilled under the [project data directory](settings.md#data-directory).
 
-New CLI conversations belong to the working directory. Add that folder as a Workspace in Desktop to see its conversations. A Project opened in the same folder keeps its own threads. `--resume` and `--continue` select standalone sessions in the current folder. Opening an existing session by ID preserves its ownership.
+The independent CLI and the launcher bundled with Desktop always start standalone conversations with the built-in Vela agent, even when `defaultDriver` selects another agent. New sessions belong to the working directory. Add that folder as a Workspace in Desktop to see them.
 
-For a new saved standalone conversation, the first prompt provides an immediate title. Runs with `--no-session` skip automatic titles and their extra model request. After the first successful reply a configured native Vela model can refine the title in one background request. The request uses a bounded excerpt of the first exchange. A manual name takes precedence. Automatic naming keeps the conversation in its original position for `--continue`. External engines and offline replay keep the first title.
+`--continue`, `--resume` and `/resume` select saved standalone Vela conversations in the current local folder, including those started in Desktop. `--session` and `--fork` can target another folder by ID and preserve its workspace. An ID belonging to a Project, channel or external agent is rejected. Use Desktop or the SDK for those conversations. `/new`, `/clone` and `/fork` also create standalone Vela sessions.
+
+For a new saved standalone conversation, the first prompt provides an immediate title. Runs with `--no-session` skip automatic titles and their extra model request. After the first successful reply a configured native Vela model can refine the title in one background request. The request uses a bounded excerpt of the first exchange. A manual name takes precedence. Automatic naming keeps the conversation in its original position for `--continue`. Offline replay keeps the first title.
 
 On upgrade, conversations from legacy implicit CLI projects move to their Workspace with the same IDs and history. Sessions already owned by an explicit Project stay there. Workspace conversations use standalone session memory. Existing project memory files stay in their original directory.
 
@@ -196,8 +198,6 @@ Text you send while the agent is running is a steering message: it is inserted a
 When a project has untrusted configuration, Vela asks once at startup whether to trust it. See [Project trust](settings.md#project-trust).
 
 When a session pauses for a question with choices, the CLI shows a keyboard picker in the editor area. Use Up and Down to highlight a choice and read its description, then press Enter to submit. The first choice is highlighted initially. Recommended choices carry a `(Recommended)` label. You can also type a listed number and press Enter, or type a reply directly. Choose `Type another answer…` to send a literal answer such as `2` or `/help`. Esc stops the waiting run.
-
-Native permission pickers accept a listed number or an exact option name. An unlisted reply shows a reminder and keeps the permission open. CLI commands still work during the wait. `/exit` leaves the permission pending when you close the CLI. Esc cancels it. Codex forms present one field at a time and keep each answer in the session history.
 
 Reopening the session restores a pending picker. Answering in Desktop or another client closes it. A numbered draft or a choice highlighted with the arrow keys stays tied to its original question. Numbers started before the picker appears, after it closes, or during an open-ended question are ordinary text.
 

@@ -18,7 +18,12 @@ import {
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
-import { KEYS, startTui, stopTuis } from '../support/terminal.ts'
+import {
+  KEYS,
+  seedCliSession,
+  startTui,
+  stopTuis,
+} from '../support/terminal.ts'
 import { cleanupTestVelas, createTestVela, tempDir } from '../support/vela.ts'
 
 afterEach(async () => {
@@ -55,6 +60,7 @@ async function seedSessionStore(
   sessionId: string,
   fn: (store: SessionStore) => void,
 ) {
+  if (sessionId === t.sessionId) await seedCliSession(t)
   await t.ready()
   const db = openDatabase({ path: join(t.dataDir, 'vela.db') })
   try {
@@ -566,6 +572,7 @@ test('resumed image-only history has a short placeholder and never displays base
     sessionId: 'saved-images',
     responses: [fauxText('Saved image')],
   })
+  await seedCliSession(t)
   await t.run('', { images: [image] })
   const tui = await startTui(t, {
     sessionId: 'saved-images',
@@ -730,6 +737,7 @@ test('Esc during post-turn compaction lets the next /compact run once idle', asy
     ],
     generate: [fauxHang(), fauxSummary()],
   })
+  await seedCliSession(t)
   await t.run('Earlier question')
   const tui = await startTui(t, { sessionId: t.sessionId, resume: true })
   await tui.started
@@ -1299,22 +1307,40 @@ test('/name, /new and /resume switch between saved sessions', async () => {
   expect(tui.screen()).toContain('Hi there')
 })
 
-test('-r picks a saved workspace session and excludes Project threads in the same folder', async () => {
+test('-r picks a standalone workspace session and excludes Project and channel threads in the same folder', async () => {
   const t = createTestVela({
-    responses: [fauxText('old answer'), fauxText('project answer')],
+    responses: [
+      fauxText('old answer'),
+      fauxText('project answer'),
+      fauxText('channel answer'),
+    ],
   })
   await t.ready()
   await t.runtime.sessions.create({
     id: 'old',
+    kind: 'work',
     location: { environment: 'local', cwd: t.cwd },
   })
   await t.runtime.prompt('old', { text: 'old question' })
   await t.runtime.waitForIdle('old')
   await t.runtime.prompt(t.sessionId, { text: 'project-only question' })
   await t.runtime.waitForIdle(t.sessionId)
+  await t.runtime.sessions.create({
+    id: 'bound',
+    location: { environment: 'local', cwd: t.cwd },
+  })
+  await t.runtime.prompt('bound', { text: 'channel-only question' })
+  await t.runtime.waitForIdle('bound')
+  await t.runtime.bindings.upsert({
+    channel: 'fixture',
+    externalId: 'dm',
+    sessionId: 'bound',
+    kind: 'direct',
+  })
   const tui = await startTui(t, { pick: true })
   await tui.until('Resume Session')
   expect(tui.screen()).not.toContain('project-only question')
+  expect(tui.screen()).not.toContain('channel-only question')
   tui.terminal.press(KEYS.enter)
   await tui.started
   await tui.until('old answer')
@@ -2151,6 +2177,7 @@ test('a resumed session shows edit diffs and ! commands again', async () => {
       fauxText('edited'),
     ],
   })
+  await seedCliSession(t)
   await t.run('edit it')
   await t.runtime.sessions.execBash('saved', 'echo from-bang')
 
@@ -2170,6 +2197,7 @@ test('a resumed session shows only the current branch of the tree, with its ! co
     responses: [fauxText('first answer'), fauxText('left answer')],
     generate: [fauxSummary()],
   })
+  await seedCliSession(t)
   await t.run('first question')
   await t.run('left question')
   const first = (await t.runtime.sessions.tree('saved')).branch.find(

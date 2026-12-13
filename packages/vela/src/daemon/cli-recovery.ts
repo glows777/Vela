@@ -1,5 +1,6 @@
 import type { VelaDatabase } from '../db/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
+import { registerCliSessions } from './cli-sessions.ts'
 
 interface RecoveryState {
   lastSeq: number
@@ -51,6 +52,7 @@ export function registerCliRecovery(
   runtime: VelaRuntime,
   db: VelaDatabase,
 ): void {
+  registerCliSessions(runtime, db)
   cliRecoveryReaders.set(runtime, async (id, keys) => ({
     lastSeq:
       db.get<{ seq: number }>(

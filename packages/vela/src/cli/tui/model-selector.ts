@@ -1,5 +1,6 @@
 import type { Component, SelectItem } from '@earendil-works/pi-tui'
 import { readRawConfigFile, updateConfigFile } from '../../config/index.ts'
+import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { ModelInfo, ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import { nextModel, scopedModels } from '../model-cycle.ts'
@@ -77,6 +78,7 @@ export async function setThinking(
 ): Promise<void> {
   let next: ThinkingLevel
   try {
+    await cliSessions(host.runtime).check(host.session.id)
     next = await host.session.setThinkingLevel(level)
     host.addNotice(`thinking: ${next}`, 'dim')
   } catch (error) {
@@ -178,6 +180,7 @@ async function switchModel(
   ref: string,
 ): Promise<string | undefined> {
   try {
+    await cliSessions(host.runtime).check(host.session.id)
     const info = await host.session.setModel(ref)
     host.addNotice(
       `Model: ${info.ref} · thinking: ${host.session.thinkingLevel}`,
