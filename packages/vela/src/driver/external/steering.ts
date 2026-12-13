@@ -119,6 +119,7 @@ export function hostedSteering<T extends SteeringEntry>(
         sessionId: id,
         text,
         attachments,
+        steerRunId: run.runId,
       })
       await steerInbox(id, event.id, run.runId)
       return true

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { VelaDatabase } from '../../db/index.ts'
 import {
   type DriverTurnRequest,
@@ -9,7 +10,11 @@ import type { ProviderUsage } from '../../shared/provider-types.ts'
 import { resolveRunSilenceAndDepth } from '../runtime-turn.ts'
 import { insertUsageRecord } from '../session/db-store.ts'
 import { nativeBinding, saveBinding } from './native-session.ts'
-import type { NativeReport, NativeResult } from './transport.ts'
+import type {
+  NativeReport,
+  NativeResult,
+  NativeToolUpdate,
+} from './transport.ts'
 
 export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
   db.transaction(() => {
@@ -40,6 +45,24 @@ export function projectInput(db: VelaDatabase, run: DriverTurnRequest) {
     }
   })
 }
+/** Read committed parts in branch order so a parked turn can resume in a new process. */
+function combinedReply(db: VelaDatabase, run: DriverTurnRequest) {
+  return db
+    .all<{ body: string }>(
+      `SELECT json_extract(part.value,'$.text') AS body
+     FROM vela_messages m, json_each(m.content_json,'$.content') part
+     WHERE m.session_id=? AND m.run_id=? AND m.role='assistant'
+       AND json_type(m.details_json,'$.nativePart')='object'
+       AND json_extract(part.value,'$.type')='text'
+     ORDER BY m.seq,part.key`,
+      run.sessionId,
+      run.runId,
+    )
+    .map((row) => row.body)
+    .filter((body) => body.trim())
+    .join('\n\n')
+}
+
 export function projectResult(
   db: VelaDatabase,
   run: DriverTurnRequest,
@@ -47,7 +70,7 @@ export function projectResult(
   driver: string,
   nativeId: string,
   thinking: string,
-  tools: unknown[],
+  tools: NativeToolUpdate[],
   native?: { final: boolean; beforeId?: string },
 ): DriverTurnResult {
   const completed = result.status === 'completed'
@@ -68,7 +91,9 @@ export function projectResult(
       throw new LostRunOwnershipError(run.runId)
     const messageId =
       native && result.resultId
-        ? `external-result-${JSON.stringify([nativeId, result.resultId])}`
+        ? `external-result-${createHash('sha256')
+            .update(JSON.stringify([nativeId, result.resultId]))
+            .digest('hex')}`
         : `external-reply-${run.runId}`
     if (
       native &&
@@ -94,10 +119,12 @@ export function projectResult(
     }
     const report = result.report ?? {}
     const key = `external-usage:${run.sessionId}`
-    const saved = db.get<{ value_json: string }>(
-      'SELECT value_json FROM kv_meta WHERE key=?',
-      key,
-    )
+    const saved =
+      !native &&
+      db.get<{ value_json: string }>(
+        'SELECT value_json FROM kv_meta WHERE key=?',
+        key,
+      )
     const previous = saved
       ? (JSON.parse(saved.value_json) as {
           nativeId: string
@@ -185,6 +212,7 @@ export function projectResult(
         },
         {
           ...(tools.length && { tools }),
+          ...(native && { nativePart: { final: native.final } }),
           ...(native &&
             result.after && { nativeFork: { nativeId, point: result.after } }),
         },
@@ -229,7 +257,7 @@ export function projectResult(
       ? { status: 'completed' as const, silent: true }
       : {
           status: 'completed' as const,
-          replyText: result.replyText,
+          replyText: native ? combinedReply(db, run) : result.replyText,
           assistantMessageId: messageId,
         }
     run.onTerminalCommitInTx?.(outcome)

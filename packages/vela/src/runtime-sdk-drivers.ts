@@ -2,6 +2,8 @@ import type { VelaSettings } from './config/schema.ts'
 import { createExternalAgentDriver } from './driver/external/agent-driver.ts'
 import { discoverDrivers } from './driver/external/discovery.ts'
 import { probeDriverModels } from './driver/external/model-probe.ts'
+import { nativeBinding } from './driver/external/native-session.ts'
+import { nativePeers } from './driver/external/peers.ts'
 import { supportedThinkingLevels } from './providers/models/catalog.ts'
 import type { ModelRegistry } from './providers/models/index.ts'
 import { getBoundChannelForSession } from './runtime/channel-binding-lookup.ts'
@@ -114,6 +116,12 @@ export function createDriverCatalog(
       const registered = engine.getDriver(id)
       if ((registered && !builtins.has(registered)) || !isExternalDriver(id))
         throw Error(`Driver ${id} does not expose external model discovery`)
+      if (
+        nativePeers[id] &&
+        session?.driver === id &&
+        session.externalSessionId
+      )
+        nativeBinding(engine.db, session.id, session.externalSessionId)
       const location = externalDriverLocation(
         engine.db,
         id,

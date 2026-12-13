@@ -41,6 +41,13 @@ export type RuntimeEventPayload =
       runId: string
       messageId: string
       message: VelaMessage
+      /** Compact receipt metadata. Read the persisted message for full tool records. */
+      details?: {
+        nativePart?: { final: boolean }
+        clientMessageIds?: string[]
+        attachments?: { name: string }[]
+        tools?: { id: string; name: string; status?: string }[]
+      }
       usage?: ProviderUsage
       customType?: string
       display?: boolean

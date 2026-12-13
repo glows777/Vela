@@ -61,6 +61,8 @@ export function clearPendingUserInbox(
 }
 
 export interface SubmitRuntimePromptInput {
+  /** A steer racing a new approval must never answer that approval. */
+  steerRunId?: string
   sessionId: string
   text: string
   /** Client correlation token persisted on the committed user message; not an idempotency key. */
@@ -170,7 +172,13 @@ export function submitPromptInRuntime(params: {
         },
       })
     }
-    if (enqueued.inserted && wake && !passive && source === 'user') {
+    if (
+      enqueued.inserted &&
+      wake &&
+      !passive &&
+      source === 'user' &&
+      !input.steerRunId
+    ) {
       resolveWaitForInputOnUserReplyInTx(db, eventBus, {
         sessionId: input.sessionId,
         replyText: input.text,

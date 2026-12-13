@@ -324,7 +324,19 @@ export function createExternalAgentDriver(
           return await withSignal(fn(peer, entry, ctx.cwd), operation)
         } catch (error) {
           const auth = authenticationError(name, error)
+          const lost =
+            native &&
+            run &&
+            operation.aborted &&
+            !run.abortSignal.aborted &&
+            entry.turn &&
+            !auth
           if (run || operation.aborted || auth) await close(id, entry)
+          if (lost && !(error instanceof UncertainDeliveryError))
+            throw new UncertainDeliveryError(
+              'Native connection closed before completion. Check session history before retrying.',
+              { cause: error },
+            )
           throw auth ?? error
         }
       } finally {
@@ -627,15 +639,13 @@ export function createExternalAgentDriver(
               const auth = authenticationError(name, result.error)
               if (auth) throw auth
             }
-            const outcome = run.abortSignal.aborted
-              ? { status: 'stopped' as const }
-              : result.status === 'waiting_human'
+            const outcome =
+              result.status === 'waiting_human'
                 ? result
                 : entry.turn!.finish(result)
             if (outcome.status === 'waiting_human') {
+              entry.turn?.pause()
               parked = true
-            } else {
-              entry.parked = undefined
             }
             if (
               !native &&

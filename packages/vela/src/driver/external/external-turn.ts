@@ -4,6 +4,8 @@ import {
   type DriverTurnResult,
   LostRunOwnershipError,
 } from '../../runtime/driver.ts'
+import type { ExternalDriverId } from '../../shared/external-drivers.ts'
+import { authenticationError } from './driver-helpers.ts'
 import { nativeBinding, saveBinding } from './native-session.ts'
 import { projectInput, projectResult } from './projection.ts'
 import type {
@@ -50,13 +52,20 @@ export function ownsTurn(
 /** One transport prompt, including all its steers and live approval resumptions. */
 export function externalTurn(
   db: VelaDatabase,
-  driver: string,
+  driver: ExternalDriverId,
   peer: ExternalPeer,
   native: boolean,
   active: () => DriverTurnRequest | undefined,
 ) {
   const outstanding = new Map<string, ExternalPrompt>()
   const seen = new Set<string>()
+  const unprojected = new Map<string, DriverTurnRequest['inputs'][number]>()
+  function confirm(run: DriverTurnRequest, id: string) {
+    const item = unprojected.get(id)
+    if (!item) return
+    projectInput(db, { ...run, inputs: [item] })
+    unprojected.delete(id)
+  }
   const pending = new Set<Promise<boolean>>()
   const tools = new Map<string, NativeToolUpdate>()
   let thinking = ''
@@ -69,8 +78,9 @@ export function externalTurn(
     return run
   }
   function activity(value: boolean) {
-    const run = current()
-    if (!run || reasoning === value) return
+    const run = active()
+    if (!run || reasoning === value || (value && run.abortSignal.aborted))
+      return
     reasoning = value
     run.onDelta({
       type: 'reasoning_state',
@@ -123,7 +133,10 @@ export function externalTurn(
       const first = outstanding.get(inputIds[0]!)!
       if (inputIds.length === 1 && first.inputIds.length === 1)
         beforeId = `external-input-${first.inputIds[0]}`
-      for (const id of inputIds) outstanding.delete(id)
+      for (const id of inputIds) {
+        confirm(run, id)
+        outstanding.delete(id)
+      }
       seen.add(resultId)
     }
     const missing = native && final && completed && outstanding.size > 0
@@ -149,7 +162,7 @@ export function externalTurn(
   }
   function tool(update: NativeToolUpdate) {
     const run = current()
-    if (!run) return
+    if (!run || !accepting) return
     const previous = tools.get(update.id)
     const item = {
       ...previous,
@@ -180,6 +193,9 @@ export function externalTurn(
       })
   }
   return {
+    pause() {
+      activity(false)
+    },
     get accepting() {
       return accepting
     },
@@ -198,6 +214,8 @@ export function externalTurn(
         return await peer.prompt(
           input,
           (type, delta, contentIndex) => {
+            // Streaming checks the in-memory turn and lifetime. The send and
+            // result transactions verify durable ownership separately.
             const owner = active()
             if (!owner || owner.abortSignal.aborted || !accepting) return
             if (type === 'thinking_delta') thinking += delta
@@ -211,13 +229,27 @@ export function externalTurn(
           },
           tool,
           {
-            reasoning: activity,
+            reasoning(value) {
+              if (accepting) activity(value)
+            },
             result(result) {
               if (!accepting || result.status !== 'completed')
                 throw Error('Unexpected intermediate native result')
               project(result, false)
             },
           },
+        )
+      } catch (cause) {
+        if (
+          !native ||
+          run.abortSignal.aborted ||
+          authenticationError(driver, cause) ||
+          cause instanceof LostRunOwnershipError
+        )
+          throw cause
+        throw new UncertainDeliveryError(
+          'Native input delivery could not be confirmed. Check session history before retrying.',
+          { cause },
         )
       } finally {
         accepting = false
@@ -226,6 +258,15 @@ export function externalTurn(
       }
     },
     finish(result: NativeResult) {
+      const run = active()
+      if (run?.abortSignal.aborted) {
+        const stopped = { ...result, status: 'stopped' as const }
+        if (result.report && native)
+          projectResult(db, run, stopped, driver, peer.id, '', [], {
+            final: false,
+          })
+        return { status: 'stopped' as const }
+      }
       return project(result, true)
     },
     async steer(
@@ -249,12 +290,27 @@ export function externalTurn(
         return true
       })
       if (!claimed) return false
+      unprojected.set(input.id, item)
+      function commitInput() {
+        const owner = current()
+        if (owner?.runId === run.runId) confirm(owner, input.id)
+        else if (
+          db.open &&
+          db.get(
+            "SELECT 1 FROM runs WHERE id=? AND owner_token=? AND status='waiting_human'",
+            run.runId,
+            run.ownerToken,
+          )
+        )
+          confirm(run, input.id)
+      }
       const request = (async () => {
         try {
           const accepted = await peer.steer(input)
           if (!accepted) {
             if (!outstanding.delete(input.id))
               throw Error('Peer rejected an input already covered by a result')
+            unprojected.delete(input.id)
             db.run(
               `UPDATE inbox_events SET status='pending',run_id=NULL,processed_at=NULL,payload_json=json_remove(payload_json,'$.externalSendId') WHERE id=? AND run_id=? AND status IN ('processing','done')`,
               id,
@@ -262,10 +318,11 @@ export function externalTurn(
             )
             return false
           }
-          if (current() === run) projectInput(db, { ...run, inputs: [item] })
+          commitInput()
           return true
         } catch (cause) {
           uncertain = true
+          commitInput()
           throw new UncertainDeliveryError(
             'External steer delivery is uncertain. Check history before retrying.',
             { cause },

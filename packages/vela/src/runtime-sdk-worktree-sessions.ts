@@ -87,7 +87,6 @@ export function createWorktreeSessionControl(
             input.passive ||
             input.wake === false ||
             session?.archived ||
-            session?.state === 'waiting_human' ||
             engine.admission.isStopping(id))
         )
           throw Error(

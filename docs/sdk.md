@@ -96,7 +96,7 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 
 `connectRuntime(options?: ConnectRuntimeOptions): Promise<VelaRuntime>` connects over `<agentDir>/vela-ipc.sock` (or Windows named pipe) to the resident single-writer daemon (`vela daemon`), auto-starting it unless configured otherwise. Both `createRuntime()` and `connectRuntime()` implement the JSON-serializable `VelaRuntime` contract (with `Uint8Array` blob payloads base64-encoded on IPC, sync unsubscribe functions for `events.subscribe` / `events.subscribeDeltas`, and `AbortSignal` support on `login` / `logout`).
 
-`connectRuntime()` and `startDaemon()` reuse a verified protocol v11 daemon even when the app versions differ. `autoStart: false` uses the same discovery without starting a process. An explicit `socketPath` or `VELA_DAEMON_SOCKET` restricts discovery to that endpoint. An explicit version requirement must match. A failed handshake rejects the call and leaves the service running. A method missing from an older daemon fails at the call site. Use `getDaemonStatus()` to inspect the running version and socket before [switching releases](upgrading.md#upgrading-a-shared-daemon).
+`connectRuntime()` and `startDaemon()` reuse a verified protocol v12 daemon even when the app versions differ. `autoStart: false` uses the same discovery without starting a process. An explicit `socketPath` or `VELA_DAEMON_SOCKET` restricts discovery to that endpoint. An explicit version requirement must match. A failed handshake rejects the call and leaves the service running. A method missing from an older daemon fails at the call site. Use `getDaemonStatus()` to inspect the running version and socket before [switching releases](upgrading.md#upgrading-a-shared-daemon).
 
 Key `VelaRuntime` namespaces and methods:
 
@@ -132,6 +132,16 @@ Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLe
 Native permission requests, ACP forms and blocking pi dialogs appear in `approvals.list()`. Choose an advertised permission with `approvals.resolve({ approvalId, decision: 'approved', optionId })`. Forms present one field at a time. A field with free text accepts a reply, and an optional field offers a skip action. The runtime pins the child while it waits. After a daemon restart, the original card still resolves the decision. A replacement child resumes the saved native session and receives the decision with the original request. A repeated permission request gets a fresh card. An unconfirmed delivery produces a warning in the session events.
 
 External turns write to the same message branch and usage ledger as Vela turns. `sessions.messages()` and `sessions.listSummaries()` expose committed output, and `projects.usage()` aggregates its token counts and known USD cost. ACP token counts come from the prompt response. Pi uses the change in session statistics during the turn. Missing token reports carry `unreported` provenance in the usage record. Unpriced turns contribute to `unknownCostRecords`.
+
+### Steering a hosted external run
+
+Use `prompt(id, { text, attachments, steerRunId, clientMessageId, dedupeKey })` to offer an input to a specific active external run. Use the run ID from `run_started`. Reuse the dedupe key on retries and use a fresh key for each distinct submission, even when the text matches. The client message ID correlates the stored message with the submission. Omit `steerRunId` to queue a separate turn.
+
+Runtime persists the input before sending it. If the run has ended or the peer declines before delivery, the same inbox row stays queued. A steer racing a permission question cannot answer it. If delivery is uncertain, inspect the run and history before trying again. Runtime does not automatically resend that input.
+
+A native peer can answer the original input and an accepted steer together or produce several results. `sessions.messages()` preserves each assistant part with its own ID, usage and fork boundary when available. Group assistant messages with `details.nativePart` by session and run in sequence order. Join nonempty answer bodies with a blank line, including identical bodies from distinct results. `details.nativePart.final` marks the final part. Live `message_committed` events can include `details` alongside `message` for the part marker, client message IDs, attachment names and tool IDs, names and statuses. Read the saved message for full tool records. A linked channel reply exposes all covered part IDs in `details.nativePart.messageIds`. Runtime sends one combined reply after all accepted inputs are covered and binds its delivery receipt to the final message. Interrupted runs can retain partial history and usage without sending a successful reply. Silent results still contribute known usage.
+
+Native forks require a verified point on the active branch. An existing adapter conversation without a matching native binding keeps its saved Vela history. Start a new conversation to use the replacement transport. Runtime never imports legacy cursors or replays a legacy approval into a native session.
 
 ### Owner configuration and inspection
 
@@ -234,9 +244,11 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 `runtime.events.subscribe(listener)` receives durable state events persisted in SQLite `events(seq)` (`RuntimeEvent`), and `runtime.events.subscribeDeltas(listener)` receives live high-frequency streaming frames (`StreamDeltaEvent`):
 
 - **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`, `thread_updated`.
-- **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
+- **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `reasoning_state`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
 
 The delta cursor is in-memory and process-local. It survives a completed run clearing its buffer and keeps increasing across consecutive turns in one daemon process, but it is **not** the durable `events.seq`: a restarted daemon starts again at `1`. On reconnect to a new daemon instance, discard any stored delta cursor before replay; `afterSeq` only refers to the current process.
+
+A `reasoning_state` frame carries `sessionId`, `runId` and an `active` boolean. Use it for a transient indicator. Only `thinking_delta` supplies reasoning text. Clear the indicator when the run ends or waits for a decision.
 
 To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
@@ -297,7 +309,7 @@ Built-in capabilities (`background`, `memory`, `todo`, `web`, `mcp`) are enabled
 
 ### Branch operations
 
-Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. `sessions.forkPreview(id)` returns the managed checkout snapshot or `null`. Pass it as `expectedCheckout` to `fork` or `clone` when confirming through a UI. Callers that omit it fork at the current HEAD. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 11 requires a matching client.
+Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. `sessions.forkPreview(id)` returns the managed checkout snapshot or `null`. Pass it as `expectedCheckout` to `fork` or `clone` when confirming through a UI. Callers that omit it fork at the current HEAD. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 12 requires a matching client.
 
 Use `sessions.activity({ sessionIds, query? })` for a bounded message preview and anchor per local calendar day and conversation. It uses the active branch of each non-archived session. Only visible user and assistant messages count. A literal search narrows the matching dates. Use `firstUserOnly: true` for the earliest matching user message per session. Pass the resulting `messageId` to `sessions.messages({ sessionId, aroundMessageId })` to revisit that exchange.
 
