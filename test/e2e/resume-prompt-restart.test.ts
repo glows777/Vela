@@ -30,10 +30,10 @@ afterEach(async () => {
     rmSync(cwd, { recursive: true, force: true })
   }
 })
-async function crash() {
+async function crash(target: 'sdk' | 'cli' = 'sdk') {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vela-resume-prompt-')))
   roots.push(cwd)
-  const child = Bun.spawn([process.execPath, fixture, cwd, 'start'], {
+  const child = Bun.spawn([process.execPath, fixture, cwd, 'start', target], {
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -116,7 +116,7 @@ test('SIGKILL then SDK resume and normal prompt repairs the interrupted unsafe t
 
 for (const mode of ['text', 'json']) {
   test(`SIGKILL then CLI ${mode} session resume accepts a normal follow-up without replay`, async () => {
-    const cwd = await crash()
+    const cwd = await crash('cli')
     mkdirSync(join(cwd, 'home'))
     writeFileSync(
       join(cwd, 'scenario.json'),
