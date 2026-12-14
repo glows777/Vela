@@ -43,6 +43,10 @@ function sandbox() {
           expect(JSON.parse(readFileSync(join(agentDir,'daemon.pid'))).instanceId).not.toBe(first.instanceId)
           observe()
         }
+        if(mode === 'parent-loss') {
+          const child = Bun.spawn([process.execPath,'-e','setTimeout(()=>{},6000)'], {env,cwd:agentDir,stdin:'ignore',stdout:'ignore',stderr:'ignore'})
+          writeFileSync(join(import.meta.dir,'child'),String(child.pid))
+        }
         const ready = join(import.meta.dir,'ready')
         writeFileSync(ready,readFileSync(join(agentDir,'daemon.pid')))
         if(mode === 'assert') expect('failure').toBe('success')
@@ -155,6 +159,51 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     released(records[other])
   }, 25000)
 }
+
+test('a missing run root after cleanup does not block the next startup', async () => {
+  using fixture = sandbox()
+  const { proc, done } = fixture.launch('recover')
+  const { code, output } = await done
+  expect(code, output).toBe(0)
+  const [, root, runId] = output.match(/root=(\S+) runId=(\S+)/)!
+  expect(existsSync(root!)).toBe(false)
+  const registry = join(
+    fixture.dir,
+    `vela-runs-${process.getuid?.() ?? 'user'}`,
+  )
+  writeFileSync(
+    join(registry, `${runId}.${proc.pid}`),
+    JSON.stringify({ root, runId, owner: proc.pid, inode: 1, casesInode: 2 }),
+    { mode: 0o600, flag: 'wx' },
+  )
+  const next = await fixture.launch('recover').done
+  expect(next.code, next.output).toBe(0)
+  expect(readdirSync(registry)).toEqual([])
+})
+
+test.skipIf(process.platform === 'win32')(
+  'parent loss releases ordinary descendants before recovery',
+  async () => {
+    using fixture = sandbox()
+    const runner = fixture.launch('parent-loss')
+    const record = await ready(fixture.dir)
+    const child = Number(readFileSync(join(fixture.dir, 'child'), 'utf8'))
+    expect(isPidAlive(child)).toBe(true)
+    runner.proc.kill('SIGKILL')
+    await runner.done
+    const next = await fixture.launch('recover').done
+    if (next.code !== 0) {
+      // The fixture child self-expires so a broken worker guard cannot orphan it.
+      const until = Date.now() + 8000
+      while (isPidAlive(child) && Date.now() < until) await Bun.sleep(30)
+      await fixture.launch('recover').done
+    }
+    expect(next.code, next.output).toBe(0)
+    expect(isPidAlive(child)).toBe(false)
+    released(record)
+  },
+  25000,
+)
 
 test('outer SIGKILL leaves an incomplete run and the next startup reclaims it', async () => {
   using fixture = sandbox()

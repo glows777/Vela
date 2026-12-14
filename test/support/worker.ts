@@ -8,8 +8,11 @@ const guard = setInterval(() => {
   try {
     process.kill(parent, 0)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') process.exit(1)
-    throw error
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    // The POSIX supervisor starts this worker as a detached group leader.
+    // Only the live leader can release the entire group without PID reuse.
+    if (process.platform !== 'win32') process.kill(-process.pid, 'SIGKILL')
+    process.exit(1)
   }
 }, 100)
 guard.unref()

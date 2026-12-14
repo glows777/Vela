@@ -102,12 +102,10 @@ export async function recoverRuns() {
         dirname(root) !==
           realpathSync(process.platform === 'win32' ? tmpdir() : '/tmp') ||
         !/[/\\]vt-[a-zA-Z0-9]{6}$/.test(root) ||
-        privatePath(root, true).ino !== run.inode
+        !Number.isSafeInteger(run.inode) ||
+        !Number.isSafeInteger(run.casesInode)
       )
         throw Error(`Cannot verify run ${runId} at ${root}`)
-      privatePath(join(root, 'run.id'))
-      if (readFileSync(join(root, 'run.id'), 'utf8') !== runId)
-        throw Error(`Wrong run ID at ${root}`)
       if (worker !== undefined) {
         if (!validPid(worker)) throw Error(`Invalid worker ${worker}`)
         const deadline = Date.now() + 3000
@@ -116,6 +114,17 @@ export async function recoverRuns() {
           throw Error(`Active worker ${worker} at ${root}`)
       }
       console.error(`[vela-test] incomplete run ${runId} at ${root}`)
+      // Either the supervisor or a previous recovery can die after removing
+      // the root. Retire only this claim, without following any other path.
+      if (!lstatSync(root, { throwIfNoEntry: false })) {
+        rmSync(claim)
+        continue
+      }
+      if (privatePath(root, true).ino !== run.inode)
+        throw Error(`Changed run root ${root}`)
+      privatePath(join(root, 'run.id'))
+      if (readFileSync(join(root, 'run.id'), 'utf8') !== runId)
+        throw Error(`Wrong run ID at ${root}`)
       await finishRun(run, console.error, worker)
       if (lstatSync(root, { throwIfNoEntry: false }))
         throw Error(`Preserved unresolved run ${root}`)
