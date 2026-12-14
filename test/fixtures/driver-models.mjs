@@ -18,8 +18,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       JSON.stringify({
         jsonrpc: '2.0',
         id: request.id,
-        error: { code: -32000, message: 'fixture-secret' },
+        error: {
+          code: -32000,
+          message: 'Authentication required: fixture-secret',
+        },
       }),
+    )
+    continue
+  }
+  if (protocol === 'codex') {
+    if (request.method === 'initialized') continue
+    const { probe } = await import('./codex.mjs')
+    console.log(
+      JSON.stringify({ id: request.id, result: probe(request.method) }),
     )
     continue
   }

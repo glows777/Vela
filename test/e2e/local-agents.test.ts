@@ -45,7 +45,6 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
   const drivers = discoverDrivers({}, hostEnv)
   for (const [id, cli, key, adapter] of [
     ['claude-code', 'claude', 'CLAUDE_CODE_EXECUTABLE', 'claude-agent-acp'],
-    ['codex', 'codex', 'CODEX_PATH', 'codex-acp'],
   ] as const) {
     const native = join(bin, cli)
     install(native, '#!/bin/sh\nexit 1\n')
@@ -59,16 +58,44 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
     install(native, '#!/bin/sh\nexit 2\n')
     expect(drivers.launch(id, false).identity).not.toBe(local.identity)
   }
+  const native = join(bin, 'codex')
+  const node = join(bin, 'node')
+  install(native, '#!/usr/bin/env node\n')
+  install(node, '#!/bin/sh\nexit 1\n')
+  const direct = drivers.launch('codex', false)
+  expect(direct.command).toBe(native)
+  expect(direct.args).toEqual([])
+  expect(direct.env.PATH).toBe(bin)
+  expect(direct.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+  install(node, '#!/bin/sh\nexit 2\n')
+  const replaced = drivers.launch('codex', false)
+  expect(replaced.identity).not.toBe(direct.identity)
+  install(native, '#!/usr/bin/env node\n// new\n')
+  expect(drivers.launch('codex', false).identity).not.toBe(replaced.identity)
+  expect(
+    discoverDrivers({}, { ...hostEnv, CODEX_PATH: native }).launch(
+      'codex',
+      false,
+    ).command,
+  ).toBe(native)
+  for (const command of ['codex-acp', join(bin, 'codex-acp.mjs')]) {
+    expect(() =>
+      discoverDrivers({ drivers: { codex: { command } } }, hostEnv).launch(
+        'codex',
+        false,
+      ),
+    ).toThrow('native codex executable')
+  }
   const channel = drivers.launch('claude-code', true)
   expect(channel.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
   expect(channel.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).toBeUndefined()
   expect(channel.args.at(-1)).toBe('--hide-claude-auth')
   const override = discoverDrivers(
-    { drivers: { codex: { command: 'custom-acp', args: ['--custom'] } } },
+    { drivers: { codex: { command: 'custom-codex', args: ['--custom'] } } },
     hostEnv,
   )
   expect(() => override.launch('codex', false)).toThrow(/configured/)
-  install(join(bin, 'custom-acp'), '#!/bin/sh\nexit 0\n')
+  install(join(bin, 'custom-codex'), '#!/bin/sh\nexit 0\n')
   expect(
     override.launch('codex', false).env.ELECTRON_RUN_AS_NODE,
   ).toBeUndefined()
@@ -76,7 +103,7 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
     {
       drivers: {
         codex: {
-          command: 'custom-acp',
+          command: 'custom-codex',
           args: ['adapter.mjs'],
           env: { ELECTRON_RUN_AS_NODE: '1' },
         },
@@ -86,7 +113,7 @@ test('source launchers use locked ACP, preserve channel policy and defer to expl
   )
   expect(custom.launch('codex', false).env.ELECTRON_RUN_AS_NODE).toBe('1')
   expect(override.launch('codex', false)).toMatchObject({
-    command: join(bin, 'custom-acp'),
+    command: join(bin, 'custom-codex'),
     args: ['--custom'],
   })
 })
@@ -196,3 +223,37 @@ exec "${process.execPath}" "${fixture}" pi "${file}" "$@"`
     await rt.dispose()
   }
 }, 20_000)
+
+test('only the official one-argument Node shim with an explicit Codex path migrates in memory', () => {
+  const dir = home()
+  const native = join(dir, 'native codex')
+  const shim = join(dir, 'node_modules', '.bin', 'codex-acp')
+  install(native, '#!/bin/sh\nexit 1\n')
+  const env = { CODEX_PATH: native, CODEX_HOME: dir, ELECTRON_RUN_AS_NODE: '1' }
+  const original = { command: join(dir, 'node'), args: [shim], env }
+  const config = structuredClone(original)
+  const discover = (codex: typeof original) =>
+    discoverDrivers({ drivers: { codex } }, { HOME: dir, PATH: dir })
+  const drivers = discover(config)
+  const launch = drivers.launch('codex', false)
+  expect(launch.command).toBe(native)
+  expect(launch.args).toEqual([])
+  expect(launch.env.CODEX_HOME).toBe(dir)
+  expect(launch.env.CODEX_PATH).toBe(native)
+  expect(launch.env.ELECTRON_RUN_AS_NODE).toBeUndefined()
+  expect(config).toEqual(original)
+  install(native, '#!/bin/sh\nexit 2\n')
+  expect(drivers.launch('codex', false).identity).not.toBe(launch.identity)
+  unlinkSync(native)
+  expect(() => drivers.launch('codex', false)).toThrow('configured')
+  for (const wrapper of [
+    { ...original, args: [shim, '--custom'] },
+    { ...original, args: [join(dir, 'custom', 'codex-acp')] },
+    { ...original, command: 'bun' },
+    { ...original, env: { ...env, CODEX_PATH: '' } },
+    { ...original, env: { ...env, CODEX_PATH: shim } },
+  ])
+    expect(() => discover(wrapper).launch('codex', false)).toThrow(
+      'native codex executable',
+    )
+})

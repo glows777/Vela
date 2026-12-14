@@ -116,7 +116,7 @@ for (const mode of ['sdk', 'socket']) {
             id: 'codex',
             available: true,
             registered: true,
-            protocol: 'acp',
+            protocol: 'codex-app-server',
           }),
         ]),
       )
@@ -149,7 +149,7 @@ for (const mode of ['sdk', 'socket']) {
       expect(launches()).toMatchObject([
         { args: ['--mode', 'rpc', '--no-session'] },
         { args: [], localToken: 'fixture-local', cwd: realpathSync(dir) },
-        { args: [] },
+        { args: ['app-server', '--listen', 'stdio://'] },
         { args: ['--hide-claude-auth'], bedrock: '1' },
       ])
       expect(launches()[3]).not.toHaveProperty('localToken')

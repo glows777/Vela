@@ -309,7 +309,7 @@ test.each([
         expect.objectContaining({
           role: 'user',
           text: 'bridge-silence',
-          forkPosition: 'before',
+          ...(driver === 'pi' ? { forkPosition: 'before' } : {}),
         }),
       ])
 
@@ -375,6 +375,19 @@ for (const driver of ['claude-code', 'codex', 'pi'] as const) {
             turn.find((r) => r.systemPromptSections)?.systemPromptSections ??
               {},
           ).join('\n')
+        }
+        if (driver === 'codex') {
+          const input = turn.find((r) => r.req?.method === 'turn/start')?.req
+            .params.input
+          expect(input).toEqual([
+            {
+              type: 'text',
+              text: expect.stringContaining(text),
+              text_elements: [],
+            },
+          ])
+          expect(input[0].text).not.toContain('Use subscriptions')
+          return turn.find((r) => r.instructions)?.instructions ?? ''
         }
         const prompt = turn.find((r) => r.req?.method === 'session/prompt')?.req
           .params.prompt

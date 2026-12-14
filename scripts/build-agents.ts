@@ -5,11 +5,8 @@ import { dirname, join } from 'node:path'
 const require = createRequire(import.meta.url)
 const adapters = [
   require.resolve('@agentclientprotocol/claude-agent-acp/package.json'),
-  require.resolve('@agentclientprotocol/codex-acp/package.json'),
 ]
 
-// Codex ACP is itself a bundle. Include the notices of its JS dependencies,
-// even though a bundler only sees its single upstream entry point.
 function notices() {
   const sections = new Map<string, string>()
   function visit(path: string) {
@@ -28,7 +25,6 @@ function notices() {
       ),
     )
     for (const name of Object.keys(pkg.dependencies ?? {})) {
-      if (name === '@openai/codex') continue
       const child = createRequire(path)
         .resolve.paths(name)
         ?.map((base) => join(base, name, 'package.json'))

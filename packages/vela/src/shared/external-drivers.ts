@@ -12,7 +12,7 @@ export interface DriverInfo {
   /** Whether this runtime can execute turns with this driver. */
   registered: boolean
   reason?: string
-  protocol: 'acp' | 'pi-rpc' | 'in-process'
+  protocol: 'codex-app-server' | 'acp' | 'pi-rpc' | 'in-process'
   capabilities: {
     steer: boolean
     approval: boolean

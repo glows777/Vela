@@ -476,7 +476,7 @@
     available: boolean
     capabilities: { steer: boolean; approval: boolean; recovery: "step" | "turn"; executionEnv: "managed" | "self"; }
     id: string
-    protocol: "acp" | "pi-rpc" | "in-process"
+    protocol: "codex-app-server" | "acp" | "pi-rpc" | "in-process"
     reason?: string | undefined
     registered: boolean
   interface DriverModelOptions

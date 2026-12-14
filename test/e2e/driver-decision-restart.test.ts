@@ -160,9 +160,42 @@ for (const driver of ['claude-code', 'codex', 'pi'])
         await rt.waitForIdle(id)
         const peer = records(ledger)
         const launches = peer.filter((r) => r.launch)
+        if (driver === 'codex' && crash === 'before acknowledgement') {
+          expect(launches).toHaveLength(1)
+          expect(peer.filter((r) => r.decision)).toHaveLength(1)
+          expect(
+            (await rt.events.list({ sessionId: id }))
+              .filter((e) => e.type === 'run_finished')
+              .at(-1),
+          ).toMatchObject({ status: 'interrupted' })
+          expect(
+            (await rt.sessions.messages({ sessionId: id })).messages.filter(
+              (m) => m.role === 'assistant',
+            ),
+          ).toHaveLength(0)
+          expect(await rt.approvals.list(id)).toHaveLength(0)
+          await rt.prompt(id, { text: 'fresh input' })
+          await rt.waitForIdle(id)
+          const resumed = records(ledger).filter((r) => r.pid !== pid)
+          expect(
+            resumed.find((r) => r.req?.method === 'thread/resume').req.params
+              .threadId,
+          ).toBe(saved)
+          expect(
+            resumed
+              .filter((r) => r.req?.method === 'turn/start')
+              .map((r) => r.req.params.input[0].text),
+          ).toEqual(['fresh input'])
+          return
+        }
         expect(launches).toHaveLength(2)
         expect(launches[1].pid).not.toBe(pid)
         if (driver === 'pi') expect(launches[1].args).toContain(saved)
+        else if (driver === 'codex')
+          expect(
+            peer.find((r) => r.req?.method === 'thread/resume').req.params
+              .threadId,
+          ).toBe(saved)
         else
           expect(
             peer.find((r) => r.req?.method === 'session/resume').req.params
@@ -171,7 +204,9 @@ for (const driver of ['claude-code', 'codex', 'pi'])
         const continuation = peer.filter(
           (r) =>
             r.pid === launches[1].pid &&
-            (r.req?.method === 'session/prompt' || r.req?.type === 'prompt'),
+            (r.req?.method === 'session/prompt' ||
+              r.req?.method === 'turn/start' ||
+              r.req?.type === 'prompt'),
         )
         expect(continuation).toHaveLength(1)
         expect(JSON.stringify(continuation)).toContain('once')

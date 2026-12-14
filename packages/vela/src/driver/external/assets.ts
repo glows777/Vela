@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 /** Both unpacked Desktop entry points can run the daemon. Keep pi's --extension a real file. */
 export function agentAsset(
-  file: 'runtime-control.mjs' | 'claude-agent-acp.mjs' | 'codex-acp.mjs',
+  file: 'runtime-control.mjs' | 'claude-agent-acp.mjs',
 ) {
   const module = fileURLToPath(import.meta.url)
   const dir = dirname(module)

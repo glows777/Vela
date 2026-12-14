@@ -85,7 +85,19 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       const model = driver === 'pi' ? 'fixture/b' : 'b'
       expect((await rt.sessions.setModel(id, model)).ref).toBe(model)
       expect(await rt.sessions.setThinkingLevel(id, 'high')).toBe('high')
-      if (driver !== 'pi') {
+      if (driver === 'codex') {
+        expect(await rt.sessions.setMode(id, 'read-only')).toBe('read-only')
+        expect(
+          calls('thread/settings/update').map((row) => row.req.params),
+        ).toEqual([
+          { threadId: identity, model: 'b' },
+          { threadId: identity, effort: 'high' },
+          {
+            threadId: identity,
+            sandboxPolicy: { type: 'readOnly', networkAccess: false },
+          },
+        ])
+      } else if (driver !== 'pi') {
         expect(await rt.sessions.setMode(id, 'plan')).toBe('plan')
         expect(
           calls('session/set_config_option').map((r) => r.req.params.configId),
@@ -95,10 +107,24 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       await rt.steer(id, 'adjust')
       await rt.waitForIdle(id)
       expect((await finishes(id)).at(-1)).toBe('completed')
+      if (driver === 'codex') {
+        const replies = (
+          await rt.sessions.messages({ sessionId: id })
+        ).messages.filter((row) => row.role === 'assistant')
+        expect(replies.map((row) => row.text)).toEqual(['🌱', '🌱\n\nadjusted'])
+        expect((await rt.projects.usage(project.id)).records).toBe(2)
+      }
       await hold('idle-race')
       await rt.steer(id, 'next turn')
       await rt.waitForIdle(id)
-      if (driver !== 'pi') {
+      if (driver === 'codex') {
+        expect(calls('turn/start').at(-1).req.params.input).toEqual([
+          { type: 'text', text: 'next turn', text_elements: [] },
+        ])
+        expect(
+          calls('turn/steer').map((row) => row.req.params.input[0].text),
+        ).toEqual(['adjust', 'next turn'])
+      } else if (driver !== 'pi') {
         expect(calls('session/prompt').at(-1)?.req.params.prompt).toEqual([
           { type: 'text', text: 'next turn' },
         ])
@@ -117,7 +143,56 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       await rt.waitForIdle(id)
       expect((await finishes(id)).at(-1)).toBe('stopped')
       expect(records().filter((row) => row.launch)).toHaveLength(1)
-      if (driver === 'pi' || driver === 'codex') {
+      if (driver === 'codex') {
+        expect(calls('turn/interrupt')).toHaveLength(1)
+        await send('after stop')
+        const info = await rt.sessions.branchInfo(id)
+        expect(info.canClone).toBe(true)
+        const first = info.entries.find((row) => row.role === 'assistant')!
+        expect(first.forkPosition).toBe('at')
+        const position = 'at' as const
+        await expect(
+          rt.sessions.fork(id, 'unknown', { position }),
+        ).rejects.toThrow('fork point')
+        for (const result of [
+          await rt.sessions.clone(id),
+          await rt.sessions.fork(id, first.id, { position }),
+        ]) {
+          expect(result.cancelled).toBe(false)
+          const child = await rt.sessions.get(result.sessionId!)
+          forkedChild = child!.id
+          expect(child?.parentSessionId).toBe(id)
+          expect(child?.externalSessionId).not.toBe(identity)
+        }
+        expect(
+          calls('thread/resume').map((row) => row.req.params.threadId),
+        ).toEqual([identity])
+        const cuts = calls('thread/fork').map(
+          (row) => row.req.params.lastTurnId,
+        )
+        expect(cuts).toHaveLength(2)
+        expect(cuts[0]).not.toBe(cuts[1])
+        await send('revoke first')
+        await expect(
+          rt.sessions.fork(id, first.id, { position }),
+        ).rejects.toThrow('completed Codex turn')
+        expect(calls('thread/fork')).toHaveLength(2)
+        await send('reject point')
+        const rejected = (await rt.sessions.branchInfo(id)).entries
+          .filter((row) => row.role === 'assistant')
+          .at(-1)!
+        const children = await rt.sessions.list()
+        await expect(
+          rt.sessions.fork(id, rejected.id, { position }),
+        ).rejects.toThrow('Codex rejected thread/fork')
+        expect(calls('thread/fork').at(-1).req.params.lastTurnId).toBe(
+          'reject point',
+        )
+        expect((await rt.sessions.list()).map((s) => s.id).sort()).toEqual(
+          children.map((s) => s.id).sort(),
+        )
+      }
+      if (driver === 'pi') {
         const info = await rt.sessions.branchInfo(id)
         expect(info.native).toBe(false)
         expect(info.canClone).toBe(true)
@@ -137,47 +212,14 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
           expect(child?.externalSessionId).not.toBe(identity)
         }
         expect((await rt.sessions.get(id))?.externalSessionId).toBe(identity)
-        if (driver === 'codex')
-          expect(
-            calls('session/fork').map((row) => row.req.params.cursorId),
-          ).toEqual([undefined, 'cursor-first'])
-        else expect(calls('fork').at(-1)?.req.entryId).toBe('native-first')
-        if (driver === 'codex') {
-          const sent = calls('session/fork').length
-          await send('revoke first')
-          await expect(rt.sessions.fork(id, point.id)).rejects.toThrow(
-            'No recorded forkable',
-          )
-          expect(calls('session/fork')).toHaveLength(sent)
-          await send('reject point')
-          const rejected = (await rt.sessions.branchInfo(id)).entries.find(
-            (r) => r.text === 'reject point',
-          )!
-          const children = await rt.sessions.list()
-          const refusal = await rt.sessions.fork(id, rejected.id).then(
-            () => undefined,
-            (error: Error) => error.message,
-          )
-          expect(refusal).toContain('Rejected fixture boundary')
-          expect(
-            calls('session/fork')
-              .slice(sent)
-              .map((row) => row.req.params.cursorId),
-          ).toEqual(['reject-point'])
-          expect((await rt.sessions.list()).map((s) => s.id).sort()).toEqual(
-            children.map((s) => s.id).sort(),
-          )
-        } else {
-          await send('first')
-          const repeated = (await rt.sessions.branchInfo(id)).entries.filter(
-            (row) => row.text === 'first',
-          )
-          expect(repeated).toHaveLength(2)
-          await rt.sessions.fork(id, repeated[1]!.id)
-          expect(calls('fork').at(-1)?.req.entryId).toMatch(
-            /^native-first-\d+$/,
-          )
-        }
+        expect(calls('fork').at(-1)?.req.entryId).toBe('native-first')
+        await send('first')
+        const repeated = (await rt.sessions.branchInfo(id)).entries.filter(
+          (row) => row.text === 'first',
+        )
+        expect(repeated).toHaveLength(2)
+        await rt.sessions.fork(id, repeated[1]!.id)
+        expect(calls('fork').at(-1)?.req.entryId).toMatch(/^native-first-\d+$/)
       }
       if (driver === 'claude-code') {
         await rt.bindings.upsert({
@@ -206,17 +248,44 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
             .filter((row) => row.launch)
             .at(-1).args,
         ).toContain(identity)
-      else {
+      else if (driver === 'codex') {
+        expect(calls('thread/resume').at(-1).req.params.threadId).toBe(identity)
+        expect(calls('thread/start')).toHaveLength(1)
+      } else {
         expect(calls('session/resume').at(-1)?.req.params.sessionId).toBe(
           identity,
         )
         expect(calls('session/new')).toHaveLength(1)
       }
 
+      const beforeExit = (await finishes(id)).length
+      const beforeSend = calls('turn/start').length
       await send('exit')
-      expect((await finishes(id)).at(-1)).toBe('failed')
+      if (driver === 'codex') {
+        expect((await finishes(id)).slice(beforeExit)).toEqual(['interrupted'])
+        // Recovery must not replay an accepted input whose outcome is unknown.
+        await rt.dispose()
+        rt = start()
+      } else {
+        expect((await finishes(id)).at(-1)).toBe('failed')
+      }
       await send('retry')
-      expect((await finishes(id)).at(-1)).toBe('completed')
+      if (driver === 'codex') {
+        expect((await finishes(id)).slice(beforeExit)).toEqual([
+          'interrupted',
+          'completed',
+        ])
+        expect(
+          calls('turn/start')
+            .slice(beforeSend)
+            .map(({ req }) => [req.params.threadId, req.params.input[0].text]),
+        ).toEqual([
+          [identity, 'exit'],
+          [identity, 'retry'],
+        ])
+      } else {
+        expect((await finishes(id)).at(-1)).toBe('completed')
+      }
       if (forkedChild) {
         const childIdentity = (await rt.sessions.get(forkedChild))!
           .externalSessionId
