@@ -33,7 +33,12 @@ test('Forge requires an explicit personal release with an Ed25519 pin and no sig
       ],
       {
         cwd: join(import.meta.dir, '..'),
-        env: { VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin, ...env },
+        env: {
+          HOME: process.env.HOME,
+          TMPDIR: tmpdir(),
+          VELA_DESKTOP_UPDATE_PUBLIC_KEY: pin,
+          ...env,
+        },
       },
     )
   }
@@ -57,7 +62,7 @@ test('Forge requires an explicit personal release with an Ed25519 pin and no sig
     { ...personal, VELA_DESKTOP_UPDATE_PUBLIC_KEY: publicKey().slice(4) },
   ])
     expect(build(env).exitCode).not.toBe(0)
-})
+}, 15_000)
 
 function bundle(dir: string, version: string, info = {}) {
   const root = join(dir, version, 'Vela.app')

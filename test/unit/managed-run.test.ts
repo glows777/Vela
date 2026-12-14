@@ -29,6 +29,10 @@ async function run(source: string, ...args: string[]) {
         env: {
           ...process.env,
           FORCE_COLOR: '1',
+          VELA_LIVE: '1',
+          OPENAI_API_KEY: 'fixture',
+          OPENAI_KEY: 'fixture',
+          LARK_APP_SECRET: 'fixture',
           VELA_DAEMON_SOCKET: join(dir, 'foreign.sock'),
           GIT_CONFIG_COUNT: '1',
           GIT_CONFIG_KEY_0: 'test.inherited',
@@ -53,6 +57,73 @@ async function run(source: string, ...args: string[]) {
   }
 }
 
+test('bare Bun and IDE file runs stop before loading a fixture or a custom preload', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'guard probe-'))
+  try {
+    const file = join(dir, 'probe.test.ts')
+    const marker = join(dir, 'loaded')
+    const preload = join(dir, 'preload.ts')
+    const write = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'loaded')`
+    writeFileSync(
+      file,
+      `import {test} from 'bun:test'; ${write}; test('probe', () => {})`,
+    )
+    writeFileSync(preload, write)
+    for (const cwd of [
+      root,
+      join(root, 'packages/vela'),
+      join(root, 'apps/desktop'),
+    ]) {
+      for (const args of [
+        [file],
+        ['--preload', preload, file, '-t', 'probe'],
+      ]) {
+        const result = Bun.spawnSync(
+          [process.execPath, '--no-env-file', 'test', ...args],
+          {
+            cwd,
+            env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir },
+          },
+        )
+        expect(result.exitCode).not.toBe(0)
+        expect(result.stderr.toString()).toContain('bun run test ')
+        expect(result.stderr.toString()).toContain('probe.test.ts')
+        expect(existsSync(marker)).toBe(false)
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('Bun value flags stay paired and the IDE receives the current report', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'preload-'))
+  try {
+    const preload = join(dir, 'setup.ts')
+    const report = join(dir, 'results.xml')
+    writeFileSync(preload, `process.env.PROBE = 'loaded'`)
+    const { code, output } = await run(
+      `import {test,expect} from 'bun:test'; test('probe', () => expect(process.env.PROBE).toBe('loaded'))`,
+      '--timeout',
+      '10000',
+      '--preload',
+      preload,
+      '--max-concurrency',
+      '2',
+      '--test-name-pattern',
+      'probe',
+      '--reporter',
+      'junit',
+      '--reporter-outfile',
+      report,
+    )
+    expect(code, output).toBe(0)
+    expect(await Bun.file(report).text()).toContain('name="probe"')
+  } finally {
+    rmSync(dir, { recursive: true })
+  }
+})
+
 test('the Bun child starts with an isolated home, temp, Git and Vela state', async () => {
   const { code, output } = await run(
     `
@@ -68,6 +139,8 @@ test('the Bun child starts with an isolated home, temp, Git and Vela state', asy
       expect(env.GIT_CONFIG_NOSYSTEM).toBe('1')
       expect(env.GIT_CONFIG_COUNT).toBeUndefined()
       expect(env.VELA_DAEMON_SOCKET).toBeUndefined()
+      for (const key of ['VELA_LIVE','OPENAI_API_KEY','OPENAI_KEY','LARK_APP_SECRET'])
+        expect(env[key]).toBeUndefined()
     })
   `,
     '-t',

@@ -24,8 +24,8 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { getDaemonStatus, stopDaemon } from '@glows777/vela'
-import electronPath from 'electron'
 import { type Browser, chromium, type Page } from 'playwright'
+import { managedScript } from '../../../scripts/managed-script.ts'
 import { verificationEnv } from './verification-env.ts'
 
 const TRACE = 'Desktop shutdown: '
@@ -169,8 +169,8 @@ export async function runQuitJourney(
     return { data, profile, env }
   }
 
-  // Electron's types describe the package as both the binary path and the module itself.
-  const binary = options.executablePath ?? String(electronPath)
+  const binary =
+    options.executablePath ?? String((await import('electron')).default)
   const launch = async (
     label: string,
     env: Record<string, string>,
@@ -180,7 +180,7 @@ export async function runQuitJourney(
     // Vite dev server, which only `electron-forge start` runs, so it is started through Forge
     // and its Electron is found in the process tree.
     const child = spawn(
-      options.executablePath ? binary : 'bunx',
+      options.executablePath ?? 'bunx',
       options.executablePath
         ? ['--remote-debugging-port=0', `--user-data-dir=${profile}`]
         : [
@@ -395,7 +395,7 @@ export async function runQuitJourney(
 
   const forget = async (data: string, profile: string) => {
     await stopCheckDaemon(data)
-    await rm(profile, { recursive: true, force: true }).catch(() => {})
+    await rm(profile, { recursive: true, force: true })
   }
 
   /** One trigger with the default preferences: no dialog, one handshake, the app ends. */
@@ -437,6 +437,7 @@ export async function runQuitJourney(
 
   /** Ends one run: its whole group for a development build, the app itself for a package. */
   const stopRun = (run: Run) => {
+    if (run.exited) return
     try {
       if (options.executablePath)
         process.kill(run.mainPid ?? run.launcher, 'SIGKILL')
@@ -454,16 +455,23 @@ export async function runQuitJourney(
     // these pids ours to end — and the pid outlives the socket and pid file a draining daemon
     // has already removed.
     const pids = daemonPids(agentDir)
-    await stopDaemon({
-      agentDir,
-      hostEnv: {},
-      timeoutMs: 5_000,
-    }).catch(() => {})
-    for (const pid of pids) {
-      if (!alive(pid)) continue
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {}
+    try {
+      await stopDaemon({ agentDir, hostEnv: {}, timeoutMs: 5_000 })
+    } catch (error) {
+      // A held confirmation can keep the daemon draining after its socket closes.
+      // Preserve unverifiable owners for the supervisor.
+      if (
+        !(error instanceof Error) ||
+        !error.message.startsWith('Failed to stop Vela daemon')
+      )
+        throw error
+      const remaining = daemonPids(agentDir)
+      if (!remaining.length || remaining.some((pid) => !pids.includes(pid)))
+        throw error
+      for (const pid of remaining) process.kill(pid, 'SIGKILL')
+      const deadline = Date.now() + 1500
+      while (remaining.some(alive) && Date.now() < deadline) await sleep(25)
+      if (remaining.some(alive)) throw error
     }
   }
 
@@ -474,8 +482,8 @@ export async function runQuitJourney(
    */
   const cleanUp = async () => {
     for (const run of runs) stopRun(run)
-    await Promise.allSettled(dataDirs.map(stopCheckDaemon))
-    await rm(scratch, { recursive: true, force: true }).catch(() => {})
+    await Promise.all(dataDirs.map(stopCheckDaemon))
+    await rm(scratch, { recursive: true, force: true })
   }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
@@ -690,6 +698,7 @@ async function firstWindow(browser: Browser): Promise<Page> {
 
 /** Standalone entry: `bun scripts/verify-quit.ts [--packaged <app-executable>]`. */
 if (import.meta.main) {
+  managedScript('quit')
   // The verification driver also makes SDK calls during cleanup.
   delete process.env.VELA_DAEMON_SOCKET
   const root = resolve(import.meta.dir, '..')
@@ -697,9 +706,7 @@ if (import.meta.main) {
   const executablePath =
     packagedAt === -1 ? undefined : resolve(process.argv[packagedAt + 1]!)
   const checks: string[] = []
-  const evidence =
-    process.env.VELA_DESKTOP_EVIDENCE ??
-    (await mkdtemp(resolve(tmpdir(), 'vela-quit-evidence-')))
+  const evidence = process.env.VELA_DESKTOP_EVIDENCE!
   const results = await runQuitJourney({
     root,
     evidence,
@@ -708,5 +715,6 @@ if (import.meta.main) {
   })
   console.log(results.join('\n'))
   console.log(checks.join('\n'))
-  console.log(`Evidence: ${evidence}`)
+  if (!evidence.startsWith(`${process.env.VELA_TEST_ROOT}/`))
+    console.log(`Evidence: ${evidence}`)
 }

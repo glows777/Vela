@@ -7,6 +7,7 @@ import { entriesToMessages } from '../../packages/vela/src/driver/session/entrie
 import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
 import type { RuntimeEvent } from '../../packages/vela/src/runtime/events.ts'
 import {
+  type FauxRequest,
   fauxHang,
   fauxText,
   fauxToolCall,
@@ -353,17 +354,14 @@ test('sessions.reset clears active leaf history after stopping a run', async () 
 
 test('tool calls from sessions running at the same time are recorded in their own session', async () => {
   const big = (tag: string) => `${tag}\n${'x'.repeat(5000)}`
-  // Two sessions run concurrently in no fixed order: the user message in each request picks the file to read
-  const readOwn = (req: { lastUserText: string }) =>
-    fauxToolCall('read', { path: `${req.lastUserText}.txt` })
+  // Either session can finish its read before the other makes its first request.
+  const reply = ({ lastUserText, toolResults }: FauxRequest) =>
+    toolResults.some((result) => result.toolName === 'read')
+      ? fauxText('Done reading')
+      : fauxToolCall('read', { path: `${lastUserText}.txt` })
   const t = createTestVela({
     files: { 'a.txt': big('AAA'), 'b.txt': big('BBB') },
-    responses: [
-      readOwn,
-      readOwn,
-      fauxText('Done reading'),
-      fauxText('Done reading'),
-    ],
+    responses: [reply, reply, reply, reply],
   })
   await openSession(t, 'a')
   await openSession(t, 'b')

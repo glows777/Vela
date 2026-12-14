@@ -10,18 +10,21 @@ const agentTests = join(root, 'packages/vela/test/unit/core/agent')
 test('the agent unit tests write nothing into the working directory', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'vela-unit-cwd-'))
   try {
-    const child = Bun.spawn([process.execPath, 'test', agentTests], {
-      cwd,
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
+    const child = Bun.spawn(
+      [process.execPath, join(root, 'scripts/test.ts'), 'unit', agentTests],
+      {
+        cwd,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
     const [stdout, stderr] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ])
     const code = await child.exited
     if (code !== 0)
-      throw new Error(`bun test exited ${code}:\n${stderr || stdout}`)
+      throw new Error(`Managed tests exited ${code}:\n${stderr || stdout}`)
     // An empty selection would leave the directory assertion below passing without running anything.
     const ran = Number(
       `${stdout}\n${stderr}`.match(/Ran (\d+) tests?/)?.[1] ?? 0,

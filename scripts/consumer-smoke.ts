@@ -8,8 +8,10 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
+import { managedScript } from './managed-script.ts'
 import { packWorkspaces } from './workspaces.ts'
 
+managedScript('consumer')
 const ROOT = resolve(import.meta.dir, '..')
 const tooling = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'))
 const component = process.argv[2] ?? 'all'
@@ -631,6 +633,7 @@ async function cli(app: string, runtime: string, version: string) {
   const env = {
     PATH: process.env.PATH ?? '',
     HOME: home,
+    TMPDIR: tmpdir(),
     VELA_DIR: join(home, '.vela'),
     VELA_MODEL: 'mock',
     VELA_OFFLINE: '1',
@@ -786,6 +789,7 @@ async function nodeDaemonSmoke(app: string) {
       env: {
         PATH: process.env.PATH ?? '',
         HOME: join(app, 'home'),
+        TMPDIR: tmpdir(),
         VELA_DIR: daemonDir,
         VELA_WEBHOOK_SECRET: webhookSecret,
       },

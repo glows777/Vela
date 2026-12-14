@@ -22,6 +22,11 @@ on:
       - 'scripts/build*.ts'
       - 'scripts/workspaces.ts'
       - 'scripts/component-tests.ts'
+      - 'scripts/test*.ts'
+      - 'scripts/managed-script.ts'
+      - 'test/unit/managed-run.test.ts'
+      - 'bunfig.toml'
+      - 'packages/vela/bunfig.toml'
       - 'scripts/consumer-smoke.ts'
       - 'scripts/release.ts'
       - 'scripts/changelog.ts'
@@ -42,6 +47,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  macos-runner:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: brew install ripgrep fd
+      - run: bun run test:cli ./test/e2e/cli.test.ts
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20

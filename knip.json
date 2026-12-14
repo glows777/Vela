@@ -40,6 +40,7 @@
         "src/main/daemon.ts",
         "src/main/updates/worker.ts",
         "src/renderer/specimen.tsx",
+        "test/**/*.test.ts",
         "scripts/*.ts",
         "forge.config.cjs",
         "vite.*.config.mjs"

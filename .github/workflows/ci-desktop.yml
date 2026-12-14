@@ -12,6 +12,10 @@ on:
       - 'test/unit/desktop-drafts.test.ts'
       - 'test/fixtures/message-search.mjs'
       - 'scripts/build*.ts'
+      - 'scripts/test*.ts'
+      - 'scripts/managed-script.ts'
+      - 'test/support/**'
+      - 'bunfig.toml'
       - 'docs/**'
       - '!docs/cli.md'
       - 'examples/**'
@@ -41,10 +45,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - run: node apps/desktop/node_modules/electron/install.js
       - run: bun run lint
       - run: bun run quality
       - run: bun run desktop:check
-      - run: bun test ./test/unit/desktop-drafts.test.ts
       - run: bun run desktop:verify
         env:
           VELA_DESKTOP_EVIDENCE: ${{ runner.temp }}/vela-desktop-evidence
@@ -67,6 +71,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - run: node apps/desktop/node_modules/electron/install.js
       - run: bun run desktop:check
       - run: bun run desktop:package
       - uses: ./.github/actions/verify-linux-desktop

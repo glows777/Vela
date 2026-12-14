@@ -3,13 +3,14 @@ import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { managedScript } from '../managed-script.ts'
 import { type ScenarioId, scenarioIds } from './graders.ts'
 import { runtimePaths } from './layout.ts'
 import { type Attempt, emptyUsage, pricing, table } from './report.ts'
 import { baselineCommit, compactionFixture, OLD_COMMIT } from './scenarios.ts'
 
 const help =
-  'bun scripts/eval/run.ts [--only C1,G2] [--runs 3] [--thinking max] [--max-cost-usd 3] [--repo <path>] [--dream on|off] [--baseline <sha>]'
+  'bun scripts/eval/run.ts [--only C1,G2] [--runs 3] [--thinking max] --max-cost-usd 3 [--repo <path>] [--dream on|off] [--baseline <sha>]'
 // Preserve network routing without copying arbitrary user environment or credentials.
 function networkEnvironment(): Record<string, string> {
   const env: Record<string, string> = {}
@@ -121,7 +122,12 @@ async function checked(cwd: string, args: string[]) {
     cwd,
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { ...networkEnvironment(), PATH: Bun.env.PATH, HOME: Bun.env.HOME },
+    env: {
+      ...networkEnvironment(),
+      PATH: Bun.env.PATH,
+      HOME: Bun.env.HOME,
+      TMPDIR: tmpdir(),
+    },
   })
   const [stdout, , exit] = await Promise.all([
     new Response(process.stdout).text(),
@@ -141,6 +147,8 @@ async function main() {
     return
   }
   const config = options(process.argv.slice(2))
+  if (!process.argv.slice(2).includes('--max-cost-usd'))
+    throw Error('Pass an explicit --max-cost-usd budget for live eval')
   const git = (...args: string[]) => checked(config.repo, ['git', ...args])
   const sha = await git('rev-parse', 'HEAD')
   const dirty = !!(await git('status', '--porcelain'))
@@ -168,6 +176,10 @@ async function main() {
     `${new Date().toISOString().replace(/[:.]/g, '-')}-${sha.slice(0, 8)}`,
   )
   const scratch = await mkdtemp(join(tmpdir(), 'vela-eval-'))
+  // A killed eval must not leave worktree registrations in the source checkout.
+  const mirror = join(scratch, 'repo.git')
+  const worktree = (...args: string[]) =>
+    checked(mirror, ['git', 'worktree', ...args])
   const oldRuntimes = new Map<string, string>()
   const attempts: Attempt[] = []
   let remaining = config.only.length * config.runs * 2
@@ -200,10 +212,11 @@ async function main() {
   await mkdir(root, { recursive: true })
   await save()
   try {
+    await git('clone', '--bare', '--shared', '.', mirror)
     for (const commit of new Set(Object.values(baselineCommits))) {
       if (commit === sha && config.only.includes('M1')) continue
       const runtime = join(scratch, `old-runtime-${commit.slice(0, 8)}`)
-      await git('worktree', 'add', '--detach', runtime, commit)
+      await worktree('add', '--detach', runtime, commit)
       oldRuntimes.set(commit, runtime)
       // Install only in owned baseline worktrees, using each revision's frozen lock.
       await checked(runtime, [
@@ -268,7 +281,7 @@ async function main() {
                 ? oldRuntimes.get(baselineCommits[scenario]!)!
                 : config.repo
             const env = await workerEnvironment(artifactDir, scratch)
-            await git('worktree', 'add', '--detach', cwd, OLD_COMMIT)
+            await worktree('add', '--detach', cwd, OLD_COMMIT)
             try {
               await symlink(
                 join(runtime, 'node_modules'),
@@ -341,15 +354,14 @@ async function main() {
               )
               if (result.status !== 'error') break
             } finally {
-              await git('worktree', 'remove', '--force', cwd)
+              await worktree('remove', '--force', cwd)
             }
           }
         }
   } finally {
     // Only owned temporary worktrees are removed. Artifacts survive all outcomes.
     for (const runtime of oldRuntimes.values())
-      if (existsSync(runtime))
-        await git('worktree', 'remove', '--force', runtime)
+      if (existsSync(runtime)) await worktree('remove', '--force', runtime)
     await rm(scratch, { recursive: true, force: true })
     await save()
     console.log(table(attempts, config.only, config.runs))
@@ -365,9 +377,11 @@ async function main() {
       process.exitCode = 1
   }
 }
-if (import.meta.main)
+if (import.meta.main) {
+  managedScript('eval')
   main().catch((error: unknown) => {
     // Only runner-owned validation messages, never raw provider errors, reach this boundary.
     console.error(error instanceof Error ? error.message : 'Eval runner failed')
     process.exitCode = 1
   })
+}
