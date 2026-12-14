@@ -183,7 +183,9 @@ export class RuntimeEventBus {
     const deltaChars =
       'delta' in event
         ? event.delta.length
-        : JSON.stringify(event.toolCall).length
+        : 'toolCall' in event
+          ? JSON.stringify(event.toolCall).length
+          : 1
     let entry = this.activeDeltaBuffer.get(event.sessionId)
     if (!entry) {
       entry = { events: [], chars: 0 }
@@ -199,7 +201,9 @@ export class RuntimeEventBus {
       entry.chars -=
         'delta' in removed
           ? removed.delta.length
-          : JSON.stringify(removed.toolCall).length
+          : 'toolCall' in removed
+            ? JSON.stringify(removed.toolCall).length
+            : 1
     }
     for (const listener of this.deltaListeners) {
       try {

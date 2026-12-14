@@ -1,4 +1,6 @@
 import { activeBranch } from './db/active-branch.ts'
+import { nativePoints } from './driver/external/native-session.ts'
+import { nativePeers } from './driver/external/peers.ts'
 import type { RuntimeControlHandle } from './driver/runtime-control.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
 import type { ForkWorkspaces } from './runtime/worktrees/fork.ts'
@@ -9,6 +11,7 @@ import {
 import { driverSessionControls } from './runtime-sdk-driver-controls.ts'
 import type { VelaRuntime } from './runtime-sdk-types.ts'
 import type { BranchEntrySummary } from './shared/branching.ts'
+import { isExternalDriver } from './shared/external-drivers.ts'
 
 export function sessionBranchControls(
   engine: VelaRuntimeEngine,
@@ -105,7 +108,21 @@ export function sessionBranchControls(
     async branchInfo(id) {
       const source = session(id)
       const isNative = source.driver === 'vela'
+      const hosted =
+        isExternalDriver(source.driver) && !!nativePeers[source.driver]
+      const canFork =
+        hosted &&
+        !!source.externalSessionId &&
+        !!engine.db.get(
+          "SELECT 1 FROM kv_meta WHERE key=? AND json_extract(value_json,'$.nativeId')=? AND json_extract(value_json,'$.history')='confirmed' AND json_extract(value_json,'$.fork')=1",
+          `native-session:${id}`,
+          source.externalSessionId,
+        )
+      const points = canFork
+        ? nativePoints(engine.db, id, source.externalSessionId!)
+        : undefined
       const acpFork =
+        !hosted &&
         !!source.externalSessionId &&
         engine.db.get<{ value_json: string }>(
           'SELECT value_json FROM kv_meta WHERE key=?',
@@ -178,7 +195,7 @@ export function sessionBranchControls(
           text: row.text || role,
           label: row.label ?? undefined,
           active: active.has(row.id),
-          forkPosition,
+          forkPosition: points?.get(row.id)?.position ?? forkPosition,
         })
       }
       return {
@@ -186,7 +203,8 @@ export function sessionBranchControls(
         leafId: source.leafMessageId,
         canClone: isNative
           ? entries.some((e) => e.active)
-          : !!source.externalSessionId && (source.driver === 'pi' || acpFork),
+          : !!source.externalSessionId &&
+            (source.driver === 'pi' || acpFork || canFork),
         busy: branchBusy(engine, id),
         entries,
       }

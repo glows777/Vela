@@ -47,7 +47,7 @@ New daemons default to `vela-ipc.sock` (a private hashed socket on long paths or
 
 ## Workspace history
 
-Upgrade clients and the daemon together for protocol v11, which adds `sessions.activity`. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
+Protocol v11 introduced `sessions.activity`. Upgrade clients and the daemon together for protocol v12. It adds run-targeted external steering and live reasoning activity. Older daemons may treat a steer as an ordinary prompt. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
 
 ## Schema 4 message search
 

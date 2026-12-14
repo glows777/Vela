@@ -6,12 +6,13 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Target a running external session with `prompt` and `steerRunId`. Accepted inputs share one reply, with separate usage for each native result. Stream reasoning activity without synthetic text. Upgrade clients and daemon together for protocol v12. [#836](https://github.com/glows777/Vela/issues/836)
 - Run source CLI, Desktop preview and local packages as Vela Dev with a separate service for each checkout. Verification uses disposable Vela Test directories. Check the effective directory and service build in About or daemon status. [#829](https://github.com/glows777/Vela/issues/829)
 - Check the invoked installation with `vela update --check`, review an update with `vela update` or `/update`, and see pending service switches separately from the installed version. [#823](https://github.com/glows777/Vela/issues/823)
 - Remember the managing installation and socket for each daemon across restarts. Inspect ownership with `vela daemon status` and explicitly switch with `vela daemon transfer --confirm`. [#821](https://github.com/glows777/Vela/issues/821)
 - Coordinate explicit updates across service directories, wait for active work, and verify restarted services before reporting success. [#822](https://github.com/glows777/Vela/issues/822)
 - Use an existing Claude Code, Codex or pi installation in local sessions without installing adapters. The daemon detects CLI and interpreter changes on subsequent use and keeps active turns running. [#816](https://github.com/glows777/Vela/issues/816)
-- Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. Update the daemon and clients together for protocol v11. [#818](https://github.com/glows777/Vela/issues/818)
+- Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. [#818](https://github.com/glows777/Vela/issues/818)
 
 ### Fixed
 

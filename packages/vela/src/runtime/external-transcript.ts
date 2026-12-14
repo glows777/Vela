@@ -2,6 +2,11 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { VelaMessage } from '../shared/messages.ts'
 import type { ProviderUsage } from '../shared/provider-types.ts'
 import type { DriverTurnRequest } from './driver.ts'
+import type { RuntimeEventPayload } from './events.ts'
+
+type Receipt = NonNullable<
+  Extract<RuntimeEventPayload, { type: 'message_committed' }>['details']
+>
 
 /** Append once to the active branch in the same transaction as its input or decision. */
 export function appendExternalMessageInTx(
@@ -9,7 +14,7 @@ export function appendExternalMessageInTx(
   run: Pick<DriverTurnRequest, 'sessionId' | 'runId' | 'onEvent'>,
   id: string,
   message: VelaMessage,
-  details?: Record<string, unknown>,
+  details?: Receipt & Record<string, unknown>,
   accounting?: {
     inputTokens?: number
     outputTokens?: number
@@ -50,11 +55,26 @@ export function appendExternalMessageInTx(
     now,
     run.sessionId,
   )
+  // Never spread persisted tool payloads, attachment paths or fork metadata into the event.
+  const receipt: Receipt = {}
+  if (details?.nativePart)
+    receipt.nativePart = { final: details.nativePart.final }
+  if (details?.clientMessageIds)
+    receipt.clientMessageIds = details.clientMessageIds
+  if (details?.attachments)
+    receipt.attachments = details.attachments.map(({ name }) => ({ name }))
+  if (details?.nativePart && details.tools)
+    receipt.tools = details.tools.map(({ id, name, status }) => ({
+      id,
+      name,
+      status,
+    }))
   run.onEvent({
     type: 'message_committed',
     runId: run.runId,
     messageId: id,
     message,
+    ...(Object.keys(receipt).length && { details: receipt }),
     ...(accounting && { usage: accounting.usage }),
   })
 }

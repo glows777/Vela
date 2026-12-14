@@ -1,5 +1,7 @@
 import type { CursorUpdate } from '@agentclientprotocol/sdk/unstable'
 import type { VelaDatabase } from '../../db/index.ts'
+import { nativePoint } from './native-session.ts'
+import type { ExternalPeer } from './transport.ts'
 
 interface CursorRecord {
   messageId: string
@@ -176,4 +178,62 @@ export function branchMetadata(
       )
     },
   }
+}
+
+export async function mapTransportEntries(
+  meta: ReturnType<typeof branchMetadata>,
+  peer: ExternalPeer,
+  before: string[] | undefined,
+  mapping: Record<'user' | 'assistant', Set<string | null>>,
+  inputId: string,
+  runId: string,
+  silent?: boolean,
+) {
+  if (before && peer.forkMessages) {
+    const prior = new Set(before)
+    const next = (await peer.forkMessages().catch(() => [])).filter(
+      (native) => !prior.has(native),
+    )
+    if (next.length === 1) meta.map(peer.id, inputId, { piEntryId: next[0] })
+  }
+  for (const role of ['user', 'assistant'] as const) {
+    if (role === 'assistant' && silent) continue
+    const [native] = mapping[role]
+    if (native && mapping[role].size === 1)
+      meta.map(peer.id, role === 'user' ? inputId : `external-reply-${runId}`, {
+        acpMessageId: native,
+      })
+  }
+}
+
+export async function resolveForkPoint(
+  db: VelaDatabase,
+  id: string,
+  source: string,
+  peer: ExternalPeer,
+  name: string,
+  native: boolean,
+  entryId?: string,
+  position?: string,
+) {
+  let point: string | undefined
+  if (entryId !== undefined) {
+    const row = branchMetadata(db, id).point(entryId)
+    if (name === 'pi') {
+      if (position === 'at') throw Error('Pi forks before a user entry')
+      point = row ? (row.piId ?? undefined) : entryId
+      if (!point || !(await peer.forkMessages!()).includes(point))
+        throw Error('No verified Pi user entry for that fork point')
+    } else if (native) {
+      point = nativePoint(db, id, source, entryId, position)
+    } else {
+      if (
+        !row?.cursor ||
+        (row.position === 'after' ? 'at' : 'before') !== (position ?? 'before')
+      )
+        throw Error('No recorded forkable ACP cursor at that boundary')
+      point = row.cursor
+    }
+  }
+  return point
 }

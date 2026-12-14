@@ -508,7 +508,8 @@ function listChannelHistoryLinks(
       (message) =>
         message.role === 'assistant' &&
         message.kind === 'message' &&
-        !message.delivery,
+        !message.delivery &&
+        !nativePart(message),
     )
     if (assistants.length === 0) continue
     if (replies.length === 1) {
@@ -528,6 +529,16 @@ function listChannelHistoryLinks(
     }
   }
   return links
+}
+
+function nativePart(message: RuntimeMessageRecord) {
+  const details = message.details
+  if (
+    message.role === 'assistant' &&
+    isRecord(details) &&
+    isRecord(details.nativePart)
+  )
+    return details.nativePart
 }
 
 /** Joins one run's assistant steps and tool results into the structured content a client renders. */
@@ -591,8 +602,33 @@ export function enrichChannelHistoryPage(
     const persisted = link.message
     const next: RuntimeMessageRecord = { ...message }
     if (persisted.role === 'assistant') {
-      const content = structuredRunContent(link.runMessages ?? [persisted])
-      if (content !== undefined) next.content = content
+      const rows = link.runMessages ?? [persisted]
+      if (nativePart(persisted)?.final === true) {
+        const parts = rows.filter((row) => nativePart(row))
+        const tools = parts.flatMap(({ details }) =>
+          isRecord(details) && Array.isArray(details.tools)
+            ? details.tools
+            : [],
+        )
+        next.details = {
+          ...(isRecord(message.details) ? message.details : {}),
+          nativePart: { final: true, messageIds: parts.map((row) => row.id) },
+          ...(tools.length && { tools }),
+        }
+        next.content = [
+          ...parts.flatMap(({ content }) =>
+            Array.isArray(content)
+              ? content.filter(
+                  (part) => isRecord(part) && part.type === 'thinking',
+                )
+              : [],
+          ),
+          { type: 'text', text: message.text },
+        ]
+      } else {
+        const content = structuredRunContent(rows)
+        if (content !== undefined) next.content = content
+      }
       next.runId = persisted.runId
     }
     if (persisted.clientMessageIds) {

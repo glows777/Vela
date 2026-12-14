@@ -45,6 +45,12 @@
       runId: string
       messageId: string
       message: VelaMessage
+      details?: {
+      nativePart?: { final: boolean }
+      clientMessageIds?: string[]
+      attachments?: { name: string }[]
+      tools?: { id: string; name: string; status?: string }[]
+      }
       usage?: ProviderUsage
       customType?: string
       display?: boolean
@@ -210,6 +216,7 @@
     metadata?: Record<string, unknown> | undefined
     passive?: boolean | undefined
     source?: "user" | "handoff" | "session" | undefined
+    steerRunId?: string | undefined
     text: string
     wake?: boolean | undefined
     worktree?: boolean | undefined
@@ -459,6 +466,12 @@
   function stopDaemon: (options?: DaemonLifecycleOptions) => Promise<boolean>
   type StreamDeltaEvent = StreamDeltaFrame & { seq: number }
   type StreamDeltaFrame = | {
+      type: 'reasoning_state'
+      sessionId: string
+      runId: string
+      active: boolean
+      }
+      | {
       type: 'text_delta'
       sessionId: string
       runId: string

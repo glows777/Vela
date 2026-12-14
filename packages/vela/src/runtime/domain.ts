@@ -665,7 +665,11 @@ export class SessionStoreControl {
         id,
       )
       clearPendingBash(this.db, id)
-      this.db.run('DELETE FROM kv_meta WHERE key = ?', `external-mode:${id}`)
+      this.db.run(
+        'DELETE FROM kv_meta WHERE key IN (?,?)',
+        `external-mode:${id}`,
+        `native-session:${id}`,
+      )
       appendThreadUpdateInTx(this.db, id, {
         reason: 'state_changed',
         state: 'idle',

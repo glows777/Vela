@@ -2,22 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { createApprovalRequest } from '../../runtime/approvals.ts'
 import {
   type DriverTurnRequest,
-  type DriverTurnResult,
   LostRunOwnershipError,
 } from '../../runtime/driver.ts'
-import {
-  type ExternalQuestion,
-  questionInput,
-} from '../../runtime/external-question.ts'
+import { questionInput } from '../../runtime/external-question.ts'
 import type { VelaRuntimeEngine } from '../../runtime/runtime.ts'
-import { type NativeReport, withSignal } from './transport.ts'
+import { type AskExternal, type NativeResult, withSignal } from './transport.ts'
 
-type Request = Pick<ExternalQuestion, 'kind' | 'request' | 'fields'>
-export type AskExternal = (
-  request: Request,
-  signal?: AbortSignal,
-) => Promise<Record<string, unknown>>
-
+export type { AskExternal } from './transport.ts'
 /** Suspends the Vela worker while the transport still owns its original prompt and request IDs. */
 export function nativeDecisions(
   engine: VelaRuntimeEngine,
@@ -27,7 +18,7 @@ export function nativeDecisions(
   const replies = new Map<string, (result: Record<string, unknown>) => void>()
   let pause: (summary: string) => void = () => {}
   let parkedRun: DriverTurnRequest | undefined
-  type Result = DriverTurnResult & { report?: NativeReport }
+  type Result = NativeResult
   let pending: Promise<Result> | undefined
   let pendingRun: string | undefined
   const ask: AskExternal = async (request, signal) => {

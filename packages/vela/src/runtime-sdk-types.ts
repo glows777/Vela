@@ -164,6 +164,8 @@ export interface HostAssetCatalog {
 }
 
 export interface RuntimePromptInput {
+  /** Offer this input to the named external run. A stale or declined steer stays queued. */
+  steerRunId?: string
   expectedLeafId?: string | null
   /** Attach an isolated checkout when submitting the first standalone prompt. */
   worktree?: boolean
