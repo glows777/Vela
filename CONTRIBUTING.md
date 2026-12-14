@@ -39,7 +39,7 @@ Add entries under `[Unreleased]` in each affected changelog. The npm release run
 
 ## Component CI
 
-In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests select checks by changed paths. Every push to `main` runs **CI Full Offline** on Linux with a strict 180-second wall-time limit. The component workflows also check Core isolation, CLI sessions and Desktop updates on macOS. Runner changes also exercise that job on pull requests. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
+In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests select checks by changed paths. Every push to `main` and pull requests that change the runner run **CI Full Offline**. Four standard Ubuntu runners each run `bun run test --shard=i/4` with one isolated worker and identical timing weights. The gate compares the four JUnit reports with the checkout's offline file list, counts skips, and rejects missing or duplicate files, failures, stale evidence and leaks. The time from the first managed invocation through the last cleanup must be strictly below 180 seconds, including any delay between starts. The component workflows also check Core isolation, CLI sessions and Desktop updates on macOS. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
 
 ## Conventions
 

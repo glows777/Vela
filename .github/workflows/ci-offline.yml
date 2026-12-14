@@ -17,9 +17,13 @@ permissions:
   contents: read
 
 jobs:
-  offline:
-    runs-on: ubuntu-24.04
+  shard:
+    runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,10 +32,42 @@ jobs:
       - run: sudo apt-get install -y ripgrep fd-find
       - run: node apps/desktop/node_modules/electron/install.js
       - run: bun run build
-      - name: Run all offline tests with four workers
+      - run: bun scripts/test-offline.ts prepare "$RUNNER_TEMP/report" ${{ matrix.index }}
+      - name: Run one isolated offline shard
         run: |
-          start=$(bun -e 'console.log(Date.now())')
-          env -u CLAUDECODE -u NO_COLOR bun run test
-          elapsed=$(( $(bun -e 'console.log(Date.now())') - start ))
-          echo "Offline wall time = ${elapsed} ms"
-          test "$elapsed" -lt 180000
+          REPORT="$RUNNER_TEMP/report"
+          export VELA_TEST_METRICS="$REPORT/cleanup.json"
+          status=0
+          start=$(date +%s%3N)
+          env -u CLAUDECODE -u NO_COLOR bun run test --shard=${{ matrix.index }}/4 \
+            --timings="$REPORT/timings.json" --reporter-outfile="$REPORT/results.xml" || status=$?
+          end=$(date +%s%3N)
+          echo "Shard wall time = $((end - start)) ms, exit = $status"
+          printf '{"start":%s,"end":%s,"status":%s}\n' "$start" "$end" "$status" > "$REPORT/wall.json"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: offline-${{ github.run_attempt }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+          retention-days: 3
+
+  offline:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: offline-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/offline
+      - name: Verify coverage, cleanup and elapsed time across all four shards
+        run: |
+          bun scripts/test-offline.ts check "$RUNNER_TEMP/offline"
+          test '${{ needs.shard.result }}' = success

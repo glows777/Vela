@@ -37,6 +37,7 @@ let interrupted = 0
 let worker: Bun.Subprocess | undefined
 let workerPid: number | undefined
 let testEnd: number | undefined
+let junitHash: string | undefined
 let escalation: ReturnType<typeof setTimeout> | undefined
 function interrupt(code: number) {
   if (interrupted) return
@@ -226,8 +227,11 @@ try {
     }
     // Keep the selection check private so an old IDE report cannot make an
     // empty run pass. Publish this run's report even when a test failed.
-    if (tests?.explicit && tests.reportOutput && existsSync(report))
+    if (tests?.explicit && tests.reportOutput && existsSync(report)) {
       copyFileSync(report, tests.reportOutput)
+      if (process.env.VELA_TEST_METRICS)
+        junitHash = Bun.SHA256.hash(readFileSync(report), 'hex')
+    }
     if (code === 0 && tests?.explicit && command === commands.at(-1)) {
       // Bun exits successfully without emitting JUnit for a file with no tests.
       const suite = existsSync(report)
@@ -244,11 +248,22 @@ try {
   }
 } finally {
   const end = testEnd ?? performance.now()
-  const leaks = await finishRun(run, undefined, workerPid)
-  if (!existsSync(root)) registration.complete()
-  if (interrupted) process.exitCode = interrupted
-  else if (leaks && !process.exitCode) process.exitCode = 1
-  console.error(
-    `[vela-test] test=${Math.round(end - start)}ms cleanup=${Math.round(performance.now() - end)}ms leaks=${leaks}`,
-  )
+  let leaks: number | undefined
+  try {
+    leaks = await finishRun(run, undefined, workerPid)
+    if (!existsSync(root)) registration.complete()
+    if (interrupted) process.exitCode = interrupted
+    else if (leaks && !process.exitCode) process.exitCode = 1
+  } finally {
+    const test = Math.round(end - start)
+    const cleanup = Math.round(performance.now() - end)
+    console.error(
+      `[vela-test] test=${test}ms cleanup=${cleanup}ms leaks=${leaks ?? 'unknown'}`,
+    )
+    if (scope === 'all' && process.env.VELA_TEST_METRICS)
+      await Bun.write(
+        process.env.VELA_TEST_METRICS,
+        JSON.stringify({ test, cleanup, leaks, junitHash }),
+      )
+  }
 }

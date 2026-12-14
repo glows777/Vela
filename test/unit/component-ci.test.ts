@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
 import { parse } from 'yaml'
+import { testArgs } from '../../scripts/test-args.ts'
+import { checkOffline } from '../../scripts/test-offline.ts'
 
 const workflows = await Promise.all(
   ['ci', 'ci-cli', 'ci-desktop'].map(async (file) =>
@@ -24,16 +26,83 @@ test('every main push runs the full offline command and PRs select it by runner 
     )
   expect(selected('scripts/test.ts')).toBe(true)
   expect(selected('README.md')).toBe(false)
-  const job = workflow.jobs.offline
-  expect(job['runs-on']).toStartWith('ubuntu-')
+  const job = workflow.jobs.shard
+  expect(job['runs-on']).toBe('ubuntu-latest')
+  expect(job.strategy.matrix.index).toEqual([1, 2, 3, 4])
+  expect(job.strategy['fail-fast']).toBe(false)
+  expect(job.steps.at(-1).if).toBe('always()')
+  expect(workflow.jobs.offline.needs).toBe('shard')
+  expect(workflow.jobs.offline.if).toBe('always()')
+  expect(workflow.jobs.offline.steps.at(-1).run).toContain('needs.shard.result')
   for (const workflow of workflows) {
     const mac =
       workflow.jobs['macos-runner'] ?? workflow.jobs['desktop-package']
     expect(mac['runs-on']).toStartWith('macos-')
   }
   const run = job.steps.map((step: { run?: string }) => step.run).join('\n')
-  expect(run).toMatch(/\bbun run test$/m)
-  expect(run).toContain('-lt 180000')
+  expect(run).toMatch(/bun run test --shard=\$\{\{ matrix\.index \}\}\/4/)
+  expect(run).toContain('|| status=$?')
+  expect(run.indexOf('wall.json')).toBeGreaterThan(run.indexOf('|| status=$?'))
+  expect(run).toContain('exit "$status"')
+  const local = await testArgs('all', [])
+  expect(local.flags).toContain('--parallel=4')
+  for (const flags of [['--shard=1/4'], ['--shard', '2/4']]) {
+    const part = await testArgs('all', flags)
+    expect(part.selected).toEqual(local.selected)
+    expect(part.flags).toContain('--isolate')
+    expect(part.flags).not.toContain('--parallel=4')
+    expect(part.explicit).toBe(true)
+  }
+})
+
+test('offline accounting includes launch skew, nested cases and skipped tests', () => {
+  const files = ['a', 'b', 'c', 'd']
+  const reports = files
+    .map((file, i) => ({
+      run: 'current',
+      shard: i + 1,
+      start: 1000 + i * 30000,
+      end: 90999 + i * 30000,
+      status: 0,
+      test: 89000,
+      cleanup: 500,
+      leaks: 0,
+      junit: `<testsuites tests="2" skipped="1" failures="0"><testsuite file="${file}" tests="2" skipped="1" failures="0"><testsuite file="${file}" failures="0"><testcase file="${file}" name="run"/><testcase file="${file}" name="skip"><skipped/></testcase></testsuite></testsuite></testsuites>`,
+    }))
+    .map((r) => ({ ...r, junitHash: Bun.SHA256.hash(r.junit, 'hex') }))
+  const check = (patch: Record<string, unknown>) => {
+    const first = { ...reports[0]!, ...patch }
+    if (typeof patch.junit === 'string')
+      first.junitHash = Bun.SHA256.hash(patch.junit, 'hex')
+    return checkOffline([first, ...reports.slice(1)], 'current', files)
+  }
+  expect(check({})).toEqual({ files: 4, tests: 8, skipped: 4, wall: 179999 })
+  expect(() => check({ start: 999 })).toThrow('180000')
+  expect(() => checkOffline(reports.slice(1), 'current', files)).toThrow(
+    'distinct',
+  )
+  expect(() => checkOffline(reports, 'current', [...files, 'e'])).toThrow(
+    'Missing',
+  )
+  const xml = reports[0]!.junit
+  for (const patch of [
+    { shard: 2 },
+    { shard: 5 },
+    { run: 'previous' },
+    { junitHash: reports[1]!.junitHash },
+    { status: 1 },
+    { leaks: 1 },
+    { cleanup: -1 },
+    { end: 1000 },
+    { test: undefined },
+    { junit: '' },
+    { junit: '<broken>' },
+    { junit: reports[1]!.junit },
+    { junit: xml.replace('tests="2"', 'tests="1"') },
+    { junit: xml.replace('skipped="1"', 'skipped="0"') },
+    { junit: xml.replace('<skipped/>', '<failure/>') },
+  ])
+    expect(() => check(patch)).toThrow()
 })
 
 test('PR and main push filters select the affected CI workflows and each can be run manually', () => {

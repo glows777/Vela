@@ -43,9 +43,11 @@ export async function testArgs(scope: string, args: string[]) {
   const files: string[] = []
   const flags: string[] = []
   let reportOutput: string | undefined
+  let shard = false
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
     if (arg === '--') continue
+    if (arg === '--shard' || arg.startsWith('--shard=')) shard = true
     if (arg === '--reporter-outfile' || arg.startsWith('--reporter-outfile=')) {
       reportOutput = arg.includes('=')
         ? arg.slice(arg.indexOf('=') + 1)
@@ -80,7 +82,8 @@ export async function testArgs(scope: string, args: string[]) {
     }
   }
   const selected = files.length ? files : await defaults(scope)
-  if (scope === 'all' || scope === 'desktop') flags.push('--parallel=4')
+  if (scope === 'all' || scope === 'desktop')
+    flags.push(shard ? '--isolate' : '--parallel=4')
   // Four workers can each start 20 concurrent CLI or daemon cases by default.
   // Keep the full run within a single Bun process's usual total of 20 cases.
   if (
@@ -92,6 +95,6 @@ export async function testArgs(scope: string, args: string[]) {
   )
     flags.push('--max-concurrency=5')
   if (scope === 'core' || scope === 'cli') flags.push('--isolate')
-  const explicit = files.length > 0 || flags.includes('-t')
+  const explicit = shard || files.length > 0 || flags.includes('-t')
   return { selected, flags, explicit, reportOutput }
 }
