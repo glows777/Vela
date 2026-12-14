@@ -168,6 +168,8 @@ export type PendingApproval = {
   question?: string
   reason?: string
   options?: PendingApprovalOption[]
+  /** A request-specific prompt. Choice requests require an explicit option ID. */
+  replyMode?: 'choice' | 'answer'
   input?: Record<string, unknown>
   createdAt: string
 }

@@ -1,6 +1,7 @@
 import {
   type ComponentPropsWithoutRef,
   type ReactNode,
+  type Ref,
   useRef,
   useState,
 } from 'react'
@@ -8,6 +9,7 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message } from '../../shared/bridge.ts'
 import { formatClock } from '../format.ts'
+import type { DisplayMessage } from '../session/native-replies.ts'
 import { vela } from '../vela.ts'
 import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
@@ -80,12 +82,15 @@ export const httpLink = (href: string) => {
 export function MessageView({
   message,
   group = false,
-  actions,
+  actionsForPart,
+  partAnchor,
 }: {
-  message: Message
+  message: DisplayMessage
   group?: boolean
-  actions?: ReactNode
+  actionsForPart?: (id: string) => ReactNode
+  partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
 }) {
+  const actions = actionsForPart?.(message.id)
   const time = formatClock(message.createdAt)
   if (message.role === 'system')
     return (
@@ -137,6 +142,31 @@ export function MessageView({
         <span className={styles.sender}>Vela</span>
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
+      {message.parts ? (
+        message.parts.map((part) => (
+          <div
+            key={part.id}
+            data-message-id={part.id}
+            className={styles.assistant}
+            ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
+          >
+            <AssistantBody message={part} />
+            {part.id === message.id ? actions : actionsForPart?.(part.id)}
+          </div>
+        ))
+      ) : (
+        <>
+          <AssistantBody message={message} />
+          {actions}
+        </>
+      )}
+    </article>
+  )
+}
+
+function AssistantBody({ message }: { message: Message }) {
+  return (
+    <>
       {message.thinking ? (
         <ThinkingBlock
           text={message.thinking}
@@ -173,7 +203,6 @@ export function MessageView({
           ))}
         </div>
       ) : null}
-      {actions}
-    </article>
+    </>
   )
 }

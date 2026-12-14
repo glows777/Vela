@@ -55,7 +55,7 @@ import {
 } from './runtime-events.ts'
 import {
   lookupPersistedMessageMeta,
-  needsVisibleUserText,
+  needsCommitMetadata,
 } from './runtime-history.ts'
 import {
   buildDesktopSession,
@@ -74,7 +74,6 @@ import { createDesktopReveal } from './runtime-reveal.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
-  extractMessageText,
   observeSessionHistoryEvent,
 } from './runtime-session-history.ts'
 import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
@@ -313,8 +312,7 @@ export async function startHost(options?: {
               if (
                 info.channel === 'local' &&
                 event.type === 'message_committed' &&
-                event.message.role === 'user' &&
-                needsVisibleUserText(extractMessageText(event.message.content))
+                needsCommitMetadata(event)
               ) {
                 try {
                   persistedMeta = await lookupPersistedMessageMeta(
@@ -347,11 +345,9 @@ export async function startHost(options?: {
                 retryTimersBySession,
                 persistedMeta,
                 isDisposed: () => disposed,
-                ...(event.type === 'message_committed' &&
-                info.channel === 'lark'
+                ...(event.type === 'message_committed'
                   ? {
-                      // The boundary captured at live ingress for this commit event; the Lark
-                      // reducer drops late fragments at or below it.
+                      // Use the ingress cursor so later steps keep their own deltas.
                       commitDeltaSeq: dispatcher.commitBoundary(
                         event.sessionId,
                         event.seq,

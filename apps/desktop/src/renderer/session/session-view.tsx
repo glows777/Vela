@@ -404,7 +404,7 @@ export function SessionView({
               key={message.id}
               message={message}
               group={lark}
-              actions={branching.row(message.id)}
+              actionsForPart={branching.row}
             />
           ))
         )}

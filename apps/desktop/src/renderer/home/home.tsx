@@ -8,7 +8,10 @@ import { ComposerControls } from '../components/composer-controls.tsx'
 import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
-import { useEngineDraft } from '../components/use-engine-draft.ts'
+import {
+  standaloneEngineSetup,
+  useEngineDraft,
+} from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   countWord,
@@ -186,6 +189,11 @@ export function Home({
         thinkingLevel: pref?.defaultThinkingLevel,
       }
   const draft = useEngineDraft(activePick, defaults)
+  const setup = standaloneEngineSetup(
+    !project && snapshot.settings?.setup.required,
+    draft.value,
+    modelTriggerRef,
+  )
   if (!snapshot.ready)
     return (
       <div className={styles.page} aria-busy="true">
@@ -224,7 +232,7 @@ export function Home({
                 hint={
                   project?.channel === 'lark'
                     ? larkStartHint(projectName(project))
-                    : undefined
+                    : setup?.hint
                 }
                 slashCommands={slashCommands}
                 onSlashCommand={(rawText) =>
@@ -257,8 +265,9 @@ export function Home({
                     thinkingTriggerRef={thinkingTriggerRef}
                   />
                 )}
-                onSend={(text, attachments) =>
-                  startSession(
+                onSend={(text, attachments) => {
+                  if (setup) return setup.choose()
+                  return startSession(
                     project ??
                       (pickedWorkspaceCwd
                         ? { workspaceCwd: pickedWorkspaceCwd }
@@ -275,7 +284,7 @@ export function Home({
                       ...draft.choice,
                     },
                   )
-                }
+                }}
               >
                 <Select
                   compact

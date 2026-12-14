@@ -29,7 +29,7 @@
   padding: 6px;
   border-radius: 6px;
 }
-.row[data-highlighted="true"] {
+.history [data-message-id][data-highlighted="true"] {
   outline: 2px solid var(--vela-ink);
   outline-offset: -2px;
   background: var(--vela-paper);

@@ -1,5 +1,9 @@
 import type { Message, Project, Session } from '../shared/bridge.ts'
 import { hasSessionDraft } from './session/branch-drafts.ts'
+import {
+  type DisplayMessage,
+  groupNativeReplies,
+} from './session/native-replies.ts'
 import type { Snapshot } from './store-state.ts'
 
 export const stateWord = {
@@ -145,9 +149,11 @@ export function projectSessions(
 export function visibleMessages(
   snapshot: Snapshot,
   sessionId: string,
-): Message[] {
-  return (snapshot.messages[sessionId] ?? []).filter(
-    (message) => !snapshot.hidden[message.id],
+): DisplayMessage[] {
+  return groupNativeReplies(
+    (snapshot.messages[sessionId] ?? []).filter(
+      (message) => !snapshot.hidden[message.id],
+    ),
   )
 }
 
@@ -229,6 +235,7 @@ export const QUICK_PICK = '__quick__'
 
 /** The Home picker defaults to Quick chat or the most recently active project. */
 export function defaultHomePick(snapshot: Snapshot): string {
+  if (snapshot.settings?.setup.required) return QUICK_PICK
   const latest = Object.values(snapshot.sessions)
     .filter((session) => !session.archived)
     .sort(newestFirst)[0]

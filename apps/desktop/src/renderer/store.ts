@@ -145,6 +145,7 @@ function replaceMessages(
         snapshot.messages[sessionId] ?? [],
         incoming,
         liveSinceReadStart,
+        snapshot.sessions[sessionId]?.engine?.driver,
       ),
     },
   })

@@ -27,6 +27,7 @@ import type {
   WorkspacePreference,
 } from './owner-bridge.ts'
 import type { BranchBridge, BranchRequest } from './session-branching.ts'
+import type { StreamEvent } from './stream-event.ts'
 import type { TerminalAction, TerminalStatus } from './terminal.ts'
 import type { UpdateBridge } from './update.ts'
 import type { SessionDiff, SessionDiffOptions } from './worktree.ts'
@@ -139,6 +140,7 @@ export type Message = {
   clientMessageId?: string
   /** Every persisted client token merged into this user message, in input order. */
   clientMessageIds?: string[]
+  nativePart?: { runId: string; final: boolean; messageIds?: string[] }
   /** Persisted reasoning summary for assistant turns when recorded. */
   thinking?: string
   /** Persisted tool invocations rendered as collapsible rows. */
@@ -234,7 +236,7 @@ export type SettingsState = {
   folder: string
   /** The files a model choice writes. */
   files: { config: string; auth: string }
-  /** Nothing can answer before a model and its credential are saved. */
+  /** Whether the built-in Vela engine needs model setup. */
   setup: {
     required: boolean
     reason?: 'no-model' | 'missing-credential' | 'unknown-model'
@@ -337,78 +339,7 @@ type ChannelEventPayload =
       sessionId?: string
     }
 
-export type StreamEvent =
-  | { type: 'run_started'; sessionId: string; runId: string; reset?: boolean }
-  /**
-   * The host finished replaying a running run's buffered deltas when a window attached mid-run.
-   * Everything after it is live. The reducer uses it to drop replayed text the session has already
-   * committed, which text alone cannot distinguish from a fresh step that repeats those words.
-   */
-  | { type: 'replay_end'; sessionId: string; runId: string }
-  | {
-      type: 'text_delta'
-      sessionId: string
-      runId: string
-      delta: string
-      /** Per-session stream cursor of this frame. */
-      seq?: number
-      /** Available when this step committed while the frame was queued. */
-      sourceMessageId?: string
-    }
-  | {
-      type: 'thinking_delta'
-      sessionId: string
-      runId: string
-      delta: string
-      seq?: number
-      sourceMessageId?: string
-    }
-  | {
-      type: 'tool_started'
-      sessionId: string
-      runId: string
-      toolCallId: string
-      toolName: string
-      input?: unknown
-    }
-  | {
-      type: 'tool_output_delta'
-      sessionId: string
-      runId?: string
-      toolCallId?: string
-      toolName?: string
-      delta: string
-      replace?: boolean
-      seq?: number
-    }
-  | {
-      type: 'tool_finished'
-      sessionId: string
-      runId: string
-      toolCallId: string
-      toolName: string
-      isError: boolean
-      durationMs?: number
-      output?: string
-    }
-  | {
-      type: 'message_committed'
-      sessionId: string
-      runId: string
-      messageId: string
-      role: 'user' | 'assistant' | 'tool' | 'system' | null
-      /**
-       * Highest per-session delta cursor this commit covers, when the host could derive it.
-       * Text/thinking/tool frames at or below it arrived after the commit and are replays.
-       */
-      deltaSeq?: number
-    }
-  | {
-      type: 'run_finished'
-      sessionId: string
-      runId: string
-      suspended?: boolean
-    }
+export type { StreamEvent } from './stream-event.ts'
 
 export type Event =
   | {

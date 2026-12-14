@@ -99,7 +99,10 @@ function emptyStream(
  * A live turn whose step has committed: its words and reasoning are the message now, and the tools
  * that are still running stay until they finish.
  */
-function clearCommittedStep(cur: LiveStreamState): LiveStreamState {
+function clearCommittedStep(
+  cur: LiveStreamState,
+  committed?: MessageToolCall[],
+): LiveStreamState {
   return {
     ...cur,
     text: '',
@@ -107,7 +110,11 @@ function clearCommittedStep(cur: LiveStreamState): LiveStreamState {
     thinkingActive: false,
     textStepCommitted: false,
     thinkingStepCommitted: false,
-    tools: cur.tools.filter((tool) => tool.status === 'running'),
+    tools: cur.tools.filter(
+      (tool) =>
+        tool.status === 'running' &&
+        !committed?.some((call) => call.id === tool.id),
+    ),
   }
 }
 
@@ -129,7 +136,14 @@ export function commitLiveStep(
   const cur = streams[message.sessionId]
   if (cur?.channel !== 'local' || message.role !== 'assistant') return undefined
   if (runId && cur.runId && runId !== cur.runId) return undefined
-  return { ...streams, [message.sessionId]: clearCommittedStep(cur) }
+  if (cur.retiredCommits?.includes(message.id)) return undefined
+  return {
+    ...streams,
+    [message.sessionId]: {
+      ...clearCommittedStep(cur, message.tools),
+      retiredCommits: [...(cur.retiredCommits ?? []), message.id].slice(-20),
+    },
+  }
 }
 
 function recordFinishedRun(
@@ -212,19 +226,12 @@ export function applyStreamEvent(params: {
     Boolean(runId && finishedRuns[sessionId]?.includes(runId))
 
   if (event.type === 'run_started') {
-    if (!event.reset && isFinishedRun(event.runId)) {
+    if (isFinishedRun(event.runId)) {
       return { streams, messages, finishedRuns }
     }
     const existing = streams[sessionId]
     if (!event.reset && existing && existing.runId === event.runId) {
       return { streams, messages, finishedRuns }
-    }
-    let nextFinishedRuns = finishedRuns
-    if (event.reset && isFinishedRun(event.runId)) {
-      const remaining = (finishedRuns[sessionId] ?? []).filter(
-        (id) => id !== event.runId,
-      )
-      nextFinishedRuns = { ...finishedRuns, [sessionId]: remaining }
     }
     return {
       streams: {
@@ -232,7 +239,7 @@ export function applyStreamEvent(params: {
         [sessionId]: emptyStream(event.runId, streamChannel),
       },
       messages,
-      finishedRuns: nextFinishedRuns,
+      finishedRuns,
     }
   }
 
@@ -268,10 +275,14 @@ export function applyStreamEvent(params: {
   }
   const active = cur ?? emptyStream(event.runId ?? '', streamChannel)
   if (
-    (event.type === 'text_delta' || event.type === 'thinking_delta') &&
+    (event.type === 'text_delta' ||
+      event.type === 'thinking_delta' ||
+      event.type === 'reasoning_state') &&
     (event.sourceMessageId
       ? messages[sessionId]?.some(
-          (row) => row.sourceMessageId === event.sourceMessageId,
+          (row) =>
+            row.sourceMessageId === event.sourceMessageId ||
+            row.nativePart?.messageIds?.includes(event.sourceMessageId!),
         )
       : active.awaitingCommitId)
   ) {
@@ -279,6 +290,24 @@ export function applyStreamEvent(params: {
   }
 
   switch (event.type) {
+    case 'reasoning_state': {
+      // Activity alone cannot reopen a suspended turn. Resume and replay start the stream first.
+      if (
+        !cur ||
+        isCommitCovered(active, event.seq) ||
+        active.thinkingActive === event.active
+      ) {
+        return { streams, messages, finishedRuns }
+      }
+      return {
+        streams: {
+          ...streams,
+          [sessionId]: { ...active, thinkingActive: event.active },
+        },
+        messages,
+        finishedRuns,
+      }
+    }
     case 'thinking_delta': {
       if (isCommitCovered(active, event.seq)) {
         return { streams, messages, finishedRuns }
@@ -470,9 +499,21 @@ export function applyStreamEvent(params: {
     }
     case 'message_committed': {
       if (event.role === 'assistant' && cur) {
+        const deltaSeqCommitted =
+          event.deltaSeq === undefined
+            ? cur.deltaSeqCommitted
+            : Math.max(cur.deltaSeqCommitted ?? -1, event.deltaSeq)
         if (channel === 'local') {
           return {
-            streams: { ...streams, [sessionId]: clearCommittedStep(cur) },
+            streams: {
+              ...streams,
+              [sessionId]: {
+                ...(cur.retiredCommits?.includes(event.messageId)
+                  ? cur
+                  : clearCommittedStep(cur)),
+                deltaSeqCommitted,
+              },
+            },
             messages,
             finishedRuns,
           }
@@ -494,14 +535,7 @@ export function applyStreamEvent(params: {
           awaitingCommitId: handedOff ? undefined : cur.awaitingCommitId,
           textStepStart: cur.text.length,
           thinkingStepStart: cur.thinking.length,
-          ...(event.deltaSeq !== undefined
-            ? {
-                deltaSeqCommitted: Math.max(
-                  cur.deltaSeqCommitted ?? -1,
-                  event.deltaSeq,
-                ),
-              }
-            : {}),
+          deltaSeqCommitted,
         }
         // A row can be admitted before its commit frame (history first, commit second). Retire the
         // span in this publish so that order needs no later read to clear the preview.
@@ -510,7 +544,8 @@ export function applyStreamEvent(params: {
           messages[sessionId]?.some(
             (message) =>
               message.role === 'assistant' &&
-              message.sourceMessageId === event.messageId,
+              (message.sourceMessageId === event.messageId ||
+                message.nativePart?.messageIds?.includes(event.messageId)),
           )
         ) {
           next = retirePendingCommit(next, commit)
@@ -644,19 +679,28 @@ export function retireCommittedLarkSpans(
   const cur = streams[sessionId]
   if (cur?.channel !== 'lark') return streams
   const landed = new Set<string>()
+  const deliveredTools = new Set<string>()
   for (const message of messages) {
     if (message.role === 'assistant' && message.sourceMessageId) {
       landed.add(message.sourceMessageId)
+      if (message.nativePart?.runId === cur.runId) {
+        for (const id of message.nativePart.messageIds ?? []) landed.add(id)
+        for (const tool of message.tools ?? []) deliveredTools.add(tool.id)
+      }
     }
   }
   const pending = cur.pendingCommits ?? []
   let state = cur
+  if (deliveredTools.size && cur.tools.length) {
+    state = {
+      ...cur,
+      tools: cur.tools.filter((tool) => !deliveredTools.has(tool.id)),
+    }
+  }
   for (const commit of pending) {
     if (landed.has(commit.messageId)) state = retirePendingCommit(state, commit)
   }
-  // Group and topic pages are chronological. Later human rows can follow the current reply
-  // in the merged page. Only the last assistant can hand off, and behind the tail it must
-  // explicitly identify the active run.
+  // Only the last assistant can hand off. Behind the tail it must identify the active run.
   const tail = messages.at(-1)
   const assistant = messages.findLast((message) => message.role === 'assistant')
   if (

@@ -230,6 +230,19 @@ export function mapStreamDeltaEvent(
   sourceMessageId?: string,
 ): Event | undefined {
   switch (delta.type) {
+    case 'reasoning_state':
+      return {
+        type: 'stream',
+        channel,
+        value: {
+          type: delta.type,
+          sessionId: delta.sessionId,
+          runId: delta.runId,
+          active: delta.active,
+          seq: delta.seq,
+          ...(sourceMessageId ? { sourceMessageId } : {}),
+        },
+      }
     case 'text_delta':
       return {
         type: 'stream',

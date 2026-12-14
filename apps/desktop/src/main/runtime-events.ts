@@ -343,8 +343,11 @@ export function publishDesktopRuntimeEvent(params: {
               details?: { clientMessageIds?: unknown; dreamHumanText?: unknown }
             })
           : undefined
+      const details =
+        persistedMeta?.details ?? event.details ?? msgMeta?.details
       const rawPersistedIds =
         persistedMeta?.clientMessageIds ??
+        event.details?.clientMessageIds ??
         msgMeta?.clientMessageIds ??
         msgMeta?.details?.clientMessageIds
       const persistedIds = Array.isArray(rawPersistedIds)
@@ -352,7 +355,6 @@ export function publishDesktopRuntimeEvent(params: {
             (id): id is string => typeof id === 'string' && id.length > 0,
           )
         : []
-      const details = persistedMeta?.details ?? msgMeta?.details
       const visiblePreview = toDesktopMessage({
         id: event.messageId,
         sessionId: event.sessionId,

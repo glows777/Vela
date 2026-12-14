@@ -25,16 +25,18 @@ export async function verifyEnginePickerRefresh(
             available: catalog === 3,
             reason:
               catalog === 2
-                ? 'Check the pi interpreter.'
-                : 'Executable pi is unavailable. Configure drivers.pi.command or install pi.',
+                ? 'Cannot launch drivers.pi launcher. Check the interpreter in its shebang.'
+                : undefined,
           },
-          { id: 'codex', available: catalog !== 1 && catalog !== 4 },
           {
-            id: 'claude-code',
-            available: false,
+            id: 'codex',
+            available: ![1, 4, 8].includes(catalog),
             reason:
-              'Detected claude. Install @agentclientprotocol/claude-agent-acp.',
+              catalog === 8
+                ? 'Check the configured drivers.codex launcher. Its executable was not found.'
+                : undefined,
           },
+          { id: 'claude-code', available: false },
         ]
       },
       driverModels: async (driver, _session, refresh) => {
@@ -70,7 +72,12 @@ export async function verifyEnginePickerRefresh(
   await page.keyboard.press('Escape')
   await picker.waitFor({ state: 'hidden' })
   await trigger.click()
-  await picker.getByText('Check the pi interpreter.').waitFor()
+  await picker
+    .getByText(
+      'Cannot launch drivers.pi launcher. Check the interpreter in its shebang.',
+      { exact: true },
+    )
+    .waitFor()
   expect(await picker.getByRole('radio').count()).toBe(2)
   await picker.getByText('Codex', { exact: true }).click()
   await picker.getByText(/Authentication required/).waitFor()
@@ -86,7 +93,13 @@ export async function verifyEnginePickerRefresh(
   await picker.waitFor({ state: 'hidden' })
   expect(await trigger.textContent()).toContain('Codex · native')
   await trigger.click()
-  await picker.getByText(/Codex is unavailable/).waitFor()
+  await picker
+    .getByText(
+      'Codex is unavailable on the daemon host. Check its installation or choose another engine.',
+      { exact: true },
+    )
+    .waitFor()
+  expect(await codex.isDisabled()).toBe(true)
   expect(await codex.isChecked()).toBe(true)
   expect(await apply.isDisabled()).toBe(true)
   await retry.click()
@@ -102,6 +115,19 @@ export async function verifyEnginePickerRefresh(
     await page.keyboard.press('Escape')
     await picker.waitFor({ state: 'hidden' })
   }
+  await trigger.click()
+  await picker
+    .getByText(
+      'Check the configured drivers.codex launcher. Its executable was not found.',
+      { exact: true },
+    )
+    .waitFor()
+  expect(await codex.isChecked()).toBe(true)
+  expect(await codex.isDisabled()).toBe(true)
+  expect(await apply.isDisabled()).toBe(true)
+  expect(await retry.isEnabled()).toBe(true)
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'hidden' })
   expect(
     await page.evaluate(
       () =>

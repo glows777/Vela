@@ -7,6 +7,7 @@ import { errorMessage } from '../errors.ts'
 import { sendInSession } from '../store.ts'
 import { vela } from '../vela.ts'
 import styles from './message-search-session.module.css'
+import { groupNativeReplies } from './native-replies.ts'
 
 type SearchWindow = Awaited<ReturnType<DesktopBridge['openMessage']>>
 
@@ -72,19 +73,25 @@ export function MessageSearchSession({
         aria-label="Session messages"
         aria-busy={!page && !error}
       >
-        {page?.messages.map((message) => (
-          <div
-            key={message.id}
-            ref={message.id === target.messageId ? anchor : undefined}
-            data-message-id={message.id}
-            className={styles.row}
-          >
-            <MessageView
-              message={message}
-              group={session?.channel === 'lark'}
-            />
-          </div>
-        ))}
+        {page &&
+          groupNativeReplies(page.messages).map((message) => (
+            <div
+              key={message.id}
+              ref={
+                !message.parts && message.id === target.messageId
+                  ? anchor
+                  : undefined
+              }
+              data-message-id={message.parts ? undefined : message.id}
+              className={styles.row}
+            >
+              <MessageView
+                message={message}
+                partAnchor={{ id: target.messageId, ref: anchor }}
+                group={session?.channel === 'lark'}
+              />
+            </div>
+          ))}
       </section>
       {session && (
         <div className={styles.dock}>

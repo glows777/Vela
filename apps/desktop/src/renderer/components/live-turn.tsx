@@ -26,7 +26,12 @@ export function LiveStreamTurn({
     stream.thinkingActive ||
     stream.text.trim() !== '' ||
     stream.tools.length > 0
-  if (!hasContent) return null
+  if (!hasContent)
+    return (
+      <span className={styles.liveTag} role="status">
+        Waiting for response…
+      </span>
+    )
 
   return (
     <article
@@ -38,13 +43,17 @@ export function LiveStreamTurn({
         <span className={styles.sender}>Vela</span>
         {group ? <span className={styles.liveTag}>Live</span> : null}
       </div>
-      {stream.thinking || stream.thinkingActive ? (
+      {stream.thinking.trim() ? (
         <ThinkingBlock
           text={stream.thinking}
           active={stream.thinkingActive}
           sessionId={sessionId}
           blockId={LIVE_THINKING_BLOCK}
         />
+      ) : stream.thinkingActive ? (
+        <span className={styles.liveTag} role="status">
+          Thinking…
+        </span>
       ) : null}
       {stream.text ? (
         <div className={styles.text}>
