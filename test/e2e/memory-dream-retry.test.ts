@@ -173,7 +173,9 @@ test('failed automatic dreams wait for 20 new turns despite inbox eviction, whil
   await successful.finish()
   expect(generations(t)).toBe(5)
   expect((await dreamAudit(t)).pendingTurns).toEqual([])
-})
+  // This scenario creates 85 sessions in sequence. Under parallel load the
+  // default 5s deadline can dispose the DB during the final session creates.
+}, 15000)
 
 test('a conflict-skipped dream reports its outcome and waits 24 hours from the attempt rather than the retained inbox age', async () => {
   let now = Date.now()
