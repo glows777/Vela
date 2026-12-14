@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -24,6 +24,7 @@ import {
 import { openPi } from '../../packages/vela/src/driver/external/pi.ts'
 import { verifyPiFile } from '../../packages/vela/src/driver/external/pi-file.ts'
 import { piDialog } from '../../packages/vela/src/driver/external/questions.ts'
+import { startExternalProcess } from '../../packages/vela/src/driver/external/transport.ts'
 import { resolveRuntimeApproval } from '../../packages/vela/src/runtime/approvals.ts'
 import { RuntimeEventBus } from '../../packages/vela/src/runtime/event-bus.ts'
 import {
@@ -33,6 +34,7 @@ import {
 } from '../../packages/vela/src/runtime/external-question.ts'
 import { reconcileProjectDefaultsInDb } from '../../packages/vela/src/runtime/project-reconcile.ts'
 import { VelaRuntimeEngine } from '../../packages/vela/src/runtime/runtime.ts'
+import { messagesProvider, recordRequests } from '../support/loopback.ts'
 
 function writeDriverHarness(dir: string) {
   const script = join(dir, 'driver-harness.mjs')
@@ -147,17 +149,19 @@ test('verifyPiFile handles unflushed children strictly by expectedDir and parent
   }
 })
 
-test.if(Boolean(Bun.which('pi')))(
+const piBin = process.env.VELA_TEST_PI ?? Bun.which('pi')
+test.if(Boolean(piBin))(
   'real pi CLI fork before first user entry produces an unflushed path accepted by verifyPiFile and reopenable',
   async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vela-real-pi-'))
+    const provider = messagesProvider()
     try {
-      const piBin = Bun.which('pi')!
       const cwd = realpathSync(dir)
-      const env = {
-        ...process.env,
-        HOME: cwd,
-        PI_CODING_AGENT_DIR: join(cwd, '.pi'),
+      const launch = {
+        command: piBin!,
+        identity: 'test',
+        args: ['--mode', 'rpc', '--session-dir', cwd],
+        env: provider.configure('pi', cwd),
       }
       const parent = join(dir, 'parent.jsonl')
       const now = new Date().toISOString()
@@ -184,14 +188,10 @@ test.if(Boolean(Bun.which('pi')))(
           }),
         ].join('\n')}\n`,
       )
-      const child = spawn(
-        piBin,
-        ['--mode', 'rpc', '--session-dir', dir, '--session', parent],
-        { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
-      )
+      const child = startExternalProcess(launch, cwd, ['--session', parent])
       let childPath: string | undefined
       try {
-        const peer = await openPi(child, parent)
+        const peer = await openPi(child.child, parent)
         expect(await peer.forkMessages!()).toEqual(['u1'])
         const forked = await peer.branch!('u1', cwd)
         childPath = forked.file
@@ -202,22 +202,22 @@ test.if(Boolean(Bun.which('pi')))(
           expectedDir: dir,
         })
       } finally {
-        child.kill()
-        await new Promise((resolve) => child.once('close', resolve))
+        await child.close()
       }
-      const reopen = spawn(
-        piBin,
-        ['--mode', 'rpc', '--session-dir', dir, '--session', childPath!],
-        { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
-      )
+      const reopen = startExternalProcess(launch, cwd, [
+        '--session',
+        childPath!,
+      ])
       try {
-        const reopened = await openPi(reopen, childPath!)
+        const reopened = await openPi(reopen.child, childPath!)
         expect(reopened.id).toBe(childPath!)
       } finally {
-        reopen.kill()
-        await new Promise((resolve) => reopen.once('close', resolve))
+        await reopen.close()
       }
+      expect(provider.requests).toHaveLength(0)
+      recordRequests('pi-fork', provider.requests.length)
     } finally {
+      await provider.close()
       rmSync(dir, { recursive: true, force: true })
     }
   },

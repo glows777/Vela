@@ -1,6 +1,5 @@
 // Opt in with an owner-provided local image containing node, bash, rg and fd. Never pulls.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { createHash } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer, globalAgent } from 'node:https'
 import { join } from 'node:path'
@@ -26,6 +25,13 @@ import { prepareDocker } from '../../packages/vela/src/runtime/docker/lifecycle.
 import { WorktreeManager } from '../../packages/vela/src/runtime/worktrees/manager.ts'
 import { buildDockerGuest } from '../../scripts/build-docker-guest.ts'
 import { checkDockerOperations } from '../support/docker-conformance.ts'
+import {
+  dockerOwner,
+  lookupDocker as lookup,
+  releaseDocker,
+  reserveProxy,
+  trackDocker,
+} from '../support/docker-owner.ts'
 
 const image = process.env.VELA_TEST_DOCKER_IMAGE
 const volumeImage = process.env.VELA_TEST_DOCKER_VOLUME_IMAGE
@@ -36,26 +42,15 @@ describe.skipIf(!image)('prepared Docker image', () => {
   const owners = new Set<string>()
   const adapters: ExecutionEnv[] = []
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     dir = tempDir('vela-image-')
     await buildDockerGuest(dir.path)
   })
   function owner(name: string) {
-    return createHash('sha256')
-      .update(JSON.stringify([dir.path, name]))
-      .digest('hex')
-  }
-  function lookup(key: string) {
-    return docker([
-      'ps',
-      '-aq',
-      '--no-trunc',
-      '--filter',
-      `label=org.vela.environment=${key}`,
-    ])
+    return dockerOwner(dir.path, name)
   }
   function lifecycleConfig(name: string) {
-    owners.add(owner(name))
+    owners.add(trackDocker(dir.path, name))
     return {
       dataDir: dir.path,
       name,
@@ -76,14 +71,13 @@ describe.skipIf(!image)('prepared Docker image', () => {
     adapters.push(env)
     return env
   }
-  afterAll(async () => {
+  afterEach(async () => {
     try {
-      await Promise.all(adapters.map((env) => env.cleanup()))
+      await Promise.all(adapters.splice(0).map((env) => env.cleanup()))
     } finally {
-      for (const key of owners) {
-        const id = await lookup(key)
-        if (/^[a-f0-9]{64}$/.test(id)) await docker(['rm', '-fv', id])
-      }
+      const keys = [...owners]
+      owners.clear()
+      for (const key of keys) await releaseDocker(key)
       dir.cleanup()
     }
   }, 240000)
@@ -525,6 +519,7 @@ describe.skipIf(!image)('prepared Docker image', () => {
         expect(output).toBe('synthetic HTTPS response')
       }
       try {
+        reserveProxy(dir.path, name, image!)
         const env = await openDockerEnvironment(options)
         let id: string
         let source: string
@@ -591,6 +586,7 @@ describe.skipIf(!image)('prepared Docker image', () => {
       const id = await lookup(owner(name))
       expect(id).toMatch(/^[a-f0-9]{64}$/)
       await docker(['stop', '--timeout', '1', id])
+      reserveProxy(dir.path, name, image!)
       await expect(
         openDockerEnvironment({
           ...config(name),

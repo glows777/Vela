@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { createHash } from 'node:crypto'
 import {
   mkdirSync,
   mkdtempSync,
@@ -21,10 +20,15 @@ import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { createLocalExecutionEnv } from '../../packages/vela/src/driver/execution/local.ts'
 import { BackgroundJobManager } from '../../packages/vela/src/runtime/background-jobs.ts'
-import { createDockerRunner } from '../../packages/vela/src/runtime/docker/container.ts'
 import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
 import { envInstanceId } from '../../packages/vela/src/shared/execution.ts'
 import { buildDockerGuest } from '../../scripts/build-docker-guest.ts'
+import {
+  dockerOwner,
+  lookupDocker,
+  releaseDocker,
+  trackDocker,
+} from '../support/docker-owner.ts'
 
 async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
   const realDocker = mode === 'docker'
@@ -52,21 +56,10 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
     | undefined
   let removingOther: typeof inspecting
   const inspectAdmission = mode === 'daemon'
-  const docker = createDockerRunner()
+  if (realDocker) for (const name of names) trackDocker(agentDir, name)
   async function instance(name: string) {
     if (!realDocker) return ids.get(name)
-    const label = createHash('sha256')
-      .update(JSON.stringify([agentDir, name]))
-      .digest('hex')
-    return (
-      (await docker([
-        'ps',
-        '-aq',
-        '--no-trunc',
-        '--filter',
-        `label=org.vela.environment=${label}`,
-      ])) || undefined
-    )
+    return (await lookupDocker(dockerOwner(agentDir, name))) || undefined
   }
   const close: (() => void | Promise<void>)[] = []
   try {
@@ -420,12 +413,9 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
     try {
       for (const fn of close.reverse()) await fn()
     } finally {
-      if (realDocker) {
-        for (const name of names) {
-          const id = await instance(name)
-          if (id && /^[a-f0-9]{64}$/.test(id)) await docker(['rm', '-fv', id])
-        }
-      }
+      if (realDocker)
+        for (const name of names)
+          await releaseDocker(dockerOwner(agentDir, name))
       rmSync(agentDir, { recursive: true, force: true })
     }
   }

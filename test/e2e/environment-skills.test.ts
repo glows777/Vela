@@ -9,10 +9,9 @@ import {
   EnvironmentRegistry,
   type ExecutionEnv,
 } from '../../packages/vela/src/index.ts'
-import { createDockerRunner } from '../../packages/vela/src/runtime/docker/container.ts'
 import { createEnvironmentRegistryForTest } from '../../packages/vela/src/runtime/environments.ts'
-
 import { buildDockerGuest } from '../../scripts/build-docker-guest.ts'
+import { releaseDocker, trackDocker } from '../support/docker-owner.ts'
 
 const image = process.env.VELA_TEST_DOCKER_IMAGE
 const skill = (name: string, description: string) =>
@@ -91,6 +90,8 @@ for (const backend of ['fixture', 'Docker'] as const) {
         skills: ['shared', 'review'],
       }
       if (backend === 'Docker') await buildDockerGuest(dir.path)
+      const owner =
+        backend === 'Docker' ? trackDocker(dataDir, 'dev') : undefined
       const options = {
         guestPath: join(dir.path, 'guest.cjs'),
         dataDir,
@@ -276,20 +277,7 @@ for (const backend of ['fixture', 'Docker'] as const) {
         } else expect(mounted.has('/vela/skills/review/SKILL.md')).toBe(false)
       } finally {
         await rt.dispose()
-        if (backend === 'Docker') {
-          const owner = createHash('sha256')
-            .update(JSON.stringify([dataDir, 'dev']))
-            .digest('hex')
-          const docker = createDockerRunner(options.dockerHost)
-          const id = await docker([
-            'ps',
-            '-aq',
-            '--no-trunc',
-            '--filter',
-            `label=org.vela.environment=${owner}`,
-          ])
-          if (/^[a-f0-9]{64}$/.test(id)) await docker(['rm', '-fv', id])
-        }
+        if (owner) await releaseDocker(owner)
         dir.cleanup()
       }
     },

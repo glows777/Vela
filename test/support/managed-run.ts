@@ -22,6 +22,7 @@ import {
   probeReachableDaemon,
   readPidRecord,
 } from '../../packages/vela/src/daemon/probe.ts'
+import { recoverDocker } from './docker-owner.ts'
 import { recoverDaemon } from './recover-daemon.ts'
 
 export function createRun() {
@@ -467,6 +468,7 @@ export async function finishRun(
   let legacy = 0
   try {
     legacy = await releaseLegacy(root, worker)
+    legacy += await recoverDocker(root)
     if (stat(tmp)) releaseDesktop(tmp, runId)
   } catch (error) {
     report(JSON.stringify({ root, reclaimed: false, error: String(error) }))

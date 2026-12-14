@@ -2,6 +2,10 @@ import { afterEach, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  clientEnv,
+  recordRequests,
+} from '../../../../../../test/support/loopback.ts'
+import {
   openCodex,
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
@@ -11,10 +15,36 @@ import { closeHarnesses, harness, input } from './harness.ts'
 afterEach(closeHarnesses)
 
 const binary = process.env.VELA_TEST_CODEX
+
+function installed() {
+  const h = harness(binary)
+  Object.assign(h.launch.env, clientEnv(h.options.cwd))
+  return h
+}
+
+function probeProvider(name: string) {
+  let requests = 0
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      if (req.method === 'POST') requests++
+      return Response.json({ data: [] })
+    },
+  })
+  return {
+    url: `http://127.0.0.1:${server.port}/v1`,
+    [Symbol.dispose]() {
+      server.stop(true)
+      expect(requests).toBe(0)
+      recordRequests(name, requests)
+    },
+  }
+}
 test.skipIf(!binary)(
   'installed App Server probes without inference, persists, forks at an earlier turn and resumes cold',
   async () => {
-    const { options, target, home, close, closeLast, launch } = harness(binary)
+    const { options, target, home, close, closeLast, launch } = installed()
     const endpoint = await listenForRuntimeControl()
     const calls: string[] = []
     const questions: string[] = []
@@ -153,8 +183,9 @@ http_headers={Authorization="Bearer ${other.token}"}
 `,
       )
       expect((await probeCodex(options)).models.length).toBeGreaterThan(0)
-      expect(requests).toHaveLength(0)
       await close()
+      expect(requests).toHaveLength(0)
+      recordRequests('codex-discovery', requests.length)
       const peer = await openCodex({ ...options, control: parent })
       const first = await peer.prompt(input('first marker'), () => {})
       expect(first.replyText).toBe('reply 1')
@@ -230,6 +261,7 @@ http_headers={Authorization="Bearer ${other.token}"}
       expect(last.includes('other_tool')).toBe(true)
       await close()
       await warmSdkFork(options.cwd, launch.env, requests)
+      recordRequests('codex-turns', requests.length)
     } finally {
       release.resolve()
       provider.stop(true)
@@ -242,7 +274,8 @@ http_headers={Authorization="Bearer ${other.token}"}
 test.skipIf(!binary)(
   'installed Codex honors trusted workspace, approval policy, network and tmp restrictions and confirms mode changes',
   async () => {
-    const { options, home, close } = harness(binary)
+    const { options, home, close } = installed()
+    using provider = probeProvider('codex-policy')
     const config = `model_provider="mock"
 model="gpt-5.4"
 check_for_update_on_startup=false
@@ -252,7 +285,7 @@ approvals_reviewer="user"
 enabled=false
 [model_providers.mock]
 name="mock"
-base_url="http://127.0.0.1:1/v1"
+base_url="${provider.url}"
 wire_api="responses"
 [projects."${options.cwd}"]
 trust_level="trusted"
@@ -324,6 +357,7 @@ exclude_tmpdir_env_var=true
     await expect(restricted.set('mode', 'workspace-write')).rejects.toThrow(
       'exceeds',
     )
+    await close()
   },
   15000,
 )
@@ -331,16 +365,15 @@ exclude_tmpdir_env_var=true
 test.skipIf(!binary)(
   'installed native Codex probes and opens with no account or configuration',
   async () => {
-    const { options, launch, close } = harness(binary)
-    Object.assign(launch.env, {
-      HTTP_PROXY: 'http://127.0.0.1:1',
-      HTTPS_PROXY: 'http://127.0.0.1:1',
-    })
+    const { options, launch, close } = installed()
+    using provider = probeProvider('codex-native')
+    Object.assign(launch.env, { OPENAI_BASE_URL: provider.url })
     const catalog = await probeCodex(options)
     expect(catalog.models.length).toBeGreaterThan(0)
     await close()
     const peer = await openCodex(options)
     expect(peer.id).toBeTruthy()
+    await close()
   },
   15000,
 )
