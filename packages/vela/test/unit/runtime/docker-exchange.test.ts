@@ -34,7 +34,12 @@ for (const mode of [
       child.once('exit', (_, signal) => resolve(signal)),
     )
     const controller = new AbortController()
-    const stdinEnded = once(child.stdin, 'finish')
+    // Abort and timeout destroy stdin without finishing it. Do not leave an
+    // unobserved events.once rejection on that pipe when the guest is killed.
+    const stdinEnded =
+      mode === 'stop' || mode === 'premature EOF' || mode === 'cleanup'
+        ? once(child.stdin, 'finish')
+        : undefined
     jest.useFakeTimers()
     try {
       const result = env.exec(
@@ -49,7 +54,7 @@ for (const mode of [
       if (mode === 'abort') controller.abort()
       const cleanup = mode === 'cleanup' ? env.cleanup() : undefined
       // A reply or EOF is read asynchronously. Closing stdin signals that stop() armed its deadline.
-      if (mode === 'stop' || mode === 'premature EOF') await stdinEnded
+      if (stdinEnded) await stdinEnded
       // Cover both the host timeout and the following guest-stop grace period.
       jest.advanceTimersByTime(4000)
       await cleanup
@@ -60,7 +65,9 @@ for (const mode of [
       expect(await exited).toBe('SIGKILL')
     } finally {
       jest.useRealTimers()
-      child.kill('SIGKILL')
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL')
+      await exited
       await env.cleanup()
     }
   }, 5500)
