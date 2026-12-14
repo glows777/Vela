@@ -14,6 +14,12 @@ import {
 } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { saveTrust } from '../../packages/vela/src/db/trust.ts'
+import { setSessionChannel } from '../../packages/vela/src/driver/session/db-store.ts'
+import { createRuntime } from '../../packages/vela/src/runtime-sdk.ts'
+import {
+  createFauxModel,
+  fauxText,
+} from '../../packages/vela/src/testing/index.ts'
 import { responsesReply } from '../support/responses.ts'
 import { tempDir } from '../support/vela.ts'
 
@@ -961,40 +967,131 @@ test.concurrent('-p prints only the final answer to stdout and saves a new sessi
 })
 
 for (const defaultDriver of ['pi', 'gemini']) {
-  test.concurrent(`-p uses the owner default driver ${defaultDriver} at creation`, async () => {
-    const owner = tempDir('vela-cli-driver-')
-    dirs.push(owner)
-    await Bun.write(
-      join(owner.path, 'config.json'),
-      JSON.stringify({
-        defaultDriver,
-        drivers: {
-          pi: {
-            command: process.execPath,
-            args: [
-              join(ROOT, 'test/fixtures/driver-turns.mjs'),
-              'pi',
-              join(owner.path, 'launch.jsonl'),
-            ],
-          },
-        },
-      }),
-    )
-    const result = await cli(['-p', 'hello'], {
-      agentDir: owner.path,
-      model: 'mock',
-    })
-    if (defaultDriver === 'pi') {
-      expect(result.code).toBe(0)
-      expect(result.stdout).toContain('🌱')
-      expect(sessionFiles(owner.path)).toHaveLength(1)
-    } else {
-      expect(result.code).toBe(1)
-      expect(result.stderr).toMatch(/gemini.*cannot run turns.*vela/i)
-      expect(sessionFiles(owner.path)).toEqual([])
-    }
-  })
+  test.concurrent(
+    `-p and --fork use built-in Vela with owner default ${defaultDriver}`,
+    async () => {
+      const owner = tempDir('vela-cli-driver-')
+      dirs.push(owner)
+      await Bun.write(
+        join(owner.path, 'config.json'),
+        JSON.stringify({ defaultDriver }),
+      )
+      const options = {
+        agentDir: owner.path,
+        model: `faux:${scenario('hello')}`,
+      }
+      const first = await cli(['-p', 'hello'], options)
+      expect(first.code).toBe(0)
+      expect(first.stdout).toContain('faux replay')
+      const [source] = sessionFiles(owner.path)
+      const fork = await cli(['--fork', source!, '--mode', 'json', 'again'], {
+        ...options,
+        cwd: first.cwd,
+      })
+      expect(fork.code).toBe(0)
+      const child = JSON.parse(fork.stdout.split('\n')[0]!).id
+      expect(readSessionParent(owner.path, child)).toBe(source)
+      for (const id of [source!, child]) {
+        expect(
+          JSON.parse(readSavedSession(owner.path, id)).session,
+        ).toMatchObject({
+          driver: 'vela',
+          project_id: null,
+          kind: 'chat',
+        })
+      }
+      const temporary = await cli(['--no-session', '-p', 'hello'], options)
+      expect(temporary.stdout).toContain('faux replay')
+      expect(sessionFiles(owner.path)).toEqual([source, child])
+    },
+    3 * SPAWN_BUDGET_MS,
+  )
 }
+
+test.concurrent(
+  'cold CLI continues Desktop work and rejects incompatible IDs before mutation',
+  async () => {
+    const owner = tempDir('vela-cli-mixed-')
+    const workspace = tempDir('vela-workspace-')
+    dirs.push(owner, workspace)
+    const agentDir = owner.path
+    const cwd = workspace.path
+    const location = { environment: 'local', cwd }
+    const options = { agentDir, cwd, model: `faux:${scenario('hello')}` }
+    const rt = createRuntime({
+      agentDir,
+      defaultModel: createFauxModel({
+        responses: Array.from({ length: 4 }, () => fauxText('saved')),
+      }),
+    })
+    try {
+      await rt.ready()
+      for (const id of ['desktop', 'external', 'legacy', 'bound', 'blank']) {
+        await rt.sessions.create({
+          id,
+          location,
+          kind: id === 'desktop' ? 'work' : 'chat',
+        })
+        if (id !== 'blank') {
+          await rt.prompt(id, { text: id })
+          await rt.waitForIdle(id)
+        }
+      }
+      for (const id of ['bound', 'blank']) {
+        await rt.bindings.upsert({
+          channel: 'fixture',
+          externalId: id,
+          sessionId: id,
+          kind: 'direct',
+          enabled: false,
+        })
+      }
+      const project = await rt.projects.create({
+        name: 'Separate',
+        cwd,
+        hubSessionId: false,
+      })
+      await rt.sessions.create({
+        id: 'project',
+        projectId: project.id,
+        location,
+      })
+    } finally {
+      await rt.dispose()
+    }
+    const db = openDatabase({ path: join(agentDir, 'vela.db') })
+    try {
+      db.run("UPDATE sessions SET driver='pi' WHERE id='external'")
+      setSessionChannel(db, 'legacy', 'fixture')
+    } finally {
+      db.close()
+    }
+    const ids = sessionFiles(agentDir)
+    const continued = await cli(['-c', '--mode', 'json', 'continue'], options)
+    expect(continued.code).toBe(0)
+    expect(JSON.parse(continued.stdout.split('\n')[0]!)).toMatchObject({
+      type: 'session',
+      id: 'desktop',
+    })
+    for (const id of ['external', 'project', 'blank', 'bound', 'legacy']) {
+      const before = readSavedSession(agentDir, id)
+      for (const flag of ['--session', '--fork']) {
+        const result = await cli(
+          [flag, id, '--mode', 'json', '--thinking', 'low', 'wrong target'],
+          options,
+        )
+        expect(result.code).toBe(1)
+        expect(result.stderr).toContain(
+          `Session ${id} is unavailable in the CLI`,
+        )
+        expect(result.stdout).toBe('')
+      }
+      expect(readSavedSession(agentDir, id)).toEqual(before)
+    }
+    expect(sessionFiles(agentDir)).toEqual(ids)
+  },
+  11 * SPAWN_BUDGET_MS,
+)
 
 test.concurrent('-p executes tools from the scenario in the process working directory', async () => {
   const { stdout, code } = await cli(['-p', 'check notes.txt'], {

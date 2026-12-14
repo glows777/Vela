@@ -1,12 +1,13 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createCliSession } from '../../../packages/vela/src/cli/runtime-client.ts'
 import {
   createTestVela,
   fauxText,
   fauxToolCall,
 } from '../../../packages/vela/src/testing/core/index.ts'
 
-const [cwd, mode] = process.argv.slice(2) as [string, string]
+const [cwd, mode, target] = process.argv.slice(2) as [string, string, string?]
 const t = createTestVela({
   cwd,
   allowPendingResponses: true,
@@ -34,6 +35,8 @@ const t = createTestVela({
 const keepAlive = setInterval(() => {}, 1000)
 try {
   if (mode === 'start') {
+    // Seed before t.run() creates the default Project thread for SDK cases.
+    if (target === 'cli') await createCliSession(t.runtime, t.sessionId, cwd)
     void t.run('Run the commands once')
     while (!existsSync(join(cwd, 'bash.pid'))) await Bun.sleep(5)
     console.log('CRASH_READY')

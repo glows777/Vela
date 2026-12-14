@@ -5,6 +5,18 @@ import {
 } from '../../packages/vela/src/cli/interactive.ts'
 import type { VelaRuntime } from '../../packages/vela/src/runtime-sdk-types.ts'
 
+// Seed the CLI target before TestVela.ready() creates its default Project thread.
+export async function seedCliSession(t: {
+  runtime: VelaRuntime
+  cwd: string
+  sessionId: string
+}) {
+  await t.runtime.sessions.create({
+    id: t.sessionId,
+    location: { environment: 'local', cwd: t.cwd },
+  })
+}
+
 /** Fake implementation of pi-tui's Terminal interface: writes nothing and sends keys straight to the TUI. */
 class FakeTerminal implements Terminal {
   private onInput?: (data: string) => void

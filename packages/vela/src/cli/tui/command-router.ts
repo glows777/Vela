@@ -1,4 +1,5 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
+import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { ImageContent } from '../../driver/index.ts'
 import { PERMISSION_CHOICE_HINT } from '../../runtime/external-question.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
@@ -64,6 +65,20 @@ export async function submitInteractiveInput(
   if (!session) return
   host.editorAddHistory(text)
   host.editorSetText('')
+
+  // Plain prompts are checked at admission. Recheck commands, steers and
+  // attachments before they can act on a session changed by another client.
+  if (
+    !['/quit', '/exit', '/new', '/resume'].includes(text) &&
+    (text.startsWith('/') ||
+      text.startsWith('!') ||
+      session.isRunning ||
+      session.displayedQuestion ||
+      images?.length)
+  ) {
+    await cliSessions(host.runtime).check(session.id)
+    if (host.sessionAbortSignal?.aborted) return
+  }
 
   // Commands still work during a permission wait. An unknown command must not
   // fall through to the prompt path, even if another client closes the card.

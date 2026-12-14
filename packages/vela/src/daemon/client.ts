@@ -8,6 +8,7 @@ import type {
 } from '../runtime/index.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { cliRecoveryReaders, daemonInstances } from './cli-recovery.ts'
+import { cliSessionReaders } from './cli-sessions.ts'
 import { servicePaths } from './installation-launch.ts'
 import {
   type DaemonCommandOverride,
@@ -696,6 +697,11 @@ function createSocketRuntimeClient(
       socket.destroy()
     },
   }
+  cliSessionReaders.set(runtime, {
+    check: (id, allowMissing) => rpc('cli.checkSession', { id, allowMissing }),
+    list: (cwd) => rpc('cli.listSessions', { cwd }),
+    prompt: (id, input) => rpc('cli.prompt', { id, input }),
+  })
   cliRecoveryReaders.set(runtime, (sessionId, keys) =>
     rpc('cli.recovery', { sessionId, keys }),
   )
