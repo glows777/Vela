@@ -81,8 +81,12 @@ if [[ "$signing" == developer-id ]]; then
   xcrun stapler validate "$work/Vela.app"
 fi
 
-ln -s /Applications "$bundle/Applications"
-hdiutil create -volname Vela -srcfolder "$bundle" -format UDZO "$base.dmg"
+image="$work/image"
+mkdir "$image"
+mv "$work/Vela.app" "$image/"
+cp "$bundle/LICENSE" "$bundle/LICENSES.chromium.html" "$bundle/version" "$image/"
+ln -s /Applications "$image/Applications"
+hdiutil create -volname Vela -srcfolder "$image" -format UDZO "$base.dmg"
 if [[ "$signing" == developer-id ]]; then
   codesign --keychain "$keychain" --timestamp --sign 'Developer ID Application:' "$base.dmg"
   notarize "$base.dmg" "$base.dmg"
