@@ -58,13 +58,15 @@ app.whenReady().then(() => {
   page.setDefaultTimeout(5_000)
 }, 60_000)
 
+// Electron and Playwright must both finish closing before the profile is removed.
+// On a loaded macOS runner this can exceed Bun's five-second hook deadline.
 afterAll(async () => {
   try {
     await app?.close()
   } finally {
     if (scratch) await rm(scratch, { recursive: true, force: true })
   }
-})
+}, 15_000)
 
 async function openRenderer() {
   await page.goto(pathToFileURL(join(scratch, 'index.html')).href)

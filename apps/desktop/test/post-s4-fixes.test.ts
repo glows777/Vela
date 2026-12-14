@@ -74,7 +74,7 @@ test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @g
     )
     expect(readFileSync(join(out, 'agents', asset)).equals(expected)).toBe(true)
   }
-})
+}, 15_000)
 
 test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carries waitingRunId', async () => {
   const cwd = tempDir('vela-desktop-stop-wait-')

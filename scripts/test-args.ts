@@ -81,6 +81,16 @@ export async function testArgs(scope: string, args: string[]) {
   }
   const selected = files.length ? files : await defaults(scope)
   if (scope === 'all' || scope === 'desktop') flags.push('--parallel=4')
+  // Four workers can each start 20 concurrent CLI or daemon cases by default.
+  // Keep the full run within a single Bun process's usual total of 20 cases.
+  if (
+    scope === 'all' &&
+    !flags.some(
+      (flag) =>
+        flag === '--max-concurrency' || flag.startsWith('--max-concurrency='),
+    )
+  )
+    flags.push('--max-concurrency=5')
   if (scope === 'core' || scope === 'cli') flags.push('--isolate')
   const explicit = files.length > 0 || flags.includes('-t')
   return { selected, flags, explicit, reportOutput }
