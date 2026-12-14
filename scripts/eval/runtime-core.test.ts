@@ -191,7 +191,14 @@ test('C3 enables built-in web_fetch against the local fixture server', async () 
 })
 
 async function withoutHostTestReporters<T>(fn: () => Promise<T>): Promise<T> {
-  const keys = ['GITHUB_ACTIONS', 'CLAUDECODE', 'AGENT']
+  const keys = [
+    'GITHUB_ACTIONS',
+    'CLAUDECODE',
+    'AGENT',
+    'FORCE_COLOR',
+    'CLICOLOR',
+    'CLICOLOR_FORCE',
+  ]
   const saved = keys.map((key) => [key, process.env[key]] as const)
   for (const key of keys) delete process.env[key]
   try {

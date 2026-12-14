@@ -996,13 +996,16 @@ test('R2 #8,#18,#19 & zero legacy-channels import in Runtime eval path', async (
   expect(attG10.status).toBe('fail')
 
   // Runtime eval runner loads ZERO modules from src/legacy-channels/
+  const probeEnv = { ...process.env }
+  for (const key of ['FORCE_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE'])
+    delete probeEnv[key]
   const importProbe = execFileSync(
     'bun',
     [
       '-e',
       `await import(${JSON.stringify(join(repoRoot, 'scripts/eval/runtime-lark.ts'))}); console.log(Object.keys(require.cache).filter(p => p.includes('/src/legacy-channels/')).length);`,
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: probeEnv },
   ).trim()
   expect(importProbe).toBe('0')
 })

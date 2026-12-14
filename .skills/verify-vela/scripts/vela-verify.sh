@@ -10,7 +10,7 @@ CMD="${1:-}"; RUN="${2:-}"
 [[ "$RUN" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "run-id must be [A-Za-z0-9][A-Za-z0-9_-]*" >&2; exit 2; }
 shift 2
 
-STATE="/tmp/vela-verify/$RUN"                         # scratch: removed by cleanup
+STATE="${VELA_TEST_ROOT:-/tmp}/vela-verify/$RUN"       # scratch: removed by cleanup
 EVID="${VELA_EVIDENCE_ROOT:-/tmp/vela-evidence}/$RUN" # proof: survives cleanup
 T() { tmux -L "vela-verify-$RUN" "$@"; }             # private tmux server per run
 pane() { T capture-pane -p -t vela -S -; }           # screen + all scrollback
@@ -20,6 +20,7 @@ MODEL="${VERIFY_MODEL:-mock}"
 # Everything runs under env -i with this allowlist only: no API keys, LARK_* or the user's ~/.vela.
 ENV=(env -i "PATH=$PATH" "TERM=${TERM:-xterm-256color}" "LANG=${LANG:-C.UTF-8}"
   "HOME=$STATE/userhome" "VELA_DIR=$STATE/home" "VELA_OFFLINE=1" "VELA_MODEL=$MODEL" "VELA_VERIFY=1")
+if [[ -n "${VELA_TEST_ROOT:-}" ]]; then ENV+=("TMPDIR=$TMPDIR"); fi
 VELA=(bun "$REPO/packages/vela/src/cli/main.ts")
 
 # Fixture, created once per run (later run/launch calls keep edits and sessions)
@@ -79,7 +80,7 @@ case "$CMD" in
     echo "$code" > "$EVID/$name.exit"
     echo "exit=$code stdout=$EVID/$name.stdout"; exit "$code" ;;
   cleanup)  # kill this run's tmux server, keep session files as evidence, delete the scratch dir
-    T kill-server 2>/dev/null || true
+    if [[ -z "${VELA_TEST_ROOT:-}" ]]; then T kill-server 2>/dev/null || true; fi
     if [[ -d "$STATE/home" ]]; then
       mkdir -p "$EVID/vela-dir"; cp -r "$STATE/home/." "$EVID/vela-dir/"
     fi

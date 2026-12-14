@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import {
   appendFile,
   chmod,
@@ -23,6 +23,7 @@ import {
   type Locator,
   type Page,
 } from 'playwright'
+import { managedScript } from '../../../scripts/managed-script.ts'
 import tokens from '../design/tokens.json'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
 import { runQuitJourney } from './quit-journey.ts'
@@ -41,22 +42,17 @@ declare global {
   }
 }
 
+managedScript('verify')
 // The verification driver also makes SDK calls during cleanup.
 delete process.env.VELA_DAEMON_SOCKET
 const root = resolve(import.meta.dir, '..')
-const evidence =
-  process.env.VELA_DESKTOP_EVIDENCE ??
-  (await mkdtemp('/tmp/vela-desktop-evidence-'))
+const evidence = process.env.VELA_DESKTOP_EVIDENCE!
 const scratch = await realpath(
   await mkdtemp(resolve(tmpdir(), 'vela-desktop-')),
 )
 const home = resolve(scratch, 'home')
 const dataParent = scratch
 const data = await mkdtemp(resolve(dataParent, 'vela-data-'))
-/** First run and the Lark journeys each need a data directory of their own. */
-let firstRunData: string | undefined
-let larkData: string | undefined
-let larkOffData: string | undefined
 const profile = resolve(scratch, 'user-data')
 const project = resolve(scratch, 'project')
 const alpha = resolve(scratch, 'alpha')
@@ -2700,35 +2696,6 @@ async function firstWindow(context: import('playwright').BrowserContext) {
     await Bun.sleep(100)
   }
 }
-/**
- * Stops one of this run's scratch daemons for good. A daemon holding a run may refuse to drain,
- * and its directory is removed right after, so end it by pid rather than leaving it behind.
- */
-async function stopScratchDaemon(agentDir: string) {
-  // The daemon's command line names the directory this run created, which is what makes these
-  // pids ours to end — and it survives the socket and pid file a draining daemon has removed.
-  const listing = spawnSync('ps', ['-Aww', '-o', 'pid=,command='], {
-    encoding: 'utf8',
-  }).stdout
-  const pids = listing
-    .split('\n')
-    .filter((line) =>
-      line.trimEnd().endsWith(`daemon.mjs --agent-dir ${agentDir}`),
-    )
-    .map((line) => Number(line.trim().split(/\s+/)[0]))
-    .filter((pid) => Number.isFinite(pid))
-  await stopDaemon({ agentDir, timeoutMs: 5_000 }).catch(() => {})
-  for (const pid of pids) {
-    try {
-      process.kill(pid, 0)
-    } catch {
-      continue
-    }
-    try {
-      process.kill(pid, 'SIGKILL')
-    } catch {}
-  }
-}
 
 /**
  * How long a development app may take to end before this run escalates on its own process group.
@@ -3853,7 +3820,6 @@ async function firstRunJourney() {
   console.log('Desktop verification: starting journey 6')
   const provider = startVerifyProvider()
   const dir = await mkdtemp(resolve(dataParent, 'vela-first-run-'))
-  firstRunData = dir
   // A developer or CI with a provider key exported would close the gate this journey needs open.
   const third = await launchDev({
     VELA_DIR: dir,
@@ -4333,7 +4299,6 @@ const larkSays = async (control: { op: string; [key: string]: unknown }) => {
  */
 async function larkJourneys() {
   const dir = await mkdtemp(resolve(dataParent, 'vela-lark-'))
-  larkData = dir
   await Bun.write(
     resolve(dir, 'config.json'),
     JSON.stringify({
@@ -5489,7 +5454,6 @@ async function larkJourneys() {
  */
 async function larkOffJourney() {
   const dir = await mkdtemp(resolve(dataParent, 'vela-lark-off-'))
-  larkOffData = dir
   await Bun.write(
     resolve(dir, 'config.json'),
     JSON.stringify({
@@ -6162,6 +6126,7 @@ try {
       await runQuitJourney({ root, evidence, checks })
   }
   assert.deepEqual(errors, [], 'No renderer console, page, or resource errors')
+  assert.deepEqual(teardownIssues, [], 'Desktop teardown failed')
   await Bun.write(
     resolve(evidence, 'result.json'),
     JSON.stringify(
@@ -6179,7 +6144,8 @@ try {
     ),
   )
   console.log(checks.join('\n'))
-  console.log(`Evidence: ${evidence}`)
+  if (!evidence.startsWith(`${process.env.VELA_TEST_ROOT}/`))
+    console.log(`Evidence: ${evidence}`)
 } catch (error) {
   const forgeLog = await readFile(resolve(evidence, 'forge.log'), 'utf8').catch(
     () => '',
@@ -6198,13 +6164,11 @@ try {
   )
   throw error
 } finally {
-  await stopScratchDaemon(data)
-  if (firstRunData) await stopScratchDaemon(firstRunData)
-  if (larkData) await stopScratchDaemon(larkData)
-  if (larkOffData) await stopScratchDaemon(larkOffData)
-  await rm(data, { recursive: true, force: true })
-  if (firstRunData) await rm(firstRunData, { recursive: true, force: true })
-  if (larkData) await rm(larkData, { recursive: true, force: true })
-  if (larkOffData) await rm(larkOffData, { recursive: true, force: true })
-  await rm(scratch, { recursive: true, force: true })
+  // Leave failed stops and their identities intact for the supervisor's
+  // handshake and leak report, including launches that never opened a page.
+  const records = new Bun.Glob('**/daemon.{owner,pid,lock}').scanSync({
+    cwd: scratch,
+    dot: true,
+  })
+  if (records.next().done) await rm(scratch, { recursive: true })
 }

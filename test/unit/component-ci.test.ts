@@ -11,6 +11,26 @@ const workflows = await Promise.all(
   ),
 )
 
+test('every main push runs the full offline command and PRs select it by runner paths', async () => {
+  const workflow = parse(
+    await Bun.file(
+      new URL('../../.github/workflows/ci-offline.yml', import.meta.url),
+    ).text(),
+  )
+  expect(workflow.on.push).toEqual({ branches: ['main'] })
+  const selected = (path: string) =>
+    workflow.on.pull_request.paths.some((pattern: string) =>
+      new Bun.Glob(pattern).match(path),
+    )
+  expect(selected('scripts/test.ts')).toBe(true)
+  expect(selected('README.md')).toBe(false)
+  const job = workflow.jobs.offline
+  expect(job['runs-on']).toStartWith('macos-')
+  const run = job.steps.map((step: { run?: string }) => step.run).join('\n')
+  expect(run).toMatch(/\bbun run test$/m)
+  expect(run).toContain('-lt 180000')
+})
+
 test('PR and main push filters select the affected CI workflows and each can be run manually', () => {
   const all = ['CI Core', 'CI CLI', 'CI Desktop']
   const cases: [string, string[]][] = [
@@ -23,6 +43,12 @@ test('PR and main push filters select the affected CI workflows and each can be 
     ['CONTRIBUTING.md', ['CI Core']],
     ['.github/actions/verify-linux-desktop/action.yml', ['CI Desktop']],
     ['bun.lock', all],
+    ['bunfig.toml', all],
+    ['scripts/test.ts', all],
+    ['scripts/test-args.ts', all],
+    ['scripts/managed-script.ts', all],
+    ['test/unit/desktop-drafts.test.ts', ['CI Desktop']],
+    ['apps/desktop/test/macos-update.test.ts', ['CI Desktop']],
   ]
   for (const workflow of workflows)
     expect(workflow.on).toHaveProperty('workflow_dispatch')

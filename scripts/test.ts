@@ -1,53 +1,32 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  builtCheckout,
+  checkoutBuild,
+} from '../packages/vela/src/shared/environment.ts'
 import {
   createRun,
   finishRun,
   isolatedEnv,
 } from '../test/support/managed-run.ts'
 import { recoverRuns, registerRun } from '../test/support/run-registry.ts'
-import { componentTests } from './component-tests.ts'
+import { scripts } from './managed-script.ts'
+import { testArgs } from './test-args.ts'
 
-async function defaults(scope: string) {
-  if (scope === 'core' || scope === 'cli') return componentTests(scope)
-  if (scope === 'live') return ['test/live']
-  if (scope === 'e2e') return ['test/e2e']
-  const unit = [
-    ...new Bun.Glob('packages/*/test').scanSync({ onlyFiles: false }),
-    'test/unit',
-  ]
-  if (scope === 'unit') return unit
-  if (scope === 'all') return [...unit, 'test/e2e', 'scripts/eval']
-  throw Error(`Unknown test scope: ${scope}`)
-}
-
-const [scope, ...args] = process.argv.slice(2)
-const files: string[] = []
-const flags: string[] = []
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i]!
-  if (arg === '--') continue
-  if (
-    arg === '-t' ||
-    arg === '--test-name-pattern' ||
-    arg.startsWith('--test-name-pattern=')
-  ) {
-    const pattern = arg.includes('=')
-      ? arg.slice(arg.indexOf('=') + 1)
-      : args[++i]
-    if (!pattern?.trim())
-      throw Error('Expected a non-empty test name pattern after -t')
-    flags.push('-t', pattern)
-  } else if (arg.startsWith('-')) flags.push(arg)
-  else {
-    if (!arg.trim()) throw Error('Expected a non-empty test path')
-    files.push(arg)
-  }
-}
-const selected = files.length ? files : await defaults(scope!)
-if (scope === 'all') flags.push('--parallel=4')
-if (scope === 'core' || scope === 'cli') flags.push('--isolate')
+const [scope = 'all', ...args] = process.argv.slice(2)
+const repo = resolve(import.meta.dir, '..')
+const script = Object.hasOwn(scripts, scope)
+  ? scripts[scope as keyof typeof scripts]
+  : undefined
+const tests = script ? undefined : await testArgs(scope, args)
+const desktop =
+  scope === 'verify' ||
+  scope === 'quit' ||
+  scope === 'desktop' ||
+  tests?.selected.some((file) =>
+    resolve(file).startsWith(join(repo, 'apps/desktop/test')),
+  )
 await recoverRuns()
 const run = createRun()
 const registration = registerRun(run)
@@ -64,9 +43,12 @@ function interrupt(code: number) {
   interrupted = code
   if (!worker || worker.exitCode !== null) return
   worker.kill('SIGTERM')
-  escalation = setTimeout(() => {
-    if (worker && worker.exitCode === null) worker.kill('SIGKILL')
-  }, 1500)
+  escalation = setTimeout(
+    () => {
+      if (worker && worker.exitCode === null) worker.kill('SIGKILL')
+    },
+    desktop ? 12_000 : 1500,
+  )
 }
 process.on('SIGINT', () => interrupt(130))
 process.on('SIGTERM', () => interrupt(143))
@@ -76,7 +58,11 @@ try {
   mkdirSync(home)
   mkdirSync(agentDir)
   const env: NodeJS.ProcessEnv = isolatedEnv(root, runId, home, agentDir)
-  for (const key of [
+  function inherit(...keys: string[]) {
+    for (const key of keys)
+      if (process.env[key] !== undefined) env[key] = process.env[key]
+  }
+  inherit(
     'CI',
     'LANG',
     'LC_ALL',
@@ -86,93 +72,176 @@ try {
     'VELA_TEST_CODEX',
     'VELA_TEST_DOCKER_IMAGE',
     'VELA_TEST_DOCKER_VOLUME_IMAGE',
-  ])
-    if (process.env[key] !== undefined) env[key] = process.env[key]
+  )
   if (scope === 'live') {
-    env.VELA_LIVE = '1'
-    for (const key of [
-      'OPENAI_API_KEY',
-      'OPENAI_API_BASE_URL',
-      'OPENAI_API_MODEL_NAME',
-      'VELA_LARK_HOST_LIVE',
-      'VELA_LARK_TEST_CHAT_ID',
-      'LARK_APP_ID',
-      'LARK_APP_SECRET',
-    ])
-      if (process.env[key] !== undefined) env[key] = process.env[key]
+    if (process.env.VELA_LIVE === '1' || process.env.VELA_LIVE_TESTS === '1')
+      inherit(
+        'VELA_LIVE',
+        'VELA_LIVE_TESTS',
+        'OPENAI_API_KEY',
+        'OPENAI_API_BASE_URL',
+        'OPENAI_API_MODEL_NAME',
+      )
+    if (process.env.VELA_LARK_HOST_LIVE === '1')
+      inherit(
+        'VELA_LARK_HOST_LIVE',
+        'VELA_LARK_TEST_CHAT_ID',
+        'LARK_APP_ID',
+        'LARK_APP_SECRET',
+      )
+  }
+  if (
+    scope === 'eval' &&
+    args.includes('--max-cost-usd') &&
+    !args.includes('--help')
+  )
+    inherit(
+      'OPENAI_KEY',
+      'VELA_EVAL_TODO',
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'NO_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+      'no_proxy',
+    )
+  if (scope === 'journeys') {
+    inherit('VELA_EVIDENCE_ROOT')
+    env.VELA_EVIDENCE_ROOT ??= join(root, 'evidence')
+  }
+  if (desktop)
+    inherit(
+      'DISPLAY',
+      'WAYLAND_DISPLAY',
+      'XAUTHORITY',
+      'ELECTRON_OVERRIDE_DIST_PATH',
+    )
+  if (scope === 'verify' || scope === 'quit') {
+    inherit(
+      'GITHUB_ACTIONS',
+      'VELA_DESKTOP_CI_NO_SANDBOX',
+      'VELA_DESKTOP_EVIDENCE',
+      'VELA_DESKTOP_RELEASE',
+      'VELA_DESKTOP_VERIFY_BAD_CONFIG',
+      'VELA_DESKTOP_VERIFY_DISABLED',
+      'VELA_DESKTOP_VERIFY_STALE_MODEL',
+      'VELA_DESKTOP_VERIFY_BROKEN_AUTH',
+      'VELA_DESKTOP_VERIFY_BRANCHING',
+      'VELA_DESKTOP_VERIFY_MESSAGE_SEARCH',
+      'VELA_DESKTOP_VERIFY_LARK_DISCOVERY',
+      'VELA_DESKTOP_VERIFY_DISCOVERY_TIMEOUT',
+    )
+    env.VELA_DESKTOP_EVIDENCE ??= join(root, 'evidence')
+    mkdirSync(env.VELA_DESKTOP_EVIDENCE, { recursive: true })
   }
   env.VELA_TEST_PARENT = String(process.pid)
   env.NODE_DISABLE_COMPILE_CACHE = '1'
   const report = join(root, 'results.xml')
-  const explicit = files.length > 0 || flags.includes('-t')
-  if (explicit) flags.push('--reporter=junit', `--reporter-outfile=${report}`)
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      '--no-env-file',
-      'test',
-      `--preload=${fileURLToPath(import.meta.resolve('../test/support/worker.ts'))}`,
-      ...flags,
-      ...selected,
-    ],
-    {
+  if (tests?.explicit)
+    tests.flags.push('--reporter=junit', `--reporter-outfile=${report}`)
+  const commands: string[][] = []
+  if (desktop) {
+    // Desktop resolves the SDK through its built exports. A fresh checkout
+    // also needs the agent and Docker assets for the daemon bundle test.
+    if (
+      scope === 'desktop' ||
+      scope === 'verify' ||
+      !existsSync(join(repo, 'packages/vela/dist/index.js')) ||
+      builtCheckout(repo).revision !== checkoutBuild(repo).revision
+    )
+      commands.push([
+        process.execPath,
+        '--no-env-file',
+        join(repo, 'scripts/build.ts'),
+      ])
+    if (scope === 'desktop')
+      commands.push([process.execPath, 'run', 'check:static'])
+  }
+  commands.push(
+    tests
+      ? [
+          process.execPath,
+          '--no-env-file',
+          'test',
+          `--preload=${fileURLToPath(import.meta.resolve('../test/support/worker.ts'))}`,
+          ...tests.flags,
+          ...tests.selected,
+        ]
+      : [
+          process.execPath,
+          '--no-env-file',
+          '--no-orphans',
+          resolve(import.meta.dir, script!),
+          ...args,
+        ],
+  )
+  for (const command of commands) {
+    if (interrupted) break
+    const child = Bun.spawn(command, {
       env,
       detached: process.platform !== 'win32',
       stdin: 'inherit',
       stdout: 'inherit',
       stderr: 'inherit',
-    },
-  )
-  worker = child
-  workerPid = child.pid
-  try {
-    registration.started(child.pid)
-  } catch (error) {
-    child.kill('SIGKILL')
-    await child.exited
-    throw error
-  }
-  const code = await child.exited
-  testEnd = performance.now()
-  clearTimeout(escalation)
-  worker = undefined
-  if (process.platform !== 'win32') {
-    // The detached child led a new process group. Only act on that live
-    // group's remaining members immediately after reaping our own child.
+    })
+    worker = child
+    workerPid = child.pid
     try {
-      process.kill(-child.pid, 0)
-      process.exitCode = 1
-      console.error(
-        `[vela-test] leaked worker descendants in group ${child.pid}`,
-      )
-      process.kill(-child.pid, 'SIGTERM')
-      const until = Date.now() + 1000
-      while (Date.now() < until) {
-        await Bun.sleep(25)
-        process.kill(-child.pid, 0)
-      }
-      process.kill(-child.pid, 'SIGKILL')
-      const deadline = Date.now() + 1000
-      while (Date.now() < deadline) {
-        await Bun.sleep(25)
-        process.kill(-child.pid, 0)
-      }
+      registration.started(child.pid)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      child.kill('SIGKILL')
+      await child.exited
+      throw error
     }
+    const code = await child.exited
+    testEnd = performance.now()
+    clearTimeout(escalation)
+    worker = undefined
+    if (process.platform !== 'win32') {
+      // The detached child led a new process group. Only act on that live
+      // group's remaining members immediately after reaping our own child.
+      try {
+        process.kill(-child.pid, 0)
+        process.exitCode = 1
+        console.error(
+          `[vela-test] leaked worker descendants in group ${child.pid}`,
+        )
+        process.kill(-child.pid, 'SIGTERM')
+        const until = Date.now() + 1000
+        while (Date.now() < until) {
+          await Bun.sleep(25)
+          process.kill(-child.pid, 0)
+        }
+        process.kill(-child.pid, 'SIGKILL')
+        const deadline = Date.now() + 1000
+        while (Date.now() < deadline) {
+          await Bun.sleep(25)
+          process.kill(-child.pid, 0)
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+    }
+    // Keep the selection check private so an old IDE report cannot make an
+    // empty run pass. Publish this run's report even when a test failed.
+    if (tests?.explicit && tests.reportOutput && existsSync(report))
+      copyFileSync(report, tests.reportOutput)
+    if (code === 0 && tests?.explicit && command === commands.at(-1)) {
+      // Bun exits successfully without emitting JUnit for a file with no tests.
+      const suite = existsSync(report)
+        ? readFileSync(report, 'utf8').match(/<testsuites\b[^>]*>/)?.[0]
+        : undefined
+      const count = Number(suite?.match(/\btests="(\d+)"/)?.[1])
+      const skipped = Number(suite?.match(/\bskipped="(\d+)"/)?.[1])
+      if (!(count > skipped))
+        throw Error(`No runnable tests matched ${args.join(' ')}`)
+    }
+    process.exitCode =
+      interrupted || (child.signalCode ? 1 : code) || process.exitCode || 0
+    if (process.exitCode) break
   }
-  if (code === 0 && explicit) {
-    // Bun exits successfully without emitting JUnit for a file with no tests.
-    const suite = existsSync(report)
-      ? readFileSync(report, 'utf8').match(/<testsuites\b[^>]*>/)?.[0]
-      : undefined
-    const count = Number(suite?.match(/\btests="(\d+)"/)?.[1])
-    const skipped = Number(suite?.match(/\bskipped="(\d+)"/)?.[1])
-    if (!(count > skipped))
-      throw Error(`No runnable tests matched ${args.join(' ')}`)
-  }
-  process.exitCode =
-    interrupted || (child.signalCode ? 1 : code) || process.exitCode || 0
 } finally {
   const end = testEnd ?? performance.now()
   const leaks = await finishRun(run, undefined, workerPid)

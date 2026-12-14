@@ -1,0 +1,37 @@
+name: CI Full Offline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/ci-offline.yml'
+      - 'scripts/test*.ts'
+      - 'scripts/managed-script.ts'
+      - 'test/support/managed-run.ts'
+      - 'test/support/run-registry.ts'
+      - 'test/support/worker.ts'
+      - '**/bunfig.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: brew install ripgrep fd
+      - run: node apps/desktop/node_modules/electron/install.js
+      - run: bun run build
+      - name: Run all offline tests with four workers
+        run: |
+          start=$(bun -e 'console.log(Date.now())')
+          env -u CLAUDECODE -u NO_COLOR bun run test
+          elapsed=$(( $(bun -e 'console.log(Date.now())') - start ))
+          echo "Offline wall time = ${elapsed} ms"
+          test "$elapsed" -lt 180000

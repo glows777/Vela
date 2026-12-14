@@ -5,15 +5,14 @@
 //   bun run verify:journeys
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { managedScript } from '../../../scripts/managed-script.ts'
 
+managedScript('journeys')
 const HERE = import.meta.dir
 const REPO = join(HERE, '../../..')
 const HELPER = join(HERE, 'vela-verify.sh')
-const RUN = `verify-journeys-${Date.now()}`
-const EVIDENCE = join(
-  process.env.VELA_EVIDENCE_ROOT ?? '/tmp/vela-evidence',
-  RUN,
-)
+const RUN = `journeys-${process.pid}`
+const EVIDENCE = join(process.env.VELA_EVIDENCE_ROOT!, RUN)
 const SKIP = new Set([
   'github-setup-journey.ts',
   'verify-journeys.ts',
@@ -68,12 +67,14 @@ try {
     if (tail) console.error(tail)
   }
 } finally {
-  Bun.spawnSync(['bash', HELPER, 'cleanup', RUN], {
+  const cleanup = Bun.spawnSync(['bash', HELPER, 'cleanup', RUN], {
     cwd: REPO,
     stdout: 'ignore',
     stderr: 'inherit',
   })
-  console.log(`Evidence: ${EVIDENCE}`)
+  if (!cleanup.success) failures.push(`cleanup for ${RUN}`)
+  if (!EVIDENCE.startsWith(`${process.env.VELA_TEST_ROOT}/`))
+    console.log(`Evidence: ${EVIDENCE}`)
 }
 
 if (failures.length) {

@@ -7,12 +7,15 @@ Released macOS and Linux apps include the [terminal CLI](../../docs/cli.md#run-t
 Open Inspector (⌘I on macOS, Ctrl+I on Linux) and select **Changes** to review a local Git session. Managed worktrees also offer **Branch changes**, including commits since the merge base. Click a checkout badge to open Changes directly. In a project’s Threads drawer, the badge opens that thread in Full view alongside its diff.
 
 ```sh
-bun install
+bun install --frozen-lockfile
+node apps/desktop/node_modules/electron/install.js
 bun run desktop:dev
 bun run desktop:check
 bun run desktop:verify
 bun run desktop:package
 ```
+
+`bun run desktop:check` includes the draft tests and macOS update tests. `bun run desktop:verify` and `bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app` use private temporary profiles. Set `VELA_DESKTOP_EVIDENCE` to an absolute output directory to retain screenshots and results after cleanup.
 
 Development, `bun run desktop:preview` and double-clicking a locally packaged app all select [Vela Dev](../../docs/cli.md#development-and-verification). The release job sets `VELA_DESKTOP_RELEASE=1` for Forge packaging. Forge start ignores it. Development packages have a separate macOS bundle ID and cannot install a launcher over the released CLI.
 
@@ -69,6 +72,6 @@ After both packaged checks, the publisher signs the manifest covering all three 
 
 ### Offline checks
 
-Run `bun test apps/desktop/test/{update-feed,macos-update,desktop-update}.test.ts` from the repository root after `bun install --frozen-lockfile`. The fixtures use ephemeral keys and fake transports. On macOS they also check real ad-hoc signatures on disposable app bundles. They cannot verify system authorization, Keychain prompts, Apple notarization or remote publication. Dev and Test builds cannot use release updates.
+Run `bun run test ./apps/desktop/test/{update-feed,macos-update,desktop-update}.test.ts` from the repository root after `bun install --frozen-lockfile`. The fixtures use ephemeral keys and fake transports. On macOS they also check real ad-hoc signatures on disposable app bundles. They cannot verify system authorization, Keychain prompts, Apple notarization or remote publication. Dev and Test builds cannot use release updates.
 
 To verify a downloaded release from its tagged checkout, set `TAG` and the independently trusted `VELA_DESKTOP_UPDATE_PUBLIC_KEY`, then run `bun apps/desktop/scripts/update-feed.ts verify <directory>` with the manifest and all three assets in that directory.

@@ -196,12 +196,13 @@ export async function withTestResources<T>(
   if (!/^[a-zA-Z0-9_-]+$/.test(agentName))
     throw Error('Invalid test agent name')
   const runId = process.env.VELA_TEST_RUN_ID
-  // Direct bun test remains usable without a supervising parent.
-  const parent = runId ? join(process.env.VELA_TEST_ROOT!, 'cases') : tmpdir()
+  if (!runId || !process.env.VELA_TEST_ROOT)
+    throw Error('Run tests with bun run test <path>')
+  const parent = join(process.env.VELA_TEST_ROOT, 'cases')
   const dir = realpathSync(mkdtempSync(join(parent, 't-')))
   const agentDir = join(dir, agentName)
   mkdirSync(agentDir)
-  const env = isolatedEnv(dir, runId ?? crypto.randomUUID(), agentDir, agentDir)
+  const env = isolatedEnv(dir, runId, agentDir, agentDir)
   const record: RecordFile = {
     runId: env.VELA_TEST_RUN_ID,
     test,

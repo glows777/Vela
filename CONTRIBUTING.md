@@ -7,13 +7,22 @@ Bug reports, fixes, and focused features are welcome.
 Requires [Bun](https://bun.sh) 1.4+ and Node.js 22.18+:
 
 ```bash
-bun install
+bun install --frozen-lockfile
+node apps/desktop/node_modules/electron/install.js
 bun run test
 bun run typecheck
 bun run lint
 bun run quality
 bun run smoke:consumer
 ```
+
+Run repository tests from the checkout root with `bun run test`. This runs Core, CLI, Desktop and offline eval tests with four workers. Install Electron once before going offline. Desktop tests build the SDK when needed. Use `bun run test:core`, `test:cli`, `test:unit`, `test:e2e` or `desktop:check` for narrower checks. Each invocation gets a private home, daemon state and temporary directory. Cleanup failures fail the run.
+
+For a single test, run `bun run test --timeout 10000 ./test/unit/managed-run.test.ts -t 'closed SQLite'`. Open the repository root in VS Code and run the **Vela: Test current file** task. In another IDE, use the repository root as the working directory, executable `bun` and arguments `run test "${file}"`. Append `-t` and the test name pattern for a filtered run. Bun's built-in test action can invoke bare `bun test` directly. The preload stops it before the test module runs and prints the managed file command. Bun reads `bunfig.toml` from its working directory. Bare runs are guarded at the root, `packages/vela` and `apps/desktop`. From a nested test directory, use the root task because Bun does not search parent directories for this setting.
+
+`bun run verify:journeys` runs offline journeys. Set `VELA_EVIDENCE_ROOT` to an absolute output directory to keep the logs. `bun run smoke:consumer` installs the packed package in temporary Node and Bun projects and requires registry access.
+
+Only run external checks with explicit authorization. For `bun run test:live`, opt into model calls with `VELA_LIVE=1`, `OPENAI_API_KEY` and `OPENAI_API_MODEL_NAME` or into Lark with `VELA_LARK_HOST_LIVE=1`, `VELA_LARK_TEST_CHAT_ID`, `LARK_APP_ID` and `LARK_APP_SECRET`. For eval, supply `OPENAI_KEY` and an explicit estimate limit, for example `bun --no-env-file scripts/eval/run.ts --only C1 --runs 1 --max-cost-usd 1`. The runner checks estimated usage between attempts. Eval reports stay in `.vela-eval/`.
 
 If you change public exports, run `bun run api:update` and commit `packages/vela/api/public-api.txt`.
 
@@ -30,7 +39,7 @@ Add entries under `[Unreleased]` in each affected changelog. The npm release run
 
 ## Component CI
 
-In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests and pushes to `main` select workflows by changed paths. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
+In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests select checks by changed paths. Every push to `main` runs **CI Full Offline** on macOS with a strict 180-second wall-time limit. Runner changes also exercise that job on pull requests. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
 
 ## Conventions
 
