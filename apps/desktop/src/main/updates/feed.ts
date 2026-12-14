@@ -280,9 +280,12 @@ export function createDesktopFeed(publicKey: string, fetcher: typeof fetch) {
   return { checkDesktopFeed, verifyDesktopFeed }
 }
 
-export const { checkDesktopFeed, verifyDesktopFeed } = createDesktopFeed(
+export const pinnedKey =
   typeof __VELA_DESKTOP_UPDATE_PUBLIC_KEY__ === 'string'
     ? __VELA_DESKTOP_UPDATE_PUBLIC_KEY__
-    : '',
+    : ''
+
+export const { checkDesktopFeed, verifyDesktopFeed } = createDesktopFeed(
+  pinnedKey,
   fetch,
 )

@@ -13,9 +13,15 @@ Desktop checks its release channel at startup when online and caches the result 
 
 Save open editors before the switch. Vela checks again after the idle wait, before stopping any services. During the restart Vela temporarily saves session selection in a private file in Desktop user data. It encrypts unsent messages, attachment drafts and approval replies using the operating system’s secure storage. If that storage is unavailable, unlock it or save your drafts elsewhere and clear them before retrying. It removes that file after the new window connects. Update restarts skip the ordinary stop-on-quit preference. The service version can differ from bundled Core when another installation manages it.
 
-For the first upgrade from a version without this feature, install the signed macOS DMG or extract the Linux archive. Keep a dedicated, user-owned `Vela.app` or `Vela-linux-x64` in a writable folder. An app running off the mounted DMG, a renamed Linux directory or a system-managed installation may require manual replacement. Keep other files outside the application directory.
+For the first upgrade from a version without this feature, follow the [Mac instructions](#personal-mac-installation) or extract the Linux archive. Keep a dedicated, user-owned `Vela.app` or `Vela-linux-x64` in a writable folder. An app running off the mounted DMG, a renamed Linux directory or a system-managed installation may require manual replacement. Keep other files outside the application directory.
 
 If verification fails, check connectivity and use **Retry**. If the new window does not open, launch Vela manually and check About and `vela daemon status`. A successful file installation can still leave a service needing attention. An interrupted directory swap may leave the old application in a hidden `.vela-update-*/previous` beside its installation. Keep those files until you verify the active build and service. Follow the database recovery guidance below before considering an older build.
+
+### Personal Mac installation
+
+On Apple Silicon, install the first update-capable release manually, including when upgrading from 0.12.3. Use a trusted local release build with the expected Ed25519 public key, or [verify the downloaded release](https://github.com/glows777/Vela/blob/main/apps/desktop/README.md#offline-checks) with a key obtained independently before opening the DMG. Quit Vela and copy `Vela.app` into a writable Applications folder. Keep your existing data directory. The installed app pins the key for future updates.
+
+Personal builds use an ad-hoc signature to seal the app. It does not authenticate the publisher or provide Apple notarization. macOS may ask for approval or block opening the app. Keychain may request access again after an update to unlock saved drafts. Only approve requests for a build you trust. If you cannot verify its origin, stop and obtain a trusted copy. Leave quarantine and system security settings intact.
 
 ## Database backups and recovery
 

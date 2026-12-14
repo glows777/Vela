@@ -58,16 +58,17 @@ Protect `desktop-v*` tags and restrict the `desktop-release` environment to revi
 | --- | --- |
 | `VELA_DESKTOP_UPDATE_PUBLIC_KEY` | Repository variable, base64 Ed25519 SPKI DER, pinned by Vite at build time |
 | `VELA_DESKTOP_UPDATE_PRIVATE_KEY` | Signing step secret, matching base64 PKCS#8 DER |
-| `VELA_APPLE_TEAM_ID` | Repository variable, expected Developer ID team |
-| `VELA_MAC_CERTIFICATE`, `VELA_MAC_CERTIFICATE_PASSWORD` | macOS step secrets, base64 Developer ID Application PKCS#12 and its password |
-| `VELA_APPLE_API_KEY`, `VELA_APPLE_API_KEY_ID`, `VELA_APPLE_API_ISSUER` | macOS step secrets, base64 App Store Connect team key file (.p8), key ID and issuer UUID |
 
-Distribute the first trusted build manually through the DMG and Linux archive. Authenticate the initial Linux download with an independently obtained public key. A key change needs a trusted transition build or a fresh manual install. The feed cannot supply a new trust anchor.
+The macOS release step explicitly sets `VELA_DESKTOP_MAC_SIGNING=personal` alongside `VELA_DESKTOP_RELEASE=1` and the public key. From the repository root, `bash apps/desktop/scripts/package-macos.sh` uses the existing `TAG`, `RUNNER_TEMP` and empty `assets/` directory. Forge seals the release app ad hoc. Packaging verifies the app and its extracted update archive, then ad-hoc signs and verifies the DMG. This path needs no Apple credentials. For a trusted local first build, set the same three build inputs and run `bun run desktop:package`. Follow the [first installation instructions](../../docs/upgrading.md#personal-mac-installation).
 
-The macOS job signs with hardened runtime in a temporary keychain, checks the identity, notarizes and staples the app, and checks the extracted archive. It signs, notarizes and staples the DMG separately. After both packaged checks, the publisher signs all three downloads and verifies the draft by downloading them again before publication. Retry a failed draft using the same tag. A published retry verifies the existing bytes without replacing them. Investigate any published mismatch and issue a new version.
+The installed updater checks the Apple Silicon executable, sealed release ID, version, build policy and pinned key on both apps. The bundled CLI uses the same updater and GUI confirmation. Changing the key or signing policy requires another trusted manual install. Authenticate the initial Linux download with an independently obtained public key.
+
+Omitting the signing policy or selecting `developer-id` requires the strict release path. Supply `VELA_APPLE_TEAM_ID`, the base64 Developer ID Application PKCS#12 `VELA_MAC_CERTIFICATE`, `VELA_MAC_CERTIFICATE_PASSWORD`, the base64 App Store Connect .p8 `VELA_APPLE_API_KEY`, `VELA_APPLE_API_KEY_ID` and `VELA_APPLE_API_ISSUER` only to that protected macOS step. It uses a temporary keychain, hardened runtime and timestamp, then notarizes and staples the app and DMG separately. Updates require the same Developer ID team, notarization and macOS assessment. Missing credentials or failed checks stop the operation.
+
+After both packaged checks, the publisher signs the manifest covering all three downloads and verifies the draft by downloading them again before publication. Retry a failed draft using the same tag. A published retry verifies the existing bytes without replacing them. Investigate any published mismatch and issue a new version.
 
 ### Offline checks
 
-Run `bun test apps/desktop/test/update-feed.test.ts` from the repository root after `bun install --frozen-lockfile`. Desktop CI runs these tests through `bun run desktop:check` on macOS and Linux. The fixtures use ephemeral keys and fake transports. Development and PR builds need no signing inputs. Their macOS ad-hoc signatures only support local packaging checks. Production validation still requires Apple services, signed packages and an approved release run.
+Run `bun test apps/desktop/test/{update-feed,macos-update,desktop-update}.test.ts` from the repository root after `bun install --frozen-lockfile`. The fixtures use ephemeral keys and fake transports. On macOS they also check real ad-hoc signatures on disposable app bundles. They cannot verify system authorization, Keychain prompts, Apple notarization or remote publication. Dev and Test builds cannot use release updates.
 
 To verify a downloaded release from its tagged checkout, set `TAG` and the independently trusted `VELA_DESKTOP_UPDATE_PUBLIC_KEY`, then run `bun apps/desktop/scripts/update-feed.ts verify <directory>` with the manifest and all three assets in that directory.

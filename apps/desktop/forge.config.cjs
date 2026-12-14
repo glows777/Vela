@@ -1,8 +1,12 @@
 const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
+const { createPublicKey } = require('node:crypto')
 const { dirname, join } = require('node:path')
 
+const release = process.env.VELA_DESKTOP_RELEASE === '1'
 const keychain = process.env.VELA_DESKTOP_SIGNING_KEYCHAIN
+const signing = process.env.VELA_DESKTOP_MAC_SIGNING ?? 'developer-id'
+const pin = process.env.VELA_DESKTOP_UPDATE_PUBLIC_KEY
 
 module.exports = {
   packagerConfig: {
@@ -18,6 +22,7 @@ module.exports = {
     appCopyright: 'Copyright © 2026 glows777',
     extendInfo: {
       NSHumanReadableCopyright: 'Copyright © 2026 glows777',
+      ...(release && { VelaUpdateSigning: signing, VelaUpdatePublicKey: pin }),
     },
     asar: {
       unpackDir: '.vite/build/agents',
@@ -36,13 +41,40 @@ module.exports = {
       '../../docs',
       '../../examples',
     ],
-    appBundleId:
-      process.env.VELA_DESKTOP_RELEASE === '1'
-        ? 'dev.vela.desktop'
-        : 'dev.vela.desktop.dev',
+    appBundleId: release ? 'dev.vela.desktop' : 'dev.vela.desktop.dev',
     appCategoryType: 'public.app-category.developer-tools',
   },
   hooks: {
+    prePackage: async (_config, platform) => {
+      if (!release || platform !== 'darwin') return
+      if (signing === 'developer-id' && !keychain)
+        throw Error(
+          'Developer ID releases require VELA_DESKTOP_SIGNING_KEYCHAIN.',
+        )
+      if (signing === 'personal' && keychain)
+        throw Error(
+          'Unset VELA_DESKTOP_SIGNING_KEYCHAIN for personal releases.',
+        )
+      if (signing !== 'personal' && signing !== 'developer-id')
+        throw Error('Set VELA_DESKTOP_MAC_SIGNING to personal or developer-id.')
+      try {
+        const key = createPublicKey({
+          key: Buffer.from(pin, 'base64'),
+          format: 'der',
+          type: 'spki',
+        })
+        if (
+          key.asymmetricKeyType !== 'ed25519' ||
+          key.export({ format: 'der', type: 'spki' }).toString('base64') !== pin
+        )
+          throw Error('Invalid Ed25519 key.')
+      } catch (cause) {
+        throw Error(
+          'Set VELA_DESKTOP_UPDATE_PUBLIC_KEY to a base64 Ed25519 SPKI public key.',
+          { cause },
+        )
+      }
+    },
     postPackage: async (_config, { platform, outputPaths }) => {
       if (platform !== 'darwin' || keychain) return
       for (const outputPath of outputPaths) {

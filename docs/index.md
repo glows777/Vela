@@ -22,7 +22,7 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 
 ## Run Vela Desktop
 
-Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases). On an Apple Silicon Mac, open the `.dmg` and drag Vela into Applications. On x64 Linux, extract the `linux-x64.tar.gz` and run `Vela` from the extracted directory. The macOS tar archive is for the updater.
+Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777/Vela/releases). On Apple Silicon, follow the [personal Mac installation instructions](upgrading.md#personal-mac-installation) before opening a DMG. The macOS tar archive is for the updater. On x64 Linux, extract the `linux-x64.tar.gz` and run `Vela` from the extracted directory.
 
 Older installations need one manual install of a release with the signed update feed. That build pins the public key for future downloads. Stable builds follow stable Desktop releases and release candidates follow the `-rc.N` channel. Desktop versions are independent of the npm package.
 
