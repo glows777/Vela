@@ -59,17 +59,11 @@ jobs:
           node-version: 22.18.0
       - run: bun install --frozen-lockfile
       - run: bun run desktop:check
-      - name: Sign, notarize and verify macOS
+      - name: Seal and verify the personal macOS release
         if: runner.os == 'macOS'
         env:
-          VELA_MAC_CERTIFICATE: ${{ secrets.VELA_MAC_CERTIFICATE }}
-          VELA_MAC_CERTIFICATE_PASSWORD: ${{ secrets.VELA_MAC_CERTIFICATE_PASSWORD }}
-          VELA_APPLE_TEAM_ID: ${{ vars.VELA_APPLE_TEAM_ID }}
-          VELA_APPLE_API_KEY: ${{ secrets.VELA_APPLE_API_KEY }}
-          VELA_APPLE_API_KEY_ID: ${{ secrets.VELA_APPLE_API_KEY_ID }}
-          VELA_APPLE_API_ISSUER: ${{ secrets.VELA_APPLE_API_ISSUER }}
-        run: |
-          bash apps/desktop/scripts/package-macos.sh
+          VELA_DESKTOP_MAC_SIGNING: personal
+        run: bash apps/desktop/scripts/package-macos.sh
       - run: bun run desktop:package
         if: runner.os == 'Linux'
       - uses: ./.github/actions/verify-linux-desktop

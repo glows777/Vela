@@ -32,6 +32,9 @@ export const main = {
     __VELA_DESKTOP_UPDATE_PUBLIC_KEY__: JSON.stringify(
       process.env.VELA_DESKTOP_UPDATE_PUBLIC_KEY ?? '',
     ),
+    __VELA_DESKTOP_MAC_SIGNING__: JSON.stringify(
+      process.env.VELA_DESKTOP_MAC_SIGNING ?? 'developer-id',
+    ),
     __VELA_SDK_VERSION__: JSON.stringify(velaSdkVersion),
   },
   plugins: [

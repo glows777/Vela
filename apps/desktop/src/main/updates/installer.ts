@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import {
@@ -16,12 +15,10 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { promisify } from 'node:util'
 import type { DesktopInstallation } from '@glows777/vela/internal/shared/desktop-installation'
 import { extract, list } from 'tar'
 import type { DesktopTarget } from './feed.ts'
-
-const execute = promisify(execFile)
+import { verifyMacUpdate } from './macos.ts'
 
 export async function download(
   target: DesktopTarget,
@@ -102,29 +99,6 @@ export async function unpack(file: string, cwd: string, target: DesktopTarget) {
   }
   await extract({ file, cwd, strict: true, preserveOwner: false })
   return join(cwd, root)
-}
-
-async function verifyMac(root: string, candidate: string) {
-  const { stderr } = await execute('/usr/bin/codesign', [
-    '-dv',
-    '--verbose=4',
-    root,
-  ])
-  const team = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(stderr)?.[1]
-  if (!team)
-    throw Error('Install a signed Vela DMG in Applications before updating.')
-  const requirement = `anchor apple generic and identifier "dev.vela.desktop" and certificate leaf[subject.OU] = "${team}" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists`
-  await execute('/usr/bin/codesign', [
-    '--verify',
-    '--deep',
-    '--architecture',
-    'arm64',
-    '--strict',
-    '-R',
-    requirement,
-    candidate,
-  ])
-  await execute('/usr/sbin/spctl', ['--assess', '--type', 'execute', candidate])
 }
 
 async function verifyLinux(executable: string) {
@@ -225,7 +199,7 @@ export async function stageDesktop(
     }
     await access(build.executable, constants.X_OK)
     if (linux) await verifyLinux(build.executable)
-    else await verifyMac(root, candidate)
+    else await verifyMacUpdate(current, build)
     const digest = await fingerprint(candidate)
     signal.throwIfAborted()
     const originalInPlace = async () => {

@@ -4,6 +4,8 @@
 
 ### Added
 
+- Personal Apple Silicon installations can update after one trusted manual install without an Apple Developer membership. Vela verifies the signed release, the app seal and the pinned update key before replacing the app. [#847](https://github.com/glows777/Vela/issues/847)
+
 - Desktop distinguishes waiting from reported reasoning in Codex and Claude Code sessions. Follow-ups accepted during a run appear in one reply, with each answer and its fork point preserved. [#840](https://github.com/glows777/Vela/issues/840)
 
 - Run the full CLI from Vela Desktop on macOS and Linux. Install an optional launcher in Settings → General → Command line without changing shell profiles or replacing another `vela`. [#824](https://github.com/glows777/Vela/issues/824)
