@@ -125,7 +125,7 @@ export async function recoverRuns() {
       privatePath(join(root, 'run.id'))
       if (readFileSync(join(root, 'run.id'), 'utf8') !== runId)
         throw Error(`Wrong run ID at ${root}`)
-      await finishRun(run, console.error, worker)
+      await finishRun(run, undefined, worker)
       if (lstatSync(root, { throwIfNoEntry: false }))
         throw Error(`Preserved unresolved run ${root}`)
       rmSync(claim)

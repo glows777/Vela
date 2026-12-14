@@ -175,7 +175,7 @@ try {
     interrupted || (child.signalCode ? 1 : code) || process.exitCode || 0
 } finally {
   const end = testEnd ?? performance.now()
-  const leaks = await finishRun(run, console.error, workerPid)
+  const leaks = await finishRun(run, undefined, workerPid)
   if (!existsSync(root)) registration.complete()
   if (interrupted) process.exitCode = interrupted
   else if (leaks && !process.exitCode) process.exitCode = 1

@@ -28,6 +28,7 @@ async function run(source: string, ...args: string[]) {
         cwd: root,
         env: {
           ...process.env,
+          FORCE_COLOR: '1',
           VELA_DAEMON_SOCKET: join(dir, 'foreign.sock'),
           GIT_CONFIG_COUNT: '1',
           GIT_CONFIG_KEY_0: 'test.inherited',

@@ -401,7 +401,7 @@ function releaseDesktop(tmp: string, runId: string) {
 /** Any remaining case is a failure, even when the supervisor can reclaim it. */
 export async function finishRun(
   { root, runId, inode, casesInode }: ReturnType<typeof createRun>,
-  report: (line: string) => void = console.error,
+  report: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
   worker?: number,
 ) {
   checkDirectory(root, inode)
