@@ -42,7 +42,7 @@ export const daemon = {
       buildStart() {
         const root = dirname(velaPackageJson)
         for (const file of [
-          'dist/agents/claude-agent-acp.mjs',
+          'dist/agents/claude-history.mjs',
           'dist/agents/NOTICE.txt',
           'pi/runtime-control.mjs',
         ]) {

@@ -5995,7 +5995,7 @@ async function packaged(appPath: string) {
     const agents = resolve(resources, 'app.asar.unpacked/.vite/build/agents')
     assert.deepEqual((await readdir(agents)).sort(), [
       'NOTICE.txt',
-      'claude-agent-acp.mjs',
+      'claude-history.mjs',
       'runtime-control.mjs',
     ])
     const licenses = await readdir(resources)

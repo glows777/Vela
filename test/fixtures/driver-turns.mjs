@@ -9,7 +9,11 @@ import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 
 const [driver, log, ...args] = process.argv.slice(2)
-const pi = driver === 'pi'
+if (driver === 'claude-code' && args[0] === 'auth') {
+  const { account } = await import('./claude.mjs')
+  console.log(JSON.stringify({ ...account, loggedIn: true }))
+  process.exit(0)
+}
 const record = (data) =>
   appendFileSync(log, `${JSON.stringify({ pid: process.pid, ...data })}\n`)
 record({
@@ -30,14 +34,17 @@ if (driver === 'codex') {
   await appServer(log, record, send)
   process.exit(0)
 }
-const acp = (id, result) => send({ jsonrpc: '2.0', id, result })
+if (driver === 'claude-code') {
+  const { streamJson } = await import('./claude.mjs')
+  await streamJson(args, record, send)
+  process.exit(0)
+}
+if (driver !== 'pi') throw Error('Unknown driver')
 const response = (req, data) =>
   send({ type: 'response', id: req.id, command: req.type, success: true, data })
 let identity = args.includes('--session')
   ? args[args.indexOf('--session') + 1]
-  : pi
-    ? join(process.cwd(), `pi-${process.pid}.jsonl`)
-    : `acp-${process.pid}`
+  : join(process.cwd(), `pi-${process.pid}.jsonl`)
 const entryFile = () => `${identity}.entries`
 const piMessages = () =>
   existsSync(entryFile()) ? JSON.parse(readFileSync(entryFile(), 'utf8')) : []
@@ -53,7 +60,7 @@ let completed = loadCount()
 let control
 let beforeAgentStart
 const extensionIndex = args.indexOf('--extension')
-if (pi && extensionIndex >= 0) {
+if (extensionIndex >= 0) {
   const { default: register } = await import(
     pathToFileURL(args[extensionIndex + 1]).href
   )
@@ -66,73 +73,16 @@ if (pi && extensionIndex >= 0) {
     },
   })
 }
-function acpControl(server) {
-  return (
-    server && {
-      url: server.url,
-      headers: Object.fromEntries(
-        server.headers.map(({ name, value }) => [name, value]),
-      ),
-    }
-  )
-}
-const configOptions = ['model', 'thought_level', 'mode'].map((category, i) => ({
-  category,
-  id: `choice-${i}`,
-  name: category,
-  type: 'select',
-  currentValue: ['a', 'low', 'default'][i],
-  options: [
-    ['a', 'b'],
-    ['low', 'high'],
-    ['default', 'plan'],
-  ][i].map((value) => ({ name: value, value })),
-}))
 function update(type, text) {
-  if (pi)
-    send({
-      type: 'message_update',
-      assistantMessageEvent: { type, delta: text, contentIndex: 0 },
-    })
-  else
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: identity,
-        update: {
-          sessionUpdate:
-            type === 'text_delta'
-              ? 'agent_message_chunk'
-              : 'agent_thought_chunk',
-          content: { type: 'text', text },
-        },
-      },
-    })
+  send({
+    type: 'message_update',
+    assistantMessageEvent: { type, delta: text, contentIndex: 0 },
+  })
 }
-function finish(req, aborted = false) {
+function finish(aborted = false) {
   completed++
   writeFileSync(countFile(identity), String(completed))
-  if (!pi)
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: identity,
-        update: {
-          sessionUpdate: 'usage_update',
-          used: 7000,
-          size: 20000,
-          cost: { amount: completed * 0.01, currency: 'USD' },
-        },
-      },
-    })
-  if (pi) send({ type: 'agent_settled', aborted })
-  else
-    acp(req.id, {
-      stopReason: aborted ? 'cancelled' : 'end_turn',
-      usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
-    })
+  send({ type: 'agent_settled', aborted })
   held = undefined
 }
 for await (const line of createInterface({ input: process.stdin })) {
@@ -142,18 +92,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (
     decisionRequest &&
     req.id === 'dialog-1' &&
-    (!method || method === 'extension_ui_response')
+    method === 'extension_ui_response'
   ) {
     const { id, type, ...answer } = req
-    record({ decision: pi ? answer : req.result })
-    if (
-      (
-        decisionRequest.message ?? decisionRequest.params?.prompt?.[0]?.text
-      )?.includes('hold acknowledgement')
-    )
-      continue
+    record({ decision: answer })
+    if (decisionRequest.message?.includes('hold acknowledgement')) continue
     update('text_delta', 'decision received')
-    finish(decisionRequest)
+    finish()
     decisionRequest = undefined
   } else if (method === 'get_session_stats')
     response(req, {
@@ -166,36 +111,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
       cost: 0.01 * completed,
     })
-  else if (method === 'initialize')
-    acp(req.id, {
-      protocolVersion: 1,
-      agentCapabilities: {
-        mcpCapabilities: { http: true },
-        sessionCapabilities: {
-          resume: {},
-          options: {},
-          systemPrompt: {},
-        },
-      },
-      authMethods: [],
-      _meta: { steering: { supported: true } },
-    })
-  else if (method === 'session/new') {
-    control = acpControl(req.params.mcpServers[0])
-    acp(req.id, { sessionId: identity, configOptions })
-  } else if (method === 'session/resume') {
-    control = acpControl(req.params.mcpServers[0])
-    identity = req.params.sessionId
-    completed = loadCount()
-    acp(req.id, { configOptions })
-  } else if (method === 'get_fork_messages')
+  else if (method === 'get_fork_messages')
     response(req, { messages: piMessages() })
-  else if (method === 'session/options') acp(req.id, { configOptions })
-  else if (method === 'session/set_config_option') {
-    const item = configOptions.find((opt) => opt.id === req.params.configId)
-    item.currentValue = req.params.value
-    acp(req.id, { configOptions })
-  } else if (method === 'get_state') response(req, { sessionFile: identity })
+  else if (method === 'get_state') response(req, { sessionFile: identity })
   else if (method === 'get_available_thinking_levels')
     response(req, { levels: ['low', 'high'] })
   else if (method === 'set_thinking_level' || method === 'set_model')
@@ -208,8 +126,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         '\n',
     )
     response(req, { cancelled: false, text: 'selected' })
-  } else if (method === 'session/prompt' || method === 'prompt') {
-    const text = pi ? req.message : req.params.prompt[0].text
+  } else if (method === 'prompt') {
+    const text = req.message
     const bridgeInput = text.startsWith('[Passive group message ')
       ? text.slice(text.indexOf('] ') + 2)
       : text
@@ -223,58 +141,36 @@ for await (const line of createInterface({ input: process.stdin })) {
       await beforeAgentStart(event)
       record({ systemPromptSections: event.systemPromptOptions.sections })
     }
-    if (pi && !existsSync(identity))
+    if (!existsSync(identity))
       writeFileSync(
         identity,
         JSON.stringify({ type: 'session', id: identity, cwd: process.cwd() }) +
           '\n',
       )
-    if (pi)
-      writeFileSync(
-        entryFile(),
-        JSON.stringify([
-          ...piMessages(),
-          {
-            entryId: piMessages().some((m) => m.text === text)
-              ? `native-${text}-${piMessages().length}`
-              : `native-${text}`,
-            text,
-          },
-        ]),
-      )
+    writeFileSync(
+      entryFile(),
+      JSON.stringify([
+        ...piMessages(),
+        {
+          entryId: piMessages().some((m) => m.text === text)
+            ? `native-${text}-${piMessages().length}`
+            : `native-${text}`,
+          text,
+        },
+      ]),
+    )
     if (text === 'exit') process.exit(7)
-    if (pi) {
-      response(req, { disposition: text === 'handled' ? 'handled' : 'started' })
-      if (text === 'handled') continue
-    }
+    response(req, { disposition: text === 'handled' ? 'handled' : 'started' })
+    if (text === 'handled') continue
     if (text.includes('native decision') && !text.includes('continuation')) {
       decisionRequest = req
-      if (pi)
-        send({
-          type: 'extension_ui_request',
-          id: 'dialog-1',
-          method: 'select',
-          title: 'Choose the route',
-          options: ['once', 'other'],
-        })
-      else
-        send({
-          jsonrpc: '2.0',
-          id: 'dialog-1',
-          method: 'session/request_permission',
-          params: {
-            sessionId: identity,
-            toolCall: {
-              toolCallId: 'call-1',
-              title: 'Choose permission',
-              rawInput: { path: 'fixture' },
-            },
-            options: [
-              { optionId: 'once', name: 'Once', kind: 'allow_once' },
-              { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
-            ],
-          },
-        })
+      send({
+        type: 'extension_ui_request',
+        id: 'dialog-1',
+        method: 'select',
+        title: 'Choose the route',
+        options: ['once', 'other'],
+      })
       continue
     }
     if (bridgeInput.startsWith('bridge-')) {
@@ -289,39 +185,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (text.startsWith('accounting')) {
       const details = { path: 'fixture.txt' }
-      if (pi) {
-        send({
-          type: 'tool_execution_start',
-          toolCallId: 'read-1',
-          toolName: 'read',
-          args: details,
-        })
-        send({
-          type: 'tool_execution_end',
-          toolCallId: 'read-1',
-          toolName: 'read',
-          result: { text: 'done' },
-        })
-      } else
-        for (const [sessionUpdate, status] of [
-          ['tool_call', 'in_progress'],
-          ['tool_call_update', 'completed'],
-        ])
-          send({
-            jsonrpc: '2.0',
-            method: 'session/update',
-            params: {
-              sessionId: identity,
-              update: {
-                sessionUpdate,
-                toolCallId: 'read-1',
-                title: 'read',
-                status,
-                rawInput: details,
-                rawOutput: 'done',
-              },
-            },
-          })
+      send({
+        type: 'tool_execution_start',
+        toolCallId: 'read-1',
+        toolName: 'read',
+        args: details,
+      })
+      send({
+        type: 'tool_execution_end',
+        toolCallId: 'read-1',
+        toolName: 'read',
+        result: { text: 'done' },
+      })
     }
     update('thinking_delta', 'thought')
     update(
@@ -332,30 +207,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       held = req
       continue
     }
-    if (pi) {
-      send({ type: 'agent_end', willRetry: true })
-      update('text_delta', 'retry')
-    }
-    finish(req)
-  } else if (method === '_session/steering' || method === 'steer') {
-    const idle =
-      (held?.message ?? held?.params?.prompt?.[0]?.text) === 'idle-race'
-    if (pi && idle) {
-      finish(held)
+    send({ type: 'agent_end', willRetry: true })
+    update('text_delta', 'retry')
+    finish()
+  } else if (method === 'steer') {
+    const idle = held?.message === 'idle-race'
+    if (idle) {
+      finish()
       send({ type: 'queue_update', steering: [req.message], followUp: [] })
     }
-    if (pi) response(req, { disposition: 'queued' })
-    else
-      acp(req.id, {
-        outcome: idle ? 'promptRequired' : 'injected',
-        ...(idle && { reason: 'noRunningTurn' }),
-      })
-    if (held) finish(held)
+    response(req, { disposition: 'queued' })
+    if (held) finish()
   } else if (method === 'clear_queue') {
     send({ type: 'queue_update', steering: [], followUp: [] })
     response(req, { steering: ['next turn'], followUp: [] })
-  } else if (method === 'session/cancel' || method === 'abort') {
-    if (held) finish(held, true)
-    if (pi) response(req, {})
+  } else if (method === 'abort') {
+    if (held) finish(true)
+    response(req, {})
   } else throw Error(`Unexpected method ${method}`)
 }

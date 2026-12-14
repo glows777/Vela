@@ -241,27 +241,27 @@ test.concurrent('branch info distinguishes message forks from other entries and 
   }
 })
 
-test.concurrent('branch info preserves a verified ACP before cursor on an assistant message and excludes non-message entries', async () => {
+test.concurrent('branch info preserves a verified native assistant point and excludes non-message entries', async () => {
   const t = createTestVela()
   await t.ready()
   const id = t.sessionId
   const db = openDatabase({ path: join(t.agentDir, 'vela.db') })
   try {
     db.run(
-      "UPDATE sessions SET driver='claude-code',external_session_id='acp-session' WHERE id=?",
+      "UPDATE sessions SET driver='claude-code',external_session_id='native-session' WHERE id=?",
       id,
     )
     db.run(
       'INSERT INTO kv_meta(key,value_json,updated_at) VALUES(?,?,CURRENT_TIMESTAMP)',
-      `acp-fork:${id}`,
-      JSON.stringify('acp-session'),
+      `native-session:${id}`,
+      JSON.stringify({
+        nativeId: 'native-session',
+        history: 'confirmed',
+        fork: true,
+      }),
     )
     const details = JSON.stringify({
-      acpFork: {
-        nativeId: 'acp-session',
-        cursorId: 'before-reply',
-        position: 'before',
-      },
+      nativeFork: { nativeId: 'native-session', point: 'after:reply' },
     })
     db.run(
       `INSERT INTO vela_messages(session_id,id,seq,kind,role,content_json,details_json,created_at) VALUES
@@ -272,13 +272,27 @@ test.concurrent('branch info preserves a verified ACP before cursor on an assist
       id,
       details,
     )
+    db.run(
+      "UPDATE vela_messages SET parent_id='reply' WHERE session_id=? AND id='shell'",
+      id,
+    )
+    db.run("UPDATE sessions SET leaf_message_id='shell' WHERE id=?", id)
     const { entries } = await t.runtime.sessions.branchInfo(id)
     expect(
       entries.map(({ id, role, forkPosition }) => [id, role, forkPosition]),
     ).toEqual([
-      ['reply', 'assistant', 'before'],
+      ['reply', 'assistant', 'at'],
       ['shell', 'bash_execution', undefined],
     ])
+    // Without a matching native binding even an existing transcript stays read-only for forks.
+    db.run('DELETE FROM kv_meta WHERE key=?', `native-session:${id}`)
+    const legacy = await t.runtime.sessions.branchInfo(id)
+    expect(legacy.canClone).toBe(false)
+    expect(legacy.entries.map((row) => row.forkPosition)).toEqual([
+      undefined,
+      undefined,
+    ])
+    expect(legacy.entries.map((row) => row.id)).toEqual(['reply', 'shell'])
   } finally {
     db.close()
   }

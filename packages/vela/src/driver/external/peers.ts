@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import type { ExternalDriverId } from '../../shared/external-drivers.ts'
-import { openAcp } from './acp.ts'
 import { agentAsset } from './assets.ts'
+import { openClaude, probeClaude } from './claude/index.ts'
 import { openCodex, probeCodex } from './codex/index.ts'
 import { openPi } from './pi.ts'
 import {
@@ -20,7 +20,10 @@ export const nativePeers: Partial<
       probe(options: NativeProbe): Promise<NativeOptions>
     }
   >
-> = { codex: { open: openCodex, probe: probeCodex } }
+> = {
+  'claude-code': { open: openClaude, probe: probeClaude },
+  codex: { open: openCodex, probe: probeCodex },
+}
 
 export function processScope(
   launch: NativeProbe['launch'],
@@ -71,10 +74,9 @@ export function processScope(
 export async function openPeer(
   name: ExternalDriverId,
   options: NativeOpen,
-  observer?: Parameters<typeof openAcp>[5],
   stageDir?: string,
 ) {
-  const { previous, spawn, control, launch, branching, cwd, ask } = options
+  const { previous, spawn, control, launch, branching, ask } = options
   const native = nativePeers[name]
   if (native) {
     const peer = await native.open(options)
@@ -91,16 +93,7 @@ export async function openPeer(
       throw Error('Native session identity changed during open')
     return peer
   }
-  if (name !== 'pi')
-    return openAcp(
-      spawn([]).child,
-      cwd,
-      previous,
-      control,
-      branching ? undefined : ask,
-      observer,
-      branching,
-    )
+  if (name !== 'pi') throw Error('Missing native driver registration')
   const args = [
     '--mode',
     'rpc',

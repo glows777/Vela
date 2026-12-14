@@ -45,7 +45,7 @@ export function nativePoints(db: VelaDatabase, id: string, nativeId: string) {
    SELECT id,json_extract(details_json,'$.nativeFork.point') AS point,
      CASE role WHEN 'user' THEN 'before' ELSE 'at' END AS position
    FROM vela_messages WHERE session_id=? AND id IN (SELECT id FROM branch)
-   AND role IN ('user','assistant') AND json_extract(details_json,'$.nativeFork.nativeId')=?`,
+   AND kind='message' AND role IN ('user','assistant') AND json_extract(details_json,'$.nativeFork.nativeId')=?`,
     id,
     id,
     id,

@@ -16,8 +16,11 @@ import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
 import { createFauxModel, fauxText } from '@glows777/vela/testing'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
-import { branchMetadata } from '../../packages/vela/src/driver/external/branch-metadata.ts'
 import { nativeDecisions } from '../../packages/vela/src/driver/external/decisions.ts'
+import {
+  nativePoint,
+  nativePoints,
+} from '../../packages/vela/src/driver/external/native-session.ts'
 import { openPi } from '../../packages/vela/src/driver/external/pi.ts'
 import { verifyPiFile } from '../../packages/vela/src/driver/external/pi-file.ts'
 import { piDialog } from '../../packages/vela/src/driver/external/questions.ts'
@@ -50,18 +53,11 @@ let identity = idx('--session') >= 0
   ? args[idx('--session') + 1]
   : isForkStart
     ? join(piDir, 'staged-' + process.pid + '.jsonl')
-    : pi
-      ? join(piDir, 'pi-' + process.pid + '.jsonl')
-      : 'acp-' + process.pid
+    : join(piDir, 'pi-' + process.pid + '.jsonl')
 if (pi && !existsSync(identity)) {
   mkdirSync(piDir, { recursive: true })
   writeFileSync(identity, JSON.stringify({ type: 'session', version: 3, id: basename(identity), cwd: process.cwd() }) + '\\n')
 }
-let options = [
-  { category: 'model', id: 'm', name: 'model', type: 'select', currentValue: 'good', options: [{ name: 'good', value: 'good' }, { name: 'better', value: 'better' }] },
-  { category: 'thought_level', id: 't', name: 'thought_level', type: 'select', currentValue: 'low', options: [{ name: 'low', value: 'low' }, { name: 'high', value: 'high' }] },
-  { category: 'mode', id: 'md', name: 'mode', type: 'select', currentValue: 'default', options: [{ name: 'default', value: 'default' }, { name: 'plan', value: 'plan' }] },
-]
 let currentModel = 'good'
 let forkN = 0
 const entriesPath = (file) => file + '.entries'
@@ -70,18 +66,11 @@ if (isForkStart && existsSync(entriesPath(args[idx('--fork') + 1]))) {
 }
 const readEntries = () => existsSync(entriesPath(identity)) ? JSON.parse(readFileSync(entriesPath(identity), 'utf8')) : []
 const writeEntries = (list) => writeFileSync(entriesPath(identity), JSON.stringify(list))
-let parkedReq
 rec({ launch: true, driver, args, identity, cwd: process.cwd() })
 for await (const line of createInterface({ input: process.stdin })) {
   const req = JSON.parse(line)
   const method = req.method ?? req.type
   rec({ method, id: req.id, params: req.params ?? req })
-  if (parkedReq && req.id === 'perm-1' && req.result) {
-    emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: identity, update: { sessionUpdate: 'agent_message_chunk', messageId: 'acp-a1', content: { type: 'text', text: 'after approval' } } } })
-    emit({ jsonrpc: '2.0', id: parkedReq.id, result: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 } } })
-    parkedReq = undefined
-    continue
-  }
   if (method === 'get_state') {
     emit({ type: 'response', id: req.id, command: 'get_state', success: true, data: { sessionFile: identity, model: { provider: 'openai', id: currentModel } } })
   } else if (method === 'get_session_stats') {
@@ -117,36 +106,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else {
       emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ok', contentIndex: 0 } })
       emit({ type: 'agent_settled', aborted: false })
-    }
-  } else if (method === 'initialize') {
-    emit({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, options: {}, fork: {} } }, authMethods: [] } })
-  } else if (method === 'session/new' || method === 'session/resume') {
-    if (method === 'session/resume') identity = req.params.sessionId
-    emit({ jsonrpc: '2.0', id: req.id, result: { ...(method === 'session/new' ? { sessionId: identity } : {}), configOptions: options } })
-  } else if (method === 'session/set_config_option') {
-    if (req.params.value === 'bad-model') {
-      emit({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'Bad model' } })
-    } else {
-      options = options.map((o) => o.id === req.params.configId ? { ...o, currentValue: req.params.value } : o)
-      emit({ jsonrpc: '2.0', id: req.id, result: { configOptions: options } })
-    }
-  } else if (method === 'session/fork') {
-    if (req.params.cursorId === 'cur-bad') {
-      emit({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'Invalid cursor' } })
-    } else {
-      emit({ jsonrpc: '2.0', id: req.id, result: { sessionId: identity + '-fork-' + (++forkN) } })
-    }
-  } else if (method === 'session/prompt') {
-    const promptText = req.params.prompt[0]?.text ?? ''
-    emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: identity, update: { sessionUpdate: 'user_message_chunk', messageId: 'acp-u1', content: { type: 'text', text: promptText } } } })
-    emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: identity, update: { sessionUpdate: 'cursor_update', cursorId: 'cur-u1-after', anchor: { type: 'user_message', messageId: 'acp-u1', position: 'after' }, capabilities: { fork: {} } } } })
-    emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: identity, update: { sessionUpdate: 'cursor_update', cursorId: 'cur-bad', anchor: { type: 'user_message', messageId: 'acp-u1', position: 'before' }, capabilities: { fork: {} } } } })
-    if (promptText.includes('park-decision')) {
-      parkedReq = req
-      emit({ jsonrpc: '2.0', id: 'perm-1', method: 'session/request_permission', params: { sessionId: identity, toolCall: { toolCallId: 'c1', title: 'Approve?' }, options: [{ optionId: 'once', name: 'Once', kind: 'allow_once' }] } })
-    } else {
-      emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: identity, update: { sessionUpdate: 'agent_message_chunk', messageId: 'acp-a1', content: { type: 'text', text: 'acp reply' } } } })
-      emit({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 2, totalTokens: 4 } } })
     }
   }
 }
@@ -257,7 +216,7 @@ test.if(Boolean(Bun.which('pi')))(
   20_000,
 )
 
-test('branchMetadata disambiguates before/after pairs by role and invalidates stale cursors', () => {
+test('native points reject wrong positions, stale sessions and duplicate boundaries', () => {
   const db = openDatabase({ path: ':memory:' })
   try {
     const sid = 'sess-meta'
@@ -276,7 +235,7 @@ test('branchMetadata disambiguates before/after pairs by role and invalidates st
       sid,
       'user',
       '[]',
-      JSON.stringify({ acpMessageId: 'native-u1' }),
+      JSON.stringify({ nativeFork: { nativeId: 'nat-1', point: 'native-u1' } }),
       now,
     )
     db.run(
@@ -285,7 +244,7 @@ test('branchMetadata disambiguates before/after pairs by role and invalidates st
       sid,
       'assistant',
       '[]',
-      JSON.stringify({ acpMessageId: 'native-a1' }),
+      JSON.stringify({ nativeFork: { nativeId: 'nat-1', point: 'native-a1' } }),
       now,
     )
     db.run(
@@ -293,52 +252,25 @@ test('branchMetadata disambiguates before/after pairs by role and invalidates st
       'nat-1',
       sid,
     )
-    let notifications = 0
-    const meta = branchMetadata(db, sid, () => {
-      notifications++
-    })
-    const sendCursor = (
-      cursorId: string,
-      type: 'user_message' | 'agent_message',
-      messageId: string,
-      position: 'before' | 'after',
-    ) =>
-      meta.cursor('nat-1', {
-        cursorId,
-        anchor: { type, messageId, position },
-        capabilities: { fork: true },
-      } as never)
-    sendCursor('c-u-before', 'user_message', 'native-u1', 'before')
-    sendCursor('c-u-after', 'user_message', 'native-u1', 'after')
-    sendCursor('c-a-before', 'agent_message', 'native-a1', 'before')
-    sendCursor('c-a-after', 'agent_message', 'native-a1', 'after')
-    expect(meta.point('m-user')).toEqual({
-      piId: null,
-      cursor: 'c-u-before',
-      position: 'before',
-    })
-    expect(meta.point('m-asst')).toEqual({
-      piId: null,
-      cursor: 'c-a-after',
-      position: 'after',
-    })
-
-    const countBeforeInvalid = notifications
-    meta.invalidateCursor('nat-1', 'c-u-before')
-    expect(notifications).toBe(countBeforeInvalid + 1)
-    expect(meta.point('m-user')).toEqual({
-      piId: null,
-      cursor: 'c-u-after',
-      position: 'after',
-    })
-
-    // Same-position ambiguity must still resolve to null
-    sendCursor('c-a-after-dup', 'agent_message', 'native-a1', 'after')
-    expect(meta.point('m-asst')).toEqual({
-      piId: null,
-      cursor: null,
-      position: null,
-    })
+    db.run("UPDATE sessions SET leaf_message_id='m-asst' WHERE id=?", sid)
+    db.run(
+      "UPDATE vela_messages SET parent_id='m-user' WHERE id='m-asst' AND session_id=?",
+      sid,
+    )
+    expect(nativePoint(db, sid, 'nat-1', 'm-user')).toBe('native-u1')
+    expect(nativePoint(db, sid, 'nat-1', 'm-asst', 'at')).toBe('native-a1')
+    expect(() => nativePoint(db, sid, 'nat-1', 'm-asst', 'before')).toThrow(
+      'fork point',
+    )
+    expect(nativePoints(db, sid, 'other').size).toBe(0)
+    db.run(
+      "INSERT INTO vela_messages (id,session_id,parent_id,seq,kind,role,content_json,details_json,created_at) SELECT 'duplicate',session_id,id,3,kind,role,content_json,details_json,created_at FROM vela_messages WHERE session_id=? AND id='m-asst'",
+      sid,
+    )
+    db.run("UPDATE sessions SET leaf_message_id='duplicate' WHERE id=?", sid)
+    expect(nativePoints(db, sid, 'nat-1').has('m-asst')).toBe(false)
+    expect(nativePoints(db, sid, 'nat-1').has('duplicate')).toBe(false)
+    expect(nativePoint(db, sid, 'nat-1', 'm-user')).toBe('native-u1')
   } finally {
     db.close()
   }
@@ -699,12 +631,12 @@ test('external driver controls enforce busy guards, blank persistence, mode life
   }
 })
 
-test('waiting_human parked turn emits branch_changed and ACP -32602 invalidates stale cursor before fallback fork', async () => {
+test('waiting_human parked turn emits branch_changed and Claude rejects unavailable points while preserving a verified assistant fork', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-ext-park-'))
   const work = join(dir, 'repo')
   mkdirSync(work, { recursive: true })
   const log = join(dir, 'harness.jsonl')
-  const script = writeDriverHarness(dir)
+  const script = join(import.meta.dir, '../fixtures/driver-turns.mjs')
   writeFileSync(
     join(dir, 'config.json'),
     JSON.stringify({
@@ -720,39 +652,39 @@ test('waiting_human parked turn emits branch_changed and ACP -32602 invalidates 
   const rt = await createRuntime({
     agentDir: dir,
     db,
-    hostEnv: {},
+    hostEnv: { HOME: dir },
     defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
   })
   try {
-    const acpBranch = await rt.sessions.create({
+    const session = await rt.sessions.create({
       kind: 'chat',
       driver: 'claude-code',
       location: { environment: 'local', cwd: work },
     })
-    await rt.prompt(acpBranch.id, { text: 'park-decision' })
-    await rt.waitForIdle(acpBranch.id)
-    const [perm] = await rt.approvals.list(acpBranch.id)
+    await rt.prompt(session.id, { text: 'native decision' })
+    await rt.waitForIdle(session.id)
+    const [perm] = await rt.approvals.list(session.id)
     expect(perm).toBeTruthy()
     await rt.approvals.resolve({
       approvalId: perm!.id,
       decision: 'approved',
-      optionId: 'once',
+      optionId: 'allow',
     })
-    await rt.waitForIdle(acpBranch.id)
-    const evs = await rt.events.list({ sessionId: acpBranch.id })
+    await rt.waitForIdle(session.id)
+    const evs = await rt.events.list({ sessionId: session.id })
     expect(evs.some((e) => e.type === 'branch_changed')).toBe(true)
     const msgs = await rt.sessions.messages({
-      sessionId: acpBranch.id,
+      sessionId: session.id,
       recent: true,
     })
     const userMsg = msgs.messages.find((m) => m.role === 'user')!
-    const forkErr = await rt.sessions.fork(acpBranch.id, userMsg.id).then(
+    const forkErr = await rt.sessions.fork(session.id, userMsg.id).then(
       () => undefined,
       (error: Error) => error.message,
     )
-    expect(forkErr).toMatch(/Invalid cursor|-32602/)
-    // Cursor cur-bad was invalidated and sync flipped to cur-u1-after
-    const validFork = await rt.sessions.fork(acpBranch.id, userMsg.id, {
+    expect(forkErr).toContain('fork point')
+    const reply = msgs.messages.find((m) => m.role === 'assistant')!
+    const validFork = await rt.sessions.fork(session.id, reply.id, {
       position: 'at',
     })
     expect(validFork.cancelled).toBe(false)

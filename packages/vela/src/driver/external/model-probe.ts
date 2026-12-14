@@ -1,59 +1,14 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { SessionConfigOption } from '@agentclientprotocol/sdk/unstable'
 import type {
   DriverModelOptions,
   ExternalDriverId,
 } from '../../shared/external-drivers.ts'
-import { connectAcp } from './acp.ts'
 import { authenticationError } from './driver-helpers.ts'
 import { nativePeers, processScope } from './peers.ts'
 import { piFrames } from './pi-wire.ts'
 import { type Launcher, withSignal } from './transport.ts'
 
 type Options = Omit<DriverModelOptions, 'source'>
-
-function choices(options: SessionConfigOption[], category: string) {
-  const option = options.find((item) => item.category === category)
-  if (option?.type !== 'select') return []
-  return option.options
-    .flatMap((group) => ('options' in group ? group.options : [group]))
-    .map((choice) => ({ id: choice.value, name: choice.name }))
-}
-
-async function acpOptions(
-  child: ChildProcessWithoutNullStreams,
-  cwd: string,
-  sessionId: string | null,
-): Promise<Options> {
-  const connection = await connectAcp(child)
-  try {
-    const init = await connection.agent.request('initialize', {
-      protocolVersion: 1,
-      clientCapabilities: {},
-    })
-    if (
-      init.protocolVersion !== 1 ||
-      !init.agentCapabilities?.sessionCapabilities?.options
-    )
-      throw Error(
-        'Adapter does not advertise ACP v1 session/options. Update the official ACP adapter.',
-      )
-    const response = await connection.agent.request('session/options', {
-      cwd,
-      sessionId,
-    })
-    const options = response.configOptions ?? []
-    return {
-      models: choices(options, 'model'),
-      modes: choices(options, 'mode'),
-      thinkingLevels: choices(options, 'thought_level').map(
-        (choice) => choice.id,
-      ),
-    }
-  } finally {
-    connection.close()
-  }
-}
 
 async function piOptions(
   child: ChildProcessWithoutNullStreams,
@@ -142,7 +97,7 @@ export async function probeDriverModels(
     } else {
       const { child, ended } = scope.spawn(args)
       options = await withSignal(
-        id === 'pi' ? piOptions(child) : acpOptions(child, cwd, sessionId),
+        piOptions(child),
         AbortSignal.any([signal, ended]),
       )
     }

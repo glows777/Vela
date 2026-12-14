@@ -20,7 +20,7 @@ interface SteeringEntry {
   ready: Promise<ExternalPeer>
   run?: DriverTurnRequest
   turn?: ReturnType<typeof externalTurn>
-  mapping?: { ambiguous: boolean }
+  parked?: { ambiguous: boolean }
 }
 
 export function hostedSteering<T extends SteeringEntry>(
@@ -81,7 +81,7 @@ export function hostedSteering<T extends SteeringEntry>(
       !ownsTurn(engine.db, run, peer.id)
     )
       return false
-    if (entry.mapping) entry.mapping.ambiguous = true
+    if (entry.parked) entry.parked.ambiguous = true
     try {
       return await withSignal(
         turn.steer(run, input, item),

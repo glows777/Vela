@@ -36,6 +36,11 @@ for (const driver of ['claude-code', 'codex', 'pi'])
             [driver]: {
               command: process.execPath,
               args: [fixture, driver, ledger],
+              env: {
+                HOME: dir.path,
+                VELA_DIR: dir.path,
+                VELA_TEST_ROOT: dir.path,
+              },
             },
           },
         }),
@@ -114,7 +119,9 @@ for (const driver of ['claude-code', 'codex', 'pi'])
           .flatMap((c) => c.elements)
           .flatMap((b) => b.behaviors)
           .map((b) => b.value)
-          .find((v) => v.choice === 'once')
+          .find(
+            (v) => v.choice === (driver === 'claude-code' ? 'allow' : 'once'),
+          )
         expect(value).toBeTruthy()
         const saved = (await rt.sessions.get(id))?.externalSessionId
         const pid = records(ledger).find((r) => r.launch).pid
@@ -160,7 +167,7 @@ for (const driver of ['claude-code', 'codex', 'pi'])
         await rt.waitForIdle(id)
         const peer = records(ledger)
         const launches = peer.filter((r) => r.launch)
-        if (driver === 'codex' && crash === 'before acknowledgement') {
+        if (driver !== 'pi' && crash === 'before acknowledgement') {
           expect(launches).toHaveLength(1)
           expect(peer.filter((r) => r.decision)).toHaveLength(1)
           expect(
@@ -177,6 +184,15 @@ for (const driver of ['claude-code', 'codex', 'pi'])
           await rt.prompt(id, { text: 'fresh input' })
           await rt.waitForIdle(id)
           const resumed = records(ledger).filter((r) => r.pid !== pid)
+          if (driver === 'claude-code') {
+            expect(resumed.find((r) => r.launch).args).toContain(saved)
+            expect(
+              resumed
+                .filter((r) => r.req?.type === 'user')
+                .map((r) => r.req.message.content[0].text),
+            ).toEqual(['fresh input'])
+            return
+          }
           expect(
             resumed.find((r) => r.req?.method === 'thread/resume').req.params
               .threadId,
@@ -196,20 +212,18 @@ for (const driver of ['claude-code', 'codex', 'pi'])
             peer.find((r) => r.req?.method === 'thread/resume').req.params
               .threadId,
           ).toBe(saved)
-        else
-          expect(
-            peer.find((r) => r.req?.method === 'session/resume').req.params
-              .sessionId,
-          ).toBe(saved)
+        else expect(launches[1].args).toContain(saved)
         const continuation = peer.filter(
           (r) =>
             r.pid === launches[1].pid &&
-            (r.req?.method === 'session/prompt' ||
+            (r.req?.type === 'user' ||
               r.req?.method === 'turn/start' ||
               r.req?.type === 'prompt'),
         )
         expect(continuation).toHaveLength(1)
-        expect(JSON.stringify(continuation)).toContain('once')
+        expect(JSON.stringify(continuation)).toContain(
+          driver === 'claude-code' ? 'allow' : 'once',
+        )
         if (crash === 'before acknowledgement') {
           expect(JSON.stringify(continuation)).toContain('unconfirmed')
           expect(

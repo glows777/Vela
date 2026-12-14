@@ -49,7 +49,6 @@ const LAYER_ALLOWED: Record<string, readonly string[]> = {
 
 /** Heavy packages must stay off the eager cold-start graph and confined to their owning layer. */
 const HEAVY_OWNER: Record<string, string> = {
-  '@agentclientprotocol/sdk': 'driver',
   '@larksuiteoapi/node-sdk': 'lark',
   '@modelcontextprotocol/sdk': 'mcp',
   '@earendil-works/pi-tui': 'cli',
@@ -435,6 +434,15 @@ export async function checkBoundaries(root: string): Promise<string[]> {
         destination = candidates.find((c) => sourceMap.has(c)) ?? destination
       } else {
         const name = packageName(spec)
+        if (
+          name === '@anthropic-ai/claude-agent-sdk' ||
+          name.startsWith('@agentclientprotocol/')
+        )
+          report(
+            file,
+            edge.at,
+            'External agent SDKs cannot be loaded by the runtime. Use a standalone history helper.',
+          )
         const target = byName.get(name)
         if (target) {
           const subpath = spec === name ? '.' : `.${spec.slice(name.length)}`
@@ -461,16 +469,6 @@ export async function checkBoundaries(root: string): Promise<string[]> {
               file,
               edge.at,
               `heavy dependency ${name} is confined to src/${owner}/`,
-            )
-          if (
-            name === '@agentclientprotocol/sdk' &&
-            (spec !== '@agentclientprotocol/sdk/unstable' ||
-              (!edge.typeOnly && !edge.lazy))
-          )
-            report(
-              file,
-              edge.at,
-              'Use a deferred import of @agentclientprotocol/sdk/unstable',
             )
           if (
             name === '@silvia-odwyer/photon-node' &&

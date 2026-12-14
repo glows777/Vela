@@ -198,8 +198,7 @@ export async function openPi(
       await wire.request('abort')
     },
     async set(category, value) {
-      if (category === 'mode')
-        throw Error('Pi does not expose ACP session modes')
+      if (category === 'mode') throw Error('Pi does not expose session modes')
       if (category === 'thought_level') {
         const { levels } = await wire.request('get_available_thinking_levels')
         if (!Array.isArray(levels) || !levels.includes(value))

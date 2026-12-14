@@ -137,13 +137,23 @@ export async function packWorkspaces(root: string, work: string) {
             'package/dist/testing/index.d.ts',
             'package/dist/runtime/docker/adapter.js',
             'package/dist/docker/guest.cjs',
-            'package/dist/agents/claude-agent-acp.mjs',
+            'package/dist/agents/claude-history.mjs',
             'package/dist/agents/NOTICE.txt',
             'package/pi/runtime-control.mjs',
           ]
         : []),
     ])
       if (!members.has(file)) throw new Error(`${pkg.name} missing ${file}`)
+    for (const file of members)
+      if (
+        file.startsWith('package/dist/agents/') &&
+        ![
+          'package/dist/agents/',
+          'package/dist/agents/NOTICE.txt',
+          'package/dist/agents/claude-history.mjs',
+        ].includes(file)
+      )
+        throw Error(`${pkg.name} includes an unexpected agent asset ${file}`)
     const actual = JSON.parse(
       await $`tar -xOf ${tarball} package/package.json`.quiet().text(),
     )

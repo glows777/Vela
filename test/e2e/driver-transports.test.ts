@@ -100,8 +100,14 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       } else if (driver !== 'pi') {
         expect(await rt.sessions.setMode(id, 'plan')).toBe('plan')
         expect(
-          calls('session/set_config_option').map((r) => r.req.params.configId),
-        ).toEqual(['choice-0', 'choice-1', 'choice-2'])
+          calls('control_request')
+            .map((row) => row.req.request)
+            .slice(-3),
+        ).toEqual([
+          { subtype: 'set_model', model: 'b' },
+          { subtype: 'apply_flag_settings', settings: { effortLevel: 'high' } },
+          { subtype: 'set_permission_mode', mode: 'plan' },
+        ])
       }
       await hold('hold')
       await rt.steer(id, 'adjust')
@@ -125,13 +131,14 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
           calls('turn/steer').map((row) => row.req.params.input[0].text),
         ).toEqual(['adjust', 'next turn'])
       } else if (driver !== 'pi') {
-        expect(calls('session/prompt').at(-1)?.req.params.prompt).toEqual([
-          { type: 'text', text: 'next turn' },
-        ])
-        expect(
-          calls('_session/steering').at(-1)?.req.params._meta.steering
-            .idleBehavior,
-        ).toBe('promptRequired')
+        expect(calls('user').map((r) => r.req.message.content[0].text)).toEqual(
+          ['first', 'hold', 'adjust', 'idle-race', 'next turn'],
+        )
+        expect(new Set(calls('user').map((r) => r.req.uuid)).size).toBe(5)
+        const parts = (
+          await rt.sessions.messages({ sessionId: id })
+        ).messages.filter((row) => row.role === 'assistant')
+        expect(parts.map((row) => row.text)).toEqual(['🌱', '🌱', '🌱', '🌱'])
       } else {
         expect(calls('prompt').at(-1)?.req.message).toBe('next turn')
         expect(calls('clear_queue')).toHaveLength(1)
@@ -229,14 +236,34 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
           externalId: 'group',
         })
         await send('from channel')
-        expect(
-          records()
-            .filter((row) => row.launch)
-            .map((row) => [row.args, row.token]),
-        ).toEqual([
-          [[], 'fixture-only'],
-          [['--hide-claude-auth'], undefined],
+        const launches = records().filter((row) => row.launch)
+        expect(launches.map((r) => r.token)).toEqual([
+          'fixture-only',
+          undefined,
         ])
+        expect(launches[0].args).toContain('--session-id')
+        expect(launches[1].args).toContain('--resume')
+        expect(launches[1].args).toContain(identity)
+        expect(
+          calls('control_request').find(
+            (r) => r.req.request.subtype === 'interrupt',
+          ).req.request.cancel_queued,
+        ).toBe(true)
+        const info = await rt.sessions.branchInfo(id)
+        expect(info.canClone).toBe(true)
+        expect(
+          info.entries.find((row) => row.role === 'user')?.forkPosition,
+        ).toBeUndefined()
+        const assistant = info.entries.find((row) => row.role === 'assistant')!
+        expect(assistant.forkPosition).toBe('at')
+        const fork = await rt.sessions.fork(id, assistant.id, {
+          position: 'at',
+        })
+        expect(fork.cancelled).toBe(false)
+        forkedChild = fork.sessionId!
+        expect(
+          (await rt.sessions.get(forkedChild))?.externalSessionId,
+        ).not.toBe(identity)
       }
       await rt.dispose()
       rt = start()
@@ -252,16 +279,27 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         expect(calls('thread/resume').at(-1).req.params.threadId).toBe(identity)
         expect(calls('thread/start')).toHaveLength(1)
       } else {
-        expect(calls('session/resume').at(-1)?.req.params.sessionId).toBe(
-          identity,
-        )
-        expect(calls('session/new')).toHaveLength(1)
+        const launches = records().filter((row) => row.launch)
+        expect(launches.at(-1).args).toContain(identity)
+        expect(
+          launches.filter((r) => r.args.includes('--session-id')),
+        ).toHaveLength(1)
       }
 
       const beforeExit = (await finishes(id)).length
-      const beforeSend = calls('turn/start').length
+      const sent = () =>
+        driver === 'codex'
+          ? calls('turn/start').map(({ req }) => [
+              req.params.threadId,
+              req.params.input[0].text,
+            ])
+          : calls('user').map(({ req }) => [
+              req.session_id,
+              req.message.content[0].text,
+            ])
+      const beforeSend = sent().length
       await send('exit')
-      if (driver === 'codex') {
+      if (driver !== 'pi') {
         expect((await finishes(id)).slice(beforeExit)).toEqual(['interrupted'])
         // Recovery must not replay an accepted input whose outcome is unknown.
         await rt.dispose()
@@ -270,16 +308,12 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         expect((await finishes(id)).at(-1)).toBe('failed')
       }
       await send('retry')
-      if (driver === 'codex') {
+      if (driver !== 'pi') {
         expect((await finishes(id)).slice(beforeExit)).toEqual([
           'interrupted',
           'completed',
         ])
-        expect(
-          calls('turn/start')
-            .slice(beforeSend)
-            .map(({ req }) => [req.params.threadId, req.params.input[0].text]),
-        ).toEqual([
+        expect(sent().slice(beforeSend)).toEqual([
           [identity, 'exit'],
           [identity, 'retry'],
         ])

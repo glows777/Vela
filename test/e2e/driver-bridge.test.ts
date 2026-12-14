@@ -82,7 +82,7 @@ function bridgeRuntime(dir: string, driverIds: string[]) {
   }
 }
 
-test('an ACP hub delegates over MCP to a pi worker in its own checkout', async () => {
+test('a Claude hub delegates over MCP to a pi worker in its own checkout', async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vela-bridge-')))
   const repo = join(dir, 'repo')
   mkdirSync(repo)
@@ -189,10 +189,11 @@ test('an ACP hub delegates over MCP to a pi worker in its own checkout', async (
         (a) => a.id === worker.wait.approvalId,
       ),
     ).toBe(true)
-    const endpoint = records().find((r) => r.req?.method === 'session/new').req
-      .params.mcpServers[0]
+    const endpoint = records().find(
+      (r) => r.req?.request?.subtype === 'mcp_set_servers',
+    ).req.request.servers.vela_runtime
     expect(new URL(endpoint.url).hostname).toBe('127.0.0.1')
-    const authorization = endpoint.headers[0].value
+    const authorization = endpoint.headers.Authorization
     const rpc = (credential: string, method: string, params: object = {}) =>
       fetch(endpoint.url, {
         method: 'POST',
@@ -216,10 +217,12 @@ test('an ACP hub delegates over MCP to a pi worker in its own checkout', async (
     await rt.prompt(hub, { text: 'first' })
     await rt.waitForIdle(hub)
     const next = records()
-      .filter((r) => r.req?.method === 'session/new')
-      .at(-1).req.params.mcpServers[0]
-    expect(next.headers[0].value === authorization).toBe(false)
-    expect((await rpc(next.headers[0].value, 'tools/list')).status).toBe(200)
+      .filter((r) => r.req?.request?.subtype === 'mcp_set_servers')
+      .at(-1).req.request.servers.vela_runtime
+    expect(next.headers.Authorization === authorization).toBe(false)
+    expect((await rpc(next.headers.Authorization, 'tools/list')).status).toBe(
+      200,
+    )
   } finally {
     await rt.dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -389,22 +392,16 @@ for (const driver of ['claude-code', 'codex', 'pi'] as const) {
           expect(input[0].text).not.toContain('Use subscriptions')
           return turn.find((r) => r.instructions)?.instructions ?? ''
         }
-        const prompt = turn.find((r) => r.req?.method === 'session/prompt')?.req
-          .params.prompt
+        const prompt = turn.find((r) => r.req?.type === 'user')?.req.message
+          .content
         expect(prompt).toEqual([
           { type: 'text', text: expect.stringContaining(text) },
         ])
         expect(prompt[0].text).not.toContain('Use subscriptions')
-        const setup = turn.find((r) =>
-          ['session/new', 'session/resume'].includes(r.req?.method),
-        )
-        const systemPrompt = setup?.req.params.systemPrompt
-        if (systemPrompt) expect(systemPrompt.mode).toBe('append')
-        return (
-          systemPrompt?.content
-            .map((block: { text: string }) => block.text)
-            .join('\n') ?? ''
-        )
+        const args = turn.find((r) => r.launch)?.args ?? []
+        return args.includes('--append-system-prompt')
+          ? args[args.indexOf('--append-system-prompt') + 1]
+          : ''
       }
       const hubPrompt = await send(hub, 'First human input')
       expect(hubPrompt).toContain('You are the hub session for this project.')
