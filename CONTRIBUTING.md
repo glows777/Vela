@@ -39,7 +39,7 @@ Add entries under `[Unreleased]` in each affected changelog. The npm release run
 
 ## Component CI
 
-In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests select checks by changed paths. Every push to `main` runs **CI Full Offline** on macOS with a strict 180-second wall-time limit. Runner changes also exercise that job on pull requests. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
+In GitHub Actions, choose **CI Core**, **CI CLI**, or **CI Desktop** and select **Run workflow** to check that component alone. Pull requests select checks by changed paths. Every push to `main` runs **CI Full Offline** on Linux with a strict 180-second wall-time limit. The component workflows also check Core isolation, CLI sessions and Desktop updates on macOS. Runner changes also exercise that job on pull requests. Terminal UI changes run CLI CI, Electron app changes run Desktop CI, and shared runtime or lockfile changes run all affected consumers.
 
 ## Conventions
 

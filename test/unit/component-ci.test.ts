@@ -25,7 +25,12 @@ test('every main push runs the full offline command and PRs select it by runner 
   expect(selected('scripts/test.ts')).toBe(true)
   expect(selected('README.md')).toBe(false)
   const job = workflow.jobs.offline
-  expect(job['runs-on']).toStartWith('macos-')
+  expect(job['runs-on']).toStartWith('ubuntu-')
+  for (const workflow of workflows) {
+    const mac =
+      workflow.jobs['macos-runner'] ?? workflow.jobs['desktop-package']
+    expect(mac['runs-on']).toStartWith('macos-')
+  }
   const run = job.steps.map((step: { run?: string }) => step.run).join('\n')
   expect(run).toMatch(/\bbun run test$/m)
   expect(run).toContain('-lt 180000')

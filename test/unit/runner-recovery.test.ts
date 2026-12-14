@@ -22,14 +22,13 @@ function sandbox() {
   writeFileSync(
     file,
     `
-    import {test, expect} from 'bun:test'
+    import {beforeAll, test, expect} from 'bun:test'
     import {join} from 'node:path'
     import {writeFileSync, readFileSync, existsSync} from 'node:fs'
     import {withTestResources} from ${JSON.stringify(resources)}
     const mode = readFileSync(join(import.meta.dir, 'mode'),'utf8')
-    test('owned daemon', async () => {
-      if (mode === 'recover') return
-      await withTestResources(mode, import.meta.path, async ({agentDir,env,observe}) => {
+    const started = Promise.withResolvers()
+    const exercise = () => withTestResources(mode, import.meta.path, async ({agentDir,env,observe}) => {
         const command = async action => {
           const child = Bun.spawn([process.execPath, ${JSON.stringify(cli)}, 'daemon', action], {env, cwd:agentDir,stderr:'inherit'})
           expect(await child.exited).toBe(0)
@@ -49,6 +48,7 @@ function sandbox() {
         }
         const ready = join(import.meta.dir,'ready')
         writeFileSync(ready,readFileSync(join(agentDir,'daemon.pid')))
+        started.resolve()
         if(mode === 'assert') expect('failure').toBe('success')
         if(mode === 'child-crash') {
           const sleeper = Bun.spawn([process.execPath,'-e','setInterval(()=>{},1000)'], {env,cwd:agentDir,stdin:'ignore',stdout:'ignore',stderr:'ignore'})
@@ -59,7 +59,15 @@ function sandbox() {
         if(mode === 'handoff') return
         while(!existsSync(join(import.meta.dir,'release'))) await Bun.sleep(20)
       })
-    },mode==='timeout'?2500:15000)
+    // Start the fault clock only after the daemon has published its identity.
+    if (mode === 'timeout') {
+      let pending
+      beforeAll(async () => {
+        pending = exercise()
+        await Promise.race([started.promise, pending])
+      }, 15000)
+      test('owned daemon', () => pending, 2500)
+    } else test('owned daemon', () => mode === 'recover' ? undefined : exercise(), 15000)
   `,
   )
   function launch(mode: string) {

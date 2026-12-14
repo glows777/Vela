@@ -72,7 +72,7 @@ async function openRenderer() {
   await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
   await page
     .getByRole('button', { name: 'Engine and model', exact: true })
-    .waitFor()
+    .waitFor({ timeout: 12_000 })
 }
 
 const initialSettings: SettingsState = {
