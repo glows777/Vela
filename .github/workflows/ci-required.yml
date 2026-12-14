@@ -1,0 +1,70 @@
+name: CI Required Integrations
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  integrations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VELA_TEST_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.20.0
+          package-manager-cache: false
+      - name: Select integrations and install pinned Linux x64 clients
+        id: plan
+        run: |
+          echo "suites=$(bun scripts/test-required.ts plan "$RUNNER_TEMP/required")" >> "$GITHUB_OUTPUT"
+          bun scripts/test-required.ts install "$RUNNER_TEMP/required"
+      - name: Run real clients with only the loopback interface
+        run: |
+          sudo unshare --net /bin/sh -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              env -i PATH="$3" HOME="$4" CI=true GITHUB_SHA="$5" VELA_TEST_BASE="$6" \
+              bun scripts/test-required.ts clients "$7"
+          ' sh "$(id -u)" "$(id -g)" "$PATH" "$HOME" "$GITHUB_SHA" "$VELA_TEST_BASE" "$RUNNER_TEMP/required"
+      - name: Build disposable images and verify real Docker sandboxes
+        if: always() && steps.plan.outcome == 'success'
+        env:
+          SUITES: ${{ steps.plan.outputs.suites }}
+        run: |
+          if [[ "$SUITES" == *docker* ]]; then
+            export VELA_TEST_DOCKER_IMAGE="vela-test-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+            export VELA_TEST_DOCKER_VOLUME_IMAGE="$VELA_TEST_DOCKER_IMAGE-volume"
+            cleanup() {
+              for tag in "$VELA_TEST_DOCKER_VOLUME_IMAGE" "$VELA_TEST_DOCKER_IMAGE"; do
+                if [[ -s "$RUNNER_TEMP/$tag" ]]; then
+                  test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$(<"$RUNNER_TEMP/$tag")"
+                  docker image rm --no-prune "$tag"
+                fi
+              done
+            }
+            trap cleanup EXIT
+            docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_IMAGE" -t "$VELA_TEST_DOCKER_IMAGE" - < packages/vela/src/runtime/docker/Dockerfile
+            printf 'FROM %s\nVOLUME ["/vela-test-volume"]\n' "$VELA_TEST_DOCKER_IMAGE" | docker build --iidfile "$RUNNER_TEMP/$VELA_TEST_DOCKER_VOLUME_IMAGE" -t "$VELA_TEST_DOCKER_VOLUME_IMAGE" -
+          fi
+          bun scripts/test-required.ts docker "$RUNNER_TEMP/required"
+      - name: Require complete evidence for this checkout
+        if: always()
+        run: bun scripts/test-required.ts check "$RUNNER_TEMP/required"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: integrations-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/required/*.json
+          if-no-files-found: error
+          retention-days: 3
