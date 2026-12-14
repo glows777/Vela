@@ -317,7 +317,7 @@ test('real CLI launched from A resumes B and uses B declared prompt and default 
       cwd: b,
     })
   } finally {
-    await stopDaemon({ agentDir: home }).catch(() => {})
+    await stopDaemon({ agentDir: home })
     dir.cleanup()
   }
 }, 30000)

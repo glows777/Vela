@@ -19,7 +19,7 @@ function answer(
 }
 for (const cancelAt of [0, 1])
   test(`cancelling setup input ${cancelAt + 1} leaves existing settings and gh untouched`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     f.seed({ untouched: 'original' })
     const before = readFileSync(f.settingsPath, 'utf8')
     const prompts: string[] = []
@@ -41,7 +41,7 @@ for (const cancelAt of [0, 1])
     expect(f.state().calls).toEqual([])
   })
 test('missing arguments collect repositories and origin through setup inputs without creating model state', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const prompts: string[] = []
   const { githubSetup } = await import(setupModule)
   const code = await githubSetup({
@@ -68,7 +68,7 @@ test('missing arguments collect repositories and origin through setup inputs wit
   expect(existsSync(`${f.agentDir}/models.json`)).toBe(false)
 })
 test('invalid interactive input is rejected before saving or invoking gh', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const { githubSetup } = await import(setupModule)
   const code = await githubSetup({
     agentDir: f.agentDir,

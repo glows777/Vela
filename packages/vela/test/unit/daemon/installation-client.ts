@@ -95,7 +95,10 @@ async function update(id: string) {
 
 // Always run as a child with its own HOME, including for inventory reads.
 if (import.meta.main) {
-  assert.match(homedir(), /^\/(?:private\/)?tmp\/v-owner-[a-zA-Z0-9]+$/)
+  assert.match(
+    homedir(),
+    /^\/(?:private\/)?tmp\/(?:vt-[a-zA-Z0-9]{6}\/tmp\/)?v-owner-[a-zA-Z0-9]{6}$/,
+  )
 
   const [action, id] = process.argv.slice(2)
   if (currentInstallation() || !id)

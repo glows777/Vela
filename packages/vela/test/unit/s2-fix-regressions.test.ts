@@ -143,16 +143,21 @@ test('prepareCallResult includes multimodal truncation note when oversized conte
     { type: 'text', text: bigText },
     { type: 'image', data: 'QUJD', mimeType: 'image/png' },
   ])
-  const prepared = await prepareCallResult({
-    raw,
-    spillDir,
-    environment: createLocalExecutionEnv({ cwd: workDir }),
-    maxResultChars: 120,
-  })
-  expect(prepared.stored).toBeDefined()
-  expect(Array.isArray(prepared.output)).toBe(true)
-  const serialized = JSON.stringify(prepared.output)
-  expect(serialized).toContain('Full output:')
+  const environment = createLocalExecutionEnv({ cwd: workDir })
+  try {
+    const prepared = await prepareCallResult({
+      raw,
+      spillDir,
+      environment,
+      maxResultChars: 120,
+    })
+    expect(prepared.stored).toBeDefined()
+    expect(Array.isArray(prepared.output)).toBe(true)
+    const serialized = JSON.stringify(prepared.output)
+    expect(serialized).toContain('Full output:')
+  } finally {
+    await environment.cleanup()
+  }
 })
 
 test('providers: openai-completions forceReasoning, null encrypted rs_ strip, metadata merge, and retryable errors', async () => {

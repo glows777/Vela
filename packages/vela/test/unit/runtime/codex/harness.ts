@@ -1,4 +1,3 @@
-import { afterEach } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,9 +6,9 @@ import type { NativeOpen } from '../../../../src/driver/external/transport.ts'
 import { startExternalProcess } from '../../../../src/driver/external/transport.ts'
 
 const cleanup: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const close of cleanup.splice(0)) await close()
-})
+export async function closeHarnesses() {
+  await Promise.all(cleanup.splice(0).map((close) => close()))
+}
 export function harness(installed?: string) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'vela-codex-')))
   const target = join(cwd, 'worker')

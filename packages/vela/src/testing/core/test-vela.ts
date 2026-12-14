@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -160,6 +161,8 @@ export interface TestVela {
 }
 
 const live = new Set<{ cleanup(): Promise<void> }>()
+// The original creator still owns a retained directory across runtime restarts.
+const retained = new Map<string, number>()
 
 function shouldKeepBuiltinWeb(
   extensions: readonly (string | VelaExtension)[] | undefined,
@@ -180,6 +183,7 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
   const ownsDir = !options.cwd
   const cwd =
     options.cwd ?? realpathSync(mkdtempSync(join(tmpdir(), 'vela-test-')))
+  const inode = ownsDir ? lstatSync(cwd).ino : undefined
   for (const [path, content] of Object.entries(options.files ?? {}))
     writeFile(join(cwd, path), content)
   for (const skill of options.skills ?? []) writeSkill(cwd, skill)
@@ -425,6 +429,7 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
       unsubEvents()
       unsubDeltas()
       await runtime.dispose()
+      if (inode !== undefined && keepDir) retained.set(cwd, inode)
       if (ownsDir && !keepDir) rmSync(cwd, { recursive: true, force: true })
       if (faux && !options.allowPendingResponses && faux.pending() > 0)
         throw new Error(
@@ -442,6 +447,14 @@ export async function cleanupTestVelas(): Promise<void> {
   for (const t of [...live].reverse())
     await t.cleanup().catch((e) => errors.push(e))
   if (errors.length) throw errors[0]
+  for (const [cwd, inode] of retained) {
+    retained.delete(cwd)
+    const info = lstatSync(cwd, { throwIfNoEntry: false })
+    if (!info) continue
+    if (!info.isDirectory() || info.ino !== inode || realpathSync(cwd) !== cwd)
+      throw Error(`Retained test directory changed: ${cwd}`)
+    rmSync(cwd, { recursive: true })
+  }
 }
 
 /** Creates a temp directory not owned by a TestVela, for tests where several runtimes share a directory */

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
@@ -30,27 +30,32 @@ function run(
   state?: string,
 ): { status: number; plan: Plan } {
   const dir = mkdtempSync(join(tmpdir(), 'wake-route-'))
-  const eventPath = join(dir, 'event.json')
-  writeFileSync(eventPath, JSON.stringify(payload))
-  const statePath = state === undefined ? undefined : join(dir, 'buckets.json')
-  if (statePath !== undefined && state !== undefined)
-    writeFileSync(statePath, state)
-  const env = {
-    ...process.env,
-    WAKE_EVENT_NAME: eventName,
-    WAKE_EVENT_PATH: eventPath,
-    ...(statePath ? { WAKE_STATE_PATH: statePath } : {}),
-  }
-  const result = spawnSync(process.execPath, ['.github/wake/decide.mjs'], {
-    env,
-    encoding: 'utf8',
-  })
-  const stdout = result.stdout ?? ''
-  return {
-    status: result.status ?? 1,
-    plan: stdout.trim()
-      ? (JSON.parse(stdout) as Plan)
-      : { posts: [], skips: [] },
+  try {
+    const eventPath = join(dir, 'event.json')
+    writeFileSync(eventPath, JSON.stringify(payload))
+    const statePath =
+      state === undefined ? undefined : join(dir, 'buckets.json')
+    if (statePath !== undefined && state !== undefined)
+      writeFileSync(statePath, state)
+    const env = {
+      ...process.env,
+      WAKE_EVENT_NAME: eventName,
+      WAKE_EVENT_PATH: eventPath,
+      ...(statePath ? { WAKE_STATE_PATH: statePath } : {}),
+    }
+    const result = spawnSync(process.execPath, ['.github/wake/decide.mjs'], {
+      env,
+      encoding: 'utf8',
+    })
+    const stdout = result.stdout ?? ''
+    return {
+      status: result.status ?? 1,
+      plan: stdout.trim()
+        ? (JSON.parse(stdout) as Plan)
+        : { posts: [], skips: [] },
+    }
+  } finally {
+    rmSync(dir, { recursive: true })
   }
 }
 

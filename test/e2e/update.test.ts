@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { entry } from '../support/update-process.ts'
 
 for (const [mode, scenario] of Object.entries({
@@ -16,7 +18,7 @@ for (const [mode, scenario] of Object.entries({
     'requires a configured channel connection before committing readiness',
 })) {
   test(scenario, async () => {
-    const root = realpathSync(mkdtempSync('/tmp/v-update-'))
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'v-update-')))
     try {
       const child = Bun.spawn([process.execPath, entry, mode], {
         env: { HOME: root, VELA_DIR: root, PATH: process.env.PATH },

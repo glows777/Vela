@@ -10,8 +10,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { stopDaemon } from '../../packages/vela/src/daemon/launcher.ts'
+import { readOwnerRecord } from '../../packages/vela/src/daemon/owner-lock.ts'
 import {
   assertSocketOwnership,
   resolveDaemonPaths,
@@ -21,6 +22,7 @@ import {
   probeReachableDaemon,
   readPidRecord,
 } from '../../packages/vela/src/daemon/probe.ts'
+import { recoverDaemon } from './recover-daemon.ts'
 
 export function createRun() {
   const root = realpathSync(
@@ -105,33 +107,46 @@ function verifyPaths(dir: string, record: RecordFile) {
   return paths
 }
 
-// Pin the first published instance across CLI calls. Never adopt a replacement at teardown.
-function observe(dir: string, record: RecordFile) {
+// A completed command may hand off to another writer after the old one exits.
+// Teardown alone is never evidence of a handoff.
+function observe(dir: string, record: RecordFile, handoff = false) {
   const paths = verifyPaths(dir, record)
-  if (stat(paths.pidPath)?.isSymbolicLink())
-    throw Error(`Linked PID file at ${paths.pidPath}`)
+  const ownerPath = join(record.agentDir, 'daemon.owner')
+  for (const path of [ownerPath, paths.pidPath, paths.lockPath]) {
+    const file = stat(path)
+    if (file && !file.isFile())
+      throw Error(`Invalid daemon metadata at ${path}`)
+  }
   const current = readPidRecord(paths.pidPath)
   if (!current && !stat(paths.pidPath)) return
+  const owner = readOwnerRecord(ownerPath)
   if (
     !current?.pid ||
     !Number.isSafeInteger(current.pid) ||
     current.pid < 1 ||
     !current.instanceId ||
     current.socketPath !== paths.socketPath ||
+    owner?.pid !== current.pid ||
+    owner.instanceId !== current.instanceId ||
     (record.pid !== undefined &&
-      (current.pid !== record.pid || current.instanceId !== record.instanceId))
+      (current.pid !== record.pid ||
+        current.instanceId !== record.instanceId) &&
+      (!handoff || isPidAlive(record.pid)))
   )
     throw Error(`Unverified daemon record at ${paths.pidPath}`)
-  if (record.pid === undefined) {
+  if (record.pid !== current.pid) {
     record.pid = current.pid
     record.instanceId = current.instanceId
     save(dir, record)
   }
 }
 
-async function release(dir: string, record: RecordFile) {
+async function release(dir: string, record: RecordFile, recovery = false) {
   const paths = verifyPaths(dir, record)
-  const { agentDir, socketPath, pid, instanceId } = record
+  const { agentDir, socketPath } = record
+  await settleLaunch(paths)
+  observe(dir, record)
+  const { pid, instanceId } = record
   if (
     (pid !== undefined || instanceId !== undefined) &&
     (!Number.isSafeInteger(pid) || !pid || pid <= 0 || !instanceId)
@@ -156,7 +171,9 @@ async function release(dir: string, record: RecordFile) {
     )
       throw Error(`Cannot verify test daemon at ${socketPath}`)
     observe(dir, record)
-    await stopDaemon({ agentDir, socketPath, timeoutMs: 3000, hostEnv: {} })
+    if (recovery) await recoverDaemon(hello)
+    else
+      await stopDaemon({ agentDir, socketPath, timeoutMs: 3000, hostEnv: {} })
     if (!stopped()) throw Error(`Daemon still present at ${socketPath}`)
   }
   verifyPaths(dir, record)
@@ -200,7 +217,7 @@ export async function withTestResources<T>(
     return await body({
       agentDir,
       env,
-      observe: () => observe(dir, record),
+      observe: () => observe(dir, record, true),
       tempDir(prefix) {
         if (!/^[a-zA-Z0-9_-]+$/.test(prefix))
           throw Error('Invalid temp directory prefix')
@@ -211,8 +228,173 @@ export async function withTestResources<T>(
       },
     })
   } finally {
-    observe(dir, record)
     await release(dir, record)
+  }
+}
+
+// The launcher can die after spawning a detached server but before publishing
+// its first hello. Wait for publication or positive evidence of a dead owner.
+async function settleLaunch(paths: ReturnType<typeof resolveDaemonPaths>) {
+  const ownerPath = join(paths.agentDir, 'daemon.owner')
+  const until = Date.now() + 3000
+  while (stat(paths.lockPath) || (stat(ownerPath) && !stat(paths.pidPath))) {
+    for (const file of [paths.lockPath, ownerPath]) {
+      const info = stat(file)
+      if (info && !info.isFile())
+        throw Error(`Invalid daemon metadata at ${file}`)
+    }
+    const lock = readOwnerRecord(paths.lockPath)
+    const owner = readOwnerRecord(ownerPath)
+    if (
+      lock?.pid &&
+      lock.pid > 0 &&
+      lock.instanceId &&
+      !isPidAlive(lock.pid) &&
+      (stat(paths.pidPath) || Date.now() >= until)
+    ) {
+      rmSync(paths.lockPath, { force: true })
+      continue
+    }
+    if (Date.now() >= until) {
+      if (
+        !stat(paths.lockPath) &&
+        owner?.pid &&
+        owner.pid > 0 &&
+        owner.instanceId &&
+        !isPidAlive(owner.pid) &&
+        !stat(paths.socketPath)
+      ) {
+        rmSync(ownerPath, { force: true })
+        return
+      }
+      throw Error(`Unresolved daemon launch at ${paths.agentDir}`)
+    }
+    await Bun.sleep(25)
+  }
+}
+
+// Legacy suites create agents inside TMPDIR, including packaged installations
+// which deliberately run without VELA_TEST_ROOT. Require a matching on-disk
+// owner, PID record and live handshake inside the same private tree.
+async function releaseLegacy(root: string, worker?: number) {
+  const agents = new Set<string>()
+  for (const path of new Bun.Glob('**/daemon.{pid,owner,lock}').scanSync({
+    cwd: root,
+    absolute: true,
+    dot: true,
+    onlyFiles: false,
+    followSymlinks: false,
+  })) {
+    if (!path.startsWith(`${join(root, 'cases')}/`)) agents.add(dirname(path))
+  }
+  const results = await Promise.allSettled(
+    [...agents].map(async (agentDir) => {
+      if (realpathSync(agentDir) !== agentDir)
+        throw Error(`Linked agent ${agentDir}`)
+      const paths = resolveDaemonPaths(agentDir)
+      await settleLaunch(paths)
+      const ownerPath = join(agentDir, 'daemon.owner')
+      for (const path of [ownerPath, paths.pidPath]) {
+        const file = stat(path)
+        if (file && !file.isFile()) throw Error(`Invalid daemon record ${path}`)
+      }
+      const owner = readOwnerRecord(ownerPath)
+      const pid = readPidRecord(paths.pidPath)
+      if (!stat(paths.pidPath) && !stat(ownerPath) && !stat(paths.socketPath))
+        return
+      const socketPath = pid?.socketPath
+      if (
+        !socketPath ||
+        !pid?.pid ||
+        !Number.isSafeInteger(pid.pid) ||
+        pid.pid <= 0 ||
+        !pid.instanceId ||
+        owner?.pid !== pid.pid ||
+        owner.instanceId !== pid.instanceId ||
+        (socketPath !== paths.socketPath &&
+          socketPath !== join(agentDir, 'vela.sock') &&
+          socketPath !== join(agentDir, 'custom.sock') &&
+          !(
+            agentDir.startsWith(`${join(root, 'tmp')}/`) &&
+            socketPath === join(dirname(agentDir), 'custom.sock')
+          ))
+      )
+        throw Error(`Conflicting daemon identity at ${agentDir}`)
+      assertSocketOwnership(socketPath)
+      const hello = await probeReachableDaemon(
+        { ...paths, socketPath },
+        true,
+        1500,
+      )
+      // An in-process test server dies with the supervised worker. The
+      // handshake probe distinguishes ECONNREFUSED from an unknown listener.
+      if (
+        !hello &&
+        pid.pid === worker &&
+        !isPidAlive(worker) &&
+        dirname(socketPath) === agentDir
+      ) {
+        const published = JSON.parse(readFileSync(paths.pidPath, 'utf8'))
+        if (
+          published.agentDir === agentDir &&
+          published.instanceId === pid.instanceId &&
+          published.pid === worker &&
+          published.socketPath === socketPath
+        )
+          return
+      }
+      if (
+        !hello ||
+        hello.pid !== pid.pid ||
+        hello.instanceId !== pid.instanceId ||
+        hello.agentDir !== agentDir
+      )
+        throw Error(`Cannot verify daemon ${pid.instanceId} at ${agentDir}`)
+      console.error(
+        `[vela-test] leaked daemon ${pid.instanceId} pid=${pid.pid} at ${agentDir}`,
+      )
+      await recoverDaemon(hello)
+      if (
+        isPidAlive(pid.pid) ||
+        stat(socketPath) ||
+        stat(paths.pidPath) ||
+        stat(ownerPath)
+      )
+        throw Error(`Daemon still present at ${agentDir}`)
+    }),
+  )
+  const errors = results.filter((result) => result.status === 'rejected')
+  if (errors.length)
+    throw Error(errors.map((error) => String(error.reason)).join('\n'))
+  return agents.size
+}
+
+function releaseDesktop(tmp: string, runId: string) {
+  const fixtures = resolve(
+    import.meta.dir,
+    '../../packages/vela/test/unit/daemon',
+  )
+  for (const entry of readdirSync(tmp, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^v-owner-[a-zA-Z0-9]{6}$/.test(entry.name))
+      continue
+    const path = join(tmp, entry.name, 'desktop-fixture.json')
+    const file = stat(path)
+    if (!file) continue
+    if (!file.isFile()) throw Error(`Invalid desktop record at ${path}`)
+    const record = JSON.parse(readFileSync(path, 'utf8'))
+    const { parent } = record
+    if (
+      record.runId !== runId ||
+      dirname(parent) !== fixtures ||
+      !/^\.desktop-test-[a-zA-Z0-9]{6}$/.test(basename(parent))
+    )
+      throw Error(`Unexpected desktop directory at ${path}`)
+    if (!stat(parent)) continue
+    checkDirectory(parent, record.inode)
+    const marker = join(parent, 'run.id')
+    if (!lstatSync(marker).isFile() || readFileSync(marker, 'utf8') !== runId)
+      throw Error(`Unverified desktop fixture ${parent}`)
+    rmSync(parent, { recursive: true })
   }
 }
 
@@ -220,8 +402,17 @@ export async function withTestResources<T>(
 export async function finishRun(
   { root, runId, inode, casesInode }: ReturnType<typeof createRun>,
   report: (line: string) => void = console.error,
+  worker?: number,
 ) {
   checkDirectory(root, inode)
+  if (worker && process.platform !== 'win32') {
+    try {
+      process.kill(-worker, 0)
+      throw Error(`Unverified active worker group ${worker} at ${root}`)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    }
+  }
   const cases = join(root, 'cases')
   checkDirectory(cases, casesInode)
   const names = readdirSync(cases)
@@ -244,7 +435,7 @@ export async function finishRun(
           record.tempDirs[1] !== record.agentDir
         )
           throw Error('Unverified test ownership')
-        await release(dir, record)
+        await release(dir, record, true)
         report(JSON.stringify({ leak: true, record, reclaimed: true }))
         return true
       } catch (error) {
@@ -261,9 +452,31 @@ export async function finishRun(
       }
     }),
   )
+  const tmp = join(root, 'tmp')
+  if (stat(tmp) && (!lstatSync(tmp).isDirectory() || realpathSync(tmp) !== tmp))
+    throw Error(`Changed test temp path ${tmp}`)
+  const leftovers = stat(tmp)
+    ? readdirSync(tmp).filter(
+        (name) =>
+          name !== 'node-compile-cache' &&
+          name !== `vela-runs-${process.getuid?.() ?? 'user'}`,
+      )
+    : []
+  if (leftovers.length) report(JSON.stringify({ root, leftovers }))
+  let legacy = 0
+  try {
+    legacy = await releaseLegacy(root, worker)
+    if (stat(tmp)) releaseDesktop(tmp, runId)
+  } catch (error) {
+    report(JSON.stringify({ root, reclaimed: false, error: String(error) }))
+    return names.length + leftovers.length + 1
+  }
   if (results.every(Boolean)) {
     checkDirectory(root, inode)
+    checkDirectory(cases, casesInode)
+    if (readdirSync(cases).length)
+      throw Error(`New test case during cleanup: ${root}`)
     rmSync(root, { recursive: true })
   }
-  return names.length
+  return names.length + leftovers.length + legacy
 }

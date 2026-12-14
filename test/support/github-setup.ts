@@ -1,4 +1,3 @@
-import { afterAll } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
@@ -25,13 +24,6 @@ export const setupModule = resolve(
   import.meta.dir,
   '../../packages/vela/src/cli/github-setup.ts',
 )
-const dirs: string[] = []
-// Fixtures are per test, so concurrent tests must not delete each other's directories;
-// they are cleaned up once at the end.
-afterAll(() => {
-  for (const dir of dirs.splice(0))
-    rmSync(dir, { recursive: true, force: true })
-})
 export interface Hook {
   id: number
   name?: string
@@ -55,7 +47,6 @@ export interface GhState {
 }
 export function githubFixture(entry = setupEntry) {
   const root = mkdtempSync(join(tmpdir(), 'vela-github-setup-'))
-  dirs.push(root)
   const agentDir = join(root, 'user')
   const cwd = join(root, 'project')
   const bin = join(root, 'bin')
@@ -105,6 +96,9 @@ export function githubFixture(entry = setupEntry) {
     return { stdout, stderr, output: stdout + stderr, code }
   }
   return {
+    [Symbol.dispose]() {
+      rmSync(root, { recursive: true })
+    },
     root,
     cwd,
     agentDir,

@@ -475,6 +475,9 @@ test('local temp file preserves the requested filename prefix and suffix', async
     expect(result.ok).toBe(true)
     if (!result.ok) throw result.error
     expect(basename(result.value)).toMatch(/^trace-.+\.log$/)
+    expect(existsSync(result.value)).toBe(true)
+    await env.cleanup()
+    expect(existsSync(join(result.value, '..'))).toBe(false)
   } finally {
     await env.cleanup()
     dir.cleanup()
@@ -807,18 +810,27 @@ test('shell output is delivered before a slow spill file is created', async () =
       await gate
       return original(options, signal)
     }
+    const delivered = Promise.withResolvers<void>()
     let output = ''
     const run = env.exec(['sh', '-c', 'printf hello'], {
       spill: { afterBytes: 1, afterLines: 10 },
       onOutput: (text) => {
         output += text
+        if (output.includes('hello')) delivered.resolve()
       },
     })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    const observedBeforeRelease = output
-    release()
-    await run
-    expect(observedBeforeRelease).toBe('hello')
+    const timer = setTimeout(
+      () => delivered.reject(Error('No shell output before spill')),
+      3000,
+    )
+    try {
+      await delivered.promise
+      expect(output).toBe('hello')
+    } finally {
+      clearTimeout(timer)
+      release()
+      await run
+    }
   } finally {
     await env.cleanup()
     dir.cleanup()
