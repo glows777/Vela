@@ -1,4 +1,10 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test'
+import {
+  afterAll,
+  beforeAll,
+  test as bunTest,
+  expect,
+  setDefaultTimeout,
+} from 'bun:test'
 import {
   chmodSync,
   existsSync,
@@ -8,10 +14,7 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
-import {
-  connectRuntime,
-  stopDaemon,
-} from '../../packages/vela/src/daemon/index.ts'
+import { connectRuntime } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { saveTrust } from '../../packages/vela/src/db/trust.ts'
 import { setSessionChannel } from '../../packages/vela/src/driver/session/db-store.ts'
@@ -20,8 +23,12 @@ import {
   createFauxModel,
   fauxText,
 } from '../../packages/vela/src/testing/index.ts'
+import {
+  type TestResources,
+  withTestResources,
+} from '../support/managed-run.ts'
 import { responsesReply } from '../support/responses.ts'
-import { tempDir } from '../support/vela.ts'
+import { tempDir as buildDir } from '../support/vela.ts'
 
 const ROOT = resolve(import.meta.dir, '../..')
 const ENTRY = join(ROOT, 'packages/vela/src/cli/main.ts')
@@ -52,15 +59,17 @@ const beforeSetup = (stdout: string): string => {
   return at === -1 ? stdout : stdout.slice(0, at)
 }
 
-test.concurrent('no configured model points print-mode users to setup', async () => {
+test('no configured model points print-mode users to setup', async ({
+  cli,
+}) => {
   const result = await cli(['-p', 'hello'], { model: '' })
   expect(result.code).toBe(1)
   expect(result.stderr).toContain('vela setup')
 })
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'setup cancellation leaves user configuration untouched',
-  async () => {
+  async ({ cli }) => {
     const result = await cli(['setup'], {
       model: '',
       terminal: [['Choose a provider', '\x1b']],
@@ -101,9 +110,9 @@ for (const cancelAt of [
   'Custom headers (JSON, optional)',
   'Context window (optional)',
 ]) {
-  test.concurrent.if(hasScript)(
+  terminalTest(
     `custom setup Escape at ${cancelAt} writes nothing`,
-    async () => {
+    async ({ cli }) => {
       const steps: [string, string][] = [
         ['Choose a provider', '\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r'],
         ['Provider name', 'local\r'],
@@ -129,9 +138,9 @@ for (const cancelAt of [
   )
 }
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'Lark setup completes through the CLI with a fake connection',
-  async () => {
+  async ({ cli }) => {
     const preload = `
       import { mock } from 'bun:test'
       import * as real from ${JSON.stringify(join(ROOT, 'packages/vela/src/lark/index.ts'))}
@@ -173,22 +182,20 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
-  'existing offline model does not start setup',
-  async () => {
-    const result = await cli([], {
-      model: 'mock',
-      terminal: [['session', '\x04']],
-    })
-    expect(result.code).toBe(0)
-    expect(result.stdout).not.toContain('Choose a provider')
-  },
-)
+terminalTest('existing offline model does not start setup', async ({ cli }) => {
+  const result = await cli([], {
+    model: 'mock',
+    terminal: [['session', '\x04']],
+  })
+  expect(result.code).toBe(0)
+  expect(result.stdout).not.toContain('Choose a provider')
+})
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'setup verifies a compatible provider and preserves unrelated settings on rerun',
-  async () => {
+  async ({ cli, agentDir: home }) => {
     const server = Bun.serve({
+      hostname: '127.0.0.1',
       port: 0,
       fetch: () =>
         Response.json({
@@ -207,14 +214,11 @@ test.concurrent.if(hasScript)(
         }),
     })
     try {
-      const home = tempDir('vela-setup-home-')
-      dirs.push(home)
       await Bun.write(
-        join(home.path, 'config.json'),
+        join(home, 'config.json'),
         JSON.stringify({ autoCompaction: false }),
       )
       const result = await cli(['setup'], {
-        agentDir: home.path,
         model: '',
         terminal: [
           ['Choose a provider', '\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r'],
@@ -237,7 +241,7 @@ test.concurrent.if(hasScript)(
         console.log(result.stdout.slice(-5000), result.stderr)
       expect(result.code).toBe(0)
       expect(
-        JSON.parse(readFileSync(join(home.path, 'config.json'), 'utf8')),
+        JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')),
       ).toMatchObject({
         autoCompaction: false,
         model: 'local/test-model',
@@ -246,26 +250,21 @@ test.concurrent.if(hasScript)(
         },
       })
       expect(
-        JSON.parse(readFileSync(join(home.path, 'auth.json'), 'utf8')).local
-          .key,
+        JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8')).local.key,
       ).toBe('test-key')
       for (const name of ['config.json', 'auth.json'])
         expect(result.stdout).toContain(name)
       const files = ['config.json', 'auth.json']
-      const before = files.map((name) =>
-        readFileSync(join(home.path, name), 'utf8'),
-      )
+      const before = files.map((name) => readFileSync(join(home, name), 'utf8'))
       const rerun = await cli(['setup'], {
-        agentDir: home.path,
         model: '',
         terminal: [['Current model:', '\r']],
       })
       expect(rerun.code).toBe(0)
       expect(
-        files.map((name) => readFileSync(join(home.path, name), 'utf8')),
+        files.map((name) => readFileSync(join(home, name), 'utf8')),
       ).toEqual(before)
       const changed = await cli(['setup'], {
-        agentDir: home.path,
         model: '',
         terminal: [
           ['Current model:', '\x1b[B\r'],
@@ -287,16 +286,14 @@ test.concurrent.if(hasScript)(
       })
       expect(changed.code).toBe(0)
       const changedSettings = JSON.parse(
-        readFileSync(join(home.path, 'config.json'), 'utf8'),
+        readFileSync(join(home, 'config.json'), 'utf8'),
       )
       expect(changedSettings).toMatchObject({
         autoCompaction: false,
         model: 'local/test-model',
         thinkingLevel: 'high',
       })
-      expect(readFileSync(join(home.path, 'auth.json'), 'utf8')).toBe(
-        before[1]!,
-      )
+      expect(readFileSync(join(home, 'auth.json'), 'utf8')).toBe(before[1]!)
       expect(changedSettings.providers).toEqual(
         JSON.parse(before[0]!).providers,
       )
@@ -306,10 +303,11 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'failed verification displays provider error and writes no configuration',
-  async () => {
+  async ({ cli }) => {
     const server = Bun.serve({
+      hostname: '127.0.0.1',
       port: 0,
       fetch: () =>
         Response.json(
@@ -344,11 +342,12 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'exiting while verification hangs stops the CLI and leaves no config',
-  async () => {
+  async ({ cli }) => {
     let exit: (() => void) | undefined
     const server = Bun.serve({
+      hostname: '127.0.0.1',
       port: 0,
       fetch: () => {
         setTimeout(() => exit?.(), 100)
@@ -384,9 +383,9 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'first run configures DeepSeek and answers through the real CLI',
-  async () => {
+  async ({ cli }) => {
     const preload = `
     import { appendFileSync } from 'node:fs';
     import { responsesReply } from ${JSON.stringify(join(ROOT, 'test/support/responses.ts'))};
@@ -441,21 +440,41 @@ test.concurrent.if(hasScript)(
   },
 )
 
-const dirs: { cleanup(): void }[] = []
-const agentDirs = new Set<string>()
-// Tests run concurrently (each spawns a process), so temp dirs are cleaned up once at the end
-afterAll(async () => {
-  await Promise.all(
-    [...agentDirs].map((agentDir) => stopDaemon({ agentDir }).catch(() => {})),
+function test(
+  name: string,
+  run: (
+    context: TestResources & { cli: ReturnType<typeof makeCli> },
+  ) => Promise<void>,
+  timeout?: number,
+) {
+  const site = new Error().stack!.split('\n').slice(2, 4).join('\n').trim()
+  bunTest.concurrent(
+    name,
+    () =>
+      withTestResources(name, site, (resources) =>
+        run({ ...resources, cli: makeCli(resources) }),
+      ),
+    timeout,
   )
-  for (const dir of dirs.splice(0)) dir.cleanup()
-})
+}
+
+function terminalTest(
+  name: string,
+  run: Parameters<typeof test>[1],
+  timeout?: number,
+) {
+  if (hasScript) test(name, run, timeout)
+  else bunTest.skip(name, () => {})
+}
 
 // Every test that does not need a mocked module or a pseudo-terminal runs this one-file build:
 // parsing the 40K-line source tree again for each spawn costs more than the test itself.
 let bundledEntry = ENTRY
+let bundle: ReturnType<typeof buildDir> | undefined
+afterAll(() => bundle?.cleanup())
 beforeAll(async () => {
-  const dir = tempDir('vela-cli-build-')
+  const dir = buildDir('vela-cli-build-')
+  bundle = dir
   const out = join(dir.path, 'build', 'cli')
   mkdirSync(out, { recursive: true })
   const build = await Bun.build({
@@ -470,120 +489,104 @@ beforeAll(async () => {
     join(dir.path, 'package.json'),
     readFileSync(join(ROOT, 'packages/vela/package.json')),
   )
-  dirs.push(dir)
   bundledEntry = join(out, 'main.js')
 })
 
-/**
- * Starts a real CLI process in a temp dir. The user dir (VELA_DIR, also HOME) is another temp dir,
- * so the real ~/.vela is never touched; the data dir is `<VELA_DIR>/projects/<encoded cwd>`.
- */
-async function cli(
-  args: string[],
-  options: {
-    model: string
-    cwd?: string
-    agentDir?: string
-    files?: Record<string, string | Uint8Array>
-    env?: Record<string, string>
-    stdin?: string
-    preload?: string
-    onTerminal?: (send: (text: string) => void) => void
-    /** Run in a pseudo-terminal (interactive mode): once the first item appears on screen, type the second (in order) */
-    terminal?: [waitFor: string, send: string][]
-  },
-) {
-  let cwd = options.cwd
-  if (!cwd) {
-    const dir = tempDir('vela-cli-')
-    dirs.push(dir)
-    cwd = dir.path
-  }
-  let agentDir = options.agentDir
-  if (!agentDir) {
-    const dir = tempDir('vela-home-')
-    dirs.push(dir)
-    agentDir = dir.path
-  }
-  agentDirs.add(agentDir)
-  for (const [path, content] of Object.entries(options.files ?? {}))
-    await Bun.write(join(cwd, path), content)
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? '',
-    HOME: agentDir,
-    VELA_TEST_ROOT: agentDir,
-    VELA_DIR: agentDir,
-    VELA_MODEL: options.model,
-    ...options.env,
-  }
-  const command = [
-    'bun',
-    ...(options.preload ? ['--preload', join(cwd, options.preload)] : []),
-    // A preload mocks source modules by path, and the PTY tests check the real entry
-    options.preload || options.terminal ? ENTRY : bundledEntry,
-    ...args,
-  ]
-  if (options.terminal) {
-    const proc = Bun.spawn(
-      ['script', '-qec', command.map((a) => `'${a}'`).join(' '), '/dev/null'],
-      { cwd, env, stdout: 'pipe', stderr: 'pipe', stdin: 'pipe' },
-    )
-    options.onTerminal?.((text) => {
-      proc.stdin.write(text)
-      void proc.stdin.flush()
+/** Commands share the case's daemon, but may work in different workspaces. */
+function makeCli({ agentDir, tempDir, env: baseEnv, observe }: TestResources) {
+  return async function cli(
+    args: string[],
+    options: {
+      model: string
+      cwd?: string
+      files?: Record<string, string | Uint8Array>
+      env?: Record<string, string>
+      stdin?: string
+      preload?: string
+      onTerminal?: (send: (text: string) => void) => void
+      /** Run in a pseudo-terminal (interactive mode): once the first item appears on screen, type the second (in order) */
+      terminal?: [waitFor: string, send: string][]
+    },
+  ) {
+    const cwd = options.cwd ?? tempDir('vela-cli-').path
+    for (const [path, content] of Object.entries(options.files ?? {}))
+      await Bun.write(join(cwd, path), content)
+    const env = {
+      ...baseEnv,
+      VELA_MODEL: options.model,
+      ...options.env,
+    }
+    const command = [
+      'bun',
+      ...(options.preload ? ['--preload', join(cwd, options.preload)] : []),
+      // A preload mocks source modules by path, and the PTY tests check the real entry
+      options.preload || options.terminal ? ENTRY : bundledEntry,
+      ...args,
+    ]
+    if (options.terminal) {
+      const proc = Bun.spawn(
+        ['script', '-qec', command.map((a) => `'${a}'`).join(' '), '/dev/null'],
+        { cwd, env, stdout: 'pipe', stderr: 'pipe', stdin: 'pipe' },
+      )
+      options.onTerminal?.((text) => {
+        proc.stdin.write(text)
+        void proc.stdin.flush()
+      })
+      // A CLI that hangs is killed before the test times out, so it doesn't outlive the suite
+      const timer = setTimeout(() => proc.kill('SIGKILL'), 25_000)
+      const steps = [...options.terminal]
+      let stdout = ''
+      const decoder = new TextDecoder()
+      for await (const chunk of proc.stdout) {
+        stdout += decoder.decode(chunk, { stream: true })
+        const screen = stripTerminalSequences(stdout)
+        while (steps.length && screen.includes(steps[0]![0])) {
+          proc.stdin.write(steps.shift()![1])
+          await proc.stdin.flush()
+        }
+      }
+      const [stderr, code] = await Promise.all([
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ])
+      clearTimeout(timer)
+      observe()
+      return {
+        stdout: stripTerminalSequences(stdout),
+        stderr,
+        code,
+        cwd,
+        agentDir,
+        dataDir: agentDir,
+      }
+    }
+    const proc = Bun.spawn(command, {
+      cwd,
+      env,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      stdin:
+        options.stdin === undefined
+          ? 'ignore'
+          : new TextEncoder().encode(options.stdin),
     })
     // A CLI that hangs is killed before the test times out, so it doesn't outlive the suite
     const timer = setTimeout(() => proc.kill('SIGKILL'), 25_000)
-    const steps = [...options.terminal]
-    let stdout = ''
-    const decoder = new TextDecoder()
-    for await (const chunk of proc.stdout) {
-      stdout += decoder.decode(chunk, { stream: true })
-      const screen = stripTerminalSequences(stdout)
-      while (steps.length && screen.includes(steps[0]![0])) {
-        proc.stdin.write(steps.shift()![1])
-        await proc.stdin.flush()
-      }
-    }
-    const [stderr, code] = await Promise.all([
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ])
     clearTimeout(timer)
+    observe()
     return {
-      stdout: stripTerminalSequences(stdout),
+      stdout,
       stderr,
       code,
       cwd,
       agentDir,
       dataDir: agentDir,
     }
-  }
-  const proc = Bun.spawn(command, {
-    cwd,
-    env,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    stdin:
-      options.stdin === undefined
-        ? 'ignore'
-        : new TextEncoder().encode(options.stdin),
-  })
-  // A CLI that hangs is killed before the test times out, so it doesn't outlive the suite
-  const timer = setTimeout(() => proc.kill('SIGKILL'), 25_000)
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-  clearTimeout(timer)
-  return {
-    stdout,
-    stderr,
-    code,
-    cwd,
-    agentDir,
-    dataDir: agentDir,
   }
 }
 
@@ -654,7 +657,9 @@ function pictureFiles() {
   )
 }
 
-test.concurrent('@file attaches every image format by header, only to the first prompt', async () => {
+test('@file attaches every image format by header, only to the first prompt', async ({
+  cli,
+}) => {
   const result = await cli(
     [
       '--mode',
@@ -702,11 +707,12 @@ test.concurrent('@file attaches every image format by header, only to the first 
   expect(users[1]).toBe('Continue')
 })
 
-test.concurrent('@file expands home paths for image and text attachments', async () => {
-  const home = tempDir('vela-attachment-home-')
-  dirs.push(home)
-  const image = join(home.path, 'attachment-image')
-  const text = join(home.path, 'attachment-text')
+test('@file expands home paths for image and text attachments', async ({
+  cli,
+  agentDir: home,
+}) => {
+  const image = join(home, 'attachment-image')
+  const text = join(home, 'attachment-text')
   await Bun.write(
     image,
     readFileSync(join(ROOT, 'test/fixtures/images/blue.png')),
@@ -715,7 +721,6 @@ test.concurrent('@file expands home paths for image and text attachments', async
   const result = await cli(
     ['--mode', 'json', '@~/attachment-image', '@~/attachment-text', 'Describe'],
     {
-      agentDir: home.path,
       model: `faux:${scenario('hello')}`,
     },
   )
@@ -726,7 +731,9 @@ test.concurrent('@file expands home paths for image and text attachments', async
   expect(result.stdout).toContain('Home attachment')
 })
 
-test.concurrent('@file resolves screenshot narrow-space names and keeps image reference order', async () => {
+test('@file resolves screenshot narrow-space names and keeps image reference order', async ({
+  cli,
+}) => {
   const first = 'Screenshot 2026-10-16 at 12.00.00\u202fPM.png'
   const second = 'second & blue.png'
   const result = await cli(
@@ -766,7 +773,9 @@ test.concurrent('@file resolves screenshot narrow-space names and keeps image re
   ])
 })
 
-test.concurrent('@file inlines UTF-8 text even with an image suffix, preserving stdin and prompt order', async () => {
+test('@file inlines UTF-8 text even with an image suffix, preserving stdin and prompt order', async ({
+  cli,
+}) => {
   const result = await cli(
     ['--mode', 'json', '@notes.png', 'Summarize', 'Then explain'],
     {
@@ -796,7 +805,7 @@ test.concurrent('@file inlines UTF-8 text even with an image suffix, preserving 
   ])
 })
 
-test.concurrent('@file alone sends an image-only prompt', async () => {
+test('@file alone sends an image-only prompt', async ({ cli }) => {
   const image = join(ROOT, 'test/fixtures/images/blue.png')
   const result = await cli(['--mode', 'json', `@${image}`], {
     model: `faux:${scenario('hello')}`,
@@ -815,7 +824,9 @@ test.concurrent('@file alone sends an image-only prompt', async () => {
   )
 })
 
-test.concurrent('@file skips empty text files and strips a leading BOM', async () => {
+test('@file skips empty text files and strips a leading BOM', async ({
+  cli,
+}) => {
   const result = await cli(
     [
       '--mode',
@@ -848,7 +859,9 @@ test.concurrent('@file skips empty text files and strips a leading BOM', async (
   )
 })
 
-test.concurrent('@file with a slash skill reports ignored attachments and still expands the skill', async () => {
+test('@file with a slash skill reports ignored attachments and still expands the skill', async ({
+  cli,
+}) => {
   const result = await cli(
     ['--approve', '--mode', 'json', '@picture.png', '/skill:demo'],
     {
@@ -876,7 +889,7 @@ test.concurrent('@file with a slash skill reports ignored attachments and still 
   expect(JSON.stringify(user.message.content)).not.toContain('"type":"image"')
 })
 
-test.each([
+for (const [name, bytes] of [
   ['NUL', Buffer.from('%PDF-1.4\n\0binary payload')],
   ['ASCII PDF', readFileSync(join(ROOT, 'test/fixtures/files/ascii.pdf'))],
   ['late NUL', Buffer.from(`${'x'.repeat(8192)}\0binary payload`)],
@@ -885,15 +898,18 @@ test.each([
     'late invalid UTF-8',
     Buffer.concat([Buffer.alloc(8192, 0x78), Buffer.from([0xff])]),
   ],
-])('@file binary %s exits 1 before any model request', async (_name, bytes) => {
-  const result = await cli(
-    ['-e', './request-marker.ts', '-p', '@document.pdf', 'Describe this'],
-    {
-      model: 'faux:binary-attachment.json',
-      files: {
-        'document.pdf': bytes,
-        'binary-attachment.json': readFileSync(scenario('binary-attachment')),
-        'request-marker.ts': `
+] as const) {
+  test(`@file binary ${name} exits 1 before any model request`, async ({
+    cli,
+  }) => {
+    const result = await cli(
+      ['-e', './request-marker.ts', '-p', '@document.pdf', 'Describe this'],
+      {
+        model: 'faux:binary-attachment.json',
+        files: {
+          'document.pdf': bytes,
+          'binary-attachment.json': readFileSync(scenario('binary-attachment')),
+          'request-marker.ts': `
         import { writeFileSync } from 'node:fs'
         export default (api: any) => {
           api.on('before_provider_request', () => {
@@ -901,19 +917,20 @@ test.each([
           })
         }
       `,
+        },
       },
-    },
-  )
-  expect(readdirSync(result.cwd)).not.toContain('model-requested')
-  expect(result.code).toBe(1)
-  expect(result.stderr).toContain(
-    'Cannot attach document.pdf: binary file (only text and images are supported)',
-  )
-  expect(result.stdout).toBe('')
-  expect(sessionFiles(result.dataDir)).toHaveLength(0)
-})
+    )
+    expect(readdirSync(result.cwd)).not.toContain('model-requested')
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(
+      'Cannot attach document.pdf: binary file (only text and images are supported)',
+    )
+    expect(result.stdout).toBe('')
+    expect(sessionFiles(result.dataDir)).toHaveLength(0)
+  })
+}
 
-test.concurrent('@file missing exits 1 before any model request', async () => {
+test('@file missing exits 1 before any model request', async ({ cli }) => {
   const result = await cli(['-p', '@missing.png', 'Describe this'], {
     model: `faux:${scenario('hello')}`,
   })
@@ -923,7 +940,7 @@ test.concurrent('@file missing exits 1 before any model request', async () => {
   expect(sessionFiles(result.dataDir)).toHaveLength(0)
 })
 
-test.concurrent('@file directory exits 1', async () => {
+test('@file directory exits 1', async ({ cli }) => {
   const result = await cli(['-p', '@.', 'Describe this'], {
     model: `faux:${scenario('hello')}`,
   })
@@ -932,9 +949,9 @@ test.concurrent('@file directory exits 1', async () => {
   expect(result.stdout).toBe('')
 })
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'interactive @file arguments send an initial image prompt and show a placeholder',
-  async () => {
+  async ({ cli }) => {
     const result = await cli(
       [`@${join(ROOT, 'test/fixtures/images/blue.png')}`, 'Describe this'],
       {
@@ -952,7 +969,9 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent('-p prints only the final answer to stdout and saves a new session', async () => {
+test('-p prints only the final answer to stdout and saves a new session', async ({
+  cli,
+}) => {
   const { stdout, stderr, code, dataDir } = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
   })
@@ -967,34 +986,29 @@ test.concurrent('-p prints only the final answer to stdout and saves a new sessi
 })
 
 for (const defaultDriver of ['pi', 'gemini']) {
-  test.concurrent(
+  test(
     `-p and --fork use built-in Vela with owner default ${defaultDriver}`,
-    async () => {
-      const owner = tempDir('vela-cli-driver-')
-      dirs.push(owner)
+    async ({ cli, agentDir: home }) => {
       await Bun.write(
-        join(owner.path, 'config.json'),
+        join(home, 'config.json'),
         JSON.stringify({ defaultDriver }),
       )
       const options = {
-        agentDir: owner.path,
         model: `faux:${scenario('hello')}`,
       }
       const first = await cli(['-p', 'hello'], options)
       expect(first.code).toBe(0)
       expect(first.stdout).toContain('faux replay')
-      const [source] = sessionFiles(owner.path)
+      const [source] = sessionFiles(home)
       const fork = await cli(['--fork', source!, '--mode', 'json', 'again'], {
         ...options,
         cwd: first.cwd,
       })
       expect(fork.code).toBe(0)
       const child = JSON.parse(fork.stdout.split('\n')[0]!).id
-      expect(readSessionParent(owner.path, child)).toBe(source)
+      expect(readSessionParent(home, child)).toBe(source)
       for (const id of [source!, child]) {
-        expect(
-          JSON.parse(readSavedSession(owner.path, id)).session,
-        ).toMatchObject({
+        expect(JSON.parse(readSavedSession(home, id)).session).toMatchObject({
           driver: 'vela',
           project_id: null,
           kind: 'chat',
@@ -1002,22 +1016,20 @@ for (const defaultDriver of ['pi', 'gemini']) {
       }
       const temporary = await cli(['--no-session', '-p', 'hello'], options)
       expect(temporary.stdout).toContain('faux replay')
-      expect(sessionFiles(owner.path)).toEqual([source, child])
+      expect(sessionFiles(home)).toEqual([source, child])
     },
     3 * SPAWN_BUDGET_MS,
   )
 }
 
-test.concurrent(
+test(
   'cold CLI continues Desktop work and rejects incompatible IDs before mutation',
-  async () => {
-    const owner = tempDir('vela-cli-mixed-')
+  async ({ cli, agentDir: home, tempDir }) => {
     const workspace = tempDir('vela-workspace-')
-    dirs.push(owner, workspace)
-    const agentDir = owner.path
+    const agentDir = home
     const cwd = workspace.path
     const location = { environment: 'local', cwd }
-    const options = { agentDir, cwd, model: `faux:${scenario('hello')}` }
+    const options = { cwd, model: `faux:${scenario('hello')}` }
     const rt = createRuntime({
       agentDir,
       defaultModel: createFauxModel({
@@ -1093,7 +1105,9 @@ test.concurrent(
   11 * SPAWN_BUDGET_MS,
 )
 
-test.concurrent('-p executes tools from the scenario in the process working directory', async () => {
+test('-p executes tools from the scenario in the process working directory', async ({
+  cli,
+}) => {
   const { stdout, code } = await cli(['-p', 'check notes.txt'], {
     model: `faux:${scenario('read-file')}`,
     files: { 'notes.txt': 'remember the milk' },
@@ -1102,7 +1116,9 @@ test.concurrent('-p executes tools from the scenario in the process working dire
   expect(stdout).toBe('notes.txt says remember the milk\n')
 })
 
-test.concurrent('piped stdin is prepended to the prompt (print mode without -p)', async () => {
+test('piped stdin is prepended to the prompt (print mode without -p)', async ({
+  cli,
+}) => {
   const { stdout, code, dataDir } = await cli(['summarize this'], {
     model: `faux:${scenario('hello')}`,
     stdin: 'some piped input',
@@ -1116,7 +1132,9 @@ test.concurrent('piped stdin is prepended to the prompt (print mode without -p)'
   expect(textDump).toContain('some piped input\\n\\nsummarize this')
 })
 
-test.concurrent('--mode json writes a session header and one JSON event per line', async () => {
+test('--mode json writes a session header and one JSON event per line', async ({
+  cli,
+}) => {
   const { stdout, stderr, code } = await cli(
     ['--mode', 'json', 'check notes.txt'],
     {
@@ -1130,7 +1148,10 @@ test.concurrent('--mode json writes a session header and one JSON event per line
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line))
-  expect(records[0]).toMatchObject({ type: 'session', thinkingLevel: 'medium' })
+  expect(records[0]).toMatchObject({
+    type: 'session',
+    thinkingLevel: 'medium',
+  })
   const id = records[0].id
   expect(records.slice(1).every((r) => r.sessionId === id)).toBe(true)
   expect(records.find((r) => r.type === 'tool_started')).toMatchObject({
@@ -1149,9 +1170,11 @@ for (const [mode, command, chunkDelayMs] of [
   ['json', 'sleep 1; printf done > finished.txt', 0],
   ['text-fast-job', 'printf done > finished.txt', 60],
 ] as const) {
-  test.concurrent(`print background (${mode}) keeps the job and its delivery before exit`, async () => {
+  test(`print background (${mode}) keeps the job and its delivery before exit`, async ({
+    cli,
+    tempDir,
+  }) => {
     const dir = tempDir('vela-cli-background-')
-    dirs.push(dir)
     const scenarioFile = join(dir.path, 'scenario.json')
     await Bun.write(
       scenarioFile,
@@ -1218,9 +1241,11 @@ for (const { name, delay, input } of [
     input: { run_in_background: true, timeout: 7_201 },
   },
 ]) {
-  test.concurrent(`print background applies the ${name} deadline and delivers one limit result`, async () => {
+  test(`print background applies the ${name} deadline and delivers one limit result`, async ({
+    cli,
+    tempDir,
+  }) => {
     const dir = tempDir('vela-cli-background-limit-')
-    dirs.push(dir)
     const file = join(dir.path, 'scenario.json')
     await Bun.write(
       file,
@@ -1282,9 +1307,11 @@ for (const { name, delay, input } of [
 }
 
 for (const mode of ['text', 'json'] as const) {
-  test.concurrent(`print background (${mode}) returns failure when the result turn fails`, async () => {
+  test(`print background (${mode}) returns failure when the result turn fails`, async ({
+    cli,
+    tempDir,
+  }) => {
     const dir = tempDir('vela-cli-background-error-')
-    dirs.push(dir)
     const file = join(dir.path, 'scenario.json')
     await Bun.write(
       file,
@@ -1326,7 +1353,9 @@ for (const mode of ['text', 'json'] as const) {
   })
 }
 
-test.concurrent('--mode json reports a model error in run_finished and exits 1', async () => {
+test('--mode json reports a model error in run_finished and exits 1', async ({
+  cli,
+}) => {
   const { stdout, code, stderr } = await cli(['--mode', 'json', 'hi'], {
     model: `faux:${scenario('bad-request')}`,
   })
@@ -1343,21 +1372,25 @@ test.concurrent('--mode json reports a model error in run_finished and exits 1',
 })
 
 // Cold-starts the CLI several times; alongside other concurrent tests on CI each takes 2-3 s, more than the default 5 s
-test.concurrent('each run starts a new session; -c continues the most recent one', async () => {
+test('each run starts a new session; -c continues the most recent one', async ({
+  cli,
+}) => {
   const first = await cli(['-p', 'first message'], {
     model: `faux:${scenario('hello')}`,
   })
+  const instance = readFileSync(join(first.agentDir, 'daemon.pid'), 'utf8')
   const second = await cli(['-p', 'second message'], {
     model: `faux:${scenario('hello')}`,
     cwd: first.cwd,
-    agentDir: first.agentDir,
   })
   const third = await cli(['-p', 'third message', '-c'], {
     model: `faux:${scenario('hello')}`,
     cwd: first.cwd,
-    agentDir: first.agentDir,
   })
   expect(third.code).toBe(0)
+  expect(readFileSync(join(third.agentDir, 'daemon.pid'), 'utf8')).toBe(
+    instance,
+  )
   const files = sessionFiles(first.dataDir)
   expect(files).toHaveLength(2)
   const contents = files.map((id) => readSavedSession(first.dataDir, id))
@@ -1375,13 +1408,15 @@ test.concurrent('each run starts a new session; -c continues the most recent one
   // Three CLI processes; alongside other concurrent tests the default 5 s is not enough
 }, 20_000)
 
-test.concurrent('-c -p with a command prints nothing on stdout, not the previous answer', async () => {
+test('-c -p with a command prints nothing on stdout, not the previous answer', async ({
+  cli,
+  tempDir,
+}) => {
   const first = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
   })
   expect(first.code).toBe(0)
   const dir = tempDir('vela-ext-')
-  dirs.push(dir)
   const ping = join(dir.path, 'ping.ts')
   await Bun.write(
     ping,
@@ -1390,7 +1425,6 @@ test.concurrent('-c -p with a command prints nothing on stdout, not the previous
   const second = await cli(['-c', '-p', '/ping', '-e', ping], {
     model: `faux:${scenario('hello')}`,
     cwd: first.cwd,
-    agentDir: first.agentDir,
   })
   expect(second.code).toBe(0)
   expect(second.stderr).toContain('pong')
@@ -1398,9 +1432,9 @@ test.concurrent('-c -p with a command prints nothing on stdout, not the previous
   expect(second.stdout).toBe('')
 }, 20_000)
 
-test.concurrent(
+test(
   '--tools / --exclude-tools limit the tools; an unknown name stops the CLI',
-  async () => {
+  async ({ cli }) => {
     const run = (args: string[]) =>
       cli(['--mode', 'json', ...args, 'check notes.txt'], {
         model: `faux:${scenario('read-file')}`,
@@ -1412,15 +1446,11 @@ test.concurrent(
         .filter(Boolean)
         .map((line) => JSON.parse(line))
         .find((event) => event.type === 'tool_finished')
-    // Each run owns its directories, so they go at once: five spawns one after another is what
-    // exhausted the budget on a loaded runner, not any single slow CLI.
-    const [allowed, excluded, none, typo, retired] = await Promise.all([
-      run(['--tools', 're*,grep']),
-      run(['--exclude-tools', 'read']),
-      run(['--no-tools']),
-      run(['--tools', 'rea_typo']),
-      run(['--tools', 'read_file']),
-    ])
+    const allowed = await run(['--tools', 're*,grep'])
+    const excluded = await run(['--exclude-tools', 'read'])
+    const none = await run(['--no-tools'])
+    const typo = await run(['--tools', 'rea_typo'])
+    const retired = await run(['--tools', 'read_file'])
     expect(allowed.code).toBe(0)
     expect(ended(allowed.stdout)).toMatchObject({ isError: false })
     // The model isn't offered the tool, so the call fails as an unavailable tool
@@ -1438,66 +1468,67 @@ test.concurrent(
   TOOLS_BUDGET_MS,
 )
 
-test.concurrent('+name / -name change the default tools, from --tools or defaultTools', async () => {
-  // The demo model streams a character every 30 ms; a scenario makes the same grep call without that wait
-  const run = (args: string[], agentDir?: string) =>
-    cli(['--mode', 'json', ...args, 'find the export'], {
-      model: 'faux:grep.json',
-      files: {
-        'src/a.ts': 'export const a = 1\n',
-        'grep.json': JSON.stringify({
-          responses: [
-            {
-              toolCalls: [
-                { name: 'grep', input: { pattern: 'export', path: 'src' } },
-              ],
-            },
-            { text: 'found it' },
-          ],
-        }),
-      },
-      agentDir,
-    })
-  const grepEnd = (stdout: string) =>
-    stdout
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
-      .find(
-        (event) => event.type === 'tool_finished' && event.toolName === 'grep',
-      )
+test(
+  '+name / -name change the default tools, from --tools or defaultTools',
+  async ({ cli, agentDir: home }) => {
+    // The demo model streams a character every 30 ms; a scenario makes the same grep call without that wait
+    const run = (args: string[]) =>
+      cli(['--mode', 'json', ...args, 'find the export'], {
+        model: 'faux:grep.json',
+        files: {
+          'src/a.ts': 'export const a = 1\n',
+          'grep.json': JSON.stringify({
+            responses: [
+              {
+                toolCalls: [
+                  { name: 'grep', input: { pattern: 'export', path: 'src' } },
+                ],
+              },
+              { text: 'found it' },
+            ],
+          }),
+        },
+      })
+    const grepEnd = (stdout: string) =>
+      stdout
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .find(
+          (event) =>
+            event.type === 'tool_finished' && event.toolName === 'grep',
+        )
 
-  const home = tempDir('vela-home-')
-  dirs.push(home)
-  await Bun.write(
-    join(home.path, 'config.json'),
-    JSON.stringify({ tools: ['+grep'] }),
-  )
-  const [off, enabled, fromSettings, mixed] = await Promise.all([
-    run([]),
-    run(['--tools', '+grep']),
-    run([], home.path),
-    run(['--tools', '+grep,read']),
-  ])
-  expect(off.code).toBe(0)
-  expect(JSON.stringify(grepEnd(off.stdout).result)).toContain(
-    "unavailable tool 'grep'",
-  )
-  expect(grepEnd(enabled.stdout)).toMatchObject({ isError: false })
-  expect(grepEnd(enabled.stdout).result).toContain('export const a = 1')
-  expect(fromSettings.code).toBe(0)
-  expect(grepEnd(fromSettings.stdout)).toMatchObject({ isError: false })
-  expect(mixed.code).toBe(2)
-  expect(mixed.stderr).toContain(
-    'tool names cannot be mixed with +name or -name entries',
-  )
-})
+    const off = await run([])
+    const enabled = await run(['--tools', '+grep'])
+    const mixed = await run(['--tools', '+grep,read'])
+    await Bun.write(
+      join(home, 'config.json'),
+      JSON.stringify({ tools: ['+grep'] }),
+    )
+    const fromSettings = await run([])
+    expect(off.code).toBe(0)
+    expect(JSON.stringify(grepEnd(off.stdout).result)).toContain(
+      "unavailable tool 'grep'",
+    )
+    expect(grepEnd(enabled.stdout)).toMatchObject({ isError: false })
+    expect(grepEnd(enabled.stdout).result).toContain('export const a = 1')
+    expect(fromSettings.code).toBe(0)
+    expect(grepEnd(fromSettings.stdout)).toMatchObject({ isError: false })
+    expect(mixed.code).toBe(2)
+    expect(mixed.stderr).toContain(
+      'tool names cannot be mixed with +name or -name entries',
+    )
+  },
+  4 * SPAWN_BUDGET_MS,
+)
 
-test.concurrent('--list-models lists the models of providers with a credential and exits', async () => {
-  const home = tempDir('vela-home-')
-  dirs.push(home)
+test('--list-models lists the models of providers with a credential and exits', async ({
+  cli,
+  agentDir: home,
+}) => {
   await Bun.write(
-    join(home.path, 'config.json'),
+    join(home, 'config.json'),
     JSON.stringify({
       providers: {
         local: {
@@ -1511,7 +1542,6 @@ test.concurrent('--list-models lists the models of providers with a credential a
   )
   const { stdout, code } = await cli(['--list-models', 'sma'], {
     model: `faux:${scenario('hello')}`,
-    agentDir: home.path,
   })
   expect(code).toBe(0)
   expect(stdout).toBe(
@@ -1520,39 +1550,38 @@ test.concurrent('--list-models lists the models of providers with a credential a
   // Listing needs no runnable model or recorder
   const unusable = await cli(['--list-models'], {
     model: 'faux:missing.json',
-    agentDir: home.path,
-    env: { VELA_RECORD: join(home.path, 'record.json') },
+    env: { VELA_RECORD: join(home, 'record.json') },
   })
   expect(unusable.code).toBe(0)
   expect(unusable.stdout).toContain('local     big')
   // Built-in providers without a key are left out; a key stored by /login in auth.json makes them available
   expect(unusable.stdout).not.toContain('openrouter')
   await Bun.write(
-    join(home.path, 'auth.json'),
+    join(home, 'auth.json'),
     JSON.stringify({ openrouter: { type: 'api_key', key: 'sk-or' } }),
   )
   const stored = await cli(['--list-models', 'kimi-k2.6'], {
     model: `faux:${scenario('hello')}`,
-    agentDir: home.path,
   })
   expect(stored.stdout).toContain('openrouter  moonshotai/kimi-k2.6')
   // An extension that fails to load: the models that did load are listed, the error goes to stderr
   // and the exit code is 1 (pi exits 0 here; Vela fails loudly, like a normal start)
-  const broken = join(home.path, 'broken.ts')
+  const broken = join(home, 'broken.ts')
   await Bun.write(
     broken,
     "export default () => { throw new Error('broken extension') }",
   )
   const failed = await cli(['--list-models', 'sma', '-e', broken], {
     model: `faux:${scenario('hello')}`,
-    agentDir: home.path,
   })
   expect(failed.code).toBe(1)
   expect(failed.stdout).toMatch(/^local +small/m)
   expect(failed.stderr).toContain('broken extension')
 })
 
-test.concurrent('--session opens a named session id; -r needs interactive mode', async () => {
+test('--session opens a named session id; -r needs interactive mode', async ({
+  cli,
+}) => {
   const first = await cli(['-p', 'hello', '--session', 'work'], {
     model: `faux:${scenario('hello')}`,
   })
@@ -1571,11 +1600,13 @@ test.concurrent('--session opens a named session id; -r needs interactive mode',
   expect(bad.stderr).not.toMatch(/\n\s+at /)
 })
 
-test.concurrent('--fork copies a saved session into a new one; --export writes a session as HTML and exits', async () => {
+test('--fork copies a saved session into a new one; --export writes a session as HTML and exits', async ({
+  cli,
+}) => {
   const model = `faux:${scenario('hello')}`
   const first = await cli(['-p', 'hello', '--session', 'work'], { model })
   expect(first.code).toBe(0)
-  const opts = { model, cwd: first.cwd, agentDir: first.agentDir }
+  const opts = { model, cwd: first.cwd }
 
   const forked = await cli(['-p', 'again', '--fork', 'work'], opts)
   expect(forked.code).toBe(0)
@@ -1602,7 +1633,9 @@ test.concurrent('--fork copies a saved session into a new one; --export writes a
   expect(missing.stderr).toContain('Session nope has no saved history')
 })
 
-test.concurrent('a model error makes -p exit 1 with the real cause on stderr', async () => {
+test('a model error makes -p exit 1 with the real cause on stderr', async ({
+  cli,
+}) => {
   const { code, stderr } = await cli(['-p', 'hi'], {
     model: `faux:${scenario('bad-request')}`,
   })
@@ -1612,7 +1645,9 @@ test.concurrent('a model error makes -p exit 1 with the real cause on stderr', a
   )
 })
 
-test.concurrent('a content-filtered response makes -p exit 1 with the provider reason on stderr', async () => {
+test('a content-filtered response makes -p exit 1 with the provider reason on stderr', async ({
+  cli,
+}) => {
   const { stdout, code, stderr } = await cli(['-p', 'hi'], {
     model: `faux:${scenario('content-filter')}`,
   })
@@ -1623,7 +1658,7 @@ test.concurrent('a content-filtered response makes -p exit 1 with the provider r
   )
 })
 
-test.concurrent('-p without a prompt prints usage and exits 2', async () => {
+test('-p without a prompt prints usage and exits 2', async ({ cli }) => {
   const { code, stderr } = await cli(['-p'], {
     model: `faux:${scenario('hello')}`,
   })
@@ -1632,7 +1667,9 @@ test.concurrent('-p without a prompt prints usage and exits 2', async () => {
   expect(stderr).toContain('Usage')
 })
 
-test.concurrent('--help and --version print to stdout and exit 0 before any setup', async () => {
+test('--help and --version print to stdout and exit 0 before any setup', async ({
+  cli,
+}) => {
   // A broken config.json and no model must not matter: these exit before config and model are read
   const files = { '.vela/config.json': '{ broken' }
   for (const flag of ['--help', '-h']) {
@@ -1655,17 +1692,17 @@ test.concurrent('--help and --version print to stdout and exit 0 before any setu
 const GREET = (label: string) =>
   `export default function (vela) { vela.logger.info(\`[${label}] loaded \${JSON.stringify(vela.config)}\`) }`
 
-test.concurrent('extensions are discovered in ~/.vela/extensions and configured from config.json with $VAR', async () => {
-  const home = tempDir('vela-home-')
-  dirs.push(home)
-  await Bun.write(join(home.path, 'extensions/greet.ts'), GREET('greet'))
+test('extensions are discovered in ~/.vela/extensions and configured from config.json with $VAR', async ({
+  cli,
+  agentDir: home,
+}) => {
+  await Bun.write(join(home, 'extensions/greet.ts'), GREET('greet'))
   await Bun.write(
-    join(home.path, 'config.json'),
+    join(home, 'config.json'),
     JSON.stringify({ extensionConfig: { greet: { token: '$GREET_TOKEN' } } }),
   )
   const { code, agentDir } = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
-    agentDir: home.path,
     env: { GREET_TOKEN: 't0k' },
   })
   expect(code).toBe(0)
@@ -1674,19 +1711,20 @@ test.concurrent('extensions are discovered in ~/.vela/extensions and configured 
   )
 })
 
-test.concurrent('new CLI conversations belong to their workspace even when a Project uses the same folder', async () => {
-  const home = tempDir('vela-cli-owner-')
+test('new CLI conversations belong to their workspace even when a Project uses the same folder', async ({
+  cli,
+  agentDir: home,
+  tempDir,
+}) => {
   const workspace = tempDir('vela-cli-workspace-')
-  dirs.push(home, workspace)
   const options = {
-    agentDir: home.path,
     cwd: workspace.path,
     model: `faux:${scenario('hello')}`,
   }
   expect((await cli(['--session', 'first', '-p', 'hello'], options)).code).toBe(
     0,
   )
-  const rt = await connectRuntime({ agentDir: home.path, autoStart: false })
+  const rt = await connectRuntime({ agentDir: home, autoStart: false })
   try {
     expect(await rt.projects.list()).toEqual([])
     const project = await rt.projects.create({
@@ -1715,25 +1753,27 @@ test.concurrent('new CLI conversations belong to their workspace even when a Pro
   }
 })
 
-test.concurrent('a resumed CLI session uses the saved trust of its own workspace', async () => {
-  const home = tempDir('vela-home-')
+test('a resumed CLI session uses the saved trust of its own workspace', async ({
+  cli,
+  agentDir: home,
+  tempDir,
+}) => {
   const a = tempDir('vela-cli-a-')
   const b = tempDir('vela-cli-b-')
-  dirs.push(home, a, b)
   await Bun.write(
-    join(home.path, 'config.json'),
-    JSON.stringify({ dataDir: join(home.path, 'shared-data') }),
+    join(home, 'config.json'),
+    JSON.stringify({ dataDir: join(home, 'shared-data') }),
   )
-  await Bun.write(join(home.path, 'SYSTEM.md'), 'USER_SYSTEM')
-  await Bun.write(join(home.path, 'APPEND_SYSTEM.md'), 'USER_APPEND')
+  await Bun.write(join(home, 'SYSTEM.md'), 'USER_SYSTEM')
+  await Bun.write(join(home, 'APPEND_SYSTEM.md'), 'USER_APPEND')
   await Bun.write(
-    join(home.path, 'extensions/observer.ts'),
+    join(home, 'extensions/observer.ts'),
     `export default api =>
     api.on('before_agent_start', e => { console.error('system-files', e.systemPrompt.match(/(?:USER|A|B)_(?:SYSTEM|APPEND)/g)?.join(' ')) })`,
   )
-  saveTrust(home.path, a.path, true)
-  saveTrust(home.path, b.path, false)
-  const options = { agentDir: home.path, model: `faux:${scenario('hello')}` }
+  saveTrust(home, a.path, true)
+  saveTrust(home, b.path, false)
+  const options = { model: `faux:${scenario('hello')}` }
   const first = await cli(['--session', 'work', '-p', 'hello'], {
     ...options,
     cwd: b.path,
@@ -1755,58 +1795,38 @@ test.concurrent('a resumed CLI session uses the saved trust of its own workspace
     },
   })
   expect(denied.code).toBe(0)
-  expect(readFileSync(join(home.path, 'daemon.log'), 'utf8')).toContain(
+  expect(readFileSync(join(home, 'daemon.log'), 'utf8')).toContain(
     'system-files USER_SYSTEM USER_APPEND',
   )
   expect(denied.stdout).not.toContain('B_WORKSPACE_TEMPLATE')
   expect(denied.stdout).not.toContain('A_WORKSPACE_TEMPLATE')
 
-  saveTrust(home.path, b.path, true)
+  saveTrust(home, b.path, true)
   const disabled = await cli(['--no-approve', ...args], {
     ...options,
     cwd: a.path,
   })
   expect(disabled.code).toBe(0)
-  expect(readFileSync(join(home.path, 'daemon.log'), 'utf8')).toContain(
+  expect(readFileSync(join(home, 'daemon.log'), 'utf8')).toContain(
     'system-files USER_SYSTEM USER_APPEND',
   )
   expect(disabled.stdout).not.toContain('B_WORKSPACE_TEMPLATE')
   const allowed = await cli(args, { ...options, cwd: a.path })
   expect(allowed.code).toBe(0)
-  expect(readFileSync(join(home.path, 'daemon.log'), 'utf8')).toContain(
+  expect(readFileSync(join(home, 'daemon.log'), 'utf8')).toContain(
     'system-files B_SYSTEM B_APPEND',
   )
   expect(allowed.stdout).toContain('B_WORKSPACE_TEMPLATE')
 })
 
-test.concurrent(
+test(
   'project extensions load only when the project is trusted',
-  async () => {
+  async ({ cli, agentDir: home, tempDir }) => {
     const files = { '.vela/extensions/local.ts': GREET('local') }
-    // A saved decision for the third run, which has its own project and user directory
-    const home = tempDir('vela-home-')
-    dirs.push(home)
     const project = tempDir('vela-cli-')
-    dirs.push(project)
-    saveTrust(home.path, project.path, true)
-    // Three runs with their own directories: they go at once, because three spawns one after
-    // another is what exhausted the budget on a loaded runner.
-    const [skipped, approved, saved] = await Promise.all([
-      cli(['-p', 'hello'], {
-        model: `faux:${scenario('hello')}`,
-        files,
-      }),
-      cli(['-p', 'hello', '--approve'], {
-        model: `faux:${scenario('hello')}`,
-        files,
-      }),
-      cli(['-p', 'hello'], {
-        model: `faux:${scenario('hello')}`,
-        files,
-        cwd: project.path,
-        agentDir: home.path,
-      }),
-    ])
+    saveTrust(home, project.path, true)
+    const options = { model: `faux:${scenario('hello')}`, files }
+    const skipped = await cli(['-p', 'hello'], options)
     expect(skipped.code).toBe(0)
     expect(
       existsSync(join(skipped.agentDir, 'daemon.log'))
@@ -1814,20 +1834,26 @@ test.concurrent(
         : '',
     ).not.toContain('[local] loaded')
     expect(skipped.stderr).toContain('[trust] Did not load')
+    const approved = await cli(['-p', 'hello', '--approve'], options)
     expect(approved.code).toBe(0)
     expect(
       readFileSync(join(approved.agentDir, 'daemon.log'), 'utf8'),
     ).toContain('[local] loaded')
     expect(approved.stderr).not.toContain('[trust]')
+    const before = readFileSync(join(home, 'daemon.log'), 'utf8')
+    const saved = await cli(['-p', 'hello'], { ...options, cwd: project.path })
+    expect(saved.code).toBe(0)
     expect(saved.stderr).not.toContain('[trust]')
-    expect(readFileSync(join(home.path, 'daemon.log'), 'utf8')).toContain(
-      '[local] loaded',
-    )
+    expect(
+      readFileSync(join(home, 'daemon.log'), 'utf8').slice(before.length),
+    ).toContain('[local] loaded')
   },
   TRUST_BUDGET_MS,
 )
 
-test.concurrent('--no-extensions keeps core auditing for file writes and edits', async () => {
+test('--no-extensions keeps core auditing for file writes and edits', async ({
+  cli,
+}) => {
   const result = await cli(
     ['--mode', 'json', '--no-extensions', 'Change the file'],
     {
@@ -1873,9 +1899,11 @@ test.concurrent('--no-extensions keeps core auditing for file writes and edits',
   expect(readFileSync(join(result.cwd, 'audit.txt'), 'utf8')).toBe('after')
 })
 
-test.concurrent('-e loads an extension file; --no-extensions drops built-in and discovered ones', async () => {
+test('-e loads an extension file; --no-extensions drops built-in and discovered ones', async ({
+  cli,
+  tempDir,
+}) => {
   const dir = tempDir('vela-ext-')
-  dirs.push(dir)
   const extra = join(dir.path, 'extra.ts')
   await Bun.write(extra, GREET('extra'))
   const { code, agentDir } = await cli(
@@ -1888,9 +1916,11 @@ test.concurrent('-e loads an extension file; --no-extensions drops built-in and 
   )
 })
 
-test.concurrent('an invalid extension schema names the tool and leaves other extensions usable', async () => {
+test('an invalid extension schema names the tool and leaves other extensions usable', async ({
+  cli,
+  tempDir,
+}) => {
   const dir = tempDir('vela-ext-schema-')
-  dirs.push(dir)
   const bad = join(dir.path, 'bad.ts')
   await Bun.write(
     bad,
@@ -1933,15 +1963,15 @@ test.concurrent('an invalid extension schema names the tool and leaves other ext
   expect(stdout).not.toContain('"isError":true')
 })
 
-test.concurrent('removed permission-gate settings report the normal unknown built-in error', async () => {
-  const home = tempDir('vela-home-')
-  dirs.push(home)
+test('removed permission-gate settings report the normal unknown built-in error', async ({
+  cli,
+  agentDir: home,
+}) => {
   await Bun.write(
-    join(home.path, 'config.json'),
+    join(home, 'config.json'),
     JSON.stringify({ extensions: ['+builtin:permission-gate'] }),
   )
   const result = await cli(['-p', 'hello'], {
-    agentDir: home.path,
     model: `faux:${scenario('hello')}`,
   })
   expect(result.stderr).toContain(
@@ -1949,21 +1979,21 @@ test.concurrent('removed permission-gate settings report the normal unknown buil
   )
 })
 
-test.concurrent('loaded context files are named at startup', async () => {
+test('loaded context files are named at startup', async ({
+  cli,
+  agentDir: home,
+  tempDir,
+}) => {
   const root = tempDir('vela-proj-')
-  dirs.push(root)
-  const home = tempDir('vela-home-')
-  dirs.push(home)
   const pkg = join(root.path, 'pkg')
   mkdirSync(pkg)
   const parent = join(root.path, 'CLAUDE.md')
   await Bun.write(parent, 'from the parent\n')
-  await Bun.write(join(home.path, 'AGENTS.md'), 'from the user\n')
+  await Bun.write(join(home, 'AGENTS.md'), 'from the user\n')
   const loaded = `[context] ~/AGENTS.md, ${parent}, AGENTS.md`
   const shown = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
     cwd: pkg,
-    agentDir: home.path,
     files: {
       'AGENTS.md': 'from the project\n',
       'CLAUDE.md': 'same directory, not loaded\n',
@@ -1977,7 +2007,6 @@ test.concurrent('loaded context files are named at startup', async () => {
   const hidden = await cli(['-p', '--no-context-files', 'hello'], {
     model: `faux:${scenario('hello')}`,
     cwd: pkg,
-    agentDir: home.path,
   })
   expect(hidden.code).toBe(0)
   expect(hidden.stdout).toBe('Hello, this is Vela (faux replay).\n')
@@ -1986,7 +2015,10 @@ test.concurrent('loaded context files are named at startup', async () => {
 })
 
 for (const flags of [['-p'], ['--mode', 'json']]) {
-  test.concurrent(`--no-session ${flags.join(' ')} sends only the streamed turn and no title request`, async () => {
+  test(`--no-session ${flags.join(' ')} sends only the streamed turn and no title request`, async ({
+    cli,
+    agentDir: home,
+  }) => {
     const requests: boolean[] = []
     const server = Bun.serve({
       hostname: '127.0.0.1',
@@ -1998,10 +2030,8 @@ for (const flags of [['-p'], ['--mode', 'json']]) {
       },
     })
     try {
-      const home = tempDir('vela-no-title-')
-      dirs.push(home)
       await Bun.write(
-        join(home.path, 'config.json'),
+        join(home, 'config.json'),
         JSON.stringify({
           model: 'local/test-model',
           providers: {
@@ -2015,20 +2045,19 @@ for (const flags of [['-p'], ['--mode', 'json']]) {
         }),
       )
       const result = await cli(['--no-session', ...flags, 'Explain the list'], {
-        agentDir: home.path,
         model: '',
       })
       expect(result.code).toBe(0)
       expect(result.stdout).toContain('OK')
       expect(requests).toEqual([true])
-      expect(existsSync(join(home.path, 'vela.db'))).toBe(false)
+      expect(existsSync(join(home, 'vela.db'))).toBe(false)
     } finally {
       server.stop(true)
     }
   })
 }
 
-test.concurrent('--no-session keeps the session in memory', async () => {
+test('--no-session keeps the session in memory', async ({ cli }) => {
   const { code, dataDir } = await cli(['-p', 'hello', '--no-session'], {
     model: `faux:${scenario('hello')}`,
   })
@@ -2036,28 +2065,26 @@ test.concurrent('--no-session keeps the session in memory', async () => {
   expect(sessionFiles(dataDir)).toEqual([])
 })
 
-test.concurrent('a broken config.json stops the CLI with the file name', async () => {
-  const home = tempDir('vela-home-')
-  dirs.push(home)
-  await Bun.write(join(home.path, 'config.json'), '{ nope')
+test('a broken config.json stops the CLI with the file name', async ({
+  cli,
+  agentDir: home,
+}) => {
+  await Bun.write(join(home, 'config.json'), '{ nope')
   const { code, stderr } = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
-    agentDir: home.path,
   })
   expect(code).toBe(2)
   expect(stderr).toContain('[config]')
-  expect(stderr).toContain(
-    `${join(home.path, 'config.json')} is not valid JSON`,
-  )
+  expect(stderr).toContain(`${join(home, 'config.json')} is not valid JSON`)
 })
 
-test.concurrent('a broken vela.db stops the CLI instead of being ignored', async () => {
-  const home = tempDir('vela-home-')
-  dirs.push(home)
-  await Bun.write(join(home.path, 'vela.db'), '{ nope')
+test('a broken vela.db stops the CLI instead of being ignored', async ({
+  cli,
+  agentDir: home,
+}) => {
+  await Bun.write(join(home, 'vela.db'), '{ nope')
   const { code, stderr } = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
-    agentDir: home.path,
     files: { '.vela/config.json': '{}' },
   })
   expect(code).toBe(2)
@@ -2066,7 +2093,9 @@ test.concurrent('a broken vela.db stops the CLI instead of being ignored', async
 
 // The demo model streams one character every 30 ms; a tool keyword makes the visible answer the short
 // tool result instead of the 140-character greeting, so this end-to-end check stays fast.
-test.concurrent('VELA_MODEL=mock still runs the keyword demo model offline', async () => {
+test('VELA_MODEL=mock still runs the keyword demo model offline', async ({
+  cli,
+}) => {
   const { code, stdout } = await cli(['-p', 'test bash'], { model: 'mock' })
   expect(code).toBe(0)
   expect(stdout).toContain('Hello from bash!')
@@ -2074,22 +2103,18 @@ test.concurrent('VELA_MODEL=mock still runs the keyword demo model offline', asy
 
 // Interactive mode (TUI) only appears in a terminal (piped input uses print mode, like pi): util-linux `script` gives the child a pseudo-terminal.
 // TUI behavior itself is tested with a fake terminal in e2e/tui; here we only check that it starts, chats and exits in a real terminal
-test.concurrent.if(hasScript)(
+terminalTest(
   'interactive mode shows loaded context files at startup and in /status',
-  async () => {
+  async ({ cli, agentDir: home, tempDir }) => {
     const root = tempDir('vela-proj-')
-    dirs.push(root)
-    const home = tempDir('vela-home-')
-    dirs.push(home)
     const pkg = join(root.path, 'pkg')
     mkdirSync(pkg)
     const parent = join(root.path, 'CLAUDE.md')
     await Bun.write(parent, 'from the parent\n')
-    await Bun.write(join(home.path, 'AGENTS.md'), 'from the user\n')
+    await Bun.write(join(home, 'AGENTS.md'), 'from the user\n')
     const { stdout, code } = await cli([], {
       model: `faux:${scenario('hello')}`,
       cwd: pkg,
-      agentDir: home.path,
       files: {
         'AGENTS.md': 'from the project\n',
         'CLAUDE.md': 'same directory, not loaded\n',
@@ -2109,9 +2134,9 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'interactive mode in a real terminal: a turn, then Ctrl+D exits and the session is saved',
-  async () => {
+  async ({ cli }) => {
     const { stdout, stderr, code, dataDir } = await cli([], {
       model: `faux:${scenario('hello')}`,
       terminal: [
@@ -2129,9 +2154,9 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
+terminalTest(
   '-r lists saved sessions and resumes the chosen one',
-  async () => {
+  async ({ cli }) => {
     const first = await cli(['-p', 'hello'], {
       model: `faux:${scenario('hello')}`,
     })
@@ -2139,7 +2164,6 @@ test.concurrent.if(hasScript)(
     const picked = await cli(['-r'], {
       model: `faux:${scenario('hello')}`,
       cwd: first.cwd,
-      agentDir: first.agentDir,
       terminal: [
         ['Resume Session', '\r'],
         ['Resumed session', '\x04'],
@@ -2152,13 +2176,10 @@ test.concurrent.if(hasScript)(
   },
 )
 
-test.concurrent.if(hasScript)(
+terminalTest(
   'interactive mode exits when its terminal goes away instead of spinning a CPU',
-  async () => {
+  async ({ tempDir, env }) => {
     const dir = tempDir('vela-cli-')
-    dirs.push(dir)
-    const home = tempDir('vela-home-')
-    dirs.push(home)
     const pidFile = join(dir.path, 'pid')
     // `script` owns the pseudo-terminal: killing it closes the terminal under the CLI (SIGHUP, then EIO)
     const proc = Bun.spawn(
@@ -2171,10 +2192,7 @@ test.concurrent.if(hasScript)(
       {
         cwd: dir.path,
         env: {
-          PATH: process.env.PATH ?? '',
-          HOME: home.path,
-          VELA_TEST_ROOT: home.path,
-          VELA_DIR: home.path,
+          ...env,
           VELA_MODEL: `faux:${scenario('hello')}`,
         },
         stdout: 'pipe',
@@ -2207,9 +2225,11 @@ test.concurrent.if(hasScript)(
   20_000,
 )
 
-test.concurrent('VELA_RECORD records a run that VELA_MODEL=faux: replays offline', async () => {
+test('VELA_RECORD records a run that VELA_MODEL=faux: replays offline', async ({
+  cli,
+  tempDir,
+}) => {
   const dir = tempDir('vela-cli-')
-  dirs.push(dir)
   const recorded = join(dir.path, 'recorded.json')
   const files = { 'notes.txt': 'remember the milk' }
   const first = await cli(['-p', 'read notes.txt'], {
@@ -2231,11 +2251,12 @@ test.concurrent('VELA_RECORD records a run that VELA_MODEL=faux: replays offline
   // Two CLI processes at 2-3 s each on CI; the default 5 s is not enough
 }, 20_000)
 
-test.concurrent('--model picks a provider registered by an extension; the choice is saved for --continue', async () => {
-  const home = tempDir('vela-home-')
-  dirs.push(home)
+test('--model picks a provider registered by an extension; the choice is saved for --continue', async ({
+  cli,
+  agentDir: home,
+}) => {
   await Bun.write(
-    join(home.path, 'extensions/local.ts'),
+    join(home, 'extensions/local.ts'),
     `import { createFauxModel, fauxText } from ${JSON.stringify(join(ROOT, 'packages/vela/src/testing/core/faux.ts'))}
 export default (vela) => vela.registerProvider('local', {
   models: [{ id: 'm', contextWindow: 32768 }],
@@ -2247,7 +2268,6 @@ export default (vela) => vela.registerProvider('local', {
     ['-p', 'hello', '--model', 'local/m', '--thinking', 'high'],
     {
       model: '',
-      agentDir: home.path,
     },
   )
   expect(first.stderr).not.toContain('[model]')
@@ -2258,7 +2278,6 @@ export default (vela) => vela.registerProvider('local', {
   const second = await cli(['-p', 'again', '--continue'], {
     model: '',
     cwd: first.cwd,
-    agentDir: home.path,
   })
   expect(second.stderr).not.toContain('[model]')
   expect(second.code).toBe(0)
@@ -2268,15 +2287,18 @@ export default (vela) => vela.registerProvider('local', {
   const third = await cli(['-p', 'hello', '--continue'], {
     model: `faux:${scenario('hello')}`,
     cwd: first.cwd,
-    agentDir: home.path,
   })
   expect(third.code).toBe(0)
   expect(third.stdout).not.toContain('from m')
   // Three CLI processes
 }, 20_000)
 
-test.concurrent('an unknown --model or no model at all stops with a clear message', async () => {
-  const unknown = await cli(['-p', 'hello', '--model', 'nope/x'], { model: '' })
+test('an unknown --model or no model at all stops with a clear message', async ({
+  cli,
+}) => {
+  const unknown = await cli(['-p', 'hello', '--model', 'nope/x'], {
+    model: '',
+  })
   expect(unknown.code).toBe(1)
   expect(unknown.stderr).toContain('[model] No provider named nope')
 
@@ -2302,12 +2324,12 @@ test.concurrent('an unknown --model or no model at all stops with a clear messag
   expect(badThinking.stderr).toContain('--thinking must be one of')
 })
 
-test.concurrent('a reader that closes stdout early makes the CLI exit quietly', async () => {
+test('a reader that closes stdout early makes the CLI exit quietly', async ({
+  tempDir,
+  env,
+  observe,
+}) => {
   const dir = tempDir('vela-pipe-')
-  dirs.push(dir)
-  const home = tempDir('vela-home-')
-  dirs.push(home)
-  agentDirs.add(home.path)
   // An answer far larger than a pipe buffer, so the CLI is still writing when `head` exits
   const long = Array.from({ length: 20_000 }, (_, i) => `line ${i}`).join('\n')
   const file = join(dir.path, 'long.json')
@@ -2323,10 +2345,7 @@ test.concurrent('a reader that closes stdout early makes the CLI exit quietly', 
       {
         cwd: dir.path,
         env: {
-          PATH: process.env.PATH ?? '',
-          HOME: home.path,
-          VELA_TEST_ROOT: home.path,
-          VELA_DIR: home.path,
+          ...env,
           VELA_MODEL: `faux:${file}`,
         },
         stdout: 'pipe',
@@ -2345,6 +2364,7 @@ test.concurrent('a reader that closes stdout early makes the CLI exit quietly', 
       proc.exited,
     ])
     clearTimeout(timer)
+    observe()
     expect(code).toBe(0)
     return {
       stdout,
@@ -2367,11 +2387,12 @@ test.concurrent('a reader that closes stdout early makes the CLI exit quietly', 
   expect(print.stderr).not.toContain('EPIPE')
 })
 
-test.concurrent('-p: SIGTERM stops a running bash command with its process group, then exits with 143', async () => {
+test('-p: SIGTERM stops a running bash command with its process group, then exits with 143', async ({
+  agentDir: home,
+  tempDir,
+  env,
+}) => {
   const dir = tempDir('vela-cli-')
-  const home = tempDir('vela-home-')
-  dirs.push(dir, home)
-  agentDirs.add(home.path)
   const scenarioFile = join(dir.path, 'scenario.json')
   await Bun.write(
     scenarioFile,
@@ -2392,10 +2413,7 @@ test.concurrent('-p: SIGTERM stops a running bash command with its process group
   const proc = Bun.spawn(['bun', ENTRY, '-p', 'run it'], {
     cwd: dir.path,
     env: {
-      PATH: process.env.PATH ?? '',
-      HOME: home.path,
-      VELA_TEST_ROOT: home.path,
-      VELA_DIR: home.path,
+      ...env,
       VELA_MODEL: `faux:${scenarioFile}`,
     },
     stdout: 'pipe',
@@ -2427,7 +2445,7 @@ test.concurrent('-p: SIGTERM stops a running bash command with its process group
     for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(10)
     expect(alive(pid)).toBe(false)
     // The session was closed before exiting: the cancelled bash call is saved with its result
-    const dbPath = join(home.path, 'vela.db')
+    const dbPath = join(home, 'vela.db')
     expect(existsSync(dbPath)).toBe(true)
     const db = openDatabase({ path: dbPath, readonly: true })
     try {
@@ -2446,12 +2464,13 @@ test.concurrent('-p: SIGTERM stops a running bash command with its process group
   }
 })
 
-test.concurrent('VELA_RECORD without a model preserves the CLI configuration guidance', async () => {
-  const home = tempDir('vela-record-unconfigured-')
-  dirs.push(home)
+test('VELA_RECORD without a model preserves the CLI configuration guidance', async ({
+  cli,
+  agentDir: home,
+}) => {
   const result = await cli(['-p', 'hello'], {
     model: '',
-    env: { VELA_RECORD: join(home.path, 'recorded.json') },
+    env: { VELA_RECORD: join(home, 'recorded.json') },
   })
   expect(result.code).toBe(1)
   expect(result.stdout).toBe('')
@@ -2460,9 +2479,11 @@ test.concurrent('VELA_RECORD without a model preserves the CLI configuration gui
   )
 })
 
-test.concurrent('recording resolves a model without reading untrusted project prompt resources', async () => {
+test('recording resolves a model without reading untrusted project prompt resources', async ({
+  cli,
+  tempDir,
+}) => {
   const dir = tempDir('vela-record-trust-')
-  dirs.push(dir)
   const prompts = join(dir.path, '.vela/prompts')
   mkdirSync(prompts, { recursive: true })
   chmodSync(prompts, 0)
@@ -2484,9 +2505,11 @@ test.concurrent('recording resolves a model without reading untrusted project pr
   }
 })
 
-test.concurrent('recording a faux model does not require a temporary Vela directory', async () => {
+test('recording a faux model does not require a temporary Vela directory', async ({
+  cli,
+  tempDir,
+}) => {
   const dir = tempDir('vela-record-no-temp-')
-  dirs.push(dir)
   const blocked = join(dir.path, 'not-a-temp-directory')
   await Bun.write(blocked, 'This deployment has no usable temporary directory.')
   const common = {
@@ -2513,7 +2536,9 @@ test.concurrent('recording a faux model does not require a temporary Vela direct
 })
 
 for (const mode of ['-p', '--mode json']) {
-  test.concurrent(`${mode} preserves an auth error through the real CLI`, async () => {
+  test(`${mode} preserves an auth error through the real CLI`, async ({
+    cli,
+  }) => {
     const { stdout, stderr, code } = await cli(
       mode === '-p' ? ['-p', 'hello'] : ['--mode', 'json', 'hello'],
       {
@@ -2537,7 +2562,9 @@ for (const mode of ['-p', '--mode json']) {
   })
 }
 
-test.concurrent('tool flags select prepared project tools and scoped builtins', async () => {
+test('tool flags select prepared project tools and scoped builtins', async ({
+  cli,
+}) => {
   const source = `import { z } from ${JSON.stringify(import.meta.resolve('zod'))}; export default function scoped(vela) {
     vela.registerTool({ name: 'project_probe', description: 'project probe', inputSchema: z.object({}), execute: async () => ({ content: [{ type: 'text', text: 'PROJECT_TOOL_OK' }] }) })
   }`
@@ -2571,7 +2598,9 @@ test.concurrent('tool flags select prepared project tools and scoped builtins', 
   expect(denied.stderr).toContain('Unknown tool: scoped_*')
 })
 
-test.concurrent('a failed project factory reports its location and cause without a runtime stack', async () => {
+test('a failed project factory reports its location and cause without a runtime stack', async ({
+  cli,
+}) => {
   const result = await cli(['--approve', '-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
     files: {
@@ -2585,9 +2614,11 @@ test.concurrent('a failed project factory reports its location and cause without
   expect(result.stderr).not.toContain('Bun v')
 })
 
-test.concurrent('bundled CLI loads external TS extensions with runtime host imports outside node_modules', async () => {
+test('bundled CLI loads external TS extensions with runtime host imports outside node_modules', async ({
+  cli,
+  tempDir,
+}) => {
   const extDir = tempDir('vela-external-ext-')
-  dirs.push(extDir)
   const extPath = join(extDir.path, 'runtime-host.ts')
   await Bun.write(join(extDir.path, 'asset.txt'), 'sibling-asset-ok')
   await Bun.write(
@@ -2623,7 +2654,10 @@ export default function runtimeHost(vela: ExtensionAPI) {
           responses: [
             {
               toolCalls: [
-                { name: 'runtime-host_bundle_probe', input: { label: 's1b' } },
+                {
+                  name: 'runtime-host_bundle_probe',
+                  input: { label: 's1b' },
+                },
               ],
             },
             { text: 'bundled ok' },

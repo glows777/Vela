@@ -5,6 +5,7 @@
     ".": {
       "entry": [
         "scripts/*.ts",
+        "scripts/eval/*.test.ts",
         "scripts/eval/run.ts",
         "scripts/eval/worker.ts",
         "examples/**/*.ts",
