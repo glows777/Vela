@@ -26,7 +26,7 @@ afterEach(async () => {
     await stopDaemon({
       agentDir: join(cwd, 'agent'),
       hostEnv: process.env,
-    }).catch(() => {})
+    })
     rmSync(cwd, { recursive: true, force: true })
   }
 })

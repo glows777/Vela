@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
 import {
   chmodSync,
   constants,
   copyFileSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,14 +14,19 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from '../../../src/cli/setup.ts'
+import { stopDaemon } from '../../../src/daemon/launcher.ts'
 import { probeDaemonHello, rpcOnce } from '../../../src/daemon/probe.ts'
 import { clientPath } from './installation-client.ts'
 
 // Run the real CLI and server in separate isolated package layouts. Bundle the
 // module graph once to avoid depending on a prior build or the global CLI.
-const home = realpathSync(mkdtempSync('/tmp/v-owner-'))
+const home = realpathSync(mkdtempSync(join(tmpdir(), 'v-owner-')))
+const agents = new Set<string>()
+const clients = new Set<Bun.Subprocess>()
+let desktop: string | undefined
 const registry = join(home, '.local/state/vela/installations')
 const data = join(home, 'agent')
 const socketPath = join(home, 'custom.sock')
@@ -75,17 +81,24 @@ function run(
   agentDir = data,
   env: Record<string, string> = {},
 ) {
+  agents.add(agentDir)
   const proc = Bun.spawn([process.execPath, script, ...args], {
     cwd: home,
-    env: { HOME: home, VELA_DIR: agentDir, VELA_OFFLINE: '1', ...env },
+    env: {
+      HOME: home,
+      TMPDIR: home,
+      VELA_DIR: agentDir,
+      VELA_OFFLINE: '1',
+      ...env,
+    },
+    timeout: 12000,
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  return Promise.all([
-    proc.exited,
-    proc.stdout.text(),
-    proc.stderr.text(),
-  ]).then(([code, stdout, stderr]) => ({ code, stdout, stderr }))
+  clients.add(proc)
+  return Promise.all([proc.exited, proc.stdout.text(), proc.stderr.text()])
+    .then(([code, stdout, stderr]) => ({ code, stdout, stderr }))
+    .finally(() => clients.delete(proc))
 }
 
 async function cli(
@@ -99,21 +112,30 @@ async function cli(
   return result.stdout
 }
 
-afterAll(async () => {
-  for (const socket of [
-    socketPath,
-    join(data, 'vela-ipc.sock'),
-    join(home, 'second/vela-ipc.sock'),
-    join(home, 'managed/vela-ipc.sock'),
-    join(home, 'live/vela-ipc.sock'),
-    join(home, 'never-started/vela-ipc.sock'),
-  ]) {
-    const hello = await probeDaemonHello(socket)
-    if (hello?.agentDir.startsWith(`${home}/`))
-      await rpcOnce(socket, 'daemon.stop', undefined, 3000)
+async function drain() {
+  for (const client of clients)
+    if (client.exitCode === null) client.kill('SIGKILL')
+  await Promise.all([...clients].map((client) => client.exited))
+  for (const agentDir of agents) {
+    await stopDaemon({
+      agentDir,
+      socketPath: agentDir === data ? socketPath : undefined,
+      timeoutMs: 3000,
+      hostEnv: {},
+    })
+    agents.delete(agentDir)
   }
-  rmSync(home, { recursive: true, force: true })
-})
+  if (desktop) {
+    rmSync(desktop, { recursive: true, force: true })
+    rmSync(join(home, 'desktop-fixture.json'), { force: true })
+    desktop = undefined
+  }
+}
+afterEach(drain, 15000)
+afterAll(async () => {
+  await drain()
+  rmSync(home, { recursive: true })
+}, 15000)
 
 test('only the exact confirmed command can transfer ownership', () => {
   expect(parseArgs(['daemon', 'transfer', '--confirm']).daemon).toBe('transfer')
@@ -339,6 +361,18 @@ test('packaged entries share the resolver, keep same-core builds distinct and ne
   const parent = realpathSync(
     mkdtempSync(join(import.meta.dir, '.desktop-test-')),
   )
+  desktop = parent
+  // Desktop rejects system temp paths. Bind this one external fixture to the
+  // run before launching anything so a lost worker can be reconciled.
+  const runId = process.env.VELA_TEST_RUN_ID
+  if (runId) {
+    writeFileSync(join(parent, 'run.id'), runId, { flag: 'wx' })
+    writeFileSync(
+      join(home, 'desktop-fixture.json'),
+      JSON.stringify({ parent, runId, inode: lstatSync(parent).ino }),
+      { flag: 'wx' },
+    )
+  }
   const root = join(parent, 'Vela.app')
   const agentDir = join(home, 'desktop')
   const executable = mac ? 'Contents/MacOS/Vela' : 'Vela'
@@ -425,10 +459,6 @@ test('packaged entries share the resolver, keep same-core builds distinct and ne
       await cli(npm, ['stop'], temporary)
     }
   } finally {
-    try {
-      await cli(npm, ['stop'], agentDir)
-    } finally {
-      rmSync(parent, { recursive: true, force: true })
-    }
+    await cli(npm, ['stop'], agentDir)
   }
 }, 40000)

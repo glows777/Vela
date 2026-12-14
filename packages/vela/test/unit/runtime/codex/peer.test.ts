@@ -1,9 +1,11 @@
-import { expect, test } from 'bun:test'
+import { afterEach, expect, test } from 'bun:test'
 import {
   openCodex,
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
-import { harness, input } from './harness.ts'
+import { closeHarnesses, harness, input } from './harness.ts'
+
+afterEach(closeHarnesses)
 
 function fixture(scenario = 'normal') {
   const { options, launch, target } = harness()

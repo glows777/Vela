@@ -172,6 +172,15 @@ class Reader implements BinaryReader {
   }
 }
 export class LocalFiles {
+  private readonly temporaryDirs = new Set<string>()
+
+  protected async removeTemporaryFiles() {
+    for (const dir of this.temporaryDirs) {
+      await rm(dir, { recursive: true, force: true })
+      this.temporaryDirs.delete(dir)
+    }
+  }
+
   readonly id = 'node:local'
   constructor(
     public cwd: string,
@@ -350,6 +359,7 @@ export class LocalFiles {
     return attempt(undefined, signal, async () => {
       const dir = this.tempRoot ?? (await mkdtemp(join(tmpdir(), 'vela-')))
       if (this.tempRoot) await mkdir(dir, { recursive: true, mode: 0o700 })
+      else this.temporaryDirs.add(dir)
       const p = join(
         dir,
         `${options?.prefix ?? ''}${crypto.randomUUID()}${options?.suffix ?? ''}`,

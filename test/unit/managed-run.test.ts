@@ -28,6 +28,7 @@ async function run(source: string, ...args: string[]) {
         cwd: root,
         env: {
           ...process.env,
+          FORCE_COLOR: '1',
           VELA_DAEMON_SOCKET: join(dir, 'foreign.sock'),
           GIT_CONFIG_COUNT: '1',
           GIT_CONFIG_KEY_0: 'test.inherited',
@@ -72,6 +73,30 @@ test('the Bun child starts with an isolated home, temp, Git and Vela state', asy
     '-t',
     'startup',
   )
+  expect(code, output).toBe(0)
+})
+
+test('closed SQLite statements release WAL and SHM before the next test', async () => {
+  const { code, output } = await run(`
+    import { test, expect } from 'bun:test'
+    import { DatabaseSync } from 'node:sqlite'
+    import { existsSync } from 'node:fs'
+    import { join } from 'node:path'
+    const file = join(process.env.HOME, 'probe.db')
+    test('write', () => {
+      const db = new DatabaseSync(file)
+      db.exec('PRAGMA journal_mode=WAL; CREATE TABLE records(value)')
+      db.prepare('INSERT INTO records VALUES(?)').run(1)
+      expect(db.prepare('SELECT * FROM records').get().value).toBe(1)
+      expect(existsSync(file+'-wal')).toBe(true)
+      db.close()
+    })
+    test('released', () => {
+      expect(existsSync(file)).toBe(true)
+      expect(existsSync(file+'-wal')).toBe(false)
+      expect(existsSync(file+'-shm')).toBe(false)
+    })
+  `)
   expect(code, output).toBe(0)
 })
 

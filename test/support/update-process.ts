@@ -387,7 +387,10 @@ async function failure(mode: string) {
 }
 
 async function main(mode: string) {
-  assert.match(root, /^\/(private\/)?tmp\/v-update-[^/]+$/)
+  assert.match(
+    root,
+    /^\/(private\/)?tmp\/(?:vt-[a-zA-Z0-9]{6}\/tmp\/)?v-update-[a-zA-Z0-9]{6}$/,
+  )
   if (mode === 'daemon')
     return daemon(
       process.argv[3]!,

@@ -61,7 +61,7 @@ for (const [keyName, key] of [
     test.skipIf(!hasScript)(
       `real CLI ${keyName} at ${at} cancels before any side effects`,
       async () => {
-        const f = githubFixture()
+        using f = githubFixture()
         f.seed({ untouched: 'value' })
         const before = readFileSync(f.settingsPath, 'utf8')
         const steps: [string, string][] =
@@ -84,7 +84,7 @@ for (const [keyName, key] of [
 test.skipIf(!hasScript)(
   'real CLI completes both setup inputs without model setup or a session',
   async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await terminal(
       f,
       [],
@@ -108,7 +108,7 @@ test.skipIf(!hasScript)(
 test.skipIf(!hasScript)(
   'real CLI prompts only for the missing origin',
   async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await terminal(
       f,
       ['acme/widgets'],

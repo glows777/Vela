@@ -381,6 +381,7 @@ export class LocalExecutionEnv extends LocalFiles implements ExecutionEnv {
         this.active.delete(child)
       }),
     )
+    await this.removeTemporaryFiles()
   }
   withResultRoot(root: string): LocalExecutionEnv {
     // A resolver may reuse its adapter across sessions. Preserve its overrides

@@ -57,7 +57,7 @@ const receiver = (secret: unknown = 'saved-secret', port: unknown = 8787) => ({
 })
 
 test.concurrent('fresh model-free CLI saves privately, creates once and updates once with the same secret', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   mkdirSync(join(f.cwd, '.vela', 'extensions'), { recursive: true })
   const project = '{ malformed project must not load'
   writeFileSync(join(f.cwd, '.vela', 'config.json'), project)
@@ -129,7 +129,7 @@ test.concurrent('fresh model-free CLI saves privately, creates once and updates 
 
 for (const operation of ['created', 'updated'])
   test.concurrent(`valid active account with expired inactive account ${operation} a webhook without exposing the secret`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     f.seed(receiver())
     f.setState({
       auth: true,
@@ -180,7 +180,7 @@ for (const missing of [
   ['setup', 'github', '--url', 'https://hooks.example.com'],
 ])
   test.concurrent(`missing non-TTY input returns usage 2: ${missing.join(' ')}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await f.cli(missing)
     expect(result.code).toBe(2)
     expect(result.output).toContain('required')
@@ -199,7 +199,7 @@ for (const option of [
   ['--url', 'https://other.example'],
 ])
   test.concurrent(`GitHub setup rejects unrelated or duplicate options: ${option.join(' ')}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await f.cli([...args, ...option])
     expect(result.code).toBe(2)
     expect(f.saved()).toBe(false)
@@ -217,7 +217,7 @@ for (const url of [
   'https://localhost',
 ])
   test.concurrent(`invalid origin fails before config or gh: ${url}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await f.cli([
       'setup',
       'github',
@@ -240,7 +240,7 @@ for (const url of [
   'https://[::ffff:0.0.0.0]',
 ])
   test.concurrent(`non-localhost origin reaches webhook setup: ${url}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await f.cli([
       'setup',
       'github',
@@ -264,7 +264,7 @@ for (const repo of [
   'acme/space repo',
 ])
   test.concurrent(`invalid repository does not mutate: ${repo}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     const result = await f.cli([
       'setup',
       'github',
@@ -278,7 +278,7 @@ for (const repo of [
   })
 
 test.concurrent('merge preserves model, Lark, adapters, apps, existing repositories and fixed port', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const prior = {
     model: 'custom/saved',
     extensions: ['-builtin:lark'],
@@ -322,7 +322,7 @@ for (const [stored, expanded, env] of [
   ['literal$$value', 'literal$value', {}],
 ] as const)
   test.concurrent(`reuse saved secret without changing raw setting: ${stored}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     f.seed(receiver(stored))
     const result = await f.cli(args, env)
     expect(result.code).toBe(0)
@@ -346,7 +346,7 @@ for (const invalid of [
   [],
 ])
   test.concurrent(`invalid saved config is unchanged and never reaches gh: ${JSON.stringify(invalid)}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     f.seed(invalid)
     const before = readFileSync(f.settingsPath, 'utf8')
     const result = await f.cli(args)
@@ -355,7 +355,7 @@ for (const invalid of [
     expect(f.state().calls).toEqual([])
   })
 test.concurrent('malformed settings fail without echoing the saved secret or changing bytes', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   f.seed({})
   const broken = '{"secret":"DONT-LEAK-JSON", invalid}'
   writeFileSync(f.settingsPath, broken)
@@ -366,7 +366,7 @@ test.concurrent('malformed settings fail without echoing the saved secret or cha
   expect(f.state().calls).toEqual([])
 })
 test.concurrent('local write failure precedes all gh actions', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   writeFileSync(f.agentDir, 'not a directory')
   const result = await f.cli(args)
   expect(result.code).toBe(1)
@@ -375,7 +375,7 @@ test.concurrent('local write failure precedes all gh actions', async () => {
 })
 for (const mode of ['absent', 'not-authenticated'])
   test.concurrent(`manual fallback saves configuration when gh is ${mode}`, async () => {
-    const f = githubFixture()
+    using f = githubFixture()
     if (mode === 'absent') rmSync(join(f.bin, 'gh'))
     else f.setState({ auth: false, inactiveAuth: true })
     const result = await f.cli(args)
@@ -395,7 +395,7 @@ for (const mode of ['absent', 'not-authenticated'])
     expect(Object.values(f.state().hooks)).toEqual([])
   })
 test.concurrent('partial permissions failure preserves good hooks, saves all repos and continues without retry', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   f.setState({ fail: ['acme/denied'] })
   const result = await f.cli([
     'setup',
@@ -424,7 +424,7 @@ test.concurrent('partial permissions failure preserves good hooks, saves all rep
   expect(result.output).toContain('403')
 })
 test.concurrent('all pages are listed and only the normalized exact target URL is updated', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const old = Array.from(
     { length: 100 },
     (_, i): Hook => ({
@@ -452,7 +452,7 @@ test.concurrent('all pages are listed and only the normalized exact target URL i
   expect(f.state().calls.some((call) => call.args.includes('POST'))).toBe(false)
 })
 test.concurrent('ambiguous matching hooks are not mutated but other repositories still succeed', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const duplicates = [1, 2].map((id) => ({
     id,
     config: { url: 'https://hooks.example.com/events/github' },
@@ -472,7 +472,7 @@ test.concurrent('ambiguous matching hooks are not mutated but other repositories
   expect(result.output).toMatch(/multiple|ambiguous|more than one/i)
 })
 test.concurrent('a lost POST response is not retried and a rerun finds the existing hook', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   f.setState({ lost: true })
   expect((await f.cli(args)).code).toBe(1)
   const secret = f.settings().webhooks.github.secret
@@ -485,7 +485,7 @@ test.concurrent('a lost POST response is not retried and a rerun finds the exist
   expect(f.settings().webhooks.github.secret).toBe(secret)
 })
 test.concurrent('child errors redact both raw and JSON-escaped secrets without removing useful errors', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const secret = 'secret"\\\n$tail'
   f.seed(receiver(secret.replace(/\$/g, () => '$$')))
   f.setState({ echoSecret: true })
@@ -496,7 +496,7 @@ test.concurrent('child errors redact both raw and JSON-escaped secrets without r
   expect(result.output).toContain('[redacted]')
 })
 test.concurrent('help documents GitHub arguments and setup exit codes without touching config', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   const result = await f.cli(['setup', 'github', '--help'])
   expect(result.code).toBe(0)
   for (const text of ['owner/repo', '--url', '0', '1', '2'])
@@ -506,7 +506,7 @@ test.concurrent('help documents GitHub arguments and setup exit codes without to
 })
 
 test.concurrent('an explicit null receiver port is invalid rather than replaced by the default', async () => {
-  const f = githubFixture()
+  using f = githubFixture()
   f.seed(receiver('saved-secret', null))
   const before = readFileSync(f.settingsPath, 'utf8')
   const result = await f.cli(args)

@@ -8,6 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   connectRuntime,
@@ -38,14 +39,14 @@ import type { VelaRuntime } from '../../../src/runtime-sdk-types.ts'
 const cleanupTasks: Array<() => Promise<void> | void> = []
 
 function makeShortTempDir(prefix = 'vd-'): string {
-  const dir = mkdtempSync(join('/tmp', prefix))
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   cleanupTasks.push(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
 
 afterEach(async () => {
   for (const task of cleanupTasks.splice(0).reverse()) {
-    await Promise.resolve(task()).catch(() => {})
+    await task()
   }
 })
 
@@ -489,7 +490,7 @@ test('VELA_DAEMON_SOCKET is honored consistently and cold start isolates caller 
   const client = await connectRuntime({ agentDir, hostEnv })
   cleanupTasks.push(async () => {
     await client.dispose()
-    await stopDaemon({ agentDir, hostEnv }).catch(() => {})
+    await stopDaemon({ agentDir, hostEnv })
   })
 
   const status = await getDaemonStatus({ agentDir, hostEnv })

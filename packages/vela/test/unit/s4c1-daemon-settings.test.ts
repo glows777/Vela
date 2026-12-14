@@ -276,7 +276,7 @@ await new Promise((resolve) => {
 `,
   )
   cleanups.push(async () => {
-    await stopDaemon({ agentDir: dir, socketPath }).catch(() => {})
+    await stopDaemon({ agentDir: dir, socketPath })
   })
   const hello = await ensureDaemonRunning({
     agentDir: dir,

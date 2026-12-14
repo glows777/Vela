@@ -31,6 +31,8 @@ import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 afterEach(cleanupTestVelas)
 
 class MockEnvironmentRegistry extends EnvironmentRegistry {
+  private readonly adapters = new Set<ExecutionEnv>()
+
   constructor(
     dataDir: string,
     private readonly resolver: (target: {
@@ -45,7 +47,15 @@ class MockEnvironmentRegistry extends EnvironmentRegistry {
     sessionId: string
     location: ExecutionLocation
   }): Promise<ExecutionEnv | undefined> {
-    return await this.resolver(target)
+    const adapter = await this.resolver(target)
+    if (adapter) this.adapters.add(adapter)
+    return adapter
+  }
+
+  override async dispose() {
+    await super.dispose()
+    await Promise.all([...this.adapters].map((adapter) => adapter.cleanup()))
+    this.adapters.clear()
   }
 }
 

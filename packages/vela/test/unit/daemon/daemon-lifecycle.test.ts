@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   connectRuntime,
@@ -28,14 +29,14 @@ import {
 const cleanupTasks: Array<() => Promise<void> | void> = []
 
 function makeShortTempDir(prefix = 'vd-'): string {
-  const dir = mkdtempSync(join('/tmp', prefix))
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   cleanupTasks.push(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
 
 afterEach(async () => {
   for (const task of cleanupTasks.splice(0).reverse()) {
-    await Promise.resolve(task()).catch(() => {})
+    await task()
   }
 })
 

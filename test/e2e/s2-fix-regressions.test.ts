@@ -23,7 +23,7 @@ test('oauth producer suffix flows to context hooks and CLI --export reads vela.d
   const project = tempDir('vela-s2fix-proj-')
   const agentDir = tempDir('vela-s2fix-agent-')
   cleanups.push(project.cleanup, async () => {
-    await stopDaemon({ agentDir: agentDir.path }).catch(() => {})
+    await stopDaemon({ agentDir: agentDir.path })
     agentDir.cleanup()
   })
   const outHtml = join(project.path, 'out.html')

@@ -1,13 +1,15 @@
-import { afterAll, expect, setDefaultTimeout, test } from 'bun:test'
+import { afterEach, expect, setDefaultTimeout, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { connectRuntime } from '@glows777/vela'
@@ -34,11 +36,7 @@ const cleanupDirs: string[] = []
 const trackedAgentDirs = new Set<string>()
 
 function makeShortDir(prefix = 'vd-e2e-'): string {
-  const dir = join(
-    '/tmp',
-    `${prefix}${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
-  )
-  mkdirSync(dir, { recursive: true })
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   cleanupDirs.push(dir)
   return dir
 }
@@ -73,12 +71,10 @@ async function runCli(
   return { code, stdout, stderr }
 }
 
-afterAll(async () => {
-  await Promise.all(
-    [...trackedAgentDirs].map((agentDir) =>
-      stopDaemon({ agentDir }).catch(() => {}),
-    ),
-  )
+afterEach(async () => {
+  const dirs = [...trackedAgentDirs]
+  trackedAgentDirs.clear()
+  await Promise.all(dirs.map((agentDir) => stopDaemon({ agentDir })))
   for (const dir of cleanupDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true })
   }

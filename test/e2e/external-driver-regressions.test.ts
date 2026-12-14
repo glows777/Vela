@@ -151,65 +151,73 @@ test.if(Boolean(Bun.which('pi')))(
   'real pi CLI fork before first user entry produces an unflushed path accepted by verifyPiFile and reopenable',
   async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vela-real-pi-'))
-    const piBin = Bun.which('pi')!
-    const cwd = realpathSync(dir)
-    const parent = join(dir, 'parent.jsonl')
-    const now = new Date().toISOString()
-    writeFileSync(
-      parent,
-      `${[
-        JSON.stringify({
-          type: 'session',
-          version: 3,
-          id: randomUUID(),
-          timestamp: now,
-          cwd,
-        }),
-        JSON.stringify({
-          type: 'message',
-          id: 'u1',
-          parentId: null,
-          timestamp: now,
-          message: {
-            role: 'user',
-            content: [{ type: 'text', text: 'hello pi' }],
-            timestamp: Date.now(),
-          },
-        }),
-      ].join('\n')}\n`,
-    )
-    const child = spawn(
-      piBin,
-      ['--mode', 'rpc', '--session-dir', dir, '--session', parent],
-      { cwd, stdio: ['pipe', 'pipe', 'pipe'] },
-    )
-    let childPath: string | undefined
     try {
-      const peer = await openPi(child, parent)
-      expect(await peer.forkMessages!()).toEqual(['u1'])
-      const forked = await peer.branch!('u1', cwd)
-      childPath = forked.file
-      expect(childPath).toBeTruthy()
-      expect(existsSync(childPath!)).toBe(false)
-      await verifyPiFile(parent, childPath!, cwd, {
-        allowUnflushed: true,
-        expectedDir: dir,
-      })
+      const piBin = Bun.which('pi')!
+      const cwd = realpathSync(dir)
+      const env = {
+        ...process.env,
+        HOME: cwd,
+        PI_CODING_AGENT_DIR: join(cwd, '.pi'),
+      }
+      const parent = join(dir, 'parent.jsonl')
+      const now = new Date().toISOString()
+      writeFileSync(
+        parent,
+        `${[
+          JSON.stringify({
+            type: 'session',
+            version: 3,
+            id: randomUUID(),
+            timestamp: now,
+            cwd,
+          }),
+          JSON.stringify({
+            type: 'message',
+            id: 'u1',
+            parentId: null,
+            timestamp: now,
+            message: {
+              role: 'user',
+              content: [{ type: 'text', text: 'hello pi' }],
+              timestamp: Date.now(),
+            },
+          }),
+        ].join('\n')}\n`,
+      )
+      const child = spawn(
+        piBin,
+        ['--mode', 'rpc', '--session-dir', dir, '--session', parent],
+        { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
+      )
+      let childPath: string | undefined
+      try {
+        const peer = await openPi(child, parent)
+        expect(await peer.forkMessages!()).toEqual(['u1'])
+        const forked = await peer.branch!('u1', cwd)
+        childPath = forked.file
+        expect(childPath).toBeTruthy()
+        expect(existsSync(childPath!)).toBe(false)
+        await verifyPiFile(parent, childPath!, cwd, {
+          allowUnflushed: true,
+          expectedDir: dir,
+        })
+      } finally {
+        child.kill()
+        await new Promise((resolve) => child.once('close', resolve))
+      }
+      const reopen = spawn(
+        piBin,
+        ['--mode', 'rpc', '--session-dir', dir, '--session', childPath!],
+        { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
+      )
+      try {
+        const reopened = await openPi(reopen, childPath!)
+        expect(reopened.id).toBe(childPath!)
+      } finally {
+        reopen.kill()
+        await new Promise((resolve) => reopen.once('close', resolve))
+      }
     } finally {
-      child.kill()
-      await new Promise((resolve) => child.once('close', resolve))
-    }
-    const reopen = spawn(
-      piBin,
-      ['--mode', 'rpc', '--session-dir', dir, '--session', childPath!],
-      { cwd, stdio: ['pipe', 'pipe', 'pipe'] },
-    )
-    try {
-      const reopened = await openPi(reopen, childPath!)
-      expect(reopened.id).toBe(childPath!)
-    } finally {
-      reopen.kill()
-      await new Promise((resolve) => reopen.once('close', resolve))
       rmSync(dir, { recursive: true, force: true })
     }
   },
@@ -713,6 +721,7 @@ test('pi staged worktree clone avoids double fork and fork removes intermediate 
   writeFileSync(
     join(dir, 'config.json'),
     JSON.stringify({
+      worktreeBasePath: join(dir, 'trees'),
       drivers: {
         pi: { command: process.execPath, args: [script, 'pi', log] },
       },

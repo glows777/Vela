@@ -40,12 +40,17 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-  try {
-    await Promise.all(closePanes.splice(0).map((close) => close()))
-    await stopDaemon({ agentDir: join(sandbox.path, 'data'), hostEnv: {} })
-  } finally {
-    sandbox.cleanup()
-  }
+  const panes = await Promise.allSettled(
+    closePanes.splice(0).map((close) => close()),
+  )
+  await stopDaemon({
+    agentDir: join(sandbox.path, 'data'),
+    hostEnv: {},
+    timeoutMs: 3000,
+  })
+  const failed = panes.find((result) => result.status === 'rejected')
+  if (failed) throw failed.reason
+  sandbox.cleanup()
 })
 
 function launch(args: string[], model = 'mock', preload?: string) {
@@ -65,6 +70,7 @@ function launch(args: string[], model = 'mock', preload?: string) {
         PATH: process.env.PATH,
         HOME: sandbox.path,
         VELA_TEST_ROOT: sandbox.path,
+        TMPDIR: sandbox.path,
         VELA_DIR: join(sandbox.path, 'data'),
         VELA_MODEL: model,
         VELA_OFFLINE: '1',

@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { afterEach, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -6,7 +6,9 @@ import {
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
 import { listenForRuntimeControl } from '../../../../src/mcp/control-endpoint.ts'
-import { harness, input } from './harness.ts'
+import { closeHarnesses, harness, input } from './harness.ts'
+
+afterEach(closeHarnesses)
 
 const binary = process.env.VELA_TEST_CODEX
 test.skipIf(!binary)(
