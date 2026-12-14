@@ -56,6 +56,7 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - run: brew install ripgrep fd
       - run: bun run test:cli ./test/e2e/cli.test.ts
 
   check:
