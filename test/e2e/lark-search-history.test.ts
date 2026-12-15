@@ -153,6 +153,21 @@ test('history search bounds pages, matches and characters and uses the logical g
   }
   const scan = JSON.parse(await run())
   const request = model.calls[0]!
+  expect(request.tools).toEqual(
+    expect.arrayContaining([
+      'session_start',
+      'session_forward',
+      'session_message',
+      'timers',
+      'subscriptions',
+      'memory',
+      'todo',
+      'background_stop',
+      'web_fetch',
+      'skip_reply',
+    ]),
+  )
+  expect(request.tools).not.toContain('wait_for_input')
   const tools = request.system.split('<tools>')[1]!.split('</tools>')[0]!
   for (const name of request.tools) expect(tools).toContain(`- ${name}: `)
   expect(tools).toContain(

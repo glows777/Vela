@@ -1,11 +1,9 @@
 import { expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { resolveBuiltinProfile } from '../../../../src/driver/builtin-profile.ts'
 import { loadConfig } from '../../../../src/driver/config/settings.ts'
-import {
-  RuntimeExtensionHost,
-  resolveEffectiveDisabledBuiltins,
-} from '../../../../src/driver/runtime-extensions.ts'
+import { RuntimeExtensionHost } from '../../../../src/driver/runtime-extensions.ts'
 import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
 import { ModelRegistry } from '../../../../src/providers/models/index.ts'
 import { silentLogger } from '../../../../src/shared/logger.ts'
@@ -95,11 +93,16 @@ test('startup public extension view stays ordered while host provenance excludes
         '+builtin:memory',
         join(projectB, 'project-listed.ts'),
       ]
-      const disabled = resolveEffectiveDisabledBuiltins({
-        hostDisabled: lease.snapshot.disabledBuiltins,
+      const profile = resolveBuiltinProfile({
+        projectId: null,
+        kind: 'chat',
+        hasChannelBinding: false,
+        host: lease.snapshot.builtins,
         projectExtensions,
+        extraExtensions: [],
+        noExtensions: false,
       })
-      expect(disabled.has('memory')).toBe(false)
+      expect(profile.groups.get('memory')).toBe(true)
       const scoped = await host.createSessionRunner({
         cwd: cwdB,
         trusted: true,

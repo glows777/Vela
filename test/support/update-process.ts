@@ -101,6 +101,10 @@ async function daemon(
     await server.runtime.trust.approve(dir, true)
     await server.runtime.sessions.create({ id: 'test', location })
   }
+  if (job)
+    await server.runtime.sessions.configure('test', {
+      extensions: ['builtin:background'],
+    })
   process.on('SIGUSR2', () => fake.deliver(larkEvent({ message_id: 'late' })))
   writeFileSync(join(dir, `ready-${process.pid}`), '')
 }

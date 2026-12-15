@@ -1198,7 +1198,12 @@ for (const [mode, command, chunkDelayMs] of [
       }),
     )
     const { stdout, code, dataDir } = await cli(
-      [...(mode === 'json' ? ['--mode', 'json'] : ['-p']), 'Run it'],
+      [
+        '-e',
+        'builtin:background',
+        ...(mode === 'json' ? ['--mode', 'json'] : ['-p']),
+        'Run it',
+      ],
       { cwd: dir.path, model: `faux:${scenarioFile}` },
     )
     expect(code).toBe(0)
@@ -1268,19 +1273,22 @@ for (const { name, delay, input } of [
         ],
       }),
     )
-    const { stdout, code } = await cli(['--mode', 'json', 'Run it'], {
-      cwd: dir.path,
-      model: `faux:${file}`,
-      preload: 'short-background-deadline.ts',
-      files: {
-        'short-background-deadline.ts': `
+    const { stdout, code } = await cli(
+      ['-e', 'builtin:background', '--mode', 'json', 'Run it'],
+      {
+        cwd: dir.path,
+        model: `faux:${file}`,
+        preload: 'short-background-deadline.ts',
+        files: {
+          'short-background-deadline.ts': `
           const schedule = globalThis.setTimeout
           globalThis.setTimeout = ((fn, delay, ...args) =>
             schedule(fn, delay === ${delay} ? 350 : delay, ...args)
           ) as typeof setTimeout
         `,
+        },
       },
-    })
+    )
     expect(code).toBe(0)
     const records = stdout
       .trim()
@@ -1334,7 +1342,12 @@ for (const mode of ['text', 'json'] as const) {
       }),
     )
     const { stdout, stderr, code } = await cli(
-      [...(mode === 'text' ? ['-p'] : ['--mode', 'json']), 'Run it'],
+      [
+        '-e',
+        'builtin:background',
+        ...(mode === 'text' ? ['-p'] : ['--mode', 'json']),
+        'Run it',
+      ],
       { cwd: dir.path, model: `faux:${file}` },
     )
     expect(await Bun.file(join(dir.path, 'finished.txt')).exists()).toBe(true)
@@ -1510,6 +1523,9 @@ test(
     expect(off.code).toBe(0)
     expect(JSON.stringify(grepEnd(off.stdout).result)).toContain(
       "unavailable tool 'grep'",
+    )
+    expect(grepEnd(off.stdout).result).toContain(
+      'Available tools: read, bash, edit, write.',
     )
     expect(grepEnd(enabled.stdout)).toMatchObject({ isError: false })
     expect(grepEnd(enabled.stdout).result).toContain('export const a = 1')

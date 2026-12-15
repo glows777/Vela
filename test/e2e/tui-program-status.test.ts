@@ -53,6 +53,13 @@ afterEach(async () => {
   sandbox.cleanup()
 })
 
+function enableQuestions() {
+  return Bun.write(
+    join(sandbox.path, 'data/config.json'),
+    JSON.stringify({ extensions: ['builtin:collaboration'] }),
+  )
+}
+
 function launch(args: string[], model = 'mock', preload?: string) {
   const changes = new EventEmitter()
   const decoder = new TextDecoder()
@@ -300,6 +307,7 @@ async function resumePane(pane: ReturnType<typeof launch>, id: string) {
 test.skipIf(process.platform === 'win32')(
   'each pane reports its displayed session, including a resumed wait and its outcome',
   async () => {
+    await enableQuestions()
     const daemon = await startDaemonServer({
       agentDir: join(sandbox.path, 'data'),
       hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
@@ -648,6 +656,7 @@ test.skipIf(process.platform === 'win32')(
 test.skipIf(process.platform === 'win32')(
   'CLI binds drafts to their question and accepts arrow keys, custom answers and open-ended numbers',
   async () => {
+    await enableQuestions()
     const options = [
       { id: 'first', label: 'Early', recommended: true },
       { id: 'last', label: 'Late', description: 'After noon' },
@@ -751,6 +760,7 @@ test.skipIf(process.platform === 'win32')(
 test.skipIf(process.platform === 'win32')(
   'a resumed CLI menu and another daemon client racing to answer produce one continuation',
   async () => {
+    await enableQuestions()
     const agentDir = join(sandbox.path, 'data')
     const model = createFauxModel({
       responses: [
@@ -826,6 +836,7 @@ test.skipIf(process.platform === 'win32')(
 test.skipIf(process.platform === 'win32').each(['kept', 'erased'] as const)(
   'Enter binds the correct answer when a numeric draft from before the picker is %s',
   async (draft) => {
+    await enableQuestions()
     const question = 'Which route?'
     const ask = fauxToolCall('wait_for_input', {
       question,
@@ -886,6 +897,7 @@ test
   .each(['Esc', 'another client'] as const)(
   'a new numeric prompt is ordinary text after %s closes the menu',
   async (closer) => {
+    await enableQuestions()
     const question = 'Which route?'
     const model = createFauxModel({
       responses: [

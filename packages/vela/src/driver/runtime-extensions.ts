@@ -5,6 +5,7 @@ import type { MemoryStore } from '../runtime/memory/index.ts'
 import { errorMessage, type VelaLogger } from '../shared/logger.ts'
 import type { ModelPricing } from '../shared/pricing.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
+import { BUILTIN_NATIVE_EXTENSIONS } from './builtin-profile.ts'
 import {
   discoverExtensions,
   type ExtensionEntry,
@@ -28,15 +29,6 @@ import { ToolRegistry } from './tools/registry.ts'
 import type { TokenTracker } from './usage/tracker.ts'
 
 export { createExtensionSessionView }
-
-export const BUILTIN_NATIVE_EXTENSIONS = new Set([
-  'background',
-  'memory',
-  'web',
-  'todo',
-  'mcp',
-  'lark',
-])
 
 export const NATIVE_COMMANDS: ReadonlyArray<{
   name: string
@@ -283,18 +275,17 @@ function resolveNonBuiltinExtensionEntries(
   discoveredDir: string,
 ): {
   entries: ExtensionEntry[]
-  disabledBuiltins: Set<string>
+  builtins: Map<string, boolean>
   errors: string[]
 } {
-  const disabledBuiltins = new Set<string>()
+  const builtins = new Map<string, boolean>()
   const fileEntries: string[] = []
   const errors: string[] = []
   for (const raw of configured) {
     const builtin = parseBuiltinExtensionEntry(raw)
     if (builtin) {
       const { name, disabled, legacyOptOut } = builtin
-      if (disabled) disabledBuiltins.add(name)
-      else disabledBuiltins.delete(name)
+      builtins.set(name, !disabled)
       if (!BUILTIN_NATIVE_EXTENSIONS.has(name) && !legacyOptOut) {
         errors.push(`Unknown built-in extension builtin:${name}`)
       }
@@ -321,41 +312,14 @@ function resolveNonBuiltinExtensionEntries(
     name: extensionName(path),
     path,
   }))
-  return { entries, disabledBuiltins, errors }
-}
-
-export function resolveEffectiveDisabledBuiltins(options: {
-  hostDisabled: ReadonlySet<string>
-  projectExtensions?: readonly string[]
-  extraExtensions?: readonly string[]
-  noExtensions?: boolean
-}): ReadonlySet<string> {
-  const disabled = options.noExtensions
-    ? new Set(BUILTIN_NATIVE_EXTENSIONS)
-    : new Set(options.hostDisabled)
-
-  const applyList = (list: readonly string[] | undefined) => {
-    if (!list) return
-    for (const raw of list) {
-      const builtin = parseBuiltinExtensionEntry(raw)
-      if (!builtin) continue
-      if (builtin.disabled) disabled.add(builtin.name)
-      else disabled.delete(builtin.name)
-    }
-  }
-
-  if (!options.noExtensions) {
-    applyList(options.projectExtensions)
-  }
-  applyList(options.extraExtensions)
-  return disabled
+  return { entries, builtins, errors }
 }
 
 export interface HostExtensionSnapshot {
   readonly generation: number
   readonly registry: ToolRegistry
   readonly errors: readonly string[]
-  readonly disabledBuiltins: ReadonlySet<string>
+  readonly builtins: ReadonlyMap<string, boolean>
   readonly runner?: ExtensionRunner
   refs: number
   superseded: boolean
@@ -367,7 +331,7 @@ export class RuntimeExtensionHost {
     generation: 0,
     registry: new ToolRegistry(undefined),
     errors: [],
-    disabledBuiltins: new Set(),
+    builtins: new Map(),
     refs: 0,
     superseded: false,
   }
@@ -420,7 +384,7 @@ export class RuntimeExtensionHost {
       options.configured ?? [],
       join(this.deps.agentDir, 'extensions'),
     )
-    const disabledBuiltins = new Set(resolvedOwner.disabledBuiltins)
+    const { builtins } = resolvedOwner
     for (const err of resolvedOwner.errors) {
       errors.push(err)
       this.deps.logger.error(err)
@@ -481,8 +445,7 @@ export class RuntimeExtensionHost {
           const builtin = parseBuiltinExtensionEntry(item)
           if (builtin) {
             const { name, disabled, legacyOptOut } = builtin
-            if (disabled) disabledBuiltins.add(name)
-            else disabledBuiltins.delete(name)
+            builtins.set(name, !disabled)
             if (!BUILTIN_NATIVE_EXTENSIONS.has(name) && !legacyOptOut) {
               recordLoadError(
                 `[extensions] Unknown built-in extension builtin:${name}`,
@@ -528,7 +491,7 @@ export class RuntimeExtensionHost {
           registry: nextRegistry,
           runner,
           errors,
-          disabledBuiltins,
+          builtins,
           refs: 0,
           superseded: false,
         }
@@ -557,10 +520,6 @@ export class RuntimeExtensionHost {
 
   get errors(): string[] {
     return [...this.current.errors]
-  }
-
-  getDisabledBuiltins(): ReadonlySet<string> {
-    return this.current.disabledBuiltins
   }
 
   async acquireHostSnapshot(): Promise<{
@@ -680,7 +639,7 @@ export class RuntimeExtensionHost {
       generation: this.generation,
       registry: new ToolRegistry(undefined),
       errors: [],
-      disabledBuiltins: new Set(),
+      builtins: new Map(),
       refs: 0,
       superseded: true,
     }

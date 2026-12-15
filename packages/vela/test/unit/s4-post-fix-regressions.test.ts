@@ -233,6 +233,7 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
   const waitRt = createRuntime({
     agentDir: dir,
     defaultModel: waitModel,
+    extensions: ['builtin:collaboration'],
     mcp: false,
     trustOverride: () => true,
   })
@@ -292,7 +293,7 @@ test('runPrintMode prints wait_for_input question, auto-denies own tool approval
   const approvalRt = createRuntime({
     agentDir: tempDir('vela-print-deny-'),
     defaultModel: approvalModel,
-    extensions: [preHookExt],
+    extensions: ['builtin:collaboration', preHookExt],
     mcp: false,
     trustOverride: () => true,
   })
@@ -538,6 +539,7 @@ test('TUI approval helpers sanitize control chars, leave Esc dismissal pending, 
   // 3) /approve yes does NOT resolve a genuine wait_for_input human question
   const waitRt = createRuntime({
     agentDir: tempDir('vela-tui-wait-skip-'),
+    extensions: ['builtin:collaboration'],
     defaultModel: createFauxModel({
       responses: [
         fauxToolCall('wait_for_input', { reason: 'Pick env' }),

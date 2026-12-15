@@ -527,6 +527,9 @@ test.skipIf(process.platform === 'win32')(
       const { id } = await runtime.sessions.create({
         location: { environment: 'local', cwd },
       })
+      await runtime.sessions.configure(id, {
+        extensions: ['builtin:background'],
+      })
       await runtime.prompt(id, { text: 'Start job' })
       await runtime.waitForIdle(id)
       const pidPath = join(cwd, 'job.pid')

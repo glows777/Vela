@@ -60,7 +60,7 @@ test('createRuntime() and the testing helpers import by package name', async () 
   }
 })
 
-test('createRuntime() sessions expose built-in background tools and accept inline extensions', async () => {
+test('createRuntime() sessions opt into background tools alongside inline extensions', async () => {
   const seenToolCalls: string[] = []
   const runtime = createRuntime({
     ephemeral: true,
@@ -72,6 +72,7 @@ test('createRuntime() sessions expose built-in background tools and accept inlin
     }),
     mcp: false,
     extensions: [
+      'builtin:background',
       function recorder(api) {
         api.on('tool_call', (event) => {
           seenToolCalls.push(event.toolName)

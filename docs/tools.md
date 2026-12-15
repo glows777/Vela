@@ -1,10 +1,10 @@
 # Tools
 
-Tools are the functions the model can call. Vela ships seven core tools for files, search and shell, plus `tool_search` for loading deferred tools. Extensions add more (see [Built-in extensions](built-in-extensions.md) and [Extensions](extensions.md)).
+Tools are the functions the model can call. Vela ships four core tools, the optional `search` group and `tool_search` for loading deferred tools. Extensions add more (see [Built-in extensions](built-in-extensions.md) and [Extensions](extensions.md)).
 
 Every tool runs inside the Vela process with the operating-system permissions of the user who started it. The session's `tools` selection decides which tools its model can see and call; it is not a sandbox. See [Security](security.md).
 
-## Core tools
+## Core tools, search and discovery
 
 | Tool | Purpose | Annotations |
 |---|---|---|
@@ -19,13 +19,13 @@ Every tool runs inside the Vela process with the operating-system permissions of
 
 The annotations are the tool's `annotations` hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, the same as pi and MCP). Vela does not enforce these hints; a user extension can inspect them.
 
-Each core tool also contributes its own line and rules to the system prompt: `promptSnippet` supplies the `- name: what it does` line in `<tools>`, and `promptGuidelines` supplies rules in `<rules>` (for example "Read a file before you change it." from `edit`). The builder reads the session's active tools, so a tool the session does not have — `grep` until `+grep` enables it, or `bash` in a top-level group chat — contributes neither. Extensions set the same two fields. See [The system prompt](settings.md#the-system-prompt).
+Each core tool also contributes its own line and rules to the system prompt: `promptSnippet` supplies the `- name: what it does` line in `<tools>`, and `promptGuidelines` supplies rules in `<rules>` (for example "Read a file before you change it." from `edit`). The builder reads the session's active tools, so a tool the session does not have — `grep` until `+grep` enables it, or `bash` after `-bash` — contributes neither. Extensions set the same two fields. See [The system prompt](settings.md#the-system-prompt).
 
-The default core tools are `read`, `write`, `edit` and `bash`. `tool_search` is declared when the session has eligible deferred tools, including a configured deferred MCP namespace whose tools are still connecting. Loading those tools preserves the `tool_search` declaration and system prompt. `ls`, `grep` and `find` stay registered but off: the model neither sees them nor can call them until a session enables one with `--tools +grep` (or `+grep,+find,+ls`) or the [`tools`](settings.md#tools) setting. pi keeps `ls`, `grep` and `find` off in the same way.
+The core tools are `read`, `bash`, `edit` and `write`. See [session defaults](built-in-extensions.md) for Project, Hub and channel tools. `tool_search` is declared when the session has eligible deferred tools, including a configured deferred MCP namespace whose tools are still connecting. Loading those tools preserves the `tool_search` declaration and system prompt. `ls`, `grep` and `find` stay off until enabled with `-e builtin:search`, an individual selection such as `--tools +grep` or the [`tools`](settings.md#tools) setting. pi keeps `ls`, `grep` and `find` off in the same way.
 
 Relative paths resolve against the session's working directory (`project.cwd` in `createRuntime()` or `runtime.sessions.configure(id, { cwd })`, defaulting to `<agentDir>`). Paths outside it are not blocked.
 
-Compared with pi: Vela's core tool names (`read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`) match pi's. Vela has no `powershell` or `codemode` tool, and `--tools` and `tools` in `config.json` take the same `+name` / `-name` entries as pi's.
+Vela's core and search tool names (`read`, `write`, `edit`, `ls`, `grep`, `find`, `bash`) match pi's. Vela has no `powershell` or `codemode` tool, and `--tools` and `tools` in `config.json` take the same `+name` / `-name` entries as pi's.
 
 ### read
 

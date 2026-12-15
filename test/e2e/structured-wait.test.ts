@@ -27,6 +27,10 @@ const options = [
 
 test('daemon restores a structured wait and commits one racing answer, event, wake and continuation', async () => {
   const dir = tempDir('vela-choices-')
+  await Bun.write(
+    join(dir.path, 'config.json'),
+    JSON.stringify({ extensions: ['builtin:collaboration'] }),
+  )
   const model = createFauxModel({
     responses: [
       fauxToolCall('wait_for_input', {
@@ -183,6 +187,7 @@ test('invalid model questions create no approval or approval_requested event', a
   })
   const runtime = createRuntime({
     agentDir: dir.path,
+    extensions: ['builtin:collaboration'],
     defaultModel: model,
     hostEnv: {},
     mcp: false,
@@ -210,7 +215,12 @@ test('invalid model questions create no approval or approval_requested event', a
 
 test('an existing reason-only pending row still accepts an ordinary numeric reply after restart', async () => {
   const dir = tempDir('vela-legacy-question-')
-  const config = { agentDir: dir.path, hostEnv: {}, mcp: false }
+  const config = {
+    agentDir: dir.path,
+    hostEnv: {},
+    mcp: false,
+    extensions: ['builtin:collaboration'],
+  }
   let runtime = createRuntime({
     ...config,
     defaultModel: createFauxModel({

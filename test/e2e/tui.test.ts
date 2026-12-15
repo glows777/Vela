@@ -1184,6 +1184,7 @@ test('Esc during post-turn compaction lets the next /compact run once idle', asy
 for (const action of ['interrupt', 'question', 'approval']) {
   test(`Esc consumed by ${action} does not count toward the idle Esc pair`, async () => {
     const t = createTestVela({
+      extensions: action === 'question' ? ['builtin:collaboration'] : [],
       responses:
         action === 'interrupt'
           ? [fauxHang('Still working')]

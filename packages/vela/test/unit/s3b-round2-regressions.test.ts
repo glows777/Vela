@@ -549,6 +549,7 @@ test('R2 P1-8 & P2-6: bg jobs persist across turns, DB-scoped stop/checks isolat
       agentDir: join(root, 'a'),
       blobs: rtA.blobs,
       environments: rtA.environments,
+      extensions: ['builtin:background'],
       defaultModel: createFauxModel({
         responses: [
           fauxToolCall('bash', {

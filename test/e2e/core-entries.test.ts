@@ -33,6 +33,7 @@ test('core assembly supports memory and schema tools without installing a channe
     trustOverride: () => true,
     defaultModel: model,
     extensions: [
+      'builtin:memory',
       function schema(api) {
         api.registerTool(
           defineJsonSchemaTool({

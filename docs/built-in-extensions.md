@@ -1,9 +1,12 @@
 # Built-in extensions
 
-Vela ships six built-in capabilities integrated directly into `vela daemon`, the CLI, and `createRuntime()`: `background`, `memory`, `todo`, `web`, `lark`, and `mcp`. See [Extensions](extensions.md) and [Packages](sdk.md#packages).
+Standalone Desktop, CLI and SDK chats start with `read`, `bash`, `edit` and `write`, plus your enabled extensions and MCP tools. A Project or channel binding also activates `background`, `todo`, `memory`, `web`, `automation` and `collaboration`. Opening a trusted folder alone keeps the standalone defaults. `search` is opt-in everywhere.
 
 | Built-in | Adds |
 |---|---|
+| `search` | `ls`, `grep`, `find` |
+| `automation` | `timers`, `subscriptions` |
+| `collaboration` | `send_file`, `wait_for_input` outside Project Hubs, `skip_reply` for channel sessions and Hubs, `session_list`, `session_read` and `session_message` for Projects, `session_start` and `session_forward` for Hubs |
 | `background` | Long-running commands whose result arrives on its own: `bash` with `run_in_background`, plus `background_output` and `background_stop` |
 | `memory` | Cross-session memory: the `memory` tool, a memory index sent as a message, `/memory` and `/dream` |
 | `todo` | Task checklist: the `todo` tool, shown on the Lark progress card |
@@ -13,7 +16,13 @@ Vela ships six built-in capabilities integrated directly into `vela daemon`, the
 
 ## Loading
 
-**CLI, `vela daemon`, and `createRuntime()`.** Built-ins load automatically based on `<agentDir>/config.json` (when `ephemeral` is not set). Some capabilities stay inactive until configured: `web` registers only `web_fetch` without a search key, `lark` does not connect without an app id and secret, and `mcp` connects nothing until `mcpServers` are configured (pass `mcp: false` to `createRuntime()` to disable MCP pooling explicitly).
+To keep previous standalone features, add the groups you use to `config.json`. Existing switches still apply on resume. No stored notes, timers or session data need migration.
+
+```json
+{ "extensions": ["+builtin:memory", "builtin:web", "builtin:search"] }
+```
+
+A search key alone does not activate `web`. Network and provider restrictions still apply. Lark and MCP use their existing connection settings.
 
 To turn one off, add `-builtin:<name>` to `extensions` in `config.json` (or `createRuntime({ extensions: ['-builtin:lark'] })`), for example `"extensions": ["-builtin:lark"]`. `--no-extensions` skips configurable built-ins in CLI runs. The full rules are in [Extensions](extensions.md#where-extensions-load-from). `/extensions` in interactive mode lists the loaded extensions and what each registered.
 
@@ -125,7 +134,7 @@ pending inbox size so automatic maintenance is visible.
 
 Long-running commands whose result arrives on its own, for work that must not hold the conversation. `bash` starts them: with `run_in_background: true` the call returns at once, and this extension watches the job and delivers its exit. `bash` always declares the parameter, and only a session that loads this extension can use it; without one the call fails with `Background commands are not enabled in this session` before any process starts.
 
-**Tools.** `background_output` and `background_stop` come with the extension, which the CLI loads by default; a chat's narrowed `tools` list or an explicit `tools` selection can drop them, and a DM drops them. `run_in_background` has no tool of its own: loading the extension installs the session's job table, which `bash` reaches through `ToolContext`. The job table owns the ids, the output tails and the deliveries, so `bash` and these two tools cannot disagree about a job. Every running `bash` call and the user's own `!` command are registered there too, so the host can move one to the background mid-run: `runtime.jobs.promoteForeground(sessionId, toolCallId?)` — with an id, that call; without one, every call in the foreground. The moved call returns the id and the output so far, and its exit is delivered like any other job's. Moving your own `!` command records it as a background command (`backgroundTaskId`, no exit code yet) instead of a finished one; a `!!` command is left where it is, because a job's exit is delivered to the model and that command promised to stay out of the context.
+**Tools.** `background_output` and `background_stop` come with the extension. Use `vela -e builtin:background` for a standalone run. A narrower `tools` list can drop them. `run_in_background` has no tool of its own: loading the extension installs the session's job table, which `bash` reaches through `ToolContext`. The job table owns the ids, the output tails and the deliveries, so `bash` and these two tools cannot disagree about a job. Every running `bash` call and the user's own `!` command are registered there too, so the host can move one to the background mid-run: `runtime.jobs.promoteForeground(sessionId, toolCallId?)` — with an id, that call; without one, every call in the foreground. The moved call returns the id and the output so far, and its exit is delivered like any other job's. Moving your own `!` command records it as a background command (`backgroundTaskId`, no exit code yet) instead of a finished one; a `!!` command is left where it is, because a job's exit is delivered to the model and that command promised to stay out of the context.
 
 | Tool | Parameters | Behavior |
 |---|---|---|
@@ -143,9 +152,9 @@ Long-running commands whose result arrives on its own, for work that must not ho
 
 **Unattended runs.** Print mode (`-p` and `--mode json`) sets `SessionOptions.unattended`. By default a background command gets 30 minutes; an explicit `timeout` on `run_in_background` may choose a different duration, up to two hours. The clock starts when a command starts in the background or moves there. At the limit the job is stopped and reports why. Ordinary SDK, desktop, channel and TUI sessions have no automatic deadline; a command may still specify its own timeout.
 
-**Visibility.** Every session that loads the extension gets both tools, so a long command never blocks the conversation that started it. A job also needs the tool that ends it: a DM, or a chat whose `tools` list removes `background_stop`, keeps `bash` but refuses `run_in_background`, instead of starting a command nobody could stop. See [Channels](channels.md#group-workspaces-memory-and-tools).
+**Visibility.** Channel sessions, including DMs, have both tools by default. If `background_stop` is unavailable, `bash` refuses `run_in_background` before starting a process. See [Channels](channels.md#group-workspaces-memory-and-tools).
 
-**Shell.** A background command runs through the session's execution environment, which supplies the working directory and the authority. `createRuntime({ shellPath })` or top-level `shellPath` in `config.json` selects the shell for a local session; an environment that is not local runs the command itself and chooses its own shell. Built-in background support (`run_in_background`, `background_output`, and `background_stop`) is enabled by default unless disabled with `-builtin:background` in `extensions`.
+**Shell.** A background command runs through the session's execution environment, which supplies the working directory and the authority. `createRuntime({ shellPath })` or top-level `shellPath` in `config.json` selects the shell for a local session; an environment that is not local runs the command itself and chooses its own shell. Set `-builtin:background` in `extensions` to disable background tools for Project and channel sessions too.
 
 ## todo
 
@@ -163,7 +172,7 @@ The model gets a one-line count summary back, not a copy of the list it just sen
 
 **Lark progress card.** The shared progress card shows the current list above the tool rows: `☐` pending, `◐` in progress, `☑` done. A new run in the same topic starts from the list stored in the session, so a follow-up that makes no `todo` call still shows it, including after a restart. More than ten items are cut off with `… and N more`; the full list stays in the session.
 
-**SDK.** The `todo` tool is enabled by default unless disabled with `-builtin:todo` in `extensions`.
+**SDK.** Use `createRuntime({ extensions: ['builtin:todo'] })` to enable the checklist in standalone chats.
 
 ## web
 
@@ -194,7 +203,7 @@ Connects a Lark (Lark) bot to Vela over Lark's long connection. Each enabled cha
 | `chats` | `lark.chats` | Enabled chat_ids; array or comma-separated string. All members get full access |
 | `transport` | | SDK only: the connection to Lark (`LarkTransport`); default Lark's long connection. Tests pass a fake |
 
-It registers no tools or commands. Setup and behavior are described in [Channels](channels.md#lark).
+Active group bindings and their topics also expose `lark_search_history`. DMs have no group history. See [Channels](channels.md#lark).
 
 **SDK.** Use `createLarkChannelAdapter(larkConfig | options)` from `@glows777/vela` and register it with `await runtime.registerChannel(...)` (see [Channels](channels.md) and [Channels reference](channels-reference.md)).
 

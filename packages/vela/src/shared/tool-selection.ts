@@ -79,12 +79,13 @@ function toolMatcher(entry: string): (name: string) => boolean {
  * The tools a session starts with, from `--tools / --no-tools / --exclude-tools` and the
  * `defaultTools` setting (like pi), or undefined for the default set. Plain entries are names or
  * `*` patterns and replace the setting; `+name` / `-name` entries adjust the default set instead.
- * One entry that matches no registered tool is an error.
+ * Shared settings may exclude a known tool even when the current role cannot use it.
  */
 export function selectTools(
   available: readonly string[],
   args: SelectToolsArgs,
   defaultTools?: readonly string[],
+  knownExclusions: readonly string[] = [],
 ): ToolLoadout | undefined {
   const entries = [...(args.tools ?? [])]
   const excludedEntries = [...(args.excludeTools ?? [])]
@@ -92,15 +93,17 @@ export function selectTools(
   if (listError) throw new Error(`Invalid --tools list: ${listError}`)
   const plain = entries.filter((entry) => !isToolModifier(entry))
   const modifiers = entries.filter(isToolModifier)
-  const requested =
-    plain.length > 0
-      ? [...plain, ...excludedEntries]
-      : [...[...(defaultTools ?? []), ...entries], ...excludedEntries].map(
-          (entry) => (isToolModifier(entry) ? entry.slice(1) : entry),
-        )
-  const unknown = requested.filter(
-    (entry) => !available.some(toolMatcher(entry)),
-  )
+  const requested = plain.length ? plain : [...(defaultTools ?? []), ...entries]
+  const unknown: string[] = []
+  function check(name: string, exclusion: boolean) {
+    const matches = toolMatcher(name)
+    if (available.some(matches) || (exclusion && knownExclusions.some(matches)))
+      return
+    unknown.push(name)
+  }
+  for (const entry of requested)
+    check(isToolModifier(entry) ? entry.slice(1) : entry, entry.startsWith('-'))
+  for (const name of excludedEntries) check(name, true)
   if (unknown.length)
     throw new Error(
       `Unknown tool${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. Available: ${available.join(', ')}`,

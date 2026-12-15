@@ -69,7 +69,7 @@ In a discovered directory, each `*.ts`, `*.js` or `*.mjs` file is one extension 
 | `-builtin:<name>` | Do not load this built-in |
 | `builtin:<name>` or `+builtin:<name>` | Load this built-in again, for example in a project after the user settings disabled it |
 
-For session-capable built-ins, `builtin:` switches apply in order, user settings first, so a project can re-enable what the user disabled and the other way round. Host-owned listener configuration is not relocated with a session. An unknown built-in name is a config error.
+Start from the [session defaults](built-in-extensions.md), then apply `builtin:` switches from user `config.json`, trusted workspace `.vela/config.json` and finally session `-e` entries. The last switch for each group wins. A `tools` list can select a default-off tool by name. An explicitly disabled group stays unloaded. Host-owned listener configuration is not relocated with a session. An unknown built-in name is a config error.
 
 `--no-extensions` (or `-ne`) skips configurable built-ins, discovered extensions and those listed in settings. Extensions passed with `-e` still load, and `-e builtin:<name>` loads a single built-in:
 
