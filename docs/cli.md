@@ -217,6 +217,7 @@ Vela's own keys:
 | Ctrl+V (Windows: Alt+V) | Paste clipboard files as their original paths, an image as a temporary file path for the model to read with `read`, or clipboard text. |
 | Alt+Up | Move queued messages back into the editor. |
 | Esc | Cancel a running `!` command; otherwise interrupt the running task (queued messages go back into the editor), cancel a session waiting on human input/approval, or clear a `!` input. Closes the autocomplete menu first if it is open. |
+| Esc twice | When idle with an empty editor, press Esc twice in a row less than 500 ms apart to open `/tree` at the current node. Press Esc to close it without changing branches. |
 | Ctrl+B | Move the running shell command to the background, whether the model started it or you did with `!`. The row settles with the job's id and the run keeps going. With nothing running it says `No foreground command to background`. In tmux, press it twice: the tmux prefix consumes the first press. This key replaces the editor's Ctrl+B cursor-left (see the editor table); use Left. |
 | Shift+Tab | Cycle the thinking level. |
 | Ctrl+L | Open the model picker. |

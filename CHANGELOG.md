@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
+
 ### Changed
 
 - **The built-in model catalog is refreshed from pi-ai 1.6.0 to 1.10.0** (501 models from 514): `--list-models` and `/model` show GPT-6.3 Astra, the GPT-6 healthcare variants, MiniMax-M4 and GLM-5.4, retired ids are gone, and prices and context windows follow the providers' current ones. Default models are unchanged (`claude-opus-4-8`, `gpt-5.5`, `moonshotai/kimi-k2.6`, `deepseek-flash`). `bun scripts/update-models.ts` now defaults to pi-ai 1.10.0.
