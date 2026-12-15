@@ -1,5 +1,21 @@
 import assert from 'node:assert/strict'
 import type { Locator, Page } from 'playwright'
+import tokens from '../design/tokens.json'
+
+/** The CSS font shorthand takes a single weight, even for a variable face. */
+export async function verifyBundledFonts(page: Page) {
+  await page.evaluate(async (fonts) => {
+    for (const font of fonts) {
+      const [start, end = start] = font.weight.split(' ').map(Number)
+      for (let weight = start!; weight <= end!; weight += 100) {
+        const shorthand = `${weight} 26px "${font.family}"`
+        const faces = await document.fonts.load(shorthand)
+        if (!faces.length || faces.some((face) => face.status !== 'loaded'))
+          throw Error(`Bundled font failed to load: ${shorthand}`)
+      }
+    }
+  }, tokens.fonts)
+}
 
 async function measure(page: Page) {
   await page
@@ -70,18 +86,9 @@ export async function verifyTypography(page: Page, session: Locator) {
   assert.deepEqual(initial.sizes, [...Array(5).fill('14px'), '13px'])
   assert.deepEqual(initial.families, ['Geist', 'Geist Mono'])
   assert.equal(initial.chrome.at(-1), '4px 12px')
-  const fonts = await page.evaluate(async () => {
-    for (const [family, weights] of [
-      ['Geist', [400, 500, 600, 700]],
-      ['Geist Mono', [400, 500, 600]],
-    ] as const) {
-      for (const weight of weights) {
-        const font = `${weight} 14px "${family}"`
-        const [face] = await document.fonts.load(font, 'main 42')
-        if (face?.status !== 'loaded') throw Error(`Missing local face ${font}`)
-      }
-    }
-    return performance
+  await verifyBundledFonts(page)
+  const fonts = await page.evaluate(() =>
+    performance
       .getEntriesByType('resource')
       .map((entry) => new URL(entry.name))
       .filter(
@@ -90,8 +97,8 @@ export async function verifyTypography(page: Page, session: Locator) {
           url.pathname.endsWith('.woff2') &&
           url.origin === location.origin,
       )
-      .map((url) => url.pathname)
-  })
+      .map((url) => url.pathname),
+  )
   console.log('Local fonts', fonts)
   assert.equal(new Set(fonts).size, 2)
   for (const [label, px] of [
