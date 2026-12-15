@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, GitBranch, Pencil } from 'lucide-react'
-import { useContext, useRef, useState } from 'react'
+import { useCallback, useContext, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
@@ -36,50 +36,55 @@ export function useSessionBranchActions(
     discardBranchEdit(id)
     redraw((n) => n + 1)
   }
-  async function run(task: () => Promise<void>) {
-    if (lock.current) return
-    lock.current = true
-    setPending(true)
-    report('')
-    try {
-      await task()
-      await refresh()
-    } catch (cause) {
-      report(errorMessage(cause))
-    } finally {
-      lock.current = false
-      setPending(false)
-    }
-  }
-  async function navigate(
-    entryId: string,
-    exact: boolean,
-    expectedLeafId: string | null,
-  ) {
-    const result = await vela.branchAction(id, {
-      kind: 'navigate',
-      entryId,
-      exact,
-      expectedLeafId,
-    })
-    if (result.cancelled) throw Error('Navigation cancelled.')
-    return result
-  }
-  function beginEdit(entryId: string) {
-    if (unavailable || !info?.leafId) return
-    const oldLeaf = info.leafId
-    void run(async () => {
-      await startBranchEdit(id, oldLeaf, async () => {
-        const result = await navigate(entryId, false, oldLeaf)
-        if (result.editorText === undefined || result.leafId === undefined) {
-          await navigate(oldLeaf, true, result.leafId ?? null).catch(() => {})
-          throw Error('This message has no editable text')
-        }
-        return { text: result.editorText, leaf: result.leafId }
+  const run = useCallback(
+    async (task: () => Promise<void>) => {
+      if (lock.current) return
+      lock.current = true
+      setPending(true)
+      report('')
+      try {
+        await task()
+        await refresh()
+      } catch (cause) {
+        report(errorMessage(cause))
+      } finally {
+        lock.current = false
+        setPending(false)
+      }
+    },
+    [report, refresh],
+  )
+  const navigate = useCallback(
+    async (entryId: string, exact: boolean, expectedLeafId: string | null) => {
+      const result = await vela.branchAction(id, {
+        kind: 'navigate',
+        entryId,
+        exact,
+        expectedLeafId,
       })
-      redraw((n) => n + 1)
-    })
-  }
+      if (result.cancelled) throw Error('Navigation cancelled.')
+      return result
+    },
+    [id],
+  )
+  const beginEdit = useCallback(
+    (entryId: string) => {
+      if (unavailable || !info?.leafId) return
+      const oldLeaf = info.leafId
+      void run(async () => {
+        await startBranchEdit(id, oldLeaf, async () => {
+          const result = await navigate(entryId, false, oldLeaf)
+          if (result.editorText === undefined || result.leafId === undefined) {
+            await navigate(oldLeaf, true, result.leafId ?? null).catch(() => {})
+            throw Error('This message has no editable text')
+          }
+          return { text: result.editorText, leaf: result.leafId }
+        })
+        redraw((n) => n + 1)
+      })
+    },
+    [id, info, navigate, run, unavailable],
+  )
   function cancel() {
     if (!edit) return
     void run(async () => {
@@ -87,85 +92,97 @@ export function useSessionBranchActions(
       forgetEdit(edit.key)
     })
   }
-  function row(idOfMessage: string) {
-    const entry = info?.entries.find((e) => e.id === idOfMessage)
-    if (!entry || !info || session.archived || session.channel !== 'local')
-      return null
-    const siblings = info.native
-      ? info.entries.filter((e) => e.parentId === entry.parentId)
-      : []
-    const index = siblings.findIndex((e) => e.id === entry.id)
-    const switchTo = (offset: number) => {
-      const next = siblings[index + offset]
-      if (!next || unavailable) return
-      rememberBranchPath(id, info.entries, info.leafId)
-      void run(async () => {
-        await navigate(
-          rememberedBranchTip(id, next.id) ?? next.tipId,
-          true,
-          info.leafId,
-        )
-      })
-    }
-    if (
-      siblings.length < 2 &&
-      !entry.forkPosition &&
-      !(info.native && entry.role === 'user')
-    )
-      return null
-    return (
-      <div
-        className={styles.actions}
-        data-branches={siblings.length > 1 ? 'true' : undefined}
-      >
-        {siblings.length > 1 && (
-          <>
+  const row = useCallback(
+    (idOfMessage: string) => {
+      const entry = info?.entries.find((e) => e.id === idOfMessage)
+      if (!entry || !info || session.archived || session.channel !== 'local')
+        return null
+      const siblings = info.native
+        ? info.entries.filter((e) => e.parentId === entry.parentId)
+        : []
+      const index = siblings.findIndex((e) => e.id === entry.id)
+      const switchTo = (offset: number) => {
+        const next = siblings[index + offset]
+        if (!next || unavailable) return
+        rememberBranchPath(id, info.entries, info.leafId)
+        void run(async () => {
+          await navigate(
+            rememberedBranchTip(id, next.id) ?? next.tipId,
+            true,
+            info.leafId,
+          )
+        })
+      }
+      if (
+        siblings.length < 2 &&
+        !entry.forkPosition &&
+        !(info.native && entry.role === 'user')
+      )
+        return null
+      return (
+        <div
+          className={styles.actions}
+          data-branches={siblings.length > 1 ? 'true' : undefined}
+        >
+          {siblings.length > 1 && (
+            <>
+              <button
+                type="button"
+                aria-label="Previous branch"
+                disabled={unavailable || index < 1}
+                onClick={() => switchTo(-1)}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </button>
+              <span className={styles.branchCount}>
+                {index + 1} / {siblings.length}
+              </span>
+              <button
+                type="button"
+                aria-label="Next branch"
+                disabled={unavailable || index >= siblings.length - 1}
+                onClick={() => switchTo(1)}
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </>
+          )}
+          {info.native && entry.role === 'user' && (
             <button
               type="button"
-              aria-label="Previous branch"
-              disabled={unavailable || index < 1}
-              onClick={() => switchTo(-1)}
+              aria-label="Edit & resend"
+              title="Edit & resend"
+              disabled={unavailable}
+              onClick={() => beginEdit(entry.id)}
             >
-              <ChevronLeft size={14} aria-hidden="true" />
+              <Pencil size={13} aria-hidden="true" />
             </button>
-            <span className={styles.branchCount}>
-              {index + 1} / {siblings.length}
-            </span>
+          )}
+          {entry.forkPosition && (
             <button
               type="button"
-              aria-label="Next branch"
-              disabled={unavailable || index >= siblings.length - 1}
-              onClick={() => switchTo(1)}
+              aria-label="Fork"
+              title="Fork from here"
+              disabled={unavailable}
+              onClick={() => setFork({ id, entry: entry.id })}
             >
-              <ChevronRight size={14} aria-hidden="true" />
+              <GitBranch size={13} aria-hidden="true" />
             </button>
-          </>
-        )}
-        {info.native && entry.role === 'user' && (
-          <button
-            type="button"
-            aria-label="Edit & resend"
-            title="Edit & resend"
-            disabled={unavailable}
-            onClick={() => beginEdit(entry.id)}
-          >
-            <Pencil size={13} aria-hidden="true" />
-          </button>
-        )}
-        {entry.forkPosition && (
-          <button
-            type="button"
-            aria-label="Fork"
-            title="Fork from here"
-            disabled={unavailable}
-            onClick={() => setFork({ id, entry: entry.id })}
-          >
-            <GitBranch size={13} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-    )
-  }
+          )}
+        </div>
+      )
+    },
+    [
+      beginEdit,
+      id,
+      info,
+      navigate,
+      run,
+      session.archived,
+      session.channel,
+      unavailable,
+    ],
+  )
   const command = (text: string) => {
     const parsed = parseSlashInput(text)
     if (!parsed || !['tree', 'fork', 'clone'].includes(parsed.name)) return

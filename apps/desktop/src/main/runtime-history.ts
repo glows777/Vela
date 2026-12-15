@@ -1,6 +1,11 @@
 import { Buffer } from 'node:buffer'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
-import type { Message, MessageToolCall, Request } from '../shared/bridge.ts'
+import type {
+  Message,
+  MessageToolCall,
+  ReplyBlock,
+  Request,
+} from '../shared/bridge.ts'
 import {
   compareMessagesChronological,
   extractMessageText,
@@ -196,6 +201,25 @@ function attachmentLabel(details: unknown): string {
   return names.length ? `[Attached: ${names.join(', ')}]` : ''
 }
 
+function assistantBlocks(content: unknown): ReplyBlock[] | undefined {
+  if (!Array.isArray(content)) return
+  const blocks: ReplyBlock[] = []
+  for (const [index, part] of content.entries()) {
+    if (
+      (part?.type === 'text' || part?.type === 'thinking') &&
+      typeof part.text === 'string'
+    ) {
+      blocks.push({ type: part.type, text: part.text, index })
+    } else if (
+      part?.type === 'tool_call' &&
+      typeof part.toolCallId === 'string'
+    ) {
+      blocks.push({ type: 'tool', id: part.toolCallId, index })
+    }
+  }
+  return blocks.length > 1 ? blocks : undefined
+}
+
 export function toDesktopMessage(
   msg: BridgedMessage,
   clientMessageId?: string,
@@ -214,6 +238,10 @@ export function toDesktopMessage(
   const nativePart =
     msg.role === 'assistant' ? nativePartOf(msg.details, msg.runId) : undefined
   if (nativePart) nativeTools(msg.details, tools)
+  const blocks =
+    msg.role === 'assistant' && !nativePart
+      ? assistantBlocks(msg.content)
+      : undefined
   if (
     !nativePart &&
     !text &&
@@ -241,6 +269,8 @@ export function toDesktopMessage(
     ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),
     ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
     ...(nativePart ? { nativePart } : {}),
+    ...(msg.role === 'assistant' && msg.runId ? { runId: msg.runId } : {}),
+    ...(blocks ? { blocks } : {}),
     ...(thinking ? { thinking } : {}),
     ...(tools.length > 0 ? { tools } : {}),
     ...(msg.delivery?.messageId

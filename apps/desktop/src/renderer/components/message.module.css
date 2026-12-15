@@ -91,10 +91,30 @@
   gap: 8px;
 }
 
-.tools {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.liveTag {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
+
+.text[data-typing] > p:last-child::after {
+  content: "";
+  position: absolute;
+  margin-inline-start: 2px;
+  width: 2px;
+  height: 1.05em;
+  background: var(--vela-ink);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .text[data-typing] > p:last-child::after {
+    animation: blink 1s step-end infinite;
+  }
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
 }
 
 .turnHeader {
@@ -255,7 +275,8 @@
   border-spacing: 0;
 }
 
-.table :is(th, td) {
+.table th,
+.table td {
   padding: 7px 14px;
   border: 0;
   font-size: var(--vela-chat-text-size);

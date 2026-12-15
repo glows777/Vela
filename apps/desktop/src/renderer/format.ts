@@ -147,7 +147,7 @@ export function projectSessions(
 
 /** A session's messages without the replies the failure card already states. */
 export function visibleMessages(
-  snapshot: Snapshot,
+  snapshot: Pick<Snapshot, 'messages' | 'hidden'>,
   sessionId: string,
 ): DisplayMessage[] {
   return groupNativeReplies(

@@ -902,6 +902,59 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
   expect(stripped['lark-g']?.text).toBe('')
   expect(stripped['lark-g']?.thinking).toBe('')
 
+  // A legacy row can retire a prefix while the open step is still streaming.
+  const legacy = stripCommittedStreamTurn(
+    {
+      g: {
+        channel: 'lark',
+        runId: 'r',
+        text: 'old\n\nnext',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+        blocks: [{ type: 'text', text: 'next', index: 0 }],
+        pendingCommits: [
+          {
+            messageId: 'old',
+            text: 'old',
+            thinking: '',
+            blocks: [{ type: 'text', text: 'old', index: 0 }],
+          },
+        ],
+      },
+    },
+    'g',
+    [
+      {
+        id: 'early',
+        role: 'assistant',
+        sessionId: 'g',
+        text: 'old',
+        createdAt: '',
+      },
+    ],
+  )
+  const continued = applyStreamEvent({
+    streams: legacy,
+    channel: 'lark',
+    messages: {},
+    event: {
+      type: 'text_delta',
+      sessionId: 'g',
+      runId: 'r',
+      delta: ' word',
+      contentIndex: 0,
+    },
+  })
+  const html = renderToStaticMarkup(
+    createElement(LiveStreamTurn, {
+      sessionId: 'g',
+      stream: continued.streams.g,
+    }),
+  )
+  expect(html).toContain('next word')
+  expect(html).not.toContain('old')
+
   // Suffix word coincidence must NOT erase a fresh step's text.
   const suffixPreserved = stripCommittedStreamTurn(
     {

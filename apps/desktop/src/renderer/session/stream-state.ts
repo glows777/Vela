@@ -1,8 +1,14 @@
 import type {
   Message,
   MessageToolCall,
+  ReplyBlock,
   StreamEvent,
 } from '../../shared/bridge.ts'
+import {
+  legacySuffix,
+  patchCommittedTool,
+  updateBlocks,
+} from './reply-blocks.ts'
 
 type LiveToolState = MessageToolCall & {
   startedAt?: number
@@ -10,6 +16,7 @@ type LiveToolState = MessageToolCall & {
 
 /** A Lark step that committed before its history row landed, with the span that commit closed. */
 type PendingLarkCommit = {
+  blocks?: ReplyBlock[]
   messageId: string
   text: string
   thinking: string
@@ -21,6 +28,7 @@ export type LiveStreamState = {
   text: string
   thinking: string
   thinkingActive: boolean
+  blocks?: ReplyBlock[]
   tools: LiveToolState[]
   textStepCommitted?: boolean
   thinkingStepCommitted?: boolean
@@ -105,6 +113,7 @@ function clearCommittedStep(
 ): LiveStreamState {
   return {
     ...cur,
+    blocks: undefined,
     text: '',
     thinking: '',
     thinkingActive: false,
@@ -159,43 +168,6 @@ function recordFinishedRun(
   return { ...finishedRuns, [sessionId]: next }
 }
 
-function hasCommittedTool(
-  messages: readonly Message[] | undefined,
-  toolCallId: string,
-): boolean {
-  if (!messages?.length) return false
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const tools = messages[i]?.tools
-    if (tools?.some((t) => t.id === toolCallId)) return true
-  }
-  return false
-}
-
-function patchCommittedMessagesTool(
-  messagesBySession: LiveMessagesPatch,
-  sessionId: string,
-  match: (tool: MessageToolCall) => boolean,
-  updater: (tool: MessageToolCall) => MessageToolCall,
-): { matched: boolean; messages: LiveMessagesPatch } {
-  const list = messagesBySession[sessionId]
-  if (!list?.length) return { matched: false, messages: messagesBySession }
-  for (let mi = list.length - 1; mi >= 0; mi--) {
-    const msg = list[mi]!
-    if (!msg.tools?.length) continue
-    const ti = msg.tools.findLastIndex(match)
-    if (ti === -1) continue
-    const nextTools = msg.tools.map((t, idx) => (idx === ti ? updater(t) : t))
-    const nextList = list.map((m, idx) =>
-      idx === mi ? { ...m, tools: nextTools } : m,
-    )
-    return {
-      matched: true,
-      messages: { ...messagesBySession, [sessionId]: nextList },
-    }
-  }
-  return { matched: false, messages: messagesBySession }
-}
-
 /**
  * Applies a unified `stream` event across `streams` (in-flight assistant state) and, for
  * Local sessions whose `tool_call` already committed before execution, updates that tool card in place.
@@ -206,6 +178,7 @@ export function applyStreamEvent(params: {
   finishedRuns?: FinishedRunsPatch
   channel: string
   event: StreamEvent
+  driver?: string
   nowMs?: number
 }): {
   streams: Record<string, LiveStreamState>
@@ -277,6 +250,7 @@ export function applyStreamEvent(params: {
   if (
     (event.type === 'text_delta' ||
       event.type === 'thinking_delta' ||
+      event.type === 'toolcall_end' ||
       event.type === 'reasoning_state') &&
     (event.sourceMessageId
       ? messages[sessionId]?.some(
@@ -322,6 +296,7 @@ export function applyStreamEvent(params: {
           ...streams,
           [sessionId]: {
             ...active,
+            blocks: updateBlocks(active.blocks, event, params.driver),
             thinking: nextThinking,
             thinkingActive: true,
             thinkingStepCommitted: false,
@@ -351,6 +326,7 @@ export function applyStreamEvent(params: {
           [sessionId]: {
             ...active,
             thinkingActive: false,
+            blocks: updateBlocks(active.blocks, event, params.driver),
             text: nextText,
             textStepCommitted: false,
             ...(active.textStepCommitted
@@ -362,35 +338,44 @@ export function applyStreamEvent(params: {
         finishedRuns,
       }
     }
+    case 'toolcall_end':
     case 'tool_started': {
+      const pending = event.type === 'toolcall_end'
       if (
-        channel === 'local' &&
-        hasCommittedTool(messages[sessionId], event.toolCallId)
-      ) {
-        const patched = patchCommittedMessagesTool(
+        pending &&
+        (isCommitCovered(active, event.seq) ||
+          active.tools.some((t) => t.id === event.toolCallId))
+      )
+        return { streams, messages, finishedRuns }
+      if (channel === 'local') {
+        const patched = patchCommittedTool(
           messages,
           sessionId,
-          (t) => t.id === event.toolCallId,
-          (t) => ({
-            ...t,
-            status: 'running',
-            startedAt: nowMs,
-          }),
+          active.runId,
+          event.toolCallId,
+          pending
+            ? undefined
+            : (t) => ({ ...t, status: 'running', startedAt: nowMs }),
         )
-        return {
-          streams: active.thinkingActive
-            ? { ...streams, [sessionId]: { ...active, thinkingActive: false } }
-            : streams,
-          messages: patched.messages,
-          finishedRuns,
-        }
+        if (patched)
+          return {
+            streams:
+              !pending && active.thinkingActive
+                ? {
+                    ...streams,
+                    [sessionId]: { ...active, thinkingActive: false },
+                  }
+                : streams,
+            messages: patched,
+            finishedRuns,
+          }
       }
       const nextTool: LiveToolState = {
         id: event.toolCallId,
         name: event.toolName,
         ...(event.input !== undefined ? { input: event.input } : {}),
-        status: 'running',
-        startedAt: nowMs,
+        status: pending ? 'pending' : 'running',
+        ...(pending ? {} : { startedAt: nowMs }),
       }
       const idx = active.tools.findIndex((t) => t.id === event.toolCallId)
       const nextTools =
@@ -403,6 +388,8 @@ export function applyStreamEvent(params: {
           [sessionId]: {
             ...active,
             thinkingActive: false,
+            blocks:
+              idx >= 0 ? active.blocks : updateBlocks(active.blocks, event),
             tools: nextTools,
           },
         },
@@ -434,18 +421,19 @@ export function applyStreamEvent(params: {
         }
       }
       if (channel === 'local') {
-        const patched = patchCommittedMessagesTool(
+        const patched = patchCommittedTool(
           messages,
           sessionId,
-          matchTool,
+          active.runId,
+          event.toolCallId,
           (t) => ({
             ...t,
             status: t.status === 'pending' ? 'running' : t.status,
             output: nextOutput(t.output),
           }),
         )
-        if (patched.matched) {
-          return { streams, messages: patched.messages, finishedRuns }
+        if (patched) {
+          return { streams, messages: patched, finishedRuns }
         }
       }
       return { streams, messages, finishedRuns }
@@ -481,16 +469,17 @@ export function applyStreamEvent(params: {
         }
       }
       if (channel === 'local') {
-        const patched = patchCommittedMessagesTool(
+        const patched = patchCommittedTool(
           messages,
           sessionId,
-          (t) => t.id === event.toolCallId,
-          (t) => updateTool(t as LiveToolState),
+          active.runId,
+          event.toolCallId,
+          updateTool,
         )
-        if (patched.matched) {
+        if (patched) {
           return {
             streams: nextStreams,
-            messages: patched.messages,
+            messages: patched,
             finishedRuns,
           }
         }
@@ -521,6 +510,7 @@ export function applyStreamEvent(params: {
         const handedOff = cur.awaitingCommitId === event.messageId
         const commit: PendingLarkCommit = {
           messageId: event.messageId,
+          blocks: handedOff ? undefined : cur.blocks,
           text: handedOff ? '' : stepSpan(cur.text, cur.textStepStart),
           thinking: handedOff
             ? ''
@@ -528,6 +518,7 @@ export function applyStreamEvent(params: {
         }
         let next: LiveStreamState = {
           ...cur,
+          blocks: undefined,
           thinkingActive: false,
           textStepCommitted: Boolean(cur.text),
           thinkingStepCommitted: Boolean(cur.thinking),
@@ -724,6 +715,7 @@ export function retireCommittedLarkSpans(
     state = {
       ...state,
       awaitingCommitId: assistant.sourceMessageId,
+      blocks: undefined,
       text,
       thinking,
       thinkingActive: false,
@@ -789,6 +781,12 @@ export function stripCommittedStreamTurn(
     ...streams,
     [sessionId]: {
       ...cur,
+      blocks: legacySuffix(
+        cur.blocks,
+        remainingText,
+        remainingText || cur.thinkingActive ? cur.thinking : '',
+      ),
+      pendingCommits: undefined,
       text: remainingText,
       textStepCommitted: false,
       ...(remainingText === '' && !cur.thinkingActive

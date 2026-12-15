@@ -127,8 +127,15 @@ export type MessageToolCall = {
   status: 'pending' | 'running' | 'done' | 'error'
 }
 
+/** Indexed within one assistant step. Execution events update calls by ID. */
+export type ReplyBlock =
+  | { type: 'text' | 'thinking'; text: string; index?: number }
+  | { type: 'tool'; id: string; index?: number }
+
 export type Message = {
   id: string
+  runId?: string
+  blocks?: ReplyBlock[]
   sessionId: string
   role: 'user' | 'assistant' | 'system'
   text: string

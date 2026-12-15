@@ -1,28 +1,37 @@
 import {
   type ComponentPropsWithoutRef,
+  memo,
   type ReactNode,
   type Ref,
   useRef,
   useState,
 } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type AllowElement, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import type { Message } from '../../shared/bridge.ts'
+import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
+import { committedTextStarts } from '../session/reply-blocks.ts'
 import { vela } from '../vela.ts'
 import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
+import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
 
-export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
+function CodeBlock({
+  children,
+  node,
+}: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
   const [copy, setCopy] = useState('Copy')
   const block = useRef<HTMLPreElement>(null)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
   return (
-    <div className={styles.codeBlock}>
+    <div
+      className={styles.codeBlock}
+      data-source={node?.properties['data-source']}
+    >
       <button
         type="button"
         className={styles.copy}
@@ -48,7 +57,7 @@ export function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
   )
 }
 
-export function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
+function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
   const [failed, setFailed] = useState(false)
   if (!href) return <>{children}</>
   return (
@@ -68,7 +77,7 @@ export function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
   )
 }
 
-export const httpLink = (href: string) => {
+const httpLink = (href: string) => {
   if (!URL.canParse(href)) return ''
   const url = new URL(href)
   return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''
@@ -79,7 +88,7 @@ export const httpLink = (href: string) => {
  * In a Lark group every person keeps their name and timestamp, and the app's own posts
  * render as right-aligned bubbles signed as the bot.
  */
-export function MessageView({
+export const MessageView = memo(function MessageView({
   message,
   group = false,
   actionsForPart,
@@ -94,13 +103,21 @@ export function MessageView({
   const time = formatClock(message.createdAt)
   if (message.role === 'system')
     return (
-      <p className={styles.system} data-role="system">
+      <p
+        className={styles.system}
+        data-role="system"
+        data-reading-id={message.id}
+      >
         {message.text}
       </p>
     )
   if (message.role === 'user')
     return group ? (
-      <div className={styles.person} data-role="user">
+      <div
+        className={styles.person}
+        data-role="user"
+        data-reading-id={message.id}
+      >
         <div className={styles.metaLine}>
           <span className={styles.name}>{message.senderName ?? 'Someone'}</span>
           {time ? <time className={styles.time}>{time}</time> : null}
@@ -111,6 +128,7 @@ export function MessageView({
       <div
         className={styles.user}
         data-role="user"
+        data-reading-id={message.id}
         data-actions={actions ? true : undefined}
       >
         <p className={styles.bubble}>{message.text}</p>
@@ -119,7 +137,11 @@ export function MessageView({
     )
   if (group && message.postedByApp) {
     return (
-      <div className={styles.user} data-role="assistant">
+      <div
+        className={styles.user}
+        data-role="assistant"
+        data-reading-id={message.id}
+      >
         <div className={styles.appPost}>
           <p className={styles.bubble}>{message.text}</p>
           <p className={styles.appCaption}>
@@ -137,7 +159,12 @@ export function MessageView({
     return null
   }
   return (
-    <article className={styles.assistant} data-role="assistant">
+    <article
+      className={styles.assistant}
+      data-role="assistant"
+      data-reading-id={message.parts ? undefined : message.id}
+      data-run={message.parts ? undefined : message.runId}
+    >
       <div className={styles.turnHeader} aria-hidden="true" data-turn-header>
         <span className={styles.sender}>Vela</span>
         {group && time ? <time className={styles.time}>{time}</time> : null}
@@ -147,6 +174,8 @@ export function MessageView({
           <div
             key={part.id}
             data-message-id={part.id}
+            data-reading-id={part.id}
+            data-run={part.runId}
             className={styles.assistant}
             ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
           >
@@ -162,47 +191,136 @@ export function MessageView({
       )}
     </article>
   )
+})
+
+// Identify a top-level Markdown block by its source item and UTF-16 offset.
+// Repeated headings and paragraphs can share the same rendered text.
+type MarkdownRoot = Extract<Parameters<AllowElement>[2], { type: 'root' }>
+function markSources(index?: number, starts?: ReadonlyMap<number, number>) {
+  return () => (tree: MarkdownRoot) => {
+    const entries = starts?.entries()
+    let next = entries?.next().value
+    let start = 0
+    for (const child of tree.children) {
+      if (child.type !== 'element') continue
+      const offset = child.position?.start.offset
+      if (offset === undefined) continue
+      while (next && next[1] <= offset) {
+        index = next[0]
+        start = next[1]
+        next = entries?.next().value
+      }
+      child.properties['data-source'] = `${index}:${offset - start}`
+    }
+  }
 }
 
-function AssistantBody({ message }: { message: Message }) {
+const ReplyText = memo(function ReplyText({
+  text,
+  live,
+  index,
+  starts,
+}: {
+  text: string
+  live: boolean
+  index?: number
+  starts?: ReadonlyMap<number, number>
+}) {
   return (
-    <>
-      {message.thinking ? (
-        <ThinkingBlock
-          text={message.thinking}
-          active={false}
-          sessionId={message.sessionId}
-          blockId={message.id}
-        />
-      ) : null}
-      {message.text.trim() ? (
-        <div className={styles.text}>
-          <Markdown
-            skipHtml
-            disallowedElements={['img']}
-            remarkPlugins={[remarkGfm]}
-            urlTransform={httpLink}
-            components={{
-              a: MessageLink,
-              pre: CodeBlock,
-              table: ({ children }) => (
-                <div className={styles.table}>
-                  <table>{children}</table>
-                </div>
-              ),
-            }}
-          >
-            {message.text}
-          </Markdown>
-        </div>
-      ) : null}
-      {message.tools?.length ? (
-        <div className={styles.tools}>
-          {message.tools.map((tool) => (
-            <ToolCard key={tool.id} tool={tool} />
-          ))}
-        </div>
-      ) : null}
-    </>
+    <div
+      className={styles.text}
+      data-reading-text
+      data-typing={live || undefined}
+    >
+      <Markdown
+        skipHtml
+        disallowedElements={['img']}
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={
+          index !== undefined || starts ? [markSources(index, starts)] : []
+        }
+        urlTransform={httpLink}
+        components={{
+          a: MessageLink,
+          pre: CodeBlock,
+          table: ({ children, node }) => (
+            <div
+              className={styles.table}
+              data-source={node?.properties['data-source']}
+            >
+              <table>{children}</table>
+            </div>
+          ),
+        }}
+      >
+        {text}
+      </Markdown>
+    </div>
   )
-}
+})
+
+export const AssistantBody = memo(function AssistantBody({
+  message,
+  active = false,
+}: {
+  message: Pick<
+    Message,
+    'sessionId' | 'text' | 'thinking' | 'tools' | 'blocks'
+  > & { id?: string }
+  active?: boolean
+}) {
+  const tools = new Map(message.tools?.map((t) => [t.id, t]))
+  const blocks: ReplyBlock[] = message.blocks?.length ? [...message.blocks] : []
+  if (!blocks.length) {
+    if (message.thinking)
+      blocks.push({ type: 'thinking', text: message.thinking })
+    if (message.text) blocks.push({ type: 'text', text: message.text })
+  }
+  const placed = new Set(
+    blocks.flatMap((b) => (b.type === 'tool' ? [b.id] : [])),
+  )
+  const remaining = [...tools.keys()].filter((id) => !placed.has(id))
+  const answer = blocks.findIndex((b) => b.type === 'text')
+  blocks.splice(
+    answer < 0 ? blocks.length : answer,
+    0,
+    ...remaining.map((id) => ({ type: 'tool' as const, id })),
+  )
+  const lastThinking = blocks.findLastIndex((b) => b.type === 'thinking')
+  let previousCall = ''
+  const keys = new Set<string>()
+  return blocks.map((block, i) => {
+    if (block.type === 'tool') {
+      previousCall = block.id
+      const tool = tools.get(block.id)
+      return tool ? <ToolCard key={`call-${block.id}`} tool={tool} /> : null
+    }
+    if (!block.text.trim()) return null
+    const source = JSON.stringify([previousCall, block.type, block.index])
+    const key = keys.has(source) ? `${source}-${i}` : source
+    keys.add(source)
+    if (block.type === 'thinking')
+      return (
+        <ThinkingBlock
+          key={key}
+          text={block.text}
+          active={active && i === lastThinking}
+          sessionId={message.sessionId}
+          blockId={
+            i === lastThinking
+              ? (message.id ?? LIVE_THINKING_BLOCK)
+              : `${message.id ?? 'live'}:${i}`
+          }
+        />
+      )
+    return (
+      <ReplyText
+        key={key}
+        text={block.text}
+        index={block.index}
+        starts={committedTextStarts.get(message)}
+        live={!message.id && i === blocks.length - 1}
+      />
+    )
+  })
+})

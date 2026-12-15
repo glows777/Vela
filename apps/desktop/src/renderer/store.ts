@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react'
 import type {
   DesktopPreferences,
   Event,
@@ -25,11 +24,11 @@ import {
   readLarkGroupHistory,
   readLarkTopicHistory,
 } from './store-history.ts'
+import { publish, snapshot } from './store-snapshot.ts'
 import {
   applyChannelEventState,
   applyLocalEventState,
   deleteSessionSnapshotState,
-  initialSnapshot,
   type LiveFailure,
   mergeSessionMessages,
   readDesktopFrame,
@@ -42,13 +41,11 @@ import {
   syncVisibleLarkState,
 } from './store-state.ts'
 import { createSubmitActions } from './store-submit.ts'
-import { applyChatTextSize, applyTheme } from './theme.ts'
 import { vela } from './vela.ts'
 
+export { useStore } from './store-snapshot.ts'
 export type { Snapshot }
 
-let snapshot = initialSnapshot
-const listeners = new Set<() => void>()
 const navigationListeners = new Set<
   (sessionId: string, channel?: string) => void
 >()
@@ -62,15 +59,6 @@ export function onNavigateSession(
   return () => {
     navigationListeners.delete(listener)
   }
-}
-
-const publish = (change: Partial<Snapshot>) => {
-  if (change.settings) {
-    applyTheme(change.settings.theme)
-    applyChatTextSize(change.settings.chatTextSize)
-  }
-  snapshot = { ...snapshot, ...change }
-  for (const listener of listeners) listener()
 }
 
 let errorView = 'home'
@@ -99,16 +87,6 @@ export function setErrorView(view: string) {
   if (snapshot.error) publish({ error: '' })
 }
 
-const current = () => snapshot
-
-const subscribe = (listener: () => void) => {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
-
-export const useStore = () => useSyncExternalStore(subscribe, current)
 export { errorMessage } from './errors.ts'
 
 function mergeMessages(
@@ -735,14 +713,24 @@ export async function start() {
     vela.onEvent((event) => {
       if (event.type === 'local') apply(event.value)
       else if (event.type === 'stream') {
+        const delta = event.value
+        const live = snapshot.streams[delta.sessionId]
+        const batch =
+          delta.type === 'thinking_delta' ||
+          delta.type === 'tool_output_delta' ||
+          (delta.type === 'text_delta' &&
+            !!live?.text &&
+            !live.textStepCommitted)
         publish(
           applyStreamEvent({
             streams: snapshot.streams,
             messages: snapshot.messages,
             finishedRuns: snapshot.finishedRuns,
             channel: event.channel,
-            event: event.value,
+            driver: snapshot.sessions[delta.sessionId]?.engine?.driver,
+            event: delta,
           }),
+          batch,
         )
       } else if (event.type === 'session' && event.channel !== 'local') {
         mergeSessions([event.value.session])

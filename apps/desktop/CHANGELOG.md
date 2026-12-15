@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- Streaming replies keep their place among tool calls. Scroll up to read without snapping back, then jump to the bottom or send a message to follow again. [#896](https://github.com/glows777/Vela/issues/896)
+
 - Selected local projects now keep the full sidebar highlight and aligned status dots. Use the context menu or Project Settings to remove a project. [#890](https://github.com/glows777/Vela/issues/890)
 - Desktop builds now unpack the bundled CLI and its companion files even when the temporary build path contains a hidden directory. [#884](https://github.com/glows777/Vela/issues/884)
 

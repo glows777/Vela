@@ -145,6 +145,7 @@ export function SessionView({
   >()
   const [inspectionError, setInspectionError] = useState('')
   const [localConfigSeq, setLocalConfigSeq] = useState(0)
+  const transcript = useRef<Conversation>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
@@ -247,10 +248,17 @@ export function SessionView({
       setRetryingRunId(undefined)
     }
   }, [activeFailure, running])
-  const messages = visibleMessages(snapshot, session.sessionId).filter(
-    (message) =>
-      !(message.role === 'system' && message.text === session.task) &&
-      !(activeFailure?.replyId && message.id === activeFailure.replyId),
+  const { messages: history, hidden } = snapshot
+  const { sessionId, task } = session
+  const failedReply = activeFailure?.replyId
+  const messages = useMemo(
+    () =>
+      visibleMessages({ messages: history, hidden }, sessionId).filter(
+        (message) =>
+          !(message.role === 'system' && message.text === task) &&
+          !(failedReply && message.id === failedReply),
+      ),
+    [history, hidden, sessionId, task, failedReply],
   )
   const stream = visibleStream(
     snapshot.streams,
@@ -382,6 +390,7 @@ export function SessionView({
       />
       {status ? <p className={styles.subtle}>{status}</p> : null}
       <Conversation
+        ref={transcript}
         label="Session messages"
         place={`session:${session.sessionId}`}
         centered
@@ -437,6 +446,7 @@ export function SessionView({
                     const currentRunKey = retryRunKey
                     setRetryingRunId(currentRunKey)
                     setNotice('')
+                    transcript.current?.jumpToBottom()
                     void sendInSession(project, session, retryText, setNotice)
                       .then((ok) => {
                         if (!ok) {
@@ -472,6 +482,7 @@ export function SessionView({
                   )
                   return false
                 }
+                transcript.current?.jumpToBottom()
                 const sent = await sendInSession(
                   project,
                   session,
@@ -597,6 +608,7 @@ export function SessionView({
             }
             onSend={(text, attachments) => {
               setNotice('')
+              transcript.current?.jumpToBottom()
               return sendInSession(project, session, text, setNotice, {
                 attachments,
                 worktree: attach,

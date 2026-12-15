@@ -9,6 +9,7 @@ import type {
 } from '../shared/bridge.ts'
 import { usesNativeReceipts } from '../shared/engine.ts'
 import type { SessionProgress } from './session/progress.ts'
+import { rememberTextStarts } from './session/reply-blocks.ts'
 import {
   clientMessageIdsOf,
   commitLiveStep,
@@ -452,11 +453,9 @@ export function applyLocalEventState(params: {
     // step over in this same publish, keyed on the commit and its run, not on the words.
     const handedOver = commitLiveStep(snapshot.streams, message, value.runId)
     const live = handedOver && snapshot.streams[message.sessionId]
-    mergeMessages(
-      message.sessionId,
-      [preserveToolActivity(message, live?.tools)],
-      handedOver,
-    )
+    const committed = preserveToolActivity(message, live?.tools)
+    if (live) rememberTextStarts(committed, live.blocks)
+    mergeMessages(message.sessionId, [committed], handedOver)
     return
   }
   if (value.type === 'progress') {

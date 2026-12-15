@@ -95,6 +95,7 @@ export function ProjectPage({
   useEffect(() => watchLarkProject(project), [project])
 
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
+  const transcript = useRef<Conversation>(null)
   const creatingThreadRef = useRef(false)
   const draft = useEngineDraft(
     project.id,
@@ -572,6 +573,7 @@ export function ProjectPage({
         <main className={styles.centerBody}>
           <div className={styles.chat}>
             <Conversation
+              ref={transcript}
               label="Project chat"
               place={`project:${project.id}`}
               centered
@@ -685,9 +687,10 @@ export function ProjectPage({
                 onStop={
                   groupStopRunId ? () => void stop(groupSession!) : undefined
                 }
-                onSend={(text, attachments) =>
-                  sendInProject(project, text, { attachments })
-                }
+                onSend={(text, attachments) => {
+                  transcript.current?.jumpToBottom()
+                  return sendInProject(project, text, { attachments })
+                }}
               />
               {snapshot.error ? (
                 <PageError message={snapshot.error} className={styles.error} />
