@@ -11,7 +11,6 @@ import {
   Search,
   SlidersHorizontal,
   SquarePen,
-  Trash2,
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
@@ -377,12 +376,8 @@ export function Sidebar({
               <ul className={styles.list}>
                 {projects.map((project) => {
                   const tone = projectTone(project, sessions)
-                  const activeLocal =
-                    current === project.id &&
-                    project.channel === 'local' &&
-                    Boolean(onRemoveProject)
                   return (
-                    <li key={project.id} className={styles.projectItem}>
+                    <li key={project.id}>
                       <button
                         type="button"
                         className={styles.row}
@@ -433,22 +428,6 @@ export function Sidebar({
                           />
                         ) : null}
                       </button>
-                      {activeLocal ? (
-                        <button
-                          type="button"
-                          className={styles.removeBtn}
-                          aria-label="Remove project"
-                          title="Remove project"
-                          onClick={(event) =>
-                            setConfirmRemove({
-                              project,
-                              trigger: event.currentTarget,
-                            })
-                          }
-                        >
-                          <Trash2 size={13} aria-hidden="true" />
-                        </button>
-                      ) : null}
                     </li>
                   )
                 })}

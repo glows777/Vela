@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Selected local projects now fill the sidebar row and keep their status dots aligned. The trash button no longer appears on hover. Use the project’s context menu or Project Settings to remove it. [#890](https://github.com/glows777/Vela/issues/890)
+
 ## [0.13.1] - 2026-12-15
 
 ### Changed

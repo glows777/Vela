@@ -5662,7 +5662,8 @@ async function restartJourney() {
     )
 
     // Remove project from sidebar while keeping the folder intact on disk, and verify ~ header path shortening.
-    await sidebar.getByRole('button', { name: 'Gamma Local' }).click()
+    const gammaRow = sidebar.getByRole('button', { name: 'Gamma Local' })
+    await gammaRow.click()
     await page
       .getByRole('banner')
       .getByText('~/gamma', { exact: true })
@@ -5674,17 +5675,31 @@ async function restartJourney() {
         .count(),
       0,
     )
-    await sidebar.getByRole('button', { name: 'Remove project' }).click()
-    await page
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Remove project', exact: true })
-      .click()
-    await sidebar
-      .getByRole('button', { name: 'Gamma Local' })
-      .waitFor({ state: 'detached' })
+    await gammaRow.hover()
+    assert.equal(
+      await sidebar.getByRole('button', { name: 'Remove project' }).count(),
+      0,
+      'The selected project must not expose an inline removal button',
+    )
+    assert.equal(
+      await gammaRow.evaluate(
+        (row) => row.clientWidth === row.closest('li')?.clientWidth,
+      ),
+      true,
+      'The selected project must fill the sidebar list item',
+    )
+    const removeDialog = page.getByRole('dialog', { name: 'Remove project' })
+    await setNextContextMenuChoice('Remove project')
+    await gammaRow.click({ button: 'right' })
+    await removeDialog.getByRole('button', { name: 'Cancel' }).click()
+    await removeDialog.waitFor({ state: 'hidden' })
+    await setNextContextMenuChoice('Remove project')
+    await gammaRow.click({ button: 'right' })
+    await removeDialog.getByRole('button', { name: 'Remove project' }).click()
+    await gammaRow.waitFor({ state: 'detached' })
     assert.equal((await stat(gamma)).isDirectory(), true)
     checks.push(
-      'Removing a project removes it from Vela while leaving files on disk.',
+      'Selected projects fill the row without a trash button. Context menu removal supports cancel and keeps files on disk.',
     )
 
     // Settings › General exposes Theme (default system) and Stop background service when quitting Vela (default off).
