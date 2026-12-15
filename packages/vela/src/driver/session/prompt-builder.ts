@@ -3,8 +3,9 @@ import {
   type DocsPaths,
   deferredTools,
   docs,
-  environment,
   extensionSections,
+  modelIdentity,
+  type PromptModelInfo,
   preamble,
   projectContext,
   resolveDocs,
@@ -20,11 +21,9 @@ import type { SessionResources } from './resources.ts'
 export function createSessionPrompt(
   resource: (id: string) => SessionResources,
   cwdFor: (id: string) => string,
-  shellFor: (id: string) => string | undefined,
   docsPaths: DocsPaths | false | undefined,
   isLocalFor: (id: string) => boolean = () => true,
-  osFor: (id: string) => string | undefined = () => undefined,
-  dateFor: (id: string) => string | undefined = () => undefined,
+  modelFor: (id: string) => PromptModelInfo | undefined = () => undefined,
   managed = false,
 ): SystemPromptBuilder {
   const renderDocs = docs(resolveDocs(docsPaths))
@@ -81,18 +80,13 @@ export function createSessionPrompt(
           ),
       },
       {
+        name: 'model',
+        render: (ctx) => modelIdentity(modelFor(ctx.sessionId))(ctx),
+      },
+      {
         name: 'cwd',
         render: (ctx) =>
           managed ? null : workingDirectory(cwdFor(ctx.sessionId))(ctx),
-      },
-      {
-        name: 'env',
-        render: (ctx) =>
-          environment({
-            os: osFor(ctx.sessionId),
-            shell: isLocalFor(ctx.sessionId) ? shellFor(ctx.sessionId) : false,
-            date: dateFor(ctx.sessionId),
-          })(ctx),
       },
       { name: 'extensions', render: extensionSections() },
     ],

@@ -19,7 +19,6 @@ import {
 import { openDatabase, savedTrust, saveTrust } from '../../src/db/index.ts'
 import { createLocalExecutionEnv } from '../../src/driver/execution/local.ts'
 import { loadConfig } from '../../src/driver/index.ts'
-import { environment } from '../../src/driver/prompt/index.ts'
 import {
   canonicalEnvironmentPath,
   ProjectConfig,
@@ -164,9 +163,10 @@ test('R2-P1-1: opening session on day 1 and prompting on day 2 preserves day 1 c
   dirs.push(dir)
   try {
     pin('2026-10-11T23:30:00')
+    const firstModel = createFauxModel({ responses: [fauxText('ok')] })
     const first = createRuntime({
       agentDir: join(dir.path, 'data'),
-      defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
+      defaultModel: firstModel,
       mcp: false,
       trustOverride: () => true,
     })
@@ -192,9 +192,9 @@ test('R2-P1-1: opening session on day 1 and prompting on day 2 preserves day 1 c
     expect(await second.sessions.get('date-span')).toBeDefined()
     await second.prompt('date-span', { text: 'second' })
     await second.waitForIdle('date-span')
-    expect(resumedModel.calls[0]!.system).toContain(
-      '\nCurrent date: 2026-10-11\n',
-    )
+    expect(resumedModel.calls[0]!.system).toBe(firstModel.calls[0]!.system)
+    expect(resumedModel.calls[0]!.system).not.toContain('<env>')
+    expect(resumedModel.calls[0]!.system).not.toContain('Current date:')
     await second.dispose()
   } finally {
     globalThis.Date = real
@@ -534,11 +534,4 @@ test('R2-P2-2 & R2-P2-3: narrowed sessions omit unreachable MCP namespaces and r
     ],
   })
   await t.run('hi')
-
-  expect(
-    environment({ os: 'linux', shell: false, date: '2026-11-25' })({
-      deferredToolSummary: '',
-      sessionId: 's',
-    }),
-  ).toBe('os: linux\nCurrent date: 2026-11-25')
 })

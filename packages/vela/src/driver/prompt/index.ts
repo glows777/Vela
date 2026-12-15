@@ -3,9 +3,14 @@ import type { DocsPaths } from '../../shared/docs-paths.ts'
 import { type ContextFile, renderContextFiles } from './context-files.ts'
 import type { PromptContext, SectionRender } from './system-prompt.ts'
 
-export * from './environment.ts'
 export * from './system-prompt.ts'
 export type { DocsPaths }
+
+export interface PromptModelInfo {
+  id: string
+  name?: string
+  provider: string
+}
 
 // Discovery appends tool schemas to requests. Its snippets and guidelines arrive in the
 // tool_search result, so loading a tool does not rewrite the system prompt.
@@ -59,15 +64,10 @@ export function deferredTools(): SectionRender {
   }
 }
 
-/** The first rule; the tool guidelines follow it, then the rest of the standing rules. */
-const FACTS_RULE =
-  'Use tools to check facts about files, code, data and the environment instead of guessing.'
-
-/** Rules that hold in every session; tool-specific ones come from the active tools. */
+/** Rules that hold in every session (aligned with pi); tool-specific ones come from the active tools. */
 const STANDING_RULES: readonly string[] = [
+  'Be concise in your responses.',
   'Show file paths clearly when working with files.',
-  'Keep responses concise and proportional to the task.',
-  'Distinguish verified facts from assumptions. State uncertainty and failures clearly. Report actions as complete only after they succeed.',
 ]
 
 /**
@@ -85,7 +85,6 @@ export function rules(): SectionRender {
       lines.push(`- ${text}`)
     }
     const tools = promptTools(ctx)
-    if (tools.length) add(FACTS_RULE)
     const names = new Set(tools.map((tool) => tool.name))
     if (
       names.has('bash') &&
@@ -149,6 +148,21 @@ export function addendum(text: string | undefined): SectionRender {
 /** AGENTS.md / CLAUDE.md files (pi's `<project_context>`). */
 export function projectContext(files: readonly ContextFile[]): SectionRender {
   return () => renderContextFiles(files)
+}
+
+/** `<model>`: model identity (aligned with pi's `renderModel`). */
+export function modelIdentity(
+  model: PromptModelInfo | undefined,
+): SectionRender {
+  return () => {
+    if (!model?.id || !model.provider) return null
+    const name = model.name || model.id
+    const details =
+      name === model.id
+        ? `provider: ${model.provider}`
+        : `id: ${model.id}, provider: ${model.provider}`
+    return `You are powered by the model ${name} (${details}).`
+  }
 }
 
 /** `<cwd>` (like pi). */

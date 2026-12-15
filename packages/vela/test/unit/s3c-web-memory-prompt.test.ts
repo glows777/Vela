@@ -386,7 +386,7 @@ test('VelaAgentDriver injects initial [memory] index before user turn and system
         expect(JSON.stringify(userMsgs[0])).toContain('preferred-db')
         expect(JSON.stringify(userMsgs[1])).toContain('What DB do we use?')
         expect(req.system).not.toContain('at most 3')
-        expect(req.system).toContain('Keep responses concise and proportional')
+        expect(req.system).toContain('Be concise in your responses.')
         return fauxText('SQLite WAL')
       },
     ],
@@ -427,7 +427,7 @@ test('VelaAgentDriver injects initial [memory] index before user turn and system
     activeTools: [],
     deferredToolSummary: '',
   })
-  expect(renderedRules).toContain('Keep responses concise and proportional')
+  expect(renderedRules).toContain('Be concise in your responses.')
   mkdirSync(join(root, 'noop'), { recursive: true })
   writeFileSync(join(root, 'noop', 'ok'), '1')
 })
