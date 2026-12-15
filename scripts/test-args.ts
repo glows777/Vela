@@ -84,10 +84,10 @@ export async function testArgs(scope: string, args: string[]) {
   const selected = files.length ? files : await defaults(scope)
   if (scope === 'all' || scope === 'desktop')
     flags.push(shard ? '--isolate' : '--parallel=4')
-  // Five cases per worker keeps the four-worker run at 20 total. Even one
-  // CLI worker starting 20 cases can exhaust the macOS continue deadlines.
+  // Four workers can each start 20 concurrent CLI or daemon cases by default.
+  // Keep the full run within a single Bun process's usual total of 20 cases.
   if (
-    (scope === 'all' || scope === 'cli') &&
+    scope === 'all' &&
     !flags.some(
       (flag) =>
         flag === '--max-concurrency' || flag.startsWith('--max-concurrency='),

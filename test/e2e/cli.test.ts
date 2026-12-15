@@ -38,8 +38,11 @@ const scenario = (name: string) =>
 setDefaultTimeout(30_000)
 
 /**
- * Budget per process for multi-command cases. Concurrent cold starts can take
- * several seconds on CI. `cli()` still kills any single spawn after 25 s.
+ * A case that starts N CLI processes gets N × this. The budget was flaking on CI, not on a
+ * workstation: a spawn costs under a second here and several seconds on a loaded runner (it runs
+ * this file's cases 20 at a time, next to every other e2e file), so 20 s for three spawns timed out
+ * on PRs that touch nothing near the CLI. `cli()` still kills any single spawn after 25 s, so a CLI
+ * that hangs fails on its output instead of waiting out this budget.
  */
 const SPAWN_BUDGET_MS = 15_000
 /** Three CLI runs: the skipped project, `--approve`, and the saved trust decision. */
@@ -1368,6 +1371,7 @@ test('--mode json reports a model error in run_finished and exits 1', async ({
   expect(stderr).toContain('400 Bad Request')
 })
 
+// Cold-starts the CLI several times; alongside other concurrent tests on CI each takes 2-3 s, more than the default 5 s
 test('each run starts a new session; -c continues the most recent one', async ({
   cli,
 }) => {
@@ -1401,6 +1405,7 @@ test('each run starts a new session; -c continues the most recent one', async ({
     ),
   ).toBe(true)
   expect(second.code).toBe(0)
+  // Three CLI processes; alongside other concurrent tests the default 5 s is not enough
 }, 20_000)
 
 test('-c -p with a command prints nothing on stdout, not the previous answer', async ({
