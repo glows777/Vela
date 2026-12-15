@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15
+
 ### Added
 
 - Personal Apple Silicon installations can update after one trusted manual install without an Apple Developer membership. Vela verifies the signed release, the app seal and the pinned update key before replacing the app. [#847](https://github.com/glows777/Vela/issues/847)
