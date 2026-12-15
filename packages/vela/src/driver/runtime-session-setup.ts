@@ -646,6 +646,8 @@ export async function prepareSessionSetup(params: {
     mergedDefaultTools !== undefined
   ) {
     const candidateNames = new Set(registry.getAllTools().map((t) => t.name))
+    // Selection can allow or exclude discovery before the first deferred tool arrives.
+    candidateNames.add('tool_search')
     if (saved?.discoveredTools.length) {
       for (const name of saved.discoveredTools) candidateNames.add(name)
     }

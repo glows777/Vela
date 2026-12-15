@@ -63,8 +63,7 @@ export function mcp(options: McpOptions = {}): VelaExtension {
     if (!options.servers && Array.isArray(vela.config.errors))
       errors.unshift(...vela.config.errors.map(String))
 
-    // Declare static namespace lines synchronously so <deferred_tools> stays cache-invariant
-    // whether deferred servers connect before or after turn 1.
+    // Only eligible live tools make these namespace hints visible in a request.
     for (const entry of entries) {
       if (entry.config.enabled === false) continue
       const mayDefer =
@@ -162,7 +161,7 @@ export function mcp(options: McpOptions = {}): VelaExtension {
     })
 
     // The first prompt waits (up to 10s) for servers with direct tools and any server owning
-    // previously restored discoveredTools, while deferred namespaces stay static in <deferred_tools>.
+    // previously restored discoveredTools.
     const namespacePrefixes = new Map<string, string[]>()
     for (const entry of entries) {
       if (entry.config.enabled === false) continue

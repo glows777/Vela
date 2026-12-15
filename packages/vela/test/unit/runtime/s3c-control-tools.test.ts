@@ -808,6 +808,7 @@ test('VelaAgentDriver gates workspace resources by trusted_paths, attaches MCP p
             description: 'Deferred ping tool',
             inputSchema: { type: 'object', properties: {} },
           },
+          { name: 'status', inputSchema: { type: 'object', properties: {} } },
         ],
       }))
       srv.setRequestHandler(CallToolRequestSchema, async () => {
@@ -825,6 +826,7 @@ test('VelaAgentDriver gates workspace resources by trusted_paths, attaches MCP p
         demo: {
           command: 'fake-mcp',
           exposure: 'deferred',
+          toolExposure: { status: 'direct' },
         },
       },
     }),
@@ -835,7 +837,12 @@ test('VelaAgentDriver gates workspace resources by trusted_paths, attaches MCP p
     responses: [
       (req) => {
         expect(req.system).not.toContain('SECRET_WORKSPACE_RULE_XYZ')
-        expect(req.tools).toContain('tool_search')
+        expect(req.tools.slice(-2)).toEqual([
+          'mcp__demo__status',
+          'tool_search',
+        ])
+        expect(req.system).not.toContain('mcp__demo')
+        expect(JSON.stringify(req.prompt)).toContain('- mcp__demo')
         return fauxToolCall('tool_search', { query: 'ping' })
       },
       (req) => {

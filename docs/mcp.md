@@ -47,7 +47,7 @@ Keep servers with credentials in the user file, and use the project file only fo
 | `timeout` | all | Milliseconds per handshake attempt or request, from `1` to `2147483647` in whole milliseconds. Defaults to `60000` (60 seconds) |
 | `enabled` | all | `false` keeps the entry without connecting |
 | `exposure`, `toolExposure` | all | How the model reaches the tools (see [Tool exposure](#tool-exposure)) |
-| `description` | all | What the server offers, in a sentence. It is shown with the server in the system prompt and searched by `tool_search`. Defaults to the first line of the server's instructions |
+| `description` | all | A sentence shown with the server's discovery hint. For ranking, `tool_search` uses this description or the first line of the server's instructions |
 
 If you previously set `timeout` in seconds, [convert those values to milliseconds](upgrading.md#mcp-timeouts).
 
@@ -64,13 +64,14 @@ Configuration-driven CLI MCP connections belong to the selected session project'
 
 For configuration-driven MCP in Docker sessions, the owner selects host servers through `environments.<name>.mcp`. Their stdio working directory defaults to `agentDir`. Vela skips workspace MCP definitions at every trust level and disables configuration-driven MCP when networking is off. See [sharing owner MCP servers](docker.md#sharing-owner-mcp-servers).
 
-- The first prompt waits up to 10 seconds only for servers with `direct` tools, which must be in its request. Configured deferred servers declare their `mcp__<server>` namespace statically in `<deferred_tools>` (without transient `<mcp_servers>` sections or post-connect prompt mutations), and `tool_search` waits for connecting servers before searching live tools.
+- A prompt waits up to 10 seconds for servers with `direct` tools or previously discovered tools restored from history. Other servers can finish connecting later. A pending, failed or empty server cannot enable `tool_search` on its own.
+- When the first eligible deferred tool arrives, the next request adds `tool_search` after the direct tools. The system text and direct schemas stay unchanged, but the tool list changes, so a cache hit is not guaranteed. When the last eligible deferred tool disappears, Vela removes `tool_search`. An active search waits for connecting servers before matching tools.
 - Each handshake attempt has one `timeout` budget covering transport startup, `initialize` and `notifications/initialized`. This includes starting a stdio process or waiting for the SSE `endpoint` event. A timeout closes the transport. Process cleanup can take additional time.
 - Each page of `tools/list` and each `tools/call` gets a fresh timeout. Tool progress resets the call timer. Vela asks the server to cancel a timed-out or aborted call and aborts its pending HTTP POST. Other calls keep the shared connection. The server may already have acted, so Vela never retries a tool call.
 - Vela retries a remote connection up to twice for transient network errors and retryable HTTP statuses reported by the SDK.
 - When a connection drops (for example the stdio process exits), the next call to one of its tools connects again.
 - When a server announces that its tool list changed, new tools are registered and removed tools are unregistered.
-- Configuration errors and servers that failed to connect are logged via `logger` and visible to sessions via `tool_search` diagnostics (the error includes the end of a stdio server's stderr); `mcp.ts` does not register a `/mcp` command on Runtime sessions.
+- The runtime logs configuration and connection errors via `logger`. A stdio error includes the end of the server's stderr.
 
 ## Tool exposure
 
@@ -78,7 +79,7 @@ Each tool is registered as `mcp__<server>__<tool>`, with every character other t
 
 | `exposure` | What the model gets |
 |---|---|
-| `deferred` (default) | `<deferred_tools>` lists the configured `mcp__<server>` namespace (plus static `description` if configured) without waiting for async connects. The model loads live tools with `tool_search`, which returns the server instructions with them |
+| `deferred` (default) | A request message lists `mcp__<server>` and its configured description once the server supplies an eligible deferred tool. `tool_search` returns the server instructions with the tools it loads |
 | `direct` | The tools are declared to the model like built-in tools. Use it for small, often-used servers |
 | `hidden` | Registered but unreachable |
 

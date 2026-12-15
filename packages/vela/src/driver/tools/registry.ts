@@ -90,6 +90,7 @@ export interface ToolDefinition {
 interface SharedToolState {
   tools: Map<string, ToolDefinition>
   deferredNamespaces?: Map<string, string>
+  createSearch?: (registry: ToolRegistry) => ToolDefinition
   interception?: ToolInterception
   logger: VelaLogger
 }
@@ -225,16 +226,8 @@ export class ToolRegistry {
 
   /** Whether tool selection and channel eligibility make a tool available in this session. */
   isAvailable(toolName: string): boolean {
-    const tool = this.tools.get(toolName)
-    if (!tool || !this.isSelected(tool)) return false
-    if (toolName !== 'tool_search') return true
-    // Include discovered tools and pending MCP namespaces so discovery keeps its prefix.
-    return (
-      this.getAllTools().some((candidate) => this.isSearchable(candidate)) ||
-      [...this.deferredNamespaces.keys()].some((ns) =>
-        this.isNamespaceReachable(ns),
-      )
-    )
+    const tool = this.get(toolName)
+    return !!tool && this.isSelected(tool)
   }
 
   private isSelected(tool: ToolDefinition): boolean {
@@ -274,9 +267,31 @@ export class ToolRegistry {
 
   private readonly gate = new ExecutionGate()
 
+  /** Derive discovery from this session's selection, including late parent registrations. */
+  enableToolSearch(create: (registry: ToolRegistry) => ToolDefinition) {
+    if (this.tools.has('tool_search') || this.shared.createSearch)
+      throw Error('Tool "tool_search" is already registered.')
+    this.shared.createSearch = create
+  }
+
+  private searchTool?: ToolDefinition
+  private discovery(tools: Map<string, ToolDefinition>) {
+    if (!this.shared.createSearch) return
+    if (tools.has('tool_search'))
+      throw Error('Tool "tool_search" is already registered.')
+    for (const tool of tools.values()) {
+      if (!this.isSearchable(tool)) continue
+      this.searchTool ??= this.shared.createSearch(this)
+      return this.isSelected(this.searchTool) ? this.searchTool : undefined
+    }
+  }
+
   register(...tools: ToolDefinition[]) {
     for (const tool of tools) {
-      if (this.tools.has(tool.name)) {
+      if (
+        this.tools.has(tool.name) ||
+        (tool.name === 'tool_search' && this.shared.createSearch)
+      ) {
         throw new Error(
           `[Tool ToolRegistry] Tool with name "${tool.name}" is already registered.`,
         )
@@ -287,11 +302,18 @@ export class ToolRegistry {
   }
 
   get(name: string): ToolDefinition | undefined {
-    return this.tools.get(name)
+    const tools = this.tools
+    return name === 'tool_search' && this.shared.createSearch
+      ? this.discovery(tools)
+      : tools.get(name)
   }
 
   getAllTools(): ToolDefinition[] {
-    return Array.from(this.tools.values())
+    const tools = this.tools
+    const all = Array.from(tools.values())
+    const search = this.discovery(tools)
+    if (search) all.push(search)
+    return all
   }
   toProviderTools(): ProviderToolSpec[] {
     return toProviderTools(this.getActiveTools())
@@ -307,7 +329,7 @@ export class ToolRegistry {
   getActiveTools() {
     return orderActiveTools(
       this.getAllTools(),
-      (name) => this.isAvailable(name),
+      (tool) => this.isSelected(tool),
       this.discoveredTools,
     )
   }
@@ -321,7 +343,9 @@ export class ToolRegistry {
   }
 
   private searchableTools(): ToolDefinition[] {
-    return this.getAllTools().filter((tool) => this.isSearchable(tool))
+    return Array.from(this.tools.values()).filter((tool) =>
+      this.isSearchable(tool),
+    )
   }
 
   private get deferredNamespaces(): Map<string, string> {
@@ -337,7 +361,7 @@ export class ToolRegistry {
     return merged
   }
 
-  /** @internal Static namespace lines so `<deferred_tools>` stays invariant before async tools connect. */
+  /** @internal Async namespace hints are projected into requests only while searchable. */
   registerDeferredNamespace(namespace: string, summaryLine: string): void {
     if (!this.shared.deferredNamespaces) {
       this.shared.deferredNamespaces = new Map()
@@ -345,38 +369,24 @@ export class ToolRegistry {
     this.shared.deferredNamespaces.set(namespace, summaryLine)
   }
 
-  private isNamespaceReachable(namespace: string): boolean {
-    const prefix = `${namespace}__`
-    if (this.selection) {
-      let allowedBySelection = false
-      for (const name of this.selection) {
-        if (name.startsWith(prefix)) {
-          allowedBySelection = true
-          break
-        }
-      }
-      if (!allowedBySelection) return false
-    }
-    let sawNamespaceTool = false
-    for (const tool of this.tools.values()) {
-      if (tool.namespace?.name !== namespace) continue
-      sawNamespaceTool = true
-      if (this.isSearchable(tool)) {
-        return true
-      }
-    }
-    return !sawNamespaceTool
+  /** Only synchronous extensions contribute to the static system text. */
+  getDeferredToolSummary(): string {
+    const dynamic = this.deferredNamespaces
+    return formatDeferredToolSummary(
+      this.searchableTools().filter(
+        (tool) => !tool.namespace || !dynamic.has(tool.namespace.name),
+      ),
+    )
   }
 
-  /** The `<deferred_tools>` lines. Like pi, a namespace (an MCP server) gets one line, not its tools. */
-  getDeferredToolSummary(): string {
-    const visibleNamespaces = new Map<string, string>()
-    for (const [ns, summary] of this.deferredNamespaces) {
-      if (this.isNamespaceReachable(ns)) {
-        visibleNamespaces.set(ns, summary)
-      }
+  getDeferredNamespaceHints(): string {
+    const summaries = this.deferredNamespaces
+    const visible = new Set<string>()
+    for (const tool of this.searchableTools()) {
+      const line = tool.namespace && summaries.get(tool.namespace.name)
+      if (line) visible.add(line)
     }
-    return formatDeferredToolSummary(this.searchableTools(), visibleNamespaces)
+    return [...visible].sort().join('\n')
   }
 
   /** Loads deferred tools (comma-separated exact names, or top `limit` BM25 matches). */

@@ -76,7 +76,7 @@ export type ToolExecutionMode = 'sequential' | 'parallel'
  * How the model reaches a tool (same values and meaning as pi):
  * - `direct`: declared to the model.
  * - `model-only`: declared to the model.
- * - `deferred`: named in the system prompt; declared once `tool_search` loads it.
+ * - `deferred`: searchable when eligible, declared once `tool_search` loads it.
  * - `hidden`: registered but unreachable.
  */
 export type ToolExposure = 'direct' | 'model-only' | 'deferred' | 'hidden'

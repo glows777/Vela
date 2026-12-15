@@ -148,7 +148,7 @@ The model sees the tool as `<extension name>_<tool name>`: `greet` in `hello.ts`
 | `annotations` | Hints about the tool, same as pi and MCP: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`. Vela does not enforce these hints; a user extension can inspect them |
 | `maxResultChars` | Results longer than this (default 51,200) are saved to a file and the model gets a preview and the path to read the rest |
 | `hostedOnly` | When `true`, the tool is offered only if the current model declares a same-name hosted equivalent and the tool is allowed. It is never executed locally |
-| `exposure` | `direct` (default) puts the tool in the tool list. `deferred` only names it in the system prompt; the model loads it with `tool_search` first. `model-only` tools are for the model only, and `hidden` tools for neither. See [Tools](tools.md#deferred-tools-and-tool_search) |
+| `exposure` | `direct` (default) puts the tool in the tool list. `deferred` makes the tool discoverable through `tool_search` before the model receives its schema. `model-only` tools are for the model only, and `hidden` tools for neither. See [Tools](tools.md#deferred-tools-and-tool_search) |
 | `namespace` | `{ name, description?, instructions? }`: groups related tools (such as one MCP server's). The deferred tool list shows the namespace once instead of each tool, and `tool_search` returns its `instructions` with the tools it loads |
 | `searchHint` | Short hint shown next to a deferred tool's name |
 | `promptSnippet` | One line for the system prompt's `<tools>` section while the tool is active (pi's `promptSnippet`). A tool without one is not listed there; its definition still reaches the model |

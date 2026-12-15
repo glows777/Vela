@@ -11,7 +11,7 @@ import {
 } from '../../../../src/driver/tool-executor.ts'
 import type { ToolDefinition } from '../../../../src/driver/tools/registry.ts'
 import { ToolRegistry } from '../../../../src/driver/tools/registry.ts'
-import { registerToolSearchTool } from '../../../../src/driver/tools/tool-search.ts'
+import { createToolSearchTool } from '../../../../src/driver/tools/tool-search.ts'
 
 const sdkTools = (r: ToolRegistry) =>
   Object.fromEntries(r.toProviderTools().map((t) => [t.name, t]))
@@ -191,7 +191,7 @@ test('exposure decides what the model sees and what tool_search finds (like pi)'
 
 test('tool_search follows session eligibility and stays declared after discovery', async () => {
   const registry = makeRegistry()
-  registerToolSearchTool(registry)
+  registry.enableToolSearch(createToolSearchTool)
   registry.register(
     tool('hidden', { exposure: 'hidden' }),
     tool('later', { exposure: 'deferred', channel: 'lark' }),
@@ -199,6 +199,7 @@ test('tool_search follows session eligibility and stays declared after discovery
   const available = () => Object.keys(sdkTools(registry))
   expect(available()).toEqual([])
   expect(registry.isAvailable('tool_search')).toBe(false)
+  expect(registry.get('tool_search')).toBeUndefined()
   registry.setChannel('lark')
   expect(available()).toEqual(['tool_search'])
   await registry.searchTools('later')
@@ -207,13 +208,33 @@ test('tool_search follows session eligibility and stays declared after discovery
   expect(available()).toEqual([])
 })
 
-test('a reachable configured namespace enables discovery before MCP connects', () => {
-  const registry = makeRegistry()
-  registerToolSearchTool(registry)
-  registry.registerDeferredNamespace('mcp__docs', '- mcp__docs')
-  expect(Object.keys(sdkTools(registry))).toEqual(['tool_search'])
-  registry.setSelection(['tool_search'])
+test('discovery follows live eligible tools across parent updates and isolated selections', () => {
+  const host = makeRegistry()
+  const registry = new ToolRegistry(undefined, undefined, host)
+  registry.enableToolSearch(createToolSearchTool)
+  const fork = registry.fork()
+  fork.setSelection(['tool_search'])
+  host.registerDeferredNamespace('mcp__docs', '- mcp__docs')
+  const names = () => registry.getAllTools().map((tool) => tool.name)
+  expect(names()).toEqual([])
   expect(Object.keys(sdkTools(registry))).toEqual([])
+  expect(registry.getDeferredToolSummary()).toBe('')
+  host.register(
+    tool('mcp__docs__read', {
+      exposure: 'deferred',
+      namespace: { name: 'mcp__docs' },
+    }),
+  )
+  expect(names()).toEqual(['mcp__docs__read', 'tool_search'])
+  expect(fork.get('tool_search')).toBeUndefined()
+  expect(Object.keys(sdkTools(fork))).toEqual([])
+  registry.setDefaultToolModifiers(['-tool_search'])
+  expect(registry.get('tool_search')).toBeUndefined()
+  registry.setDefaultToolModifiers([])
+  expect(registry.get('tool_search')?.exposure).toBe('model-only')
+  host.unregister('mcp__docs__read')
+  expect(names()).toEqual([])
+  expect(registry.get('tool_search')).toBeUndefined()
 })
 
 test('the deferred tool summary lists each namespace once, not its tools (like pi)', () => {
@@ -467,7 +488,7 @@ test('a sequential call in one session does not hold back another session', asyn
 
 test("tool_search is model-only and lists the loaded tools with each namespace's instructions once", async () => {
   const registry = makeRegistry()
-  registerToolSearchTool(registry)
+  registry.enableToolSearch(createToolSearchTool)
   const namespace = {
     name: 'mcp__docs',
     description: 'Project documentation',
