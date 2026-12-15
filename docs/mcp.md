@@ -1,6 +1,6 @@
 # MCP servers
 
-Vela connects to [Model Context Protocol](https://modelcontextprotocol.io) servers over stdio or streamable HTTP and makes their tools available to the model. Support comes from the built-in `mcp` extension, modeled on pi's: it loads by default in the CLI, `-builtin:mcp` in `extensions` turns it off, and an SDK app adds `mcp()` itself (see [SDK](#sdk)). The client is the official MCP TypeScript SDK.
+Vela connects to [Model Context Protocol](https://modelcontextprotocol.io) servers over stdio, Streamable HTTP or legacy SSE and makes their tools available to the model. The CLI and [SDK](#sdk) load configured servers by default using the official MCP TypeScript SDK.
 
 ## Configure servers
 
@@ -17,6 +17,11 @@ Vela reads servers from `mcpServers` in `~/.vela/config.json` and, when the proj
       "url": "https://example.com/mcp",
       "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
       "description": "Search and read the product documentation"
+    },
+    "legacy": {
+      "type": "sse",
+      "url": "https://example.com/sse",
+      "timeout": 30000
     }
   }
 }
@@ -35,19 +40,20 @@ Keep servers with credentials in the user file, and use the project file only fo
 | `command`, `args` | stdio | One executable and its arguments, not a shell command line. A leading `~/` names the home directory |
 | `env` | stdio | Extra environment variables. The server also inherits Vela's environment, as `bash` does |
 | `cwd` | stdio | Working directory, relative to the owning instance's directory: selected project for configuration-driven MCP, host directory for explicit host MCP |
-| `url` | HTTP | The streamable HTTP endpoint |
-| `headers` | HTTP | Request headers, for example `Authorization` |
-| `type` | both | Optional: `stdio`, `http` or `streamable-http`. A `command` means stdio and a `url` means HTTP |
-| `timeout` | both | Seconds to wait for a request (default 60). Progress notifications from the server restart it |
-| `enabled` | both | `false` keeps the entry without connecting |
-| `exposure`, `toolExposure` | both | How the model reaches the tools (see [Tool exposure](#tool-exposure)) |
-| `description` | both | What the server offers, in a sentence. It is shown with the server in the system prompt and searched by `tool_search`. Default: the first line of the server's instructions |
+| `url` | HTTP, SSE | The server's Streamable HTTP or legacy SSE endpoint |
+| `headers` | HTTP, SSE | Request headers such as `Authorization`, including the SSE GET and message POSTs |
+| `type` | all | `stdio`, `http`, `streamable-http` or `sse`. A `command` implies stdio. A `url` defaults to Streamable HTTP. Choose exactly one of `command` and `url` |
+| `transport` | all | Alias for `type` in `config.json`. It accepts the same lowercase values. An explicit `type` takes precedence |
+| `timeout` | all | Milliseconds per handshake attempt or request, from `1` to `2147483647` in whole milliseconds. Defaults to `60000` (60 seconds) |
+| `enabled` | all | `false` keeps the entry without connecting |
+| `exposure`, `toolExposure` | all | How the model reaches the tools (see [Tool exposure](#tool-exposure)) |
+| `description` | all | What the server offers, in a sentence. It is shown with the server in the system prompt and searched by `tool_search`. Defaults to the first line of the server's instructions |
 
-Rules, the same as pi's:
+If you previously set `timeout` in seconds, [convert those values to milliseconds](upgrading.md#mcp-timeouts).
 
 - Server names may contain only letters, digits, `_` and `-`. Names that differ only in `-` and `_` are the same server, and the second one is an error.
 - `${NAME}` and `$NAME` in `command`, `args`, `cwd`, `url`, `env` and `headers` are replaced with environment variables (`$$` is a literal `$`). Unlike other sections in `config.json`, a variable that is not set is an error for that server instead of an empty string.
-- The legacy SSE transport is not supported. Servers that offer SSE usually also offer streamable HTTP, often at `/mcp` instead of `/sse`.
+- Prefer Streamable HTTP when available. Set `"type": "sse"` for a legacy SSE endpoint. The URL path does not select the transport.
 - An invalid entry is reported and skipped; the other servers still connect.
 - `exposure: "codemode"` is rejected for now: Vela has no codemode yet.
 - OAuth sign-in is not supported yet. For a server that needs it, put a token in an `Authorization` header if the server accepts one.
@@ -56,10 +62,12 @@ Rules, the same as pi's:
 
 Configuration-driven CLI MCP connections belong to the selected session project's location and configuration snapshot. Sessions sharing that snapshot share connections; A and B can use the same server name with different definitions without changing each other's tools. A denied project uses only the user server definitions. Editing `config.json` affects a newly prepared session, not an existing one. Connections start when the instance first handles a session, remain warm for up to 5 minutes after the last session releases that bucket (so newly opened sessions reuse them), and close immediately when the host disposes. Closing a stdio server closes its stdin, then sends SIGTERM, then SIGKILL.
 
-An explicit SDK `mcp()` factory or CLI `-e builtin:mcp` is host-owned and shared by that host's sessions. For configuration-driven MCP in Docker sessions, the owner selects host servers through `environments.<name>.mcp`. Their stdio working directory defaults to `agentDir`. Vela skips workspace MCP definitions at every trust level and disables configuration-driven MCP when networking is off. See [sharing owner MCP servers](docker.md#sharing-owner-mcp-servers).
+For configuration-driven MCP in Docker sessions, the owner selects host servers through `environments.<name>.mcp`. Their stdio working directory defaults to `agentDir`. Vela skips workspace MCP definitions at every trust level and disables configuration-driven MCP when networking is off. See [sharing owner MCP servers](docker.md#sharing-owner-mcp-servers).
 
 - The first prompt waits up to 10 seconds only for servers with `direct` tools, which must be in its request. Configured deferred servers declare their `mcp__<server>` namespace statically in `<deferred_tools>` (without transient `<mcp_servers>` sections or post-connect prompt mutations), and `tool_search` waits for connecting servers before searching live tools.
-- Connecting to an HTTP server is retried twice after a network error or a 408, 429 or 5xx status. Tool calls are never retried, because the server may already have acted.
+- Each handshake attempt has one `timeout` budget covering transport startup, `initialize` and `notifications/initialized`. This includes starting a stdio process or waiting for the SSE `endpoint` event. A timeout closes the transport. Process cleanup can take additional time.
+- Each page of `tools/list` and each `tools/call` gets a fresh timeout. Tool progress resets the call timer. Vela asks the server to cancel a timed-out or aborted call and aborts its pending HTTP POST. Other calls keep the shared connection. The server may already have acted, so Vela never retries a tool call.
+- Vela retries a remote connection up to twice for transient network errors and retryable HTTP statuses reported by the SDK.
 - When a connection drops (for example the stdio process exits), the next call to one of its tools connects again.
 - When a server announces that its tool list changed, new tools are registered and removed tools are unregistered.
 - Configuration errors and servers that failed to connect are logged via `logger` and visible to sessions via `tool_search` diagnostics (the error includes the end of a stdio server's stderr); `mcp.ts` does not register a `/mcp` command on Runtime sessions.

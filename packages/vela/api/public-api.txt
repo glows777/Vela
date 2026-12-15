@@ -622,7 +622,7 @@
     untracked: boolean
   interface HostAssetCatalog
     builtinTools: { name: string; }[]
-    mcp: { name: string; transport: "http" | "stdio"; }[]
+    mcp: { name: string; transport: "http" | "stdio" | "sse"; }[]
     prompts: { name: string; }[]
     skills: { name: string; description: string; }[]
   type HostedToolModel = ModelHandle & {

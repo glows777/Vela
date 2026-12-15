@@ -391,7 +391,12 @@ export function createEnvironmentSettings(
         ).map(({ name }) => ({ name })),
         mcp: mcp.entries.map(({ name, config }) => ({
           name,
-          transport: 'command' in config ? 'stdio' : 'http',
+          transport:
+            'command' in config
+              ? 'stdio'
+              : config.type === 'sse'
+                ? 'sse'
+                : 'http',
         })),
         builtinTools: tools.getAllTools().map(({ name }) => ({ name })),
       }

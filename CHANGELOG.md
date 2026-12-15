@@ -6,10 +6,13 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Breaking Changes
 
+- MCP `timeout` now uses milliseconds in `config.json` and `McpServerConfig`. [Multiply previous values in seconds by 1000](docs/upgrading.md#mcp-timeouts). The default remains 60 seconds. SDK clients should handle `sse` in `HostAssetCatalog.mcp[].transport`.
+
 - Claude Code and Codex now run through their installed CLIs. SDK clients should handle `claude-stream-json` and `codex-app-server` in `DriverInfo.protocol` and replace [adapter launcher overrides](docs/settings.md#local-agents). Start new sessions for older ACP conversations. Existing transcripts remain available. New native sessions support restart, verified forks, permissions and steering. [#837](https://github.com/glows777/Vela/issues/837) [#838](https://github.com/glows777/Vela/issues/838)
 
 ### Added
 
+- Connect to legacy SSE MCP servers with `"type": "sse"` or `"transport": "sse"`. When `type` is absent, Vela validates `transport` against the same supported values. URL-only entries still use Streamable HTTP. [#846](https://github.com/glows777/Vela/issues/846)
 - Target a running external session with `prompt` and `steerRunId`. Accepted inputs share one reply, with separate usage for each native result. Stream reasoning activity without synthetic text. Upgrade clients and daemon together for protocol v12. [#836](https://github.com/glows777/Vela/issues/836)
 - Run source CLI, Desktop preview and local packages as Vela Dev with a separate service for each checkout. Verification uses disposable Vela Test directories. Check the effective directory and service build in About or daemon status. [#829](https://github.com/glows777/Vela/issues/829)
 - Check the invoked installation with `vela update --check`, review an update with `vela update` or `/update`, and see pending service switches separately from the installed version. [#823](https://github.com/glows777/Vela/issues/823)
@@ -23,6 +26,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Collapse and reopen thinking and tool output after an interruption in the CLI. The details open initially. Click the summary to toggle that turn or press Ctrl+O to collapse all turns. [#861](https://github.com/glows777/Vela/issues/861)
 
 - Keep terminal conversations on standalone Vela sessions, including when Desktop uses a different default agent. Continue, resume and fork skip or reject Project, channel and external agent sessions. [#839](https://github.com/glows777/Vela/issues/839)
+
+- Bound the complete MCP handshake for stdio, Streamable HTTP and SSE. Preserve connection errors if cleanup fails. Abort pending HTTP tool requests on timeout or cancellation without closing other calls on the same connection.
 
 - Skip automatic titles and their model requests for ephemeral sessions, including CLI `--no-session`. [#827](https://github.com/glows777/Vela/pull/827)
 

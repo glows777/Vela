@@ -155,7 +155,7 @@
     headers?: Record<string, string> | undefined
     timeout?: number | undefined
     toolExposure?: Record<string, McpExposure> | undefined
-    type?: "http" | "streamable-http" | undefined
+    type?: "http" | "sse" | "streamable-http" | undefined
     url: string
   type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig
   interface McpServersFile
