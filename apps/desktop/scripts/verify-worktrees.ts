@@ -16,6 +16,7 @@ import {
   verifyStreamFollow,
 } from './verify-branch-scroll.ts'
 import { verifyBranching } from './verify-branching.ts'
+import { verifyTypography } from './verify-typography.ts'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim()
@@ -193,7 +194,9 @@ export async function verifyWorktreeJourney(
     chunkSize: 8,
     chunkDelayMs: 12,
     responses: [
-      { text: 'Workspace checkout ready.' },
+      {
+        text: 'Workspace checkout ready.\n\n| Branch | Status |\n| --- | --- |\n| main | Ready |\n\n```ts\nconst count = 42\n```',
+      },
       { text: 'Home checkout ready.' },
       { text: [...sourceParagraphs, 'Checkout ready.'].join('\n\n') },
       {
@@ -289,12 +292,11 @@ export async function verifyWorktreeJourney(
       await themes(page, 'd2-worktree-first-send-error')
       throw Error(await alert.innerText())
     }
-    await sidebar
-      .getByRole('button', {
-        name: 'First worktree message from a workspace',
-        exact: true,
-      })
-      .waitFor()
+    const workspaceSession = sidebar.getByRole('button', {
+      name: 'First worktree message from a workspace',
+      exact: true,
+    })
+    await workspaceSession.waitFor()
     const worktreeRecord = (await rt.worktrees.list({ projectId: null })).find(
       (record) => record.repoRoot === noMain,
     )
@@ -312,6 +314,7 @@ export async function verifyWorktreeJourney(
     )
     assert(fallback?.type === 'notify')
     await themes(page, 'd2-worktree-first-send')
+    await verifyTypography(page, workspaceSession)
     console.log(
       `Desktop first worktree send received "Workspace checkout ready." ${fallback.message}`,
     )

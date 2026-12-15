@@ -21,6 +21,12 @@ Development, `bun run desktop:preview` and double-clicking a locally packaged ap
 
 For a focused macOS isolation check, build the local package and run `bun apps/desktop/scripts/verify-isolation.ts apps/desktop/out/Vela-darwin-arm64/Vela.app /path/to/unpacked/npm/package`. Use a trusted unpacked 0.12.x Vela release. The script copies its code into a temporary fixture, uses the checkout's dependencies and runs a faux background job alongside Dev and two Test apps. It also checks linked worktrees, rebuilds, reconnect and schema upgrades. Verification passes `VELA_TEST_ROOT` to its child processes with a disposable HOME and `VELA_DIR` inside the root. Keep that variable local to the test process.
 
+### Reading conversations
+
+Choose **Settings → General → Appearance → Chat text size** to resize messages, tables and the composer. Small, Default, Large and XL use 13, 14, 15 and 16 pixels respectively. Code blocks stay one pixel smaller and table headers two pixels smaller. Desktop remembers your choice in `desktop-preferences.json` and keeps the surrounding controls at their usual size.
+
+Desktop ships [Geist](https://www.npmjs.com/package/@fontsource-variable/geist/v/5.3.1) and [Geist Mono](https://www.npmjs.com/package/@fontsource-variable/geist-mono/v/5.3.1) under the [SIL Open Font License](src/assets/fonts/Geist-LICENSE.txt). Both files are the unmodified `files/*-latin-wght-normal.woff2` subsets. Chinese and Japanese text uses local system fonts.
+
 ### Workspace history
 
 Add a folder under **Sessions** to see its independent CLI and Desktop conversations. Project threads stay separate. The sidebar shows five recent sessions. **Show more** adds five at a time up to 20. Click the workspace count or **View all** to open history, search titles and messages, and filter by Desktop or CLI. Arrow keys select a result and Enter opens it. Use the row menu to rename or delete a session.

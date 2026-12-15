@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { initialSnapshot, type Snapshot } from './store-state.ts'
-import { applyTheme } from './theme.ts'
+import { applyChatTextSize, applyTheme } from './theme.ts'
 
 // Reducers read the latest input immediately. React sees only published snapshots.
 export let snapshot = initialSnapshot
@@ -16,7 +16,10 @@ function notify() {
 }
 
 export function publish(change: Partial<Snapshot>, batch = false) {
-  if (change.settings) applyTheme(change.settings.theme)
+  if (change.settings) {
+    applyTheme(change.settings.theme)
+    applyChatTextSize(change.settings.chatTextSize)
+  }
   snapshot = { ...snapshot, ...change }
   // The callback never closes over a delta. A commit or reset supersedes the pending frame.
   if (batch) frame ??= requestAnimationFrame(notify)

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Choose Small, Default, Large or XL in **Settings → General → Appearance → Chat text size**. Messages and the composer use your saved size, with code blocks one pixel smaller. [#897](https://github.com/glows777/Vela/issues/897)
+
+### Changed
+
+- Desktop now uses bundled Geist and Geist Mono for Latin text, system font smoothing and more space between lines in conversations. [#897](https://github.com/glows777/Vela/issues/897)
+
 ### Fixed
 
 - Streaming replies keep their place among tool calls. Scroll up to read without snapping back, then jump to the bottom or send a message to follow again. [#896](https://github.com/glows777/Vela/issues/896)

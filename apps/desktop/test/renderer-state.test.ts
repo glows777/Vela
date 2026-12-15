@@ -87,6 +87,7 @@ const initialSettings: SettingsState = {
   ],
   setup: { required: false },
   theme: 'system',
+  chatTextSize: 'default',
   folder: '/fixture',
   files: { config: '/fixture/config.json', auth: '/fixture/auth.json' },
   stopDaemonOnQuit: false,
@@ -804,10 +805,16 @@ test('the engine picker keeps Apply visible above a scrolling model list at mini
   }
 }, 20_000)
 
-test('expanded tools, delayed sizing and native handoff preserve the reading position', async () => {
-  const { verifyReading } = await import('./reading-renderer.ts')
-  await verifyReading(page, initialSettings, openRenderer)
-}, 20000)
+for (const chatTextSize of ['small', 'default', 'large', 'xl'] as const) {
+  test(`expanded tools, delayed sizing and native handoff preserve the reading position (${chatTextSize})`, async () => {
+    const { verifyReading } = await import('./reading-renderer.ts')
+    await verifyReading(
+      page,
+      { ...initialSettings, chatTextSize },
+      openRenderer,
+    )
+  }, 20000)
+}
 
 test('one native reply preserves each source jump and fork target', async () => {
   const { verifyNativeReplyTargets } = await import(

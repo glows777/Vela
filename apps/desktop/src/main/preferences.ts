@@ -11,6 +11,7 @@ import {
 import { dirname, join } from 'node:path'
 import {
   type DesktopPreferences,
+  isChatTextSize,
   THEME_PREFERENCES,
   type ThemePreference,
   type WindowBounds,
@@ -23,6 +24,7 @@ export type { DesktopPreferences }
 const DEFAULT_PREFERENCES: DesktopPreferences = {
   stopDaemonOnQuit: false,
   theme: 'system',
+  chatTextSize: 'default',
 }
 
 function isThemePreference(value: unknown): value is ThemePreference {
@@ -128,6 +130,7 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       automaticUpdates?: unknown
       stopDaemonOnQuit?: unknown
       theme?: unknown
+      chatTextSize?: unknown
       sidebarCollapsed?: unknown
       windowBounds?: unknown
       pinnedWorkspaces?: unknown
@@ -146,6 +149,9 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       theme: isThemePreference(parsed?.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
+      chatTextSize: isChatTextSize(parsed?.chatTextSize)
+        ? parsed.chatTextSize
+        : DEFAULT_PREFERENCES.chatTextSize,
       ...(typeof parsed?.sidebarCollapsed === 'boolean'
         ? { sidebarCollapsed: parsed.sidebarCollapsed }
         : {}),
@@ -190,6 +196,9 @@ export function savePreferences(
         ? patch.stopDaemonOnQuit
         : current.stopDaemonOnQuit,
     theme: isThemePreference(patch.theme) ? patch.theme : current.theme,
+    chatTextSize: isChatTextSize(patch.chatTextSize)
+      ? patch.chatTextSize
+      : current.chatTextSize,
     ...(typeof sidebarCollapsed === 'boolean' ? { sidebarCollapsed } : {}),
     ...(patchedBounds ? { windowBounds: patchedBounds } : {}),
     ...(pinnedWorkspaces.length > 0 ? { pinnedWorkspaces } : {}),

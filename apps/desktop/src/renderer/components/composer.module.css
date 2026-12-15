@@ -164,7 +164,7 @@
   border: 0;
   background: transparent;
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
+  font-size: var(--vela-chat-text-size);
   line-height: 1.5;
   overflow-y: auto;
   resize: none;

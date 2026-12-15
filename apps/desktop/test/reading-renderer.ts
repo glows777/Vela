@@ -3,6 +3,7 @@ import type { Page } from 'playwright'
 import type {
   DesktopBridge,
   Event,
+  Message,
   MessageToolCall,
   Session,
   SettingsState,
@@ -21,6 +22,10 @@ export async function verifyReading(
   open: () => Promise<void>,
 ) {
   const script = await page.addInitScript((settings) => {
+    const history: Message[] = JSON.parse(
+      sessionStorage.getItem('reading-history') ?? '[]',
+    )
+    sessionStorage.removeItem('reading-history')
     const session: Session = {
       channel: 'local',
       sessionId: 'read',
@@ -44,7 +49,7 @@ export async function verifyReading(
         document.body.dataset.sent = message.text
         return { outcome: 'posted' }
       },
-      messages: async () => ({ messages: [] }),
+      messages: async () => ({ messages: history }),
       branchInfo: async () => ({
         native: false,
         busy: false,
@@ -61,17 +66,30 @@ export async function verifyReading(
     }
     window.vela = { ...window.vela, ...bridge }
     window.deliverReading = (event) => {
+      if (
+        event.type === 'local' &&
+        event.value.type === 'message' &&
+        event.value.data.id === 'p1'
+      ) {
+        sessionStorage.setItem(
+          'reading-history',
+          JSON.stringify([event.value.data]),
+        )
+      }
       for (const listener of listeners) listener(event)
     }
   }, settings)
   try {
-    await open()
-    await page
-      .getByLabel('Sidebar')
-      .getByRole('button', { name: 'Quick chat', exact: true })
-      .click()
     const chat = page.getByLabel('Session messages', { exact: true })
-    await chat.waitFor()
+    const openChat = async () => {
+      await open()
+      await page
+        .getByLabel('Sidebar')
+        .getByRole('button', { name: 'Quick chat', exact: true })
+        .click()
+      await chat.waitFor()
+    }
+    await openChat()
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const result = await chat.evaluate(async (node) => {
       const box = node as HTMLElement
@@ -155,6 +173,12 @@ export async function verifyReading(
       await settle()
       const heading = () =>
         box.querySelectorAll('h2')[4]!.getBoundingClientRect().top
+      const typography = () =>
+        ['p', 'th', 'td', 'pre code'].map((selector) => {
+          const style = getComputedStyle(box.querySelector(selector)!)
+          return [parseFloat(style.fontSize), parseFloat(style.lineHeight)]
+        })
+      const streaming = typography()
       const before = heading(),
         live = box.querySelector('article')!.offsetHeight
       let second = 0
@@ -195,6 +219,7 @@ export async function verifyReading(
       delta(' trailing')
       commit('p1', `${text} trailing`, false)
       await settle()
+      const committed = typography()
       const after = heading(),
         height = box.querySelector('article')!.offsetHeight
       commit('p2', 'Last', true)
@@ -318,6 +343,8 @@ export async function verifyReading(
       }
       return {
         checks,
+        streaming,
+        committed,
         retired,
         live,
         height,
@@ -330,6 +357,17 @@ export async function verifyReading(
         copies: box.textContent?.split('trailing').length,
       }
     })
+    const px = { small: 13, default: 14, large: 15, xl: 16 }[
+      settings.chatTextSize
+    ]
+    expect(result.streaming.map(([size]) => size)).toEqual([
+      px,
+      px - 2,
+      px,
+      px - 1,
+    ])
+    expect(result.streaming[0]![1]!).toBeCloseTo(px * 1.6, 2)
+    expect(result.committed).toEqual(result.streaming)
     for (const check of result.checks) {
       expect(check.height).toBe(656)
       expect(check.expanded).toBe(check.count)
@@ -363,6 +401,16 @@ export async function verifyReading(
       const node = document.querySelector('[aria-label="Session messages"]')!
       return node.scrollHeight - node.scrollTop - node.clientHeight <= 2
     })
+    await openChat()
+    const replay = chat.locator('[data-reading-id="p1"]')
+    await replay.locator('table').first().waitFor()
+    const replayed = await replay.evaluate((row) =>
+      ['p', 'th', 'td', 'pre code'].map((selector) => {
+        const style = getComputedStyle(row.querySelector(selector)!)
+        return [parseFloat(style.fontSize), parseFloat(style.lineHeight)]
+      }),
+    )
+    expect(replayed).toEqual(result.streaming)
   } finally {
     await script.dispose()
     await page.emulateMedia({ reducedMotion: null })

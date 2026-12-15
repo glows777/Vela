@@ -45,6 +45,7 @@ test('preferences canonicalize, deduplicate, preserve other fields, and unpin Wo
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: false,
     theme: 'dark',
+    chatTextSize: 'default',
     pinnedWorkspaces: [realOne, realTwo],
   })
 
@@ -85,5 +86,6 @@ test('preferences canonicalize, deduplicate, preserve other fields, and unpin Wo
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: true,
     theme: 'dark',
+    chatTextSize: 'default',
   })
 })
