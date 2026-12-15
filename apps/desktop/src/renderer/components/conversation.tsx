@@ -7,6 +7,7 @@ type Anchor = {
   run?: string
   previous?: Set<string>
   offset: number
+  block?: { element: WeakRef<Element>; index: number; offset: number }
 }
 type Place = { top: number; follow: boolean; anchor?: Anchor }
 const places = new Map<string, Place>()
@@ -21,6 +22,25 @@ type ConversationProps = {
 
 function distanceFromBottom(node: HTMLElement) {
   return node.scrollHeight - node.clientHeight - node.scrollTop
+}
+
+// A tool can collapse or an earlier text block can grow without moving the row.
+// Track the mounted node without retaining detached transcripts in `places`.
+// Only count Markdown blocks when mapping a live reply to a remounted body.
+const readingBlocks = '[data-reading-text] > *'
+
+function visibleBlock(
+  row: HTMLElement,
+  top: number,
+  bottom: number,
+): Anchor['block'] {
+  const blocks = row.querySelectorAll(readingBlocks)
+  for (const [index, element] of blocks.entries()) {
+    const rect = element.getBoundingClientRect()
+    if (rect.bottom <= top) continue
+    if (rect.top >= bottom) break
+    return { element: new WeakRef(element), index, offset: rect.top - top }
+  }
 }
 
 /** Track the first visible message, including the individual parts of a native reply. */
@@ -45,8 +65,27 @@ function capture(node: HTMLElement): Anchor | undefined {
             ),
           )
         : undefined
-    return { id, run, previous, offset: readingTop(row) - top }
+    return {
+      id,
+      run,
+      previous,
+      offset: readingTop(row) - top,
+      block: visibleBlock(row, top, top + node.clientHeight),
+    }
   }
+}
+
+function readingTarget(row: HTMLElement, anchor: Anchor) {
+  const block = anchor.block
+  if (block) {
+    let element = block.element.deref()
+    if (!element || !row.contains(element)) {
+      element = row.querySelectorAll(readingBlocks)[block.index]
+      if (element) block.element = new WeakRef(element)
+    }
+    if (element) return element.getBoundingClientRect().top - block.offset
+  }
+  return readingTop(row) - anchor.offset
 }
 
 // Native groups add or remove the turn header outside an individual message.
@@ -129,8 +168,19 @@ export class Conversation extends Component<
           : null
       if (row) {
         const drift =
-          readingTop(row) - node.getBoundingClientRect().top - anchor.offset
-        if (Math.abs(drift) > 0.5) node.scrollTop += drift
+          readingTarget(row, anchor) - node.getBoundingClientRect().top
+        if (Math.abs(drift) > 0.5) {
+          node.scrollTop += drift
+          // Earlier indexed text may have added paragraphs before this one.
+          // Save its new ordinal for the next live-to-history handoff.
+          const block = anchor.block
+          const element = block?.element.deref()
+          if (block && element && row.contains(element)) {
+            block.index = Array.from(
+              row.querySelectorAll(readingBlocks),
+            ).indexOf(element)
+          }
+        }
         if (row.dataset.readingId) anchor.id = row.dataset.readingId
       }
     }

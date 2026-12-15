@@ -3,6 +3,7 @@ import type { Page } from 'playwright'
 import type {
   DesktopBridge,
   Event,
+  MessageToolCall,
   Session,
   SettingsState,
   StreamEvent,
@@ -78,8 +79,8 @@ export async function verifyReading(
       const ids = { sessionId: 'read', runId: 'r' }
       const stream = (value: StreamEvent) =>
         window.deliverReading({ type: 'stream', channel: 'local', value })
-      const delta = (delta: string) =>
-        stream({ ...ids, type: 'text_delta', delta, contentIndex: 31 })
+      const delta = (delta: string, contentIndex = 31) =>
+        stream({ ...ids, type: 'text_delta', delta, contentIndex })
       const reset = () => stream({ ...ids, type: 'run_started', reset: true })
       const settle = () =>
         new Promise<void>((resolve) =>
@@ -156,9 +157,14 @@ export async function verifyReading(
         box.querySelectorAll('h2')[4]!.getBoundingClientRect().top
       const before = heading(),
         live = box.querySelector('article')!.offsetHeight
-      function commit(id: string, body: string, final: boolean) {
-        const time =
-          id === 'p1' ? '2026-12-01T00:00:01Z' : '2026-12-01T00:00:02Z'
+      let second = 0
+      function commit(
+        id: string,
+        body: string,
+        final: boolean,
+        tools?: MessageToolCall[],
+      ) {
+        const time = `2026-12-01T00:00:0${++second}Z`
         window.deliverReading({
           type: 'local',
           channel: 'local',
@@ -174,6 +180,7 @@ export async function verifyReading(
               role: 'assistant',
               createdAt: time,
               text: body,
+              tools,
               nativePart: { runId: ids.runId, final },
             },
           },
@@ -219,6 +226,96 @@ export async function verifyReading(
       image.height = 120
       box.querySelector('[data-role=user]')!.append(image)
       await settle()
+      const resized = heading()
+      const sections = Array.from(
+        { length: 55 },
+        (_, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}`,
+      ).join('\n\n')
+      const positions = []
+      for (const mode of ['indexed', 'closed', 'expanded']) {
+        ids.runId = mode
+        reset()
+        await settle()
+        const tools: MessageToolCall[] = []
+        if (mode === 'indexed') delta('Opening', 0)
+        else {
+          for (let i = 0; i < 5; i++) {
+            const id = `c${i}`
+            const name = 'commandExecution'
+            const input = `echo ${i}`
+            const call = { ...ids, toolCallId: id, toolName: name }
+            stream({ ...call, type: 'tool_started', input })
+            stream({
+              ...call,
+              type: 'tool_finished',
+              output: 'done',
+              isError: false,
+            })
+            tools.push({ id, name, input, output: 'done', status: 'done' })
+          }
+          await settle()
+          if (mode === 'expanded') {
+            for (const button of box.querySelectorAll<HTMLButtonElement>(
+              '[data-streaming] [data-tool-name] button[aria-expanded="false"]',
+            ))
+              button.click()
+            await settle()
+          }
+        }
+        delta(sections)
+        await settle()
+        const row = () =>
+          box.querySelector<HTMLElement>(`[data-run="${mode}"]`)!
+        const position = () =>
+          row().querySelectorAll('h2')[12]!.getBoundingClientRect().top -
+          box.getBoundingClientRect().top
+        const expanded = row().querySelectorAll('[aria-expanded=true]').length
+        box.scrollTop = box.scrollHeight
+        await settle()
+        box.scrollTop += position() - 50
+        await settle()
+        const start = position()
+        if (mode === 'indexed') {
+          const extra = '\n\nExtra'.repeat(4)
+          delta(extra, 0)
+          await settle()
+          if (row().querySelectorAll('p').length !== 60)
+            throw Error('Missing earlier indexed paragraphs')
+          positions.push({ mode, start, end: position(), expanded })
+          commit(mode, `Opening${extra}\n\n${sections}`, true)
+          stream({ ...ids, type: 'run_finished' })
+          await settle()
+          positions.push({
+            mode: 'indexed commit',
+            start,
+            end: position(),
+            expanded,
+          })
+          continue
+        }
+        commit(mode, sections, true, tools)
+        stream({ ...ids, type: 'run_finished' })
+        await settle()
+        if (
+          !row().dataset.readingId ||
+          row().querySelectorAll('[data-tool-name]').length !== 5
+        )
+          throw Error('Missing committed tool rows')
+        positions.push({ mode, start, end: position(), expanded })
+        if (mode === 'closed') {
+          const beforeImage = position()
+          const delayed = image.cloneNode() as HTMLImageElement
+          delayed.style.display = 'block'
+          row().querySelector('h2 + p')!.after(delayed)
+          await settle()
+          positions.push({
+            mode: 'image',
+            start: beforeImage,
+            end: position(),
+            expanded,
+          })
+        }
+      }
       return {
         checks,
         retired,
@@ -228,7 +325,8 @@ export async function verifyReading(
         after,
         grouped,
         prepended,
-        resized: heading(),
+        resized,
+        positions,
         copies: box.textContent?.split('trailing').length,
       }
     })
@@ -249,6 +347,14 @@ export async function verifyReading(
       result.resized,
     ])
       expect(Math.abs(position - result.before)).toBeLessThanOrEqual(2)
+    for (const { mode, start, end, expanded } of result.positions) {
+      expect(expanded).toBe(mode === 'expanded' ? 5 : 0)
+      expect(Math.abs(start - 50)).toBeLessThanOrEqual(2)
+      expect(
+        Math.abs(end - start),
+        JSON.stringify(result.positions),
+      ).toBeLessThanOrEqual(2)
+    }
     const composer = page.locator('main textarea:visible')
     await composer.fill('Resume reading')
     await composer.press('Enter')

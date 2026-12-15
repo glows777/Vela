@@ -194,7 +194,11 @@ const ReplyText = memo(function ReplyText({
   live: boolean
 }) {
   return (
-    <div className={styles.text} data-typing={live || undefined}>
+    <div
+      className={styles.text}
+      data-reading-text
+      data-typing={live || undefined}
+    >
       <Markdown
         skipHtml
         disallowedElements={['img']}
