@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   loadOwnerRuntimeConfig,
@@ -12,7 +12,7 @@ import { registerCliRecovery } from './daemon/cli-recovery.ts'
 import { registerRuntimeSettingsHooksResolver } from './daemon/settings-discovery.ts'
 import { openDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
-import { defaultAgentDir } from './driver/config/paths.ts'
+import { defaultAgentDir, resolveHostSkillDirs } from './driver/config/paths.ts'
 import { createVelaAgentDriver } from './driver/runtime-adapter.ts'
 import {
   fileCredentialStore,
@@ -88,6 +88,7 @@ export function createRuntime(
   const isEphemeral = options.ephemeral === true
   const isEphemeralDb = isEphemeral || options.ephemeralSessions === true
   const hostEnv = options.hostEnv ?? {}
+  const homeDir = resolve(hostEnv.HOME || homedir())
   const transientAgentDir =
     isEphemeral && !options.agentDir
       ? mkdtempSync(join(tmpdir(), 'vela-runtime-'))
@@ -129,14 +130,10 @@ export function createRuntime(
         ...loadedProviders,
         ...(options.providers ?? {}),
       }
-      const ownerExtensionConfig = isEphemeral
-        ? {}
-        : toExtensionConfigView(ownerConfig)
       const extensionConfig = mergeExtensionConfig(
-        ownerExtensionConfig,
+        isEphemeral ? {} : toExtensionConfigView(ownerConfig),
         options.extensionConfig,
       )
-      const limits = ownerConfig.limits
       const dreamEnabled =
         options.dreamEnabled ??
         (typeof ownerConfig.memory?.dream === 'boolean'
@@ -144,11 +141,14 @@ export function createRuntime(
           : undefined)
       return {
         ownerConfig,
+        hostSkillDirs: isEphemeral
+          ? [join(agentDir, 'skills')]
+          : resolveHostSkillDirs(agentDir, homeDir, ownerConfig.skills),
         larkError: loadedOwner.larkError,
         configProviders,
         providers,
         extensionConfig,
-        limits,
+        limits: ownerConfig.limits,
         dreamEnabled,
       }
     }
@@ -291,6 +291,8 @@ export function createRuntime(
         appendSystemPrompt: options.appendSystemPrompt,
         contextFiles: options.contextFiles,
         skills: options.skills,
+        homeDir,
+        hostSkillDirs: initial.hostSkillDirs,
         promptTemplates: options.promptTemplates,
         offline: options.offline,
         dreamEnabled: initial.dreamEnabled,
@@ -396,6 +398,7 @@ export function createRuntime(
             defaultTools: updated.ownerConfig.tools,
             extensionConfig: updated.extensionConfig,
             extensions: updated.ownerConfig.extensions,
+            hostSkillDirs: updated.hostSkillDirs,
             enabledModels: updated.ownerConfig.enabledModels,
             githubRepositories: extractGithubRepositories(
               updated.ownerConfig.webhooks,

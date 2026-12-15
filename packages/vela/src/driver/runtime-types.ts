@@ -179,6 +179,7 @@ export type ResolveSpecialModelFn = (options: {
 }) => Promise<RuntimeSpecialModelHandle | undefined>
 
 export interface RuntimeReloadableConfig {
+  hostSkillDirs?: readonly string[]
   defaultModel?: ModelInput
   defaultThinkingLevel?: ThinkingLevel
   providers?: Record<string, ProviderDefinition>
@@ -246,6 +247,8 @@ export interface VelaAgentDriverOptions {
   appendSystemPrompt?: string
   contextFiles?: readonly ContextFile[]
   skills?: readonly SkillDefinition[]
+  homeDir?: string
+  hostSkillDirs?: readonly string[]
   promptTemplates?: readonly PromptTemplate[]
   offline?: boolean
   dreamEnabled?: boolean

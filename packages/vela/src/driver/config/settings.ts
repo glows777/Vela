@@ -27,7 +27,12 @@ import {
   type ExtensionEntry,
   resolveExtensionEntries,
 } from './extension-discovery.ts'
-import { defaultAgentDir, projectDataDir, resolveConfigPath } from './paths.ts'
+import {
+  defaultAgentDir,
+  projectDataDir,
+  resolveConfigPath,
+  resolveHostSkillDirs,
+} from './paths.ts'
 import {
   type ConfigResourceSplit,
   readLocalSystemFile,
@@ -188,13 +193,11 @@ export function loadConfig(options: LoadConfigOptions = {}): VelaConfig {
   // Project skills and prompts need trust like project extensions (pi skips .pi/skills, .agents/skills and
   // .pi/prompts when untrusted). Run from the home directory, `.skills` next to ~/.vela counts as user-level.
   const homeDir = resolve(options.homeDir ?? homedir())
-  const hostSkillDirs = [
-    ...new Set([
-      ...(userSettings.skills ?? []),
-      join(agentDir, 'skills'),
-      join(homeDir, '.agents', 'skills'),
-    ]),
-  ]
+  const hostSkillDirs = resolveHostSkillDirs(
+    agentDir,
+    homeDir,
+    userSettings.skills,
+  )
   const hostPromptDirs = [
     ...new Set([...(userSettings.prompts ?? []), join(agentDir, 'prompts')]),
   ]

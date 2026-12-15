@@ -276,16 +276,17 @@ The system prompt lists each skill's name, description and the path of its `SKIL
 
 You can also send a skill yourself: `/skill:<name> [instruction]` sends the skill's body, wrapped in a `<skill>` block, followed by your instruction, as your message. This works in every CLI mode and through `runtime.prompt()`. `/skill` lists the skills.
 
-A directory that contains `SKILL.md` is one skill and is not searched further. Other directories are searched recursively, and a `.md` file with a `description` placed directly in a listed directory is a skill too. Names starting with `.` and `node_modules` are skipped. Skills are loaded at startup from these places; when two have the same name, the first one wins and the other is reported as a warning:
+A directory that contains `SKILL.md` is one skill and is not searched further. Other directories are searched recursively, and a `.md` file with a `description` placed directly in a listed directory is a skill too. Names starting with `.` and `node_modules` are skipped. Local sessions use the first definition of each name in this priority order.
 
 1. `<project>/.vela/skills/` (trusted projects only)
 2. `.agents/skills/` in the working folder and each parent up to the git root (trusted projects only)
 3. `<project>/.skills/` (trusted projects only)
-4. the paths listed in the `skills` setting (user, then project)
-5. `~/.vela/skills/`
-6. `~/.agents/skills/`
+4. paths in the project's `skills` setting (trusted projects only)
+5. paths in the user's `skills` setting, in configuration order
+6. `$VELA_DIR/skills/` (default `~/.vela/skills/`)
+7. `~/.agents/skills/`
 
-When you start Vela from your home directory, `<home>/.skills/` counts as user configuration and always loads. The SDK takes preloaded skills through `createRuntime({ skills })`; see [SDK](sdk.md).
+User skills are available even if you decline project trust. The home directory's `.agents/skills/` remains a user source when it is an ancestor of the workspace. In the [SDK](sdk.md), `createRuntime({ skills })` replaces user discovery with the supplied list, including an empty list. Trusted project skills still take precedence.
 
 ## Prompt templates
 
