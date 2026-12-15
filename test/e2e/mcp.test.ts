@@ -1,16 +1,27 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { LanguageModelV4Prompt } from '@ai-sdk/provider'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import z from 'zod'
+import { ToolRegistry } from '../../packages/vela/src/driver/tools/registry.ts'
+import { createToolSearchTool } from '../../packages/vela/src/driver/tools/tool-search.ts'
+import { createRuntime } from '../../packages/vela/src/index.ts'
 import type { McpServerEntry } from '../../packages/vela/src/mcp/config.ts'
-import { mcp } from '../../packages/vela/src/mcp/index.ts'
 import {
+  createRuntimeMcpAdapter,
+  mcp,
+} from '../../packages/vela/src/mcp/index.ts'
+import {
+  createFauxModel,
   fauxText,
   fauxToolCall,
+  tempDir,
 } from '../../packages/vela/src/testing/core/index.ts'
 import { cleanupTestVelas, createTestVela } from '../support/vela.ts'
 
@@ -68,6 +79,18 @@ const docs = (server: McpServer) => {
   )
 }
 
+async function waitForDocs(t: ReturnType<typeof createTestVela>) {
+  const deadline = Date.now() + 2000
+  while (
+    !(await t.runtime.sessions.inspect(t.sessionId)).allTools.includes(
+      'mcp__docs__search_pages',
+    )
+  ) {
+    if (Date.now() > deadline) throw Error('Deferred docs did not register')
+    await Bun.sleep(5)
+  }
+}
+
 test('MCP tools are deferred under mcp__<server>__<tool>; tool_search loads them and calls reach the server', async () => {
   const fake = servers({ docs })
   const t = createTestVela({
@@ -84,8 +107,8 @@ test('MCP tools are deferred under mcp__<server>__<tool>; tool_search loads them
         return fauxToolCall('tool_search', { query: 'search pages', limit: 1 })
       },
       (req) => {
-        // The system prompt lists the configured deferred namespace statically, keeping <deferred_tools> immutable across connects
-        expect(req.system).toContain('- mcp__docs')
+        expect(req.system).not.toContain('- mcp__docs')
+        expect(JSON.stringify(req.prompt)).toContain('- mcp__docs')
         expect(req.system).not.toContain('mcp__docs__delete_page')
         expect(req.toolResults[0]!.output).toContain(
           'Use docs tools for docs things.\nMore detail.',
@@ -96,6 +119,8 @@ test('MCP tools are deferred under mcp__<server>__<tool>; tool_search loads them
       (req) => fauxText(`Result: ${req.toolResults[0]!.output}`),
     ],
   })
+  await t.run('/mcp')
+  await waitForDocs(t)
   await t.run('How do I install it?')
   expect(t.lastAssistantText()).toBe('Result: 3 pages match install')
   const inspected = await t.runtime.sessions.inspect(t.sessionId)
@@ -266,6 +291,8 @@ test('configuration errors and failed servers are reported once; /mcp shows stat
       fauxText('ok'),
     ],
   })
+  await t.run('/mcp')
+  await waitForDocs(t)
   await t.run('hi')
   const notes = t.eventsOf('notify').map((e) => e.message)
   const reports = notes.filter((note) => note.startsWith('[mcp]'))
@@ -335,8 +362,9 @@ test('direct wait avoids transient <mcp_servers> injection and dispose stops con
     responses: [
       (req) => {
         expect(req.system).not.toContain('<mcp_servers>')
-        expect(req.system).toContain('- mcp__slow — Slow docs')
-        expect(req.system).toContain('- mcp__partly')
+        expect(JSON.stringify(req.prompt)).not.toContain('mcp__slow')
+        expect(JSON.stringify(req.prompt)).not.toContain('mcp__partly')
+        expect(req.tools).not.toContain('tool_search')
         expect(req.system).not.toContain('mcp__gone')
         expect(req.system).not.toContain('- mcp__docs')
         expect(req.tools).toContain('mcp__docs__search_pages')
@@ -370,33 +398,239 @@ test('deferred MCP server connecting after turn 1 keeps the complete system prom
     ],
     responses: [
       (req) => {
-        expect(req.system).toContain('- mcp__docs — Project docs')
+        expect(JSON.stringify(req.prompt)).not.toContain('mcp__docs')
+        expect(req.tools).not.toContain('tool_search')
         return fauxText('first')
       },
       (req) => {
-        expect(req.system).toContain('- mcp__docs — Project docs')
+        expect(JSON.stringify(req.prompt)).toContain(
+          '- mcp__docs — Project docs',
+        )
+        expect(req.tools).toContain('tool_search')
         return fauxText('second')
       },
     ],
   })
   await t.run('first')
   releaseConnect()
-  for (
-    let i = 0;
-    i < 100 &&
-    !(await t.runtime.sessions.inspect(t.sessionId)).allTools.includes(
-      'mcp__docs__search_pages',
-    );
-    i++
-  ) {
-    await Bun.sleep(10)
-  }
-  expect((await t.runtime.sessions.inspect(t.sessionId)).allTools).toContain(
-    'mcp__docs__search_pages',
-  )
+  await waitForDocs(t)
   await t.run('second')
   const [first, second] = t.model.calls
   expect(second!.system).toBe(first!.system)
+})
+
+test.each(['deferred', 'direct'] as const)(
+  'live %s MCP lists keep the standalone request prefix stable',
+  async (exposure) => {
+    const dir = tempDir()
+    const server = new Server(
+      { name: 'docs', version: '1' },
+      { capabilities: { tools: { listChanged: true } } },
+    )
+    const listing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let empty = false
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      listing.resolve()
+      await release.promise
+      return {
+        tools: empty
+          ? []
+          : [{ name: 'lookup', inputSchema: { type: 'object' as const } }],
+      }
+    })
+    const model = createFauxModel({
+      responses: Array.from({ length: 5 }, () => fauxText('ok')),
+    })
+    const requests = spyOn(model, 'doStream')
+    const runtime = createRuntime({
+      agentDir: join(dir.path, 'owner'),
+      hostEnv: {},
+      mcp: false,
+      defaultModel: model,
+      extensions: [
+        mcp({
+          servers: {
+            docs: { command: 'unused', description: 'Project docs', exposure },
+          },
+          createTransport: async () => {
+            const [client, side] = InMemoryTransport.createLinkedPair()
+            await server.connect(side)
+            return client
+          },
+        }),
+      ],
+    })
+    try {
+      await runtime.ready()
+      const { id } = await runtime.sessions.create({
+        location: { environment: 'local', cwd: dir.path },
+      })
+      const core = ['read', 'bash', 'edit', 'write']
+      const name = 'mcp__docs__lookup'
+      let firstCore: string | undefined
+      const turn = async (extra: string[]) => {
+        const text = `turn ${model.calls.length + 1}`
+        await runtime.prompt(id, { text })
+        await runtime.waitForIdle(id)
+        const call = model.calls.at(-1)!
+        expect(call.lastUserText).toBe(text)
+        expect(call.tools).toEqual([...core, ...extra])
+        expect(call.system).toBe(model.calls[0]!.system)
+        expect(call.system).not.toContain('mcp__docs')
+        expect(call.system).not.toContain('tool_search')
+        expect(JSON.stringify(call.prompt).includes('Project docs')).toBe(
+          extra.includes('tool_search'),
+        )
+        const tools = requests.mock.calls.at(-1)![0].tools!
+        // The provider puts its ephemeral breakpoint on the last tool, which changes on arrival.
+        const definitions = JSON.stringify(
+          tools
+            .slice(0, 4)
+            .map(
+              ({
+                name,
+                description,
+                inputSchema,
+              }: {
+                name: string
+                description: string
+                inputSchema: unknown
+              }) => ({ name, description, inputSchema }),
+            ),
+        )
+        firstCore ??= definitions
+        expect(definitions).toBe(firstCore)
+        expect(definitions.length).toBe(3994)
+        expect(tools.at(-1)!.providerOptions?.anthropic?.cacheControl).toEqual({
+          type: 'ephemeral',
+        })
+        return JSON.stringify(tools)
+      }
+      const waitForList = async (present: boolean) => {
+        const deadline = Date.now() + 2000
+        for (;;) {
+          const { allTools } = await runtime.sessions.inspect(id)
+          if (allTools.includes(name) === present) {
+            expect(allTools.includes('tool_search')).toBe(
+              present && exposure === 'deferred',
+            )
+            return
+          }
+          if (Date.now() > deadline)
+            throw Error(`MCP list did not update: ${allTools}`)
+          await Bun.sleep(5)
+        }
+      }
+      let first: string | undefined
+      if (exposure === 'deferred') {
+        first = await turn([])
+        await listing.promise
+        await waitForList(false)
+        expect(await turn([])).toBe(first)
+      }
+      release.resolve()
+      const extra = [exposure === 'direct' ? name : 'tool_search']
+      if (exposure === 'deferred') await waitForList(true)
+      const connected = await turn(extra)
+      await waitForList(true)
+      expect(await turn(extra)).toBe(connected)
+      // The last message's cache marker moves, but its role and content must stay in the prefix.
+      const prompt = (index: number): LanguageModelV4Prompt =>
+        requests.mock.calls.at(index)![0].prompt
+      const messages = (request: LanguageModelV4Prompt) =>
+        request.map(({ role, content }) => ({ role, content }))
+      const before = prompt(-2)
+      const after = prompt(-1)
+      expect(messages(after.slice(0, before.length))).toEqual(messages(before))
+      for (const request of [before, after]) {
+        expect(
+          request.at(-1)!.providerOptions?.anthropic?.cacheControl,
+        ).toEqual({ type: 'ephemeral' })
+      }
+      expect(
+        after[before.length - 1]!.providerOptions?.anthropic?.cacheControl,
+      ).toBeUndefined()
+      empty = true
+      await server.sendToolListChanged()
+      await waitForList(false)
+      const removed = await turn([])
+      expect(removed).not.toBe(connected)
+      if (first) expect(removed).toBe(first)
+      expect(model.calls).toHaveLength(exposure === 'deferred' ? 5 : 3)
+    } finally {
+      release.resolve()
+      requests.mockRestore()
+      await runtime.dispose()
+      await server.close()
+      dir.cleanup()
+    }
+  },
+)
+
+test('the runtime MCP adapter keeps discovery order on list refresh and removes the last deferred tool', async () => {
+  const dir = tempDir()
+  await Bun.write(
+    join(dir.path, 'config.json'),
+    JSON.stringify({ mcpServers: { docs: { command: 'unused' } } }),
+  )
+  const server = new Server(
+    { name: 'docs', version: '1' },
+    { capabilities: { tools: { listChanged: true } } },
+  )
+  const release = Promise.withResolvers<void>()
+  let list = ['a', 'b']
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    await release.promise
+    return {
+      tools: list.map((name) => ({
+        name,
+        inputSchema: { type: 'object' as const },
+      })),
+    }
+  })
+  const adapter = createRuntimeMcpAdapter({
+    createTransport: async () => {
+      const [client, side] = InMemoryTransport.createLinkedPair()
+      await server.connect(side)
+      return client
+    },
+  })
+  const registry = new ToolRegistry()
+  registry.enableToolSearch(createToolSearchTool)
+  const lease = await adapter.attach({
+    registry,
+    agentDir: dir.path,
+    cwd: dir.path,
+    environment: 'local',
+    trusted: false,
+  })
+  try {
+    expect(registry.getAllTools()).toEqual([])
+    release.resolve()
+    await lease.waitForAll()
+    const active = () => registry.toProviderTools().map((t) => t.name)
+    expect(active()).toEqual(['tool_search'])
+    await registry.searchTools('mcp__docs__b,mcp__docs__a')
+    const loaded = ['tool_search', 'mcp__docs__b', 'mcp__docs__a']
+    expect(active()).toEqual(loaded)
+    for (list of [['a', 'b', 'c'], []]) {
+      await server.sendToolListChanged()
+      const deadline = Date.now() + 2000
+      while (Boolean(registry.get('mcp__docs__c')) !== Boolean(list.length)) {
+        if (Date.now() > deadline) throw Error('MCP refresh timed out')
+        await Bun.sleep(5)
+      }
+      expect(active()).toEqual(list.length ? loaded : [])
+    }
+    expect(registry.getAllTools()).toEqual([])
+  } finally {
+    release.resolve()
+    await lease.release()
+    await adapter.dispose?.()
+    await server.close()
+    dir.cleanup()
+  }
 })
 
 test('a stdio server: Vela starts the process, calls its tool and stops it on dispose', async () => {

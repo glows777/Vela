@@ -78,7 +78,10 @@ test('a section that renders nothing is left out, and status reports it off', ()
 })
 
 test('<tools> lists the active tools that have a snippet, and rules only carry their guidelines', () => {
-  const prompt = builder().build(withTools)
+  const prompt = builder().build({
+    ...withTools,
+    deferredToolSummary: '- lookup',
+  })
   expect(prompt).toContain(
     '<tools>\n- read: Read file contents\n- bash: Run a shell command\n- tool_search: Load tools on demand\n</tools>',
   )

@@ -38,7 +38,7 @@ interface McpCommonConfig {
   exposure?: McpExposure
   /** Per-tool exposure: exact tool names or `*` patterns; exact names win, then the first matching pattern */
   toolExposure?: Record<string, McpExposure>
-  /** What the server offers, in a sentence; listed in the system prompt (default: first line of the server instructions) */
+  /** What the server offers, shown with the namespace when it has searchable tools. */
   description?: string
 }
 

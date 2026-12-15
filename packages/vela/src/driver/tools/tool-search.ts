@@ -22,8 +22,8 @@ const toolSearchToolSchema = z.object({
 /** The first line of a description, for the list of loaded tools. */
 const firstLine = (text: string) => text.trim().split(/\r?\n/)[0] ?? ''
 
-export const registerToolSearchTool = (registry: ToolRegistry) => {
-  const toolSearchTool: ToolDefinition = {
+export function createToolSearchTool(registry: ToolRegistry): ToolDefinition {
+  return {
     name: 'tool_search',
     replay: 'safe',
     executionMode: 'parallel',
@@ -79,6 +79,4 @@ export const registerToolSearchTool = (registry: ToolRegistry) => {
       return lines.join('\n')
     },
   }
-
-  registry.register(toolSearchTool)
 }

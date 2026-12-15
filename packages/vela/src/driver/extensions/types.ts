@@ -106,8 +106,7 @@ export interface ExtensionAPI {
   /** Removes a tool this extension registered, by its registered name; returns whether it existed. */
   unregisterTool(name: string): boolean
   /**
-   * @internal Declares a static namespace line for `<deferred_tools>` so async server connects do not
-   * mutate the cached system prompt between turns.
+   * @internal Supplies a request hint when the namespace has eligible deferred tools.
    */
   registerDeferredNamespace?(namespace: string, summaryLine: string): void
   /**

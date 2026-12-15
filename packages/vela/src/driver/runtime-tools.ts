@@ -38,7 +38,7 @@ import {
   type ToolDefinition,
   ToolRegistry,
 } from './tools/registry.ts'
-import { registerToolSearchTool } from './tools/tool-search.ts'
+import { createToolSearchTool } from './tools/tool-search.ts'
 
 export interface RuntimeToolDeps {
   isProjectHub?: boolean
@@ -659,7 +659,7 @@ export function createRuntimeSessionToolRegistry(options: {
       }
     }
   }
-  registerToolSearchTool(registry)
+  registry.enableToolSearch(createToolSearchTool)
   if (options.extraTools?.length) {
     registry.register(...options.extraTools)
   }

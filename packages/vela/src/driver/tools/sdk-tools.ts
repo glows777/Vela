@@ -58,19 +58,21 @@ export function toProviderTools<T extends RegistryTool>(
 
 export function orderActiveTools<T extends RegistryTool>(
   all: T[],
-  isAvailable: (name: string) => boolean,
+  isAvailable: (tool: T) => boolean,
   discovered: ReadonlySet<string>,
 ): T[] {
   const active: T[] = []
   const mcpDirect: T[] = []
+  let search: T | undefined
   const byName = new Map<string, T>()
   for (const tool of all) {
-    if (!isAvailable(tool.name)) continue
+    if (!isAvailable(tool)) continue
     const exposure = tool.exposure ?? 'direct'
     if (exposure === 'deferred') {
       if (discovered.has(tool.name)) byName.set(tool.name, tool)
     } else if (exposure === 'direct' || exposure === 'model-only') {
-      if (tool.namespace?.name.startsWith('mcp__')) {
+      if (tool.name === 'tool_search') search = tool
+      else if (tool.namespace?.name.startsWith('mcp__')) {
         mcpDirect.push(tool)
       } else {
         active.push(tool)
@@ -79,6 +81,7 @@ export function orderActiveTools<T extends RegistryTool>(
   }
   mcpDirect.sort((a, b) => a.name.localeCompare(b.name))
   active.push(...mcpDirect)
+  if (search) active.push(search)
   for (const name of discovered) {
     const tool = byName.get(name)
     if (tool) active.push(tool)

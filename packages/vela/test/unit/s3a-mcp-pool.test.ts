@@ -160,14 +160,26 @@ test('mcp() with shared McpPool keeps system prompt free of transient <mcp_serve
     responses: [
       (req) => {
         expect(req.system).not.toContain('<mcp_servers>')
+        expect(req.tools).toContain('tool_search')
         return fauxToolCall('tool_search', { query: 'ping' })
       },
       (req) => {
         expect(req.system).not.toContain('<mcp_servers>')
+        expect(req.tools).toContain('mcp__docs__ping')
         return fauxText('ok')
       },
     ],
   })
+  await t.run('/mcp')
+  const deadline = Date.now() + 2000
+  while (
+    !(await t.runtime.sessions.inspect(t.sessionId)).activeTools.includes(
+      'tool_search',
+    )
+  ) {
+    if (Date.now() > deadline) throw Error('Deferred ping did not register')
+    await Bun.sleep(5)
+  }
   await t.run('hi')
   expect(t.lastAssistantText()).toBe('ok')
   await t.cleanup()

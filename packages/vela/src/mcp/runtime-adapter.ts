@@ -100,10 +100,10 @@ export function createRuntimeMcpAdapter(
       const preservedDiscovered = new Set(discoveredTools)
       const syncTools = (connection: McpConnection) => {
         const { name: server, config } = connection.entry
+        // A list refresh may reorder definitions. Keep the session's discovery order across servers.
+        for (const name of registry.discoveredTools)
+          preservedDiscovered.add(name)
         for (const toolName of registered.get(server) ?? []) {
-          if (registry.discoveredTools.has(toolName)) {
-            preservedDiscovered.add(toolName)
-          }
           registry.unregister(toolName)
           owners.delete(toolName)
         }
@@ -133,9 +133,6 @@ export function createRuntimeMcpAdapter(
                 caller: connection,
               }),
             )
-            if (preservedDiscovered.has(name)) {
-              registry.discoveredTools.add(name)
-            }
             names.push(name)
             owners.set(name, owner)
           } catch (error) {
@@ -145,6 +142,11 @@ export function createRuntimeMcpAdapter(
           }
         }
         registered.set(server, names)
+        registry.discoveredTools = new Set(
+          [...preservedDiscovered].filter(
+            (name) => registry.get(name)?.exposure === 'deferred',
+          ),
+        )
       }
 
       const lease = pool.acquire({

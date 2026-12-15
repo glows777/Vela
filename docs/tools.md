@@ -21,7 +21,7 @@ The annotations are the tool's `annotations` hints (`readOnlyHint`, `destructive
 
 Each core tool also contributes its own line and rules to the system prompt: `promptSnippet` supplies the `- name: what it does` line in `<tools>`, and `promptGuidelines` supplies rules in `<rules>` (for example "Read a file before you change it." from `edit`). The builder reads the session's active tools, so a tool the session does not have — `grep` until `+grep` enables it, or `bash` after `-bash` — contributes neither. Extensions set the same two fields. See [The system prompt](settings.md#the-system-prompt).
 
-The core tools are `read`, `bash`, `edit` and `write`. See [session defaults](built-in-extensions.md) for Project, Hub and channel tools. `tool_search` is declared when the session has eligible deferred tools, including a configured deferred MCP namespace whose tools are still connecting. Loading those tools preserves the `tool_search` declaration and system prompt. `ls`, `grep` and `find` stay off until enabled with `-e builtin:search`, an individual selection such as `--tools +grep` or the [`tools`](settings.md#tools) setting. pi keeps `ls`, `grep` and `find` off in the same way.
+The core tools are `read`, `bash`, `edit` and `write`. See [session defaults](built-in-extensions.md) for Project, Hub and channel tools. `tool_search` appears only when the session has at least one eligible deferred tool. A server that is still connecting contributes no tools. Loading eligible tools preserves the `tool_search` declaration and system prompt. `ls`, `grep` and `find` stay off until enabled with `-e builtin:search`, an individual selection such as `--tools +grep` or the [`tools`](settings.md#tools) setting. pi keeps `ls`, `grep` and `find` off in the same way.
 
 Relative paths resolve against the session's working directory (`project.cwd` in `createRuntime()` or `runtime.sessions.configure(id, { cwd })`, defaulting to `<agentDir>`). Paths outside it are not blocked.
 
@@ -177,14 +177,14 @@ A tool definition's `exposure` decides where the tool shows up. The values and t
 
 | `exposure` | Sent to the model | Found by `tool_search` |
 |---|---|---|
-| `direct` (default) | yes | yes |
-| `model-only` | yes | yes |
+| `direct` (default) | yes | no |
+| `model-only` | yes | no |
 | `deferred` | after `tool_search` loads it | yes |
 | `hidden` | no | no |
 
 A `hidden` tool stays registered but unused, for example while it is turned off.
 
-A deferred tool is not sent to the model as a tool. Instead, its `<deferred_tools>` section names it, with the tool's `searchHint` if it has one, and tells the model to call `tool_search` to load it. The section is left out when nothing is deferred or when `tool_search` itself is off, since the model could not load them anyway. Like pi, tools with a `namespace` (`{ name, description?, instructions? }`, for example the tools of one MCP server) are not listed one by one: the namespace gets one line with its tool count and description.
+Vela lists deferred extension tools in `<deferred_tools>` with their `searchHint` or a single summary per `namespace`. It sends the full schema after the model loads the tool. [MCP server hints](mcp.md#tool-exposure) travel in the current request's messages so connections can change without rewriting the system prompt. Excluding `tool_search` also hides the hints.
 
 `tool_search` takes these parameters (same as pi):
 
@@ -193,7 +193,7 @@ A deferred tool is not sent to the model as a tool. Instead, its `<deferred_tool
 | `query` | string | Keywords describing the tools needed, or exact tool names separated by commas |
 | `limit` | number | Most tools to load (default 8) |
 
-A query of exact tool names loads those tools. Any other query ranks the deferred tools that are not loaded yet with BM25 over their names, descriptions, parameter names and descriptions, and namespace, and loads the best `limit` matches. The result lists the loaded tools with the first line of each description, followed by the `instructions` of each namespace involved (for MCP tools, the server instructions), once per namespace. Loaded tools are declared to the model from its next call and stay loaded for the rest of the session. Loading is per session.
+A query of exact tool names loads those tools. Any other query ranks eligible deferred tools, including previously loaded tools, with BM25 over their names, descriptions, parameter names and descriptions, and namespace, and loads the best `limit` matches. The result lists the loaded tools with the first line of each description, followed by the `instructions` of each namespace involved (for MCP tools, the server instructions), once per namespace. Loaded tools appear on the next call in discovery order and stay available to that session while eligible.
 
 All core tools are direct. Deferred exposure is for extensions that register many tools, so their schemas do not fill the context until needed. See [Extensions](extensions.md).
 

@@ -15,7 +15,11 @@ export interface PromptModelInfo {
 // Discovery appends tool schemas to requests. Its snippets and guidelines arrive in the
 // tool_search result, so loading a tool does not rewrite the system prompt.
 function promptTools(ctx: PromptContext) {
-  return (ctx.activeTools ?? []).filter((tool) => tool.exposure !== 'deferred')
+  return (ctx.activeTools ?? []).filter(
+    (tool) =>
+      tool.exposure !== 'deferred' &&
+      (tool.name !== 'tool_search' || ctx.deferredToolSummary),
+  )
 }
 
 function defaultPreamble(ctx: PromptContext): string {

@@ -265,11 +265,14 @@ export class VelaDriver {
         this.emit({ type: 'turn_start', turn })
 
         const requestReasoning = currentReasoning()
-        const resolvedTools = await resolveProviderTools(
-          options.model,
-          registry.toProviderTools(),
-          { reasoning: requestReasoning },
-        )
+        // Snapshot availability with the schemas, before async provider resolution.
+        const tools = registry.toProviderTools()
+        const hints = tools.some((tool) => tool.name === 'tool_search')
+          ? registry.getDeferredNamespaceHints()
+          : ''
+        const resolvedTools = await resolveProviderTools(options.model, tools, {
+          reasoning: requestReasoning,
+        })
         const request = createRequestSnapshot(
           options.model,
           currentSystem(),
@@ -287,13 +290,21 @@ export class VelaDriver {
           const transformed = options.transformContext
             ? await options.transformContext(options.messages, producerForStep)
             : options.messages
-          if (options.transformContext) {
+          // Keep live hints at a fixed position in the request prefix, outside saved history.
+          const projected = hints ? transformed.slice() : transformed
+          if (hints) {
+            projected.unshift({
+              role: 'user',
+              content: `<deferred_tools>\nUse tool_search to load tools from these MCP servers.\n${hints}\n</deferred_tools>`,
+            })
+          }
+          if (options.transformContext || hints) {
             tracker.setContextDelta(
-              estimateMessagesTokens(transformed) -
+              estimateMessagesTokens(projected) -
                 estimateMessagesTokens(options.messages),
             )
           }
-          return transformed
+          return projected
         }
         let requestMessages = await refreshMessages(stepProducer)
         if (await options.prepareContext?.(request, turn > 1))

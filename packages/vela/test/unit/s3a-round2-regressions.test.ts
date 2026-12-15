@@ -247,6 +247,14 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
     id: 's-res',
     location: { environment: 'local', cwd: dir.path },
   })
+  await v1.sessions.runCommand('s-res', '/mcp')
+  const deadline = Date.now() + 2000
+  while (
+    !(await v1.sessions.inspect('s-res')).activeTools.includes('tool_search')
+  ) {
+    if (Date.now() > deadline) throw Error('Deferred ping did not register')
+    await Bun.sleep(5)
+  }
   await v1.prompt('s-res', { text: 'load it' })
   await v1.waitForIdle('s-res')
   await v1.dispose()
@@ -270,6 +278,7 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
   await v2.prompt('s-res', { text: 'after resume' })
   const promptTask = v2.waitForIdle('s-res')
   for (let i = 0; i < 50 && !releaseConnect; i++) await Bun.sleep(5)
+  expect(m2.calls).toHaveLength(0)
   releaseConnect()
   await promptTask
   expect(m2.calls[0]!.tools).toContain('mcp__sample__ping')
