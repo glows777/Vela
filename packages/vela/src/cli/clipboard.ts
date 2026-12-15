@@ -67,21 +67,23 @@ export function clipboardFilesText(
 }
 
 /**
- * Copies a clipboard image into a private temporary file inside `dir` and returns the editor text:
- * its path, spaced the way pasted images have always been (a space before it when the text does
- * not already end with one, and one after it to keep typing separate). Throws for a format Vela
+ * Keep the private file path separate from the surrounding editor whitespace.
+ * Throws for a format Vela
  * cannot identify; the TUI removes `dir` when it exits.
  */
 export function clipboardImageText(
   bytes: Uint8Array,
   dir: string,
   before = '',
-): string {
+): { path: string; text: string } {
   const mimeType = imageMimeType(Buffer.from(bytes))
   if (!mimeType) throw new Error('Unsupported clipboard image format')
   const file = join(dir, `${randomUUID()}.${mimeType.slice('image/'.length)}`)
   writeFileSync(file, bytes, { mode: 0o600 })
-  return `${before && !/\s$/.test(before) ? ' ' : ''}${file} `
+  return {
+    path: file,
+    text: `${before && !/\s$/.test(before) ? ' ' : ''}${file} `,
+  }
 }
 
 /** Terminals cap OSC 52 payloads; pi uses the same limit. */

@@ -1,4 +1,3 @@
-import { rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -32,6 +31,7 @@ import {
   renderSessionBranchHistory,
 } from './tui/event-bridge.ts'
 import { Footer } from './tui/footer.ts'
+import { DraftImages } from './tui/images.ts'
 import { inputDialog, selectDialog } from './tui/input-dialogs.ts'
 import { wireInteractiveKeys } from './tui/keybindings.ts'
 import { larkSetup } from './tui/lark-setup.ts'
@@ -68,10 +68,7 @@ export type { InteractiveOptions } from './tui/types.ts'
 const BUSY =
   'A task is running; press Esc to interrupt or wait for it to finish'
 
-/**
- * Interactive mode (TUI, like pi's interactive mode): pi-tui provides components and rendering.
- * Layout: the transcript (banner, chat log, queued messages, status line) over the editor and footer.
- */
+/** Interactive mode uses pi-tui's scrolling transcript over the editor dock. */
 export async function runInteractive(
   options: InteractiveOptions,
 ): Promise<void> {
@@ -111,7 +108,11 @@ export class InteractiveMode {
 
   private readonly banner = new Container()
   private readonly transcript = new Container()
-  private readonly log = new ChatLog(() => this.tui.requestRender())
+  private readonly log = new ChatLog(
+    () => this.tui.requestRender(),
+    () => this.tui.terminal.rows,
+  )
+  private readonly draft: DraftImages
   private readonly pendingBash = new Container()
   private readonly pending = new Container()
   private readonly status = new Container()
@@ -131,7 +132,6 @@ export class InteractiveMode {
   private restoreLogs?: () => void
   private readonly cleanups: (() => void)[] = []
   private shuttingDown = false
-  private clipboardDir?: string
   private resolveExit!: () => void
   readonly exited = new Promise<void>((resolve) => {
     this.resolveExit = resolve
@@ -179,6 +179,8 @@ export class InteractiveMode {
       this.status,
     ])
       this.transcript.addChild(child)
+    this.draft = new DraftImages(this.log.images, this.editor)
+    this.editorArea.addChild(this.draft)
     this.editorArea.addChild(this.editor)
     this.setupKeys()
   }
@@ -447,6 +449,7 @@ export class InteractiveMode {
   }
 
   private resetChat(): void {
+    this.draft.reconcile('')
     this.log.clear()
     this.pendingBash.clear()
     this.statusLine.stop()
@@ -530,6 +533,7 @@ export class InteractiveMode {
         },
         submissionPaused: () => this.connection.offline,
         editor: this.editor,
+        draft: this.draft,
         log: this.log,
         options: this.options,
         getSession: () => this.session,
@@ -539,10 +543,6 @@ export class InteractiveMode {
         sessionSignal: () => this.sessionDialogAbort.signal,
         treeHost: () => this.treeHost(),
         isShuttingDown: () => this.shuttingDown,
-        getClipboardDir: () => this.clipboardDir,
-        setClipboardDir: (dir) => {
-          this.clipboardDir = dir
-        },
         getLastCtrlC: () => this.lastCtrlC,
         setLastCtrlC: (ts) => {
           this.lastCtrlC = ts
@@ -711,6 +711,7 @@ export class InteractiveMode {
       new Promise<T>((resolve) => {
         const { component, focus } = build((value) => {
           this.editorArea.clear()
+          this.editorArea.addChild(this.draft)
           this.editorArea.addChild(this.editor)
           this.tui.setFocus(this.editor)
           this.tui.requestRender()
@@ -765,6 +766,7 @@ export class InteractiveMode {
 
   private restoreTerminal(): void {
     this.programStatus.stop()
+    this.log.images.stop()
     try {
       this.tui.stop()
     } catch {}
@@ -783,9 +785,7 @@ export class InteractiveMode {
       this.session?.dispose()
       await this.options.onExit(this.runtime)
     } finally {
-      if (this.clipboardDir)
-        rmSync(this.clipboardDir, { recursive: true, force: true })
-      this.clipboardDir = undefined
+      this.draft.dispose()
       if (options.fromSignal) this.restoreTerminal()
       for (const cleanup of this.cleanups.splice(0)) cleanup()
       this.resolveExit()

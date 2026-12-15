@@ -76,6 +76,45 @@ test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @g
   }
 }, 15_000)
 
+test('the unpacked Forge CLI decodes JPEG in its own worker with only adjacent Photon WASM', async () => {
+  const out = tempDir('vela cli images-')
+  // Resolve the real Forge plugins. A tsc build alone cannot catch worker URL
+  // transforms or missing modules outside app.asar.unpacked.
+  const script = `
+    import { once } from 'node:events'
+    import { copyFileSync, readFileSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { Worker } from 'node:worker_threads'
+    import { build } from 'vite'
+    import Generator from './node_modules/@electron-forge/plugin-vite/dist/ViteConfig.js'
+    import forge from './forge.config.cjs'
+    const out = process.argv[1]
+    const config = forge.plugins[0].config
+    const entry = config.build.find(item => item.config === 'vite.cli.config.mjs')
+    const cfg = await new Generator(config, process.cwd(), true).resolveConfig(entry, 'main')
+    const outDir = join(out, 'build')
+    await build({...cfg, configFile:false, logLevel:'error', build:{...cfg.build,outDir}})
+    const cli = join(out, 'cli.mjs')
+    copyFileSync(join(outDir,'cli.mjs'),cli)
+    const wasm = new URL('./photon_rs_bg.wasm', import.meta.resolve('@silvia-odwyer/photon-node'))
+    copyFileSync(wasm, join(out,'photon_rs_bg.wasm'))
+    const worker = new Worker(cli,{workerData:'vela-image-preview',execArgv:[]})
+    try {
+      const reply = once(worker,'message',{signal:AbortSignal.timeout(5000)})
+      worker.postMessage({data:readFileSync('../../test/fixtures/images/quadrants.jpg','base64')})
+      const [data] = await reply
+      const png = Buffer.from(data,'base64')
+      console.log(png.subarray(0,8).toString('hex'),png.readUInt32BE(16),png.readUInt32BE(20))
+    } finally {
+      await worker.terminate()
+    }
+  `
+  const result = await $`node --input-type=module -e ${script} ${out}`
+    .cwd(resolve(import.meta.dir, '..'))
+    .text()
+  expect(result).toContain('89504e470d0a1a0a 60 40')
+}, 20_000)
+
 test('stopDesktopTarget stops waiting_human sessions and toDesktopSession carries waitingRunId', async () => {
   const cwd = tempDir('vela-desktop-stop-wait-')
   const rt = createRuntime({

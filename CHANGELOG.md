@@ -7,6 +7,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
+- Preview pasted screenshots above the CLI editor on Kitty-compatible terminals. View attached images and expand tool results to see images in live and resumed conversations. Pasted paths still send as text. [#862](https://github.com/glows777/Vela/issues/862)
 
 ### Changed
 

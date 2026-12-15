@@ -1,8 +1,17 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { once } from 'node:events'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { stripTerminalSequences } from '@earendil-works/pi-tui'
+import { Worker } from 'node:worker_threads'
+import {
+  getCapabilities,
+  setCapabilities,
+  stripTerminalSequences,
+} from '@earendil-works/pi-tui'
 import { createRuntime } from '@glows777/vela'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { PhotonImage } from '@silvia-odwyer/photon-node'
 import z from 'zod'
 import todo from '../../examples/extensions/todo-command.ts'
 import type { CliSessionClient } from '../../packages/vela/src/cli/runtime-client.ts'
@@ -10,6 +19,7 @@ import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import type { ProviderDefinition } from '../../packages/vela/src/driver/index.ts'
 import { entriesToMessages } from '../../packages/vela/src/driver/session/entries.ts'
 import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
+import { mcp } from '../../packages/vela/src/mcp/index.ts'
 import {
   createFauxModel,
   fauxHang,
@@ -154,9 +164,415 @@ test('a clipboard image read that finishes after shutdown does not write to the 
   await Promise.resolve()
   await Promise.resolve()
 
-  expect(Reflect.get(tui.mode, 'clipboardDir')).toBeUndefined()
+  expect(Reflect.get(Reflect.get(tui.mode, 'draft'), 'dir')).toBeUndefined()
   expect(tui.screen()).not.toContain('Clipboard paste failed')
 })
+
+type ImageTui = Awaited<ReturnType<typeof startTui>>
+const graphics = (tui: ImageTui) =>
+  tui.mode.tui.getScreenLines().filter((line) => line.includes('\x1b_G'))
+const jpeg = () =>
+  readFileSync(new URL('../fixtures/images/quadrants.jpg', import.meta.url))
+
+function imageTest(
+  name: string,
+  run: () => Promise<void>,
+  protocol: 'kitty' | 'iterm2' | null = 'kitty',
+) {
+  test(name, async () => {
+    const saved = getCapabilities()
+    setCapabilities({ ...saved, images: protocol })
+    try {
+      await run()
+    } finally {
+      await stopTuis()
+      setCapabilities(saved)
+    }
+  })
+}
+
+function pngPixels(line: string) {
+  const data = line
+    .split('\x1b_G')
+    .slice(1)
+    .map((chunk) => chunk.split(';')[1]!.split('\x1b')[0])
+    .join('')
+  const bytes = Buffer.from(data, 'base64')
+  expect(bytes.subarray(1, 4).toString()).toBe('PNG')
+  const decoded = PhotonImage.new_from_byteslice(bytes)
+  try {
+    return { width: decoded.get_width(), pixels: decoded.get_raw_pixels() }
+  } finally {
+    decoded.free()
+  }
+}
+
+imageTest(
+  'Kitty draft follows owned paths in editor order and sends only text',
+  async () => {
+    const t = createTestVela({ responses: [fauxText('path received')] })
+    const inputs = [blueImage(), jpeg()]
+    const tui = await startTui(t, {
+      readClipboardImage: async () => inputs.shift(),
+    })
+    await tui.started
+    const editor = Reflect.get(tui.mode, 'editor')
+    tui.terminal.type('describe')
+    tui.terminal.press(pasteImageKey)
+    await tui.until(() => editor.getText().includes('vela-clipboard-'))
+    const first = editor.getText().slice('describe '.length).trim()
+    tui.terminal.press(pasteImageKey)
+    await tui.until(() => editor.getText().includes('.jpeg'))
+    const second = editor.getText().slice(`describe ${first} `.length).trim()
+    tui.mode.tui.renderNow(true)
+    const check = async (index: number) => {
+      await tui.viewportUntil(() => graphics(tui).length === 1)
+      const { width, pixels } = pngPixels(graphics(tui)[0]!)
+      expect(width).toBe(128)
+      const start = (width * 32 + index * 64 + 32) * 4
+      expect([...pixels.slice(start, start + 3)]).toEqual([36, 121, 201])
+    }
+    await check(0)
+    editor.setText(`${second} ${first}`)
+    tui.mode.tui.renderNow(true)
+    await check(1)
+    editor.setText(`${first}.bak ${second}`)
+    tui.mode.tui.renderNow(true)
+    await tui.viewportUntil(() => graphics(tui).length === 1)
+    expect(pngPixels(graphics(tui)[0]!).width).toBe(64)
+    editor.setText(`describe ${second}`)
+    tui.terminal.press(KEYS.enter)
+    await tui.viewportUntil('path received')
+    expect(graphics(tui)).toHaveLength(0)
+    expect(t.model.calls[0]!.lastUserText).toBe(`describe ${second}`)
+    expect(JSON.stringify(t.model.calls[0]!.prompt)).not.toContain('image/jpeg')
+    expect(readFileSync(second)).toEqual(jpeg())
+    await tui.mode.shutdown()
+    expect([first, second].some((path) => existsSync(path))).toBe(false)
+  },
+)
+
+imageTest(
+  'switch during a clipboard image read discards the old session insertion',
+  async () => {
+    const t = createTestVela()
+    const read = Promise.withResolvers<Uint8Array>()
+    let started = false
+    const tui = await startTui(t, {
+      readClipboardImage: () => {
+        started = true
+        return read.promise
+      },
+    })
+    await tui.started
+    tui.terminal.press(pasteImageKey)
+    await tui.until(() => started)
+    await tui.mode.submit('/new')
+    expect(tuiSession(tui).id).toBe('tui-new-1')
+    read.resolve(blueImage())
+    await read.promise
+    tui.mode.tui.renderNow(true)
+    expect(Reflect.get(tui.mode, 'editor').getText()).toBe('')
+    expect(Reflect.get(Reflect.get(tui.mode, 'draft'), 'dir')).toBeUndefined()
+    expect(graphics(tui)).toHaveLength(0)
+  },
+)
+
+imageTest(
+  'Kitty real read and MCP keep ordered pictures and one fold count live and on resume',
+  async () => {
+    const server = new McpServer({ name: 'pictures', version: '1' })
+    const png = blueImage().toString('base64')
+    server.registerTool(
+      'pair',
+      { description: 'two pictures', inputSchema: {} },
+      async () => ({
+        content: [
+          { type: 'text', text: 'caption A\x1b]52;c;hidden\x07' },
+          { type: 'image', mimeType: 'image/png', data: png },
+          { type: 'text', text: 'caption B' },
+          {
+            type: 'image',
+            mimeType: 'image/jpeg',
+            data: jpeg().toString('base64'),
+          },
+          { type: 'text', text: 'caption C' },
+        ],
+      }),
+    )
+    const [client, side] = InMemoryTransport.createLinkedPair()
+    await server.connect(side)
+    const t = createTestVela({
+      sessionId: 'tui',
+      extensions: [
+        mcp({
+          servers: { pictures: { command: 'unused', exposure: 'direct' } },
+          createTransport: async () => client,
+        }),
+      ],
+      responses: [
+        fauxToolCall('read', { path: 'blue.png' }),
+        fauxToolCall('mcp__pictures__pair', {}),
+        fauxText('pictures ready'),
+      ],
+    })
+    writeFileSync(t.path('blue.png'), blueImage())
+    for (const resume of [false, true]) {
+      const tui = await startTui(t, { resume })
+      let writes = ''
+      tui.terminal.capture = (data) => {
+        writes += data
+      }
+      tui.terminal.resize(100, 160)
+      await tui.started
+      if (!resume) tui.submit('show pictures')
+      await tui.viewportUntil('pictures ready')
+      await waitTurnIdle(t, tui)
+      expect(tui.screen()).toContain(
+        'read 1 file, called 1 MCP tool · 3 images',
+      )
+      expect(graphics(tui)).toHaveLength(0)
+      clickRow(tui, screenRow(tui, '3 images'))
+      await tui.viewportUntil(() => graphics(tui).length === 3)
+      const ordered = tui.mode.tui
+        .getScreenLines()
+        .flatMap((line) =>
+          line.includes('\x1b_G')
+            ? ['image']
+            : (stripTerminalSequences(line).match(/caption [ABC]/g) ?? []),
+        )
+      expect(ordered).toEqual([
+        'image',
+        'caption A',
+        'image',
+        'caption B',
+        'image',
+        'caption C',
+      ])
+      expect(graphics(tui)[1]).toContain(png)
+      pngPixels(graphics(tui)[2]!)
+      expect(tui.screen()).not.toContain(png.slice(0, 32))
+      expect(writes).not.toContain('hidden')
+      const start = screenRow(tui, 'caption A') + 1
+      const end = screenRow(tui, 'caption C') + 1
+      tui.terminal.press(`\x1b[<0;1;${start}M`)
+      tui.terminal.press(`\x1b[<32;20;${end}M`)
+      tui.terminal.press(`\x1b[<0;20;${end}m`)
+      const copied = Buffer.from(
+        writes.split('\x1b]52;c;').at(-1)!.split('\x07')[0]!,
+        'base64',
+      ).toString()
+      expect(copied).toContain('caption B')
+      expect(copied).not.toContain(png.slice(0, 32))
+      tui.terminal.press('\x1b[102;6u')
+      tui.terminal.type(png.slice(0, 32))
+      await tui.viewportUntil('No matches')
+      tui.terminal.press(KEYS.escape)
+      tui.terminal.resize(36, 18)
+      await tui.viewportUntil((rows) => rows.length === 18)
+      tui.terminal.press(KEYS.pageUp)
+      await tui.viewportUntil(() => graphics(tui).length > 0)
+      for (const line of graphics(tui))
+        expect(Number(/c=(\d+)/.exec(line)?.[1])).toBeLessThanOrEqual(34)
+      tui.terminal.resize(100, 160)
+      await tui.viewportUntil(() => graphics(tui).length === 3)
+      writes = ''
+      clickRow(tui, screenRow(tui, '3 images'))
+      await tui.viewportUntil(() => !graphics(tui).length)
+      expect(writes).toContain('a=d,d=a')
+      tui.terminal.press(KEYS.ctrlO)
+      await tui.viewportUntil(() => graphics(tui).length === 3)
+      writes = ''
+      await tui.mode.shutdown()
+      expect(writes).toContain('a=d,d=A')
+      expect(writes).not.toContain(png)
+    }
+  },
+)
+
+for (const protocol of ['kitty', 'iterm2', null] as const) {
+  imageTest(
+    `image-only message, attachment and clipboard honor effective ${protocol} capabilities`,
+    async () => {
+      const t = createTestVela({
+        responses: [fauxText('image received'), fauxText('second received')],
+      })
+      const tui = await startTui(t, {
+        readClipboardImage: async () => blueImage(),
+      })
+      let writes = ''
+      tui.terminal.capture = (data) => {
+        writes += data
+      }
+      await tui.started
+      const effective = protocol === 'kitty' ? 'kitty' : null
+      expect(getCapabilities().images).toBe(effective)
+      const image = {
+        type: 'image' as const,
+        mimeType: 'image/png',
+        data: blueImage().toString('base64'),
+      }
+      await tui.mode.submit('', [image])
+      await tui.viewportUntil('image received')
+      await waitTurnIdle(t, tui)
+      await tui.mode.submit('with caption', [image])
+      await tui.viewportUntil('second received')
+      tui.terminal.resize(90, 110)
+      tui.terminal.press(pasteImageKey)
+      await tui.viewportUntil('vela-clipboard-')
+      if (effective) await tui.viewportUntil(() => graphics(tui).length === 3)
+      else {
+        expect(tui.screen().match(/\[image png /g)).toHaveLength(2)
+        expect(writes).not.toContain('\x1b]1337;File=')
+        expect(graphics(tui)).toHaveLength(0)
+      }
+      expect(tui.screen()).not.toContain(image.data)
+      tui.terminal.press(KEYS.ctrlC)
+      await tui.viewportUntil(
+        (rows) => !rows.join('').includes('vela-clipboard-'),
+      )
+      expect(graphics(tui)).toHaveLength(effective ? 2 : 0)
+      await tui.mode.shutdown()
+      expect(getCapabilities().images).toBe(protocol)
+    },
+    protocol,
+  )
+}
+
+for (const action of ['submit', 'switch', 'clear'] as const) {
+  imageTest(
+    `a delayed draft conversion cannot undo ${action} or decode overflow`,
+    async () => {
+      const t = createTestVela({
+        responses: action === 'submit' ? [fauxText('sent before decode')] : [],
+      })
+      const tui = await startTui(t, {
+        readClipboardImage: async () => blueImage(),
+      })
+      await tui.started
+      const editor = Reflect.get(tui.mode, 'editor')
+      const pending: { worker: Worker; tiles: Uint8Array[] }[] = []
+      const send = Worker.prototype.postMessage
+      const pause = spyOn(Worker.prototype, 'postMessage').mockImplementation(
+        function (this: Worker, job) {
+          pending.push({ worker: this, tiles: job.tiles })
+        },
+      )
+      try {
+        tui.terminal.resize(14, 100)
+        for (let i = 1; i <= 3; i++) {
+          tui.terminal.press(pasteImageKey)
+          await tui.until(
+            () => editor.getText().split('vela-clipboard-').length === i + 1,
+          )
+        }
+        const text = editor.getText().trim()
+        tui.mode.tui.renderNow(true)
+        expect(pending.length).toBe(1)
+        const release = async () => {
+          const { worker, tiles } = pending.shift()!
+          const reply = once(worker, 'message')
+          send.call(worker, { tiles })
+          await reply
+        }
+        if (pending[0]!.tiles.length === 1) await release()
+        expect(pending[0]!.tiles.length).toBe(2)
+        if (action === 'switch') {
+          await tui.mode.submit('/new')
+          expect(tuiSession(tui).id).toBe('tui-new-1')
+        } else if (action === 'clear') tui.terminal.press(KEYS.ctrlC)
+        else {
+          tui.terminal.press(KEYS.enter)
+          await waitTurnIdle(t, tui)
+          expect(t.model.calls[0]!.lastUserText).toBe(text)
+        }
+        await release()
+        tui.mode.tui.renderNow(true)
+        expect(graphics(tui)).toHaveLength(0)
+        expect(pending).toHaveLength(0)
+      } finally {
+        pause.mockRestore()
+      }
+    },
+  )
+}
+
+imageTest(
+  'resumed inline files, malformed images and custom items stay ordered without leaking bytes',
+  async () => {
+    const t = createTestVela({ sessionId: 'tui' })
+    const data = blueImage().toString('base64')
+    const corrupt = blueImage().subarray(0, 35).toString('base64')
+    await seedSessionStore(t, 'tui', (store) => {
+      store.appendMessage({
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_call',
+            toolCallId: 'result',
+            toolName: 'read',
+            input: { path: 'x' },
+          },
+        ],
+      })
+      store.appendMessage({
+        role: 'tool',
+        content: [
+          {
+            type: 'tool_result',
+            toolCallId: 'result',
+            toolName: 'read',
+            output: {
+              type: 'content',
+              isError: true,
+              value: [
+                {
+                  type: 'file',
+                  mediaType: 'image/png',
+                  data: { type: 'data', data },
+                },
+                { type: 'custom', providerOptions: {} },
+                { type: 'image', mimeType: 'image/png', data: corrupt },
+                {
+                  type: 'file',
+                  mediaType: 'image/png',
+                  data: { type: 'url', url: 'https://example.invalid/no.png' },
+                },
+                { type: 'text', text: 'after invalid' },
+                {
+                  type: 'image',
+                  mimeType: 'image/webp',
+                  data: readFileSync(
+                    new URL(
+                      '../fixtures/images/quadrants.webp',
+                      import.meta.url,
+                    ),
+                  ).toString('base64'),
+                },
+              ],
+            },
+          },
+        ],
+      })
+      store.appendMessage({
+        role: 'assistant',
+        content: '![no fetch](https://example.invalid/no.png)',
+      })
+    })
+    const tui = await startTui(t, { resume: true })
+    tui.terminal.resize(100, 120)
+    await tui.started
+    await tui.viewportUntil('3 images')
+    expect(graphics(tui)).toHaveLength(0)
+    tui.terminal.press(KEYS.ctrlO)
+    await tui.viewportUntil(() => graphics(tui).length === 2)
+    expect(tui.screen()).toContain('[image png 35B]')
+    expect(tui.screen()).toContain('after invalid')
+    expect(tui.screen()).not.toContain(corrupt)
+    expect(tui.screen()).not.toContain(data)
+    pngPixels(graphics(tui)[1]!)
+  },
+)
 
 for (const shape of ['native', 'mixed'] as const) {
   test(`resumed ${shape} tool image content never renders base64, including expanded output`, async () => {
@@ -310,6 +726,13 @@ for (const phase of ['live', 'resumed'] as const) {
         caption: 'Image property is domain metadata',
       },
     ]
+    const payload = blueImage().toString('base64')
+    const attachment = {
+      type: 'image',
+      mimeType: 'image/png',
+      data: payload,
+      caption: 'Embedded attachment metadata',
+    }
     function catalog(
       vela: import('../../packages/vela/src/driver/extensions/types.ts').ExtensionAPI,
     ) {
@@ -317,7 +740,7 @@ for (const phase of ['live', 'resumed'] as const) {
         name: 'inspect',
         description: 'Return catalog metadata',
         inputSchema: z.object({}),
-        execute: async () => ({ records }),
+        execute: async () => ({ records, attachment }),
       })
     }
     const t = createTestVela({
@@ -348,7 +771,7 @@ for (const phase of ['live', 'resumed'] as const) {
               type: 'tool_result',
               toolCallId: 'catalog',
               toolName: 'catalog_inspect',
-              output: { type: 'json', value: { records } },
+              output: { type: 'json', value: { records, attachment } },
             },
           ],
         })
@@ -368,7 +791,10 @@ for (const phase of ['live', 'resumed'] as const) {
     for (const record of records) expect(screen).toContain(record.caption)
     expect(screen).toContain('https://example.test/catalog/blue')
     expect(screen).toContain('catalog-record-42')
-    expect(screen).not.toContain('[image')
+    expect(screen).toContain(attachment.caption)
+    expect(screen).not.toContain(payload.slice(0, 32))
+    expect(screen.match(/\[image/g)).toHaveLength(1)
+    expect(screen).not.toContain('· 1 image')
   })
 }
 

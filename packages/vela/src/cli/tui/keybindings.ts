@@ -1,6 +1,3 @@
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import {
   isKeyRelease,
   isKeyRepeat,
@@ -11,7 +8,6 @@ import type { ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import {
   clipboardFilesText,
-  clipboardImageText,
   readClipboardFilePaths,
   readClipboardImage,
   readClipboardText,
@@ -21,6 +17,7 @@ import { backgroundRunning } from './background.ts'
 import type { ChatLog } from './chat-log.ts'
 import { errorMessage } from './components.ts'
 import type { VelaEditor } from './editor.ts'
+import type { DraftImages } from './images.ts'
 import { saveHideThinkingBlock } from './preferences.ts'
 import { treeCommand } from './session-tree.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
@@ -29,6 +26,7 @@ export interface InteractiveKeyHost {
   readonly runtime: VelaRuntime
   submissionPaused?(): boolean
   readonly editor: VelaEditor
+  readonly draft: DraftImages
   readonly log: ChatLog
   readonly options: InteractiveOptions
   getSession(): CliSessionClient | undefined
@@ -38,8 +36,6 @@ export interface InteractiveKeyHost {
   sessionSignal(): AbortSignal
   treeHost(): Parameters<typeof treeCommand>[0]
   isShuttingDown(): boolean
-  getClipboardDir(): string | undefined
-  setClipboardDir(dir: string): void
   getLastCtrlC(): number
   setLastCtrlC(ts: number): void
   addNotice(text: string, level?: LogLevel | 'dim', raw?: boolean): void
@@ -70,6 +66,7 @@ export function wireInteractiveKeys(
   let bashMode = false
   let editing = false
   editor.onChange = (text) => {
+    host.draft.reconcile(text)
     const session = host.getSession()
     if (!editing && text && session)
       session.draftQuestion = {
@@ -242,37 +239,35 @@ function wireIdleEscape(host: InteractiveKeyHost) {
 async function pasteClipboardIntoEditor(
   host: InteractiveKeyHost,
 ): Promise<void> {
-  if (host.isShuttingDown()) return
+  const session = host.getSession()
+  const stale = () => host.isShuttingDown() || host.getSession() !== session
+  if (stale()) return
   try {
     const files = await (
       host.options.readClipboardFilePaths ?? readClipboardFilePaths
     )()
+    if (stale()) return
     const bytes = files?.length
       ? undefined
       : await (host.options.readClipboardImage ?? readClipboardImage)()
-    if (host.isShuttingDown()) return
+    if (stale()) return
     const { line, col } = host.editor.getCursor()
     const current = host.editor.getLines()[line] ?? ''
     const before = current.slice(0, col)
-    let dir = host.getClipboardDir()
-    if (!dir && bytes?.length) {
-      dir = mkdtempSync(join(tmpdir(), 'vela-clipboard-'))
-      host.setClipboardDir(dir)
-    }
     const pasted = files?.length
       ? clipboardFilesText(files, {
           bash: host.editor.getText().trimStart().startsWith('!'),
           before,
           after: current.slice(col),
         })
-      : bytes?.length && dir
-        ? clipboardImageText(bytes, dir, before)
+      : bytes?.length
+        ? host.draft.paste(bytes, before)
         : await (host.options.readClipboardText ?? readClipboardText)()
-    if (!pasted) return
+    if (!pasted || stale()) return
     host.editor.insertTextAtCursor(pasted)
     host.requestRender()
   } catch (error) {
-    if (host.isShuttingDown()) return
+    if (stale()) return
     host.addNotice(`Clipboard paste failed: ${errorMessage(error)}`, 'warning')
   }
 }

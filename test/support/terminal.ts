@@ -24,14 +24,24 @@ class FakeTerminal implements Terminal {
   rows = 40
   kittyProtocolActive = false
 
-  start(onInput: (data: string) => void): void {
+  private onResize?: () => void
+  capture?: (data: string) => void
+  start(onInput: (data: string) => void, onResize: () => void): void {
     this.onInput = onInput
+    this.onResize = onResize
+  }
+  resize(columns: number, rows: number) {
+    this.columns = columns
+    this.rows = rows
+    this.onResize?.()
   }
   stop(): void {
     this.onInput = undefined
   }
   async drainInput(): Promise<void> {}
-  write(): void {}
+  write(data: string): void {
+    this.capture?.(data)
+  }
   moveBy(): void {}
   hideCursor(): void {}
   showCursor(): void {}
