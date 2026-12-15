@@ -6047,6 +6047,7 @@ async function packaged(appPath: string) {
     const licenses = await readdir(resources)
     assert(
       licenses.includes('Barlow-LICENSE.txt') &&
+        licenses.includes('Geist-LICENSE.txt') &&
         licenses.includes('JapaneseFonts-LICENSE.txt') &&
         licenses.includes('LICENSE.md'),
     )

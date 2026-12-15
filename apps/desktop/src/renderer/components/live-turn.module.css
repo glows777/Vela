@@ -19,8 +19,8 @@
 .text {
   margin: 0;
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
-  line-height: 1.55;
+  font-size: var(--vela-chat-text-size);
+  line-height: var(--vela-leading-body);
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;

@@ -96,6 +96,7 @@ test('preferences persist windowBounds alongside theme/stopDaemonOnQuit and igno
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: false,
     theme: 'dark',
+    chatTextSize: 'default',
     windowBounds: { x: 100, y: 81, width: 1260, height: 811 },
   })
 
@@ -104,6 +105,7 @@ test('preferences persist windowBounds alongside theme/stopDaemonOnQuit and igno
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: true,
     theme: 'dark',
+    chatTextSize: 'default',
     windowBounds: { x: 100, y: 81, width: 1260, height: 811 },
   })
 
@@ -119,5 +121,6 @@ test('preferences persist windowBounds alongside theme/stopDaemonOnQuit and igno
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: true,
     theme: 'light',
+    chatTextSize: 'default',
   })
 })

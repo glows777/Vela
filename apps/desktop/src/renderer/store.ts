@@ -42,7 +42,7 @@ import {
   syncVisibleLarkState,
 } from './store-state.ts'
 import { createSubmitActions } from './store-submit.ts'
-import { applyTheme } from './theme.ts'
+import { applyChatTextSize, applyTheme } from './theme.ts'
 import { vela } from './vela.ts'
 
 export type { Snapshot }
@@ -65,7 +65,10 @@ export function onNavigateSession(
 }
 
 const publish = (change: Partial<Snapshot>) => {
-  if (change.settings) applyTheme(change.settings.theme)
+  if (change.settings) {
+    applyTheme(change.settings.theme)
+    applyChatTextSize(change.settings.chatTextSize)
+  }
   snapshot = { ...snapshot, ...change }
   for (const listener of listeners) listener()
 }

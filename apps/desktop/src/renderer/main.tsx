@@ -5,7 +5,7 @@ import styles from './app.module.css'
 import { App } from './app.tsx'
 import { Wordmark } from './frame/wordmark.tsx'
 import { UpdateProvider } from './settings/updates.tsx'
-import { applyStoredTheme, installSystemThemeSync } from './theme.ts'
+import { applyStoredAppearance, installSystemThemeSync } from './theme.ts'
 import { restoreDrafts } from './update-drafts.ts'
 import { vela } from './vela.ts'
 
@@ -13,7 +13,7 @@ import { vela } from './vela.ts'
 document.documentElement.dataset.platform = navigator.platform.startsWith('Mac')
   ? 'mac'
   : 'other'
-applyStoredTheme()
+applyStoredAppearance()
 installSystemThemeSync(vela?.onEvent)
 
 function HostError() {

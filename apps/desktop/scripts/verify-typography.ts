@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import type { Locator, Page } from 'playwright'
+
+async function measure(page: Page) {
+  await page
+    .locator('[data-role="assistant"]:not([data-streaming]) pre code')
+    .waitFor()
+  await page
+    .getByRole('button', { name: 'Edit & resend' })
+    .waitFor({ state: 'attached' })
+  return page.evaluate(async () => {
+    await document.fonts.ready
+    const style = (selector: string) =>
+      getComputedStyle(document.querySelector(selector)!)
+    const prose = style('[data-role="assistant"] p')
+    const actions = style('[data-role="user"][data-actions] > div')
+    return {
+      sizes: [
+        '[data-role="user"] p',
+        '[data-role="assistant"] p',
+        '[data-role="assistant"] th',
+        '[data-role="assistant"] td',
+        'textarea[aria-label="Message Vela"]',
+        '[data-role="assistant"] pre code',
+      ].map((selector) => style(selector).fontSize),
+      leading:
+        Number.parseFloat(prose.lineHeight) / Number.parseFloat(prose.fontSize),
+      families: [prose, style('[data-role="assistant"] pre code')].map((text) =>
+        text.fontFamily.split(',')[0]?.replaceAll('"', ''),
+      ),
+      chrome: [
+        style('[aria-label="Sidebar"]').width,
+        style('header').height,
+        style('[data-turn-header] span').fontSize,
+        actions.height,
+        actions.marginBlock,
+      ],
+    }
+  })
+}
+
+/** Check the first React paint independently of the subsequent settings read. */
+async function reloadAtXL(page: Page) {
+  const script = await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('#root > *')) return
+      observer.disconnect()
+      document.documentElement.dataset.firstSize = getComputedStyle(
+        document.documentElement,
+      )
+        .getPropertyValue('--vela-chat-text-size')
+        .trim()
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+  await page.reload()
+  await script.dispose()
+  await page.locator('#root > *').first().waitFor({ state: 'attached' })
+  assert.equal(
+    await page.locator('html').getAttribute('data-first-size'),
+    '16px',
+  )
+}
+
+/** Use the same saved conversation for every tier and leave the default in place. */
+export async function verifyTypography(page: Page, session: Locator) {
+  const size = page.getByRole('combobox', { name: 'Chat text size' })
+  const initial = await measure(page)
+  console.log('Initial chat typography', JSON.stringify(initial))
+  assert.deepEqual(initial.sizes, [...Array(5).fill('14px'), '13px'])
+  assert.deepEqual(initial.families, ['Geist', 'Geist Mono'])
+  assert.equal(initial.chrome.at(-1), '4px 12px')
+  const fonts = await page.evaluate(async () => {
+    for (const [family, weights] of [
+      ['Geist', [400, 500, 600, 700]],
+      ['Geist Mono', [400, 500, 600]],
+    ] as const) {
+      for (const weight of weights) {
+        const font = `${weight} 14px "${family}"`
+        const [face] = await document.fonts.load(font, 'main 42')
+        if (face?.status !== 'loaded') throw Error(`Missing local face ${font}`)
+      }
+    }
+    return performance
+      .getEntriesByType('resource')
+      .map((entry) => new URL(entry.name))
+      .filter(
+        (url) =>
+          url.pathname.includes('geist') &&
+          url.pathname.endsWith('.woff2') &&
+          url.origin === location.origin,
+      )
+      .map((url) => url.pathname)
+  })
+  console.log('Local fonts', fonts)
+  assert.equal(new Set(fonts).size, 2)
+  for (const [label, px] of [
+    ['Small', 13],
+    ['Large', 15],
+    ['XL', 16],
+    ['Default', 14],
+  ] as const) {
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: 'Settings', exact: true })
+      .click()
+    if (label === 'Small') assert.equal(await size.innerText(), 'Default')
+    await size.click()
+    await page.getByRole('option', { name: label, exact: true }).click()
+    assert.equal(
+      await page.evaluate(
+        async () => (await window.vela.settings()).chatTextSize,
+      ),
+      label.toLowerCase(),
+    )
+    if (label === 'XL') await reloadAtXL(page)
+    await session.click()
+    const { sizes, leading, chrome } = await measure(page)
+    assert.deepEqual(sizes, [...Array(5).fill(`${px}px`), `${px - 1}px`])
+    assert(Math.abs(leading - 1.6) < 0.001)
+    assert.deepEqual(chrome, initial.chrome)
+    if (process.env.VELA_DESKTOP_EVIDENCE)
+      await page.screenshot({
+        path: `${process.env.VELA_DESKTOP_EVIDENCE}/d2-chat-${label}.png`,
+        animations: 'disabled',
+      })
+  }
+}

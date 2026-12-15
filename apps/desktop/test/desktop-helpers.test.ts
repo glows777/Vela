@@ -37,41 +37,49 @@ afterEach(() => {
   }
 })
 
-test('preferences default stopDaemonOnQuit to false and theme to system, persist edits, and ignore invalid or corrupt values', () => {
+test('desktop preferences persist edits and ignore invalid or corrupt values', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-prefs-'))
   dirs.push(dir)
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: false,
     theme: 'system',
+    chatTextSize: 'default',
   })
 
-  const saved = savePreferences({ stopDaemonOnQuit: true, theme: 'dark' }, dir)
-  expect(saved).toEqual({ stopDaemonOnQuit: true, theme: 'dark' })
-  expect(loadPreferences(dir)).toEqual({
+  const saved = savePreferences(
+    { stopDaemonOnQuit: true, theme: 'dark', chatTextSize: 'xl' },
+    dir,
+  )
+  expect(saved).toEqual({
     stopDaemonOnQuit: true,
     theme: 'dark',
+    chatTextSize: 'xl',
   })
+  expect(loadPreferences(dir)).toEqual(saved)
 
   const hc = savePreferences({ theme: 'high-contrast' }, dir)
-  expect(hc).toEqual({ stopDaemonOnQuit: true, theme: 'high-contrast' })
-  expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: true,
-    theme: 'high-contrast',
-  })
+  expect(hc).toEqual({ ...saved, theme: 'high-contrast' })
+  expect(loadPreferences(dir)).toEqual(hc)
 
   writeFileSync(
     join(dir, 'desktop-preferences.json'),
-    JSON.stringify({ stopDaemonOnQuit: true, theme: 'sepia' }),
+    JSON.stringify({
+      stopDaemonOnQuit: true,
+      theme: 'sepia',
+      chatTextSize: '20px',
+    }),
   )
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: true,
     theme: 'system',
+    chatTextSize: 'default',
   })
 
   writeFileSync(join(dir, 'desktop-preferences.json'), '{not-json')
   expect(loadPreferences(dir)).toEqual({
     stopDaemonOnQuit: false,
     theme: 'system',
+    chatTextSize: 'default',
   })
 })
 

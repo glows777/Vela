@@ -24,8 +24,20 @@
   color: var(--vela-ink);
   background: var(--vela-white);
   font-synthesis: none;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
+}
+
+:root[data-chat-size="small"] {
+  --vela-chat-text-size: var(--vela-text-sm);
+}
+
+:root[data-chat-size="large"] {
+  --vela-chat-text-size: var(--vela-text-base);
+}
+
+:root[data-chat-size="xl"] {
+  --vela-chat-text-size: var(--vela-chat-text-xl);
 }
 
 :lang(zh) {

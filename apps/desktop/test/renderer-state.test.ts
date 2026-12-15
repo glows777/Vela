@@ -87,6 +87,7 @@ const initialSettings: SettingsState = {
   ],
   setup: { required: false },
   theme: 'system',
+  chatTextSize: 'default',
   folder: '/fixture',
   files: { config: '/fixture/config.json', auth: '/fixture/auth.json' },
   stopDaemonOnQuit: false,

@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import type { SettingsState, ThemePreference } from '../../shared/bridge.ts'
+import type {
+  ChatTextSize,
+  SettingsState,
+  ThemePreference,
+} from '../../shared/bridge.ts'
 import { savePreferences } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
@@ -14,11 +18,20 @@ const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
   { value: 'high-contrast', label: 'High contrast' },
 ]
 
+const CHAT_SIZE_OPTIONS: { value: ChatTextSize; label: string }[] = [
+  { value: 'small', label: 'Small' },
+  { value: 'default', label: 'Default' },
+  { value: 'large', label: 'Large' },
+  { value: 'xl', label: 'XL' },
+]
+
 /** General paths, appearance, and desktop lifecycle preferences. */
 export function General({ settings }: { settings: SettingsState }) {
   const [error, setError] = useState('')
   const updatePref = (
-    patch: Partial<Pick<SettingsState, 'theme' | 'stopDaemonOnQuit'>>,
+    patch: Partial<
+      Pick<SettingsState, 'theme' | 'chatTextSize' | 'stopDaemonOnQuit'>
+    >,
   ) => {
     setError('')
     void savePreferences(patch).catch((cause) =>
@@ -68,6 +81,20 @@ export function General({ settings }: { settings: SettingsState }) {
             hideDot
             className={styles.rowControl}
             onChange={(theme) => updatePref({ theme })}
+          />
+        </div>
+        <div className={styles.cardRow}>
+          <label className={styles.cardTitle} htmlFor="general-chat-size">
+            Chat text size
+          </label>
+          <Select
+            id="general-chat-size"
+            label="Chat text size"
+            value={settings.chatTextSize}
+            options={CHAT_SIZE_OPTIONS}
+            hideDot
+            className={styles.rowControl}
+            onChange={(chatTextSize) => updatePref({ chatTextSize })}
           />
         </div>
       </div>

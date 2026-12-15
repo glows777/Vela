@@ -44,7 +44,7 @@ A blank session in a pinned Git workspace offers a 28px `⎇ Worktree` toggle. F
 
 ## 4. Paper and Ink (2026-12-11): Vela on macOS
 
-The app reads as Vela first and as a Mac app second: the website's paper, evergreen ink, mint and vermilion, set with the macOS system font, native window material and native control sizes. This replaces the neutral "platform before brand" pass (PR #723), which lost the brand. The website's editorial type (Barlow Condensed headlines, red accent bars, wide-tracked uppercase labels, headlines ending in a period, the mincho seal) still stays on the website, with one exception: the sidebar wordmark. When `system.md` and this section differ, this section wins inside the app.
+The app reads as Vela first and as a Mac app second: the website's paper, evergreen ink, mint and vermilion, set with Geist, native CJK fallback, native window material and native control sizes. This replaces the neutral "platform before brand" pass (PR #723), which lost the brand. The website's editorial type (Barlow Condensed headlines, red accent bars, wide-tracked uppercase labels, headlines ending in a period, the mincho seal) still stays on the website, with one exception: the sidebar wordmark. When `system.md` and this section differ, this section wins inside the app.
 
 ### Colour roles
 
@@ -88,7 +88,9 @@ A new one-off routine starts about an hour ahead in the target project's time zo
 
 ### Type and shape
 
-- System font. Page and header titles `15–20px`/600 (`--vela-text-page-title` `20px`), dialog titles `15px`/600, section labels `12–13px`/600 in `muted`, conversation body `14px`. No uppercase tracking, no decorative bars.
+- Geist (400–700) leads the default, Chinese and Japanese sans stacks. Geist Mono (400–600) leads the monospace stack. Both are local Latin variable fonts from Fontsource 5.3.1 under SIL OFL 1.1. The system supplies Chinese and Japanese glyphs. Keep the Barlow Condensed wordmark and Shippori B1 seal. Use `auto` for both font smoothing properties.
+- Page and header titles `15–20px`/600 (`--vela-text-page-title` `20px`), dialog titles `15px`/600, section labels `12–13px`/600 in `muted`. No uppercase tracking, no decorative bars.
+- **Settings → General → Appearance → Chat text size** sets messages, tables and composer text to Small `13px`, Default `14px`, Large `15px` or XL `16px`. Prose uses `1.6` line height. Fenced code runs `1px` smaller. Apply the saved size before the conversation first paints. Keep navigation, settings, dialogs and message controls at their own sizes.
 - Things you press are round: push buttons and secondary buttons are capsules (secondary on `--vela-fill-quiet`), select triggers and engine pickers are pills, the composer is `18px`, dialogs `18px`, the `⌘K` palette `20px`, menus `12px`, cards `14px`.
 - Text fields are `30px`, `--vela-radius-md`, an inset hairline and a teal focus ring.
 - **Lists over boxes** where rows are alike (Recent sessions, Settings rows, tables, code blocks); **cards** only where each item asks for its own decision (Needs you, Thread cards, approval cards). No left accent stripes, no screentone shadows in the app.
