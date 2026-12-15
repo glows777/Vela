@@ -39,9 +39,11 @@ export class Refusal extends Error {
 export async function connect(
   options: NativeProbe,
   onEvent?: (frame: Frame) => void,
+  helper?: ReturnType<NativeProbe['spawn']>,
 ) {
   options.signal.throwIfAborted()
-  const { child, ended } = options.spawn(['app-server', '--listen', 'stdio://'])
+  const { child, ended } =
+    helper ?? options.spawn(['app-server', '--listen', 'stdio://'])
   const stream = new AbortController()
   const signal = AbortSignal.any([options.signal, ended, stream.signal])
   let next = 0
@@ -144,15 +146,15 @@ export async function connect(
     } while (cursor)
     return rows
   }
-  await request(
+  const { codexHome } = await request(
     'initialize',
     {
       clientInfo: { name: 'vela', version: '1' },
       capabilities: { experimentalApi: true },
     },
-    z.object({ userAgent: z.string() }),
+    z.object({ userAgent: z.string(), codexHome: z.string().optional() }),
   )
   send({ method: 'initialized' })
-  return { signal, request, pages, reply }
+  return { signal, request, pages, reply, codexHome }
 }
 export type Wire = Awaited<ReturnType<typeof connect>>

@@ -11,6 +11,8 @@ import { updateSessionColumn } from '../session/db-store.ts'
 import type { ForkOptions } from '../session/options.ts'
 import { newSessionId } from '../session/session-id.ts'
 import { mapPiEntry, resolveForkPoint } from './branch-metadata.ts'
+import { claudeMode } from './claude/index.ts'
+import { codexMode } from './codex/models.ts'
 import { nativeDecisions } from './decisions.ts'
 import {
   authenticationError,
@@ -149,7 +151,7 @@ export function createExternalAgentDriver(
   interface OpenOptions {
     skipModel?: boolean
     skipThinking?: boolean
-    skipMode?: boolean
+    mode?: string
   }
   const native = !!nativePeers[name]
   function peerOptions(
@@ -159,6 +161,7 @@ export function createExternalAgentDriver(
     ask: NativeOpen['ask'],
     revoke: NativeOpen['revoke'],
     branching = false,
+    candidate?: string,
   ): NativeOpen {
     const { session, launch, cwd, channel } = ctx
     const previous = session.externalSessionId
@@ -183,7 +186,10 @@ export function createExternalAgentDriver(
       branching,
       model: session.model,
       thinkingLevel: session.thinkingLevel,
-      mode: readExternalMode(engine.db, id) ?? null,
+      mode:
+        native && !branching
+          ? (candidate ?? readExternalMode(engine.db, id) ?? null)
+          : null,
     }
   }
   function open(
@@ -199,7 +205,15 @@ export function createExternalAgentDriver(
     }
     const lifetime = processScope(launch, ctx.cwd, revoke)
     const decisions = nativeDecisions(engine, lifetime.signal, () => entry.run)
-    const options = peerOptions(id, ctx, lifetime, decisions.ask, revoke)
+    const options = peerOptions(
+      id,
+      ctx,
+      lifetime,
+      decisions.ask,
+      revoke,
+      false,
+      openOpts?.mode,
+    )
     const ready = openBridge(id, name, lifetime.signal, () => entry.run).then(
       (control) => {
         lifetime.signal.throwIfAborted()
@@ -224,10 +238,6 @@ export function createExternalAgentDriver(
       engine.db.transaction(() => {
         bindOpenedPeer(engine.db, name, options, peer, native)
       })
-      if (!openOpts?.skipMode && name !== 'pi') {
-        const savedMode = readExternalMode(engine.db, id)
-        if (savedMode) await peer.set('mode', savedMode)
-      }
       if (!openOpts?.skipModel && session.model)
         await peer.set('model', session.model)
       if (!openOpts?.skipThinking && session.thinkingLevel)
@@ -299,7 +309,8 @@ export function createExternalAgentDriver(
             !run.abortSignal.aborted &&
             entry.turn &&
             !auth
-          if (run || operation.aborted || auth) await close(id, entry)
+          if (run || openOpts?.mode || operation.aborted || auth)
+            await close(id, entry)
           if (lost && !(error instanceof UncertainDeliveryError))
             throw new UncertainDeliveryError(
               'Native connection closed before completion. Check session history before retrying.',
@@ -684,21 +695,31 @@ export function createExternalAgentDriver(
             id,
             context,
           )
-          if (isBlankExternal(ctx.session, entries.get(id))) {
-            const next = parseBlankMode(mode)
+          const warm = entries.get(id)
+          if (warm?.users || ctx.session.state === 'waiting_human')
+            throw Error('Session is busy')
+          const validate = name === 'claude-code' ? claudeMode : codexMode
+          const next = validate(parseBlankMode(mode))
+          if (isBlankExternal(ctx.session, warm)) {
             writeExternalMode(engine.db, id, next)
             return next
           }
-          return use(
-            id,
-            undefined,
-            async (peer) => {
-              await peer.set('mode', mode)
-              writeExternalMode(engine.db, id, mode)
-              return mode
-            },
-            { skipMode: true },
-          )
+          return engine.admission.withBranch(id, async () => {
+            // A Codex sandbox-only update cannot restore native approvals,
+            // reviewer, profile and roots after an unrestricted turn.
+            if (warm && name === 'codex') await close(id, warm)
+            return use(
+              id,
+              undefined,
+              async (peer, entry) => {
+                if (entry === warm) await peer.set('mode', next)
+                entry.lifetime.signal.throwIfAborted()
+                writeExternalMode(engine.db, id, next)
+                return next
+              },
+              { mode: next },
+            )
+          })
         },
       }),
       fork: (id, entry, opts) => {

@@ -73,14 +73,26 @@ export async function streamJson(args, record, send) {
       let response = {}
       switch (request.subtype) {
         case 'initialize':
-          response = { account, models }
+          response = {
+            account,
+            models,
+            current_permission_mode: flag('--permission-mode') ?? 'default',
+          }
           break
         case 'mcp_set_servers':
           server = request.servers.vela_runtime
           response = { added: ['vela_runtime'], errors: {} }
           break
         case 'set_permission_mode':
-          response = { mode: request.mode }
+          if (process.env.TEST_MODE_GATE && request.mode === 'dontAsk') {
+            const gate = process.env.TEST_MODE_GATE
+            const deadline = Date.now() + 5000
+            while (!existsSync(gate)) {
+              if (Date.now() >= deadline) throw Error('Mode gate timed out')
+              await new Promise((resolve) => setTimeout(resolve, 10))
+            }
+            response = { mode: 'default' }
+          } else response = { mode: request.mode }
           break
         case 'interrupt':
           if (!request.cancel_queued) throw Error('Expected queue cancellation')
