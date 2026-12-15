@@ -62,7 +62,11 @@ export interface VelaDriverRunOptions {
   abortSignal?: AbortSignal
   isDraining?: () => boolean
   beforeModelStep?: () => void
-  prepareContext?: (request: RequestSnapshot) => Promise<void>
+  /** Return true when preparation replaced history and the request needs a fresh projection. */
+  prepareContext?: (
+    request: RequestSnapshot,
+    continuation: boolean,
+  ) => Promise<boolean> | Promise<void>
   transformContext?: (
     messages: ModelMessage[],
     producer: string,
@@ -273,6 +277,7 @@ export class VelaDriver {
           options.messages,
           options.abortSignal,
         )
+        request.maxOutputTokens = currentMaxOutputTokens()
         const requestToolTokens = estimateToolDefinitionsTokens(
           resolvedTools.toolDefinitions,
         )
@@ -291,7 +296,8 @@ export class VelaDriver {
           return transformed
         }
         let requestMessages = await refreshMessages(stepProducer)
-        await options.prepareContext?.(request)
+        if (await options.prepareContext?.(request, turn > 1))
+          requestMessages = await refreshMessages(stepProducer)
         options.abortSignal?.throwIfAborted()
 
         const {
@@ -306,7 +312,7 @@ export class VelaDriver {
           systemPrompt: currentSystem(),
           supportsImages: options.supportsImages ?? true,
           reasoning: requestReasoning,
-          maxOutputTokens: currentMaxOutputTokens(),
+          maxOutputTokens: request.maxOutputTokens,
           tools: request.tools,
           messages: options.messages,
           newMessages,

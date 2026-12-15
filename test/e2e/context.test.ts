@@ -14,6 +14,7 @@ import {
   fauxHang,
   fauxSummary,
   fauxText,
+  fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
 import {
   captureConsole,
@@ -529,6 +530,134 @@ test('a second overflow in the same step fails the run with the provider error',
   ])
   expect(t.eventsOf('run_finished').at(-1)).toMatchObject({ status: 'failed' })
 })
+
+const loopFiles = {
+  'first.txt': `first result ${'a'.repeat(20_000)}`,
+  'second.txt': `second result ${'b'.repeat(20_000)}`,
+}
+const readBoth = () => [
+  fauxToolCall('read', { path: 'first.txt' }),
+  fauxToolCall('read', { path: 'second.txt' }),
+  fauxText('both read'),
+]
+
+test('a tool loop compacts before the next request crosses the window and continues in the same run', async () => {
+  const window = 9_000
+  const events: unknown[] = []
+  const t = createTestVela({
+    session: { tools: ['read'], systemPrompt: 'Read both files.' },
+    files: loopFiles,
+    limits: { summaryThreshold: 7_500, maxInputTokens: window },
+    faux: { maxRequestTokens: window },
+    responses: readBoth(),
+    generate: [fauxText('First file inspected.')],
+    extensions: [
+      (vela) => {
+        vela.on('compaction_start', (event) => {
+          events.push(event)
+        })
+        vela.on('compaction_end', (event) => {
+          events.push(event)
+        })
+        vela.on('context', ({ messages }) => {
+          if (String(messages[0]?.content).includes('First file inspected.'))
+            messages.push({ role: 'user', content: 'Continue after summary.' })
+        })
+      },
+    ],
+  })
+  await t.run('Inspect both')
+  expect(t.model.calls.map((call) => call.kind)).toEqual([
+    'stream',
+    'stream',
+    'generate',
+    'stream',
+  ])
+  for (const call of t.model.calls)
+    expect(call.inputTokens).toBeLessThanOrEqual(window)
+  const [, second, summary, resumed] = t.model.calls
+  expect(second!.toolResults[0]!.output).toContain(loopFiles['first.txt'])
+  expect(JSON.stringify(summary!.prompt)).toContain('first result')
+  expect(JSON.stringify(resumed!.prompt)).not.toContain('first result')
+  expect(JSON.stringify(resumed!.prompt)).toContain(loopFiles['second.txt'])
+  expect(resumed!.lastUserText).toBe('Continue after summary.')
+  expect(t.lastAssistantText()).toBe('both read')
+  expect(t.eventsOf('run_started')).toHaveLength(1)
+  expect(t.eventsOf('run_finished').map((e) => e.status)).toEqual(['completed'])
+  const { entries } = await t.runtime.sessions.tree(t.sessionId)
+  const checkpoints = entries.filter((entry) => entry.type === 'compaction')
+  expect(checkpoints).toHaveLength(1)
+  const { firstKeptEntryId, tokensBefore, summary: saved } = checkpoints[0]!
+  expect(tokensBefore).toBeGreaterThan(window)
+  expect(saved).toContain('First file inspected.')
+  expect(events).toMatchObject([
+    { type: 'compaction_start', reason: 'threshold' },
+    {
+      type: 'compaction_end',
+      reason: 'threshold',
+      aborted: false,
+      willRetry: false,
+      result: { firstKeptEntryId, tokensBefore, summary: saved },
+    },
+  ])
+  expect(t.eventsOf('compaction_finished')).toMatchObject([
+    { reason: 'threshold', tokensBefore },
+  ])
+  const replay = await t.refreshMessages()
+  expect(replay.map((message) => message.role)).toEqual([
+    'user',
+    'assistant',
+    'tool',
+    'assistant',
+  ])
+  expect(replay[0]!.content).toContain(saved)
+  expect(JSON.stringify(replay[2])).toContain(loopFiles['second.txt'])
+})
+
+for (const autoCompaction of [true, false]) {
+  test(`a tool loop ${autoCompaction ? 'below threshold' : 'with compaction disabled'} preserves every request prefix`, async () => {
+    let transforms = 0
+    const t = createTestVela({
+      session: { tools: ['read'], systemPrompt: 'Read both files.' },
+      extensions: [
+        (vela) => {
+          vela.on('context', () => {
+            transforms++
+          })
+        },
+      ],
+      files: loopFiles,
+      autoCompaction,
+      limits: { summaryThreshold: autoCompaction ? 20_000 : 1 },
+      faux: { cache: true },
+      responses: readBoth(),
+      generate: [],
+    })
+    await t.run('Inspect both')
+    expect(transforms).toBe(3)
+    expect(t.eventsOf('compaction_started')).toEqual([])
+    expect(t.model.calls.map((call) => call.kind)).toEqual([
+      'stream',
+      'stream',
+      'stream',
+    ])
+    for (const [index, previous] of t.model.calls.slice(0, -1).entries()) {
+      const next = t.model.calls[index + 1]!
+      expect(next.system).toBe(previous.system)
+      expect(next.tools).toEqual(previous.tools)
+      // Only the last message carries the moving Anthropic cache breakpoint.
+      expect(previous.prompt.at(-1)!.providerOptions).toEqual({
+        anthropic: { cacheControl: { type: 'ephemeral' } },
+      })
+      expect(next.prompt.slice(0, previous.prompt.length)).toEqual([
+        ...previous.prompt.slice(0, -1),
+        { ...previous.prompt.at(-1)!, providerOptions: undefined },
+      ])
+    }
+    for (const text of Object.values(loopFiles))
+      expect(JSON.stringify(t.model.calls[2]!.prompt)).toContain(text)
+  })
+}
 
 test('a message above the summary threshold is sent when nothing can be summarized', async () => {
   const text = `one big message ${'z'.repeat(12000)}`

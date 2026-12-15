@@ -585,7 +585,8 @@ export function createVelaAgentDriver(
         systemPrompt: buildSystemPrompt,
         messages,
         beforeModelStep: flushResets,
-        prepareContext: (snapshot) => contextManager.prepare(snapshot),
+        prepareContext: (req, next) =>
+          contextManager.prepare({ ...req, model: resolved.model }, next),
         transformContext: (msgs, producerForAttempt) =>
           extensionRunner.transformContext(extView, msgs, producerForAttempt),
         trigger: request.trigger,

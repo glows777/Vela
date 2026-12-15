@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import {
   createFauxModel,
   fauxError,
+  fauxHang,
   fauxText,
   fauxToolCall,
 } from '../../packages/vela/src/testing/core/index.ts'
@@ -281,6 +282,95 @@ for (const [label, response, error] of [
     ).toHaveLength(1)
   })
 }
+
+const toolLoop = {
+  files: { 'a.txt': 'alpha', 'b.txt': 'beta', 'c.txt': 'gamma' },
+  limits: { summaryThreshold: 5_000 },
+  responses: [
+    fauxToolCall('read', { path: 'a.txt' }, { usage: { input: 100 } }),
+    fauxToolCall('read', { path: 'b.txt' }, { usage: { input: 5_000 } }),
+  ],
+}
+
+test('a later tool result can trigger another threshold summary in the same run', async () => {
+  const t = createTestVela({
+    ...toolLoop,
+    responses: [
+      ...toolLoop.responses,
+      fauxToolCall('read', { path: 'c.txt' }, { usage: { input: 5_000 } }),
+      fauxText('finished', { usage: { input: 100 } }),
+    ],
+    generate: [fauxText('Checked A.'), fauxText('Checked A and B.')],
+  })
+  await t.run('Check all files')
+  expect(t.model.calls.map((call) => call.kind)).toEqual([
+    'stream',
+    'stream',
+    'generate',
+    'stream',
+    'generate',
+    'stream',
+  ])
+  expect(t.model.calls[3]!.lastUserText).toContain('Checked A.')
+  expect(t.model.calls[4]!.lastUserText).toContain('<previous-summary>')
+  expect(t.model.calls[5]!.lastUserText).toContain('Checked A and B.')
+  expect(t.model.calls[5]!.toolResults[0]!.output).toContain('gamma')
+  expect(t.eventsOf('run_started')).toHaveLength(1)
+  expect(t.eventsOf('compaction_finished').map((e) => e.reason)).toEqual([
+    'threshold',
+    'threshold',
+  ])
+})
+
+test('a failed mid-turn summary reports the error and lets a fitting request proceed', async () => {
+  const t = createTestVela({
+    ...toolLoop,
+    responses: [
+      ...toolLoop.responses,
+      fauxText('finished', { usage: { input: 100 } }),
+    ],
+    generate: [fauxError('summary unavailable')],
+  })
+  await t.run('Check two files')
+  expect(t.eventsOf('compaction_failed')).toMatchObject([
+    {
+      reason: 'threshold',
+      aborted: false,
+      errorMessage: expect.stringContaining('summary unavailable'),
+    },
+  ])
+  expect(t.model.calls.map((call) => call.kind)).toEqual([
+    'stream',
+    'stream',
+    'generate',
+    'stream',
+  ])
+  const prompt = JSON.stringify(t.model.calls.at(-1)!.prompt)
+  expect(prompt).toContain('alpha')
+  expect(prompt).toContain('beta')
+  expect(await activeSummary(t)).toBe('')
+  expect(t.lastAssistantText()).toBe('finished')
+})
+
+test('stopping a mid-turn summary cancels the next request', async () => {
+  const t = createTestVela({ ...toolLoop, generate: [fauxHang()] })
+  const running = t.run('Check two files')
+  const deadline = Date.now() + 3_000
+  while (t.model.calls.at(-1)?.kind !== 'generate' && Date.now() < deadline)
+    await Bun.sleep(5)
+  await t.runtime.stop(t.sessionId)
+  await running
+  expect(t.model.calls.map((call) => call.kind)).toEqual([
+    'stream',
+    'stream',
+    'generate',
+  ])
+  expect(t.eventsOf('compaction_failed')).toMatchObject([
+    { reason: 'threshold', aborted: true },
+  ])
+  expect(t.eventsOf('run_finished').at(-1)?.status).toBe('stopped')
+  expect(await activeSummary(t)).toBe('')
+})
 
 test('interrupting an overflow summary preserves history and a later prompt still works', async () => {
   let started!: () => void

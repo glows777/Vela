@@ -2,6 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { canSummarize } from '../../../../src/driver/context/compressor.ts'
 import {
   ContextManager,
   createRequestSnapshot,
@@ -109,7 +110,7 @@ test('compactIfNeeded() compacts earlier history post-turn and persists compacti
     EMPTY_TOOLS,
     messages,
   )
-  // Mid-turn prepare() does not compact threshold automatically so prompt cache prefixes hold.
+  // Initial request preparation only synchronizes the estimate.
   await manager.prepare(request)
   expect(m.calls).toHaveLength(0)
 
@@ -126,6 +127,43 @@ test('compactIfNeeded() compacts earlier history post-turn and persists compacti
     manager.state.summary,
   )
   expect(tracker.recent(1)[0]!.kind).toBe('summary')
+})
+
+test('a fresh compaction boundary cannot retrigger even while a second cut still fits', async () => {
+  const m = createFauxModel({
+    generate: [fauxText('checkpoint'), fauxText('later')],
+  })
+  const store = new SessionStore('boundary', dir)
+  try {
+    const messages = history(4, 4_000)
+    for (const message of messages) store.appendMessage(message)
+    const tracker = new TokenTracker()
+    const manager = new ContextManager(
+      store,
+      tracker,
+      { messages, timestamps: new Map(), summary: '' },
+      undefined,
+      { summaryThreshold: 2_000, maxInputTokens: 4_500 },
+    )
+    const check = () =>
+      manager.compactIfNeeded(
+        createRequestSnapshot(m, 'stable', EMPTY_TOOLS, messages),
+      )
+    tracker.updateFromAPI(2_000)
+    expect(await check()).toBe(true)
+    expect(tracker.estimatedTokens).toBeGreaterThanOrEqual(2_000)
+    expect(canSummarize(messages, 4_500)).toBe(true)
+    expect(await check()).toBe(false)
+    expect(m.calls).toHaveLength(1)
+
+    const next: ModelMessage = { role: 'assistant', content: 'progress' }
+    store.appendMessage(next)
+    messages.push(next)
+    expect(await check()).toBe(true)
+    expect(m.calls).toHaveLength(2)
+  } finally {
+    store.releaseTransient()
+  }
 })
 
 test('summary cannot execute tools and rejected summary leaves original history', async () => {
