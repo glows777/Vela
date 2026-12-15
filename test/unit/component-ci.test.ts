@@ -26,6 +26,10 @@ test('every main push runs the full offline command and PRs select it by runner 
     )
   expect(selected('scripts/test.ts')).toBe(true)
   expect(selected('README.md')).toBe(false)
+  expect(workflow.concurrency).toEqual({
+    group: 'ci-full-offline',
+    queue: 'max',
+  })
   const job = workflow.jobs.shard
   expect(job['runs-on']).toBe('ubuntu-latest')
   expect(job.strategy.matrix.index).toEqual([1, 2, 3, 4])
@@ -41,6 +45,8 @@ test('every main push runs the full offline command and PRs select it by runner 
   }
   const run = job.steps.map((step: { run?: string }) => step.run).join('\n')
   expect(run).toMatch(/bun run test --shard=\$\{\{ matrix\.index \}\}\/4/)
+  expect(run).toContain("start=$(node -p 'Date.now()')\nenv ")
+  expect(run).toContain("|| status=$?\nend=$(node -p 'Date.now()')")
   expect(run).toContain('|| status=$?')
   expect(run.indexOf('wall.json')).toBeGreaterThan(run.indexOf('|| status=$?'))
   expect(run).toContain('exit "$status"')
@@ -78,6 +84,22 @@ test('offline accounting includes launch skew, nested cases and skipped tests', 
   }
   expect(check({})).toEqual({ files: 4, tests: 8, skipped: 4, wall: 179999 })
   expect(() => check({ start: 999 })).toThrow('180000')
+  // Recorded offsets and managed durations from run 49457966355.
+  const staggered = [
+    { start: 0, end: 89155, test: 88970, cleanup: 118 },
+    { start: 98060, end: 212390, test: 113892, cleanup: 78 },
+    { start: 93901, end: 203136, test: 109142, cleanup: 28 },
+    { start: 59196, end: 150085, test: 90764, cleanup: 74 },
+  ].map((timing, i) => ({
+    ...reports[i]!,
+    ...timing,
+    start: 1000 + timing.start,
+    end: 1000 + timing.end,
+  }))
+  expect(() => checkOffline(staggered, 'current', files)).toThrow('212390')
+  expect(() => check({ end: 1000 + 76520, test: 77176, cleanup: 8 })).toThrow(
+    'mistimed',
+  )
   expect(() => checkOffline(reports.slice(1), 'current', files)).toThrow(
     'distinct',
   )
@@ -93,6 +115,8 @@ test('offline accounting includes launch skew, nested cases and skipped tests', 
     { status: 1 },
     { leaks: 1 },
     { cleanup: -1 },
+    { cleanup: undefined },
+    { leaks: undefined },
     { end: 1000 },
     { test: undefined },
     { junit: '' },

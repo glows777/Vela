@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# Queue whole runs across refs so overlapping matrices don't compete for runners.
+concurrency:
+  group: ci-full-offline
+  queue: max
+
 jobs:
   shard:
     runs-on: ubuntu-latest
@@ -38,11 +43,12 @@ jobs:
           REPORT="$RUNNER_TEMP/report"
           export VELA_TEST_METRICS="$REPORT/cleanup.json"
           status=0
-          start=$(date +%s%3N)
+          # uutils date 0.10.0 drops leading fractional zeros with %3N.
+          start=$(node -p 'Date.now()')
           env -u CLAUDECODE -u NO_COLOR bun run test --shard=${{ matrix.index }}/4 \
             --timings="$REPORT/timings.json" --reporter-outfile="$REPORT/results.xml" || status=$?
-          end=$(date +%s%3N)
-          echo "Shard wall time = $((end - start)) ms, exit = $status"
+          end=$(node -p 'Date.now()')
+          echo "Shard wall time = $((end - start)) ms, start = $start, end = $end, exit = $status"
           printf '{"start":%s,"end":%s,"status":%s}\n' "$start" "$end" "$status" > "$REPORT/wall.json"
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
