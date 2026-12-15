@@ -1,84 +1,166 @@
 import { ArrowDown } from 'lucide-react'
-import { Component, createRef, type ReactNode, type UIEvent } from 'react'
+import { Component, createRef, type ReactNode } from 'react'
 import styles from './conversation.module.css'
 
-/** Where each conversation was left, so switching projects or sessions keeps its place. */
-const places = new Map<string, number>()
-const followDistance = 48
+type Anchor = {
+  id?: string
+  run?: string
+  previous?: Set<string>
+  offset: number
+}
+type Place = { top: number; follow: boolean; anchor?: Anchor }
+const places = new Map<string, Place>()
 const jumpDistance = 160
 
 type ConversationProps = {
   label: string
   place: string
-  /** Centers messages in a 720px reading column while keeping the scrollbar at the pane edge. */
   centered?: boolean
   children: ReactNode
 }
-
-type ConversationState = { showJump: boolean }
 
 function distanceFromBottom(node: HTMLElement) {
   return node.scrollHeight - node.clientHeight - node.scrollTop
 }
 
-/** The conversation opens at its saved place or newest turn and follows from near the bottom. */
+/** Track the first visible message, including the individual parts of a native reply. */
+function capture(node: HTMLElement): Anchor | undefined {
+  const top = node.getBoundingClientRect().top
+  for (const row of node.querySelectorAll<HTMLElement>(
+    '[data-reading-id],[data-streaming]',
+  )) {
+    const rect = row.getBoundingClientRect()
+    if (rect.bottom <= top) continue
+    if (rect.top >= top + node.clientHeight) break
+    const id = row.dataset.readingId
+    const run = row.dataset.run
+    const previous =
+      !id && run
+        ? new Set(
+            Array.from(
+              node.querySelectorAll<HTMLElement>(
+                `[data-run="${CSS.escape(run)}"][data-reading-id]`,
+              ),
+              (el) => el.dataset.readingId!,
+            ),
+          )
+        : undefined
+    return { id, run, previous, offset: readingTop(row) - top }
+  }
+}
+
+// Native groups add or remove the turn header outside an individual message.
+function readingTop(row: HTMLElement) {
+  const body = row.querySelector(':scope > [data-turn-header] + *')
+  return (body ?? row).getBoundingClientRect().top
+}
+
 export class Conversation extends Component<
   ConversationProps,
-  ConversationState,
-  boolean
+  { showJump: boolean }
 > {
-  state: ConversationState = { showJump: false }
+  state = { showJump: false }
   private box = createRef<HTMLElement>()
+  private place: Place = { top: 0, follow: true }
+  private observer?: ResizeObserver
+  private children?: MutationObserver
 
   componentDidMount() {
-    this.restorePlace()
+    const node = this.box.current!
+    const observer = new ResizeObserver(() => this.restore())
+    this.observer = observer
+    observer.observe(node)
+    for (const child of node.children) observer.observe(child)
+    this.children = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const child of record.removedNodes)
+          if (child instanceof Element) observer.unobserve(child)
+        for (const child of record.addedNodes)
+          if (child instanceof Element) observer.observe(child)
+      }
+    })
+    this.children.observe(node, { childList: true })
+    this.open()
+  }
+
+  componentWillUnmount() {
+    this.children?.disconnect()
+    this.observer?.disconnect()
   }
 
   getSnapshotBeforeUpdate() {
-    // The scroll event can still be pending, and this update can grow the transcript.
-    // Measure the live position against the old content before React changes the DOM.
-    const node = this.box.current
-    return node !== null && distanceFromBottom(node) <= followDistance
+    // A scroll event may still be queued when a delta arrives.
+    this.readScroll()
+    return null
   }
 
-  componentDidUpdate(
-    previous: ConversationProps,
-    _state: ConversationState,
-    follow: boolean,
-  ) {
-    if (previous.place !== this.props.place) this.restorePlace()
-    else if (follow) {
-      const node = this.box.current
-      if (node) node.scrollTop = node.scrollHeight
+  componentDidUpdate(previous: ConversationProps) {
+    if (previous.place !== this.props.place) this.open()
+    else this.restore()
+  }
+
+  private open() {
+    this.place = places.get(this.props.place) ?? { top: 0, follow: true }
+    places.set(this.props.place, this.place)
+    this.box.current!.scrollTop = this.place.top
+    this.restore()
+  }
+
+  private restore() {
+    const node = this.box.current
+    if (!node) return
+    const { follow, anchor } = this.place
+    if (follow) node.scrollTop = node.scrollHeight
+    else if (anchor) {
+      const row = anchor.id
+        ? node.querySelector<HTMLElement>(
+            `[data-reading-id="${CSS.escape(anchor.id)}"]`,
+          )
+        : anchor.run
+          ? Array.from(
+              node.querySelectorAll<HTMLElement>(
+                `[data-run="${CSS.escape(anchor.run)}"]`,
+              ),
+            ).find(
+              (r) =>
+                !r.dataset.readingId ||
+                !anchor.previous?.has(r.dataset.readingId),
+            )
+          : null
+      if (row) {
+        const drift =
+          readingTop(row) - node.getBoundingClientRect().top - anchor.offset
+        if (Math.abs(drift) > 0.5) node.scrollTop += drift
+        if (row.dataset.readingId) anchor.id = row.dataset.readingId
+      }
     }
+    this.place.top = node.scrollTop
+    this.updateJump()
   }
 
-  private restorePlace() {
-    const node = this.box.current
-    if (!node) return
-    node.scrollTop = places.get(this.props.place) ?? node.scrollHeight
-    const distance = distanceFromBottom(node)
-    if (distance <= followDistance) node.scrollTop = node.scrollHeight
-    this.setShowJump(distance > jumpDistance)
+  private updateJump() {
+    const showJump = distanceFromBottom(this.box.current!) > jumpDistance
+    if (this.state.showJump !== showJump) this.setState({ showJump })
   }
 
-  private setShowJump(showJump: boolean) {
-    this.setState((state) =>
-      state.showJump === showJump ? null : { showJump },
-    )
+  private readScroll() {
+    const node = this.box.current!
+    if (node.scrollTop === this.place.top) return
+    const follow = distanceFromBottom(node) <= 1
+    this.place.top = node.scrollTop
+    this.place.follow = follow
+    this.place.anchor = follow ? undefined : capture(node)
   }
 
-  private onScroll = (event: UIEvent<HTMLElement>) => {
-    const node = event.currentTarget
-    places.set(this.props.place, node.scrollTop)
-    this.setShowJump(distanceFromBottom(node) > jumpDistance)
+  private onScroll = () => {
+    this.readScroll()
+    this.updateJump()
   }
 
-  private jumpToBottom = () => {
-    const node = this.box.current
-    if (!node) return
-    node.scrollTop = node.scrollHeight
-    this.setShowJump(false)
+  jumpToBottom = () => {
+    this.place.follow = true
+    this.place.anchor = undefined
+    this.restore()
   }
 
   render() {

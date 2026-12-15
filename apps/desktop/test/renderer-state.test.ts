@@ -804,6 +804,11 @@ test('the engine picker keeps Apply visible above a scrolling model list at mini
   }
 }, 20_000)
 
+test('expanded tools, delayed sizing and native handoff preserve the reading position', async () => {
+  const { verifyReading } = await import('./reading-renderer.ts')
+  await verifyReading(page, initialSettings, openRenderer)
+}, 20000)
+
 test('one native reply preserves each source jump and fork target', async () => {
   const { verifyNativeReplyTargets } = await import(
     './native-replies-renderer.ts'

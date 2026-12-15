@@ -266,7 +266,8 @@ export function createSessionStreamDispatcher(deps: {
       last &&
       last.runId === delta.runId &&
       ((last.type === 'text_delta' && delta.type === 'text_delta') ||
-        (last.type === 'thinking_delta' && delta.type === 'thinking_delta'))
+        (last.type === 'thinking_delta' && delta.type === 'thinking_delta')) &&
+      last.contentIndex === delta.contentIndex
     ) {
       const seq =
         typeof last.seq === 'number' && typeof delta.seq === 'number'

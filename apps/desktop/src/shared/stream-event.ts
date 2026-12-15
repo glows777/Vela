@@ -8,6 +8,7 @@ export type StreamEvent =
   | { type: 'replay_end'; sessionId: string; runId: string }
   | {
       type: 'text_delta'
+      contentIndex?: number
       sessionId: string
       runId: string
       delta: string
@@ -27,11 +28,23 @@ export type StreamEvent =
     }
   | {
       type: 'thinking_delta'
+      contentIndex?: number
       sessionId: string
       runId: string
       delta: string
       seq?: number
       sourceMessageId?: string
+    }
+  | {
+      type: 'toolcall_end'
+      sessionId: string
+      runId: string
+      contentIndex: number
+      seq: number
+      sourceMessageId?: string
+      toolCallId: string
+      toolName: string
+      input: unknown
     }
   | {
       type: 'tool_started'

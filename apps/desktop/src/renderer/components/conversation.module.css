@@ -6,6 +6,7 @@
   width: 100%;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding-block: var(--vela-space-2);
 }
 

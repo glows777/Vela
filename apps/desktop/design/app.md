@@ -95,6 +95,9 @@ A new one-off routine starts about an hour ahead in the target project's time zo
 
 ### Toolbar and conversation
 
+- Show the first available reply text immediately and publish subsequent updates per frame. Keep reasoning, tool calls and text in source order. Live and committed replies share the same Markdown layout.
+- Follow the newest content until the reader scrolls up. Keep the visible message at its offset through history loads, resizing and completion. Returning to the bottom or sending a message resumes following.
+
 - The header shows the title (`15px`/600) over one quiet subtitle row (`Main session · Local · path`, separated by `·`); the panel toggles sit together in one capsule.
 - Message actions (`Edit & resend`, `Fork`, branch arrows) are Lucide icon buttons that appear on hover or keyboard focus; the branch switcher stays visible while a message has branches. Keep their row height and margins (`4px 12px`): changing them moves the transcript when a shorter branch is shown, which `verify-branch-scroll.ts` checks.
 - Tables are rounded containers with hairline rows and a muted `12px` header; inline code sits on `--vela-fill-quiet`; links are teal without underline.

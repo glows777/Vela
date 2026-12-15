@@ -1,0 +1,264 @@
+import { expect } from 'bun:test'
+import type { Page } from 'playwright'
+import type {
+  DesktopBridge,
+  Event,
+  Session,
+  SettingsState,
+  StreamEvent,
+} from '../src/shared/bridge.ts'
+
+declare global {
+  interface Window {
+    deliverReading: (event: Event) => void
+  }
+}
+
+export async function verifyReading(
+  page: Page,
+  settings: SettingsState,
+  open: () => Promise<void>,
+) {
+  const script = await page.addInitScript((settings) => {
+    const session: Session = {
+      channel: 'local',
+      sessionId: 'read',
+      chatKind: 'quick',
+      chatId: null,
+      projectId: null,
+      requester: { id: 'owner', name: 'You' },
+      state: 'done',
+      task: 'Read',
+      engine: { driver: 'codex' },
+      updatedAt: '2026-12-01T00:00:00Z',
+    }
+    const listeners = new Set<(event: Event) => void>()
+    const bridge: Partial<DesktopBridge> = {
+      settings: async () => settings,
+      channels: async () => [{ name: 'local', description: 'Local' }],
+      projects: async () => [],
+      connection: async () => ({ connected: true }),
+      sessions: async () => [session],
+      submit: async (_, message) => {
+        document.body.dataset.sent = message.text
+        return { outcome: 'posted' }
+      },
+      messages: async () => ({ messages: [] }),
+      branchInfo: async () => ({
+        native: false,
+        busy: false,
+        leafId: null,
+        canClone: true,
+        entries: [],
+      }),
+      onEvent(listener) {
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+    }
+    window.vela = { ...window.vela, ...bridge }
+    window.deliverReading = (event) => {
+      for (const listener of listeners) listener(event)
+    }
+  }, settings)
+  try {
+    await open()
+    await page
+      .getByLabel('Sidebar')
+      .getByRole('button', { name: 'Quick chat', exact: true })
+      .click()
+    const chat = page.getByLabel('Session messages', { exact: true })
+    await chat.waitFor()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const result = await chat.evaluate(async (node) => {
+      const box = node as HTMLElement
+      box.style.cssText = 'flex:none;height:656px'
+      const ids = { sessionId: 'read', runId: 'r' }
+      const stream = (value: StreamEvent) =>
+        window.deliverReading({ type: 'stream', channel: 'local', value })
+      const delta = (delta: string) =>
+        stream({ ...ids, type: 'text_delta', delta, contentIndex: 31 })
+      const reset = () => stream({ ...ids, type: 'run_started', reset: true })
+      const settle = () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+        )
+      const checks = []
+      for (const count of [5, 20, 30]) {
+        reset()
+        await settle()
+        for (let i = 0; i < count; i++) {
+          const tool = {
+            ...ids,
+            toolName: 'read',
+            toolCallId: `tool-${i}`,
+            input: { path: 'example.txt' },
+          }
+          stream({ ...tool, type: 'tool_started' })
+          stream({
+            ...tool,
+            type: 'tool_finished',
+            output: 'result',
+            isError: false,
+          })
+        }
+        await settle()
+        for (const button of box.querySelectorAll<HTMLButtonElement>(
+          '[data-tool-name] button[aria-expanded="false"]',
+        ))
+          button.click()
+        await settle()
+        box.scrollTop = box.scrollHeight
+        await settle()
+        delta('Answer')
+        await settle()
+        const answer = Array.from(
+          box.querySelectorAll('[data-streaming] p'),
+        ).find((p) => p.textContent === 'Answer')!
+        const y =
+          answer.getBoundingClientRect().bottom -
+          box.getBoundingClientRect().top
+        box.scrollTop -= 32
+        await settle()
+        const top = box.scrollTop
+        delta(' continues')
+        await settle()
+        checks.push({
+          count,
+          expanded: box.querySelectorAll('[aria-expanded=true]').length,
+          y,
+          drift: box.scrollTop - top,
+          height: box.clientHeight,
+        })
+        box.scrollTop = box.scrollHeight
+        await settle()
+        delta('\n\nnew paragraph')
+        await settle()
+        if (box.scrollHeight - box.clientHeight - box.scrollTop > 2)
+          throw Error(`Follow did not resume after ${count} tools`)
+      }
+      delta(' retired')
+      reset()
+      await settle()
+      const retired = box.textContent?.includes('retired')
+      const text = `${'## Title\n\n**Answer**\n\n|A|B|\n|---|---|\n|1|2|\n\n```js\ntrue\n```\n\n'.repeat(
+        14,
+      )}Tail`
+      delta(text)
+      await settle()
+      box.scrollTop = 800
+      await settle()
+      const heading = () =>
+        box.querySelectorAll('h2')[4]!.getBoundingClientRect().top
+      const before = heading(),
+        live = box.querySelector('article')!.offsetHeight
+      function commit(id: string, body: string, final: boolean) {
+        const time =
+          id === 'p1' ? '2026-12-01T00:00:01Z' : '2026-12-01T00:00:02Z'
+        window.deliverReading({
+          type: 'local',
+          channel: 'local',
+          value: {
+            ...ids,
+            id,
+            time,
+            version: 1,
+            type: 'message',
+            data: {
+              ...ids,
+              id,
+              role: 'assistant',
+              createdAt: time,
+              text: body,
+              nativePart: { runId: ids.runId, final },
+            },
+          },
+        })
+        stream({
+          ...ids,
+          type: 'message_committed',
+          messageId: id,
+          role: 'assistant',
+        })
+      }
+      delta(' trailing')
+      commit('p1', `${text} trailing`, false)
+      await settle()
+      const after = heading(),
+        height = box.querySelector('article')!.offsetHeight
+      commit('p2', 'Last', true)
+      stream({ ...ids, type: 'run_finished' })
+      await settle()
+      const grouped = heading()
+      window.deliverReading({
+        type: 'local',
+        channel: 'local',
+        value: {
+          ...ids,
+          id: 'early',
+          time: '2026-12-01T00:00:00Z',
+          version: 1,
+          type: 'message',
+          data: {
+            sessionId: 'read',
+            id: 'early',
+            role: 'user',
+            text: 'Earlier',
+            createdAt: '2026-12-01T00:00:00Z',
+          },
+        },
+      })
+      await settle()
+      const prepended = heading()
+      const image = document.createElement('img')
+      image.width = 300
+      image.height = 120
+      box.querySelector('[data-role=user]')!.append(image)
+      await settle()
+      return {
+        checks,
+        retired,
+        live,
+        height,
+        before,
+        after,
+        grouped,
+        prepended,
+        resized: heading(),
+        copies: box.textContent?.split('trailing').length,
+      }
+    })
+    for (const check of result.checks) {
+      expect(check.height).toBe(656)
+      expect(check.expanded).toBe(check.count)
+      expect(check.y).toBeGreaterThan(0)
+      expect(check.y).toBeLessThanOrEqual(656)
+      expect(Math.abs(check.drift)).toBeLessThanOrEqual(2)
+    }
+    expect(result.retired).toBe(false)
+    expect(result.copies).toBe(2)
+    expect(result.live).toBe(result.height)
+    for (const position of [
+      result.after,
+      result.grouped,
+      result.prepended,
+      result.resized,
+    ])
+      expect(Math.abs(position - result.before)).toBeLessThanOrEqual(2)
+    const composer = page.locator('main textarea:visible')
+    await composer.fill('Resume reading')
+    await composer.press('Enter')
+    await page.locator('body[data-sent="Resume reading"]').waitFor()
+    await page.waitForFunction(() => {
+      const node = document.querySelector('[aria-label="Session messages"]')!
+      return node.scrollHeight - node.scrollTop - node.clientHeight <= 2
+    })
+  } finally {
+    await script.dispose()
+    await page.emulateMedia({ reducedMotion: null })
+  }
+}

@@ -5,14 +5,161 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import { createReconnectableEventCatchUp } from '../src/main/runtime-events.ts'
+import { toDesktopMessage } from '../src/main/runtime-history.ts'
 import {
   formatToolOutputPreview,
   mapStreamRuntimeEvent,
   parseToolOutputDelta,
 } from '../src/main/runtime-stream.ts'
 import { createSessionStreamDispatcher } from '../src/main/runtime-stream-dispatcher.ts'
-import { applyStreamEvent } from '../src/renderer/session/stream-state.ts'
+import {
+  applyStreamEvent,
+  commitLiveStep,
+} from '../src/renderer/session/stream-state.ts'
 import type { Event, Message } from '../src/shared/bridge.ts'
+
+test('a batch preserves indexed blocks and one call through execution, commit and index reuse', async () => {
+  const ids = { sessionId: 's', runId: 'r' }
+  const call = { toolCallId: 'c', toolName: 'read', input: {} }
+  let state: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish(event) {
+      if (event.type === 'stream')
+        state = applyStreamEvent({
+          ...state,
+          channel: 'local',
+          driver: 'pi',
+          event: event.value,
+        })
+    },
+  })
+  for (const [i, delta] of ['A', 'B', 'C'].entries()) {
+    dispatcher.enqueueDelta({
+      ...ids,
+      type: 'text_delta',
+      seq: i + 1,
+      delta,
+      contentIndex: i === 1 ? 2 : 0,
+    })
+  }
+  dispatcher.enqueueDelta({
+    ...ids,
+    type: 'toolcall_end',
+    seq: 4,
+    contentIndex: 1,
+    toolCall: call,
+  })
+  await dispatcher.settle('s')
+  const expected = [
+    { type: 'text', text: 'AC', index: 0 },
+    { type: 'tool', id: 'c', index: 1 },
+    { type: 'text', text: 'B', index: 2 },
+  ]
+  expect(state.streams.s?.blocks).toMatchObject(expected)
+  expect(state.streams.s?.tools[0]?.status).toBe('pending')
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: { ...ids, ...call, type: 'tool_started' },
+  })
+  expect(state.streams.s?.tools.map((t) => t.status)).toEqual(['running'])
+  expect(state.streams.s?.blocks).toMatchObject(expected)
+  const message = toDesktopMessage({
+    ...ids,
+    id: 'm',
+    role: 'assistant',
+    kind: 'message',
+    text: 'ACB',
+    createdAt: '',
+    content: [
+      { type: 'text', text: 'AC' },
+      { type: 'tool_call', ...call },
+      { type: 'text', text: 'B' },
+    ],
+  })!
+  expect(message.blocks).toMatchObject(expected)
+  state.streams = commitLiveStep(state.streams, message, 'r')!
+  state.messages = { s: [message] }
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: {
+      ...ids,
+      type: 'message_committed',
+      messageId: 'm',
+      role: 'assistant',
+      deltaSeq: 4,
+    },
+  })
+  dispatcher.enqueueDelta({
+    ...ids,
+    type: 'text_delta',
+    seq: 5,
+    contentIndex: 0,
+    delta: 'A',
+  })
+  await dispatcher.settle('s')
+  expect(state.streams.s?.blocks).toMatchObject([
+    { type: 'text', text: 'A', index: 0 },
+  ])
+  expect(state.streams.s?.tools).toHaveLength(0)
+  // Codex can resume an earlier item even after another item starts.
+  const command = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    driver: 'codex',
+    event: {
+      ...ids,
+      type: 'tool_started',
+      toolCallId: 'cmd',
+      toolName: 'commandExecution',
+    },
+  })
+  const later = applyStreamEvent({
+    ...command,
+    channel: 'local',
+    driver: 'codex',
+    event: { ...ids, type: 'text_delta', contentIndex: 2, delta: 'B' },
+  })
+  const resumed = applyStreamEvent({
+    ...later,
+    channel: 'local',
+    driver: 'codex',
+    event: { ...ids, type: 'text_delta', contentIndex: 0, delta: 'C' },
+  })
+  expect(resumed.streams.s?.blocks).toMatchObject([
+    { type: 'text', text: 'AC' },
+    { type: 'tool', id: 'cmd' },
+    { type: 'text', text: 'B' },
+  ])
+  // pi has no intermediate commit between an execution and the next message.
+  state = applyStreamEvent({
+    ...state,
+    channel: 'local',
+    event: { ...ids, type: 'tool_started', toolCallId: 'pi', toolName: 'read' },
+  })
+  dispatcher.enqueueDelta({
+    ...ids,
+    type: 'text_delta',
+    seq: 6,
+    contentIndex: 0,
+    delta: 'next',
+  })
+  await dispatcher.settle('s')
+  expect(state.streams.s?.blocks).toMatchObject([
+    { type: 'text', text: 'A' },
+    { type: 'tool', id: 'pi' },
+    { type: 'text', text: 'next' },
+  ])
+  dispatcher.dispose()
+})
 
 // Signal when the dispatcher has started reading so live ingress overlaps the snapshot.
 function pendingSnapshot() {

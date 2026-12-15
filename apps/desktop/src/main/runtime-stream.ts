@@ -249,6 +249,7 @@ export function mapStreamDeltaEvent(
         channel,
         value: {
           type: 'text_delta',
+          contentIndex: delta.contentIndex,
           ...(sourceMessageId ? { sourceMessageId } : {}),
           sessionId: delta.sessionId,
           runId: delta.runId,
@@ -262,11 +263,28 @@ export function mapStreamDeltaEvent(
         channel,
         value: {
           type: 'thinking_delta',
+          contentIndex: delta.contentIndex,
           ...(sourceMessageId ? { sourceMessageId } : {}),
           sessionId: delta.sessionId,
           runId: delta.runId,
           delta: delta.delta,
           ...(typeof delta.seq === 'number' ? { seq: delta.seq } : {}),
+        },
+      }
+    case 'toolcall_end':
+      return {
+        type: 'stream',
+        channel,
+        value: {
+          type: delta.type,
+          sessionId: delta.sessionId,
+          runId: delta.runId,
+          seq: delta.seq,
+          contentIndex: delta.contentIndex,
+          ...(sourceMessageId ? { sourceMessageId } : {}),
+          toolCallId: delta.toolCall.toolCallId,
+          toolName: delta.toolCall.toolName,
+          input: delta.toolCall.input,
         },
       }
     case 'tool_output_delta': {
