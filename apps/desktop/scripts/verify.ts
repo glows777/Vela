@@ -1610,6 +1610,46 @@ const journeyTwo = async (page: Page) => {
   )
 }
 
+const projectEdges = async (row: Locator) => {
+  const item = row.locator('..')
+  const dot = row.locator('span[aria-hidden="true"]:last-child')
+  assert.equal(await item.locator('button').count(), 1, 'No inline action')
+  const right = await row.evaluate((el) => el.getBoundingClientRect().right)
+  assert.equal(
+    right,
+    await item.evaluate((el) => el.getBoundingClientRect().right),
+    'The project fills its list item',
+  )
+  return {
+    right,
+    dotRight: await dot.evaluate((el) => el.getBoundingClientRect().right),
+  }
+}
+
+async function verifySelectedProject(
+  page: Page,
+  row: Locator,
+  unselected: Awaited<ReturnType<typeof projectEdges>>,
+) {
+  const checkRow = async () => {
+    assert.equal(await row.getAttribute('aria-current'), 'page')
+    assert.deepEqual(
+      await projectEdges(row),
+      unselected,
+      'Selection keeps the row and status dot aligned',
+    )
+  }
+  await checkRow()
+  await row.hover()
+  await checkRow()
+  await page.mouse.move(0, 0)
+  await checkRow()
+  await row.press('Shift+Tab')
+  await page.keyboard.press('Tab')
+  assert(await row.evaluate((button) => button.matches(':focus-visible')))
+  await checkRow()
+}
+
 /** Journey 3: a thread that asks a question, from Home to the answer and Resolve/Reopen. */
 const journeyThree = async (page: Page) => {
   const alpha = await projectNamed(page, 'Alpha')
@@ -1680,8 +1720,13 @@ const journeyThree = async (page: Page) => {
   )
   checks.push('Home leads with it under Needs you, naming its project and tag.')
 
+  const projectRow = page.getByLabel('Sidebar').getByRole('button', {
+    name: 'Alpha Local',
+  })
+  const unselected = await projectEdges(projectRow)
   await need.click()
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
+  await verifySelectedProject(page, projectRow, unselected)
   await panel.getByText('Fix the retry backoff', { exact: true }).waitFor()
   checks.push(
     'A question opened from Home opens Alpha and drills Threads to the thread.',
@@ -5662,7 +5707,8 @@ async function restartJourney() {
     )
 
     // Remove project from sidebar while keeping the folder intact on disk, and verify ~ header path shortening.
-    await sidebar.getByRole('button', { name: 'Gamma Local' }).click()
+    const gammaRow = sidebar.getByRole('button', { name: 'Gamma Local' })
+    await gammaRow.click()
     await page
       .getByRole('banner')
       .getByText('~/gamma', { exact: true })
@@ -5674,15 +5720,20 @@ async function restartJourney() {
         .count(),
       0,
     )
-    await sidebar.getByRole('button', { name: 'Remove project' }).click()
-    await page
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Remove project', exact: true })
-      .click()
-    await sidebar
-      .getByRole('button', { name: 'Gamma Local' })
-      .waitFor({ state: 'detached' })
+    const file = resolve(gamma, 'keep.txt')
+    await Bun.write(file, 'Keep this file')
+    const confirm = page.getByRole('dialog', { name: 'Remove project' })
+    await setNextContextMenuChoice('Remove project')
+    await gammaRow.click({ button: 'right' })
+    await confirm.getByRole('button', { name: 'Cancel' }).click()
+    await confirm.waitFor({ state: 'detached' })
+    await setNextContextMenuChoice('Remove project')
+    await gammaRow.click({ button: 'right' })
+    await confirm.getByRole('button', { name: 'Remove project' }).click()
+    await setNextContextMenuChoice(null)
+    await gammaRow.waitFor({ state: 'detached' })
     assert.equal((await stat(gamma)).isDirectory(), true)
+    assert.equal(await readFile(file, 'utf8'), 'Keep this file')
     checks.push(
       'Removing a project removes it from Vela while leaving files on disk.',
     )
