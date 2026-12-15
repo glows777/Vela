@@ -157,6 +157,8 @@ test('IPC connectRuntime promotes cliImplicit atomically, preserves projects.upd
   const server = await startDaemonServer({
     agentDir,
     hostEnv: { LARK_TZ: 'Asia/Tokyo' },
+    enableLark: false,
+    enableWebhooks: false,
     defaultModel: createFauxModel({ responses: [] }),
   })
   cleanups.push(() => server.close())
