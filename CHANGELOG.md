@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-15
+
 ### Added
 
 - Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
