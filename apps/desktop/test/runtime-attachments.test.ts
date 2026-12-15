@@ -4,9 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import {
-  inferAttachmentMimeType,
   inspectPickedFilePaths,
-  isImageMimeType,
   MAX_ATTACHMENT_BYTES,
   pickAttachments,
   storeDesktopAttachments,
@@ -16,14 +14,22 @@ import {
   DesktopClientIdTracker,
   submitDesktopMessage,
 } from '../src/main/runtime-bridge.ts'
+import {
+  attachmentMimeType,
+  isImageMimeType,
+} from '../src/shared/attachment-mime.ts'
 import { bluePNG, redPNG } from './image-draft-renderer.ts'
 
 describe('runtime-attachments', () => {
   test('infers common image and document MIME types and detects images', () => {
-    expect(inferAttachmentMimeType('diagram.PNG')).toBe('image/png')
-    expect(inferAttachmentMimeType('spec.md')).toBe('text/markdown')
-    expect(inferAttachmentMimeType('report.pdf')).toBe('application/pdf')
-    expect(inferAttachmentMimeType('archive.unknownext')).toBeUndefined()
+    expect(attachmentMimeType('diagram.PNG')).toBe('image/png')
+    expect(attachmentMimeType('diagram.PNG ', '')).toBe('image/png')
+    expect(attachmentMimeType('diagram.png', 'text/plain')).toBe('text/plain')
+    expect(attachmentMimeType('file', 'image/jpeg')).toBe('image/jpeg')
+    expect(attachmentMimeType('.png')).toBeUndefined()
+    expect(attachmentMimeType('spec.md')).toBe('text/markdown')
+    expect(attachmentMimeType('report.pdf')).toBe('application/pdf')
+    expect(attachmentMimeType('archive.unknownext')).toBeUndefined()
     expect(isImageMimeType('image/webp')).toBe(true)
     expect(isImageMimeType('application/pdf')).toBe(false)
   })

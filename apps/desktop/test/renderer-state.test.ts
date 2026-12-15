@@ -823,6 +823,24 @@ test('image drafts retain picker and dropped bytes across restart, prompt and st
   await verifyDraftRestart(page, initialSettings, openRenderer, scratch)
 }, 20000)
 
+for (const scenario of [
+  'prompt',
+  'steer',
+  'codex',
+  'image only',
+  'delete',
+  'uppercase',
+  'restart',
+  'plain',
+  'text',
+  'text plain',
+]) {
+  test(`image drafts disk drop ${scenario}`, async () => {
+    const { verifyDiskDrop } = await import('./image-draft-drop.ts')
+    await verifyDiskDrop(page, initialSettings, openRenderer, scratch, scenario)
+  }, 15000)
+}
+
 for (const origin of ['home', 'quick']) {
   for (const scenario of [
     'ready',

@@ -164,12 +164,14 @@ export function Composer({
     if (!allowAttachments) return
     const items = [...(event.clipboardData?.items ?? [])]
     const imageFiles = items
-      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null)
+      .map(localFile)
+      .filter((file) => file.image)
     if (imageFiles.length === 0) return
     event.preventDefault()
-    draft.add(imageFiles.map(localFile))
+    draft.add(imageFiles)
   }
 
   const handleDragOver = (event: DragEvent<HTMLFormElement>) => {

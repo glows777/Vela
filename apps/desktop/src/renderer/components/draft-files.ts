@@ -1,3 +1,7 @@
+import {
+  attachmentMimeType,
+  isImageMimeType,
+} from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { vela } from '../vela.ts'
 
@@ -15,7 +19,8 @@ export function readyFile(ready: ComposerAttachment): DraftFile {
 }
 
 export function localFile(file: File): DraftFile {
-  const image = file.type.startsWith('image/')
+  const mimeType = attachmentMimeType(file.name, file.type)
+  const image = isImageMimeType(mimeType)
   const name = file.name || (image ? 'pasted-image.png' : 'attachment')
   const id = crypto.randomUUID()
   const slot = { id, name, image }
@@ -26,7 +31,7 @@ export function localFile(file: File): DraftFile {
     name,
     size: file.size,
     isImage: image,
-    mimeType: file.type || undefined,
+    mimeType,
   }
   // Keep the preview and submission identical even if the dropped image changes on disk.
   const path = vela.getDroppedFilePath?.(file)

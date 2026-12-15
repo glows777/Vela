@@ -308,6 +308,37 @@ export async function verifyDraftRecovery(
   try {
     await open()
     await visit('Alpha')
+    const paste = (type: string) =>
+      alpha.evaluate(
+        (field, { type, redPNG }) => {
+          const data = new DataTransfer()
+          data.setData('text/plain', 'clipboard text')
+          data.items.add(
+            new File(
+              [Uint8Array.from(atob(redPNG), (c) => c.charCodeAt(0))],
+              'clip.PNG ',
+              { type },
+            ),
+          )
+          return field.dispatchEvent(
+            new ClipboardEvent('paste', {
+              bubbles: true,
+              cancelable: true,
+              clipboardData: data,
+            }),
+          )
+        },
+        { type, redPNG },
+      )
+    // Explicit non-image MIME leaves ordinary paste to Chromium, even with an image suffix.
+    expect(await paste('text/plain')).toBe(true)
+    expect(await names()).toEqual([])
+    expect(await paste('')).toBe(false)
+    await finish('clip.PNG ')
+    expect(
+      await page.locator('[aria-label="Attachments"] img').getAttribute('src'),
+    ).toBe(`data:image/png;base64,${redPNG}`)
+    await button('Remove clip.PNG').click()
     await alpha.fill('first')
     await page.evaluate(() =>
       window.imageDraft.attach(['slow.png', 'fast.png']),
@@ -528,6 +559,55 @@ export async function verifyDraftNavigation(
   }
 }
 
+export async function reloadImageDraft(page: Page, open: () => Promise<void>) {
+  const json = await page.evaluate(() => {
+    if (!window.updateFixture.canSave())
+      throw Error('Ready images blocked restart')
+    return window.updateFixture.saved!
+  })
+  // Exercise the encrypted restart path with an ephemeral key, never the system keyring.
+  const key = await webcrypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+  const algorithm = {
+    name: 'AES-GCM',
+    iv: webcrypto.getRandomValues(new Uint8Array(12)),
+  }
+  const storage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret' as const,
+    encryptStringAsync: async (value: string) =>
+      Buffer.from(
+        await webcrypto.subtle.encrypt(algorithm, key, Buffer.from(value)),
+      ),
+    decryptStringAsync: async (value: Buffer) => ({
+      result: Buffer.from(
+        await webcrypto.subtle.decrypt(algorithm, key, new Uint8Array(value)),
+      ).toString(),
+      shouldReEncrypt: false,
+    }),
+  }
+  const restart = await prepareRestart(
+    { version: '1', coreVersion: '1', sha256: '' },
+    json,
+    storage,
+  )
+  expect(restart.encrypted).toBeTruthy()
+  const restore = await page.addInitScript(
+    (saved) => {
+      window.vela = { ...window.vela, restoreUpdate: async () => saved }
+    },
+    await readDrafts(restart, storage),
+  )
+  try {
+    await open()
+  } finally {
+    await restore.dispose()
+  }
+}
+
 export async function verifyDraftRestart(
   page: Page,
   settings: SettingsState,
@@ -589,53 +669,8 @@ export async function verifyDraftRestart(
     expect(await previews()).toEqual(png.slice(0, 2))
     await writeFile(picker, blue)
     await rm(drop)
-    const json = await page.evaluate(() => {
-      if (!window.updateFixture.canSave())
-        throw Error('Ready images blocked restart')
-      return window.updateFixture.saved!
-    })
-    // Exercise the encrypted restart path with an ephemeral key, never the system keyring.
-    const key = await webcrypto.subtle.generateKey(
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['encrypt', 'decrypt'],
-    )
-    const algorithm = {
-      name: 'AES-GCM',
-      iv: webcrypto.getRandomValues(new Uint8Array(12)),
-    }
-    const storage = {
-      isAsyncEncryptionAvailable: async () => true,
-      getSelectedStorageBackend: () => 'gnome_libsecret' as const,
-      encryptStringAsync: async (value: string) =>
-        Buffer.from(
-          await webcrypto.subtle.encrypt(algorithm, key, Buffer.from(value)),
-        ),
-      decryptStringAsync: async (value: Buffer) => ({
-        result: Buffer.from(
-          await webcrypto.subtle.decrypt(algorithm, key, new Uint8Array(value)),
-        ).toString(),
-        shouldReEncrypt: false,
-      }),
-    }
-    const restart = await prepareRestart(
-      { version: '1', coreVersion: '1', sha256: '' },
-      json,
-      storage,
-    )
-    expect(restart.encrypted).toBeTruthy()
-    const restore = await page.addInitScript(
-      (saved) => {
-        window.vela = { ...window.vela, restoreUpdate: async () => saved }
-      },
-      await readDrafts(restart, storage),
-    )
-    try {
-      await open()
-      await alpha.waitFor()
-    } finally {
-      await restore.dispose()
-    }
+    await reloadImageDraft(page, open)
+    await alpha.waitFor()
     expect(await previews()).toEqual(png.slice(0, 2))
     await rm(picker)
     await writeFile(drop, red)
