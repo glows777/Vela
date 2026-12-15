@@ -235,6 +235,7 @@ function appendUniqueId(
 
 function attachSteeredDetailsInTx(
   db: VelaDatabase,
+  sessionId: string,
   messageId: string,
   payloadJson: string,
   message: ModelMessage,
@@ -281,7 +282,8 @@ function attachSteeredDetailsInTx(
   if (!clientMessageId && !externalMessageId && !originals) return
 
   const msgRow = db.get<{ details_json: string | null }>(
-    'SELECT details_json FROM vela_messages WHERE id = ?',
+    'SELECT details_json FROM vela_messages WHERE session_id = ? AND id = ?',
+    sessionId,
     messageId,
   )
   if (!msgRow) return
@@ -310,8 +312,9 @@ function attachSteeredDetailsInTx(
   if (originals) details.attachments = originals
   if (changedClient || changedExternal || originals) {
     db.run(
-      'UPDATE vela_messages SET details_json = ? WHERE id = ?',
+      'UPDATE vela_messages SET details_json = ? WHERE session_id = ? AND id = ?',
       JSON.stringify(details),
+      sessionId,
       messageId,
     )
   }
@@ -354,11 +357,18 @@ export function commitSteeredInboxInTx(params: {
     throw new Error(`Steering inbox event ${inboxEventId} is no longer pending`)
   }
   if (messageId) {
-    const row = db.get<{ payload_json: string }>(
-      'SELECT payload_json FROM inbox_events WHERE id = ?',
+    const row = db.get<{ session_id: string | null; payload_json: string }>(
+      'SELECT session_id, payload_json FROM inbox_events WHERE id = ?',
       inboxEventId,
     )
-    if (row) attachSteeredDetailsInTx(db, messageId, row.payload_json, message)
+    if (row?.session_id)
+      attachSteeredDetailsInTx(
+        db,
+        row.session_id,
+        messageId,
+        row.payload_json,
+        message,
+      )
   }
 }
 

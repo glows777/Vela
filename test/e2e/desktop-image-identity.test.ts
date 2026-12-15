@@ -19,6 +19,7 @@ import {
   startDaemonServer,
 } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
+import { SessionStore } from '../../packages/vela/src/driver/session/index.ts'
 import { createRuntime } from '../../packages/vela/src/runtime-sdk.ts'
 import type { VelaRuntime } from '../../packages/vela/src/runtime-sdk-types.ts'
 import {
@@ -291,6 +292,141 @@ for (const remote of [false, true]) {
       remaining === `data:${mimeType};base64,${images[1]!.toString('base64')}`,
     ).toBe(true)
   }, 15000)
+
+  for (const image of [true, false])
+    test(`${mode} ${image ? 'image' : 'text'} steer isolates a short ID collision across sessions`, async () => {
+      await using cleanup = new AsyncDisposableStack()
+      const root = tempDir('vela-steer-collision-')
+      cleanup.defer(() => root.cleanup())
+      const cwd = root.path
+      const model = createFauxModel({
+        responses: [
+          fauxText('first'),
+          fauxToolCall('ls', {}),
+          fauxText('done'),
+        ],
+      })
+      const start = Promise.withResolvers<void>(),
+        release = Promise.withResolvers<void>()
+      const server = cleanup.use(new AsyncDisposableStack())
+      const rt = await launch(server, cwd, remote, {
+        ...model,
+        async doStream(opts) {
+          if (model.calls.length === 1) {
+            start.resolve()
+            await release.promise
+          }
+          return model.doStream(opts)
+        },
+      })
+      server.defer(() => release.resolve())
+      const create = async () =>
+        (
+          await rt.sessions.create({
+            kind: 'work',
+            location: { environment: 'local', cwd },
+          })
+        ).id
+      const store = (sessionId: string, index: number) =>
+        rt.blobs.storeInbound({
+          sessionId,
+          filename: name,
+          mimeType,
+          bytes: images[index]!,
+        })
+      const parent = await create()
+      const wide = await store(parent, 0)
+      await rt.prompt(parent, {
+        text: 'alpha',
+        clientMessageId: 'token-A',
+        attachments: [{ blobId: wide.id, name, mimeType, inlineOnly: true }],
+      })
+      await rt.waitForIdle(parent)
+      const copy = (await rt.sessions.clone(parent)).sessionId!
+      const messageId = (await users(rt, parent))[0]!.id
+      const other = await create()
+      const snapshot = () => {
+        const db = openDatabase({ path: join(cwd, 'vela.db'), readonly: true })
+        try {
+          return db.all(
+            'SELECT session_id,details_json FROM vela_messages WHERE session_id IN (?,?) AND id=? ORDER BY session_id',
+            parent,
+            copy,
+            messageId,
+          )
+        } finally {
+          db.close()
+        }
+      }
+      const before = snapshot()
+      expect(before).toHaveLength(2)
+      await rt.prompt(other, { text: 'start' })
+      await waitForImageTurn(start.promise, 'held unrelated turn')
+      const blue = image ? await store(other, 1) : undefined
+      await rt.steer(
+        other,
+        'beta',
+        blue
+          ? [{ blobId: blue.id, mimeType, data: images[1]!.toString('base64') }]
+          : undefined,
+        { clientMessageId: 'token-B' },
+      )
+      // Only the next synchronous user append gets the parent's legal short ID.
+      const append = SessionStore.prototype.appendMessage
+      SessionStore.prototype.appendMessage = function (message, extra) {
+        if (message.role !== 'user') return append.call(this, message, extra)
+        SessionStore.prototype.appendMessage = append
+        const uuid = crypto.randomUUID
+        crypto.randomUUID = () => `${messageId}-0000-4000-8000-000000000000`
+        try {
+          return append.call(this, message, extra)
+        } finally {
+          crypto.randomUUID = uuid
+        }
+      }
+      try {
+        release.resolve()
+        await rt.waitForIdle(other)
+      } finally {
+        SessionStore.prototype.appendMessage = append
+      }
+      const check = async (runtime: VelaRuntime) => {
+        expect((await users(runtime, other))[1]!.id).toBe(messageId)
+        expect(snapshot()).toEqual(before)
+        for (const sessionId of [parent, copy, other]) {
+          const [row] = (
+            await runtime.sessions.messages({
+              sessionId,
+              aroundMessageId: messageId,
+              limit: 1,
+            })
+          ).messages
+          const beta = sessionId === other
+          expect(row!.clientMessageIds).toEqual([beta ? 'token-B' : 'token-A'])
+          const url = await readUserImage(
+            runtime,
+            { sessionId, messageId, index: 0 },
+            [cwd],
+          )
+          if (beta && !blue) {
+            expect(row!.details).not.toHaveProperty('attachments')
+            expect(url).toBeUndefined()
+          } else {
+            const [owned] = await runtime.blobs.list(sessionId, 'inbound')
+            expect(row!.details).toMatchObject({
+              attachments: [{ blobId: owned!.id }],
+            })
+            expect(
+              url ===
+                `data:${mimeType};base64,${images[beta ? 1 : 0]!.toString('base64')}`,
+            ).toBe(true)
+          }
+        }
+      }
+      await check(rt)
+      await server.disposeAsync()
+      await check(await launch(cleanup, cwd, remote, model))
+    }, 15000)
 
   test(`${mode} live image steers with a reused token keep both committed IDs`, async () => {
     await using cleanup = new AsyncDisposableStack()
