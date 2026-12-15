@@ -131,7 +131,11 @@ async function job(dir: string, connect = connectRuntime) {
     const { id } = await client.sessions.create({
       location: { environment: 'local', cwd },
     })
-    await client.sessions.configure(id, { model: `faux:${scenario}`, cwd })
+    await client.sessions.configure(id, {
+      model: `faux:${scenario}`,
+      cwd,
+      extensions: ['builtin:background'],
+    })
     await client.prompt(id, { text: 'Start' })
     await client.waitForIdle(id)
     await until(() => existsSync(join(cwd, 'started')))

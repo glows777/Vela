@@ -363,6 +363,7 @@ describe.skipIf(!image)('prepared Docker image', () => {
     const rt = createRuntime({
       agentDir,
       defaultModel: model,
+      extensions: ['builtin:background'],
       mcp: false,
       environments: new EnvironmentRegistry({
         dataDir,

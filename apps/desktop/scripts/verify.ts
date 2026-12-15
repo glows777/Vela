@@ -142,9 +142,9 @@ await Bun.write(
         shellPath: shell,
         // A backoff long enough for the panel to show `Retrying` and then its own end
         limits: { retryBaseMs: 3_000 },
-        ...(disabledConfig
-          ? { extensions: ['-builtin:web', '-builtin:lark'] }
-          : {}),
+        extensions: disabledConfig
+          ? ['-builtin:web', '-builtin:lark']
+          : ['builtin:collaboration'],
         ...(staleModel ? { model: 'removed-provider/some-model' } : {}),
       }),
 )
