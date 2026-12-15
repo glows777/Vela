@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-15
+
 ### Breaking Changes
 
 - MCP `timeout` now uses milliseconds in `config.json` and `McpServerConfig`. [Multiply previous values in seconds by 1000](docs/upgrading.md#mcp-timeouts). The default remains 60 seconds. SDK clients should handle `sse` in `HostAssetCatalog.mcp[].transport`.
