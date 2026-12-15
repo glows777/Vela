@@ -58,6 +58,7 @@ jobs:
         with:
           node-version: 22.18.0
       - run: bun install --frozen-lockfile
+      - run: node apps/desktop/node_modules/electron/install.js
       - run: bun run desktop:check
       - name: Seal and verify the personal macOS release
         if: runner.os == 'macOS'
