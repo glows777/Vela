@@ -813,6 +813,9 @@ test('Enter while running steers, Esc puts the queue back and aborts', async () 
   await tui.until('Let me see')
   const session = tuiSession(tui)
   expect(session.isRunning).toBe(true)
+  const clearQueue = spyOn(t.runtime.sessions, 'clearQueue')
+  tui.terminal.press(KEYS.escape + KEYS.escape)
+  expect(clearQueue).not.toHaveBeenCalled()
 
   tui.submit('one more thing')
   tui.submit('do this later')
@@ -1496,7 +1499,10 @@ test('idle Esc pairs require consecutive presses under 500 ms in the same empty 
   esc()
   expect(Reflect.get(tui.mode, 'editor').getText()).toBe('/tre')
   tui.terminal.press(KEYS.ctrlC)
-  tui.terminal.type('!')
+  tui.terminal.type('!echo unsent')
+  // Legacy Alt+Esc sends the same bytes as two batched Esc presses.
+  tui.terminal.press(KEYS.escape + KEYS.escape)
+  expect(Reflect.get(tui.mode, 'editor').getText()).toBe('!echo unsent')
   esc()
   esc()
   tui.terminal.press('\x1b[27;1:2u') // Kitty auto-repeat is not a second press.

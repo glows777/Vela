@@ -170,6 +170,24 @@ function wireIdleEscape(host: InteractiveKeyHost) {
   let pending: { time: number; signal: AbortSignal } | undefined
   let previous: typeof pending
   let repeat = false
+  const canOpenTree = (session: CliSessionClient) =>
+    !host.editor.getText() &&
+    !session.displayedQuestion &&
+    !host.submissionPaused?.()
+
+  function isIdleEditor() {
+    const session = host.getSession()
+    return (
+      session &&
+      host.editor.focused &&
+      !host.editor.isShowingAutocomplete() &&
+      !session.isBashRunning &&
+      !session.isRunning &&
+      !host.getWaitingRunId() &&
+      canOpenTree(session)
+    )
+  }
+
   // pi-tui consumes viewport keys before application input listeners run.
   // Advance on every press, but only arm the next press from the idle handler.
   const { terminal } = host
@@ -186,8 +204,8 @@ function wireIdleEscape(host: InteractiveKeyHost) {
     start.call(
       terminal,
       (data) => {
-        // pi-tui can deliver two fast Esc presses as one legacy Meta sequence.
-        if (data === '\x1b\x1b') {
+        // Legacy Alt+Esc shares these bytes. Preserve it outside the idle gesture.
+        if (data === '\x1b\x1b' && isIdleEditor()) {
           dispatch('\x1b')
           dispatch('\x1b')
         } else dispatch(data)
@@ -200,13 +218,7 @@ function wireIdleEscape(host: InteractiveKeyHost) {
   })
 
   return (session: CliSessionClient) => {
-    if (
-      repeat ||
-      host.editor.getText() ||
-      session.displayedQuestion ||
-      host.submissionPaused?.()
-    )
-      return
+    if (repeat || !canOpenTree(session)) return
     const time = performance.now()
     const signal = host.sessionSignal()
     if (
