@@ -1,6 +1,7 @@
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionBranchInfo } from '../../shared/session-branching.ts'
 import {
+  cancelPendingSend,
   discardComposerDraft,
   hasComposerDraft,
   seedComposerDraft,
@@ -56,6 +57,7 @@ export async function startBranchEdit(
 }
 
 export async function restoreBranchEdit(sessionId: string, edit: BranchEdit) {
+  cancelPendingSend(edit.key)
   const result = await vela.branchAction(sessionId, {
     kind: 'navigate',
     entryId: edit.oldLeaf,
@@ -86,6 +88,17 @@ export function discardBranchEdit(sessionId: string) {
   const edit = edits.get(sessionId)
   if (edit) discardComposerDraft(edit.key)
   edits.delete(sessionId)
+}
+
+export function cancelSessionSend(sessionId: string) {
+  cancelPendingSend(`session:${sessionId}`)
+  const edit = edits.get(sessionId)
+  if (edit) cancelPendingSend(edit.key)
+}
+
+export function discardSessionDrafts(sessionId: string) {
+  discardComposerDraft(`session:${sessionId}`)
+  clearSessionBranchDrafts(sessionId)
 }
 
 export function clearSessionBranchDrafts(sessionId: string) {

@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import {
   attachmentDrafts,
+  composerDraft,
   discardComposerDraft,
+  hasTransientDrafts,
   seedComposerDraft,
 } from '../src/renderer/components/composer-drafts.ts'
 import { unusedSession } from '../src/renderer/format.ts'
@@ -14,10 +16,12 @@ import {
   startMonth,
 } from '../src/renderer/history/model.ts'
 import {
+  branchEditFor,
   clearSessionBranchDrafts,
+  discardBranchEdit,
   startBranchEdit,
 } from '../src/renderer/session/branch-drafts.ts'
-import type { Session } from '../src/shared/bridge.ts'
+import type { ComposerAttachment, Session } from '../src/shared/bridge.ts'
 
 const now = new Date(2026, 0, 2, 11)
 function session(id: string, fields: Partial<Session> = {}): Session {
@@ -88,6 +92,65 @@ test('only a truly unused session can skip confirmation', async () => {
     clearSessionBranchDrafts(row.sessionId)
   }
   expect(unusedSession(row)).toBe(true)
+})
+
+test('deleting a draft or discarding an edit invalidates pending reads and late rejections', async () => {
+  const key = 'session:empty'
+  const id = 'empty'
+  const row = session(id, { blank: true })
+  const read = Promise.withResolvers<ComposerAttachment[]>()
+  const file = {
+    id: 'a',
+    name: 'image.png',
+    size: 1,
+    isImage: true,
+    dataBase64: 'YQ==',
+  }
+  const slot = {
+    id: file.id,
+    name: file.name,
+    image: true,
+    read: () => read.promise,
+  }
+  let attempts = 0
+  const send = async () => {
+    attempts++
+    return true
+  }
+  try {
+    const draft = composerDraft(key)
+    draft.add([slot])
+    draft.submit('', send, () => true)
+    expect(unusedSession(row)).toBe(false)
+    expect(hasTransientDrafts()).toBe(true)
+    discardComposerDraft(key)
+    await startBranchEdit(id, 'old', async () => ({ text: 'edit', leaf: null }))
+    const edit = composerDraft(branchEditFor(id)!.key)
+    edit.add([{ ...slot }])
+    edit.submit(edit.text, send, () => true)
+    discardBranchEdit(id)
+    const current = composerDraft(key)
+    current.write('replacement')
+    read.resolve([file])
+    await read.promise
+    expect(attempts).toBe(0)
+    expect(current.files).toEqual([])
+    expect(current.text).toBe('replacement')
+    const receipt = Promise.withResolvers<boolean>()
+    current.submit(
+      current.text,
+      () => receipt.promise,
+      () => false,
+    )
+    discardComposerDraft(key)
+    receipt.resolve(false)
+    await receipt.promise
+    expect(hasTransientDrafts()).toBe(false)
+    expect(unusedSession(row)).toBe(true)
+  } finally {
+    discardComposerDraft(key)
+    clearSessionBranchDrafts(id)
+  }
 })
 
 test('dates use local days across year boundaries and count conversations once per day and per period', () => {

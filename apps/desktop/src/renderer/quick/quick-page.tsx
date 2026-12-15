@@ -235,12 +235,15 @@ export function QuickChatPage({
                       thinkingTriggerRef={thinkingTriggerRef}
                     />
                   )}
-                  onSend={(text, attachments) => {
+                  onSend={(text, attachments, isCurrent) => {
                     if (setup) return setup.choose()
                     return sendInNewLocalSession(
                       null,
                       text,
-                      (sessionId) => onPanel({ open: panel.open, sessionId }),
+                      (sessionId) => {
+                        if (isCurrent())
+                          onPanel({ open: panel.open, sessionId })
+                      },
                       undefined,
                       workspaceCwd,
                       {

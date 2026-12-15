@@ -8,6 +8,7 @@ import {
   inspectPickedFilePaths,
   isImageMimeType,
   MAX_ATTACHMENT_BYTES,
+  pickAttachments,
   storeDesktopAttachments,
 } from '../src/main/runtime-attachments.ts'
 import {
@@ -50,6 +51,44 @@ describe('runtime-attachments', () => {
       })
 
       expect(() => inspectPickedFilePaths([dir])).toThrow('not a regular file')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('picker preview and delivery use the selected bytes even after the file changes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-picked-'))
+    try {
+      const image = join(dir, 'picked.png')
+      const note = join(dir, 'note.txt')
+      const original = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+      writeFileSync(image, original)
+      writeFileSync(note, 'note')
+      const files = await pickAttachments([image, note])
+      expect(files[0]?.dataBase64).toBe(original.toString('base64'))
+      expect(files[1]?.dataBase64).toBeUndefined()
+      writeFileSync(image, 'changed')
+      const seen: Buffer[] = []
+      const runtime = {
+        blobs: {
+          storeInbound: async ({
+            bytes,
+            filename,
+          }: {
+            bytes: Buffer
+            filename: string
+          }) => {
+            seen.push(bytes)
+            return { id: filename, filename }
+          },
+        },
+      } as unknown as VelaRuntime
+      await storeDesktopAttachments(runtime, {
+        sessionId: 'alpha',
+        projectId: null,
+        attachments: files,
+      })
+      expect(seen).toEqual([original, Buffer.from('note')])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

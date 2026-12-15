@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import type { ComposerAttachment } from '../shared/bridge.ts'
@@ -79,6 +80,20 @@ export function inspectPickedFilePaths(
   return out
 }
 
+/** Called only with paths returned by the native picker. Freeze the bytes the user previews. */
+export async function pickAttachments(paths: readonly string[]) {
+  const files = inspectPickedFilePaths(paths)
+  for (const file of files) {
+    if (!file.isImage) continue
+    const bytes = await readFile(file.path!)
+    if (bytes.length > MAX_ATTACHMENT_BYTES)
+      throw Error(`"${file.name}" exceeds the 20 MiB attachment limit`)
+    file.size = bytes.length
+    file.dataBase64 = bytes.toString('base64')
+  }
+  return files
+}
+
 type PreparedAttachmentBytes = {
   name: string
   mimeType?: string
@@ -96,7 +111,9 @@ function readAndValidateAttachments(
     const mimeType = att.mimeType?.trim() || inferAttachmentMimeType(name)
     const isImage = att.isImage || isImageMimeType(mimeType)
     let bytes: Buffer
-    if (att.path) {
+    if (att.dataBase64 !== undefined) {
+      bytes = Buffer.from(att.dataBase64, 'base64')
+    } else if (att.path) {
       const stat = statSync(att.path)
       if (!stat.isFile()) {
         throw new Error(`"${name}" is not a regular file`)
@@ -105,8 +122,6 @@ function readAndValidateAttachments(
         throw new Error(`"${name}" exceeds the 20 MiB attachment limit`)
       }
       bytes = readFileSync(att.path)
-    } else if (att.dataBase64 !== undefined) {
-      bytes = Buffer.from(att.dataBase64, 'base64')
     } else {
       throw new Error(`Attachment "${name}" has no file path or inline data`)
     }

@@ -12,7 +12,9 @@ import { discardComposerDraft } from './components/composer-drafts.ts'
 import { errorMessage } from './errors.ts'
 import { sessionProjectId } from './format.ts'
 import {
+  cancelSessionSend,
   clearSessionBranchDrafts,
+  discardSessionDrafts,
   reconcileSessionBranchDrafts,
   restoreBranchBeforeArchive,
 } from './session/branch-drafts.ts'
@@ -136,8 +138,10 @@ function mergeSessions(sessions: Session[], optimistic = false) {
   const merged = { ...snapshot.sessions }
   for (const session of sessions) {
     const previous = merged[session.sessionId]
-    if (!optimistic && session.archived)
+    if (!optimistic && session.archived) {
+      if (!previous?.archived) cancelSessionSend(session.sessionId)
       clearSessionBranchDrafts(session.sessionId)
+    }
     merged[session.sessionId] =
       session.worktreeId &&
       session.worktreeId === previous?.worktreeId &&
@@ -439,9 +443,11 @@ export async function removeProject(projectId: string): Promise<boolean> {
   try {
     const removed = await vela.removeProject({ projectId })
     if (removed) {
+      discardComposerDraft(`home:${projectId}`)
+      discardComposerDraft(`project:${projectId}`)
       for (const session of Object.values(prevSessions))
         if (session.projectId === projectId)
-          clearSessionBranchDrafts(session.sessionId)
+          discardSessionDrafts(session.sessionId)
     } else {
       publish({
         projects: prevProjects,
@@ -525,6 +531,7 @@ export async function setSessionArchived(
   if (archived) {
     if (prev?.worktreeId && !(await confirmCheckout(prev, 'Resolve')))
       return prev
+    cancelSessionSend(sessionId)
     await restoreBranchBeforeArchive(sessionId)
   }
   if (prev) {
@@ -550,6 +557,7 @@ export async function deleteSession(
     ? await confirmCheckout(target, 'Delete')
     : undefined
   if (target?.worktreeId && !confirmed) return false
+  cancelSessionSend(sessionId)
   const prevSessions = snapshot.sessions
   const prevMessages = snapshot.messages
   const hadSession = Boolean(prevSessions[sessionId])
@@ -563,8 +571,7 @@ export async function deleteSession(
     })
     if (deleted) {
       clearLocalSessionState(sessionId)
-      discardComposerDraft(`session:${sessionId}`)
-      clearSessionBranchDrafts(sessionId)
+      discardSessionDrafts(sessionId)
       publish(deleteSessionSnapshotState(snapshot, sessionId))
       report('')
     } else if (hadSession) {
@@ -618,6 +625,7 @@ function apply(value: Extract<Event, { type: 'local' }>['value']) {
   if (value.type === 'branch_changed' && value.sessionId) {
     const id = value.sessionId
     if (value.data.navigation) {
+      cancelSessionSend(id)
       applyLocalEventState({
         value: { ...value, type: 'session_reset', data: {} },
         snapshot,
@@ -636,7 +644,7 @@ function apply(value: Extract<Event, { type: 'local' }>['value']) {
     return
   }
   if (value.type === 'session_deleted')
-    clearSessionBranchDrafts(value.data.sessionId)
+    discardSessionDrafts(value.data.sessionId)
   applyLocalEventState({
     value,
     snapshot,

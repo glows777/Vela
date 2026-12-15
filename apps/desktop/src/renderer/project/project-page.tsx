@@ -346,11 +346,13 @@ export function ProjectPage({
                         thinkingTriggerRef={thinkingTriggerRef}
                       />
                     )}
-                    onSend={(text, attachments) =>
+                    onSend={(text, attachments, isCurrent) =>
                       sendInNewLocalSession(
                         project.id,
                         text,
-                        (sessionId) => onPanel({ open: true, sessionId }),
+                        (sessionId) => {
+                          if (isCurrent()) onPanel({ open: true, sessionId })
+                        },
                         undefined,
                         undefined,
                         {
@@ -687,8 +689,8 @@ export function ProjectPage({
                 onStop={
                   groupStopRunId ? () => void stop(groupSession!) : undefined
                 }
-                onSend={(text, attachments) => {
-                  transcript.current?.jumpToBottom()
+                onSend={(text, attachments, isCurrent) => {
+                  if (isCurrent()) transcript.current?.jumpToBottom()
                   return sendInProject(project, text, { attachments })
                 }}
               />

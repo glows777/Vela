@@ -779,6 +779,28 @@ registerUpdateTests(
   openFixtureThread,
 )
 
+for (const text of ['With a screenshot', '']) {
+  test(`immediate Enter waits for a pasted image exactly once (${text || 'image only'})`, async () => {
+    const { verifyImageDraft } = await import('./image-draft-renderer.ts')
+    await verifyImageDraft(page, initialSettings, openRenderer, text)
+  }, 15000)
+}
+
+test('image drafts keep order through picker, drop, recovery and session changes', async () => {
+  const { verifyDraftRecovery } = await import('./image-draft-renderer.ts')
+  await verifyDraftRecovery(page, initialSettings, openRenderer)
+}, 20000)
+
+test('image drafts respect navigation, follow on send and restore a rejected send after remount', async () => {
+  const { verifyDraftNavigation } = await import('./image-draft-renderer.ts')
+  await verifyDraftNavigation(page, initialSettings, openRenderer)
+}, 20000)
+
+test('image drafts retain picker and dropped bytes across restart, prompt and steer', async () => {
+  const { verifyDraftRestart } = await import('./image-draft-renderer.ts')
+  await verifyDraftRestart(page, initialSettings, openRenderer)
+}, 20000)
+
 test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
   const { verifyWorkspaceDrafts } = await import(
     './workspace-history-renderer.ts'

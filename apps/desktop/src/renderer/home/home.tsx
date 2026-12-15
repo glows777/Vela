@@ -265,7 +265,7 @@ export function Home({
                     thinkingTriggerRef={thinkingTriggerRef}
                   />
                 )}
-                onSend={(text, attachments) => {
+                onSend={(text, attachments, isCurrent) => {
                   if (setup) return setup.choose()
                   return startSession(
                     project ??
@@ -274,6 +274,7 @@ export function Home({
                         : 'quick'),
                     text,
                     (createdSessionId) => {
+                      if (!isCurrent()) return
                       if (project) onOpenProject(project.id, createdSessionId)
                       else if (pickedWorkspaceCwd && onOpenWorkspace) {
                         onOpenWorkspace(pickedWorkspaceCwd, createdSessionId)

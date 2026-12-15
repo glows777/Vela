@@ -475,14 +475,14 @@ export function SessionView({
               label="Edit message"
               draftKey={edit.key}
               focusSignal={1}
-              onSend={async (text, attachments) => {
+              onSend={async (text, attachments, isCurrent) => {
                 if (branching.blocked || branching.pending || branching.stale) {
                   setNotice(
                     'The branch changed or is busy. Review before resending.',
                   )
                   return false
                 }
-                transcript.current?.jumpToBottom()
+                if (isCurrent()) transcript.current?.jumpToBottom()
                 const sent = await sendInSession(
                   project,
                   session,
@@ -606,14 +606,16 @@ export function SessionView({
                 ? () => void stop(session, lark ? setNotice : undefined)
                 : undefined
             }
-            onSend={(text, attachments) => {
-              setNotice('')
-              transcript.current?.jumpToBottom()
+            onSend={(text, attachments, isCurrent) => {
+              if (isCurrent()) {
+                setNotice('')
+                transcript.current?.jumpToBottom()
+              }
               return sendInSession(project, session, text, setNotice, {
                 attachments,
                 worktree: attach,
               }).then((sent) => {
-                if (sent) setWorktreeSession(undefined)
+                if (sent && isCurrent()) setWorktreeSession(undefined)
                 return sent
               })
             }}
