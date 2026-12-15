@@ -1,5 +1,9 @@
 # Upgrading Vela
 
+## MCP timeouts
+
+`mcpServers.<name>.timeout` now uses milliseconds for stdio, Streamable HTTP and legacy SSE. Multiply values previously set in seconds by 1000 in user and trusted project `config.json` files and any code that constructs `McpServerConfig` values. For example, change `"timeout": 30` to `"timeout": 30000`. Leave values already written in milliseconds by Magpie unchanged. Omitting `timeout` still gives 60 seconds. Vela reads the number as written and does not modify configuration files. See [MCP connections](mcp.md#connections) for timeout and cancellation behavior.
+
 ## Coordinated service updates
 
 An explicit update waits for the services managed by that installation, including services using other data directories. You can cancel while waiting. A timeout defers the update without terminating a job. During the handoff a new request may ask you to reconnect and retry. Vela preserves accepted input, pending approvals and schedules in each directory's database. Events that have not reached Vela depend on the channel's delivery guarantees.

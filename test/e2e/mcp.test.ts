@@ -254,7 +254,7 @@ test('configuration errors and failed servers are reported once; /mcp shows stat
           docs: { command: 'unused' },
           broken: { command: 'unused' },
           // Invalid on purpose: checked at runtime, not only by types
-          old: { url: 'https://example.com/sse', type: 'sse' } as never,
+          invalid: { url: 'https://example.com/mcp', type: 'ftp' } as never,
           lazy: { command: 'unused', exposure: 'codemode' } as never,
           off: { command: 'unused', enabled: false },
         },
@@ -271,7 +271,7 @@ test('configuration errors and failed servers are reported once; /mcp shows stat
   const reports = notes.filter((note) => note.startsWith('[mcp]'))
   // Configuration errors right away, failed connections once they settle
   expect(reports).toHaveLength(2)
-  expect(reports[0]).toContain('legacy SSE transport is not supported')
+  expect(reports[0]).toContain('MCP server "invalid": type must be')
   expect(reports[0]).toContain('Vela has no codemode yet')
   expect(reports[1]).toBe(
     '[mcp] MCP server "broken" failed to connect: no fake server broken\nRun /mcp for details.',

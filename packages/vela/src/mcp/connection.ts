@@ -4,12 +4,16 @@
  * Vela without MCP servers never loads it.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import type {
+  FetchLike,
+  Transport,
+} from '@modelcontextprotocol/sdk/shared/transport.js'
 import type {
   CallToolResult,
   Tool as McpTool,
@@ -17,7 +21,7 @@ import type {
 import type { McpServerEntry } from './config.ts'
 import type { McpToolCaller } from './tools.ts'
 
-const DEFAULT_TIMEOUT_SECONDS = 60
+const DEFAULT_TIMEOUT_MS = 60_000
 const STDERR_TAIL_CHARS = 2_000
 /** Delays between attempts to connect to an HTTP server that failed with a transient error (like pi). */
 const CONNECT_RETRY_DELAYS_MS = [250, 1_000]
@@ -52,6 +56,37 @@ function isTransient(error: unknown): boolean {
   if (status !== undefined)
     return status === 408 || status === 429 || (status >= 500 && status !== 501)
   return error instanceof TypeError
+}
+
+/** The SDK cancels a timed-out RPC but its fetch signal belongs to the whole transport. */
+const requestSignal = new AsyncLocalStorage<AbortSignal>()
+
+async function runRequest<T>(request: () => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  try {
+    return await requestSignal.run(controller.signal, request)
+  } catch (error) {
+    controller.abort()
+    throw error
+  }
+}
+
+function mcpFetch(timeoutMs: number): FetchLike {
+  return (url, init) => {
+    // GET streams outlive individual requests. The SDK sends cancellation on a separate POST.
+    if (init?.method !== 'POST' || typeof init.body !== 'string')
+      return fetch(url, init)
+    const { method } = JSON.parse(init.body)
+    const signal =
+      method === 'notifications/cancelled'
+        ? AbortSignal.timeout(timeoutMs)
+        : requestSignal.getStore()
+    if (!signal) return fetch(url, init)
+    return fetch(url, {
+      ...init,
+      signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
+    })
+  }
 }
 
 /** `~` and `~/…` name the home directory, like in a shell. */
@@ -98,7 +133,7 @@ export class McpConnection implements McpToolCaller {
   private client: Client | undefined
   private opening: Promise<Client> | undefined
   /** The transport of a connect in progress, closed by close() so a starting server doesn't outlive the Vela */
-  private connecting: Transport | undefined
+  private connecting: Pick<Transport, 'close'> | undefined
   /** Aborted by close(): cancels a connect in progress, including the wait between retries */
   private readonly shutdown = new AbortController()
   private stderrTail = ''
@@ -113,7 +148,7 @@ export class McpConnection implements McpToolCaller {
   }
 
   private get timeoutMs(): number {
-    return (this.entry.config.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000
+    return this.entry.config.timeout ?? DEFAULT_TIMEOUT_MS
   }
 
   private setState(state: McpServerState, error?: string): void {
@@ -206,15 +241,14 @@ export class McpConnection implements McpToolCaller {
       import('@modelcontextprotocol/sdk/types.js'),
       import('@modelcontextprotocol/sdk/validation/cfworker'),
     ])
-    const transport = await (
-      this.options.createTransport ?? this.createTransport
-    )(this.entry, this.options.cwd)
+    const transport = this.options.createTransport
+      ? await this.options.createTransport(this.entry, this.options.cwd)
+      : await this.createTransport(this.entry, this.options.cwd)
     if (this.shutdown.signal.aborted || generation !== this.generation) {
       await transport.close().catch(() => {})
       throw new Error('shut down')
     }
     this.stderrTail = ''
-    this.connecting = transport
     const stderr = (transport as { stderr?: NodeJS.ReadableStream | null })
       .stderr
     stderr?.on('data', (chunk: Buffer | string) => {
@@ -243,21 +277,38 @@ export class McpConnection implements McpToolCaller {
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       void this.refreshTools(client).catch(() => {})
     })
-    let instructions: string | undefined
-    let tools: McpTool[]
+    // SDK request timers exclude transport.start() and notifications/initialized.
+    // In particular, closing EventSource while waiting for endpoint leaves start() pending.
+    const interrupted = Promise.withResolvers<never>()
+    const connecting = {
+      close: () => {
+        interrupted.reject(new Error('Handshake interrupted'))
+        return transport.close()
+      },
+    }
+    this.connecting = connecting
+    const timeout = this.timeoutMs
+    const timer = setTimeout(() => {
+      interrupted.reject(new Error(`Handshake timed out after ${timeout} ms`))
+    }, timeout)
     try {
-      await client.connect(transport, { timeout: this.timeoutMs })
-      instructions = client.getInstructions()?.trim() || undefined
-      tools = await this.listTools(client)
+      try {
+        await Promise.race([
+          client.connect(transport, { timeout }),
+          interrupted.promise,
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+      const instructions = client.getInstructions()?.trim() || undefined
+      const tools = await this.listTools(client)
+      return { client, instructions, tools }
     } catch (error) {
-      await client.close().catch(() => {})
+      if (this.connecting === connecting) await client.close().catch(() => {})
       throw error
     } finally {
-      if (this.connecting === transport) {
-        this.connecting = undefined
-      }
+      if (this.connecting === connecting) this.connecting = undefined
     }
-    return { client, instructions, tools }
   }
 
   private async createTransport(
@@ -266,12 +317,21 @@ export class McpConnection implements McpToolCaller {
   ): Promise<Transport> {
     const { config } = entry
     if ('url' in config) {
+      const url = new URL(config.url)
+      const options = {
+        requestInit: { headers: config.headers ?? {} },
+        fetch: mcpFetch(this.timeoutMs),
+      }
+      if (config.type === 'sse') {
+        const { SSEClientTransport } = await import(
+          '@modelcontextprotocol/sdk/client/sse.js'
+        )
+        return new SSEClientTransport(url, options)
+      }
       const { StreamableHTTPClientTransport } = await import(
         '@modelcontextprotocol/sdk/client/streamableHttp.js'
       )
-      return new StreamableHTTPClientTransport(new URL(config.url), {
-        requestInit: { headers: config.headers ?? {} },
-      })
+      return new StreamableHTTPClientTransport(url, options)
     }
     const { StdioClientTransport } = await import(
       '@modelcontextprotocol/sdk/client/stdio.js'
@@ -291,9 +351,11 @@ export class McpConnection implements McpToolCaller {
     const tools: McpTool[] = []
     let cursor: string | undefined
     do {
-      const page = await client.listTools(cursor ? { cursor } : undefined, {
-        timeout: this.timeoutMs,
-      })
+      const page = await runRequest(() =>
+        client.listTools(cursor ? { cursor } : undefined, {
+          timeout: this.timeoutMs,
+        }),
+      )
       tools.push(...page.tools)
       cursor = page.nextCursor
     } while (cursor)
@@ -314,12 +376,14 @@ export class McpConnection implements McpToolCaller {
   ): Promise<CallToolResult> {
     const client = await this.connect()
     // Tool calls are not retried: the server may already have performed them (like pi)
-    return (await client.callTool({ name, arguments: args }, undefined, {
-      signal: options.signal,
-      timeout: this.timeoutMs,
-      resetTimeoutOnProgress: true,
-      ...(options.onProgress ? { onprogress: options.onProgress } : {}),
-    })) as CallToolResult
+    return (await runRequest(() =>
+      client.callTool({ name, arguments: args }, undefined, {
+        signal: options.signal,
+        timeout: this.timeoutMs,
+        resetTimeoutOnProgress: true,
+        ...(options.onProgress ? { onprogress: options.onProgress } : {}),
+      }),
+    )) as CallToolResult
   }
 
   /** Closes the connection (stdio: close stdin, then SIGTERM, then SIGKILL, as the SDK does). */
