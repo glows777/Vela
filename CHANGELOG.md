@@ -23,6 +23,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Use an existing Claude Code, Codex or pi installation in local sessions without installing adapters. The daemon detects CLI and interpreter changes on subsequent use and keeps active turns running. [#816](https://github.com/glows777/Vela/issues/816)
 - Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. [#818](https://github.com/glows777/Vela/issues/818)
 
+### Changed
+
+- The CLI startup banner now uses a text-only **Vela** heading on every terminal. Removing the pixel portrait gives the session id and keyboard shortcuts more room.
+
 ### Fixed
 
 - Collapse and reopen thinking and tool output after an interruption in the CLI. The details open initially. Click the summary to toggle that turn or press Ctrl+O to collapse all turns. [#861](https://github.com/glows777/Vela/issues/861)
