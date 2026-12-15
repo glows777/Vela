@@ -5,6 +5,7 @@ import {
   ComposerControls,
   type ComposerWorkspaceSelector,
 } from '../components/composer-controls.tsx'
+import { hasComposerDraft } from '../components/composer-drafts.ts'
 import { Conversation } from '../components/conversation.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
@@ -87,10 +88,15 @@ export function QuickChatPage({
       )?.sessions ?? [])
     : quickChats
 
-  // A pinned session is the one the page shows; see the project page for why (#631).
+  const emptyDraftKey = workspaceCwd
+    ? `quick:ws:${normalizedTarget}`
+    : 'quick:empty'
+  // A background creation must not cover input in the empty composer.
   const active = panel.sessionId
     ? sessions.find((s) => s.sessionId === panel.sessionId)
-    : sessions[0]
+    : hasComposerDraft(emptyDraftKey)
+      ? undefined
+      : sessions[0]
 
   useEffect(() => {
     if (focusSessionId && active?.sessionId === focusSessionId) {
@@ -203,11 +209,7 @@ export function QuickChatPage({
                   key={workspaceCwd ? `ws:${normalizedTarget}` : 'quick-empty'}
                   label={label}
                   hint={setup?.hint}
-                  draftKey={
-                    workspaceCwd
-                      ? `quick:ws:${normalizedTarget}`
-                      : 'quick:empty'
-                  }
+                  draftKey={emptyDraftKey}
                   slashCommands={slashCommands}
                   onSlashCommand={(rawText) =>
                     executeDesktopSlashCommand({
@@ -247,6 +249,7 @@ export function QuickChatPage({
                       undefined,
                       workspaceCwd,
                       {
+                        emptyDraftKey,
                         attachments,
                         ...draft.choice,
                       },

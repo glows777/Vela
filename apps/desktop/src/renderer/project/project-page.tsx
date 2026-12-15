@@ -689,10 +689,10 @@ export function ProjectPage({
                 onStop={
                   groupStopRunId ? () => void stop(groupSession!) : undefined
                 }
-                onSend={(text, attachments, isCurrent) => {
-                  if (isCurrent()) transcript.current?.jumpToBottom()
-                  return sendInProject(project, text, { attachments })
-                }}
+                onConfirm={() => transcript.current?.jumpToBottom()}
+                onSend={(text, attachments) =>
+                  sendInProject(project, text, { attachments })
+                }
               />
               {snapshot.error ? (
                 <PageError message={snapshot.error} className={styles.error} />

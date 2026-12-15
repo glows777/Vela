@@ -35,17 +35,39 @@ beforeAll(async () => {
     join(scratch, 'index.html'),
     '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>',
   )
+  await $`bun build ./test/image-draft-main.ts --target=node --format=cjs --external electron --outdir ${scratch}`
+    .cwd(desktop)
+    .quiet()
+  await Bun.write(
+    join(scratch, 'preload.cjs'),
+    `
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
+contextBridge.exposeInMainWorld('imageFiles', {
+  chooseFiles: () => ipcRenderer.invoke('choose-files'),
+  getDroppedFilePath: file => webUtils.getPathForFile(file),
+  request: (action, input) => ipcRenderer.invoke('image-test', action, input),
+})`,
+  )
   const entry = join(scratch, 'electron.cjs')
   await Bun.write(
     entry,
     `const { app, BrowserWindow } = require('electron')
+const path = require('node:path')
+require('./image-draft-main.js')
 app.whenReady().then(() => {
-  const window = new BrowserWindow({ show: process.platform === 'linux', width: 1280, height: 800, useContentSize: true, webPreferences: { backgroundThrottling: false } })
+  const window = new BrowserWindow({ show: process.platform === 'linux', width: 1280, height: 800, useContentSize: true, webPreferences: { backgroundThrottling: false, preload: path.join(__dirname, 'preload.cjs') } })
   return window.loadURL('about:blank')
 })`,
   )
   app = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron'),
+    env: {
+      HOME: scratch,
+      TMPDIR: scratch,
+      VELA_DIR: join(scratch, 'data'),
+      VELA_OFFLINE: '1',
+      PATH: process.env.PATH,
+    },
     args: [
       ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
       `--user-data-dir=${join(scratch, 'profile')}`,
@@ -798,8 +820,63 @@ test('image drafts respect navigation, follow on send and restore a rejected sen
 
 test('image drafts retain picker and dropped bytes across restart, prompt and steer', async () => {
   const { verifyDraftRestart } = await import('./image-draft-renderer.ts')
-  await verifyDraftRestart(page, initialSettings, openRenderer)
+  await verifyDraftRestart(page, initialSettings, openRenderer, scratch)
 }, 20000)
+
+for (const origin of ['home', 'quick']) {
+  for (const scenario of [
+    'ready',
+    'reading',
+    'sent',
+    'empty',
+    'accepted',
+    'unknown',
+    'early',
+    'failure',
+    'away',
+  ]) {
+    test(`image drafts creation ${origin} ${scenario}`, async () => {
+      const { verifyCreation } = await import('./image-draft-creation.ts')
+      await verifyCreation(
+        page,
+        initialSettings,
+        openRenderer,
+        origin,
+        scenario,
+      )
+    }, 20000)
+  }
+}
+
+for (const scenario of [
+  'remount',
+  'uncertain',
+  'accepted',
+  'empty quick',
+  'edit ready',
+  'edit reading',
+  'edit receipt',
+  'edit remount',
+  'edit reject',
+  'edit cancel',
+  'scroll',
+  'scroll edit',
+  'scroll project',
+  'reject first',
+  'reject last',
+  'reselect',
+]) {
+  test(`image drafts regression ${scenario}`, async () => {
+    const { verifyImageRace } = await import('./image-draft-races.ts')
+    await verifyImageRace(
+      page,
+      initialSettings,
+      openRenderer,
+      scratch,
+      scenario,
+    )
+  }, 20000)
+}
 
 test('workspace drafts survive navigation, root edits stay reachable, and deleting drafts requires confirmation', async () => {
   const { verifyWorkspaceDrafts } = await import(

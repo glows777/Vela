@@ -7,8 +7,10 @@ import { type DraftFile, readyFile } from './draft-files.ts'
 export const drafts = new Map<string, string>()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 const composers = new Map<string, ComposerDraft>()
+let nextOrder = 0
 
 type Submission = {
+  order: number
   body: string
   command?: boolean
   files: DraftFile[]
@@ -24,6 +26,13 @@ class ComposerDraft {
   private listeners = new Set<() => void>()
   private revision = 0
   private submitting = 0
+  private recovered: Pick<Submission, 'order' | 'body' | 'files'>[] = []
+  get creating() {
+    return this.submitting > 0 && this.key.startsWith('quick:')
+  }
+  get sendingEdit() {
+    return this.submitting > 0 && this.key.startsWith('edit:')
+  }
   private disposed = false
   rejected = false
   waiting?: Submission
@@ -71,26 +80,40 @@ class ComposerDraft {
     for (const file of files) if (file.read) void this.read(file)
   }
   private async read(file: DraftFile) {
-    let result: ComposerAttachment[]
+    let result: ComposerAttachment[] | undefined
     try {
       result = await file.read!()
     } catch (cause) {
-      if (this.disposed) return
       file.error = errorMessage(cause)
+    }
+    // An accepted edit can hand its next, still-reading draft to the regular composer.
+    const owner = fileOwners.get(file) ?? this
+    fileOwners.delete(file)
+    owner.finishRead(file, result)
+  }
+  private finishRead(file: DraftFile, result?: ComposerAttachment[]) {
+    if (this.disposed) return
+    if (!result) {
       if (this.waiting?.files.includes(file) && !this.waiting.command)
         this.cancel()
       else if (this.files.includes(file)) this.publish()
       return
     }
-    if (this.disposed) return
     // Enter moves the original slots to the confirmed batch. A removed slot no longer belongs to either list.
     const files = this.waiting?.files.includes(file)
       ? this.waiting.files
       : this.files
     const index = files.indexOf(file)
     if (index < 0) return
-    const paths = new Set(files.map((item) => item.ready?.path))
-    const added = result.filter((item) => !item.path || !paths.has(item.path))
+    const added = result.filter(
+      (item) =>
+        !item.path ||
+        !files.some(
+          ({ ready }) =>
+            ready?.path === item.path &&
+            (!item.isImage || ready?.dataBase64 === item.dataBase64),
+        ),
+    )
     files.splice(index, 1, ...added.map(readyFile))
     if (files === this.waiting?.files) {
       if (!result.length) return this.cancel()
@@ -109,9 +132,58 @@ class ComposerDraft {
     this.files = this.files.filter((item) => item !== file)
     this.changed()
   }
-  private restore({ body, files }: Submission) {
-    this.files.unshift(...files)
-    if (body) drafts.set(this.key, restoreDraft(body, this.text))
+  private restore({ order, body, files }: Submission) {
+    // Failed sends form an ordered prefix ahead of whatever is being typed now.
+    const earlier = this.recovered.filter((r) => r.order < order)
+    const prefix = earlier
+      .map((r) => r.body)
+      .filter(Boolean)
+      .join('\n')
+    const index = earlier
+      .flatMap((r) => r.files)
+      .filter((f) => this.files.includes(f)).length
+    this.files.splice(index, 0, ...files)
+    if (body) {
+      const current = this.text
+      const offset =
+        prefix && (current === prefix || current.startsWith(`${prefix}\n`))
+          ? prefix.length
+          : 0
+      drafts.set(
+        this.key,
+        offset
+          ? `${prefix}\n${body}${current.slice(offset)}`
+          : restoreDraft(body, current),
+      )
+    }
+    if (this.submitting)
+      this.recovered.splice(earlier.length, 0, { order, body, files })
+  }
+  moveInputTo(key: string) {
+    const target = composerDraft(key)
+    for (const file of this.files)
+      if (!file.ready && !file.error) fileOwners.set(file, target)
+    if (this.text)
+      target.write(
+        target.text ? restoreDraft(target.text, this.text) : this.text,
+      )
+    target.files.push(...this.files)
+    target.changed()
+  }
+  // Quick chat's empty composer disappears when its first session is created.
+  // Keep the same object for in-flight reads, receipts and future input.
+  rename(key: string) {
+    const text = this.text
+    composers.delete(this.key)
+    drafts.delete(this.key)
+    attachmentDrafts.delete(this.key)
+    this.key = key
+    composers.set(key, this)
+    drafts.set(key, text)
+    this.changed()
+  }
+  get hasInput() {
+    return !!(this.text || this.files.length || this.waiting)
   }
   cancel() {
     if (!this.waiting) return
@@ -125,9 +197,12 @@ class ComposerDraft {
     isCurrent: () => boolean,
     command?: () => Promise<boolean>,
     clear = true,
+    onConfirm?: () => void,
   ) {
     if (
       this.disposed ||
+      this.sendingEdit ||
+      this.creating ||
       this.waiting ||
       (!body && !this.files.length) ||
       (!command && this.files.some((file) => file.error))
@@ -135,7 +210,9 @@ class ComposerDraft {
       return
     // Reserve before any await, including a slash command that may fall through to a prompt.
     this.rejected = false
+    this.recovered = []
     const batch = {
+      order: ++nextOrder,
       body,
       files: this.files,
       send,
@@ -153,6 +230,7 @@ class ComposerDraft {
           if (handled) batch.body = ''
           if (handled || batch.files.some((file) => file.error)) this.cancel()
           else {
+            if (isCurrent()) onConfirm?.()
             this.flush()
             this.changed()
           }
@@ -161,7 +239,10 @@ class ComposerDraft {
           if (this.waiting === batch) this.cancel()
         },
       )
-    } else this.flush()
+    } else {
+      onConfirm?.()
+      this.flush()
+    }
     this.changed()
   }
   private flush() {
@@ -191,6 +272,7 @@ class ComposerDraft {
       this.restore(batch)
       this.changed()
     }
+    if (!this.submitting) this.recovered = []
   }
   dispose() {
     this.disposed = true
@@ -199,6 +281,8 @@ class ComposerDraft {
     this.publish()
   }
 }
+
+const fileOwners = new WeakMap<DraftFile, ComposerDraft>()
 
 export function composerDraft(key: string) {
   let draft = composers.get(key)

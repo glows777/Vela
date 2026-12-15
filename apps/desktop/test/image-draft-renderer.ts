@@ -1,18 +1,12 @@
 import { expect } from 'bun:test'
 import { webcrypto } from 'node:crypto'
-import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { rm, truncate, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { VelaRuntime } from '@glows777/vela'
 import type { Page } from 'playwright'
 import {
   MAX_ATTACHMENT_BYTES,
   pickAttachments,
 } from '../src/main/runtime-attachments.ts'
-import {
-  DesktopClientIdTracker,
-  submitDesktopMessage,
-} from '../src/main/runtime-bridge.ts'
 import { prepareRestart, readDrafts } from '../src/main/updates/restart.ts'
 import type {
   ComposerAttachment,
@@ -20,6 +14,12 @@ import type {
   Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
+
+// Two 1x1 RGB PNGs, both 69 bytes.
+export const redPNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+export const bluePNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'
 
 type Sent = {
   sessionId: string
@@ -29,6 +29,15 @@ type Sent = {
 }
 declare global {
   interface Window {
+    imageFiles: Pick<DesktopBridge, 'chooseFiles' | 'getDroppedFilePath'> & {
+      request(action: 'events'): Promise<[string, string, unknown][]>
+      request(
+        action: 'submit',
+        input: unknown,
+      ): ReturnType<DesktopBridge['submit']>
+      request(action: 'delete', input: unknown): Promise<boolean>
+      request(action: 'reset' | 'release', input?: string): Promise<void>
+    }
     imageDraft: {
       sent: Sent[]
       attach: (names: string[], drop?: boolean) => void
@@ -38,12 +47,13 @@ declare global {
       rejectNext?: boolean
       hold?: boolean
       reject?: (reason: string) => void
+      accept?: () => void
       delivered?: ComposerAttachment[]
     }
   }
 }
 
-function installImages(settings: SettingsState) {
+export function installImages(settings: SettingsState) {
   const sent: Sent[] = []
   const inputs: Record<string, string> = {}
   const reads = new Map<string, (fail: boolean) => Promise<void>>()
@@ -84,7 +94,9 @@ function installImages(settings: SettingsState) {
           id: 'history',
           sessionId,
           role: 'assistant',
-          text: 'Previous paragraph\n\n'.repeat(60),
+          text: Array.from({ length: 80 }, (_, i) => `Paragraph ${i}`).join(
+            '\n\n',
+          ),
           createdAt: '2026-01-01T00:00:00Z',
         },
       ],
@@ -142,7 +154,8 @@ function installImages(settings: SettingsState) {
       })
       if (window.imageDraft.hold) {
         window.imageDraft.hold = false
-        await new Promise((_, reject) => {
+        await new Promise<void>((resolve, reject) => {
+          window.imageDraft.accept = resolve
           window.imageDraft.reject = (reason) => reject(Error(reason))
         })
       }
@@ -169,7 +182,7 @@ function installImages(settings: SettingsState) {
         const ctx = canvas.getContext('2d')!
         ctx.fillStyle = `hsl(${Object.keys(inputs).length * 65 + 170} 60% 38%)`
         ctx.fillRect(0, 0, 40, 28)
-        const encoded = canvas.toDataURL().split(',')[1]!
+        const encoded = inputs[name] ?? canvas.toDataURL().split(',')[1]!
         inputs[name] = encoded
         data.items.add(
           new File(
@@ -354,7 +367,13 @@ export async function verifyDraftRecovery(
     expect(await sent()).toEqual([])
     await visit('Beta')
     await field('Beta').fill('other')
+    const chat = page.getByLabel('Session messages', { exact: true })
+    const position = await chat.evaluate((box) => {
+      box.scrollTop -= 32
+      return box.scrollTop
+    })
     await finish('slow.png')
+    expect(await chat.evaluate((box) => box.scrollTop)).toBe(position)
     expect(await sent()).toEqual([
       [
         'Alpha',
@@ -442,10 +461,12 @@ export async function verifyDraftNavigation(
     expect(await alpha.isVisible()).toBe(true)
     expect(await alpha.inputValue()).toBe('original')
     const transcript = page.getByRole('region', { name: 'Session messages' })
-    await transcript.evaluate((box) => {
-      box.scrollTop = 0
-    })
-    await page.getByRole('button', { name: 'Jump to bottom' }).waitFor()
+    expect(
+      await transcript.evaluate((box) => {
+        box.scrollTop -= 32
+        return box.scrollHeight - box.scrollTop - box.clientHeight
+      }),
+    ).toBeCloseTo(32, 0)
     await page.evaluate(async () => {
       const d = window.imageDraft
       d.attach(['red.png'])
@@ -511,8 +532,8 @@ export async function verifyDraftRestart(
   page: Page,
   settings: SettingsState,
   open: () => Promise<void>,
+  dir: string,
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'vela-picked-'))
   const picker = join(dir, 'picked.png')
   const drop = join(dir, 'drop.png')
   const script = await page.addInitScript(installImages, settings)
@@ -524,48 +545,35 @@ export async function verifyDraftRestart(
       .getByTitle('Alpha', { exact: true })
       .click()
     await alpha.waitFor()
-    const png = await page.evaluate(() =>
-      ['red', 'blue', 'lime'].map((color) => {
-        const c = document.createElement('canvas')
-        c.width = 1
-        c.height = 1
-        const ctx = c.getContext('2d')!
-        ctx.fillStyle = color
-        ctx.fillRect(0, 0, 1, 1)
-        return c.toDataURL().split(',')[1]!
-      }),
-    )
-    const [red, blue, green] = png.map((s) => Buffer.from(s, 'base64')) as [
-      Buffer,
-      Buffer,
-      Buffer,
-    ]
+    const png = [redPNG, bluePNG]
+    const red = Buffer.from(redPNG, 'base64')
+    const blue = Buffer.from(bluePNG, 'base64')
+    expect([red.length, blue.length]).toEqual([69, 69])
     await writeFile(picker, red)
     await writeFile(drop, blue)
-    const picked = await pickAttachments([picker])
-    await page.evaluate(
-      ({ picked, drop }) => {
-        window.vela.chooseFiles = async () => picked
-        window.vela.getDroppedFilePath = () => drop
-        const input = document.createElement('input')
-        input.type = 'file'
-        input.hidden = true
-        input.id = 'drop-source'
-        document.body.append(input)
-      },
-      { picked, drop },
-    )
+    await page.evaluate(() => {
+      window.vela.chooseFiles = window.imageFiles.chooseFiles
+      window.vela.getDroppedFilePath = window.imageFiles.getDroppedFilePath
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.hidden = true
+      input.id = 'drop-source'
+      document.body.append(input)
+    })
     await page.getByRole('button', { name: 'Attach files' }).click()
     await page.locator('#drop-source').setInputFiles(drop)
-    await alpha.evaluate((field) => {
-      const data = new DataTransfer()
-      data.items.add(
-        document.querySelector<HTMLInputElement>('#drop-source')!.files![0]!,
-      )
-      field.dispatchEvent(
-        new DragEvent('drop', { bubbles: true, dataTransfer: data }),
-      )
-    })
+    expect(
+      await alpha.evaluate((field) => {
+        const data = new DataTransfer()
+        data.items.add(
+          document.querySelector<HTMLInputElement>('#drop-source')!.files![0]!,
+        )
+        field.dispatchEvent(
+          new DragEvent('drop', { bubbles: true, dataTransfer: data }),
+        )
+        return window.vela.getDroppedFilePath!(data.files[0]!)
+      }),
+    ).toBe(drop)
     await page.evaluate(() => window.imageDraft.finish('drop.png'))
     const previews = () =>
       page
@@ -579,7 +587,7 @@ export async function verifyDraftRestart(
           ),
         )
     expect(await previews()).toEqual(png.slice(0, 2))
-    await writeFile(picker, green)
+    await writeFile(picker, blue)
     await rm(drop)
     const json = await page.evaluate(() => {
       if (!window.updateFixture.canSave())
@@ -630,62 +638,40 @@ export async function verifyDraftRestart(
     }
     expect(await previews()).toEqual(png.slice(0, 2))
     await rm(picker)
-    await writeFile(drop, green)
+    await writeFile(drop, red)
     await alpha.press('Enter')
     const attachments = await page.evaluate(() => window.imageDraft.delivered!)
-    expect(attachments.map((f) => f.dataBase64)).toEqual(png.slice(0, 2))
+    expect(attachments.map((f) => f.dataBase64)).toEqual(png)
     for (const mode of ['prompt', 'steer', 'codex']) {
-      const stored: Buffer[] = []
-      const calls: unknown[] = []
-      const rt = {
-        sessions: {
-          get: async () => ({
-            id: 'Alpha',
-            kind: 'work',
-            projectId: null,
-            driver: mode === 'codex' ? 'codex' : 'vela',
-          }),
-          status: async () => ({
-            activeRunId: mode === 'prompt' ? undefined : 'active',
-          }),
-        },
-        bindings: { list: async () => [] },
-        blobs: {
-          storeInbound: async ({
-            bytes,
-            filename,
-          }: {
-            bytes: Buffer
-            filename: string
-          }) => {
-            stored.push(bytes)
-            return { id: `id-${filename}`, filename }
-          },
-        },
-        prompt: async (_: string, input: unknown) => {
-          calls.push(input)
-          return { inserted: false, eventId: 'sent' }
-        },
-        steer: async (_: string, text: string, images: unknown) => {
-          calls.push({ text, images })
-        },
-      } as unknown as VelaRuntime
-      await submitDesktopMessage(rt, false, new DesktopClientIdTracker(), {
-        method: 'submit',
-        channel: 'local',
-        message: { sessionId: 'Alpha', text: '', attachments },
-      })
-      expect(stored).toEqual([red, blue])
-      expect(calls).toHaveLength(1)
+      const events = await page.evaluate(async (mode) => {
+        const { request } = window.imageFiles
+        await request('reset', mode)
+        await request('submit', {
+          sessionId: 'Alpha',
+          text: '',
+          attachments: window.imageDraft.delivered,
+        })
+        return request('events')
+      }, mode)
+      expect(events.slice(0, 2)).toEqual([
+        ['store', 'picked.png', redPNG],
+        ['store', 'drop.png', bluePNG],
+      ])
+      expect(events).toHaveLength(3)
+      expect(events[2]!.slice(0, 2)).toEqual([
+        mode === 'steer' ? 'steer' : 'prompt',
+        'Alpha',
+      ])
+      const input = events[2]![2]
       if (mode === 'steer')
-        expect(calls[0]).toEqual({
+        expect(input).toEqual({
           text: '',
           images: png
             .slice(0, 2)
             .map((data) => ({ data, mimeType: 'image/png' })),
         })
       else {
-        expect(calls[0]).toMatchObject({
+        expect(input).toMatchObject({
           text: '',
           attachments: attachments.map(({ name }) => ({
             blobId: `id-${name}`,
@@ -694,15 +680,18 @@ export async function verifyDraftRestart(
             inlineOnly: true,
           })),
         })
-        expect(Reflect.get(calls[0] as object, 'steerRunId')).toBe(
+        expect(Reflect.get(input as object, 'steerRunId')).toBe(
           mode === 'codex' ? 'active' : undefined,
         )
       }
     }
+    await truncate(drop, MAX_ATTACHMENT_BYTES)
+    expect((await pickAttachments([drop]))[0]?.size).toBe(MAX_ATTACHMENT_BYTES)
     await truncate(drop, MAX_ATTACHMENT_BYTES + 1)
     await expect(pickAttachments([drop])).rejects.toThrow('20 MiB')
   } finally {
     await script.dispose()
-    await rm(dir, { recursive: true, force: true })
+    await rm(drop, { force: true })
+    await rm(picker, { force: true })
   }
 }

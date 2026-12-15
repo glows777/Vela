@@ -49,6 +49,7 @@ export function Composer({
   allowAttachments = true,
   slashCommands,
   onSlashCommand,
+  onConfirm,
   onSend,
   onStop,
   renderToolbar,
@@ -63,6 +64,7 @@ export function Composer({
   allowAttachments?: boolean
   slashCommands?: readonly SlashCommandItem[]
   onSlashCommand?: (rawText: string) => Promise<SlashExecutionResult>
+  onConfirm?: () => void
   onSend: (
     text: string,
     attachments: ComposerAttachment[] | undefined,
@@ -132,7 +134,7 @@ export function Composer({
     const source = field.current
     const isCurrent = () =>
       !!source?.isConnected && source.dataset.draft === draftKey
-    draft.submit(body, onSend, isCurrent, command, clear)
+    draft.submit(body, onSend, isCurrent, command, clear, onConfirm)
   }
 
   const selectSlashItem = (item: SlashCommandItem) => {
@@ -385,6 +387,11 @@ export function Composer({
               Sending when ready…
             </span>
           )}
+          {(draft.sendingEdit || draft.creating) && (
+            <span className={styles.attachSize} role="status">
+              {draft.creating ? 'Creating session…' : 'Resending…'}
+            </span>
+          )}
           {!canSend && onStop ? (
             <button
               type="button"
@@ -402,6 +409,8 @@ export function Composer({
               aria-label="Send"
               disabled={
                 !canSend ||
+                draft.sendingEdit ||
+                draft.creating ||
                 !!waiting ||
                 (files.some((file) => file.error) &&
                   !text.trim().startsWith('/'))
