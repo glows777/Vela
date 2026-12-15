@@ -23,7 +23,7 @@ For a focused macOS isolation check, build the local package and run `bun apps/d
 
 ### Reading conversations
 
-Choose **Settings → General → Appearance → Chat text size** to resize messages, tables and the composer. Small, Default, Large and XL use 13, 14, 15 and 16 pixels respectively. Code blocks stay one pixel smaller. Desktop remembers your choice in `desktop-preferences.json` and keeps the surrounding controls at their usual size.
+Choose **Settings → General → Appearance → Chat text size** to resize messages, tables and the composer. Small, Default, Large and XL use 13, 14, 15 and 16 pixels respectively. Code blocks stay one pixel smaller and table headers two pixels smaller. Desktop remembers your choice in `desktop-preferences.json` and keeps the surrounding controls at their usual size.
 
 Desktop ships [Geist](https://www.npmjs.com/package/@fontsource-variable/geist/v/5.3.1) and [Geist Mono](https://www.npmjs.com/package/@fontsource-variable/geist-mono/v/5.3.1) under the [SIL Open Font License](src/assets/fonts/Geist-LICENSE.txt). Both files are the unmodified `files/*-latin-wght-normal.woff2` subsets. Chinese and Japanese text uses local system fonts.
 

@@ -270,6 +270,7 @@
   border-bottom: 0.5px solid var(--vela-hairline);
   background: var(--vela-group-bg);
   color: var(--vela-muted);
+  font-size: calc(var(--vela-chat-text-size) - 2px);
   font-weight: 600;
 }
 

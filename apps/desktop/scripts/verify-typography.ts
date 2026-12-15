@@ -38,7 +38,7 @@ async function measure(page: Page) {
         '[data-role="assistant"] td',
         'textarea[aria-label="Message Vela"]',
         '[data-role="assistant"] pre code',
-      ].map((selector) => style(selector).fontSize),
+      ].map((selector) => Number.parseFloat(style(selector).fontSize)),
       leading:
         Number.parseFloat(prose.lineHeight) / Number.parseFloat(prose.fontSize),
       families: [prose, style('[data-role="assistant"] pre code')].map((text) =>
@@ -83,7 +83,7 @@ export async function verifyTypography(page: Page, session: Locator) {
   const size = page.getByRole('combobox', { name: 'Chat text size' })
   const initial = await measure(page)
   console.log('Initial chat typography', JSON.stringify(initial))
-  assert.deepEqual(initial.sizes, [...Array(5).fill('14px'), '13px'])
+  assert.deepEqual(initial.sizes, [14, 14, 12, 14, 14, 13])
   assert.deepEqual(initial.families, ['Geist', 'Geist Mono'])
   assert.equal(initial.chrome.at(-1), '4px 12px')
   await verifyBundledFonts(page)
@@ -123,7 +123,7 @@ export async function verifyTypography(page: Page, session: Locator) {
     if (label === 'XL') await reloadAtXL(page)
     await session.click()
     const { sizes, leading, chrome } = await measure(page)
-    assert.deepEqual(sizes, [...Array(5).fill(`${px}px`), `${px - 1}px`])
+    assert.deepEqual(sizes, [px, px, px - 2, px, px, px - 1])
     assert(Math.abs(leading - 1.6) < 0.001)
     assert.deepEqual(chrome, initial.chrome)
     if (process.env.VELA_DESKTOP_EVIDENCE)
