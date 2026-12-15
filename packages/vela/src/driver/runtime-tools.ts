@@ -607,6 +607,7 @@ export function createRuntimeSessionToolRegistry(options: {
   hostEnv?: Record<string, string | undefined>
   offline?: boolean
   profile?: ReturnType<typeof resolveBuiltinProfile>
+  inactiveBuiltins?: string[]
   runtimeToolDeps?: RuntimeToolDeps
   extraTools?: readonly ToolDefinition[]
   parentRegistry?: ToolRegistry
@@ -620,8 +621,16 @@ export function createRuntimeSessionToolRegistry(options: {
   const { profile } = options
   function group(name: string, tools: ToolDefinition[]) {
     const enabled = profile?.groups.get(name)
-    if (enabled === false) return
     for (const tool of tools) {
+      if (
+        enabled === false ||
+        (name === 'collaboration' &&
+          profile &&
+          !profile.collaboration.has(tool.name))
+      ) {
+        options.inactiveBuiltins?.push(tool.name)
+        continue
+      }
       registry.register({
         ...tool,
         activeByDefault: enabled ? undefined : false,
@@ -645,7 +654,7 @@ export function createRuntimeSessionToolRegistry(options: {
     for (const tool of createRuntimeTools(options.runtimeToolDeps)) {
       if (tool.name === 'timers' || tool.name === 'subscriptions') {
         group('automation', [tool])
-      } else if (!profile || profile.collaboration.has(tool.name)) {
+      } else {
         group('collaboration', [tool])
       }
     }

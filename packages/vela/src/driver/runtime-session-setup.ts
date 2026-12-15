@@ -573,7 +573,9 @@ export async function prepareSessionSetup(params: {
       ? [...(state.options.tools ?? []), ...channelTools]
       : state.options.tools
 
+  const inactiveBuiltins: string[] = []
   const registry = createRuntimeSessionToolRegistry({
+    inactiveBuiltins,
     spillDir,
     cwd: location.cwd,
     logger: state.logger,
@@ -660,6 +662,7 @@ export async function prepareSessionSetup(params: {
       [...candidateNames],
       override ?? {},
       mergedDefaultTools,
+      inactiveBuiltins,
     )
     if (loadout?.selection) {
       const finalSelection = explicitTools

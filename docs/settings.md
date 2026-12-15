@@ -103,7 +103,9 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 
 Standalone chats start with `read`, `bash`, `edit` and `write` plus enabled extensions and MCP tools. [Project and channel defaults](built-in-extensions.md) also include collaboration, automation, memory, todo, web and background tools. Use `"extensions": ["builtin:search"]` for all three search tools. A list with plain names (or `*` patterns) replaces the default set and is an allowlist: tools from extensions are off unless the list names them.
 
-User and project settings combine like pi: a project list with plain names replaces the user list, while a list of only `+name` / `-name` entries is appended to it. The merged list is resolved in one pass: plain names and `*` patterns select tools first, then the modifiers apply in order, so a project's `-bash` removes a tool the user selected with `*`. A user-level `["+grep"]` can therefore be narrowed by a project-level `["-grep"]`. An empty project list replaces the user list with no tools, so a project can turn the default tools off (pi appends an empty list and keeps the user's tools). `--tools` on the command line replaces the setting; its `+name` / `-name` entries apply on top of the setting's list.
+A shared `"tools": ["-session_start"]` setting disables child creation in a Hub and has no effect in sessions where the tool is unavailable. Misspelled names still produce an error.
+
+A project list with plain names replaces the user list, while a list of only `+name` / `-name` entries is appended to it. The merged list is resolved in one pass: plain names and `*` patterns select tools first, then the modifiers apply in order, so a project's `-bash` removes a tool the user selected with `*`. A user-level `["+grep"]` can therefore be narrowed by a project-level `["-grep"]`. An empty project list replaces the user list with no tools, so a project can turn the default tools off (pi appends an empty list and keeps the user's tools). `--tools` on the command line replaces the setting; its `+name` / `-name` entries apply on top of the setting's list.
 
 ### Enabled models
 

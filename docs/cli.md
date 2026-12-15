@@ -63,7 +63,7 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 
 `-c`, `-r`, `--session` and `--fork` are mutually exclusive.
 
-The tool options apply to every session the CLI opens (also after `/new` and `/resume`) and are checked after extensions load: an entry that matches no tool stops the CLI with exit code 2 and lists the available tools. pi ignores unknown names; Vela reports them so that a typo can't leave a tool on or off. Like pi, they set the tools each session starts with: an extension can still change them with `setActiveTools()`.
+Tool options apply to every session the CLI opens, including after `/new` and `/resume`. Vela checks names after extensions load. Excluding a built-in that the session's role or extension settings already disable has no effect. An unknown name stops the CLI with exit code 2 and lists the available tools. Extensions can still change the initial selection with `setActiveTools()`.
 
 Standalone sessions start with `read`, `bash`, `edit` and `write` plus your enabled extensions and MCP tools. Use `-e builtin:memory` for memory or `-e builtin:search` for `grep`, `find` and `ls`. `--tools +grep` turns one on, and `--tools -bash` turns a default tool off. Plain names and patterns replace the `tools` setting, while `+name` / `-name` entries apply on top of it. See [Tools](tools.md) and [Settings](settings.md#tools).
 

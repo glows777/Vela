@@ -116,6 +116,71 @@ test('`+name` turns a default-off tool back on and `-name` turns a default tool 
   ])
 })
 
+test('shared exclusions apply only where a collaboration tool is available', async () => {
+  const dir = tempDir()
+  const agentDir = join(dir.path, 'owner')
+  await Bun.write(
+    join(agentDir, 'config.json'),
+    JSON.stringify({
+      extensions: ['-builtin:memory'],
+      tools: ['-session_start', '-wait_for_input', '-memory'],
+    }),
+  )
+  const model = createFauxModel({ responses: [fauxText('ok'), fauxText('ok')] })
+  const runtime = createRuntime({
+    agentDir,
+    defaultModel: model,
+    mcp: false,
+    hostEnv: {},
+  })
+  try {
+    await runtime.ready()
+    const project = await runtime.projects.create({
+      name: 'shared',
+      cwd: dir.path,
+      hubSessionId: true,
+    })
+    const plain = await runtime.sessions.create({
+      location: { environment: 'local', cwd: dir.path },
+    })
+    for (const id of [plain.id, project.hubSessionId!]) {
+      await runtime.sessions.inspect(id)
+      await runtime.sessions.configure(id, {
+        excludeTools: ['session_mess*', 'skip_reply'],
+      })
+      await runtime.prompt(id, { text: 'hi' })
+      await runtime.waitForIdle(id)
+    }
+    expect(model.calls[0]!.tools).toEqual(core)
+    const hub = model.calls[1]!.tools
+    expect(hub).toContain('session_forward')
+    for (const name of [
+      'session_start',
+      'wait_for_input',
+      'session_message',
+      'skip_reply',
+      'memory',
+    ])
+      expect(hub).not.toContain(name)
+    for (const override of [
+      { tools: ['-session_strat'] },
+      { excludeTools: ['session_strat'] },
+    ]) {
+      await expect(
+        runtime.sessions.configure(plain.id, override),
+      ).rejects.toThrow('Unknown tool: session_strat')
+    }
+    for (const name of ['session_start', 'memory']) {
+      await expect(
+        runtime.sessions.configure(plain.id, { tools: [`+${name}`] }),
+      ).rejects.toThrow(`Unknown tool: ${name}`)
+    }
+  } finally {
+    await runtime.dispose()
+    dir.cleanup()
+  }
+})
+
 test('standalone, Hub, bound topic and DM keep role-scoped requests across restart', async () => {
   const dir = tempDir()
   const location = { environment: 'local', cwd: dir.path }
