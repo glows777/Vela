@@ -211,6 +211,13 @@ export const THEME_PREFERENCES = [
 
 export type ThemePreference = (typeof THEME_PREFERENCES)[number]
 
+const CHAT_TEXT_SIZES = ['small', 'default', 'large', 'xl'] as const
+export type ChatTextSize = (typeof CHAT_TEXT_SIZES)[number]
+
+export function isChatTextSize(value: unknown): value is ChatTextSize {
+  return CHAT_TEXT_SIZES.some((size) => size === value)
+}
+
 export type WindowBounds = {
   x: number
   y: number
@@ -222,6 +229,7 @@ export type DesktopPreferences = {
   automaticUpdates?: boolean
   stopDaemonOnQuit: boolean
   theme: ThemePreference
+  chatTextSize: ChatTextSize
   sidebarCollapsed?: boolean
   windowBounds?: WindowBounds
   pinnedWorkspaces?: string[]
@@ -248,6 +256,7 @@ export type SettingsState = {
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
   theme: ThemePreference
+  chatTextSize: ChatTextSize
   sidebarCollapsed?: boolean
   pinnedWorkspaces: string[]
   workspacePreferences: Record<string, WorkspacePreference>

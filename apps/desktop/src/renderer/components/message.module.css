@@ -29,8 +29,8 @@
   border-radius: var(--vela-radius-bubble);
   background: var(--vela-bubble);
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
-  line-height: 1.45;
+  font-size: var(--vela-chat-text-size);
+  line-height: var(--vela-leading-body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
@@ -76,8 +76,8 @@
     var(--vela-radius-bubble) var(--vela-radius-sm);
   background: var(--vela-paper);
   color: var(--vela-ink);
-  font-size: var(--vela-text-base);
-  line-height: 1.5;
+  font-size: var(--vela-chat-text-size);
+  line-height: var(--vela-leading-body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;
@@ -106,8 +106,8 @@
 .text {
   margin: 0;
   color: var(--vela-ink);
-  font-size: var(--vela-text-md);
-  line-height: 1.55;
+  font-size: var(--vela-chat-text-size);
+  line-height: var(--vela-leading-body);
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
@@ -210,7 +210,7 @@
 
 .codeBlock pre {
   margin: 0;
-  font-size: var(--vela-text-xs);
+  font-size: calc(var(--vela-chat-text-size) - 1px);
   line-height: 1.55;
   white-space: pre;
 }
@@ -258,7 +258,7 @@
 .table :is(th, td) {
   padding: 7px 14px;
   border: 0;
-  font-size: var(--vela-text-sm);
+  font-size: var(--vela-chat-text-size);
   text-align: left;
 }
 
@@ -270,7 +270,7 @@
   border-bottom: 0.5px solid var(--vela-hairline);
   background: var(--vela-group-bg);
   color: var(--vela-muted);
-  font-size: var(--vela-text-xs);
+  font-size: calc(var(--vela-chat-text-size) - 2px);
   font-weight: 600;
 }
 
