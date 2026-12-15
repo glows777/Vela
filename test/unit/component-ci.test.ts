@@ -55,6 +55,21 @@ test('every main push runs the full offline command and PRs select it by runner 
   }
 })
 
+test('managed CLI runs bound concurrent starts unless the caller sets a limit', async () => {
+  const file = './test/e2e/cli.test.ts'
+  for (const args of [[], [file]]) {
+    const { flags, selected } = await testArgs('cli', args)
+    expect(selected).toContain(file)
+    expect(flags).toContain('--isolate')
+    expect(flags).toContain('--max-concurrency=5')
+  }
+  for (const limit of [['--max-concurrency=2'], ['--max-concurrency', '2']]) {
+    const { flags } = await testArgs('cli', [file, ...limit])
+    expect(flags).toEqual(expect.arrayContaining(limit))
+    expect(flags).not.toContain('--max-concurrency=5')
+  }
+})
+
 test('offline accounting includes launch skew, nested cases and skipped tests', () => {
   const files = ['a', 'b', 'c', 'd']
   const reports = files

@@ -57,13 +57,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: brew install ripgrep fd
-      - run: sw_vers && sysctl hw.ncpu && bun --revision && node --version
-      - id: baseline
-        run: bun run test:cli ./test/e2e/cli.test.ts
-      - if: ${{ !cancelled() && steps.baseline.outcome != 'skipped' }}
-        run: bun run test:cli ./test/e2e/cli.test.ts --max-concurrency=10
-      - if: ${{ !cancelled() && steps.baseline.outcome != 'skipped' }}
-        run: bun run test:cli ./test/e2e/cli.test.ts --max-concurrency=5
+      - run: bun run test:cli ./test/e2e/cli.test.ts
 
   check:
     runs-on: ubuntu-latest

@@ -38,11 +38,8 @@ const scenario = (name: string) =>
 setDefaultTimeout(30_000)
 
 /**
- * A case that starts N CLI processes gets N × this. The budget was flaking on CI, not on a
- * workstation: a spawn costs under a second here and several seconds on a loaded runner (it runs
- * this file's cases 20 at a time, next to every other e2e file), so 20 s for three spawns timed out
- * on PRs that touch nothing near the CLI. `cli()` still kills any single spawn after 25 s, so a CLI
- * that hangs fails on its output instead of waiting out this budget.
+ * Budget per process for multi-command cases. Concurrent cold starts can take
+ * several seconds on CI. `cli()` still kills any single spawn after 25 s.
  */
 const SPAWN_BUDGET_MS = 15_000
 /** Three CLI runs: the skipped project, `--approve`, and the saved trust decision. */
@@ -440,7 +437,6 @@ terminalTest(
   },
 )
 
-let activeCases = 0
 function test(
   name: string,
   run: (
@@ -451,30 +447,10 @@ function test(
   const site = new Error().stack!.split('\n').slice(2, 4).join('\n').trim()
   bunTest.concurrent(
     name,
-    async () => {
-      const label = name.startsWith('each run starts')
-        ? 'sessions'
-        : name.startsWith('-c -p with')
-          ? 'ping'
-          : ''
-      const start = performance.now()
-      activeCases++
-      try {
-        await withTestResources(name, site, async (resources) => {
-          await run({ ...resources, cli: makeCli(resources, label) })
-          if (label)
-            console.error(
-              `probe868 ${label} assertions=${Math.round(performance.now() - start)}`,
-            )
-        })
-      } finally {
-        activeCases--
-        if (label)
-          console.error(
-            `probe868 ${label} released=${Math.round(performance.now() - start)}`,
-          )
-      }
-    },
+    () =>
+      withTestResources(name, site, (resources) =>
+        run({ ...resources, cli: makeCli(resources) }),
+      ),
     timeout,
   )
 }
@@ -514,11 +490,7 @@ beforeAll(async () => {
 })
 
 /** Commands share the case's daemon, but may work in different workspaces. */
-function makeCli(
-  { agentDir, tempDir, env: baseEnv, observe }: TestResources,
-  label: string,
-) {
-  let call = 0
+function makeCli({ agentDir, tempDir, env: baseEnv, observe }: TestResources) {
   return async function cli(
     args: string[],
     options: {
@@ -585,10 +557,6 @@ function makeCli(
         dataDir: agentDir,
       }
     }
-    const tag = `probe868 ${label} #${++call} continue=${args.includes('-c')}`
-    if (label) console.error(`${tag} activeCases=${activeCases}`)
-    const start = performance.now()
-    const elapsed = () => Math.round(performance.now() - start)
     const proc = Bun.spawn(command, {
       cwd,
       env,
@@ -601,24 +569,13 @@ function makeCli(
     })
     // A CLI that hangs is killed before the test times out, so it doesn't outlive the suite
     const timer = setTimeout(() => proc.kill('SIGKILL'), 25_000)
-    const spawn = elapsed()
-    const timings: Record<string, number> = {}
-    const at = <T>(key: string, value: T) => {
-      timings[key] = elapsed()
-      return value
-    }
     const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text().then((s) => at('stdout', s)),
-      new Response(proc.stderr).text().then((s) => at('stderr', s)),
-      proc.exited.then((c) => at('exit', c)),
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
     ])
-    const drained = elapsed()
     clearTimeout(timer)
     observe()
-    if (label)
-      console.error(
-        `${tag} ${JSON.stringify({ spawn, ...timings, drained, observed: elapsed(), code })}`,
-      )
     return {
       stdout,
       stderr,
@@ -1411,7 +1368,6 @@ test('--mode json reports a model error in run_finished and exits 1', async ({
   expect(stderr).toContain('400 Bad Request')
 })
 
-// Cold-starts the CLI several times; alongside other concurrent tests on CI each takes 2-3 s, more than the default 5 s
 test('each run starts a new session; -c continues the most recent one', async ({
   cli,
 }) => {
@@ -1445,7 +1401,6 @@ test('each run starts a new session; -c continues the most recent one', async ({
     ),
   ).toBe(true)
   expect(second.code).toBe(0)
-  // Three CLI processes; alongside other concurrent tests the default 5 s is not enough
 }, 20_000)
 
 test('-c -p with a command prints nothing on stdout, not the previous answer', async ({
