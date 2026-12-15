@@ -5,6 +5,7 @@
 ### Fixed
 
 - Selected local projects now keep the full sidebar highlight and aligned status dots. Use the context menu or Project Settings to remove a project. [#890](https://github.com/glows777/Vela/issues/890)
+- Desktop builds now unpack the bundled CLI and its companion files even when the temporary build path contains a hidden directory. [#884](https://github.com/glows777/Vela/issues/884)
 
 ## [0.13.1] - 2026-12-15
 
