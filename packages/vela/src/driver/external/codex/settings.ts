@@ -25,13 +25,16 @@ export const settings = z.object({
   sandbox,
   activePermissionProfile: z.object({ id: z.string() }).nullish(),
   model: z.string().min(1),
+  reasoningEffort: z.string().nullish(),
   cwd: z.string(),
 })
 type Settings = z.infer<typeof settings>
-const effective = settings.omit({ sandbox: true }).extend({
-  sandboxPolicy: sandbox,
-  effort: z.string().nullish(),
-})
+const effective = settings
+  .omit({ sandbox: true, reasoningEffort: true })
+  .extend({
+    sandboxPolicy: sandbox,
+    effort: z.string().nullish(),
+  })
 
 export function threadSettings(
   wire: Wire,
@@ -40,7 +43,8 @@ export function threadSettings(
 ) {
   let current = initial.sandbox
   let model = initial.model
-  let effort: string | undefined
+  let nativeEffort = initial.reasoningEffort
+  let selectedEffort: string | undefined
   let pending: ReturnType<typeof Promise.withResolvers<unknown>> | undefined
   function mode(value: string) {
     if (
@@ -74,25 +78,30 @@ export function threadSettings(
       return model
     },
     get effort() {
-      return effort
+      return selectedEffort
     },
     async set(category: 'mode' | 'model' | 'thought_level', value: string) {
       if (pending) throw Error('Codex settings update in progress')
       const target = category === 'mode' ? mode(value) : current
       const nextModel = category === 'model' ? value : model
-      const nextEffort = category === 'thought_level' ? value : effort
-      if (target === current && nextModel === model && nextEffort === effort)
+      const nextEffort = category === 'thought_level' ? value : selectedEffort
+      const expected = nextEffort === 'off' ? 'none' : nextEffort
+      const changeEffort =
+        category === 'thought_level' && expected !== nativeEffort
+      if (target === current && nextModel === model && !changeEffort) {
+        // Codex acknowledges an unchanged effort without emitting thread/settings/updated.
+        selectedEffort = nextEffort
         return
+      }
       pending = Promise.withResolvers<unknown>()
       try {
-        const expected = nextEffort === 'off' ? 'none' : nextEffort
         await wire.request(
           'thread/settings/update',
           {
             threadId,
             ...(target !== current && { sandboxPolicy: target }),
             ...(nextModel !== model && { model: nextModel }),
-            ...(nextEffort !== effort && { effort: expected }),
+            ...(changeEffort && { effort: expected }),
           },
           z.object({}),
         )
@@ -115,7 +124,8 @@ export function threadSettings(
           )
         current = target
         model = nextModel
-        effort = nextEffort
+        nativeEffort = actual.effort
+        selectedEffort = nextEffort
       } finally {
         pending = undefined
       }

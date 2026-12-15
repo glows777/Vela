@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- You can start or reopen a Codex chat with the same thinking level as the Codex CLI without getting a settings error. [#886](https://github.com/glows777/Vela/issues/886)
+
 ## [0.13.0] - 2026-12-15
 
 ### Added
