@@ -28,6 +28,10 @@ Choose a `desktop-v…` release on [GitHub Releases](https://github.com/glows777
 
 Older installations need one manual install of a release with the signed update feed. That build pins the public key for future downloads. Stable builds follow stable Desktop releases and release candidates follow the `-rc.N` channel. Desktop versions are independent of the npm package.
 
+## Preview Vela on iPhone
+
+Open `apps/mobile/Vela.xcodeproj` from a checkout to try the interactive paper press and local task drafts. The [iPhone guide](../apps/mobile/README.md) covers the gestures, system share sheet and Xcode tests.
+
 ## Automate or embed Vela
 
 - [JSON mode](json.md) streams the events of one run as JSON lines.
