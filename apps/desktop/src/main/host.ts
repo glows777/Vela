@@ -53,10 +53,7 @@ import {
   mapThreadUpdatedEvent,
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
-import {
-  lookupPersistedMessageMeta,
-  needsCommitMetadata,
-} from './runtime-history.ts'
+import { localCommitMetadata } from './runtime-history.ts'
 import {
   buildDesktopSession,
   fetchDesktopTraySnapshot,
@@ -87,6 +84,7 @@ import {
   startDesktopTrayHost,
   TRAY_REFRESH_METHODS,
 } from './tray-host.ts'
+import { readUserImage } from './user-images.ts'
 import { applyWindowTheme } from './window-material.ts'
 
 const larkChatLink = (chatId: string) =>
@@ -307,20 +305,18 @@ export async function startHost(options?: {
                 )
                 if (mapped) publish(mapped)
               }
-              let persistedMeta:
-                | { details?: unknown; clientMessageIds?: string[] }
-                | undefined
+              let persistedMeta: Exclude<
+                Awaited<ReturnType<typeof localCommitMetadata>>,
+                null
+              >
               if (
                 info.channel === 'local' &&
-                event.type === 'message_committed' &&
-                needsCommitMetadata(event)
+                event.type === 'message_committed'
               ) {
                 try {
-                  persistedMeta = await lookupPersistedMessageMeta(
-                    rt,
-                    event.sessionId,
-                    event.messageId,
-                  )
+                  const meta = await localCommitMetadata(rt, event)
+                  if (meta === null) return
+                  persistedMeta = meta
                 } catch (cause) {
                   if (!disposed && conn.runtime() === rt) {
                     publish({
@@ -645,13 +641,15 @@ export async function startHost(options?: {
           const paths = await pickNativeDialogPaths(['openDirectory'])
           return paths[0]
         }
-        case 'chooseFiles': {
-          const paths = await pickNativeDialogPaths([
-            'openFile',
-            'multiSelections',
-          ])
-          return pickAttachments(paths)
-        }
+        case 'chooseFiles':
+          return pickAttachments(
+            await pickNativeDialogPaths(['openFile', 'multiSelections']),
+          )
+        case 'readUserImage':
+          return readUserImage(rt, request.input, pinnedWorkspaces).then(
+            (image) => (conn.runtime() === rt && !disposed ? image : undefined),
+            () => undefined,
+          )
         case 'workspaceActivity':
           return workspaceActivity(rt, request.input, pinnedWorkspaces)
         case 'searchMessages':

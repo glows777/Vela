@@ -25,16 +25,12 @@ type MessageSearchRequest = Extract<
   { method: 'openMessage' | 'searchMessages' }
 >
 
-export async function desktopMessageSearch(
-  rt: VelaRuntime,
-  request: MessageSearchRequest,
-  pinned: readonly string[],
-): Promise<DesktopMessageHit[] | SearchWindow> {
+export async function historyOwner(rt: VelaRuntime, pinned: readonly string[]) {
   const [ctx, larkEnabled] = await Promise.all([
     getLarkContext(rt),
     isLarkChannelEnabled(rt),
   ])
-  async function owner(record: SessionRecord) {
+  return async (record: SessionRecord) => {
     const workspaceCwd = await standaloneWorkspace(rt, record)
     const ownership = resolveSessionOwnership(
       record,
@@ -52,6 +48,14 @@ export async function desktopMessageSearch(
       return
     return { ownership, workspaceCwd }
   }
+}
+
+export async function desktopMessageSearch(
+  rt: VelaRuntime,
+  request: MessageSearchRequest,
+  pinned: readonly string[],
+): Promise<DesktopMessageHit[] | SearchWindow> {
+  const owner = await historyOwner(rt, pinned)
   if (request.method === 'searchMessages') {
     const { query, projectId } = request.input
     const records = await rt.sessions.list({ includeArchived: true })

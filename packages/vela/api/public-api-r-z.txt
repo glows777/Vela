@@ -673,7 +673,7 @@
     ready: () => Promise<void>
     recover: () => Promise<RuntimeRecoverySummary>
     reloadConfig: () => Promise<void>
-    steer: (sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => Promise<void>
+    steer: (sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; blobId?: string; }>, options?: { clientMessageId?: string; }) => Promise<void>
     stop: (sessionId: string, reason?: string, options?: { expectedRunId?: string; }) => Promise<boolean>
     waitForIdle: (sessionId?: string) => Promise<void>
   interface VelaSettings

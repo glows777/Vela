@@ -148,7 +148,8 @@ test('a split reply follows its intervening input and retains both fork points l
   })
   expect(live[0]).toMatchObject({
     clientMessageId: 'client',
-    text: '[Attached: photo.png]',
+    text: '',
+    images: [{ name: 'photo.png', source: 'original' }],
   })
   const history = [
     part('opaque-z', 'Alpha', first),

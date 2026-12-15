@@ -262,6 +262,14 @@ export async function verifyImageDraft(
       sent: [['Alpha', text, ['shot.png'], true]],
       remaining: 0,
     })
+    const bubble = page.locator('[data-role="user"]')
+    expect(await bubble.innerText()).toBe(text)
+    expect(
+      await bubble.locator('img').evaluate(async (img) => {
+        await img.decode()
+        return img.src.split(',')[1] === window.imageDraft.inputs['shot.png']
+      }),
+    ).toBe(true)
   } finally {
     await script.dispose()
   }
@@ -701,9 +709,11 @@ export async function verifyDraftRestart(
       if (mode === 'steer')
         expect(input).toEqual({
           text: '',
-          images: png
-            .slice(0, 2)
-            .map((data) => ({ data, mimeType: 'image/png' })),
+          images: png.slice(0, 2).map((data, i) => ({
+            data,
+            mimeType: 'image/png',
+            blobId: `id-${attachments[i]!.name}`,
+          })),
         })
       else {
         expect(input).toMatchObject({

@@ -10,6 +10,7 @@ import {
   type DriverTurnResult,
 } from '../runtime/driver.ts'
 import { MemoryRegistry } from '../runtime/memory/index.ts'
+import { builtInSteers, type SteeringInput } from '../runtime/steer-input.ts'
 import { errorMessage, silentLogger } from '../shared/logger.ts'
 import type { VelaEvent } from './agent/events.ts'
 import { classifyAgentError, failureHint } from './agent/retry.ts'
@@ -112,7 +113,9 @@ export function createVelaAgentDriver(
 
   const control = createRuntimeControl(state, workspaces)
 
-  return {
+  const steer = (input: SteeringInput) =>
+    enqueueDurableSteer({ state, ...input })
+  const driver: VelaAgentDriverHandle = {
     name: 'vela',
     control,
     capabilities: {
@@ -122,14 +125,7 @@ export function createVelaAgentDriver(
       approval: true,
     },
     steer(sessionId, text, images) {
-      return enqueueDurableSteer({
-        state,
-        db: options.db,
-        blobs: options.blobs,
-        sessionId,
-        text,
-        images,
-      })
+      return steer({ sessionId, text, images })
     },
     abort(sessionId) {
       state.activeAbort
@@ -154,6 +150,9 @@ export function createVelaAgentDriver(
       return promise
     },
   }
+
+  builtInSteers.set(driver, steer)
+  return driver
 
   async function runSingleTurn(
     request: DriverTurnRequest,

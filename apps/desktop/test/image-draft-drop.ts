@@ -132,8 +132,9 @@ export async function verifyDiskDrop(
     if (mode === 'steer')
       expect(calls[2]![2]).toEqual({
         text,
-        images: [redPNG, redPNG].map((data) => ({
+        images: [redPNG, redPNG].map((data, i) => ({
           data,
+          blobId: `id-${i === 0 ? name.trimEnd() : 'paste.png'}`,
           mimeType: 'image/png',
         })),
       })

@@ -531,7 +531,9 @@ export async function submitDesktopMessage(
       legacyImages: msg.images,
     })
 
-    const native = usesNativeReceipts(session.driver)
+    const native =
+      usesNativeReceipts(session.driver) ||
+      (session.driver === 'pi' && stored.steerImages.length > 0)
     const clientMessageId =
       msg.clientMessageId ?? (native ? crypto.randomUUID() : undefined)
     let steerRunId: string | undefined
@@ -549,11 +551,21 @@ export async function submitDesktopMessage(
       } else if (status?.activeRunId) {
         const steerImages =
           stored.steerImages.length > 0 ? stored.steerImages : undefined
-        const cancelSteerTrack = msg.clientMessageId
-          ? clientIdTracker.trackSteer(session.id, text, msg.clientMessageId)
-          : undefined
+        const cancelSteerTrack =
+          !steerImages && msg.clientMessageId
+            ? clientIdTracker.trackSteer(session.id, text, msg.clientMessageId)
+            : undefined
         try {
-          await runtime.steer(session.id, text, steerImages)
+          if (session.driver === 'vela' && steerImages)
+            await runtime.steer(session.id, text, steerImages, {
+              clientMessageId,
+            })
+          else
+            await runtime.steer(
+              session.id,
+              text,
+              steerImages?.map(({ data, mimeType }) => ({ data, mimeType })),
+            )
         } catch (error) {
           cancelSteerTrack?.()
           throw error

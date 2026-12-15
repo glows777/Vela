@@ -801,6 +801,19 @@ registerUpdateTests(
   openFixtureThread,
 )
 
+for (const mode of ['hold', 'idle-race', 'collision', 'active'] as const) {
+  const driver = mode === 'hold' || mode === 'idle-race' ? 'Pi' : 'Built-in'
+  test(`${driver} image history ${mode} renders the original through daemon restart`, async () => {
+    const { verifyDaemonImages } = await import('./daemon-image-renderer.ts')
+    await verifyDaemonImages(page, initialSettings, openRenderer, mode)
+  }, 20000)
+}
+
+test('user image history preserves optimistic and committed bytes, scroll position, reload and retry', async () => {
+  const { verifyImageHistory } = await import('./user-image-renderer.ts')
+  await verifyImageHistory(page, initialSettings, openRenderer)
+}, 20000)
+
 for (const text of ['With a screenshot', '']) {
   test(`immediate Enter waits for a pasted image exactly once (${text || 'image only'})`, async () => {
     const { verifyImageDraft } = await import('./image-draft-renderer.ts')

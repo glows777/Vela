@@ -132,7 +132,18 @@ export type ReplyBlock =
   | { type: 'text' | 'thinking'; text: string; index?: number }
   | { type: 'tool'; id: string; index?: number }
 
+export type UserImage =
+  | { source: 'original' | 'retained'; name: string }
+  | { source: 'draft'; name: string; preview: string }
+
+export type UserImageRequest = {
+  sessionId: string
+  messageId: string
+  index: number
+}
+
 export type Message = {
+  images?: UserImage[]
   id: string
   runId?: string
   blocks?: ReplyBlock[]
@@ -506,6 +517,7 @@ export interface DesktopBridge
   chooseFolder(): Promise<string | undefined>
   /** Native file picker in main for composer attachments. */
   chooseFiles(): Promise<ComposerAttachment[]>
+  readUserImage(input: UserImageRequest): Promise<string | undefined>
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
   /** Unified session history (`after` for local/forward catch-up, `cursor` for pagination). */
@@ -662,6 +674,7 @@ export type Request =
   | { method: 'removeProject'; input: { projectId: string } }
   | { method: 'chooseFolder' }
   | { method: 'chooseFiles' }
+  | { method: 'readUserImage'; input: UserImageRequest }
   | {
       method: 'messages'
       input: {

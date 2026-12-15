@@ -48,6 +48,11 @@ import {
   listRuntimeSessionMessages,
   type RuntimeMessagePage,
 } from './messages.ts'
+import {
+  builtInSteers,
+  resolveSteerInput,
+  type SteeringImage,
+} from './steer-input.ts'
 import type { OutboxTarget } from './worker.ts'
 
 function inferInlineImageMime(
@@ -343,26 +348,17 @@ export async function steerSessionInRuntime(params: {
   disposed: boolean
   db: VelaDatabase
   sessions: SessionStoreControl
-  blobs?: BlobStore
+  blobs: BlobStore
   drivers: ReadonlyMap<string, AgentDriver>
   activeWorkers: ReadonlyMap<string, unknown>
   isStoppingSession?: (sessionId: string) => boolean
-  submitPrompt: (input: {
-    sessionId: string
-    text: string
-    attachments?: Array<{
-      kind: 'image'
-      blobId: string
-      name: string
-      mimeType: string
-      inlineOnly?: boolean
-    }>
-    source: 'user'
-    wake: boolean
-  }) => unknown
+  submitPrompt: (
+    input: import('./control-inbox.ts').SubmitRuntimePromptInput,
+  ) => unknown
   sessionId: string
   text: string
-  images?: Array<{ data: string; mimeType: string }>
+  images?: SteeringImage[]
+  clientMessageId?: string
   noQueueFallback?: boolean
 }): Promise<boolean> {
   const {
@@ -393,18 +389,35 @@ export async function steerSessionInRuntime(params: {
       sessionId,
     )
   const driver = drivers.get(session.driver)
+  const { clientMessageId } = params
+  const originals = resolveSteerInput(blobs, sessionId, images, clientMessageId)
+  const builtIn = driver && builtInSteers.get(driver)
+  if ((originals || clientMessageId) && !builtIn)
+    throw Error(
+      'Steer image references and clientMessageId require a built-in Vela session',
+    )
   if (
     activeWorkers.has(sessionId) &&
     (driver?.capabilities?.steer ?? Boolean(driver?.steer)) &&
     driver?.steer
   ) {
     resetStreak()
-    if ((await driver.steer(sessionId, text, images)) !== false) return true
+    const accepted = builtIn
+      ? await builtIn({
+          sessionId,
+          text,
+          images,
+          attachments: originals,
+          clientMessageId,
+        })
+      : await driver.steer(sessionId, text, images)
+    if (accepted !== false) return true
   }
   if (noQueueFallback) return false
   resetStreak()
   const attachments =
-    blobs && images?.length
+    originals ??
+    (images?.length
       ? await Promise.all(
           images.map(async (img, i) => {
             const ext = img.mimeType.split('/')[1] || 'png'
@@ -424,9 +437,16 @@ export async function steerSessionInRuntime(params: {
             }
           }),
         )
-      : undefined
+      : undefined)
   const wake = !(isStoppingSession?.(sessionId) ?? false)
-  submitPrompt({ sessionId, text, attachments, source: 'user', wake })
+  submitPrompt({
+    sessionId,
+    text,
+    attachments,
+    clientMessageId,
+    source: 'user',
+    wake,
+  })
   return true
 }
 

@@ -345,8 +345,9 @@ export class VelaRuntimeEngine {
   steerSession(
     sessionId: string,
     text: string,
-    images?: Array<{ data: string; mimeType: string }>,
+    images?: import('./steer-input.ts').SteeringImage[],
     noQueueFallback = false,
+    clientMessageId?: string,
   ): Promise<boolean> {
     return steerSessionInRuntime({
       disposed: this.disposed,
@@ -360,6 +361,7 @@ export class VelaRuntimeEngine {
       sessionId,
       text,
       images,
+      clientMessageId,
       noQueueFallback,
     })
   }
