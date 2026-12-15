@@ -19,6 +19,7 @@ export async function loadEnvironmentSkills(
   homeSkillsOnly: boolean,
   report: (problem: ResourceDiagnostic) => void,
   declaredPaths: readonly string[] = [],
+  hostHomeDir?: string,
 ): Promise<SkillDefinition[]> {
   const join = async (...parts: string[]) =>
     unwrap(await env.joinPath(parts, signal))
@@ -95,7 +96,9 @@ export async function loadEnvironmentSkills(
   await scan(await join(cwd, '.vela', 'skills'), true)
   let current = cwd
   while (true) {
-    await scan(await join(current, '.agents', 'skills'), true)
+    // A trusted folder under home must not re-import user skills as project overrides.
+    if (current !== hostHomeDir)
+      await scan(await join(current, '.agents', 'skills'), true)
     const git = await env.fileInfo(await join(current, '.git'), signal)
     if (git.ok) break
     if (git.error.code !== 'not_found') {

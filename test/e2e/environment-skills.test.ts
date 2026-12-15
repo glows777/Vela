@@ -16,6 +16,129 @@ import { releaseDocker, trackDocker } from '../support/docker-owner.ts'
 const image = process.env.VELA_TEST_DOCKER_IMAGE
 const skill = (name: string, description: string) =>
   `---\nname: ${name}\ndescription: ${description}\n---\nFollow ${description}\n`
+
+test('local sessions discover owner skills before applying trusted workspace overrides', async () => {
+  const dir = tempDir()
+  const agentDir = join(dir.path, 'owner')
+  const home = join(dir.path, 'home')
+  const cwd = join(home, 'work')
+  const config = join(agentDir, 'config.json')
+  const put = async (root: string, name: string, description: string) => {
+    const path = join(root, name)
+    await mkdir(path, { recursive: true })
+    await writeFile(join(path, 'SKILL.md'), skill(name, description))
+  }
+  try {
+    const configured = join(agentDir, 'extra')
+    const owner = join(agentDir, 'skills')
+    const agents = join(home, '.agents/skills')
+    await put(configured, 'configured', 'from settings')
+    await put(owner, 'owner', 'from owner')
+    await put(agents, 'home', 'from home')
+    await put(agents, 'owner', 'shadowed home')
+    for (const [root, label] of [
+      [configured, 'settings'],
+      [owner, 'owner'],
+      [agents, 'home'],
+      [join(cwd, '.vela/skills'), 'project'],
+    ] as const)
+      await put(root, 'shared', `shared ${label}`)
+    await put(join(cwd, '.agents/skills'), 'workspace', 'project only')
+    await writeFile(config, JSON.stringify({ skills: ['extra'] }))
+    const model = createFauxModel({
+      responses: Array.from({ length: 4 }, () => fauxText('done')),
+    })
+    const rt = createRuntime({
+      agentDir,
+      hostEnv: { HOME: home },
+      defaultModel: model,
+      mcp: false,
+    })
+    try {
+      const location = { environment: 'local', cwd }
+      await rt.sessions.create({ id: 'work', location })
+      const prompt = async (text: string) => {
+        await rt.prompt('work', { text })
+        await rt.waitForIdle('work')
+        return model.calls.at(-1)!
+      }
+      const first = await prompt('/skill:shared')
+      const descriptions = (system: string) =>
+        [...system.matchAll(/<description>(.*?)<\/description>/g)]
+          .map((match) => match[1])
+          .sort()
+      const common = ['from home', 'from owner', 'from settings']
+      expect(descriptions(first.system)).toEqual([...common, 'shared settings'])
+      expect(first.lastUserText).toContain('Follow shared settings')
+      const second = await prompt('/skill:home')
+      expect(second.lastUserText).toContain('Follow from home')
+      expect(second.system).toBe(first.system)
+      await rt.trust.approve(location, true)
+      const trusted = await prompt('/skill:shared')
+      expect(descriptions(trusted.system)).toEqual([
+        ...common,
+        'project only',
+        'shared project',
+      ])
+      expect(trusted.lastUserText).toContain('Follow shared project')
+      await writeFile(config, '{}')
+      await rt.reloadConfig()
+      expect((await prompt('/skill:configured')).lastUserText).toBe(
+        '/skill:configured',
+      )
+    } finally {
+      await rt.dispose()
+    }
+  } finally {
+    dir.cleanup()
+  }
+})
+
+test('explicit local skills replace owner discovery even when empty', async () => {
+  const dir = tempDir()
+  const agentDir = join(dir.path, 'owner')
+  const home = join(dir.path, 'home')
+  const cwd = join(home, 'work')
+  try {
+    await mkdir(cwd, { recursive: true })
+    const baseDir = join(home, '.agents/skills/example')
+    const filePath = join(baseDir, 'SKILL.md')
+    await mkdir(baseDir, { recursive: true })
+    await writeFile(filePath, skill('example', 'from home'))
+    const supplied = {
+      name: 'custom',
+      description: 'supplied',
+      baseDir,
+      filePath,
+      disableModelInvocation: false,
+    }
+    for (const skills of [[], [supplied]]) {
+      const rt = createRuntime({
+        agentDir,
+        hostEnv: { HOME: home },
+        skills,
+        mcp: false,
+        trustOverride: () => true,
+      })
+      try {
+        const id = `work-${skills.length}`
+        await rt.sessions.create({
+          id,
+          location: { environment: 'local', cwd },
+        })
+        const snap = await rt.sessions.inspect(id)
+        expect(snap.resources.skills.map((s) => s.name)).toEqual(
+          skills.map((s) => s.name),
+        )
+      } finally {
+        await rt.dispose()
+      }
+    }
+  } finally {
+    dir.cleanup()
+  }
+})
+
 // The fixture exposes only its fresh workspace and the materialized file map.
 function fixtureEnv(cwd: string, mounted: Map<string, string>): ExecutionEnv {
   const local = createLocalExecutionEnv({ cwd })

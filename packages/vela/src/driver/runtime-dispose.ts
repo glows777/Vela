@@ -179,6 +179,7 @@ export function createDriverSharedState(params: {
       defaultTools: options.defaultTools,
       extensionConfig: options.extensionConfig,
       extensions: options.extensions,
+      hostSkillDirs: options.hostSkillDirs,
       enabledModels: options.enabledModels,
       githubRepositories: options.githubRepositories,
       dreamEnabled: options.dreamEnabled,

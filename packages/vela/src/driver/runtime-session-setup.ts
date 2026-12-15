@@ -279,6 +279,8 @@ export async function prepareSessionSetup(params: {
         ? []
         : state.options.contextFiles,
       hostSkills: state.options.skills,
+      homeDir: state.options.homeDir,
+      hostSkillDirs: state.reloadable.hostSkillDirs,
       skillAllowlist: policy?.skills,
       materializeSkills: () =>
         state.options.environments.refreshSkills(location.environment, signal),
@@ -291,9 +293,7 @@ export async function prepareSessionSetup(params: {
       loadUntrustedContextFiles:
         !managed && override?.loadUntrustedContextFiles,
     })
-    if (override?.noContextFiles) {
-      resources.contextFiles = []
-    }
+    if (override?.noContextFiles) resources.contextFiles = []
 
     let projectSettings: ProjectSettings | undefined
     if (resources.trusted) {

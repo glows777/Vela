@@ -25,15 +25,33 @@ export function projectDataDir(agentDir: string, cwd: string): string {
 }
 
 /** Expands `~` / `~/x` to the home directory */
-function expandHome(path: string): string {
-  if (path === '~') return homedir()
+function expandHome(path: string, homeDir = homedir()): string {
+  if (path === '~') return homeDir
   if (path.startsWith('~/') || path.startsWith('~\\'))
-    return join(homedir(), path.slice(2))
+    return join(homeDir, path.slice(2))
   return path
 }
 
-/** A path from config: supports `~`; relative paths resolve against `base` (the config file's directory). */
-export function resolveConfigPath(base: string, path: string): string {
-  const expanded = expandHome(path)
+/** User skill sources in priority order, independent of workspace trust. */
+export function resolveHostSkillDirs(
+  agentDir: string,
+  homeDir: string,
+  configured: readonly string[] = [],
+): string[] {
+  return [
+    ...new Set([
+      ...configured.map((path) => resolveConfigPath(agentDir, path, homeDir)),
+      join(agentDir, 'skills'),
+      join(homeDir, '.agents', 'skills'),
+    ]),
+  ]
+}
+
+export function resolveConfigPath(
+  base: string,
+  path: string,
+  homeDir?: string,
+): string {
+  const expanded = expandHome(path, homeDir)
   return isAbsolute(expanded) ? expanded : resolve(base, expanded)
 }

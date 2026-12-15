@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { VelaDatabase } from '../db/index.ts'
 import { canonicalLocalPath, savedTrust } from '../db/trust.ts'
@@ -17,6 +18,7 @@ import { projectWorkspace } from '../runtime/project-workspace.ts'
 import type { MaterializedSkillLocation } from '../runtime/skill-materializer.ts'
 import { checkoutAdmin } from '../runtime/worktrees/identity.ts'
 import { isReleaseProject } from '../shared/environment.ts'
+import { resolveHostSkillDirs } from './config/paths.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
 import { readLocalSystemFile } from './config/runtime-resources.ts'
 import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
@@ -139,6 +141,8 @@ export async function loadTrustedRuntimeResources(options: {
   appendSystemPrompt?: string
   hostContextFiles?: readonly ContextFile[]
   hostSkills?: readonly SkillDefinition[]
+  homeDir?: string
+  hostSkillDirs?: readonly string[]
   skillAllowlist?: readonly string[]
   materializeSkills?: () => Promise<readonly MaterializedSkillLocation[]>
   hostPromptTemplates?: readonly PromptTemplate[]
@@ -148,6 +152,7 @@ export async function loadTrustedRuntimeResources(options: {
   loadUntrustedContextFiles?: boolean
 }): Promise<TrustedRuntimeResources> {
   const isLocal = options.location.environment === 'local'
+  const homeDir = options.homeDir ?? homedir()
   const trustScopeDir = options.trustDataDir ?? options.agentDir
   const contextFiles: ContextFile[] = []
   const skillsByName = new Map<string, SkillDefinition>()
@@ -194,7 +199,10 @@ export async function loadTrustedRuntimeResources(options: {
 
   if (isLocal) {
     for (const skill of options.hostSkills ??
-      new SkillLoader([join(options.agentDir, 'skills')]).load())
+      new SkillLoader(
+        options.hostSkillDirs ??
+          resolveHostSkillDirs(options.agentDir, homeDir),
+      ).load())
       skillsByName.set(skill.name, skill)
   } else if (allowed?.size && options.materializeSkills) {
     env ??= await options.resolveEnv()
@@ -302,6 +310,7 @@ export async function loadTrustedRuntimeResources(options: {
         false,
         () => {},
         project.skillDirs,
+        isLocal ? homeDir : undefined,
       )
   for (const skill of loadedSkills) {
     skillsByName.set(skill.name, skill)

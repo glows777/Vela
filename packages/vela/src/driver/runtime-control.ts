@@ -321,6 +321,7 @@ export function createRuntimeControl(
           ? { extensionConfig: next.extensionConfig }
           : {}),
         ...('extensions' in next ? { extensions: next.extensions } : {}),
+        hostSkillDirs: next.hostSkillDirs ?? state.reloadable.hostSkillDirs,
         ...('enabledModels' in next
           ? { enabledModels: next.enabledModels }
           : {}),
@@ -335,9 +336,8 @@ export function createRuntimeControl(
           ? { offline: next.offline }
           : {}),
       }
-      if ('defaultModel' in next) {
+      if ('defaultModel' in next)
         state.reloadable.defaultModel = next.defaultModel
-      }
       if ('defaultThinkingLevel' in next) {
         state.reloadable.defaultThinkingLevel = next.defaultThinkingLevel
       }
