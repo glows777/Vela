@@ -21,6 +21,7 @@ import type { VelaLimits } from '../shared/limits.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
 import { resolveShellPath } from '../shared/shell-path.ts'
 import { mergeDefaultTools, selectTools } from '../shared/tool-selection.ts'
+import { resolveBuiltinProfile } from './builtin-profile.ts'
 import {
   loadProjectSettings,
   type ProjectSettings,
@@ -42,14 +43,10 @@ import {
   hasRecordedInstance,
   resolveSandboxEnvironment,
 } from './runtime-environment-reset.ts'
-import {
-  type RuntimeExtensionHost,
-  resolveEffectiveDisabledBuiltins,
-} from './runtime-extensions.ts'
+import type { RuntimeExtensionHost } from './runtime-extensions.ts'
 import {
   buildRuntimePromptSections,
   preserveRuntimeControlTools,
-  runtimeToolModifiers,
 } from './runtime-prompt.ts'
 import {
   bindHostedTools,
@@ -467,8 +464,11 @@ export async function prepareSessionSetup(params: {
   const projectExtensions = projectSettings?.settings.extensions ?? []
   const extraExtensions = override?.extensions ?? []
   const noExtensions = Boolean(override?.noExtensions)
-  const effectiveDisabledBuiltins = resolveEffectiveDisabledBuiltins({
-    hostDisabled: hostLease.snapshot.disabledBuiltins,
+  const profile = resolveBuiltinProfile({
+    projectId,
+    kind: sessionKind,
+    hasChannelBinding,
+    host: hostLease.snapshot.builtins,
     projectExtensions,
     extraExtensions,
     noExtensions,
@@ -582,13 +582,13 @@ export async function prepareSessionSetup(params: {
     webConfig: extensionConfig.web,
     hostEnv: effectiveEnv,
     offline: effectiveOffline,
-    disabledBuiltins: effectiveDisabledBuiltins,
+    profile,
     ...(state.options.timers &&
     state.options.subscriptions &&
     state.options.eventBus
       ? {
           runtimeToolDeps: {
-            isProjectHub: Boolean(projectId) && sessionKind === 'hub',
+            isProjectHub: profile.hub,
             createChild: state.options.createChild,
             db: state.db,
             blobs: state.options.blobs,
@@ -608,7 +608,8 @@ export async function prepareSessionSetup(params: {
   })
 
   let mcpLease: RuntimeMcpLease | undefined
-  if (attachMcp && state.options.mcp && !effectiveDisabledBuiltins.has('mcp')) {
+  const mcpEnabled = profile.groups.get('mcp') !== false
+  if (attachMcp && state.options.mcp && mcpEnabled) {
     mcpLease = await state.options.mcp.attach({
       registry,
       agentDir: state.options.agentDir,
@@ -628,19 +629,9 @@ export async function prepareSessionSetup(params: {
     registry.setChannel(boundChannel)
   }
   registry.setRestrictedNetwork(networkMode !== 'on')
-  const baseModifiers = runtimeToolModifiers({
-    kind: sessionKind,
-    projectId,
-    hasChannelBinding,
-    networkMode,
-  })
-  applyRuntimeProjectToolSelection(
-    state.db,
-    registry,
-    projectId,
-    baseModifiers,
-    { hasChannelBinding, sessionKind },
-  )
+  const scope = { hasChannelBinding, sessionKind, projectId }
+  const explicitTools = override?.tools !== undefined || override?.noTools
+  if (explicitTools) applyRuntimeProjectToolSelection(state.db, registry, scope)
 
   const ownerTools = state.reloadable.defaultTools
     ? [...state.reloadable.defaultTools]
@@ -648,8 +639,7 @@ export async function prepareSessionSetup(params: {
   const projectDefaultTools = projectSettings?.settings.tools
   const mergedDefaultTools = mergeDefaultTools(ownerTools, projectDefaultTools)
   if (
-    override?.tools !== undefined ||
-    override?.noTools ||
+    explicitTools ||
     (override?.excludeTools && override.excludeTools.length > 0) ||
     mergedDefaultTools !== undefined
   ) {
@@ -657,7 +647,7 @@ export async function prepareSessionSetup(params: {
     if (saved?.discoveredTools.length) {
       for (const name of saved.discoveredTools) candidateNames.add(name)
     }
-    if (!attachMcp && !effectiveDisabledBuiltins.has('mcp')) {
+    if (!attachMcp && mcpEnabled) {
       for (const name of [
         ...(override?.tools ?? []),
         ...(override?.excludeTools ?? []),
@@ -668,43 +658,28 @@ export async function prepareSessionSetup(params: {
     }
     const loadout = selectTools(
       [...candidateNames],
-      {
-        tools: override?.tools,
-        noTools: override?.noTools,
-        excludeTools: override?.excludeTools,
-      },
+      override ?? {},
       mergedDefaultTools,
     )
     if (loadout?.selection) {
-      const finalSelection =
-        override?.tools === undefined && !override?.noTools
-          ? preserveRuntimeControlTools(loadout.selection, {
-              hasChannelBinding,
-              sessionKind,
-              projectId,
-              excludeTools: override?.excludeTools,
-            })
-          : loadout.selection
+      const finalSelection = explicitTools
+        ? loadout.selection
+        : preserveRuntimeControlTools(loadout.selection, {
+            ...scope,
+            excludeTools: override?.excludeTools,
+          })
       registry.setSelection(finalSelection)
     } else if (loadout?.modifiers) {
-      registry.setDefaultToolModifiers([...baseModifiers, ...loadout.modifiers])
+      registry.setDefaultToolModifiers(loadout.modifiers)
     }
   }
   // Project defaultTools (e.g. per-chat Lark `tools`) takes precedence over global/workspace tool lists
   // unless an explicit per-run override selected tools, while keeping explicit excludeTools intact.
-  if (override?.tools === undefined && !override?.noTools) {
-    applyRuntimeProjectToolSelection(
-      state.db,
-      registry,
-      projectId,
-      baseModifiers,
-      {
-        hasChannelBinding,
-        sessionKind,
-        onlyIfConfigured: true,
-        excludeTools: override?.excludeTools,
-      },
-    )
+  if (!explicitTools) {
+    applyRuntimeProjectToolSelection(state.db, registry, {
+      ...scope,
+      excludeTools: override?.excludeTools,
+    })
   }
 
   if (state.sessionActiveTools.has(sessionId)) {

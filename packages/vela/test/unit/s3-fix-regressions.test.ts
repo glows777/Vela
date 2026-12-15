@@ -751,6 +751,7 @@ test('MCP & Driver regressions: McpPool retries failed, honors AbortSignal, and 
     blobs: runtime.blobs,
     environments: runtime.environments,
     defaultModel: model,
+    extensions: ['builtin:memory'],
     tools: [
       {
         name: 'dangerous',

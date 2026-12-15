@@ -141,37 +141,6 @@ export function preserveRuntimeControlTools(
   return [...new Set([...selection, ...preserved])]
 }
 
-/**
- * Computes the default tool modifier list (`+tool` / `-tool`) for a Runtime session
- * based on session kind, project membership, channel binding, and Docker network mode.
- */
-export function runtimeToolModifiers(options: {
-  kind: SessionRecord['kind']
-  projectId: string | null
-  hasChannelBinding: boolean
-  networkMode: 'on' | 'off' | 'restricted'
-}): string[] {
-  const modifiers: string[] = []
-  if (!options.projectId) {
-    modifiers.push(
-      '+send_file',
-      '-session_start',
-      '-session_forward',
-      '-session_list',
-      '-session_read',
-      '-session_message',
-    )
-  } else if (options.kind === 'hub') {
-    modifiers.push('-wait_for_input', '+send_file')
-  } else {
-    modifiers.push('-session_start', '-session_forward', '+send_file')
-  }
-  if (options.networkMode === 'off' || options.networkMode === 'restricted') {
-    modifiers.push('-web_fetch', '-web_search')
-  }
-  return modifiers
-}
-
 export function inferImageMimeFromName(name: string): string | undefined {
   const ext = name.toLowerCase().split('.').pop()
   if (ext === 'png') return 'image/png'

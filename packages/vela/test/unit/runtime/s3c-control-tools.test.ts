@@ -537,6 +537,22 @@ test('skip_reply silences channel runs and is unavailable to standalone local ch
     await runtime.waitForIdle(chSession.id)
 
     expect(model.calls).toHaveLength(3)
+    expect(model.calls[0]!.tools).toEqual(['read', 'bash', 'edit', 'write'])
+    const dm = model.calls[1]!.tools
+    expect(dm).toEqual(
+      expect.arrayContaining([
+        'memory',
+        'todo',
+        'background_output',
+        'background_stop',
+        'timers',
+        'subscriptions',
+        'wait_for_input',
+        'send_file',
+        'skip_reply',
+      ]),
+    )
+    expect(dm.filter((name) => name.startsWith('session_'))).toEqual([])
     expect(delivered).toHaveLength(0)
   } finally {
     await runtime.dispose()

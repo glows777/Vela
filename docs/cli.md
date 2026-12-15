@@ -65,7 +65,7 @@ Choose **Remove launcher** before moving or deleting the app. Reinstalling the a
 
 The tool options apply to every session the CLI opens (also after `/new` and `/resume`) and are checked after extensions load: an entry that matches no tool stops the CLI with exit code 2 and lists the available tools. pi ignores unknown names; Vela reports them so that a typo can't leave a tool on or off. Like pi, they set the tools each session starts with: an extension can still change them with `setActiveTools()`.
 
-`read`, `write`, `edit` and `bash` are on by default; `grep`, `find` and `ls` are registered but off (like pi). `--tools +grep` turns one on, and `--tools -bash` turns a default tool off. Plain names and patterns replace the `tools` setting, while `+name` / `-name` entries apply on top of it. See [Tools](tools.md) and [Settings](settings.md#tools).
+Standalone sessions start with `read`, `bash`, `edit` and `write` plus your enabled extensions and MCP tools. Use `-e builtin:memory` for memory or `-e builtin:search` for `grep`, `find` and `ls`. `--tools +grep` turns one on, and `--tools -bash` turns a default tool off. Plain names and patterns replace the `tools` setting, while `+name` / `-name` entries apply on top of it. See [Tools](tools.md) and [Settings](settings.md#tools).
 
 An extension that fails to load is reported on stderr (or in the chat log) and skipped; Vela still starts. Extension loading, discovery and the `builtin:` names are described in [Extensions](extensions.md#where-extensions-load-from) and [Built-in extensions](built-in-extensions.md).
 
@@ -146,7 +146,7 @@ If stdin is piped, its contents are prepended to the first prompt, separated by 
 
 After printing, Vela stays open for background commands and the turns that handle their results. Those turns do not replace the printed answer. JSON mode continues emitting their events. If a background result turn fails, the CLI exits 1; text mode keeps the original answer it already wrote. A background command that reaches its [unattended time limit](built-in-extensions.md#background) is stopped and reports why, so it cannot keep print mode open indefinitely on its own.
 
-Print mode has no UI: confirmation dialogs from extensions answer "no" and record a denied approval. If a turn pauses for human input (`wait_for_input`), print mode writes the assistant's question to stdout, reports on stderr that the turn is waiting for input, and exits with code 1 so you can continue the session. Extension commands work (`vela -p /memory`), but the CLI's own slash commands such as `/context` or `/model` do not; they are sent to the model as plain text.
+Print mode has no UI: confirmation dialogs from extensions answer "no" and record a denied approval. If a turn pauses for human input (`wait_for_input`), print mode writes the assistant's question to stdout, reports on stderr that the turn is waiting for input, and exits with code 1 so you can continue the session. Extension commands work (`vela -e builtin:memory -p /memory`), but the CLI's own slash commands such as `/context` or `/model` do not; they are sent to the model as plain text.
 
 ### JSON mode
 

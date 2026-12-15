@@ -150,6 +150,9 @@ test('Quick Chat creates and deletes projectless sessions', async () => {
   expect(quick.projectId).toBeNull()
   expect(quick.chatId).toBeNull()
   expect(quick.chatKind).toBe('quick')
+  expect((await runtime.sessions.inspect(quick.sessionId)).activeTools).toEqual(
+    ['read', 'bash', 'edit', 'write'],
+  )
 
   const submitted = await submitDesktopMessage(
     runtime,
@@ -177,6 +180,43 @@ test('first send names manually created workspace sessions and project Threads c
   await runtime.trust.approve(cwd, true)
   const workspace = await createDesktopSession(runtime, { cwd })
   const thread = await createDesktopSession(runtime, { projectId: project.id })
+  const tools = async (id: string) =>
+    (await runtime.sessions.inspect(id)).activeTools
+  expect(await tools(workspace.sessionId)).toEqual([
+    'read',
+    'bash',
+    'edit',
+    'write',
+  ])
+  const worker = await tools(thread.sessionId)
+  expect(worker).toEqual(
+    expect.arrayContaining([
+      'memory',
+      'todo',
+      'background_stop',
+      'timers',
+      'subscriptions',
+      'session_list',
+      'session_read',
+      'session_message',
+      'wait_for_input',
+      'send_file',
+    ]),
+  )
+  expect(worker).not.toContain('session_start')
+  expect(worker).not.toContain('skip_reply')
+  const hub = await tools(project.hubSessionId!)
+  expect(hub).toEqual(
+    expect.arrayContaining([
+      'memory',
+      'timers',
+      'subscriptions',
+      'session_start',
+      'session_forward',
+      'skip_reply',
+    ]),
+  )
+  expect(hub).not.toContain('wait_for_input')
 
   for (const [session, text] of [
     [workspace, 'Explain the cache policy'],

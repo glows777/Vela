@@ -573,6 +573,7 @@ test('Runtime memory stays host-owned across two projects without loading projec
   writeFileSync(
     ownerConfigPath,
     JSON.stringify({
+      extensions: ['builtin:memory'],
       memory: { dream: false },
     }),
   )
@@ -667,6 +668,7 @@ test('Runtime memory stays host-owned across two projects without loading projec
   writeFileSync(
     ownerConfigPath,
     JSON.stringify({
+      extensions: ['builtin:memory'],
       memory: { dream: true },
     }),
   )

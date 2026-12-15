@@ -51,6 +51,7 @@ for (const timing of [
     const create = () =>
       createRuntime({
         agentDir,
+        extensions: ['builtin:background'],
         defaultModel: model,
         mcp: false,
         trustOverride: () => true,

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Quick Chat and standalone workspace chats start with four core tools plus enabled extensions and MCP tools. Project threads retain their collaboration, memory and automation tools. [#880](https://github.com/glows777/Vela/issues/880)
+
 ### Fixed
 
 - You can start or reopen a Codex chat with the same thinking level as the Codex CLI without getting a settings error. [#886](https://github.com/glows777/Vela/issues/886)

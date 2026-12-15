@@ -24,7 +24,6 @@ import {
 import { MemoryDream, readDreamKvState } from '../../src/driver/memory/dream.ts'
 import { rules } from '../../src/driver/prompt/index.ts'
 import { createVelaAgentDriver } from '../../src/driver/runtime-adapter.ts'
-import { runtimeToolModifiers } from '../../src/driver/runtime-prompt.ts'
 import { SessionStore } from '../../src/driver/session/index.ts'
 import { ToolRegistry } from '../../src/driver/tools/registry.ts'
 import { TokenTracker } from '../../src/driver/usage/tracker.ts'
@@ -132,14 +131,6 @@ test('restricted network mode disables web_fetch/web_search in EnvironmentRegist
   })
   expect(envs.networkMode('local')).toBe('on')
   expect(envs.networkMode('docker-isolated')).toBe('restricted')
-  expect(
-    runtimeToolModifiers({
-      kind: 'work',
-      projectId: 'p1',
-      hasChannelBinding: false,
-      networkMode: 'restricted',
-    }),
-  ).toEqual(expect.arrayContaining(['-web_fetch', '-web_search']))
 
   const registry = new ToolRegistry(join(root, 'spill'))
   registry.register(
@@ -156,7 +147,10 @@ test('restricted network mode disables web_fetch/web_search in EnvironmentRegist
       execute: async () => 'ok',
     },
   )
+  registry.register({ ...tavilySearchTool('test'), name: 'web_search' })
   registry.setRestrictedNetwork(true)
+  registry.setDefaultToolModifiers(['+web_fetch', '+web_search'])
+  expect(registry.isAvailable('web_search')).toBe(false)
   expect(registry.isAvailable('web_fetch')).toBe(false)
   expect(registry.isAvailable('read')).toBe(true)
 
@@ -775,6 +769,7 @@ test('R2: MemoryStore prevents cross-name overwrites, keeps legacy # scalars & D
         blobs: runtime.blobs,
         environments: runtime.environments,
         defaultModel: tplModel,
+        extensions: ['builtin:memory'],
         dreamEnabled: false,
         trustOverride: () => true,
       }),

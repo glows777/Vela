@@ -11,7 +11,7 @@ import {
   resolveTrust,
   selectTools,
 } from '../../../src/cli/setup.ts'
-import { BUILTIN_NATIVE_EXTENSIONS } from '../../../src/driver/runtime-extensions.ts'
+import { BUILTIN_NATIVE_EXTENSIONS } from '../../../src/driver/builtin-profile.ts'
 import { loadConfig } from '../../../src/load-config.ts'
 
 const dirs: { cleanup(): void }[] = []
@@ -226,10 +226,13 @@ test('legacy -builtin:rag opt-out is accepted while positive builtin:rag fails l
 
 test('the removed supabase built-in is unknown, so an old -builtin:supabase fails loudly', async () => {
   expect([...BUILTIN_NATIVE_EXTENSIONS]).toEqual([
+    'search',
     'background',
+    'todo',
     'memory',
     'web',
-    'todo',
+    'automation',
+    'collaboration',
     'mcp',
     'lark',
   ])

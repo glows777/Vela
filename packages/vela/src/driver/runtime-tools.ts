@@ -26,12 +26,13 @@ import {
 } from '../runtime/wait-for-input.ts'
 import type { VelaLogger } from '../shared/logger.ts'
 import { localRoutineInstant, routineTimezone } from '../shared/routine-time.ts'
+import type { resolveBuiltinProfile } from './builtin-profile.ts'
 import { createBackgroundTools } from './extensions/background/tool.ts'
 import { createMemoryTool } from './extensions/memory/tool.ts'
 import { createTodoTool } from './extensions/todo/tool.ts'
 import { preserveRuntimeControlTools } from './runtime-prompt.ts'
 import { createRuntimeWebTools } from './runtime-resources.ts'
-import { createCoreTools } from './tools/index.ts'
+import { createCoreTools, createSearchTools } from './tools/index.ts'
 import {
   type ToolContext,
   type ToolDefinition,
@@ -605,7 +606,7 @@ export function createRuntimeSessionToolRegistry(options: {
   webConfig?: Record<string, unknown>
   hostEnv?: Record<string, string | undefined>
   offline?: boolean
-  disabledBuiltins?: ReadonlySet<string>
+  profile?: ReturnType<typeof resolveBuiltinProfile>
   runtimeToolDeps?: RuntimeToolDeps
   extraTools?: readonly ToolDefinition[]
   parentRegistry?: ToolRegistry
@@ -616,31 +617,38 @@ export function createRuntimeSessionToolRegistry(options: {
     options.parentRegistry,
   )
   registry.setLogger(options.logger)
-  const disabled = options.disabledBuiltins
-  registry.register(
-    ...createCoreTools({ cwd: options.cwd }),
-    ...(disabled?.has('background')
-      ? []
-      : createBackgroundTools((ctx) => {
-          if (!ctx?.background) {
-            throw new Error('Background commands require an open session')
-          }
-          return ctx.background
-        }).map((tool) => ({ ...tool, name: `background_${tool.name}` }))),
-    ...(disabled?.has('todo') ? [] : [createTodoTool()]),
-    ...(disabled?.has('memory')
-      ? []
-      : [createMemoryTool(options.memoryGlobal, options.memoryLocal)]),
-    ...(disabled?.has('web')
-      ? []
-      : createRuntimeWebTools({
-          webConfig: options.webConfig,
-          hostEnv: options.hostEnv,
-          offline: options.offline,
-        })),
+  const { profile } = options
+  function group(name: string, tools: ToolDefinition[]) {
+    const enabled = profile?.groups.get(name)
+    if (enabled === false) return
+    for (const tool of tools) {
+      registry.register({
+        ...tool,
+        activeByDefault: enabled ? undefined : false,
+      })
+    }
+  }
+  registry.register(...createCoreTools(options.cwd))
+  group('search', createSearchTools(options.cwd))
+  group(
+    'background',
+    createBackgroundTools((ctx) => {
+      if (!ctx?.background)
+        throw new Error('Background commands require an open session')
+      return ctx.background
+    }).map((tool) => ({ ...tool, name: `background_${tool.name}` })),
   )
+  group('todo', [createTodoTool()])
+  group('memory', [createMemoryTool(options.memoryGlobal, options.memoryLocal)])
+  group('web', createRuntimeWebTools(options))
   if (options.runtimeToolDeps) {
-    registry.register(...createRuntimeTools(options.runtimeToolDeps))
+    for (const tool of createRuntimeTools(options.runtimeToolDeps)) {
+      if (tool.name === 'timers' || tool.name === 'subscriptions') {
+        group('automation', [tool])
+      } else if (!profile || profile.collaboration.has(tool.name)) {
+        group('collaboration', [tool])
+      }
+    }
   }
   registerToolSearchTool(registry)
   if (options.extraTools?.length) {
@@ -713,19 +721,18 @@ export function adaptChannelTools(
   }))
 }
 
-/** Applies persisted per-project tool overrides onto `registry` on top of runtime base modifiers. */
+/** Apply configured Project defaults, including per-chat Lark selections. */
 export function applyRuntimeProjectToolSelection(
   db: VelaDatabase,
   registry: ToolRegistry,
-  projectId: string | null,
-  baseModifiers: readonly string[],
   options: {
-    hasChannelBinding?: boolean
-    sessionKind?: string
-    onlyIfConfigured?: boolean
+    projectId: string | null
+    hasChannelBinding: boolean
+    sessionKind: string
     excludeTools?: readonly string[]
-  } = {},
+  },
 ): void {
+  const { projectId } = options
   const excludeSet = options.excludeTools?.length
     ? new Set(options.excludeTools)
     : undefined
@@ -749,28 +756,16 @@ export function applyRuntimeProjectToolSelection(
         list.every((name) => name.startsWith('+') || name.startsWith('-'))
       ) {
         const excludeModifiers = options.excludeTools?.map((t) => `-${t}`) ?? []
-        registry.setDefaultToolModifiers([
-          ...baseModifiers,
-          ...list,
-          ...excludeModifiers,
-        ])
+        registry.setDefaultToolModifiers([...list, ...excludeModifiers])
       } else {
-        registry.setDefaultToolModifiers(baseModifiers)
-        const preserved = preserveRuntimeControlTools(list, {
-          ...options,
-          projectId,
-        })
+        registry.setDefaultToolModifiers([])
+        const preserved = preserveRuntimeControlTools(list, options)
         registry.setSelection(
           excludeSet
             ? preserved.filter((name) => !excludeSet.has(name))
             : preserved,
         )
       }
-      return
     }
-  }
-  if (!options.onlyIfConfigured) {
-    const excludeModifiers = options.excludeTools?.map((t) => `-${t}`) ?? []
-    registry.setDefaultToolModifiers([...baseModifiers, ...excludeModifiers])
   }
 }
