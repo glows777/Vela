@@ -37,6 +37,10 @@ test('invalid entries are reported and skipped; the rest are kept', () => {
     both: { command: 'x', url: 'https://example.com/mcp' },
     sse: { type: 'sse', command: 'x' },
     unknown: { type: 'ftp', url: 'https://example.com/mcp' },
+    uppercase: { transport: 'SSE', url: 'https://example.com/sse' },
+    unsupported: { transport: 'ftp', url: 'https://example.com/mcp' },
+    mixed: { transport: 'stdio', command: 'x', url: 'https://example.com/mcp' },
+    local: { type: 'stdio', command: 'x', url: 'https://example.com/mcp' },
     code: { command: 'x', exposure: 'codemode' },
     tool: { command: 'x', toolExposure: { a: 'codemode-deferred' } },
     timeout: { command: 'x', timeout: 0 },
@@ -50,6 +54,10 @@ test('invalid entries are reported and skipped; the rest are kept', () => {
     'MCP server "both": set either command (stdio) or url (HTTP), not both',
     'MCP server "sse": url must be a valid URL',
     'MCP server "unknown": type must be "stdio", "http", "streamable-http" or "sse"',
+    'MCP server "uppercase": transport must be "stdio", "http", "streamable-http" or "sse"',
+    'MCP server "unsupported": transport must be "stdio", "http", "streamable-http" or "sse"',
+    'MCP server "mixed": set either command (stdio) or url (HTTP), not both',
+    'MCP server "local": set either command (stdio) or url (HTTP), not both',
     'MCP server "code": exposure "codemode" is not available: Vela has no codemode yet. Use "deferred" (tool_search loads the tools) or "direct"',
     'MCP server "tool": toolExposure["a"] "codemode-deferred" is not available: Vela has no codemode yet. Use "deferred" (tool_search loads the tools) or "direct"',
     'MCP server "timeout": timeout must be an integer from 1 to 2147483647 milliseconds',
@@ -57,11 +65,29 @@ test('invalid entries are reported and skipped; the rest are kept', () => {
   ])
 })
 
-test('SSE is explicit, accepts the transport alias and preserves millisecond timeouts', () => {
+test('transport aliases use the same values as type and explicit type wins', () => {
+  const url = 'https://example.com/mcp'
+  const { entries, errors } = parseServers({
+    local: { transport: 'stdio', command: 'x' },
+    http: { transport: 'http', url },
+    stream: { transport: 'streamable-http', url },
+    legacy: { transport: 'sse', url },
+    explicit: { type: 'http', transport: 'ftp', url },
+  })
+  expect(errors).toEqual([])
+  expect(entries.map(({ config }) => config)).toEqual([
+    { type: 'stdio', command: 'x' },
+    { type: 'http', url },
+    { type: 'streamable-http', url },
+    { type: 'sse', url },
+    { type: 'http', url },
+  ])
+})
+
+test('SSE is explicit and preserves millisecond timeouts', () => {
   const url = 'https://example.com/sse'
   const { entries, errors } = parseServers({
     legacy: { type: 'sse', url, timeout: 60_000 },
-    alias: { transport: 'sse', url },
     implicit: { url },
     explicit: { type: 'http', transport: 'sse', url },
     disabled: { type: 'sse', url, enabled: false },
@@ -70,7 +96,6 @@ test('SSE is explicit, accepts the transport alias and preserves millisecond tim
   expect(errors).toEqual([])
   expect(entries.map(({ config }) => config)).toEqual([
     { type: 'sse', url, timeout: 60_000 },
-    { type: 'sse', url },
     { url },
     { type: 'http', url },
     { type: 'sse', url, enabled: false },

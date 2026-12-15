@@ -92,7 +92,7 @@ function parseServerConfig(
     fail('names may contain only letters, digits, "_" and "-"')
   if (!isPlainObject(input)) return fail('must be an object')
   const { transport, ...raw } = input
-  if (raw.type === undefined && transport === 'sse') raw.type = transport
+  if (raw.type === undefined && transport !== undefined) raw.type = transport
   const { type, timeout } = raw
   if (
     type !== undefined &&
@@ -101,7 +101,9 @@ function parseServerConfig(
     type !== 'streamable-http' &&
     type !== 'sse'
   )
-    fail('type must be "stdio", "http", "streamable-http" or "sse"')
+    fail(
+      `${input.type === undefined ? 'transport' : 'type'} must be "stdio", "http", "streamable-http" or "sse"`,
+    )
   // Larger delays overflow the runtime timer and can fire immediately.
   if (
     timeout !== undefined &&
@@ -133,6 +135,8 @@ function parseServerConfig(
       exposure(value, `toolExposure["${tool}"]`)
   }
 
+  if (raw.command !== undefined && raw.url !== undefined)
+    fail('set either command (stdio) or url (HTTP), not both')
   const isHttp =
     type === 'http' ||
     type === 'streamable-http' ||
@@ -151,8 +155,6 @@ function parseServerConfig(
       fail('url must be a valid URL')
     if (raw.headers !== undefined && !stringRecord(raw.headers))
       fail('headers must be an object of strings')
-    if (raw.command !== undefined)
-      fail('set either command (stdio) or url (HTTP), not both')
   } else {
     if (typeof raw.command !== 'string' || raw.command.trim() === '')
       fail('needs a command (stdio) or a url (HTTP)')

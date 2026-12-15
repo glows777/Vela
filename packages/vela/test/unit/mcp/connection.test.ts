@@ -57,6 +57,32 @@ async function within<T>(pending: Promise<T>, ms = 1500): Promise<T> {
   }
 }
 
+test('a failed close preserves the original MCP startup error', async () => {
+  let closeAttempted = false
+  const connection = new McpConnection({
+    entry: { name: 'probe', config: { command: 'probe' }, source: 'test' },
+    cwd: process.cwd(),
+    onTools: () => {},
+    createTransport: async () => ({
+      async start() {
+        throw new Error('startup failed')
+      },
+      async send() {},
+      async close() {
+        closeAttempted = true
+        throw new Error('cleanup failed')
+      },
+    }),
+  })
+  try {
+    await expect(within(connection.connect())).rejects.toThrow('startup failed')
+    expect(closeAttempted).toBe(true)
+    expect(connection.error).toContain('startup failed')
+  } finally {
+    await connection.close()
+  }
+})
+
 test('stdio handshake timeout is in milliseconds and reaps the child', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-stdio-timeout-'))
   const pidFile = join(dir, 'pid')

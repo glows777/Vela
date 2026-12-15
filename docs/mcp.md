@@ -42,7 +42,8 @@ Keep servers with credentials in the user file, and use the project file only fo
 | `cwd` | stdio | Working directory, relative to the owning instance's directory: selected project for configuration-driven MCP, host directory for explicit host MCP |
 | `url` | HTTP, SSE | The server's Streamable HTTP or legacy SSE endpoint |
 | `headers` | HTTP, SSE | Request headers such as `Authorization`, including the SSE GET and message POSTs |
-| `type` | all | `stdio`, `http`, `streamable-http` or `sse`. A `command` implies stdio. A `url` defaults to Streamable HTTP |
+| `type` | all | `stdio`, `http`, `streamable-http` or `sse`. A `command` implies stdio. A `url` defaults to Streamable HTTP. Choose exactly one of `command` and `url` |
+| `transport` | all | Alias for `type` in `config.json`. It accepts the same lowercase values. An explicit `type` takes precedence |
 | `timeout` | all | Milliseconds per handshake attempt or request, from `1` to `2147483647` in whole milliseconds. Defaults to `60000` (60 seconds) |
 | `enabled` | all | `false` keeps the entry without connecting |
 | `exposure`, `toolExposure` | all | How the model reaches the tools (see [Tool exposure](#tool-exposure)) |
@@ -52,7 +53,7 @@ If you previously set `timeout` in seconds, [convert those values to millisecond
 
 - Server names may contain only letters, digits, `_` and `-`. Names that differ only in `-` and `_` are the same server, and the second one is an error.
 - `${NAME}` and `$NAME` in `command`, `args`, `cwd`, `url`, `env` and `headers` are replaced with environment variables (`$$` is a literal `$`). Unlike other sections in `config.json`, a variable that is not set is an error for that server instead of an empty string.
-- Prefer Streamable HTTP when available. Set `"type": "sse"` for a legacy SSE endpoint. Vela also accepts `"transport": "sse"` when `type` is absent. The URL path does not select the transport.
+- Prefer Streamable HTTP when available. Set `"type": "sse"` for a legacy SSE endpoint. The URL path does not select the transport.
 - An invalid entry is reported and skipped; the other servers still connect.
 - `exposure: "codemode"` is rejected for now: Vela has no codemode yet.
 - OAuth sign-in is not supported yet. For a server that needs it, put a token in an `Authorization` header if the server accepts one.

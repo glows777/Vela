@@ -304,7 +304,7 @@ export class McpConnection implements McpToolCaller {
       const tools = await this.listTools(client)
       return { client, instructions, tools }
     } catch (error) {
-      if (this.connecting === connecting) await client.close()
+      if (this.connecting === connecting) await client.close().catch(() => {})
       throw error
     } finally {
       if (this.connecting === connecting) this.connecting = undefined
