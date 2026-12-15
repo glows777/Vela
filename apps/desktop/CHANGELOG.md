@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-15
+
 ### Changed
 
 - Quick Chat and standalone workspace chats start with four core tools plus enabled extensions and MCP tools. Project threads retain their collaboration, memory and automation tools. Chats offer `tool_search` once a deferred tool is available. [#880](https://github.com/glows777/Vela/issues/880)
