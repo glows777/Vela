@@ -290,13 +290,10 @@ export class VelaDriver {
           const transformed = options.transformContext
             ? await options.transformContext(options.messages, producerForStep)
             : options.messages
-          // Keep the latest user input and any trailing tool results in place. Never persist live hints.
+          // Keep live hints at a fixed position in the request prefix, outside saved history.
           const projected = hints ? transformed.slice() : transformed
           if (hints) {
-            const index = projected.findLastIndex(
-              (message) => message.role === 'user',
-            )
-            projected.splice(Math.max(0, index), 0, {
+            projected.unshift({
               role: 'user',
               content: `<deferred_tools>\nUse tool_search to load tools from these MCP servers.\n${hints}\n</deferred_tools>`,
             })

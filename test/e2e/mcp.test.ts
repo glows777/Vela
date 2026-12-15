@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test'
 import { readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { LanguageModelV4Prompt } from '@ai-sdk/provider'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -469,9 +470,11 @@ test.each(['deferred', 'direct'] as const)(
       const name = 'mcp__docs__lookup'
       let firstCore: string | undefined
       const turn = async (extra: string[]) => {
-        await runtime.prompt(id, { text: 'hi' })
+        const text = `turn ${model.calls.length + 1}`
+        await runtime.prompt(id, { text })
         await runtime.waitForIdle(id)
         const call = model.calls.at(-1)!
+        expect(call.lastUserText).toBe(text)
         expect(call.tools).toEqual([...core, ...extra])
         expect(call.system).toBe(model.calls[0]!.system)
         expect(call.system).not.toContain('mcp__docs')
@@ -532,6 +535,22 @@ test.each(['deferred', 'direct'] as const)(
       const connected = await turn(extra)
       await waitForList(true)
       expect(await turn(extra)).toBe(connected)
+      // The last message's cache marker moves, but its role and content must stay in the prefix.
+      const prompt = (index: number): LanguageModelV4Prompt =>
+        requests.mock.calls.at(index)![0].prompt
+      const messages = (request: LanguageModelV4Prompt) =>
+        request.map(({ role, content }) => ({ role, content }))
+      const before = prompt(-2)
+      const after = prompt(-1)
+      expect(messages(after.slice(0, before.length))).toEqual(messages(before))
+      for (const request of [before, after]) {
+        expect(
+          request.at(-1)!.providerOptions?.anthropic?.cacheControl,
+        ).toEqual({ type: 'ephemeral' })
+      }
+      expect(
+        after[before.length - 1]!.providerOptions?.anthropic?.cacheControl,
+      ).toBeUndefined()
       empty = true
       await server.sendToolListChanged()
       await waitForList(false)
