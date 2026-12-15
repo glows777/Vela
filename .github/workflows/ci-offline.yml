@@ -25,6 +25,18 @@ jobs:
       matrix:
         index: [1, 2, 3, 4]
     steps:
+      - name: Reproduce the original millisecond clock on the hosted image
+        run: |
+          command -v date
+          date --version
+          date -u -d @0.078812345 '+%N %3N'
+          for fraction in 087812345 081412345 005061234 078812345 008021234 025912345 058912345; do
+            date -u -d "@1797307961.$fraction" '+%N %s%3N'
+          done
+          date() { command date -u -d @1797307961.078812345 "$@"; }
+          start=$(date +%s%3N)
+          echo "start=$start expected=1797307961078"
+          test "$start" = 1797307961078
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
