@@ -206,7 +206,6 @@ for (const shape of ['native', 'mixed'] as const) {
       resume: true,
     })
     await tui.started
-    tui.terminal.press(KEYS.ctrlO)
     expect(tui.screen()).toContain('[image png ')
     expect(tui.screen()).not.toContain(data.slice(0, 40))
   })
@@ -239,7 +238,6 @@ test('resumed hosted search renders its completed result', async () => {
     resume: true,
   })
   await tui.started
-  tui.terminal.press(KEYS.ctrlO)
   expect(tui.screen()).toContain('Hosted result evidence')
 })
 
@@ -277,7 +275,6 @@ test('ordinary JSON tool results keep file metadata in resumed history', async (
     resume: true,
   })
   await tui.started
-  tui.terminal.press(KEYS.ctrlO)
   expect(tui.screen()).toContain('report.txt')
   expect(tui.screen()).toContain('37')
   expect(tui.screen()).not.toContain('[image]')
@@ -366,7 +363,7 @@ for (const phase of ['live', 'resumed'] as const) {
     )
     await tui.until(() => t.model.pending() === 0)
     await waitTurnIdle(t, tui, 'tui', 1)
-    tui.terminal.press(KEYS.ctrlO)
+    if (phase === 'live') tui.terminal.press(KEYS.ctrlO)
     const screen = tui.screen()
     for (const record of records) expect(screen).toContain(record.caption)
     expect(screen).toContain('https://example.test/catalog/blue')
@@ -1958,7 +1955,7 @@ test('resuming a failed turn keeps its tool output collapsible and its error vis
   expect(tui.screen()).toContain(error)
 })
 
-test('a turn that leaves no answer stays open, even through the global toggle', async () => {
+test('a thinking-only turn opens initially and can be folded by key or click', async () => {
   const t = createTestVela({
     responses: [{ reasoning: 'Only thinking here' }],
   })
@@ -1966,15 +1963,104 @@ test('a turn that leaves no answer stays open, even through the global toggle', 
   await tui.started
 
   tui.submit('just think')
-  await tui.until('Only thinking here')
-  expect(tui.screen()).toContain('Thought for')
-
-  // Open all, then close all: the turn has no answer, so its process stays visible
-  tui.terminal.press(KEYS.ctrlO)
-  tui.terminal.press(KEYS.ctrlO)
+  await waitTurnIdle(t, tui)
   expect(tui.screen()).toContain('Only thinking here')
+  tui.terminal.press(KEYS.ctrlO)
+  expect(tui.screen()).toContain('▸ Thought for')
+  expect(tui.screen()).not.toContain('Only thinking here')
   clickRow(tui, screenRow(tui, 'Thought for'))
   expect(tui.screen()).toContain('Only thinking here')
+  clickRow(tui, screenRow(tui, 'Thought for'))
+  expect(tui.screen()).not.toContain('Only thinking here')
+})
+
+test('the first Ctrl+O folds an interrupted read and the next opens all turns', async () => {
+  const t = createTestVela({
+    files: { 'notes.txt': 'first line\nsecond line\n' },
+    responses: [
+      { reasoning: 'Earlier thought', text: 'Earlier answer' },
+      fauxToolCall(
+        'read',
+        { path: 'notes.txt' },
+        { reasoning: 'Inspect notes' },
+      ),
+      fauxHang(),
+      { reasoning: 'Later thought', text: 'Later answer' },
+    ],
+  })
+  const tui = await startTui(t)
+  await tui.started
+  tui.submit('first')
+  await waitTurnIdle(t, tui)
+  tui.submit('read notes')
+  await tui.until(() => t.model.calls.length === 3)
+  tui.terminal.press(KEYS.escape)
+  await tui.until('Interrupted')
+  await waitTurnIdle(t, tui, 'tui', 2)
+
+  function expectRead(open: boolean, thinking = open) {
+    const screen = tui.screen()
+    expect(screen).toContain('Earlier answer')
+    expect(screen).toContain('read 1 file')
+    expect(screen).toContain('Interrupted')
+    expect(screen.includes('second line')).toBe(open)
+    expect(screen.includes('Inspect notes')).toBe(thinking)
+  }
+  expectRead(true)
+  expect(tui.screen()).not.toContain('Earlier thought')
+  tui.terminal.press(KEYS.ctrlO)
+  expectRead(false)
+  expect(tui.screen()).not.toContain('Earlier thought')
+  tui.terminal.press(KEYS.ctrlO)
+  expectRead(true)
+  expect(tui.screen()).toContain('Earlier thought')
+  tui.terminal.press('\x14')
+  expectRead(true, false)
+  tui.terminal.press('\x14')
+  expectRead(true)
+
+  clickRow(tui, screenRow(tui, 'read 1 file'))
+  expectRead(false)
+  expect(tui.screen()).toContain('Earlier thought')
+  tui.submit('last')
+  await waitTurnIdle(t, tui, 'tui', 3)
+  expect(tui.screen()).toContain('Later thought')
+  clickRow(tui, screenRow(tui, 'read 1 file'))
+  expectRead(true)
+  expect(tui.screen()).toContain('Later thought')
+  tui.terminal.press(KEYS.ctrlO)
+  expectRead(false)
+  expect(tui.screen()).not.toContain('Later thought')
+  expect(tui.screen()).toContain('Later answer')
+})
+
+test('a tool-only interruption can be folded live and after resume', async () => {
+  const t = createTestVela({
+    files: { 'a.txt': 'saved tool output' },
+    responses: [fauxToolCall('read', { path: 'a.txt' }), fauxHang()],
+  })
+  for (const resume of [false, true]) {
+    const tui = await startTui(t, { resume })
+    await tui.started
+    if (!resume) {
+      tui.submit('read')
+      await tui.until(() => t.model.calls.length === 2)
+      tui.terminal.press(KEYS.escape)
+      await tui.until('Interrupted')
+      await waitTurnIdle(t, tui)
+    }
+    expect(tui.screen()).toContain('saved tool output')
+    tui.terminal.press(KEYS.ctrlO)
+    expect(tui.screen()).toContain('▸ read 1 file')
+    expect(tui.screen()).not.toContain('saved tool output')
+    tui.terminal.press(KEYS.ctrlO)
+    expect(tui.screen()).toContain('saved tool output')
+    clickRow(tui, screenRow(tui, 'read 1 file'))
+    expect(tui.screen()).not.toContain('saved tool output')
+    tui.terminal.press(KEYS.ctrlO)
+    expect(tui.screen()).toContain('saved tool output')
+    await tui.mode.shutdown()
+  }
 })
 
 test('a resumed turn shows that it thought, with no recorded duration', async () => {

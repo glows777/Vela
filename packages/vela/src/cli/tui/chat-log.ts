@@ -201,7 +201,14 @@ export class ChatLog {
   }
 
   toggleExpanded(): void {
-    this.turnsExpanded = !this.turnsExpanded
+    // An unanswered turn opens without changing the default. A click can also
+    // close the last open turn, but it never closes standalone `!` output.
+    const expanded = this.turnsExpanded
+      ? this.turns.length === 0 ||
+        this.allBash.length > 0 ||
+        this.turns.some((turn) => turn.isExpanded)
+      : this.turns.some((turn) => turn.isOpenWithoutResult)
+    this.turnsExpanded = !expanded
     // A block that arrives later starts the way the log currently reads
     this.bashExpanded = this.turnsExpanded
     for (const turn of this.turns) turn.setExpanded(this.turnsExpanded)

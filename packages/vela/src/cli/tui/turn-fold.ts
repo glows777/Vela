@@ -143,9 +143,7 @@ export class TurnFold implements Component {
     other: 0,
   }
   private expanded: boolean
-  private running = true
-  /** Keep the process visible when it is the only result of the turn. */
-  private pinned = false
+  private state: 'running' | 'withResult' | 'withoutResult' = 'running'
   private sawThinking = false
   /** Whether a clock ran for it: a replayed thinking has a known presence but no duration */
   private timedThinking = false
@@ -193,9 +191,11 @@ export class TurnFold implements Component {
     return this.expanded
   }
 
+  get isOpenWithoutResult(): boolean {
+    return this.expanded && this.state === 'withoutResult'
+  }
+
   setExpanded(expanded: boolean): void {
-    // A pinned turn ignores a request to close it, from a click or from Ctrl+O
-    if (this.pinned && !expanded) return
     if (this.expanded === expanded) return
     this.expanded = expanded
     this.requestRender()
@@ -203,14 +203,11 @@ export class TurnFold implements Component {
 
   /** An answer or error stays visible outside the fold when the turn ends. */
   settle(hasVisibleResult: boolean): void {
-    if (!this.running) return
+    if (this.state !== 'running') return
     this.stopThinking()
-    this.running = false
+    this.state = hasVisibleResult ? 'withResult' : 'withoutResult'
     this.stopClock()
-    if (!hasVisibleResult) {
-      this.pinned = true
-      this.expanded = true
-    }
+    if (!hasVisibleResult) this.expanded = true
     this.requestRender()
   }
 
@@ -242,7 +239,7 @@ export class TurnFold implements Component {
       this.thoughtMs +
       (this.thinkingSince === undefined ? 0 : Date.now() - this.thinkingSince)
     const summary = foldSummary(this.counts, {
-      running: this.running,
+      running: this.state === 'running',
       thinking: this.thinkingSince !== undefined,
       // A live thought reads `for 1s` even when it took under a second; a replayed one has no duration
       thoughtMs: this.sawThinking
@@ -252,7 +249,7 @@ export class TurnFold implements Component {
         : undefined,
     })
     const line = `${theme.fg('dim', this.expanded ? '▾' : '▸')} ${theme.fg(
-      this.running ? 'muted' : 'dim',
+      this.state === 'running' ? 'muted' : 'dim',
       summary,
     )}`
     const lines = new Text(line, 1, 0).render(width)
