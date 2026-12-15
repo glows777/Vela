@@ -440,6 +440,7 @@ terminalTest(
   },
 )
 
+let activeCases = 0
 function test(
   name: string,
   run: (
@@ -450,10 +451,30 @@ function test(
   const site = new Error().stack!.split('\n').slice(2, 4).join('\n').trim()
   bunTest.concurrent(
     name,
-    () =>
-      withTestResources(name, site, (resources) =>
-        run({ ...resources, cli: makeCli(resources) }),
-      ),
+    async () => {
+      const label = name.startsWith('each run starts')
+        ? 'sessions'
+        : name.startsWith('-c -p with')
+          ? 'ping'
+          : ''
+      const start = performance.now()
+      activeCases++
+      try {
+        await withTestResources(name, site, async (resources) => {
+          await run({ ...resources, cli: makeCli(resources, label) })
+          if (label)
+            console.error(
+              `probe868 ${label} assertions=${Math.round(performance.now() - start)}`,
+            )
+        })
+      } finally {
+        activeCases--
+        if (label)
+          console.error(
+            `probe868 ${label} released=${Math.round(performance.now() - start)}`,
+          )
+      }
+    },
     timeout,
   )
 }
@@ -493,7 +514,11 @@ beforeAll(async () => {
 })
 
 /** Commands share the case's daemon, but may work in different workspaces. */
-function makeCli({ agentDir, tempDir, env: baseEnv, observe }: TestResources) {
+function makeCli(
+  { agentDir, tempDir, env: baseEnv, observe }: TestResources,
+  label: string,
+) {
+  let call = 0
   return async function cli(
     args: string[],
     options: {
@@ -560,6 +585,10 @@ function makeCli({ agentDir, tempDir, env: baseEnv, observe }: TestResources) {
         dataDir: agentDir,
       }
     }
+    const tag = `probe868 ${label} #${++call} continue=${args.includes('-c')}`
+    if (label) console.error(`${tag} activeCases=${activeCases}`)
+    const start = performance.now()
+    const elapsed = () => Math.round(performance.now() - start)
     const proc = Bun.spawn(command, {
       cwd,
       env,
@@ -572,13 +601,24 @@ function makeCli({ agentDir, tempDir, env: baseEnv, observe }: TestResources) {
     })
     // A CLI that hangs is killed before the test times out, so it doesn't outlive the suite
     const timer = setTimeout(() => proc.kill('SIGKILL'), 25_000)
+    const spawn = elapsed()
+    const timings: Record<string, number> = {}
+    const at = <T>(key: string, value: T) => {
+      timings[key] = elapsed()
+      return value
+    }
     const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
+      new Response(proc.stdout).text().then((s) => at('stdout', s)),
+      new Response(proc.stderr).text().then((s) => at('stderr', s)),
+      proc.exited.then((c) => at('exit', c)),
     ])
+    const drained = elapsed()
     clearTimeout(timer)
     observe()
+    if (label)
+      console.error(
+        `${tag} ${JSON.stringify({ spawn, ...timings, drained, observed: elapsed(), code })}`,
+      )
     return {
       stdout,
       stderr,
