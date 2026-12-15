@@ -20,6 +20,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- Collapse and reopen thinking and tool output after an interruption in the CLI. The details open initially. Click the summary to toggle that turn or press Ctrl+O to collapse all turns. [#861](https://github.com/glows777/Vela/issues/861)
+
 - Keep terminal conversations on standalone Vela sessions, including when Desktop uses a different default agent. Continue, resume and fork skip or reject Project, channel and external agent sessions. [#839](https://github.com/glows777/Vela/issues/839)
 
 - Skip automatic titles and their model requests for ephemeral sessions, including CLI `--no-session`. [#827](https://github.com/glows777/Vela/pull/827)
