@@ -62,7 +62,10 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         await start
         release = undefined
       }
+      if (driver === 'codex') await rt.sessions.setThinkingLevel(id, 'low')
       await send('first')
+      if (driver === 'codex')
+        expect(calls('thread/settings/update')).toHaveLength(0)
       expect(await finishes(id)).toEqual(['completed'])
       for (const [query, role] of [
         ['first', 'user'],
@@ -278,6 +281,11 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       else if (driver === 'codex') {
         expect(calls('thread/resume').at(-1).req.params.threadId).toBe(identity)
         expect(calls('thread/start')).toHaveLength(1)
+        expect(
+          calls('thread/settings/update')
+            .map((row) => row.req.params.effort)
+            .filter(Boolean),
+        ).toEqual(['high'])
       } else {
         const launches = records().filter((row) => row.launch)
         expect(launches.at(-1).args).toContain(identity)

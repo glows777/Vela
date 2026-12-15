@@ -59,7 +59,6 @@ export async function appServer(log, record, send) {
   const settings = () => ({
     cwd,
     model,
-    effort,
     approvalPolicy: 'on-request',
     approvalsReviewer: 'user',
     sandbox,
@@ -109,6 +108,7 @@ export async function appServer(log, record, send) {
       threadId = method === 'thread/resume' ? p.threadId : crypto.randomUUID()
       cwd = p.cwd
       model = p.model ?? model
+      effort = method === 'thread/resume' ? 'high' : 'low'
       if (method === 'thread/fork') {
         const source = read(p.threadId)
         const index = source.findIndex((t) => t.id === p.lastTurnId)
@@ -135,6 +135,7 @@ export async function appServer(log, record, send) {
       }
       reply({
         ...settings(),
+        reasoningEffort: effort,
         thread: {
           id: threadId,
           cwd,
@@ -143,11 +144,15 @@ export async function appServer(log, record, send) {
         },
       })
     } else if (method === 'thread/settings/update') {
+      if (p.effort === effort && !p.model && !p.sandboxPolicy) {
+        reply({})
+        continue
+      }
       model = p.model ?? model
       effort = p.effort ?? effort
       sandbox = p.sandboxPolicy ?? sandbox
       emit('thread/settings/updated', {
-        threadSettings: { ...settings(), sandboxPolicy: sandbox },
+        threadSettings: { ...settings(), effort, sandboxPolicy: sandbox },
       })
       reply({})
     } else if (method === 'turn/start') {

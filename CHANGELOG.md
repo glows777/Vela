@@ -17,6 +17,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Fixed
 
+- Codex sessions no longer time out before the first prompt when the saved thinking level matches the one Codex reports on start or resume. [#886](https://github.com/glows777/Vela/issues/886)
 - Local sessions now discover skills from the user `skills` setting and `~/.agents/skills/` alongside `$VELA_DIR/skills/`, even when project trust is denied. [#875](https://github.com/glows777/Vela/issues/875)
 
 ## [0.13.0] - 2026-12-15

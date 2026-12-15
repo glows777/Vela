@@ -174,7 +174,7 @@ For Codex, set `drivers.codex.command` to the native executable, or set `CODEX_P
 
 Codex uses its own project trust, sandbox, approval and reviewer settings. The `default` mode preserves these settings. The SDK can request `read-only` to restrict access or `workspace-write` to restore the original workspace policy if the session already had it. The modes reported by discovery are subject to the active checkout’s trust and permission profile. Keep `default` for custom profiles and externally managed sandboxes. Vela rejects incompatible changes.
 
-Choose a thinking level supported by both the active Codex model and Vela. Codex `none` appears as `off`. Vela cannot save `ultra` or `persistent`, so they are omitted from the choices. Options saved before the first prompt are checked against Codex when the session opens.
+Choose a thinking level supported by both the active Codex model and Vela. Codex `none` appears as `off`. Vela cannot save `ultra` or `persistent`, so they are omitted from the choices. When a session starts or resumes, Vela checks the saved options and skips the thinking level update if Codex already uses that level.
 
 Vela reserves the MCP server name `vela_runtime` for scoped Project tools. Rename a conflicting server in Codex configuration.
 
