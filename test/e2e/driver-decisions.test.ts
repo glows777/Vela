@@ -34,10 +34,17 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         defaultDriver: driver,
       })
       const id = project.hubSessionId!
+      if (driver !== 'pi') await rt.sessions.setMode(id, 'default')
       await rt.prompt(id, { text: 'native decision' })
       await rt.waitForIdle(id)
       expect((await rt.sessions.get(id))?.state).toBe('waiting_human')
       const [card] = await rt.approvals.list(id)
+      if (driver !== 'pi') {
+        await expect(
+          rt.sessions.setMode(id, driver === 'codex' ? 'read-only' : 'plan'),
+        ).rejects.toThrow('Session is busy')
+        expect(await rt.approvals.list(id)).toEqual([card!])
+      }
       expect(card?.summary).toContain(
         driver === 'claude-code' ? 'Allow Claude to use Read' : 'Choose',
       )

@@ -30,12 +30,17 @@ export function readExternalMode(
     externalModeKey(sessionId),
   )
   if (!row) return undefined
+  let value: unknown
   try {
-    const parsed = JSON.parse(row.value_json)
-    return typeof parsed === 'string' && parsed.trim() ? parsed : undefined
+    value = JSON.parse(row.value_json)
   } catch {
-    return undefined
+    value = null
   }
+  if (typeof value !== 'string' || !value.trim())
+    throw Error(
+      'Invalid saved permission mode. Choose a mode with sessions.setMode.',
+    )
+  return value
 }
 
 export function writeExternalMode(
@@ -109,6 +114,7 @@ export function idleExternalSession<
   if (
     active?.run ||
     active?.decisions.runId ||
+    engine.admission.isBranching(id) ||
     branches.has(id) ||
     engine.isSessionBusy(id) ||
     engine.admission.isPreparingFirstPrompt(id)

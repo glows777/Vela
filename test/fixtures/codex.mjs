@@ -7,7 +7,10 @@ import { exerciseBridge } from './driver-bridge.mjs'
 export function probe(method, levels = ['low']) {
   switch (method) {
     case 'initialize':
-      return { userAgent: 'fixture' }
+      return {
+        userAgent: 'fixture',
+        codexHome: process.env.CODEX_HOME ?? process.env.HOME ?? process.cwd(),
+      }
     case 'config/read':
       return { config: {} }
     case 'configRequirements/read':
@@ -17,6 +20,7 @@ export function probe(method, levels = ['low']) {
         data: [
           { id: ':read-only', allowed: true },
           { id: ':workspace', allowed: true },
+          { id: ':danger-full-access', allowed: true },
         ],
         nextCursor: null,
       }
@@ -56,10 +60,15 @@ export async function appServer(log, record, send) {
     excludeSlashTmp: true,
     excludeTmpdirEnvVar: true,
   }
+  let profile = null
   const settings = () => ({
     cwd,
     model,
-    approvalPolicy: 'on-request',
+    activePermissionProfile: profile,
+    runtimeWorkspaceRoots: [cwd],
+    environments: [{ cwd, runtimeWorkspaceRoots: [cwd] }],
+    approvalPolicy:
+      sandbox.type === 'dangerFullAccess' ? 'never' : 'on-request',
     approvalsReviewer: 'user',
     sandbox,
   })
@@ -106,7 +115,18 @@ export async function appServer(log, record, send) {
       ['thread/start', 'thread/resume', 'thread/fork'].includes(method)
     ) {
       threadId = method === 'thread/resume' ? p.threadId : crypto.randomUUID()
-      cwd = p.cwd
+      cwd = p.cwd ?? process.cwd()
+      if (p.permissions) profile = { id: p.permissions, extends: null }
+      if (p.permissions === ':danger-full-access')
+        sandbox = { type: 'dangerFullAccess' }
+      if (p.permissions === ':read-only')
+        sandbox = { type: 'readOnly', networkAccess: false }
+      if (p.sandbox === 'workspace-write' && process.env.TEST_MODE_GATE) {
+        while (!existsSync(process.env.TEST_MODE_GATE))
+          await new Promise((done) => setTimeout(done, 10))
+        fail('managed policy')
+        continue
+      }
       model = p.model ?? model
       effort = method === 'thread/resume' ? 'high' : 'low'
       if (method === 'thread/fork') {
@@ -136,10 +156,17 @@ export async function appServer(log, record, send) {
       reply({
         ...settings(),
         reasoningEffort: effort,
+        modelProvider: p.modelProvider,
+
         thread: {
           id: threadId,
           cwd,
-          ephemeral: false,
+          ephemeral: !!p.ephemeral,
+          environments: [
+            { environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] },
+          ],
+          path: null,
+          turns: [],
           forkedFromId: method === 'thread/fork' ? p.threadId : null,
         },
       })

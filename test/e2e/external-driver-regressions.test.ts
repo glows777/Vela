@@ -522,6 +522,21 @@ test('external driver controls enforce busy guards, blank persistence, mode life
       driver: 'codex',
       location: { environment: 'local', cwd: work },
     })
+    await expect(
+      rt.sessions.setMode(codexModeSess.id, 'danger-full-access'),
+    ).rejects.toThrow('Unsupported')
+    db.run(
+      'INSERT INTO kv_meta(key,value_json,updated_at) VALUES(?,?,?)',
+      `external-mode:${codexModeSess.id}`,
+      'null',
+      new Date().toISOString(),
+    )
+    await rt.prompt(codexModeSess.id, { text: 'corrupt' })
+    await rt.waitForIdle(codexModeSess.id)
+    expect(
+      JSON.stringify(await rt.events.list({ sessionId: codexModeSess.id })),
+    ).toContain('Invalid saved permission mode')
+    expect(existsSync(log)).toBe(false)
     await rt.sessions.setMode(codexModeSess.id, 'read-only')
     await rt.prompt(codexModeSess.id, { text: 'hello' })
     await rt.waitForIdle(codexModeSess.id)
@@ -530,12 +545,13 @@ test('external driver controls enforce busy guards, blank persistence, mode life
       .split('\n')
       .map((l) => JSON.parse(l))
     expect(
-      launchesBeforeReset.some(
-        (e) =>
-          e.req?.method === 'thread/settings/update' &&
-          e.req.params.sandboxPolicy?.type === 'readOnly',
-      ),
-    ).toBe(true)
+      launchesBeforeReset
+        .filter((e) => e.req?.method === 'thread/start')
+        .map((e) => e.req.params.permissions),
+    ).toEqual([undefined, ':read-only'])
+    expect(
+      launchesBeforeReset.filter((e) => e.req?.method === 'turn/start'),
+    ).toHaveLength(1)
     await rt.sessions.reset(codexModeSess.id)
     expect(
       db.get(

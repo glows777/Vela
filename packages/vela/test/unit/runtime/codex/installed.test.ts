@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   clientEnv,
@@ -9,6 +9,9 @@ import {
   openCodex,
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
+import { nativePolicy } from '../../../../src/driver/external/codex/policy.ts'
+import { openThread } from '../../../../src/driver/external/codex/thread.ts'
+import { connect, Refusal } from '../../../../src/driver/external/codex/wire.ts'
 import { listenForRuntimeControl } from '../../../../src/mcp/control-endpoint.ts'
 import { closeHarnesses, harness, input } from './harness.ts'
 
@@ -239,11 +242,21 @@ http_headers={Authorization="Bearer ${other.token}"}
       expect(requests[5]?.includes('third marker')).toBe(false)
       expect(requests[5]?.includes('parent_tool')).toBe(true)
       expect(requests[5]?.includes('worker_tool')).toBe(false)
-      const approved = await child.prompt(input('accept tool'), () => {})
+      await close()
+      const controlled = await openCodex({
+        ...options,
+        previous: fork.file,
+        history: 'confirmed',
+        cwd: target,
+        control: worker,
+        mode: 'default',
+      })
+      expect(controlled.id).toBe(fork.file!)
+      const approved = await controlled.prompt(input('accept tool'), () => {})
       expect(approved.report?.usage?.inputTokens).toBe(50)
       expect(questions).toEqual(['permission'])
       expect(calls).toEqual(['worker_tool'])
-      const denied = await child.prompt(input('deny tool'), () => {})
+      const denied = await controlled.prompt(input('deny tool'), () => {})
       expect(denied.replyText).toBe('reply 10')
       expect(questions).toEqual(['permission', 'permission'])
       expect(calls).toEqual(['worker_tool'])
@@ -262,10 +275,211 @@ http_headers={Authorization="Bearer ${other.token}"}
       await close()
       await warmSdkFork(options.cwd, launch.env, requests)
       recordRequests('codex-turns', requests.length)
+      await policyRoundTrips(provider.port!, requests)
     } finally {
       release.resolve()
       provider.stop(true)
       await endpoint.close()
+    }
+  },
+  60000,
+)
+
+async function policyRoundTrips(port: number, requests: string[]) {
+  const { options, home, close, target } = installed()
+  const { cwd } = options
+  const file = join(home, 'config.toml')
+  const start = requests.length
+  const policy = (
+    s: NonNullable<Awaited<ReturnType<typeof openThread>>['settings']>,
+  ) => ({
+    sandbox: s.sandbox,
+    approvalPolicy: s.approvalPolicy,
+    approvalsReviewer: s.approvalsReviewer,
+    activePermissionProfile: s.activePermissionProfile,
+    runtimeWorkspaceRoots: s.runtimeWorkspaceRoots,
+    cwd: s.cwd,
+  })
+  const cases = [
+    ['', 'readOnly', 'on-request'],
+    [
+      'sandbox_mode="workspace-write"\n[sandbox_workspace_write]\nexclude_slash_tmp=true\nexclude_tmpdir_env_var=true',
+      'workspaceWrite',
+      'on-request',
+    ],
+    [
+      'sandbox_mode="read-only"\n[sandbox_workspace_write]\nexclude_slash_tmp=true\nexclude_tmpdir_env_var=true',
+      'readOnly',
+      'on-request',
+    ],
+    [
+      `[projects."${cwd}"]\ntrust_level="trusted"`,
+      'workspaceWrite',
+      'on-request',
+    ],
+    [
+      `[projects."${cwd}"]\ntrust_level="untrusted"`,
+      'workspaceWrite',
+      'untrusted',
+    ],
+    [
+      `sandbox_mode="workspace-write"
+approvals_reviewer="auto_review"
+[sandbox_workspace_write]
+writable_roots=["${target}"]
+network_access=true
+exclude_tmpdir_env_var=true
+exclude_slash_tmp=true`,
+      'workspaceWrite',
+      'on-request',
+    ],
+    [
+      `default_permissions="work"
+[permissions.work]
+extends=":workspace"
+[permissions.work.filesystem]
+"${target}"="write"`,
+      'workspaceWrite',
+      'on-request',
+    ],
+    [
+      'sandbox_mode="danger-full-access"\napproval_policy="on-request"',
+      'dangerFullAccess',
+      'on-request',
+    ],
+    [
+      'sandbox_mode="danger-full-access"\napproval_policy="never"',
+      'dangerFullAccess',
+      'never',
+    ],
+  ] as const
+  let previous: string | null = null
+  for (const [extra, type, approval] of cases) {
+    const config = `model_provider="mock"
+model="gpt-5.4"
+check_for_update_on_startup=false
+${extra}
+[analytics]
+enabled=false
+[model_providers.mock]
+name="mock"
+base_url="http://127.0.0.1:${port}/v1"
+wire_api="responses"
+`
+    writeFileSync(file, config)
+    const before = requests.length
+    const control = await openThread(await connect(options), {
+      ...options,
+      mode: 'default',
+    })
+    const expected = policy(control.settings!)
+    expect(expected.sandbox.type).toBe(type)
+    expect(expected.approvalPolicy).toBe(approval)
+    expect(expected.approvalsReviewer).toBe(
+      extra.includes('auto_review') ? 'auto_review' : 'user',
+    )
+    if (extra.includes('writable_roots')) {
+      expect(expected.sandbox).toMatchObject({
+        writableRoots: [target],
+        networkAccess: true,
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: true,
+      })
+      expect(expected.runtimeWorkspaceRoots).toEqual([cwd, target])
+    } else expect(expected.runtimeWorkspaceRoots).toEqual([cwd])
+    if (extra.includes('permissions.work'))
+      expect(expected.activePermissionProfile?.id).toBe('work')
+    await close()
+    const forced = await openCodex({
+      ...options,
+      previous,
+      history: previous ? 'confirmed' : 'new',
+    })
+    if (previous) expect(forced.id).toBe(previous)
+    previous = forced.id
+    const marker = `forced marker ${before}`
+    expect((await forced.prompt(input(marker), () => {})).status).toBe(
+      'completed',
+    )
+    await close()
+    const resume = { previous, history: 'confirmed' as const, mode: 'default' }
+    const restored = await openCodex({ ...options, ...resume })
+    expect(restored.id).toBe(previous)
+    expect(
+      (await restored.prompt(input('native again'), () => {})).status,
+    ).toBe('completed')
+    expect(requests.at(-1)).toContain(marker)
+    await close()
+    const cold = await openThread(await connect(options), {
+      ...options,
+      ...resume,
+    })
+    expect(cold.id).toBe(previous)
+    expect(policy(cold.settings!)).toEqual(expected)
+    await close()
+    expect(readFileSync(file, 'utf8')).toBe(config)
+    expect(requests).toHaveLength(before + 2)
+  }
+  recordRequests('codex-restoration', requests.length - start)
+}
+
+test.skipIf(!binary)(
+  'installed Codex isolates permission lookup from WebSocket prewarm and required MCP servers',
+  async () => {
+    const { options, home, close } = installed()
+    const hits: string[] = []
+    const sentinel = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        hits.push(req.url)
+        return new Response(null, { status: 403 })
+      },
+    })
+    const config = `model_provider="sentinel"
+model="gpt-5.4"
+check_for_update_on_startup=false
+[analytics]
+enabled=false
+[model_providers.sentinel]
+name="sentinel"
+base_url="http://127.0.0.1:${sentinel.port}/v1"
+wire_api="responses"
+supports_websockets=true
+[mcp_servers.required]
+url="http://127.0.0.1:${sentinel.port}/mcp"
+required=true
+`
+    const file = join(home, 'config.toml')
+    try {
+      writeFileSync(file, config)
+      const main = await connect(options)
+      expect((await nativePolicy(options, main)).sandbox.type).toBe('readOnly')
+      const remote = `ws://127.0.0.1:${sentinel.port}/exec`
+      await expect(
+        nativePolicy(
+          {
+            ...options,
+            launch: {
+              ...options.launch,
+              env: { ...options.launch.env, CODEX_EXEC_SERVER_URL: remote },
+            },
+          },
+          main,
+        ),
+      ).rejects.toThrow('local-only')
+      writeFileSync(
+        join(home, 'environments.toml'),
+        `include_local=true\n[[environments]]\nid="worker"\nurl="${remote}"\n`,
+      )
+      await expect(nativePolicy(options, main)).rejects.toThrow('local-only')
+      await close()
+      expect(hits).toEqual([])
+      expect(readFileSync(file, 'utf8')).toBe(config)
+      expect(existsSync(join(home, 'sessions'))).toBe(false)
+      recordRequests('codex-lookup', hits.length)
+    } finally {
+      sentinel.stop(true)
     }
   },
   15000,
@@ -291,15 +505,9 @@ wire_api="responses"
 trust_level="trusted"
 `
     writeFileSync(join(home, 'config.toml'), config)
-    const { connect, Refusal } = await import(
-      '../../../../src/driver/external/codex/wire.ts'
-    )
-    const { openThread } = await import(
-      '../../../../src/driver/external/codex/thread.ts'
-    )
     const { z } = await import('zod')
     const wire = await connect(options)
-    const native = await openThread(wire, options)
+    const native = await openThread(wire, { ...options, mode: 'default' })
     expect(native.settings!.sandbox.type).toBe('workspaceWrite')
     expect(native.settings!.approvalPolicy).toBe('never')
     expect(native.settings!.approvalsReviewer).toBe('user')
@@ -332,10 +540,20 @@ exclude_tmpdir_env_var=true
       ...options,
       previous: native.id,
       history: 'unsent',
+      mode: 'read-only',
     })
     expect(peer.id).not.toBe(native.id)
-    await peer.set('mode', 'read-only')
-    await peer.set('mode', 'workspace-write')
+    await close()
+    const workspace = await openThread(await connect(options), {
+      ...options,
+      mode: 'workspace-write',
+    })
+    expect(workspace.settings!.sandbox).toMatchObject({
+      type: 'workspaceWrite',
+      networkAccess: true,
+      excludeSlashTmp: true,
+      excludeTmpdirEnvVar: true,
+    })
     await close()
     writeFileSync(
       join(home, 'config.toml'),
@@ -348,15 +566,16 @@ exclude_tmpdir_env_var=true
       expect(entry.thinkingLevels).not.toContain('ultra')
       expect(entry.thinkingLevels).not.toContain('persistent')
     }
-    const restricted = await openCodex(options)
+    const restricted = await openCodex({ ...options, mode: 'default' })
     await restricted.set('model', model!.id)
     await restricted.set('thought_level', model!.thinkingLevels![0]!)
     await expect(restricted.set('thought_level', 'persistent')).rejects.toThrow(
       'Unsupported',
     )
-    await expect(restricted.set('mode', 'workspace-write')).rejects.toThrow(
-      'exceeds',
-    )
+    await close()
+    await expect(
+      openCodex({ ...options, mode: 'workspace-write' }),
+    ).rejects.toThrow('exceeds')
     await close()
   },
   15000,
@@ -408,7 +627,13 @@ async function warmSdkFork(
       return messages.at(-1)!.id
     }
     const first = await send(id, 'Main initial')
+    const native = (await runtime.sessions.get(id))!.externalSessionId
+    await expect(
+      runtime.sessions.setMode(id, 'workspace-write'),
+    ).rejects.toThrow('exceeds')
     await send(id, 'Main later')
+    await runtime.sessions.setMode(id, 'default')
+    expect((await runtime.sessions.get(id))!.externalSessionId).toBe(native)
     expect(
       (await runtime.drivers.models('codex', { sessionId: id })).models.length,
     ).toBeGreaterThan(0)

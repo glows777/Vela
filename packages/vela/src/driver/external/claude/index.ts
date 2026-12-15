@@ -15,6 +15,22 @@ import { report, stream } from './stream.ts'
 import { connect } from './wire.ts'
 
 const modes = ['default', 'acceptEdits', 'plan', 'dontAsk']
+
+export function claudeMode(value: string) {
+  if (!modes.includes(value))
+    throw Error(
+      'Unsupported Claude permission mode. Choose an advertised mode with sessions.setMode.',
+    )
+  return value
+}
+
+function checkMode(actual: unknown, expected: string) {
+  if (actual !== expected)
+    throw Error(
+      `Claude did not confirm permission mode ${expected}. Check managed policy and the Claude Code version, or choose an allowed mode with sessions.setMode.`,
+    )
+}
+
 const models = z
   .array(
     z.object({
@@ -83,8 +99,15 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       set: unavailable,
     }
   }
+  const mode =
+    options.mode === null ? 'bypassPermissions' : claudeMode(options.mode)
   const resume = await history.resume()
-  const args = [resume ? '--resume' : '--session-id', id]
+  const args = [
+    resume ? '--resume' : '--session-id',
+    id,
+    '--permission-mode',
+    mode,
+  ]
   if (options.sourceCwd) args.push('--system-prompt-snapshot', 'off')
   if (control?.guidance) args.push('--append-system-prompt', control.guidance)
   let active: ReturnType<typeof turn> | undefined
@@ -227,7 +250,9 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
     return true
   }
 
-  auth.verify((await wire.request('initialize')).account)
+  const init = await wire.request('initialize')
+  auth.verify(init.account)
+  checkMode(init.current_permission_mode, mode)
   if (control) {
     const response = await wire.request('mcp_set_servers', {
       servers: {
@@ -294,13 +319,10 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
         await wire.request('apply_flag_settings', { settings: { effortLevel } })
         return
       }
-      if (!modes.includes(value))
-        throw Error('Unsupported Claude permission mode')
       const response = await wire.request('set_permission_mode', {
-        mode: value,
+        mode: claudeMode(value),
       })
-      if (response.mode !== value)
-        throw Error('Claude did not apply the requested permission mode')
+      checkMode(response.mode, value)
     },
   }
 }

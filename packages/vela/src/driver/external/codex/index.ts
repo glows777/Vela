@@ -76,7 +76,7 @@ export async function openCodex(options: NativeOpen) {
   )
   const available = options.branching
     ? undefined
-    : await catalog(wire, null, options.cwd)
+    : await catalog(wire, null, options.cwd, options)
 
   const thread = await openThread(wire, options)
   const settings =
@@ -91,18 +91,16 @@ export async function openCodex(options: NativeOpen) {
   ) {
     if (active || !settings || !available)
       throw Error('Cannot change Codex options during a turn or branch')
-    if (category === 'mode') {
-      if (!available.modes?.some((m) => m.id === value))
-        throw Error('Unavailable Codex sandbox mode. Check managed policy.')
-    } else {
-      const model = category === 'model' ? value : settings.model
-      const level = category === 'thought_level' ? value : settings.effort
-      const choice = available.models.find((m) => m.id === model)
-      if (!choice)
-        throw Error('Unavailable Codex model. Refresh model options.')
-      if (level !== undefined && !choice.thinkingLevels?.includes(level))
-        throw Error('Unsupported Codex effort for the selected model')
-    }
+    if (category === 'mode')
+      throw Error(
+        'Reopen the Codex thread with sessions.setMode to change its policy.',
+      )
+    const model = category === 'model' ? value : settings.model
+    const level = category === 'thought_level' ? value : settings.effort
+    const choice = available.models.find((m) => m.id === model)
+    if (!choice) throw Error('Unavailable Codex model. Refresh model options.')
+    if (level !== undefined && !choice.thinkingLevels?.includes(level))
+      throw Error('Unsupported Codex effort for the selected model')
     try {
       await settings.set(category, value)
     } catch (error) {

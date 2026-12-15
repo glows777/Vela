@@ -1,8 +1,153 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
+
+for (const driver of ['claude-code', 'codex'])
+  test(`${driver} commits only confirmed SDK modes and never exposes a pending change`, async () => {
+    const claude = driver === 'claude-code'
+    const dir = mkdtempSync(join(tmpdir(), 'vela-driver-mode-'))
+    const log = join(dir, 'requests.jsonl')
+    const gate = join(dir, 'release')
+    writeFileSync(
+      join(dir, 'config.json'),
+      JSON.stringify({
+        drivers: {
+          [driver]: {
+            command: process.execPath,
+            args: [
+              join(import.meta.dir, '../fixtures/driver-turns.mjs'),
+              driver,
+              log,
+            ],
+          },
+        },
+      }),
+    )
+    const start = () =>
+      createRuntime({
+        agentDir: dir,
+        hostEnv: { HOME: dir, TEST_MODE_GATE: gate },
+      })
+    let rt = start()
+    const records = () =>
+      readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+    const modes = () =>
+      claude
+        ? records()
+            .filter((r) => r.launch)
+            .map((r) => r.args[r.args.indexOf('--permission-mode') + 1])
+        : records()
+            .filter(
+              (r) =>
+                r.req?.method === 'thread/resume' ||
+                (r.req?.method === 'thread/start' && !r.req.params.ephemeral),
+            )
+            .map((r) => r.req.params.permissions ?? r.req.params.sandbox)
+    try {
+      const { id } = await rt.sessions.create({
+        driver,
+        location: { environment: 'local', cwd: dir },
+      })
+      const send = async (text: string) => {
+        await rt.prompt(id, { text })
+        await rt.waitForIdle(id)
+        expect(
+          (await rt.sessions.messages({ sessionId: id })).messages.at(-1)?.role,
+        ).toBe('assistant')
+      }
+      await expect(
+        rt.sessions.setMode(id, 'bypassPermissions'),
+      ).rejects.toThrow('Unsupported')
+      if (claude) await rt.sessions.setMode(id, 'default')
+      expect(existsSync(log)).toBe(false)
+      await send('first')
+      const identity = (await rt.sessions.get(id))!.externalSessionId
+      expect(modes()).toEqual([claude ? 'default' : ':danger-full-access'])
+      if (claude) await rt.sessions.setMode(id, 'plan')
+      const pending = rt.sessions.setMode(
+        id,
+        claude ? 'dontAsk' : 'workspace-write',
+      )
+      const deadline = Date.now() + 3000
+      while (
+        !records().some((r) =>
+          claude
+            ? r.req?.request?.mode === 'dontAsk'
+            : r.req?.params?.sandbox === 'workspace-write',
+        )
+      ) {
+        if (Date.now() >= deadline)
+          throw Error(`${driver} never received the mode request`)
+        await Bun.sleep(10)
+      }
+      try {
+        await expect(rt.prompt(id, { text: 'overlap' })).rejects.toThrow(
+          'in progress',
+        )
+        await expect(rt.sessions.setMode(id, 'default')).rejects.toThrow('busy')
+        expect(
+          records().filter(
+            (r) => r.req?.type === 'user' || r.req?.method === 'turn/start',
+          ),
+        ).toHaveLength(1)
+      } finally {
+        writeFileSync(gate, 'release')
+        await expect(pending).rejects.toThrow(
+          claude ? 'permission mode' : 'Codex rejected thread/resume',
+        )
+      }
+      await send('after rejection')
+      await rt.dispose()
+      rt = start()
+      await send('after restart')
+      const history = claude
+        ? ['default', 'plan', 'plan']
+        : [
+            ':danger-full-access',
+            'workspace-write',
+            ':danger-full-access',
+            ':danger-full-access',
+          ]
+      expect(modes()).toEqual(history)
+      await rt.dispose()
+      rt = start()
+      await rt.sessions.setMode(id, claude ? 'acceptEdits' : 'read-only')
+      await send('after cold change')
+      expect(modes()).toEqual([
+        ...history,
+        claude ? 'acceptEdits' : ':read-only',
+      ])
+      if (!claude) {
+        await expect(
+          rt.sessions.setMode(id, 'workspace-write'),
+        ).rejects.toThrow('Codex rejected thread/resume')
+        await send('prior restriction')
+        await rt.dispose()
+        rt = start()
+        await send('prior restriction after restart')
+        expect(modes().slice(-3)).toEqual([
+          'workspace-write',
+          ':read-only',
+          ':read-only',
+        ])
+      }
+      expect((await rt.sessions.get(id))!.externalSessionId).toBe(identity)
+    } finally {
+      await rt.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 15000)
 
 for (const driver of ['claude-code', 'codex', 'pi']) {
   test(`${driver} streams, steers, cancels, switches options and resumes its saved identity`, async () => {
@@ -64,8 +209,16 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       }
       if (driver === 'codex') await rt.sessions.setThinkingLevel(id, 'low')
       await send('first')
-      if (driver === 'codex')
+      if (driver === 'codex') {
+        expect(calls('thread/start').map((r) => r.req.params)).toMatchObject([
+          {
+            ephemeral: false,
+            permissions: ':danger-full-access',
+            approvalPolicy: 'never',
+          },
+        ])
         expect(calls('thread/settings/update')).toHaveLength(0)
+      }
       expect(await finishes(id)).toEqual(['completed'])
       for (const [query, role] of [
         ['first', 'user'],
@@ -95,11 +248,13 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         ).toEqual([
           { threadId: identity, model: 'b' },
           { threadId: identity, effort: 'high' },
-          {
-            threadId: identity,
-            sandboxPolicy: { type: 'readOnly', networkAccess: false },
-          },
         ])
+        expect(calls('thread/resume').at(-1).req.params).toMatchObject({
+          threadId: identity,
+          permissions: ':read-only',
+          approvalPolicy: 'on-request',
+          approvalsReviewer: 'user',
+        })
       } else if (driver !== 'pi') {
         expect(await rt.sessions.setMode(id, 'plan')).toBe('plan')
         expect(
@@ -113,6 +268,10 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         ])
       }
       await hold('hold')
+      if (driver !== 'pi')
+        await expect(rt.sessions.setMode(id, 'default')).rejects.toThrow(
+          'Session is busy',
+        )
       await rt.steer(id, 'adjust')
       await rt.waitForIdle(id)
       expect((await finishes(id)).at(-1)).toBe('completed')
@@ -152,7 +311,9 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
       await rt.stop(id)
       await rt.waitForIdle(id)
       expect((await finishes(id)).at(-1)).toBe('stopped')
-      expect(records().filter((row) => row.launch)).toHaveLength(1)
+      expect(records().filter((row) => row.launch)).toHaveLength(
+        driver === 'codex' ? 3 : 1,
+      )
       if (driver === 'codex') {
         expect(calls('turn/interrupt')).toHaveLength(1)
         await send('after stop')
@@ -176,7 +337,12 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         }
         expect(
           calls('thread/resume').map((row) => row.req.params.threadId),
-        ).toEqual([identity])
+        ).toEqual([identity, identity])
+        for (const call of calls('thread/fork'))
+          expect(call.req.params).toMatchObject({
+            permissions: ':danger-full-access',
+            approvalPolicy: 'never',
+          })
         const cuts = calls('thread/fork').map(
           (row) => row.req.params.lastTurnId,
         )
@@ -244,6 +410,9 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
           'fixture-only',
           undefined,
         ])
+        expect(launches[0].args).toContain('bypassPermissions')
+        expect(launches[1].args).toContain('plan')
+        expect(launches[1].args).not.toContain('bypassPermissions')
         expect(launches[0].args).toContain('--session-id')
         expect(launches[1].args).toContain('--resume')
         expect(launches[1].args).toContain(identity)
@@ -280,7 +449,12 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         ).toContain(identity)
       else if (driver === 'codex') {
         expect(calls('thread/resume').at(-1).req.params.threadId).toBe(identity)
-        expect(calls('thread/start')).toHaveLength(1)
+        expect(
+          calls('thread/start').filter((r) => !r.req.params.ephemeral),
+        ).toHaveLength(1)
+        expect(calls('thread/resume').at(-1).req.params.permissions).toBe(
+          ':read-only',
+        )
         expect(
           calls('thread/settings/update')
             .map((row) => row.req.params.effort)
@@ -334,10 +508,41 @@ for (const driver of ['claude-code', 'codex', 'pi']) {
         await rt.prompt(forkedChild, { text: 'continue child' })
         await rt.waitForIdle(forkedChild)
         expect((await finishes(forkedChild)).at(-1)).toBe('completed')
+        if (driver === 'codex')
+          expect(calls('thread/resume').at(-1).req.params).toMatchObject({
+            threadId: childIdentity,
+            permissions: ':danger-full-access',
+            approvalPolicy: 'never',
+          })
+        if (driver === 'claude-code') {
+          const child = records()
+            .filter((r) => r.launch)
+            .at(-1)
+          expect(child.args).toContain(childIdentity)
+          expect(child.args).toContain('bypassPermissions')
+        }
         expect((await rt.sessions.get(forkedChild))?.externalSessionId).toBe(
           childIdentity,
         )
         expect((await rt.sessions.get(id))?.externalSessionId).toBe(identity)
+        if (driver !== 'pi') {
+          const clone = (await rt.sessions.clone(forkedChild)).sessionId!
+          const choice = driver === 'codex' ? 'read-only' : 'dontAsk'
+          await rt.sessions.setMode(clone, choice)
+          await rt.prompt(clone, { text: 'restricted clone' })
+          await rt.waitForIdle(clone)
+          expect(await finishes(clone)).toEqual(['completed'])
+          if (driver === 'codex')
+            expect(calls('thread/resume').at(-1).req.params.permissions).toBe(
+              ':read-only',
+            )
+          else
+            expect(
+              records()
+                .filter((r) => r.launch)
+                .at(-1).args,
+            ).toContain(choice)
+        }
       }
     } finally {
       await rt.dispose()

@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { probeDriverModels } from '../../packages/vela/src/driver/external/model-probe.ts'
 import { openPeer } from '../../packages/vela/src/driver/external/peers.ts'
 import {
@@ -35,6 +37,8 @@ for (const driver of ['claude', 'pi'] as const) {
         recordRequests(`${driver}-probe`, requests.length)
         for (const turn of [1, 2]) {
           const peer = await openPeer(id, options)
+          if (driver === 'claude' && turn === 2)
+            expect(options.previous).toBe(peer.id)
           const deltas: string[] = []
           const result = await peer.prompt(
             input(`user marker ${turn}`),
@@ -47,6 +51,10 @@ for (const driver of ['claude', 'pi'] as const) {
             replyText: `loopback reply ${turn}`,
           })
           expect(deltas.join('')).toBe(result.replyText!)
+          if (driver === 'claude' && turn === 2) {
+            for (const mode of ['plan', 'acceptEdits', 'dontAsk', 'default'])
+              await peer.set('mode', mode)
+          }
           await close()
           expect(requests).toHaveLength(turn)
           expect(requests.at(-1)).toContain(`user marker ${turn}`)
@@ -55,6 +63,22 @@ for (const driver of ['claude', 'pi'] as const) {
         }
         expect(requests[1]).toContain('user marker 1')
         expect(requests[1]).toContain('loopback reply 1')
+        if (driver === 'claude') {
+          const explicit = await openPeer(id, { ...options, mode: 'default' })
+          expect(options.previous).toBe(explicit.id)
+          await close()
+          const dir = options.launch.env.CLAUDE_CONFIG_DIR!
+          mkdirSync(dir, { recursive: true })
+          writeFileSync(
+            join(dir, 'settings.json'),
+            JSON.stringify({
+              permissions: { disableBypassPermissionsMode: 'disable' },
+            }),
+          )
+          await expect(openPeer(id, options)).rejects.toThrow('permission mode')
+          await close()
+          expect(requests).toHaveLength(2)
+        }
         recordRequests(`${driver}-turns`, requests.length)
       } finally {
         await close()

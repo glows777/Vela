@@ -23,15 +23,26 @@ export const settings = z.object({
   approvalPolicy: approval,
   approvalsReviewer: z.enum(['user', 'auto_review', 'guardian_subagent']),
   sandbox,
-  activePermissionProfile: z.object({ id: z.string() }).nullish(),
+  activePermissionProfile: z
+    .object({ id: z.string().min(1), extends: z.string().nullish() })
+    .nullable(),
+  runtimeWorkspaceRoots: z.array(z.string()),
   model: z.string().min(1),
   reasoningEffort: z.string().nullish(),
   cwd: z.string(),
 })
-type Settings = z.infer<typeof settings>
+export type Settings = z.infer<typeof settings>
 const effective = settings
-  .omit({ sandbox: true, reasoningEffort: true })
+  .omit({ sandbox: true, reasoningEffort: true, runtimeWorkspaceRoots: true })
   .extend({
+    environments: z
+      .array(
+        z.object({
+          cwd: z.string(),
+          runtimeWorkspaceRoots: z.array(z.string()),
+        }),
+      )
+      .length(1),
     sandboxPolicy: sandbox,
     effort: z.string().nullish(),
   })
@@ -41,35 +52,10 @@ export function threadSettings(
   threadId: string,
   initial: Settings,
 ) {
-  let current = initial.sandbox
   let model = initial.model
   let nativeEffort = initial.reasoningEffort
   let selectedEffort: string | undefined
   let pending: ReturnType<typeof Promise.withResolvers<unknown>> | undefined
-  function mode(value: string) {
-    if (
-      value === 'workspace-write' &&
-      initial.sandbox.type !== 'workspaceWrite'
-    )
-      throw Error(
-        'Workspace write exceeds the native Codex sandbox. Check project trust.',
-      )
-    const target =
-      value === 'read-only'
-        ? { type: 'readOnly' as const, networkAccess: false }
-        : initial.sandbox
-    if (isDeepStrictEqual(current, target)) return current
-    // Do not flatten custom filesystem restrictions into a legacy policy.
-    const profile = initial.activePermissionProfile?.id
-    if (
-      (profile && ![':workspace', ':read-only'].includes(profile)) ||
-      !['readOnly', 'workspaceWrite'].includes(initial.sandbox.type)
-    )
-      throw Error(
-        'Cannot override this Codex permission profile. Use Codex default.',
-      )
-    return target
-  }
   return {
     updated(data: unknown) {
       pending?.resolve(data)
@@ -80,15 +66,14 @@ export function threadSettings(
     get effort() {
       return selectedEffort
     },
-    async set(category: 'mode' | 'model' | 'thought_level', value: string) {
+    async set(category: 'model' | 'thought_level', value: string) {
       if (pending) throw Error('Codex settings update in progress')
-      const target = category === 'mode' ? mode(value) : current
       const nextModel = category === 'model' ? value : model
       const nextEffort = category === 'thought_level' ? value : selectedEffort
       const expected = nextEffort === 'off' ? 'none' : nextEffort
       const changeEffort =
         category === 'thought_level' && expected !== nativeEffort
-      if (target === current && nextModel === model && !changeEffort) {
+      if (nextModel === model && !changeEffort) {
         // Codex acknowledges an unchanged effort without emitting thread/settings/updated.
         selectedEffort = nextEffort
         return
@@ -99,7 +84,6 @@ export function threadSettings(
           'thread/settings/update',
           {
             threadId,
-            ...(target !== current && { sandboxPolicy: target }),
             ...(nextModel !== model && { model: nextModel }),
             ...(changeEffort && { effort: expected }),
           },
@@ -112,7 +96,16 @@ export function threadSettings(
         const actual = effective.safeParse(data).data
         if (
           !actual ||
-          !isDeepStrictEqual(actual.sandboxPolicy, target) ||
+          !isDeepStrictEqual(actual.sandboxPolicy, initial.sandbox) ||
+          !isDeepStrictEqual(
+            actual.activePermissionProfile,
+            initial.activePermissionProfile,
+          ) ||
+          !isDeepStrictEqual(
+            actual.environments[0]?.runtimeWorkspaceRoots,
+            initial.runtimeWorkspaceRoots,
+          ) ||
+          actual.environments[0]?.cwd !== initial.cwd ||
           !isDeepStrictEqual(initial.approvalPolicy, actual.approvalPolicy) ||
           initial.approvalsReviewer !== actual.approvalsReviewer ||
           initial.cwd !== actual.cwd ||
@@ -122,7 +115,6 @@ export function threadSettings(
           throw Error(
             'Codex did not honor the requested settings. Check project permissions and model support.',
           )
-        current = target
         model = nextModel
         nativeEffort = actual.effort
         selectedEffort = nextEffort
