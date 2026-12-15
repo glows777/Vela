@@ -60,7 +60,7 @@ export type OwnerEnvironment = {
 export type HostAssetCatalog = {
   skills: { name: string; description: string }[]
   prompts: { name: string }[]
-  mcp: { name: string; transport: 'http' | 'stdio' }[]
+  mcp: { name: string; transport: 'http' | 'stdio' | 'sse' }[]
   builtinTools: { name: string }[]
 }
 

@@ -1,6 +1,6 @@
 /**
- * The built-in MCP extension (like pi's `extensions/mcp`): connects to MCP servers over stdio or
- * streamable HTTP and registers their tools as `mcp__<server>__<tool>`, deferred by default so
+ * The built-in MCP extension connects to MCP servers over stdio, Streamable HTTP or legacy SSE
+ * and registers their tools as `mcp__<server>__<tool>`, deferred by default so
  * tool_search loads them on demand.
  */
 
