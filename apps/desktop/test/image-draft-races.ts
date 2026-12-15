@@ -294,6 +294,83 @@ export async function verifyImageRace(
       expect(await shots()).toEqual([bluePNG])
       return
     }
+    if (scenario.startsWith('pending')) {
+      const imagesOnly = scenario.endsWith('images')
+      const red = imagesOnly ? '' : 'red'
+      const blue = imagesOnly ? '' : 'blue'
+      await field.fill(red)
+      await paste('red')
+      await finish('red')
+      await hold()
+      await send()
+      await field.fill(blue)
+      await paste('blue')
+      await send()
+      await field.fill('third')
+      const sent = [['Alpha', red, [redPNG]]]
+      expect(await attempts()).toEqual(sent)
+      const failBlue = () =>
+        page.evaluate(() => window.imageDraft.finish('blue.png', true))
+      const failFirst = scenario === 'pending fail first'
+      if (failFirst) await failBlue()
+      const recoverRed = !['pending accepted', 'pending uncertain'].includes(
+        scenario,
+      )
+      await page.evaluate((scenario) => {
+        const d = window.imageDraft
+        if (scenario === 'pending accepted') d.accept!()
+        else
+          d.reject!(scenario === 'pending uncertain' ? 'ECONNRESET' : 'ENOSPC')
+      }, scenario)
+      await settle()
+      if (!failFirst)
+        expect(await field.inputValue()).toBe(
+          recoverRed && red ? 'red\nthird' : 'third',
+        )
+      expect(await page.evaluate(() => window.updateFixture.canSave())).toBe(
+        false,
+      )
+      const remove = scenario === 'pending remove'
+      if (remove) {
+        await page.getByRole('button', { name: 'Remove blue.png' }).click()
+        await finish('blue')
+      } else if (failFirst || scenario.includes('retry')) {
+        if (!failFirst) await failBlue()
+        await page.getByRole('button', { name: 'Retry blue.png' }).click()
+        await finish('blue')
+      } else {
+        await hold()
+        await finish('blue')
+        await page.waitForFunction(() => !!window.imageDraft.reject)
+        sent.push(['Alpha', blue, [bluePNG]])
+        await page.evaluate(() => window.imageDraft.reject!('ENOSPC'))
+      }
+      await settle()
+      const text = [recoverRed && red, blue, 'third'].filter(Boolean).join('\n')
+      const files = [
+        ...(recoverRed ? [redPNG] : []),
+        ...(remove ? [] : [bluePNG]),
+      ]
+      const snapshot = await saved()
+      const current = [await field.inputValue(), await shots()]
+      await home()
+      await visit()
+      const reopened = [await field.inputValue(), await shots()]
+      expect(await attempts()).toEqual(sent)
+      await send()
+      expect({
+        current,
+        reopened,
+        snapshot,
+        attempts: await attempts(),
+      }).toEqual({
+        current: [text, files],
+        reopened: [text, files],
+        snapshot: { drafts: { 'session:Alpha': text }, files, edits: [] },
+        attempts: [...sent, ['Alpha', text, files]],
+      })
+      return
+    }
     if (scenario.startsWith('reject')) {
       const rejections = []
       for (const name of ['red', 'blue']) {

@@ -864,6 +864,13 @@ for (const scenario of [
   'scroll project',
   'reject first',
   'reject last',
+  'pending reject',
+  'pending retry',
+  'pending retry images',
+  'pending remove',
+  'pending fail first',
+  'pending accepted',
+  'pending uncertain',
   'reselect',
 ]) {
   test(`image drafts regression ${scenario}`, async () => {

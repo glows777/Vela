@@ -55,26 +55,24 @@ export function inspectPickedFilePaths(
 ): ComposerAttachment[] {
   const out: ComposerAttachment[] = []
   for (const filePath of paths) {
-    const trimmed = filePath.trim()
-    if (!trimmed) continue
-    const stat = statSync(trimmed)
+    if (!filePath) continue
+    // Whitespace can distinguish two files. Only normalize the extension for MIME lookup.
+    const name = basename(filePath)
+    const stat = statSync(filePath)
     if (!stat.isFile()) {
-      throw new Error(`"${basename(trimmed)}" is not a regular file`)
+      throw new Error(`"${name}" is not a regular file`)
     }
     if (stat.size > MAX_ATTACHMENT_BYTES) {
-      throw new Error(
-        `"${basename(trimmed)}" exceeds the 20 MiB attachment limit`,
-      )
+      throw new Error(`"${name}" exceeds the 20 MiB attachment limit`)
     }
-    const name = basename(trimmed)
-    const mimeType = inferAttachmentMimeType(name)
+    const mimeType = inferAttachmentMimeType(name.trimEnd())
     out.push({
       id: randomUUID(),
       name,
       ...(mimeType ? { mimeType } : {}),
       size: stat.size,
       isImage: isImageMimeType(mimeType),
-      path: trimmed,
+      path: filePath,
     })
   }
   return out

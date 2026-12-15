@@ -43,12 +43,12 @@ class ComposerDraft {
   get text() {
     return drafts.get(this.key) ?? ''
   }
+  // A confirmed batch already has an order while its attachments are still reading.
+  private get pending() {
+    return !!this.waiting || this.submitting > 0
+  }
   get transient() {
-    return (
-      !!this.waiting ||
-      this.submitting > 0 ||
-      this.files.some((file) => !file.ready)
-    )
+    return this.pending || this.files.some((file) => !file.ready)
   }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -156,8 +156,9 @@ class ComposerDraft {
           : restoreDraft(body, current),
       )
     }
-    if (this.submitting)
+    if (this.pending)
       this.recovered.splice(earlier.length, 0, { order, body, files })
+    else this.recovered = []
   }
   moveInputTo(key: string) {
     const target = composerDraft(key)
@@ -186,9 +187,10 @@ class ComposerDraft {
     return !!(this.text || this.files.length || this.waiting)
   }
   cancel() {
-    if (!this.waiting) return
-    this.restore(this.waiting)
+    const batch = this.waiting
+    if (!batch) return
     this.waiting = undefined
+    this.restore(batch)
     this.changed()
   }
   submit(
@@ -271,8 +273,7 @@ class ComposerDraft {
       this.rejected = !batch.isCurrent()
       this.restore(batch)
       this.changed()
-    }
-    if (!this.submitting) this.recovered = []
+    } else if (!this.pending) this.recovered = []
   }
   dispose() {
     this.disposed = true
