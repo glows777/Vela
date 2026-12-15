@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
@@ -758,6 +758,50 @@ test('Esc during post-turn compaction lets the next /compact run once idle', asy
   await tui.until('Manually compacted')
 })
 
+for (const action of ['interrupt', 'question', 'approval']) {
+  test(`Esc consumed by ${action} does not count toward the idle Esc pair`, async () => {
+    const t = createTestVela({
+      responses:
+        action === 'interrupt'
+          ? [fauxHang('Still working')]
+          : action === 'approval'
+            ? [fauxToolCall('read', { path: 'file.txt' })]
+            : [
+                fauxToolCall('wait_for_input', {
+                  question: 'Which day?',
+                  options: [
+                    { id: 'mon', label: 'Monday' },
+                    { id: 'fri', label: 'Friday' },
+                  ],
+                }),
+                fauxText('Which day?'),
+              ],
+      toolApprovalCheck: (name) =>
+        name === 'read' ? { requireApproval: true } : undefined,
+    })
+    const tui = await startTui(t)
+    await tui.started
+    tui.submit('Start')
+    if (action === 'approval') {
+      await tui.until('Approve tool "read"?')
+      tui.terminal.press(KEYS.escape)
+      await tui.until('Approval left pending')
+    } else if (action === 'question') await tui.until('1. Monday')
+    else await tui.until('Still working')
+
+    tui.terminal.press(KEYS.escape)
+    await tui.until('Interrupted')
+    await waitTurnIdle(t, tui)
+    const tree = spyOn(t.runtime.sessions, 'tree')
+    tui.terminal.press(KEYS.escape)
+    await Promise.resolve()
+    expect(tree).not.toHaveBeenCalled()
+    tui.terminal.press(KEYS.escape)
+    await tui.until('Session Tree')
+    expect(tree).toHaveBeenCalledTimes(1)
+  })
+}
+
 test('Enter while running steers, Esc puts the queue back and aborts', async () => {
   const t = createTestVela({
     responses: [fauxHang('Let me see')],
@@ -785,6 +829,11 @@ test('Enter while running steers, Esc puts the queue back and aborts', async () 
   // The queued messages are back in the editor
   expect(tui.screen()).toContain('one more thing')
   expect(tui.screen()).toContain('do this later')
+  tui.terminal.press(KEYS.escape)
+  tui.terminal.press(KEYS.escape)
+  expect(Reflect.get(tui.mode, 'editor').getText()).toBe(
+    'one more thing\n\ndo this later',
+  )
 })
 
 test('a steer typed while the model streams is answered in the same run', async () => {
@@ -867,6 +916,7 @@ test('slash commands: CLI command output, extension commands and /hotkeys go to 
   await tui.until('buy milk')
   tui.submit('/hotkeys')
   await tui.until(`${altLabel}+Up move queued messages back to the editor`)
+  expect(tui.screen()).toContain('Esc twice')
 })
 
 test('the queue shortcut moves queued messages back into the editor, and the hint names the platform key', async () => {
@@ -1415,6 +1465,69 @@ test('/ suggests prompt templates (with their argument hint) and skills as skill
   await tui.until('skill:reviewer')
 })
 
+test('idle Esc pairs require consecutive presses under 500 ms in the same empty editor', async () => {
+  const t = createTestVela()
+  const tui = await startTui(t)
+  await tui.started
+  const tree = spyOn(t.runtime.sessions, 'tree')
+  const esc = () => tui.terminal.press(KEYS.escape)
+  const before = tui.screen()
+  esc()
+  expect(tui.screen()).toBe(before)
+  tui.terminal.press(KEYS.down)
+  esc()
+  tui.terminal.press(KEYS.pageUp)
+  esc()
+  tui.terminal.type('x')
+  tui.terminal.press('\x7f')
+  esc()
+  await tui.mode.submit('/new')
+  esc()
+  const answer = tui.mode.input('Cancel me')
+  await tui.until('Cancel me')
+  esc()
+  expect(await answer).toBeUndefined()
+  esc()
+  tui.terminal.type('/tre')
+  await tui.until('Move to another point')
+  esc()
+  expect(tui.screen()).not.toContain('Move to another point')
+  esc()
+  esc()
+  expect(Reflect.get(tui.mode, 'editor').getText()).toBe('/tre')
+  tui.terminal.press(KEYS.ctrlC)
+  tui.terminal.type('!')
+  esc()
+  esc()
+  tui.terminal.press('\x1b[27;1:2u') // Kitty auto-repeat is not a second press.
+  await Promise.resolve()
+  expect(tree).not.toHaveBeenCalled()
+
+  const clock = spyOn(performance, 'now')
+  try {
+    clock.mockReturnValue(1000)
+    esc()
+    clock.mockReturnValue(1500)
+    esc()
+    await Promise.resolve()
+    expect(tree).not.toHaveBeenCalled()
+    tui.terminal.press('\x1b[27;1:3u') // Key release between two presses.
+    clock.mockReturnValue(1999)
+    esc()
+  } finally {
+    clock.mockRestore()
+  }
+  await tui.until('No messages in this session yet')
+  expect(tree).toHaveBeenCalledTimes(1)
+  expect(tree).toHaveBeenCalledWith('tui-new-1')
+  tui.terminal.press(KEYS.escape + KEYS.escape)
+  await tui.until(
+    () => tui.screen().match(/No messages in this session yet/g)?.length === 2,
+  )
+  expect(tree).toHaveBeenCalledTimes(2)
+  expect(t.model.calls).toHaveLength(0)
+})
+
 test('/tree moves to an earlier message and puts it back in the editor; /fork and /clone switch to a copy', async () => {
   const t = createTestVela({
     responses: [fauxText('first answer'), fauxText('second answer')],
@@ -1427,6 +1540,21 @@ test('/tree moves to an earlier message and puts it back in the editor; /fork an
   tui.submit('second question')
   await tui.until('second answer')
   await waitTurnIdle(t, tui, 'tree', 2)
+
+  const before = await t.runtime.sessions.tree('tree')
+  tui.terminal.press(KEYS.escape)
+  tui.terminal.press(KEYS.escape)
+  await tui.until('Session Tree')
+  expect(tui.screen()).toMatch(/second answer.*← current/)
+  tui.terminal.press(KEYS.up)
+  tui.terminal.press(KEYS.escape)
+  await tui.until(() => !tui.screen().includes('Session Tree'))
+  expect(await t.runtime.sessions.tree('tree')).toEqual(before)
+  expect(t.model.calls).toHaveLength(2)
+  tui.terminal.press(KEYS.escape)
+  tui.terminal.press(KEYS.up)
+  expect(Reflect.get(tui.mode, 'editor').getText()).toBe('second question')
+  tui.terminal.press(KEYS.down)
 
   tui.submit('/tree')
   await tui.until('Session Tree')
@@ -2163,6 +2291,10 @@ test('Esc cancels a running ! command', async () => {
   tui.terminal.press(KEYS.escape)
   await tui.until('(cancelled)')
   await tui.until(() => !tuiSession(tui).isBashRunning)
+  const tree = spyOn(t.runtime.sessions, 'tree')
+  tui.terminal.press(KEYS.escape)
+  await Promise.resolve()
+  expect(tree).not.toHaveBeenCalled()
 })
 
 test('a resumed session shows edit diffs and ! commands again', async () => {

@@ -1,6 +1,12 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  isKeyRelease,
+  isKeyRepeat,
+  type Terminal,
+} from '@earendil-works/pi-tui'
+import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { ThinkingLevel } from '../../driver/index.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
 import {
@@ -16,6 +22,7 @@ import type { ChatLog } from './chat-log.ts'
 import { errorMessage } from './components.ts'
 import type { VelaEditor } from './editor.ts'
 import { saveHideThinkingBlock } from './preferences.ts'
+import { treeCommand } from './session-tree.ts'
 import type { InteractiveOptions, LogLevel } from './types.ts'
 
 export interface InteractiveKeyHost {
@@ -26,6 +33,10 @@ export interface InteractiveKeyHost {
   readonly options: InteractiveOptions
   getSession(): CliSessionClient | undefined
   getWaitingRunId(): string | undefined
+  readonly terminal: Terminal
+  readonly cleanups: (() => void)[]
+  sessionSignal(): AbortSignal
+  treeHost(): Parameters<typeof treeCommand>[0]
   isShuttingDown(): boolean
   getClipboardDir(): string | undefined
   setClipboardDir(dir: string): void
@@ -72,6 +83,7 @@ export function wireInteractiveKeys(
     bashMode = next
     host.updateBorder()
   }
+  const idleEscape = wireIdleEscape(host)
   const actions = editor.actions
   actions.set('interrupt', () => {
     const session = host.getSession()
@@ -86,7 +98,7 @@ export function wireInteractiveKeys(
       editor.setText('')
     } else {
       const targetRunId = host.getWaitingRunId()
-      if (!targetRunId) return
+      if (!targetRunId) return idleEscape(session)
       void host.runtime
         .stop(session.id, 'Stopped by user', { expectedRunId: targetRunId })
         .catch((error) => host.addNotice(errorMessage(error), 'error'))
@@ -152,6 +164,67 @@ export function wireInteractiveKeys(
       )
     }
   })
+}
+
+function wireIdleEscape(host: InteractiveKeyHost) {
+  let pending: { time: number; signal: AbortSignal } | undefined
+  let previous: typeof pending
+  let repeat = false
+  // pi-tui consumes viewport keys before application input listeners run.
+  // Advance on every press, but only arm the next press from the idle handler.
+  const { terminal } = host
+  const start = terminal.start
+  terminal.start = (onInput, onResize) => {
+    const dispatch = (key: string) => {
+      if (!isKeyRelease(key)) {
+        previous = pending
+        pending = undefined
+        repeat = isKeyRepeat(key)
+      }
+      onInput(key)
+    }
+    start.call(
+      terminal,
+      (data) => {
+        // pi-tui can deliver two fast Esc presses as one legacy Meta sequence.
+        if (data === '\x1b\x1b') {
+          dispatch('\x1b')
+          dispatch('\x1b')
+        } else dispatch(data)
+      },
+      onResize,
+    )
+  }
+  host.cleanups.push(() => {
+    terminal.start = start
+  })
+
+  return (session: CliSessionClient) => {
+    if (
+      repeat ||
+      host.editor.getText() ||
+      session.displayedQuestion ||
+      host.submissionPaused?.()
+    )
+      return
+    const time = performance.now()
+    const signal = host.sessionSignal()
+    if (
+      !previous ||
+      previous.signal !== signal ||
+      time - previous.time >= 500
+    ) {
+      pending = { time, signal }
+      return
+    }
+    // Keep /tree's session access check without submitting a history entry.
+    void cliSessions(host.runtime)
+      .check(session.id)
+      .then(() => {
+        if (!signal.aborted) return treeCommand(host.treeHost())
+      })
+      .catch((error) => host.addNotice(errorMessage(error), 'error'))
+  }
 }
 
 async function pasteClipboardIntoEditor(

@@ -10,6 +10,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
 - Target a running external session with `prompt` and `steerRunId`. Accepted inputs share one reply, with separate usage for each native result. Stream reasoning activity without synthetic text. Upgrade clients and daemon together for protocol v12. [#836](https://github.com/glows777/Vela/issues/836)
 - Run source CLI, Desktop preview and local packages as Vela Dev with a separate service for each checkout. Verification uses disposable Vela Test directories. Check the effective directory and service build in About or daemon status. [#829](https://github.com/glows777/Vela/issues/829)
 - Check the invoked installation with `vela update --check`, review an update with `vela update` or `/update`, and see pending service switches separately from the installed version. [#823](https://github.com/glows777/Vela/issues/823)

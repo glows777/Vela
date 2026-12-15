@@ -64,6 +64,7 @@ export const HOTKEYS = [
   'Enter send; while running, Enter = steer (inserted after the current step)',
   `${keyLabel('dequeue')} move queued messages back to the editor`,
   `${keyLabel('interrupt')} interrupt (queued messages go back to the editor), or cancel a ! command`,
+  `${keyLabel('interrupt')} twice less than 500 ms apart opens /tree when idle with an empty editor`,
   '!cmd run a shell command and send its output with the next message · !!cmd run it without sending',
   `${keyLabel('background')} move the running command to the background (under tmux press it twice; it replaces the editor's ${keyLabel('background')} cursor-left, so use Left)`,
   '/tasks list background tasks, /tasks stop <id> ends one (alias /bashes)',

@@ -534,6 +534,10 @@ export class InteractiveMode {
         options: this.options,
         getSession: () => this.session,
         getWaitingRunId: () => this.waitingRunId,
+        terminal: this.tui.terminal,
+        cleanups: this.cleanups,
+        sessionSignal: () => this.sessionDialogAbort.signal,
+        treeHost: () => this.treeHost(),
         isShuttingDown: () => this.shuttingDown,
         getClipboardDir: () => this.clipboardDir,
         setClipboardDir: (dir) => {
