@@ -297,7 +297,7 @@ export function mergeSessionMessages(
     if (clientIds.length > 0) {
       for (const [id, existing] of merged) {
         if (
-          id !== message.id &&
+          id.startsWith('pending:') &&
           clientMessageIdsOf(existing).some((clientId) =>
             clientIds.includes(clientId),
           )

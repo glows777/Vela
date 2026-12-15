@@ -9,7 +9,10 @@ import {
   toDesktopMessage,
 } from '../src/main/runtime-history.ts'
 import { readUserImage } from '../src/main/user-images.ts'
-import { reconcileLocalMessages } from '../src/renderer/store-state.ts'
+import {
+  mergeSessionMessages,
+  reconcileLocalMessages,
+} from '../src/renderer/store-state.ts'
 import type { Message, Session } from '../src/shared/bridge.ts'
 import { bluePNG, redPNG } from './image-draft-renderer.ts'
 
@@ -121,6 +124,23 @@ test('an image with the same caption never consumes a text steer or a pending im
       reconcileLocalMessages([{ ...pending, id: 'pending:1' }], [incoming]),
     ).toHaveLength(2)
   }
+})
+
+test('batched client IDs retire pending rows without replacing a prior commit', () => {
+  const saved = { ...toDesktopMessage(row)!, clientMessageId: 'shared' }
+  const pending = ['shared', 'second', 'other'].map((clientMessageId) => ({
+    ...saved,
+    id: `pending:${clientMessageId}`,
+    clientMessageId,
+  }))
+  const batch = {
+    ...saved,
+    id: 'batch',
+    clientMessageIds: ['second', 'shared'],
+  }
+  const live = mergeSessionMessages([saved, ...pending], [batch])
+  expect(live.map((m) => m.id)).toEqual(['m', 'pending:other', 'batch'])
+  expect(mergeSessionMessages(live, [batch, saved])).toEqual(live)
 })
 
 const input = { sessionId: 's', messageId: 'm', index: 0 }
