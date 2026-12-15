@@ -857,13 +857,13 @@ test('a steer typed while the model streams is answered in the same run', async 
   ])
 })
 
-test('the startup banner leaves the extension list to /extensions', async () => {
+test('the startup banner is text only and leaves the extension list to /extensions', async () => {
   const t = createTestVela({ extensions: [todo] })
   const tui = await startTui(t)
   await tui.started
 
   const banner = tui.screen()
-  expect(banner).toContain('Vela v')
+  expect(banner).toMatch(/^ Vela v\S+ · session tui\n Esc interrupt /m)
   expect(banner).not.toContain('Extensions:')
 
   tui.submit('/extensions')

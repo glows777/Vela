@@ -4,6 +4,12 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
+
+## [0.13.0] - 2026-12-15
+
 ### Breaking Changes
 
 - MCP `timeout` now uses milliseconds in `config.json` and `McpServerConfig`. [Multiply previous values in seconds by 1000](docs/upgrading.md#mcp-timeouts). The default remains 60 seconds. SDK clients should handle `sse` in `HostAssetCatalog.mcp[].transport`.
@@ -12,7 +18,6 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
-- Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
 - Connect to legacy SSE MCP servers with `"type": "sse"` or `"transport": "sse"`. When `type` is absent, Vela validates `transport` against the same supported values. URL-only entries still use Streamable HTTP. [#846](https://github.com/glows777/Vela/issues/846)
 - Target a running external session with `prompt` and `steerRunId`. Accepted inputs share one reply, with separate usage for each native result. Stream reasoning activity without synthetic text. Upgrade clients and daemon together for protocol v12. [#836](https://github.com/glows777/Vela/issues/836)
 - Run source CLI, Desktop preview and local packages as Vela Dev with a separate service for each checkout. Verification uses disposable Vela Test directories. Check the effective directory and service build in About or daemon status. [#829](https://github.com/glows777/Vela/issues/829)
@@ -21,6 +26,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Coordinate explicit updates across service directories, wait for active work, and verify restarted services before reporting success. [#822](https://github.com/glows777/Vela/issues/822)
 - Use an existing Claude Code, Codex or pi installation in local sessions without installing adapters. The daemon detects CLI and interpreter changes on subsequent use and keeps active turns running. [#816](https://github.com/glows777/Vela/issues/816)
 - Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. [#818](https://github.com/glows777/Vela/issues/818)
+
+### Changed
+
+- The CLI startup banner now uses a text-only **Vela** heading on every terminal. Removing the pixel portrait gives the session id and keyboard shortcuts more room.
 
 ### Fixed
 
