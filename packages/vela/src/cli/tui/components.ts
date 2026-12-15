@@ -15,6 +15,7 @@ import { isToolContent } from '../../driver/diagnostics.ts'
 import type { ModelMessage } from '../../driver/index.ts'
 import { fitStatusLines, noticeContentWidth } from '../status-display.ts'
 import { renderDiff } from './diff.ts'
+import { type ImageRenderer, inlineImage, Preview } from './images.ts'
 import { markdownTheme, theme } from './theme.ts'
 
 export interface DialogHost {
@@ -33,52 +34,43 @@ export interface DialogHost {
   ): Promise<string | undefined>
 }
 
-/** Render image metadata only; inline base64 belongs in session storage, never the terminal. */
-export function imagePlaceholder(image: unknown): string | undefined {
-  if (!image || typeof image !== 'object') return undefined
-  const part = image as Record<string, unknown>
-  const mimeType =
-    part.type === 'image' && typeof part.mimeType === 'string'
-      ? part.mimeType
-      : part.type === 'file' && typeof part.mediaType === 'string'
-        ? part.mediaType
-        : ''
-  if (!/^image\//i.test(mimeType)) return undefined
-  const source = part.data
-  const data =
-    part.type === 'file' &&
-    source &&
-    typeof source === 'object' &&
-    'type' in source &&
-    source.type === 'data' &&
-    'data' in source
-      ? source.data
-      : source
-  if (typeof data !== 'string') return undefined
-  const bytes = Buffer.byteLength(data, 'base64')
-  const size = bytes
-    ? ` ${bytes < 1024 ? `${bytes}B` : `${Math.round(bytes / 1024)}KB`}`
-    : ''
-  const format = mimeType.replace(/^image\/?/, '')
-  return `[image${format ? ` ${format}` : ''}${size}]`
-}
-
 /** User message: Markdown on a dark background (like pi); very long ones (skill bodies) show only the first lines. */
 export class UserMessage extends Container {
-  constructor(text: string, maxLines = 12) {
+  constructor(
+    content: Extract<ModelMessage, { role: 'user' }>['content'],
+    images: ImageRenderer,
+  ) {
     super()
-    const lines = sanitize(text).split('\n')
-    const shown =
-      lines.length > maxLines
-        ? `${lines.slice(0, maxLines).join('\n')}\n… (${lines.length - maxLines} more lines)`
-        : lines.join('\n')
-    this.addChild(new Spacer(1))
-    this.addChild(
-      new Markdown(shown, 1, 1, markdownTheme, {
-        color: (t) => theme.fg('text', t),
-        bgColor: (t) => theme.bg('userBg', t),
-      }),
-    )
+    let remaining = 12
+    let text = ''
+    const flush = () => {
+      if (!text.trim() || !remaining) return
+      const lines = sanitize(text).split('\n')
+      const shown = lines.slice(0, remaining)
+      if (lines.length > remaining)
+        shown.push(`… (${lines.length - remaining} more lines)`)
+      remaining = Math.max(0, remaining - lines.length)
+      this.addChild(
+        new Markdown(shown.join('\n'), 1, 1, markdownTheme, {
+          color: (t) => theme.fg('text', t),
+          bgColor: (t) => theme.bg('userBg', t),
+        }),
+      )
+      text = ''
+    }
+    if (typeof content === 'string') text = content
+    else
+      for (const part of content) {
+        if (part.type === 'text') text += part.text
+        else {
+          const image = inlineImage(part)
+          if (!image) continue
+          flush()
+          this.addChild(new Preview(images, image, image.label))
+        }
+      }
+    flush()
+    if (this.children.length) this.children.unshift(new Spacer(1))
   }
 }
 
@@ -197,6 +189,8 @@ export class AssistantMessage extends Container {
 export class ToolBlock implements Component {
   private status: 'pending' | 'success' | 'error' = 'pending'
   private output = ''
+  private parts: (string | Preview)[] = []
+  private previews: Preview[] = []
   private details: unknown
   private startedAt?: number
   private durationMs?: number
@@ -205,8 +199,17 @@ export class ToolBlock implements Component {
   constructor(
     private readonly name: string,
     private readonly input: unknown,
-    private readonly requestRender: () => void = () => {},
+    private readonly requestRender: () => void,
+    private readonly images: ImageRenderer,
   ) {}
+
+  get imageCount() {
+    return this.previews.length
+  }
+
+  hideImages() {
+    for (const preview of this.previews) preview.cancel()
+  }
 
   /** The tool started running: bash shows a live elapsed time. */
   start(): void {
@@ -221,7 +224,21 @@ export class ToolBlock implements Component {
   /** Partial output while running (`tool_execution_update`). */
   update(partialResult: unknown): void {
     if (this.status !== 'pending') return
-    this.output = formatOutput(partialResult)
+    if (
+      partialResult &&
+      typeof partialResult === 'object' &&
+      'content' in partialResult &&
+      isToolContent(partialResult.content)
+    ) {
+      this.output = sanitize(
+        partialResult.content
+          .map((part) =>
+            part.type === 'text' ? part.text : inlineImage(part)?.label,
+          )
+          .join('')
+          .trimEnd(),
+      )
+    } else this.output = formatOutput(partialResult)
   }
 
   private get displayOutput(): string {
@@ -239,7 +256,10 @@ export class ToolBlock implements Component {
   ): void {
     this.stop()
     this.status = isError ? 'error' : 'success'
-    this.output = formatOutput(output)
+    this.hideImages()
+    this.parts = toolParts(output, this.images)
+    this.previews = this.parts.filter((part) => part instanceof Preview)
+    this.output = this.parts.length ? '' : formatOutput(output)
     this.details = details
     this.durationMs =
       durationMs ??
@@ -252,7 +272,9 @@ export class ToolBlock implements Component {
     this.timer = undefined
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    for (const preview of this.previews) preview.invalidate()
+  }
 
   render(width: number): readonly string[] {
     const bg =
@@ -262,7 +284,7 @@ export class ToolBlock implements Component {
           ? 'toolSuccessBg'
           : 'toolErrorBg'
     const inner = Math.max(1, width - 2)
-    const lines = [this.title()]
+    const lines: (string | Preview)[] = [this.title()]
     const body = this.body()
     if (body.length) lines.push('', ...body)
     const clock = this.clock()
@@ -274,7 +296,12 @@ export class ToolBlock implements Component {
         ` ${cut}${' '.repeat(Math.max(0, inner - visibleWidth(cut)))} `,
       )
     }
-    return ['', pad(''), ...lines.map(pad), pad('')]
+    const rows = ['', pad('')]
+    for (const line of lines) {
+      if (typeof line === 'string') rows.push(pad(line))
+      else rows.push(...line.render(width))
+    }
+    return [...rows, pad('')]
   }
 
   private title(): string {
@@ -291,18 +318,21 @@ export class ToolBlock implements Component {
             : '')
         )
     }
-    return `${theme.bold(this.name)} ${theme.fg('muted', summarizeInput(this.name, this.input))}`
+    return `${theme.bold(sanitize(this.name))} ${theme.fg('muted', summarizeInput(this.name, this.input))}`
   }
 
-  private body(): string[] {
+  private body(): (string | Preview)[] {
     const diff = editDiff(this.name, this.details)
     if (diff && this.status === 'success')
       return renderDiff(sanitize(diff)).split('\n')
-    const output = this.displayOutput
-    if (!output) return []
     const color = (line: string) =>
       theme.fg(this.status === 'error' ? 'red' : 'muted', line)
-    return output.split('\n').map(color)
+    if (this.parts.length)
+      return this.parts.map((part) =>
+        typeof part === 'string' ? color(part) : part,
+      )
+    const output = this.displayOutput
+    return output ? output.split('\n').map(color) : []
   }
 
   /** bash only (like pi): `Elapsed 3.0s` while running, `Took 3.2s` after. */
@@ -495,8 +525,58 @@ function summarizeInput(name: string, input: unknown): string {
         return sanitize(`${record[key]}${extra}`).replace(/\s+/g, ' ')
       }
   }
-  const json = sanitize(JSON.stringify(input) ?? '')
+  const json = sanitize(JSON.stringify(input, redactImage) ?? '')
   return name && json === '{}' ? '' : json
+}
+
+function redactImage(_key: string, value: unknown) {
+  const image = inlineImage(value)
+  return image && value && typeof value === 'object'
+    ? { ...value, data: image.label }
+    : value
+}
+
+// The runtime serializes ordinary tool objects and structured deltas as text.
+// Preserve the original formatting unless a payload actually needs redaction.
+function toolText(text: string) {
+  if (!/^\s*[[{]/.test(text) || !text.includes('"data"')) return text.trimEnd()
+  let redacted = false
+  try {
+    const parsed = JSON.parse(text, (key, value) => {
+      const safe = redactImage(key, value)
+      if (safe !== value) redacted = true
+      return safe
+    })
+    if (redacted) return JSON.stringify(parsed, null, 2)
+  } catch {
+    // Text streams may start with a bracket without being JSON.
+  }
+  return text.trimEnd()
+}
+
+function toolParts(
+  output: unknown,
+  images: ImageRenderer,
+): (string | Preview)[] {
+  if (!output || typeof output !== 'object') return []
+  const parts = isToolContent(output)
+    ? output
+    : 'type' in output && output.type === 'content' && 'value' in output
+      ? output.value
+      : 'content' in output &&
+          (output instanceof Error || Object.keys(output).length === 1)
+        ? output.content
+        : undefined
+  if (!Array.isArray(parts) || !parts.some(inlineImage)) return []
+  const rows: (string | Preview)[] = []
+  for (const part of parts) {
+    const image = inlineImage(part)
+    if (image) rows.push(new Preview(images, image, image.label))
+    else if (part?.type === 'text' && typeof part.text === 'string')
+      rows.push(...sanitize(part.text).split('\n'))
+    else rows.push(...formatOutput(part).split('\n'))
+  }
+  return rows
 }
 
 function formatOutput(output: unknown): string {
@@ -504,24 +584,15 @@ function formatOutput(output: unknown): string {
 }
 
 function rawOutput(output: unknown): string {
-  if (typeof output === 'string') return output.trimEnd()
+  if (typeof output === 'string') return toolText(output)
   if (output instanceof Error) return output.message
-  if (isToolContent(output))
-    return output
-      .map((part) =>
-        part.type === 'text' ? part.text : imagePlaceholder(part),
-      )
-      .join('\n')
-  // Partial results (`tool_execution_update`, like pi): { content: [{ type: 'text', text }] }
   if (
-    output &&
-    typeof output === 'object' &&
-    Array.isArray((output as { content?: unknown }).content)
+    Array.isArray(output) &&
+    output.every(
+      (part) => part?.type === 'text' && typeof part.text === 'string',
+    )
   )
-    return (output as { content: { type?: string; text?: unknown }[] }).content
-      .map((part) => (typeof part.text === 'string' ? part.text : ''))
-      .join('')
-      .trimEnd()
+    return output.map((part) => part.text).join('\n')
   // Long results saved to a file (StoredToolResult): what the model got is the preview
   if (
     output &&
@@ -537,21 +608,24 @@ function rawOutput(output: unknown): string {
     'type' in output &&
     output.type === 'content' &&
     'value' in output &&
-    isToolContent(output.value)
+    Array.isArray(output.value)
   )
     return rawOutput(output.value)
   // AI SDK tool results: { type: 'text', value } / { type: 'json', value } / { type: 'error-text', value }
-  if (output && typeof output === 'object' && 'value' in output) {
+  if (
+    output &&
+    typeof output === 'object' &&
+    'type' in output &&
+    'value' in output &&
+    (output.type === 'text' ||
+      output.type === 'error-text' ||
+      output.type === 'json' ||
+      output.type === 'error-json')
+  ) {
     const value = (output as { value: unknown }).value
-    if (typeof value === 'string') return value.trimEnd()
+    if (typeof value === 'string') return toolText(value)
   }
-  return (
-    JSON.stringify(
-      output,
-      (_key, value) => imagePlaceholder(value) ?? value,
-      2,
-    ) ?? ''
-  )
+  return JSON.stringify(output, redactImage, 2) ?? ''
 }
 
 /**

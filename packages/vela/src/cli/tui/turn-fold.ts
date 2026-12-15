@@ -4,7 +4,10 @@ import {
   Text,
   type TuiMouseEvent,
   type TuiMouseEventResult,
+  truncateToWidth,
+  visibleWidth,
 } from '@earendil-works/pi-tui'
+import { ToolBlock } from './components.ts'
 import { theme } from './theme.ts'
 
 /** What a turn did, by kind. The summary line counts them (like Claude Code's collapsed tools). */
@@ -198,6 +201,10 @@ export class TurnFold implements Component {
   setExpanded(expanded: boolean): void {
     if (this.expanded === expanded) return
     this.expanded = expanded
+    if (!expanded) {
+      for (const child of this.details.children)
+        if (child instanceof ToolBlock) child.hideImages()
+    }
     this.requestRender()
   }
 
@@ -248,9 +255,25 @@ export class TurnFold implements Component {
           : 0
         : undefined,
     })
+    const count = this.details.children.reduce(
+      (total, child) =>
+        total + (child instanceof ToolBlock ? child.imageCount : 0),
+      0,
+    )
+    const suffix = count ? ` · ${count} image${count === 1 ? '' : 's'}` : ''
+    const available = Math.max(1, width - 4)
+    const title = count
+      ? truncateToWidth(
+          truncateToWidth(
+            summary,
+            Math.max(1, available - visibleWidth(suffix)),
+          ) + suffix,
+          available,
+        )
+      : summary
     const line = `${theme.fg('dim', this.expanded ? '▾' : '▸')} ${theme.fg(
       this.state === 'running' ? 'muted' : 'dim',
-      summary,
+      title,
     )}`
     const lines = new Text(line, 1, 0).render(width)
     if (!this.expanded) return lines

@@ -5,11 +5,11 @@ import {
   AssistantMessage,
   BashExecution,
   CustomMessageBlock,
-  imagePlaceholder,
   notice,
   ToolBlock,
   UserMessage,
 } from './components.ts'
+import { ImageRenderer, inlineImage } from './images.ts'
 import { TurnFold } from './turn-fold.ts'
 import type { LogLevel } from './types.ts'
 
@@ -44,12 +44,20 @@ export class ChatLog {
   private bashExpanded = false
   private hideThinking = false
 
-  constructor(private readonly requestRender: () => void) {}
+  readonly images: ImageRenderer
+
+  constructor(
+    private readonly requestRender: () => void,
+    rows = () => 40,
+  ) {
+    this.images = new ImageRenderer(requestRender, rows)
+  }
 
   /** Drop everything, e.g. when another session opens. */
   clear(): void {
     for (const block of this.allTools) block.stop()
     for (const turn of this.turns) turn.stop()
+    this.images.reset()
     this.container.clear()
     this.tools.clear()
     this.streamed.clear()
@@ -87,21 +95,23 @@ export class ChatLog {
     custom?: CustomMessage,
   ): void {
     if (message.role === 'user') {
-      const text =
-        typeof message.content === 'string'
-          ? message.content
-          : message.content
-              .map((part) =>
-                part.type === 'text'
-                  ? part.text
-                  : `\n${imagePlaceholder(part) ?? ''}`,
-              )
-              .join('')
-      // Like pi: an extension's custom message shows only with `display: true`, in its own block
-      if (custom) {
-        if (custom.display)
-          this.add(new CustomMessageBlock(custom.customType, text))
-      } else if (text.trim()) this.add(new UserMessage(text))
+      const { content } = message
+      if (custom?.display) {
+        const text =
+          typeof content === 'string'
+            ? content
+            : content
+                .map((part) =>
+                  part.type === 'text'
+                    ? part.text
+                    : `\n${inlineImage(part)?.label ?? ''}`,
+                )
+                .join('')
+        this.add(new CustomMessageBlock(custom.customType, text))
+      } else if (!custom) {
+        const block = new UserMessage(content, this.images)
+        if (block.children.length) this.add(block)
+      }
       // A message that arrives mid-run is a steer: the turn goes on and keeps its fold
       if (history) this.endTurn()
       else this.nextMessage()
@@ -279,7 +289,7 @@ export class ChatLog {
     this.turn?.stopThinking()
     this.foldAnswer()
     const turn = this.currentTurn()
-    const block = new ToolBlock(name, input, this.requestRender)
+    const block = new ToolBlock(name, input, this.requestRender, this.images)
     this.tools.set(id, block)
     this.allTools.push(block)
     turn.add(block)

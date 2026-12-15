@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { parentPort, workerData } from 'node:worker_threads'
 import { cliSessions } from '../daemon/cli-sessions.ts'
 import { registerBuiltinExtensionHostModules } from '../daemon/extension-host.ts'
 import {
@@ -45,6 +47,14 @@ import {
   resolveTrust,
   USAGE,
 } from './setup.ts'
+
+// Forge ships one unpacked CLI module and its adjacent Photon WASM. A preview
+// worker in that bundle must stop here before argument parsing or daemon startup.
+if (parentPort && workerData === 'vela-image-preview') {
+  await import('../shared/images/preview-worker.ts')
+  await once(parentPort, 'close')
+  process.exit(0)
+}
 
 const usageError = (message: string): never => {
   console.error(message)
