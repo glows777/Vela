@@ -31,7 +31,6 @@ import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
 import type { ExtensionRunner } from './extensions/runner.ts'
 import type { ExtensionSession } from './extensions/types.ts'
 import type { ModelMessage } from './messages.ts'
-import { localDateString } from './prompt/environment.ts'
 import type { SystemPromptBuilder } from './prompt/index.ts'
 import {
   type DriverSharedState,
@@ -723,17 +722,12 @@ export async function prepareSessionSetup(params: {
   )
   await bindHostedTools(registry, extensionRunner, resolved, effectiveThinking)
 
-  const pinnedDate = localDateString(
-    new Date(sessionRow?.created_at ?? Date.now()),
-  )
   const builder = createSessionPrompt(
     () => resources,
     () => location.cwd,
-    () => undefined,
     location.environment === 'local' ? state.options.docsPaths : false,
     () => location.environment === 'local',
-    () => state.options.environments.osFor(location.environment),
-    () => pinnedDate,
+    () => resolved?.info,
     managed,
   )
   let memoryActive = false

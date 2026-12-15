@@ -71,13 +71,14 @@ test('the model receives the system prompt, the tool list and the user message',
   expect(req!.lastUserText).toBe('What tools are there?')
   expect(req!.system.length).toBeGreaterThan(0)
   expect(req!.tools).toEqual(expect.arrayContaining(['read', 'bash', 'memory']))
+  expect(req!.system).toContain('Be concise in your responses.')
   expect(req!.system).toContain(
-    'Report actions as complete only after they succeed.',
+    'Show file paths clearly when working with files.',
   )
-  expect(req!.system).toContain('<env>')
-  expect(req!.system).toContain(`\nos: ${process.platform}\n`)
-  expect(req!.system).toContain('\nshell: ')
-  expect(req!.system).not.toContain('\ndate:')
+  expect(req!.system).toContain('<model>\nYou are powered by the model ')
+  expect(req!.system).toContain('<cwd>')
+  expect(req!.system).not.toContain('<env>')
+  expect(req!.system).not.toContain('Current date:')
   expect(req!.system).not.toContain('\ntimezone:')
 })
 

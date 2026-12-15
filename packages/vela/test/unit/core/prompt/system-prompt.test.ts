@@ -4,6 +4,7 @@ import {
   deferredTools,
   docs,
   extensionSections,
+  modelIdentity,
   type PromptContext,
   type PromptSection,
   preamble,
@@ -219,7 +220,7 @@ test('an extension section that uses a built-in name adds to it instead of repla
     extensionSections: { rules: 'Use the project conventions.' },
   })
   // Both contributions are in the prompt: the built-in rules, then the extension's own section
-  expect(prompt).toContain('- Use tools to check facts')
+  expect(prompt).toContain('- Be concise in your responses.')
   expect(prompt).toContain('- Read first.')
   expect(prompt).toContain('<rules>\nUse the project conventions.\n</rules>')
   expect(prompt.match(/<rules>/g)).toHaveLength(2)
@@ -291,5 +292,31 @@ test('project context is its own section, without a nested wrapper', () => {
   expect(render([])).toBe('')
   expect(render([{ path: '/repo/AGENTS.md', content: 'Use bun.' }])).toBe(
     '<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path="/repo/AGENTS.md">\nUse bun.\n</project_instructions>\n</project_context>',
+  )
+})
+
+test('<model> renders model identity like pi and stays off when unset', () => {
+  const render = (model: Parameters<typeof modelIdentity>[0]) =>
+    new SystemPromptBuilder({
+      sections: [{ name: 'model', render: modelIdentity(model) }],
+    }).build(context)
+  expect(render(undefined)).toBe('')
+  expect(
+    render({
+      id: 'gpt-5.4',
+      name: 'GPT-5.4',
+      provider: 'openai',
+    }),
+  ).toBe(
+    '<model>\nYou are powered by the model GPT-5.4 (id: gpt-5.4, provider: openai).\n</model>',
+  )
+  expect(
+    render({
+      id: 'deepseek-chat',
+      name: 'deepseek-chat',
+      provider: 'deepseek',
+    }),
+  ).toBe(
+    '<model>\nYou are powered by the model deepseek-chat (provider: deepseek).\n</model>',
   )
 })

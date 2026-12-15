@@ -172,9 +172,8 @@ test('an empty owner skill list preserves trust-gated workspace resources and th
     const untrustedSystem = model.calls[0]!.system
     expect(untrustedSystem).not.toContain('<docs>')
     expect(untrustedSystem).not.toContain('CONTAINER_AGENTS_BODY')
-    expect(untrustedSystem).toContain('\nos: linux\n')
-    expect(untrustedSystem).not.toContain('\nshell: ')
-    expect(untrustedSystem).toMatch(/\nCurrent date: \d{4}-\d{2}-\d{2}\n/)
+    expect(untrustedSystem).not.toContain('<env>')
+    expect(untrustedSystem).toContain('<model>\nYou are powered by the model ')
 
     // 2. Trusted container session
     trustedContainer = true
@@ -195,9 +194,9 @@ test('an empty owner skill list preserves trust-gated workspace resources and th
     const trustedSystem = model.calls[1]!.system
     expect(trustedSystem).not.toContain('<docs>')
     expect(trustedSystem).toContain('CONTAINER_AGENTS_BODY')
-    expect(trustedSystem).toContain('\nos: linux\n')
+    expect(trustedSystem).not.toContain('<env>')
 
-    // 3. Local session includes <docs> and host OS
+    // 3. Local session includes <docs> and omits <env>
     const localSession = await runtime.sessions.create({
       id: 'local-s',
       location: { environment: 'local', cwd: dir.path },
@@ -206,8 +205,8 @@ test('an empty owner skill list preserves trust-gated workspace resources and th
     await runtime.waitForIdle(localSession.id)
     const localSystem = model.calls[2]!.system
     expect(localSystem).toContain('<docs>')
-    expect(localSystem).toContain(`\nos: ${process.platform}\n`)
-    expect(localSystem).toMatch(/\nCurrent date: \d{4}-\d{2}-\d{2}\n/)
+    expect(localSystem).not.toContain('<env>')
+    expect(localSystem).not.toContain('Current date:')
   } finally {
     await runtime.dispose()
   }

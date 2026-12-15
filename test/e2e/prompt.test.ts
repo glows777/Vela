@@ -195,8 +195,10 @@ test('systemPrompt replaces the intro, tools, rules and docs and keeps the other
     expect(system).not.toContain(tag)
   expect(system).toContain('<addendum>\nAnswer in French.\n</addendum>')
   expect(system).toContain('<project_context>')
+  expect(system).toContain('<model>\nYou are powered by the model ')
   expect(system).toContain('<cwd>')
-  expect(system).toContain('<env>')
+  expect(system.indexOf('<model>')).toBeLessThan(system.indexOf('<cwd>'))
+  expect(system).not.toContain('<env>')
 })
 
 test('a before_agent_start handler reads the current prompt and can replace it for one turn', async () => {
@@ -251,7 +253,7 @@ test('an extension section named like a built-in one does not replace it', async
   const system = t.model.calls[0]!.system
   // The built-in rules stay: the tool guideline and the standing rules
   expect(system).toContain('- Read a file before you change it.')
-  expect(system).toContain('- Use tools to check facts')
+  expect(system).toContain('- Be concise in your responses.')
   // The extension's section is added after them, under its own tag
   expect(system).toContain('<rules>\nUse the project conventions.\n</rules>')
   expect(system.match(/<rules>/g)).toHaveLength(2)
@@ -340,7 +342,7 @@ test('extension sections are tagged, so a channel session can read its own secti
   await t.run('hello')
   const system = t.model.calls[0]!.system
   expect(system).toContain('<memory>\nHow to use memory\n</memory>')
-  expect(system.indexOf('<memory>')).toBeGreaterThan(system.indexOf('<env>'))
+  expect(system.indexOf('<memory>')).toBeGreaterThan(system.indexOf('<cwd>'))
 })
 
 test('a branch checkout in the working tree leaves the request and the history untouched', async () => {
@@ -423,8 +425,8 @@ test('a date rollover leaves the assembled system prompt byte-identical', async 
 
     const [first, second] = t.model.calls
     expect(second!.system).toBe(first!.system)
-    expect(first!.system).toContain(`\nos: ${process.platform}\n`)
-    expect(first!.system).toContain('\nshell: ')
+    expect(first!.system).not.toContain('<env>')
+    expect(first!.system).not.toContain('Current date:')
     expect(first!.system).not.toContain('\ndate:')
     expect(first!.system).not.toContain('\ntimezone:')
     expect(first!.system).not.toMatch(/\d{2}:\d{2}/)
