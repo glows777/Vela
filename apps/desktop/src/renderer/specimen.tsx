@@ -71,7 +71,7 @@ function Specimen() {
           <p className="muted" lang="ja">
             考えるための、余白。
           </p>
-          <code>Barlow Condensed / Arial / native CJK</code>
+          <code>Barlow Condensed / Geist / Geist Mono / native CJK</code>
         </div>
         <div className="seal" lang="ja" aria-hidden="true">
           試作

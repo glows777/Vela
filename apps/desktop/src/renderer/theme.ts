@@ -1,10 +1,13 @@
 import {
+  type ChatTextSize,
   type Event,
+  isChatTextSize,
   THEME_PREFERENCES,
   type ThemePreference,
 } from '../shared/bridge.ts'
 
 const THEME_STORAGE_KEY = 'vela:theme'
+const CHAT_SIZE_STORAGE_KEY = 'vela:chatTextSize'
 
 let themeSwitchToken = 0
 
@@ -98,14 +101,28 @@ export function applyTheme(
   }
 }
 
-/** Restores any cached non-system theme before first paint without an inline script. */
-export function applyStoredTheme(): void {
+export function applyChatTextSize(size: ChatTextSize): void {
+  if (typeof document === 'undefined') return
+  const { dataset } = document.documentElement
+  if (dataset.chatSize === size) return
+  dataset.chatSize = size
+  try {
+    localStorage.setItem(CHAT_SIZE_STORAGE_KEY, size)
+  } catch {
+    // The host still supplies saved preferences before the conversation mounts.
+  }
+}
+
+/** Restore cached appearance before first paint without an inline script. */
+export function applyStoredAppearance(): void {
   if (typeof localStorage === 'undefined') return
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY)
     if (isThemePreference(stored) && stored !== 'system') {
       applyTheme(stored, false, false)
     }
+    const size = localStorage.getItem(CHAT_SIZE_STORAGE_KEY)
+    if (isChatTextSize(size)) document.documentElement.dataset.chatSize = size
   } catch {
     // Ignore storage read errors before boot.
   }

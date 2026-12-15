@@ -35,6 +35,7 @@ module.exports = {
     extraResource: [
       'src/assets/icon.png',
       'src/assets/fonts/Barlow-LICENSE.txt',
+      'src/assets/fonts/Geist-LICENSE.txt',
       'src/assets/fonts/JapaneseFonts-LICENSE.txt',
       join(
         dirname(require.resolve('@silvia-odwyer/photon-node')),

@@ -32,6 +32,7 @@ import { verifyControls } from './verify-controls.ts'
 import { verifyLarkDiscovery } from './verify-lark-discovery.ts'
 import { seedLarkChat, verifyLarkSettings } from './verify-lark-settings.ts'
 import { GOOD_KEY, startVerifyProvider } from './verify-provider.ts'
+import { verifyBundledFonts } from './verify-typography.ts'
 
 declare global {
   interface Window {
@@ -320,21 +321,7 @@ const rendererSafety = async (page: Page) => {
     false,
     'Renderer has no Node globals',
   )
-  assert.equal(
-    await page.evaluate(async (fonts) => {
-      const loaded = await Promise.all(
-        fonts.map((font) =>
-          document.fonts.load(`${font.weight} 26px ${font.family}`),
-        ),
-      )
-      return loaded.every(
-        (faces) =>
-          faces.length > 0 && faces.every((face) => face.status === 'loaded'),
-      )
-    }, tokens.fonts),
-    true,
-    'Bundled fonts load',
-  )
+  await verifyBundledFonts(page)
   assert.equal(
     await page
       .locator('img')
@@ -6047,6 +6034,7 @@ async function packaged(appPath: string) {
     const licenses = await readdir(resources)
     assert(
       licenses.includes('Barlow-LICENSE.txt') &&
+        licenses.includes('Geist-LICENSE.txt') &&
         licenses.includes('JapaneseFonts-LICENSE.txt') &&
         licenses.includes('LICENSE.md'),
     )

@@ -176,6 +176,7 @@ export async function startHost(options?: {
       ...state,
       stopDaemonOnQuit: prefs.stopDaemonOnQuit,
       theme: prefs.theme,
+      chatTextSize: prefs.chatTextSize,
       sidebarCollapsed: prefs.sidebarCollapsed === true,
       pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
       workspacePreferences: prefs.workspacePreferences ?? {},
