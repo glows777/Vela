@@ -3,7 +3,7 @@ import type { CompactionReason, VelaEventListener } from '../agent/events.ts'
 import type { ModelMessage } from '../messages.ts'
 import type { SessionState, SessionStore } from '../session/index.ts'
 import type { TokenTracker } from '../usage/tracker.ts'
-import { canSummarize, summarize } from './compressor.ts'
+import { type CompactionResult, canSummarize, summarize } from './compressor.ts'
 import {
   contextRequestTokens,
   estimateRequestTokens,
@@ -88,22 +88,18 @@ export class ContextManager {
     await this.store.flush()
   }
 
-  /** Keeps the tracker's displayed estimate in sync when no provider report anchors it. */
-  private syncContextEstimate(tokens: number): void {
-    if (this.tracker.reportedContextTokens === undefined)
-      this.tracker.setEstimatedTokens(tokens, true)
-  }
-
   /**
    * Summarizes earlier history (like pi's compaction): emits compaction_start / compaction_end, appends a
    * compaction entry (the summarized messages stay in the session) and replaces the context in memory.
    */
   private async summarizeHistory(
     request: RequestSnapshot,
-    reason: CompactionReason,
+    trigger: CompactionReason | 'continuation',
     focus?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const reason = trigger === 'continuation' ? 'threshold' : trigger
     this.onEvent?.({ type: 'compaction_start', reason })
+    let compacted: CompactionResult | undefined
     try {
       let latestMemoryMsg: ModelMessage | undefined
       if (reason === 'overflow') {
@@ -131,7 +127,7 @@ export class ContextManager {
         this.tracker.reportedContextTokens,
         estimate,
       )
-      const compacted = await summarize(
+      compacted = await summarize(
         request,
         this.store,
         this.tracker,
@@ -177,6 +173,7 @@ export class ContextManager {
         aborted: false,
         willRetry: reason === 'overflow',
       })
+      return true
     } catch (error) {
       const aborted = request.abortSignal?.aborted ?? false
       this.onEvent?.({
@@ -191,6 +188,8 @@ export class ContextManager {
                 error instanceof Error ? error.message : String(error),
             }),
       })
+      // The original request may still fit. Never continue after cancellation or a failed commit.
+      if (trigger === 'continuation' && !aborted && !compacted) return false
       throw error
     }
   }
@@ -204,31 +203,36 @@ export class ContextManager {
     await this.summarizeHistory(request, reason, focus)
   }
 
-  async prepare(request: RequestSnapshot): Promise<void> {
+  async prepare(
+    request: RequestSnapshot,
+    continuation = false,
+  ): Promise<boolean> {
     request.abortSignal?.throwIfAborted()
-    const rawEstimate = estimateRequestTokens(request)
-    this.syncContextEstimate(rawEstimate)
+    if (this.tracker.reportedContextTokens === undefined)
+      this.tracker.setEstimatedTokens(estimateRequestTokens(request), true)
+    return continuation && this.compactIfNeeded(request, 'continuation')
   }
 
-  /** Post-turn threshold auto-compaction (runs after `agent_end` so mid-turn prompt prefixes stay cached). */
-  async compactIfNeeded(request: RequestSnapshot): Promise<boolean> {
+  /** Continuations have a prepared estimate. Post-turn checks use the latest snapshot. */
+  async compactIfNeeded(
+    request: RequestSnapshot,
+    trigger: 'threshold' | 'continuation' = 'threshold',
+  ): Promise<boolean> {
     if (!this.autoCompaction) return false
-    const estimate = Math.max(
-      0,
-      estimateRequestTokens(request) + this.tracker.contextDelta,
-    )
-    const before = contextRequestTokens(
-      request,
-      this.tracker.reportedContextTokens,
-      estimate,
-    )
-    if (
-      before >= this.limits.summaryThreshold &&
-      canSummarize(request.messages, this.limits.maxInputTokens)
-    ) {
-      await this.summarizeHistory(request, 'threshold')
-      return true
-    }
-    return false
+    const before =
+      trigger === 'continuation'
+        ? this.tracker.estimatedTokens
+        : (this.tracker.reportedContextTokens ??
+          Math.max(
+            0,
+            estimateRequestTokens(request) + this.tracker.contextDelta,
+          ))
+    if (before < this.limits.summaryThreshold) return false
+    // Like pi's prepareCompaction, wait for progress beyond a fresh summary.
+    const leaf = this.store.getLeafId()
+    if (leaf && this.store.getEntry(leaf)?.type === 'compaction') return false
+    if (!canSummarize(request.messages, this.limits.maxInputTokens))
+      return false
+    return this.summarizeHistory(request, trigger)
   }
 }

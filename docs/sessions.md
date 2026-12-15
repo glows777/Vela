@@ -104,7 +104,9 @@ In interactive mode the queue is shown above the editor. Alt+Up (macOS: Option+U
 
 ## Compaction
 
-Vela tracks context size before requests and compacts automatically after a turn completes when the calibrated size (reported prompt + completion tokens from the latest response plus active tool definitions, context-hook deltas, and newly appended messages) reaches `summaryThreshold`, and reactively recovers on context-overflow errors. Until a provider reports usage, Vela estimates tokens locally (ASCII `0.25` tokens/char, CJK `1.2` tokens/char, other non-ASCII `0.5` tokens/char, excluding opaque `providerOptions` / encrypted reasoning).
+Vela checks `summaryThreshold` before each subsequent model request in a turn and again when the turn ends. When the context reaches the threshold and earlier history can be summarized, the next request uses the summary and recent messages. The same turn continues. Vela waits for a new session entry before considering another threshold summary. Below the threshold, earlier tool results stay intact for prompt caching.
+
+Vela uses the latest reported prompt and completion tokens, adjusted for new messages, active tool definitions and context hooks. Until a provider reports usage, Vela estimates tokens locally (ASCII `0.25` tokens/char, CJK `1.2` tokens/char, other non-ASCII `0.5` tokens/char, excluding opaque `providerOptions` / encrypted reasoning).
 
 ### Summary
 
@@ -117,7 +119,7 @@ When compaction runs and there is earlier history beyond the recent budget (`KEE
 
 If there is no cut point with earlier history to summarize, threshold compaction is skipped (and if a request exceeds the provider's window, the provider reports overflow).
 
-If the summary fails (a provider error, empty or incomplete output, or tool calls), the error is logged on post-turn threshold checks or stops the failing manual/overflow path while keeping the original history intact.
+If summary generation fails (a provider error, empty or incomplete output, or tool calls), Vela reports the failure and keeps the original history. A mid-turn threshold check lets the original request proceed unless the turn was cancelled. After a completed turn Vela logs the error. A failed manual or overflow summary stops that operation.
 
 The summary request uses the same model and system prompt as the main request. It leaves out the retained messages. It sends no tool definitions. It does not add `cache_control` breakpoints. It does not reuse the main request's prompt cache. It uses the capped summary output limit (`MAX_SUMMARY_OUTPUT_TOKENS` when the model allows it). Compaction thresholds only decide when to summarize. Its token usage is recorded with `kind: 'summary'`.
 
