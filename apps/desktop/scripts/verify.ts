@@ -5841,6 +5841,37 @@ async function packaged(appPath: string) {
     appRoot,
     process.platform === 'darwin' ? 'Contents/MacOS/Vela' : 'Vela',
   )
+  if (process.platform === 'darwin') {
+    // Load the shipped binary by absolute path. A workspace installation of
+    // pi-tui must not mask a missing helper. Never read the clipboard here.
+    const helper = resolve(
+      resources,
+      'app.asar.unpacked/.vite/build/native/darwin/prebuilds',
+      `darwin-${process.arch}`,
+      'darwin-platform.node',
+    )
+    execFileSync(
+      executablePath,
+      [
+        '-e',
+        `
+      const helper = require(process.argv[1])
+      for (const method of ['getFilePaths', 'getImage', 'getText']) {
+        if (typeof helper[method] !== 'function') throw Error('Missing ' + method)
+      }
+    `,
+        helper,
+      ],
+      {
+        cwd: scratch,
+        env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+        timeout: 10000,
+      },
+    )
+    checks.push(
+      'The packaged CLI clipboard helper loads in Electron without workspace dependencies.',
+    )
+  }
   await packagedLarkProject(executablePath)
   const fakeDockerSocket = resolve(scratch, 'verify-docker-unavailable.sock')
   const app = await _electron.launch({

@@ -1,6 +1,7 @@
 const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { createPublicKey } = require('node:crypto')
+const { copyFile, mkdir } = require('node:fs/promises')
 const { dirname, join } = require('node:path')
 
 const release = process.env.VELA_DESKTOP_RELEASE === '1'
@@ -25,7 +26,7 @@ module.exports = {
       ...(release && { VelaUpdateSigning: signing, VelaUpdatePublicKey: pin }),
     },
     asar: {
-      unpackDir: '.vite/build/agents',
+      unpackDir: '.vite/build/{agents,native}',
       unpack:
         '**/.vite/build/{cli.mjs,desktop-update.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
     },
@@ -45,6 +46,18 @@ module.exports = {
     appCategoryType: 'public.app-category.developer-tools',
   },
   hooks: {
+    // The bundled CLI runs outside ASAR. Keep pi-tui's native lookup path
+    // beside cli.mjs, even when the app has no node_modules ancestors.
+    packageAfterCopy: async (_config, buildPath, _version, platform, arch) => {
+      if (platform !== 'darwin') return
+      const entry = require.resolve('@earendil-works/pi-tui', {
+        paths: [join(__dirname, '../../packages/vela')],
+      })
+      const helper = `native/darwin/prebuilds/darwin-${arch}/darwin-platform.node`
+      const dest = join(buildPath, '.vite/build', helper)
+      await mkdir(dirname(dest), { recursive: true })
+      await copyFile(join(dirname(entry), '..', helper), dest)
+    },
     prePackage: async (_config, platform) => {
       if (!release || platform !== 'darwin') return
       if (signing === 'developer-id' && !keychain)
