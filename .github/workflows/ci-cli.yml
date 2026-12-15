@@ -57,7 +57,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: brew install ripgrep fd
-      - run: bun run test:cli ./test/e2e/cli.test.ts
+      # Starting 20 CLI cases and their daemons at once can push the continue tests past 20 s.
+      - run: bun run test:cli ./test/e2e/cli.test.ts --max-concurrency=5
 
   check:
     runs-on: ubuntu-latest

@@ -156,7 +156,7 @@ Compatibility is explicit, not inferred from a hostname or model ID. Provider de
 | `deepseekReasoningStream` | Responses only; `true` recovers `response.reasoning_text.delta` events the OpenAI SDK drops. Omitted or `false` leaves the SDK stream unchanged. |
 | `includeWebSearchSources` | Responses request default for including search sources; `false` omits the optional sources include. Explicit per-request options win. |
 
-`supportsDeveloperRole` follows pi-ai 1.6.0's `OpenAIResponsesCompat` (`dist/providers/compat-schema.d.ts:138`, applied in `dist/api/openai-responses-shared.js:169`). `deepseekReasoningStream` is a Vela adapter flag: pi parses plaintext reasoning directly (`dist/api/openai-responses-shared.js:561`), while Vela must recover it from the SDK's raw stream. `store` and the hosted-search fields reuse Vela's existing Responses integration; pi's completions `thinkingFormat` controls a different request shape and is not used here.
+`supportsDeveloperRole` follows pi-ai 1.10.0's `OpenAIResponsesCompat` (`dist/providers/compat-schema.d.ts:139`, applied in `dist/api/openai-responses-shared.js:189`). `deepseekReasoningStream` is a Vela adapter flag: pi parses plaintext reasoning directly (`dist/api/openai-responses-shared.js:589`), while Vela must recover it from the SDK's raw stream. `store` and the hosted-search fields reuse Vela's existing Responses integration; pi's completions `thinkingFormat` controls a different request shape and is not used here.
 
 ### Migrating existing DeepSeek configurations
 

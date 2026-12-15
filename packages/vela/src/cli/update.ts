@@ -124,6 +124,26 @@ type Desktop = NonNullable<
   ReturnType<UpdateBindings['currentDesktopInstallation']>
 >
 
+const desktopVersion =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/
+
+function desktopNewer(target: string, current: string): boolean {
+  const left = desktopVersion.exec(target)
+  const right = desktopVersion.exec(current)
+  if (!left || !right || Boolean(left[4]) !== Boolean(right[4]))
+    throw new Error(
+      'Desktop returned an invalid version check. Check for updates in the app.',
+    )
+  const a = [left[1], left[2], left[3], left[4]]
+  const b = [right[1], right[2], right[3], right[4]]
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] === undefined || b[i] === undefined) continue
+    const diff = BigInt(a[i]!) - BigInt(b[i]!)
+    if (diff !== 0n) return diff > 0n
+  }
+  return false
+}
+
 async function desktopCheck(desktop: Desktop) {
   const { stdout } = await promisify(execFile)(
     desktop.executable,
@@ -138,7 +158,9 @@ async function desktopCheck(desktop: Desktop) {
     throw new Error(
       'Desktop returned an invalid version check. Check for updates in the app.',
     )
-  return result.target ?? (desktop.version as string)
+  const target = result.target ?? (desktop.version as string)
+  desktopNewer(target, desktop.version)
+  return target
 }
 
 async function openDesktop(desktop: Desktop) {
@@ -254,18 +276,19 @@ export async function runUpdateCommand(
     ui.print('Review and confirm the update in Vela Desktop.')
     return 0
   }
+  const isNewer = desktop ? desktopNewer : newer
   if (autoDir) {
     const target = await cachedTarget(autoDir, id, async () =>
       desktop ? desktopCheck(desktop) : (await release(owner!.kind)).version,
     )
-    if (newer(target, current))
+    if (isNewer(target, current))
       ui.print(`${label} → ${target}. Run /update to review.`)
     return 0
   }
   const candidate = desktop ? undefined : await release(owner!.kind)
   const target = candidate?.version ?? (await desktopCheck(desktop!))
   ui.print(`Target: ${target}`)
-  if (!newer(target, current)) {
+  if (!isNewer(target, current)) {
     ui.print(
       pending
         ? 'No newer package. The service switch is unresolved.'

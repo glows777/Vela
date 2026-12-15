@@ -6,6 +6,7 @@ import {
   ProcessTerminal,
   type SelectItem,
   Spacer,
+  Text,
   TruncatedText,
   type TuiAltScreen,
 } from '@earendil-works/pi-tui'
@@ -35,7 +36,6 @@ import { inputDialog, selectDialog } from './tui/input-dialogs.ts'
 import { wireInteractiveKeys } from './tui/keybindings.ts'
 import { larkSetup } from './tui/lark-setup.ts'
 import { createInteractiveTui } from './tui/layout.ts'
-import { StartupHeader } from './tui/logo.ts'
 import { captureCliLogs } from './tui/logs.ts'
 import { isModelUsable } from './tui/model-availability.ts'
 import {
@@ -474,7 +474,7 @@ export class InteractiveMode {
         ),
       )
     this.banner.addChild(new Spacer(1))
-    this.banner.addChild(new StartupHeader(() => lines, this.tui))
+    this.banner.addChild(new Text(lines.join('\n'), 1, 0))
   }
 
   private movePendingBash(): void {
@@ -538,6 +538,10 @@ export class InteractiveMode {
         options: this.options,
         getSession: () => this.session,
         getWaitingRunId: () => this.waitingRunId,
+        terminal: this.tui.terminal,
+        cleanups: this.cleanups,
+        sessionSignal: () => this.sessionDialogAbort.signal,
+        treeHost: () => this.treeHost(),
         isShuttingDown: () => this.shuttingDown,
         getLastCtrlC: () => this.lastCtrlC,
         setLastCtrlC: (ts) => {

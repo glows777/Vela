@@ -4,6 +4,17 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Press Esc twice less than 500 ms apart in an empty, idle CLI editor to open `/tree` at the current node. [#860](https://github.com/glows777/Vela/issues/860)
+- Preview pasted screenshots above the CLI editor on Kitty-compatible terminals. View attached images and expand tool results to see images in live and resumed conversations. Pasted paths still send as text. [#862](https://github.com/glows777/Vela/issues/862)
+
+### Changed
+
+- **The built-in model catalog is refreshed from pi-ai 1.6.0 to 1.10.0** (501 models from 514): `--list-models` and `/model` show GPT-6.3 Astra, the GPT-6 healthcare variants, MiniMax-M4 and GLM-5.4, retired ids are gone, and prices and context windows follow the providers' current ones. Default models are unchanged (`claude-opus-4-8`, `gpt-5.5`, `moonshotai/kimi-k2.6`, `deepseek-flash`). `bun scripts/update-models.ts` now defaults to pi-ai 1.10.0.
+
+## [0.13.0] - 2026-12-15
+
 ### Breaking Changes
 
 - MCP `timeout` now uses milliseconds in `config.json` and `McpServerConfig`. [Multiply previous values in seconds by 1000](docs/upgrading.md#mcp-timeouts). The default remains 60 seconds. SDK clients should handle `sse` in `HostAssetCatalog.mcp[].transport`.
@@ -13,7 +24,6 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 ### Added
 
 - Connect to legacy SSE MCP servers with `"type": "sse"` or `"transport": "sse"`. When `type` is absent, Vela validates `transport` against the same supported values. URL-only entries still use Streamable HTTP. [#846](https://github.com/glows777/Vela/issues/846)
-- Preview pasted screenshots above the CLI editor on Kitty-compatible terminals. View attached images and expand tool results to see images in live and resumed conversations. Pasted paths still send as text. [#862](https://github.com/glows777/Vela/issues/862)
 - Target a running external session with `prompt` and `steerRunId`. Accepted inputs share one reply, with separate usage for each native result. Stream reasoning activity without synthetic text. Upgrade clients and daemon together for protocol v12. [#836](https://github.com/glows777/Vela/issues/836)
 - Run source CLI, Desktop preview and local packages as Vela Dev with a separate service for each checkout. Verification uses disposable Vela Test directories. Check the effective directory and service build in About or daemon status. [#829](https://github.com/glows777/Vela/issues/829)
 - Check the invoked installation with `vela update --check`, review an update with `vela update` or `/update`, and see pending service switches separately from the installed version. [#823](https://github.com/glows777/Vela/issues/823)
@@ -21,6 +31,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Coordinate explicit updates across service directories, wait for active work, and verify restarted services before reporting success. [#822](https://github.com/glows777/Vela/issues/822)
 - Use an existing Claude Code, Codex or pi installation in local sessions without installing adapters. The daemon detects CLI and interpreter changes on subsequent use and keeps active turns running. [#816](https://github.com/glows777/Vela/issues/816)
 - Browse daily session activity with `sessions.activity` and opt into background first-turn titles with `prompt(id, { text, autoTitle: true })`. CLI and Desktop share the same standalone titles. [#818](https://github.com/glows777/Vela/issues/818)
+
+### Changed
+
+- The CLI startup banner now uses a text-only **Vela** heading on every terminal. Removing the pixel portrait gives the session id and keyboard shortcuts more room.
 
 ### Fixed
 

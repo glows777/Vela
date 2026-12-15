@@ -146,3 +146,120 @@ echo '{"version":"2.0.0","target":"2.1.0"}'
     }
   },
 )
+
+test.skipIf(process.platform === 'win32')(
+  'bundled Desktop RC checks compare prerelease versions on the same channel',
+  async () => {
+    const home = tempDir()
+    const savedEnv = {
+      CI: process.env.CI,
+      VELA_SKIP_VERSION_CHECK: process.env.VELA_SKIP_VERSION_CHECK,
+      VELA_OFFLINE: process.env.VELA_OFFLINE,
+    }
+    delete process.env.CI
+    delete process.env.VELA_SKIP_VERSION_CHECK
+    delete process.env.VELA_OFFLINE
+    try {
+      const executable = join(home.path, 'Vela')
+      const unexpected = (): never => {
+        throw new Error('Standalone update invoked')
+      }
+      const makeApi = (version: string): UpdateBindings => ({
+        currentDesktopInstallation: () => ({
+          executable,
+          root: home.path,
+          daemon: join(home.path, 'daemon.mjs'),
+          cli: join(home.path, 'cli.mjs'),
+          resources: home.path,
+          version,
+          coreVersion: '0.13.0-rc.1',
+        }),
+        currentInstallation: unexpected,
+        runUpdate: unexpected,
+        installationUpdateHooks: unexpected,
+        cancelUpdate: unexpected,
+        readUpdate: () => undefined,
+      })
+      const writeWorker = (payload: Record<string, unknown>) =>
+        writeFileSync(
+          executable,
+          `#!/bin/sh\necho '${JSON.stringify(payload)}'\n`,
+          { mode: 0o755 },
+        )
+
+      // 1. Up-to-date RC: worker omits target when no newer RC exists
+      writeWorker({ version: '0.13.0-rc.2' })
+      const upToDateLines: string[] = []
+      const upToDateCode = await runUpdateCommand(
+        { print: (s) => upToDateLines.push(s), confirm: unexpected },
+        true,
+        undefined,
+        makeApi('0.13.0-rc.2'),
+      )
+      expect(upToDateCode).toBe(0)
+      expect(upToDateLines).toContain('Target: 0.13.0-rc.2')
+      expect(upToDateLines).toContain('Installation is up to date.')
+
+      // 2. Newer RC target (including multi-digit rc.10 > rc.2) for both --check and autoDir
+      writeWorker({ version: '0.13.0-rc.2', target: '0.13.0-rc.10' })
+      const availableLines: string[] = []
+      const checkCode = await runUpdateCommand(
+        { print: (s) => availableLines.push(s), confirm: unexpected },
+        true,
+        undefined,
+        makeApi('0.13.0-rc.2'),
+      )
+      expect(checkCode).toBe(0)
+      expect(availableLines).toContain('Target: 0.13.0-rc.10')
+      expect(availableLines).not.toContain('Installation is up to date.')
+
+      const autoLines: string[] = []
+      const autoCode = await runUpdateCommand(
+        { print: (s) => autoLines.push(s), confirm: unexpected },
+        true,
+        home.path,
+        makeApi('0.13.0-rc.2'),
+      )
+      expect(autoCode).toBe(0)
+      expect(autoLines.join(' ')).toContain(
+        '→ 0.13.0-rc.10. Run /update to review.',
+      )
+
+      // 3. Stale cached RC target after upgrading to rc.3 stays silent in autoDir
+      writeFileSync(
+        join(home.path, 'cli-update.json'),
+        JSON.stringify({
+          id: home.path,
+          time: Date.now(),
+          target: '0.13.0-rc.2',
+        }),
+      )
+      const staleAutoLines: string[] = []
+      const staleAutoCode = await runUpdateCommand(
+        { print: (s) => staleAutoLines.push(s), confirm: unexpected },
+        true,
+        home.path,
+        makeApi('0.13.0-rc.3'),
+      )
+      expect(staleAutoCode).toBe(0)
+      expect(staleAutoLines).toEqual([])
+
+      // 4. Cross-channel target from worker is rejected
+      writeWorker({ version: '0.13.0-rc.2', target: '0.13.0' })
+      await expect(
+        runUpdateCommand(
+          { print: () => {}, confirm: unexpected },
+          true,
+          undefined,
+          makeApi('0.13.0-rc.2'),
+        ),
+      ).rejects.toThrow('Desktop returned an invalid version check')
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      home.cleanup()
+    }
+  },
+)
