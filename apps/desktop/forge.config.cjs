@@ -2,7 +2,8 @@ const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { createPublicKey } = require('node:crypto')
 const { copyFile, mkdir } = require('node:fs/promises')
-const { dirname, join } = require('node:path')
+const { tmpdir } = require('node:os')
+const { dirname, join, resolve } = require('node:path')
 
 const release = process.env.VELA_DESKTOP_RELEASE === '1'
 const keychain = process.env.VELA_DESKTOP_SIGNING_KEYCHAIN
@@ -27,8 +28,9 @@ module.exports = {
     },
     asar: {
       unpackDir: '.vite/build/{agents,native}',
-      unpack:
-        '**/.vite/build/{cli.mjs,desktop-update.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}',
+      // ASAR matches absolute filenames. Start ** below TMPDIR so it never
+      // has to match a hidden component of the temp path.
+      unpack: `${resolve(tmpdir())}/**/.vite/build/{cli.mjs,desktop-update.mjs,desktop.json,daemon.mjs,photon_rs_bg.wasm,guest.cjs}`,
     },
     extraResource: [
       'src/assets/icon.png',

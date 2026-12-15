@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -10,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createPackageWithOptions, extractFile, uncache } from '@electron/asar'
 import {
   connectRuntime,
   createRuntime,
@@ -75,6 +78,59 @@ test('vite.daemon.config.mjs emits guest.cjs without data: URLs and registers @g
     expect(readFileSync(join(out, 'agents', asset)).equals(expected)).toBe(true)
   }
 }, 15_000)
+
+test.each(['plain', '.hidden/tmp'])(
+  'Forge unpacks only the runtime assets with TMPDIR under %s',
+  async (parent) => {
+    const tmp = join(tempDir('vela-forge-'), parent)
+    const app = join(tmp, 'stage/app')
+    const archive = `${app}.asar`
+    const unpacked = [
+      'cli.mjs',
+      'desktop-update.mjs',
+      'desktop.json',
+      'daemon.mjs',
+      'photon_rs_bg.wasm',
+      'guest.cjs',
+      'agents/runtime-control.mjs',
+      'native/darwin/prebuilds/darwin-arm64/darwin-platform.node',
+    ].map((name) => `.vite/build/${name}`)
+    const packed = [
+      '.vite/build/main.mjs',
+      '.vite/build/other/cli.mjs',
+      'cli.mjs',
+    ]
+    for (const file of [...unpacked, ...packed]) {
+      const path = join(app, file)
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, file)
+    }
+    const options = execFileSync(
+      'node',
+      [
+        '-p',
+        `JSON.stringify(require('./forge.config.cjs').packagerConfig.asar)`,
+      ],
+      {
+        cwd: resolve(import.meta.dir, '..'),
+        env: { ...process.env, TMPDIR: tmp },
+      },
+    )
+    await createPackageWithOptions(app, archive, JSON.parse(options.toString()))
+    cleanups.push(() => {
+      uncache(archive)
+    })
+    for (const file of unpacked) {
+      expect(readFileSync(join(`${archive}.unpacked`, file))).toEqual(
+        Buffer.from(file),
+      )
+    }
+    for (const file of packed) {
+      expect(existsSync(join(`${archive}.unpacked`, file))).toBe(false)
+      expect(extractFile(archive, file)).toEqual(Buffer.from(file))
+    }
+  },
+)
 
 test('the unpacked Forge CLI decodes JPEG in its own worker with only adjacent Photon WASM', async () => {
   const out = tempDir('vela cli images-')
