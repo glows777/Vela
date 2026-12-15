@@ -197,6 +197,7 @@ for (const mode of ['SDK', 'daemon']) {
         },
         mcpServers: {
           demo: { command: 'unused-fixture', args: ['private-arg'] },
+          legacy: { type: 'sse', url: 'https://example.test/sse' },
           dormant: {
             enabled: false,
             url: '$DISABLED_URL',
@@ -225,6 +226,7 @@ for (const mode of ['SDK', 'daemon']) {
     expect(catalog.prompts).toContainEqual({ name: 'check' })
     expect(catalog.mcp).toContainEqual({ name: 'demo', transport: 'stdio' })
     expect(catalog.mcp).toContainEqual({ name: 'remote', transport: 'http' })
+    expect(catalog.mcp).toContainEqual({ name: 'legacy', transport: 'sse' })
     expect(catalog.mcp).toContainEqual({ name: 'dormant', transport: 'http' })
     expect(catalog.builtinTools.some((tool) => tool.name === 'read')).toBe(true)
     expect(JSON.stringify(catalog)).not.toMatch(

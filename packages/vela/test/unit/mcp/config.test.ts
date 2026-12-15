@@ -35,7 +35,8 @@ test('invalid entries are reported and skipped; the rest are kept', () => {
     'bad name': { command: 'x' },
     none: {},
     both: { command: 'x', url: 'https://example.com/mcp' },
-    sse: { type: 'sse', url: 'https://example.com/sse' },
+    sse: { type: 'sse', command: 'x' },
+    unknown: { type: 'ftp', url: 'https://example.com/mcp' },
     code: { command: 'x', exposure: 'codemode' },
     tool: { command: 'x', toolExposure: { a: 'codemode-deferred' } },
     timeout: { command: 'x', timeout: 0 },
@@ -47,12 +48,39 @@ test('invalid entries are reported and skipped; the rest are kept', () => {
     'MCP server "bad name": names may contain only letters, digits, "_" and "-"',
     'MCP server "none": needs a command (stdio) or a url (HTTP)',
     'MCP server "both": set either command (stdio) or url (HTTP), not both',
-    'MCP server "sse": the legacy SSE transport is not supported; use the streamable HTTP endpoint (often /mcp instead of /sse)',
+    'MCP server "sse": url must be a valid URL',
+    'MCP server "unknown": type must be "stdio", "http", "streamable-http" or "sse"',
     'MCP server "code": exposure "codemode" is not available: Vela has no codemode yet. Use "deferred" (tool_search loads the tools) or "direct"',
     'MCP server "tool": toolExposure["a"] "codemode-deferred" is not available: Vela has no codemode yet. Use "deferred" (tool_search loads the tools) or "direct"',
-    'MCP server "timeout": timeout must be a positive number of seconds',
+    'MCP server "timeout": timeout must be an integer from 1 to 2147483647 milliseconds',
     'MCP server "ok-": clashes with "ok_" (names differing only in "-" and "_" are the same server)',
   ])
+})
+
+test('SSE is explicit, accepts the transport alias and preserves millisecond timeouts', () => {
+  const url = 'https://example.com/sse'
+  const { entries, errors } = parseServers({
+    legacy: { type: 'sse', url, timeout: 60_000 },
+    alias: { transport: 'sse', url },
+    implicit: { url },
+    explicit: { type: 'http', transport: 'sse', url },
+    disabled: { type: 'sse', url, enabled: false },
+    stdio: { command: 'x', timeout: 25 },
+  })
+  expect(errors).toEqual([])
+  expect(entries.map(({ config }) => config)).toEqual([
+    { type: 'sse', url, timeout: 60_000 },
+    { type: 'sse', url },
+    { url },
+    { type: 'http', url },
+    { type: 'sse', url, enabled: false },
+    { command: 'x', timeout: 25 },
+  ])
+  for (const timeout of [-1, 0.5, Number.NaN, Infinity, 2 ** 31, '3000']) {
+    expect(parseServers({ bad: { url, timeout } }).errors[0]).toContain(
+      'milliseconds',
+    )
+  }
 })
 
 test('toolExposure: exact names win over patterns, then the first matching pattern, then the server exposure', () => {
@@ -149,7 +177,8 @@ test('an unset variable or a broken file is an error, not an empty value', () =>
     {
       mcpServers: {
         docs: {
-          url: 'https://docs/mcp',
+          type: 'sse',
+          url: 'https://docs/sse',
           // biome-ignore lint/suspicious/noTemplateCurlyInString: ${TOKEN} is mcp config interpolation syntax in this fixture
           headers: { Authorization: 'Bearer ${TOKEN}' },
         },

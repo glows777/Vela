@@ -30,7 +30,7 @@ export type McpExposure = 'direct' | 'deferred' | 'hidden'
 const EXPOSURES: readonly McpExposure[] = ['direct', 'deferred', 'hidden']
 
 interface McpCommonConfig {
-  /** Per-request timeout in seconds (default 60); progress notifications reset it */
+  /** Milliseconds per handshake or request (default 60000). Tool progress resets the request timer. */
   timeout?: number
   /** `false` keeps the entry without connecting */
   enabled?: boolean
@@ -53,9 +53,9 @@ export interface McpStdioServerConfig extends McpCommonConfig {
   cwd?: string
 }
 
-/** A remote server over Streamable HTTP. */
+/** A remote server over Streamable HTTP (default) or legacy SSE. */
 export interface McpHttpServerConfig extends McpCommonConfig {
-  type?: 'http' | 'streamable-http'
+  type?: 'http' | 'streamable-http' | 'sse'
   url: string
   headers?: Record<string, string>
 }
@@ -82,7 +82,7 @@ const stringRecord = (value: unknown): value is Record<string, string> =>
 /** Validates one `mcpServers` entry; throws a message naming the problem. */
 function parseServerConfig(
   name: string,
-  raw: unknown,
+  input: unknown,
   allowDisabledUrlTemplates: boolean,
 ): McpServerConfig {
   const fail = (message: string): never => {
@@ -90,23 +90,27 @@ function parseServerConfig(
   }
   if (!SERVER_NAME.test(name))
     fail('names may contain only letters, digits, "_" and "-"')
-  if (!isPlainObject(raw)) return fail('must be an object')
-  const { type } = raw
-  if (type === 'sse' || (type === undefined && raw.transport === 'sse'))
-    fail(
-      'the legacy SSE transport is not supported; use the streamable HTTP endpoint (often /mcp instead of /sse)',
-    )
+  if (!isPlainObject(input)) return fail('must be an object')
+  const { transport, ...raw } = input
+  if (raw.type === undefined && transport === 'sse') raw.type = transport
+  const { type, timeout } = raw
   if (
     type !== undefined &&
     type !== 'stdio' &&
     type !== 'http' &&
-    type !== 'streamable-http'
+    type !== 'streamable-http' &&
+    type !== 'sse'
   )
-    fail(`type must be "stdio", "http" or "streamable-http"`)
-  if (raw.timeout !== undefined) {
-    if (typeof raw.timeout !== 'number' || !(raw.timeout > 0))
-      fail('timeout must be a positive number of seconds')
-  }
+    fail('type must be "stdio", "http", "streamable-http" or "sse"')
+  // Larger delays overflow the runtime timer and can fire immediately.
+  if (
+    timeout !== undefined &&
+    (typeof timeout !== 'number' ||
+      !Number.isInteger(timeout) ||
+      timeout < 1 ||
+      timeout > 2_147_483_647)
+  )
+    fail('timeout must be an integer from 1 to 2147483647 milliseconds')
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
     fail('enabled must be true or false')
   if (raw.description !== undefined && typeof raw.description !== 'string')
@@ -132,6 +136,7 @@ function parseServerConfig(
   const isHttp =
     type === 'http' ||
     type === 'streamable-http' ||
+    type === 'sse' ||
     (type === undefined && raw.url !== undefined)
   if (isHttp) {
     // Disabled owner definitions retain their raw references until enabled.
