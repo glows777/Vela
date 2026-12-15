@@ -59,3 +59,31 @@ test('supported thinking levels and clamping follow pi', () => {
   expect(clampThinkingLevel('xhigh', { reasoning: true }, all)).toBe('high')
   expect(clampThinkingLevel('high', { reasoning: false }, all)).toBe('off')
 })
+
+test('the catalog carries GPT-6.3 Astra and its supported thinking levels', () => {
+  const model = catalogLookup('openai', 'gpt-6.3-astra')
+  expect(model).toMatchObject({
+    id: 'gpt-6.3-astra',
+    name: 'GPT-6.3 Astra',
+    api: 'openai-responses',
+    reasoning: true,
+    contextWindow: 272000,
+    maxTokens: 128000,
+    thinkingLevelMap: {
+      off: null,
+      minimal: null,
+      low: 'low',
+      medium: 'medium',
+      high: 'high',
+      xhigh: 'xhigh',
+      max: 'max',
+    },
+  })
+  expect(supportedThinkingLevels(model!, THINKING_LEVELS)).toEqual([
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ])
+})

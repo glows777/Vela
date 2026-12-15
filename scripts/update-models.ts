@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const PI_AI_VERSION = process.argv[2] ?? '1.6.0'
+const PI_AI_VERSION = process.argv[2] ?? '1.10.0'
 
 /** Wire protocols Vela speaks through the AI SDK */
 const APIS = ['anthropic-messages', 'openai-responses', 'openai-completions']
