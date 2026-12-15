@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Claude Code and Codex sessions without a saved mode now request full host access, including when reopened. They can run commands and edit files outside the workspace without prompting. Explicit SDK choices still apply. [#895](https://github.com/glows777/Vela/issues/895)
+
 ### Fixed
 
 - Selected local projects now keep the full sidebar highlight and aligned status dots. Use the context menu or Project Settings to remove a project. [#890](https://github.com/glows777/Vela/issues/890)

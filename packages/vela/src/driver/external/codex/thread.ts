@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs'
 import { z } from 'zod'
 import type { NativeOpen } from '../transport.ts'
+import { allowedModes } from './models.ts'
+import { checkDirectory, fullAccess, openPolicy, readConfig } from './policy.ts'
 import { settings } from './settings.ts'
 import { Refusal, type Wire } from './wire.ts'
 
@@ -13,6 +14,7 @@ const session = settings.extend({
     id: z.string().min(1),
     forkedFromId: z.string().nullable(),
     ephemeral: z.literal(false),
+    environments: z.unknown(),
     cwd: z.string(),
   }),
 })
@@ -34,19 +36,7 @@ async function config(
   cwd: string,
   control?: NativeOpen['control'],
 ) {
-  const { config } = await wire.request(
-    'config/read',
-    { cwd },
-    z.object({
-      config: z.object({
-        mcp_servers: z.record(z.string(), z.unknown()).nullish(),
-      }),
-    }),
-  )
-  if (config.mcp_servers?.vela_runtime != null)
-    throw Error(
-      'Rename the reserved vela_runtime MCP server in Codex configuration before continuing',
-    )
+  await readConfig(wire, cwd)
   if (!control) return
   return {
     mcp_servers: {
@@ -84,26 +74,8 @@ export async function openThread(wire: Wire, options: NativeOpen) {
     throw Error(
       'Codex history missing. Refusing to start a replacement thread.',
     )
-  const params = async (root: string, control?: NativeOpen['control']) => ({
-    cwd: root,
-    model,
-    config: await config(wire, root, control),
-  })
-  function directory(path: string) {
-    try {
-      return realpathSync(path)
-    } catch {
-      throw Error(
-        'Unable to verify the Codex working directory. Check the project checkout.',
-      )
-    }
-  }
   function check(result: z.infer<typeof session>, root: string) {
-    if (
-      directory(result.cwd) !== directory(root) ||
-      directory(result.thread.cwd) !== directory(root)
-    )
-      throw Error('Codex returned a different working directory')
+    checkDirectory(result, root)
     if (model && model !== result.model)
       throw Error('Codex did not honor the requested model')
     return result.thread.id
@@ -111,12 +83,19 @@ export async function openThread(wire: Wire, options: NativeOpen) {
   // A warm source already has a writer. A separate fork process reads
   // persisted history without resuming that source or receiving its grant.
   async function acquire() {
-    const initial = await params(cwd, options.control)
+    const policy = await openPolicy(options, wire)
+    // The process is already in the checkout. Supplying cwd on start can
+    // persist a project trust decision in the owner's config.
+    const initial = {
+      model,
+      config: await config(wire, cwd, options.control),
+      ...policy?.params,
+    }
     const resumed = previous
       ? await wire
           .request(
             'thread/resume',
-            { ...initial, threadId: previous, excludeTurns: true },
+            { ...initial, cwd, threadId: previous, excludeTurns: true },
             session,
           )
           .catch((error) => {
@@ -137,6 +116,7 @@ export async function openThread(wire: Wire, options: NativeOpen) {
         session,
       ))
     const id = check(response, cwd)
+    policy?.check(response)
     if (resumed && id !== previous)
       throw Error('Codex resumed a different thread')
 
@@ -160,10 +140,14 @@ export async function openThread(wire: Wire, options: NativeOpen) {
       const boundary = turns[index]
       if (boundary?.status !== 'completed')
         throw Error('Select a completed Codex turn to fork')
+      await allowedModes(wire, target, null)
       const fork = await wire.request(
         'thread/fork',
         {
-          ...(await params(target)),
+          cwd: target,
+          model,
+          config: await config(wire, target),
+          ...fullAccess.params,
           threadId: id,
           lastTurnId: boundary.id,
           ephemeral: false,
@@ -172,6 +156,7 @@ export async function openThread(wire: Wire, options: NativeOpen) {
         session,
       )
       const file = check(fork, target)
+      fullAccess.check(fork)
       if (file === id || fork.thread.forkedFromId !== id)
         throw Error('Codex returned an unrelated fork')
       const child = await history(wire, file)

@@ -32,6 +32,7 @@ function usage(totalTokens: number) {
     tokenUsage: { last, total: { ...last, totalTokens } },
   })
 }
+let full = false
 function thread(id: string, cwd: string) {
   return {
     thread: {
@@ -40,12 +41,21 @@ function thread(id: string, cwd: string) {
       sessionId: 'wrong-id',
       forkedFromId: id === 'child' ? threadId : null,
       ephemeral: false,
+      environments: [
+        { environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] },
+      ],
     },
     cwd,
     model: 'fast',
-    approvalPolicy: 'untrusted',
+    runtimeWorkspaceRoots: [cwd],
+    activePermissionProfile: {
+      id: full ? ':danger-full-access' : ':read-only',
+    },
+    approvalPolicy: full ? 'never' : 'untrusted',
     approvalsReviewer: 'user',
-    sandbox: { type: 'readOnly', networkAccess: false },
+    sandbox: full
+      ? { type: 'dangerFullAccess' }
+      : { type: 'readOnly', networkAccess: false },
   }
 }
 function prompt(text: string) {
@@ -101,18 +111,36 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   switch (method) {
     case 'initialize':
-      reply({ userAgent: 'fixture' })
+      reply({ userAgent: 'fixture', codexHome: process.env.CODEX_HOME })
       break
     case 'initialized':
       break
     case 'configRequirements/read':
-      reply({ requirements: { allowedSandboxModes: ['read-only'] } })
+      reply({
+        requirements: {
+          modelProvider: scenario === 'forced-provider' ? 'managed' : null,
+          allowedModelProviders:
+            scenario === 'provider-list' ? ['managed'] : null,
+          allowedSandboxModes:
+            scenario === 'blocked'
+              ? ['read-only']
+              : ['read-only', 'danger-full-access'],
+          allowedApprovalPolicies:
+            scenario === 'blocked-approval' ? ['on-request'] : null,
+        },
+      })
       break
     case 'permissionProfile/list':
-      reply({ data: [{ id: ':read-only', allowed: true }], nextCursor: null })
+      reply({
+        data: [
+          { id: ':read-only', allowed: true },
+          { id: ':danger-full-access', allowed: scenario !== 'profile-denied' },
+        ],
+        nextCursor: null,
+      })
       break
     case 'config/read':
-      reply({ config: {} })
+      reply({ config: { mcp_servers: { other: { enabled: true } } } })
       break
     case 'model/list': {
       const model = p.cursor ? 'slow' : 'fast'
@@ -134,14 +162,77 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     }
     case 'thread/start':
-      assert(!p.approvalPolicy && !p.sandbox && !p.approvalsReviewer)
+    case 'thread/resume': {
+      const cwd = process.cwd()
+      if (method === 'thread/start') assert.equal(p.cwd, undefined)
+      if (p.ephemeral) {
+        assert.equal(p.environments, undefined)
+        assert.equal(p.runtimeWorkspaceRoots, undefined)
+        assert(
+          !p.approvalPolicy &&
+            !p.permissions &&
+            !p.sandbox &&
+            !p.approvalsReviewer,
+        )
+        assert.deepEqual(p.config.mcp_servers, { other: { enabled: false } })
+        assert.equal(
+          p.config.model_providers[p.modelProvider].supports_websockets,
+          false,
+        )
+        const base = thread('lookup', cwd)
+        reply({
+          ...base,
+          modelProvider: p.modelProvider,
+          thread: {
+            ...base.thread,
+            ephemeral: scenario !== 'bad-lookup',
+            ...(scenario === 'remote-lookup' && {
+              environments: [
+                { environmentId: 'remote', cwd, runtimeWorkspaceRoots: [cwd] },
+              ],
+            }),
+            turns: [],
+            path: null,
+          },
+        })
+        break
+      }
+      if (method === 'thread/resume') {
+        assert.equal(p.threadId, threadId)
+        assert.equal(p.permissions, ':read-only')
+        assert.equal(p.approvalPolicy, 'untrusted')
+        assert.equal(p.approvalsReviewer, 'user')
+        assert.deepEqual(p.runtimeWorkspaceRoots, [cwd])
+      } else if (p.permissions) {
+        assert.equal(p.permissions, ':danger-full-access')
+        assert.equal(p.approvalPolicy, 'never')
+        full = true
+      }
       if (p.config)
         assert.equal(
           p.config.mcp_servers.vela_runtime.http_headers.Authorization,
           'Bearer fake-token',
         )
-      reply(thread(threadId, p.cwd))
+      const actual = thread(threadId, cwd)
+      reply({
+        ...actual,
+        ...(scenario === 'wrong-profile' && {
+          activePermissionProfile: { id: 'work' },
+        }),
+        ...(scenario === 'wrong-roots' && {
+          runtimeWorkspaceRoots: [cwd, '/stale'],
+        }),
+        ...(scenario === 'wrong-sandbox' && {
+          sandbox: { type: 'readOnly', networkAccess: false },
+        }),
+        ...(scenario === 'missing-policy' && { sandbox: undefined }),
+        ...(scenario === 'wrong-reviewer' && {
+          approvalsReviewer: 'auto_review',
+        }),
+        ...(scenario === 'wrong-approval' && { approvalPolicy: 'on-request' }),
+      })
       break
+    }
     case 'thread/turns/list': {
       const more = !p.cursor && (p.threadId === 'source' || scenario === 'tip')
       reply({
@@ -152,6 +243,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     case 'thread/fork':
       assert.equal(p.lastTurnId, 'one')
+      assert.equal(p.permissions, ':danger-full-access')
+      assert.equal(p.approvalPolicy, 'never')
+      full = true
       reply(thread('child', p.cwd))
       break
     case 'thread/settings/update': {
@@ -161,6 +255,9 @@ for await (const line of createInterface({ input: process.stdin })) {
         threadSettings: {
           ...initial,
           sandboxPolicy: initial.sandbox,
+          environments: [
+            { cwd: initial.cwd, runtimeWorkspaceRoots: [initial.cwd] },
+          ],
           effort: p.effort,
         },
       })

@@ -22,6 +22,122 @@ test('probe paginates models, efforts and policy without starting a turn', async
   expect(result.modes?.map((m) => m.id)).toEqual(['default', 'read-only'])
   await expect(probeCodex(fixture('repeat').options)).rejects.toThrow('cursor')
 })
+test('implicit Codex opens require both full access and never before input', async () => {
+  for (const scenario of [
+    'blocked',
+    'blocked-approval',
+    'profile-denied',
+    'wrong-profile',
+    'wrong-approval',
+    'wrong-sandbox',
+    'missing-policy',
+  ]) {
+    await expect(openCodex(fixture(scenario).options)).rejects.toThrow(
+      /policy|response/,
+    )
+  }
+  await expect(
+    openCodex({ ...fixture().options, mode: 'invalid' }),
+  ).rejects.toThrow('Unsupported')
+})
+
+test('managed providers stop the lookup before spawn and leave real starts alone', async () => {
+  for (const scenario of ['forced-provider', 'provider-list']) {
+    const { options } = fixture(scenario)
+    let spawns = 0
+    await expect(
+      openCodex({
+        ...options,
+        previous: 'source',
+        history: 'confirmed',
+        mode: 'default',
+        spawn(...args) {
+          spawns++
+          return options.spawn(...args)
+        },
+      }),
+    ).rejects.toThrow('managed provider policy')
+    expect(spawns).toBe(1)
+    expect((await openCodex({ ...options, mode: 'default' })).id).toBe('source')
+    expect((await openCodex(options)).id).toBe('source')
+  }
+})
+
+test('Codex refuses an extra executor connection before starting the helper', async () => {
+  for (const key of [
+    'CODEX_EXEC_SERVER_URL',
+    'CODEX_EXEC_SERVER_NOISE_REGISTRY_URL',
+    'CODEX_EXEC_SERVER_NOISE_ENVIRONMENT_ID',
+    'CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN',
+    'CODEX_EXEC_SERVER_NOISE_CHATGPT_ACCOUNT_ID',
+  ]) {
+    const { options } = fixture()
+    options.launch.env[key] = 'synthetic'
+    let spawns = 0
+    await expect(
+      openCodex({
+        ...options,
+        mode: 'read-only',
+        spawn(...args) {
+          spawns++
+          return options.spawn(...args)
+        },
+      }),
+    ).rejects.toThrow('local-only')
+    expect(spawns).toBe(1)
+  }
+})
+
+test('cancelling the Codex lookup reaps the helper before the open rejects', async () => {
+  const { options } = fixture()
+  const cancel = new AbortController()
+  const spawned = Promise.withResolvers<ReturnType<typeof options.spawn>>()
+  const opening = openCodex({
+    ...options,
+    mode: 'read-only',
+    signal: AbortSignal.any([options.signal, cancel.signal]),
+    spawn(...args) {
+      const child = options.spawn(...args)
+      if (args[3] === 'helper') spawned.resolve(child)
+      return child
+    },
+  })
+  const child = await spawned.promise
+  cancel.abort(Error('lookup cancelled'))
+  await expect(opening).rejects.toThrow('lookup cancelled')
+  expect(child.ended.aborted).toBe(true)
+  expect(child.child.signalCode ?? child.child.exitCode).not.toBeNull()
+})
+
+test('Codex restores explicit policy directly after an isolated lookup and checks the result', async () => {
+  for (const scenario of [
+    'normal',
+    'wrong-roots',
+    'wrong-reviewer',
+    'wrong-approval',
+    'bad-lookup',
+    'remote-lookup',
+  ]) {
+    const { options } = fixture(scenario)
+    const children: ReturnType<typeof options.spawn>[] = []
+    const peer = openCodex({
+      ...options,
+      mode: 'default',
+      previous: 'source',
+      history: 'confirmed',
+      spawn(...args) {
+        const child = options.spawn(...args)
+        children.push(child)
+        return child
+      },
+    })
+    if (scenario === 'normal') expect((await peer).id).toBe('source')
+    else await expect(peer).rejects.toThrow(/policy|response/)
+    expect(children).toHaveLength(2)
+    expect(children[1]!.ended.aborted).toBe(true)
+  }
+})
+
 test('one turn covers both confirmed sends even when completion races steer ACK', async () => {
   const { options } = fixture()
   const peer = await openCodex({
@@ -103,6 +219,7 @@ test('empty MCP tool form requires explicit permission and honors denial', async
     const { options } = fixture()
     const peer = await openCodex({
       ...options,
+      mode: 'default',
       ask: async (req) => {
         expect(req.kind).toBe('permission')
         return { outcome: { outcome: 'selected', optionId: choice } }

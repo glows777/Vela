@@ -28,6 +28,7 @@ function fixture() {
   }
   const state = {
     found: true,
+    mode: 'bypassPermissions' as string | undefined,
     account,
     registration: true,
     auth: { ...account, loggedIn: true },
@@ -83,6 +84,7 @@ function fixture() {
           case 'initialize':
             Object.assign(response, {
               account: state.account,
+              current_permission_mode: state.mode,
               models: [
                 {
                   value: 'opus',
@@ -146,6 +148,58 @@ function fixture() {
     permission,
   }
 }
+
+test('Claude opens new and saved sessions directly in the requested mode', async () => {
+  for (const mode of [null, 'default', 'plan', 'acceptEdits', 'dontAsk']) {
+    for (const previous of [null, randomUUID()]) {
+      const f = fixture()
+      f.state.mode = mode ?? 'bypassPermissions'
+      const peer = await openClaude({
+        ...f.options,
+        mode,
+        previous,
+        history: previous ? 'confirmed' : 'new',
+      })
+      const args = f.commands.at(-1)!
+      expect(args[args.indexOf('--permission-mode') + 1]).toBe(f.state.mode)
+      expect(
+        args[args.indexOf(previous ? '--resume' : '--session-id') + 1],
+      ).toBe(previous ?? peer.id)
+      if (mode) expect(args).not.toContain('bypassPermissions')
+      expect(f.sent.filter((m) => m.type === 'control_request')).toHaveLength(1)
+    }
+  }
+})
+
+test('Claude refuses missing or mismatched effective modes before input', async () => {
+  for (const actual of [undefined, 'default', 'bypassPermissions']) {
+    const f = fixture()
+    f.state.mode = actual
+    if (actual === 'bypassPermissions') f.options.mode = 'plan'
+    await expect(openClaude(f.options)).rejects.toThrow(/permission mode/)
+    expect(f.sent.some((m) => m.type === 'user')).toBe(false)
+  }
+  const invalid = fixture()
+  invalid.options.mode = 'bypassPermissions'
+  await expect(openClaude(invalid.options)).rejects.toThrow(/Unsupported/)
+  expect(invalid.commands).toHaveLength(0)
+})
+
+test('Claude keeps discovery and fork-only history helpers free of execution flags', async () => {
+  const probe = fixture()
+  await probeClaude(probe.options)
+  expect(probe.commands.flat()).not.toContain('--permission-mode')
+  const f = fixture()
+  const reader = await openClaude({
+    ...f.options,
+    branching: true,
+    previous: randomUUID(),
+    history: 'confirmed',
+  })
+  await reader.branch!()
+  expect(f.commands).toHaveLength(1)
+  expect(f.commands.flat()).not.toContain('--permission-mode')
+})
 
 test('Claude keeps split results and distinct cost, ignores stale frames, and closes only on full coverage', async () => {
   const f = fixture()
