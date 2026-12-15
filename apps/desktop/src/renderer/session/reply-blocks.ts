@@ -5,6 +5,32 @@ import type {
   StreamEvent,
 } from '../../shared/bridge.ts'
 
+// A native commit can flatten several indexed answers before the last frame paints.
+// Keep only source boundaries, scoped to this exact message and out of stored history.
+export const committedTextStarts = new WeakMap<
+  Pick<Message, 'text'>,
+  ReadonlyMap<number, number>
+>()
+
+export function rememberTextStarts(message: Message, blocks?: ReplyBlock[]) {
+  if (!blocks || blocks.length < 2 || message.blocks?.length) return
+  const starts = new Map<number, number>()
+  let offset = 0
+  for (const part of blocks) {
+    if (part.type !== 'text' || !part.text.trim()) continue
+    if (part.index === undefined || starts.has(part.index)) return
+    if (offset) {
+      if (!message.text.startsWith('\n\n', offset)) return
+      offset += 2
+    }
+    if (!message.text.startsWith(part.text, offset)) return
+    starts.set(part.index, offset)
+    offset += part.text.length
+  }
+  if (starts.size > 1 && offset === message.text.length)
+    committedTextStarts.set(message, starts)
+}
+
 type Input = Extract<
   StreamEvent,
   { type: 'text_delta' | 'thinking_delta' | 'toolcall_end' | 'tool_started' }

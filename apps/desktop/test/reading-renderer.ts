@@ -187,8 +187,11 @@ export async function verifyReading(
         body: string,
         final: boolean,
         tools?: MessageToolCall[],
+        parts?: string[],
       ) {
-        const time = `2026-12-01T00:00:0${++second}Z`
+        const time = new Date(
+          Date.UTC(2026, 11, 1, 0, 0, ++second),
+        ).toISOString()
         window.deliverReading({
           type: 'local',
           channel: 'local',
@@ -205,7 +208,12 @@ export async function verifyReading(
               createdAt: time,
               text: body,
               tools,
-              nativePart: { runId: ids.runId, final },
+              nativePart: parts ? undefined : { runId: ids.runId, final },
+              blocks: parts?.map((text, index) => ({
+                type: 'text',
+                text,
+                index,
+              })),
             },
           },
         })
@@ -252,17 +260,27 @@ export async function verifyReading(
       box.querySelector('[data-role=user]')!.append(image)
       await settle()
       const resized = heading()
-      const sections = Array.from(
-        { length: 55 },
-        (_, i) => `## Section ${i + 1}\n\nParagraph ${i + 1}`,
-      ).join('\n\n')
       const positions = []
-      for (const mode of ['indexed', 'closed', 'expanded']) {
+      for (const mode of [
+        'settled flat',
+        'settled structured',
+        'immediate flat',
+        'immediate structured',
+        'repeated flat',
+        'closed',
+        'expanded',
+      ]) {
+        const indexed = mode !== 'closed' && mode !== 'expanded'
+        const sections = Array.from({ length: 55 }, (_, i) =>
+          mode === 'repeated flat'
+            ? '## Title\n\nSame'
+            : `## Section ${i + 1}\n\nParagraph ${i + 1}`,
+        ).join('\n\n')
         ids.runId = mode
         reset()
         await settle()
         const tools: MessageToolCall[] = []
-        if (mode === 'indexed') delta('Opening', 0)
+        if (indexed) delta('Opening', 0)
         else {
           for (let i = 0; i < 5; i++) {
             const id = `c${i}`
@@ -287,7 +305,7 @@ export async function verifyReading(
             await settle()
           }
         }
-        delta(sections)
+        delta(sections, 1)
         await settle()
         const row = () =>
           box.querySelector<HTMLElement>(`[data-run="${mode}"]`)!
@@ -300,18 +318,44 @@ export async function verifyReading(
         box.scrollTop += position() - 50
         await settle()
         const start = position()
-        if (mode === 'indexed') {
+        if (indexed) {
           const extra = '\n\nExtra'.repeat(4)
+          const parts = [`Opening${extra}`, sections]
           delta(extra, 0)
-          await settle()
-          if (row().querySelectorAll('p').length !== 60)
-            throw Error('Missing earlier indexed paragraphs')
-          positions.push({ mode, start, end: position(), expanded })
-          commit(mode, `Opening${extra}\n\n${sections}`, true)
+          if (mode.startsWith('settled')) {
+            await settle()
+            if (row().querySelectorAll('p').length !== 60)
+              throw Error('Missing earlier indexed paragraphs')
+            positions.push({ mode, start, end: position(), expanded })
+          }
+          commit(
+            mode,
+            parts.join('\n\n'),
+            true,
+            undefined,
+            mode.endsWith('structured') ? parts : undefined,
+          )
           stream({ ...ids, type: 'run_finished' })
           await settle()
+          const actual = Array.from(
+            row().querySelectorAll('h2, p'),
+            (el) => el.textContent,
+          )
+          const expected = parts
+            .join('\n\n')
+            .replaceAll('## ', '')
+            .split('\n\n')
+          if (
+            box.querySelector('[data-streaming]') ||
+            box.querySelectorAll(`[data-run="${mode}"]`).length !== 1 ||
+            !row().dataset.readingId ||
+            row().querySelectorAll('p').length !== 60 ||
+            row().querySelectorAll('h2').length !== 55 ||
+            JSON.stringify(actual) !== JSON.stringify(expected)
+          )
+            throw Error(`Incorrect final content for ${mode}`)
           positions.push({
-            mode: 'indexed commit',
+            mode: `${mode} commit`,
             start,
             end: position(),
             expanded,

@@ -6,25 +6,32 @@ import {
   useRef,
   useState,
 } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type AllowElement, type ExtraProps } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
+import { committedTextStarts } from '../session/reply-blocks.ts'
 import { vela } from '../vela.ts'
 import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
 
-function CodeBlock({ children }: ComponentPropsWithoutRef<'pre'>) {
+function CodeBlock({
+  children,
+  node,
+}: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
   const [copy, setCopy] = useState('Copy')
   const block = useRef<HTMLPreElement>(null)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
   return (
-    <div className={styles.codeBlock}>
+    <div
+      className={styles.codeBlock}
+      data-source={node?.properties['data-source']}
+    >
       <button
         type="button"
         className={styles.copy}
@@ -186,12 +193,38 @@ export const MessageView = memo(function MessageView({
   )
 })
 
+// Identify a top-level Markdown block by its source item and UTF-16 offset.
+// Repeated headings and paragraphs can share the same rendered text.
+type MarkdownRoot = Extract<Parameters<AllowElement>[2], { type: 'root' }>
+function markSources(index?: number, starts?: ReadonlyMap<number, number>) {
+  return () => (tree: MarkdownRoot) => {
+    const entries = starts?.entries()
+    let next = entries?.next().value
+    let start = 0
+    for (const child of tree.children) {
+      if (child.type !== 'element') continue
+      const offset = child.position?.start.offset
+      if (offset === undefined) continue
+      while (next && next[1] <= offset) {
+        index = next[0]
+        start = next[1]
+        next = entries?.next().value
+      }
+      child.properties['data-source'] = `${index}:${offset - start}`
+    }
+  }
+}
+
 const ReplyText = memo(function ReplyText({
   text,
   live,
+  index,
+  starts,
 }: {
   text: string
   live: boolean
+  index?: number
+  starts?: ReadonlyMap<number, number>
 }) {
   return (
     <div
@@ -203,12 +236,18 @@ const ReplyText = memo(function ReplyText({
         skipHtml
         disallowedElements={['img']}
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={
+          index !== undefined || starts ? [markSources(index, starts)] : []
+        }
         urlTransform={httpLink}
         components={{
           a: MessageLink,
           pre: CodeBlock,
-          table: ({ children }) => (
-            <div className={styles.table}>
+          table: ({ children, node }) => (
+            <div
+              className={styles.table}
+              data-source={node?.properties['data-source']}
+            >
               <table>{children}</table>
             </div>
           ),
@@ -278,6 +317,8 @@ export const AssistantBody = memo(function AssistantBody({
       <ReplyText
         key={key}
         text={block.text}
+        index={block.index}
+        starts={committedTextStarts.get(message)}
         live={!message.id && i === blocks.length - 1}
       />
     )

@@ -7,7 +7,12 @@ type Anchor = {
   run?: string
   previous?: Set<string>
   offset: number
-  block?: { element: WeakRef<Element>; index: number; offset: number }
+  block?: {
+    element: WeakRef<Element>
+    source?: string
+    index: number
+    offset: number
+  }
 }
 type Place = { top: number; follow: boolean; anchor?: Anchor }
 const places = new Map<string, Place>()
@@ -26,7 +31,8 @@ function distanceFromBottom(node: HTMLElement) {
 
 // A tool can collapse or an earlier text block can grow without moving the row.
 // Track the mounted node without retaining detached transcripts in `places`.
-// Only count Markdown blocks when mapping a live reply to a remounted body.
+// Source offsets survive unseen changes before commit. Keep the ordinal for
+// unindexed history and for repeated indices across separate steps.
 const readingBlocks = '[data-reading-text] > *'
 
 function visibleBlock(
@@ -39,7 +45,12 @@ function visibleBlock(
     const rect = element.getBoundingClientRect()
     if (rect.bottom <= top) continue
     if (rect.top >= bottom) break
-    return { element: new WeakRef(element), index, offset: rect.top - top }
+    return {
+      element: new WeakRef(element),
+      source: element.getAttribute('data-source') ?? undefined,
+      index,
+      offset: rect.top - top,
+    }
   }
 }
 
@@ -80,7 +91,14 @@ function readingTarget(row: HTMLElement, anchor: Anchor) {
   if (block) {
     let element = block.element.deref()
     if (!element || !row.contains(element)) {
-      element = row.querySelectorAll(readingBlocks)[block.index]
+      const blocks = Array.from(row.querySelectorAll(readingBlocks))
+      if (block.source) {
+        const matches = blocks.filter(
+          (el) => el.getAttribute('data-source') === block.source,
+        )
+        if (matches.length === 1) block.index = blocks.indexOf(matches[0]!)
+      }
+      element = blocks[block.index]
       if (element) block.element = new WeakRef(element)
     }
     if (element) return element.getBoundingClientRect().top - block.offset
