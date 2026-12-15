@@ -73,7 +73,7 @@ export function useServiceBuild() {
 
 export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
   const state = useContext(Updates)
-  const [blocked, setBlocked] = useState(false)
+  const [blocked, setBlocked] = useState<string>()
   if (!state) return null
   const act = (action: UpdateAction) => void vela.update(action)
   const busy = state.phase === 'waiting' || state.phase === 'preparing'
@@ -154,7 +154,7 @@ export function UpdateControls({ dialog = false }: { dialog?: boolean }) {
             </div>
             {blocked && available && (
               <p role="alert" className={styles.cardRow}>
-                Save or close open editors before updating.
+                {blocked}
               </p>
             )}
             <div className={styles.cardRow}>

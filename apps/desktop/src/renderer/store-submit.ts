@@ -7,7 +7,9 @@ import type {
   SubmitReceipt,
 } from '../shared/bridge.ts'
 import { firstMessageTitle } from '../shared/local-submit.ts'
+import { composerDraft } from './components/composer-drafts.ts'
 import { errorMessage } from './errors.ts'
+import { hasSessionDraft } from './session/branch-drafts.ts'
 import {
   type LocalSendOutcome,
   type Snapshot,
@@ -99,6 +101,7 @@ async function submitLarkFlow(params: {
 }
 
 type SendPayloadOptions = {
+  emptyDraftKey?: string
   expectedLeafId?: string | null
   worktree?: boolean
   driver?: string
@@ -136,6 +139,8 @@ type SubmitActionsDeps = {
 }
 
 export function createSubmitActions(deps: SubmitActionsDeps) {
+  // Another send can finish before the first attachment write, even before history arrives.
+  const firstSends = new Set<string>()
   const sendLocal = (
     projectId: string | null,
     sessionId: string,
@@ -281,21 +286,34 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
       report(errorMessage(cause))
       return false
     }
-    onCreated(created.sessionId)
-    const outcome = await sendLocal(
-      projectId,
-      created.sessionId,
-      body,
-      report,
-      options,
-    )
-    if (outcome === 'rejected') {
-      await deps.deleteSession(created.sessionId, (err) => {
+    const id = created.sessionId
+    firstSends.add(id)
+    const emptyKey = options?.emptyDraftKey
+    const initialDraft = emptyKey ? composerDraft(emptyKey) : undefined
+    initialDraft?.rename(`session:${id}`)
+    onCreated(id)
+    const outcome = await sendLocal(projectId, id, body, report, options)
+    const soleSend = firstSends.delete(id)
+    if (outcome !== 'rejected') return true
+    const { sessions, messages } = deps.getSnapshot()
+    const session = sessions[id]
+    const hasInput = initialDraft ? initialDraft.hasInput : hasSessionDraft(id)
+    if (
+      soleSend &&
+      session &&
+      !hasInput &&
+      !messages[id]?.length &&
+      !session.hasActivity &&
+      session.blank !== false &&
+      session.state === 'done' &&
+      !session.worktreeId
+    ) {
+      if (emptyKey) initialDraft!.rename(emptyKey)
+      await deps.deleteSession(id, (err) => {
         if (err) report(err)
       })
-      return false
     }
-    return true
+    return false
   }
 
   const startSession = async (
@@ -389,6 +407,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
         { report },
       )
     }
+    firstSends.delete(session.sessionId)
     const outcome = await sendLocal(
       session.projectId,
       session.sessionId,

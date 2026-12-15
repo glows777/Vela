@@ -101,6 +101,8 @@
   gap: 6px;
   margin: 0;
   padding: 10px 14px 0;
+  max-height: 140px;
+  overflow-y: auto;
   list-style: none;
 }
 
@@ -116,6 +118,25 @@
   background: var(--vela-white);
   color: var(--vela-ink);
   font-size: 11.5px;
+}
+
+.attachChip[data-image] {
+  height: 54px;
+  padding-left: 4px;
+  border-radius: var(--vela-radius-md);
+}
+
+.thumbnail {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  object-fit: contain;
+  background: var(--vela-paper);
+}
+
+.attachSize[role="alert"] {
+  color: var(--vela-accent-ink);
 }
 
 .attachChip > svg {

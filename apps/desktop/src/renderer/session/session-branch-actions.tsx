@@ -1,16 +1,24 @@
 import { ChevronLeft, ChevronRight, GitBranch, Pencil } from 'lucide-react'
-import { useCallback, useContext, useRef, useState } from 'react'
+import {
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { parseSlashInput } from '../components/slash-commands.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import {
+  acceptBranchEdit,
   branchEditFor,
   discardBranchEdit,
   rememberBranchPath,
   rememberedBranchTip,
   restoreBranchEdit,
   startBranchEdit,
+  subscribeBranchEdits,
 } from './branch-drafts.ts'
 import styles from './branching.module.css'
 import { ForkDialog } from './fork-dialog.tsx'
@@ -25,8 +33,9 @@ export function useSessionBranchActions(
 ) {
   const id = session.sessionId
   const inspector = useContext(InspectorNavigation)
-  const [, redraw] = useState(0)
-  const edit = session.archived ? undefined : branchEditFor(id)
+  const edit = useSyncExternalStore(subscribeBranchEdits, () =>
+    session.archived ? undefined : branchEditFor(id),
+  )
   const [fork, setFork] = useState<{ id: string; entry?: string }>()
   const [pending, setPending] = useState(false)
   const lock = useRef(false)
@@ -34,7 +43,6 @@ export function useSessionBranchActions(
   function forgetEdit(key: string) {
     if (branchEditFor(id)?.key !== key) return
     discardBranchEdit(id)
-    redraw((n) => n + 1)
   }
   const run = useCallback(
     async (task: () => Promise<void>) => {
@@ -80,7 +88,6 @@ export function useSessionBranchActions(
           }
           return { text: result.editorText, leaf: result.leafId }
         })
-        redraw((n) => n + 1)
       })
     },
     [id, info, navigate, run, unavailable],
@@ -213,6 +220,7 @@ export function useSessionBranchActions(
     row,
     command,
     edit,
+    acceptEdit: (key: string) => acceptBranchEdit(id, key),
     forgetEdit,
     cancel,
     pending,

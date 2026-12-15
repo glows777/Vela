@@ -96,13 +96,14 @@ export function MessageSearchSession({
       {session && (
         <div className={styles.dock}>
           <Composer
+            key={session.sessionId}
             draftKey={`session:${session.sessionId}`}
             label={
               session.archived
                 ? 'Send a message to reopen this session'
                 : 'Message Vela'
             }
-            onSend={async (text, attachments) => {
+            onSend={async (text, attachments, isCurrent) => {
               if (session.channel === 'lark' && project?.channel !== 'lark') {
                 setError('This Lark project is no longer available.')
                 return false
@@ -114,7 +115,8 @@ export function MessageSearchSession({
                 setError,
                 { attachments },
               )
-              if (sent) onContinue(target.projectId, session.sessionId, session)
+              if (sent && isCurrent())
+                onContinue(target.projectId, session.sessionId, session)
               return sent
             }}
           />

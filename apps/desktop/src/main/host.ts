@@ -28,7 +28,7 @@ import {
   pinWorkspacePreference,
   savePreferences,
 } from './preferences.ts'
-import { inspectPickedFilePaths } from './runtime-attachments.ts'
+import { pickAttachments } from './runtime-attachments.ts'
 import {
   createDesktopSession,
   DesktopClientIdTracker,
@@ -650,7 +650,7 @@ export async function startHost(options?: {
             'openFile',
             'multiSelections',
           ])
-          return inspectPickedFilePaths(paths)
+          return pickAttachments(paths)
         }
         case 'workspaceActivity':
           return workspaceActivity(rt, request.input, pinnedWorkspaces)

@@ -14,6 +14,8 @@ declare global {
       installs: number
       ready: boolean
       snapshot(): boolean
+      canSave(): boolean
+      saved?: string
       finish(phase: 'failed' | 'cancelled'): void
     }
   }
@@ -41,6 +43,17 @@ export function installUpdates() {
   window.updateFixture = {
     installs: 0,
     ready: false,
+    canSave() {
+      if (!save) throw Error('Missing snapshot handler')
+      try {
+        this.saved = save()
+        return true
+      } catch {
+        return false
+      } finally {
+        document.body.inert = false
+      }
+    },
     snapshot() {
       if (!save) throw Error('Missing snapshot handler')
       try {

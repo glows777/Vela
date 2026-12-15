@@ -1,6 +1,8 @@
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionBranchInfo } from '../../shared/session-branching.ts'
 import {
+  cancelPendingSend,
+  composerDraft,
   discardComposerDraft,
   hasComposerDraft,
   seedComposerDraft,
@@ -17,6 +19,14 @@ interface BranchEdit {
 const edits = new Map<string, BranchEdit>()
 
 export { edits as branchEdits }
+
+const listeners = new Set<() => void>()
+export function subscribeBranchEdits(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
 
 const pendingEdits = new Map<string, Promise<void>>()
 const remembered = new Map<string, Map<string, string>>()
@@ -46,6 +56,7 @@ export async function startBranchEdit(
     const key = `edit:${sessionId}:${crypto.randomUUID()}`
     seedComposerDraft(key, text)
     edits.set(sessionId, { key, oldLeaf, expectedLeaf: leaf })
+    for (const listener of listeners) listener()
   })
   pendingEdits.set(sessionId, pending)
   try {
@@ -56,6 +67,7 @@ export async function startBranchEdit(
 }
 
 export async function restoreBranchEdit(sessionId: string, edit: BranchEdit) {
+  cancelPendingSend(edit.key)
   const result = await vela.branchAction(sessionId, {
     kind: 'navigate',
     entryId: edit.oldLeaf,
@@ -82,10 +94,29 @@ export async function restoreBranchBeforeArchive(sessionId: string) {
   }
 }
 
+export function acceptBranchEdit(sessionId: string, key: string) {
+  if (edits.get(sessionId)?.key !== key) return
+  composerDraft(key).moveInputTo(`session:${sessionId}`)
+  discardBranchEdit(sessionId)
+}
+
 export function discardBranchEdit(sessionId: string) {
   const edit = edits.get(sessionId)
-  if (edit) discardComposerDraft(edit.key)
+  if (!edit) return
   edits.delete(sessionId)
+  discardComposerDraft(edit.key)
+  for (const listener of listeners) listener()
+}
+
+export function cancelSessionSend(sessionId: string) {
+  cancelPendingSend(`session:${sessionId}`)
+  const edit = edits.get(sessionId)
+  if (edit) cancelPendingSend(edit.key)
+}
+
+export function discardSessionDrafts(sessionId: string) {
+  discardComposerDraft(`session:${sessionId}`)
+  clearSessionBranchDrafts(sessionId)
 }
 
 export function clearSessionBranchDrafts(sessionId: string) {

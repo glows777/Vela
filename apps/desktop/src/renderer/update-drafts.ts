@@ -1,6 +1,10 @@
 import { useEffect } from 'react'
 import { approvalDrafts } from './components/approval-drafts.ts'
-import { attachmentDrafts, drafts } from './components/composer-drafts.ts'
+import {
+  attachmentDrafts,
+  drafts,
+  hasTransientDrafts,
+} from './components/composer-drafts.ts'
 import type { View } from './frame/app-navigation.ts'
 import type { Panel } from './panel.ts'
 import { branchEdits } from './session/branch-drafts.ts'
@@ -33,11 +37,14 @@ export function restoreDrafts(json: string): Resume {
 // Editors with a save lifecycle declare their current state. Other dialogs
 // must close before restart because their local form state cannot be restored.
 export function updateBlocked() {
-  return Boolean(
+  if (hasTransientDrafts())
+    return 'Wait for messages to send and retry or remove failed attachments before updating.'
+  if (
     document.querySelector(
       '[data-update-blocked="true"],[role="dialog"]:not([data-update-dialog],[data-update-blocked="false"],[data-state="closed"])',
-    ),
+    )
   )
+    return 'Save or close open editors before updating.'
 }
 
 export function useUpdateLifecycle(
@@ -49,8 +56,8 @@ export function useUpdateLifecycle(
 ) {
   useEffect(() => {
     const off = vela.onUpdateSnapshot(() => {
-      if (updateBlocked())
-        throw Error('Save or close open editors before restarting.')
+      const blocked = updateBlocked()
+      if (blocked) throw Error(blocked)
       const homePick = document
         .querySelector<HTMLElement>('[data-draft^="home:"]')
         ?.dataset.draft?.slice(5)

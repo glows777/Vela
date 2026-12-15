@@ -1,4 +1,4 @@
-import { ArrowUp, FileText, Image, Square, X } from 'lucide-react'
+import { ArrowUp, FileText, Image, RotateCw, Square, X } from 'lucide-react'
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -7,14 +7,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import { restoreDraft } from '../../shared/draft.ts'
+import { errorMessage } from '../errors.ts'
 import { chooseDesktopFiles } from '../owner-api.ts'
-import { errorMessage } from '../store.ts'
-import { vela } from '../vela.ts'
 import styles from './composer.module.css'
-import { attachmentDrafts, drafts } from './composer-drafts.ts'
+import { composerDraft } from './composer-drafts.ts'
+import { localFile } from './draft-files.ts'
 import {
   filterSlashCommands,
   getActiveSlashQuery,
@@ -23,56 +23,10 @@ import {
 import { SlashMenu } from './slash-menu.tsx'
 import type { SlashExecutionResult } from './use-slash-executor.ts'
 
-const MAX_CLIENT_ATTACHMENT_BYTES = 20 * 1024 * 1024
-
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : ''
-      const comma = result.indexOf(',')
-      resolve(comma >= 0 ? result.slice(comma + 1) : result)
-    }
-    reader.onerror = () =>
-      reject(reader.error ?? new Error(`Failed to read ${file.name}`))
-    reader.readAsDataURL(file)
-  })
-}
-
-async function fileToComposerAttachment(
-  file: File,
-): Promise<ComposerAttachment> {
-  if (file.size > MAX_CLIENT_ATTACHMENT_BYTES) {
-    throw new Error(`"${file.name}" exceeds the 20 MiB attachment limit`)
-  }
-  const droppedPath = vela?.getDroppedFilePath?.(file)
-  const mimeType = file.type || undefined
-  const isImage = Boolean(mimeType?.startsWith('image/'))
-  if (droppedPath) {
-    return {
-      id: crypto.randomUUID(),
-      name: file.name || 'attachment',
-      ...(mimeType ? { mimeType } : {}),
-      size: file.size,
-      isImage,
-      path: droppedPath,
-    }
-  }
-  const dataBase64 = await readFileAsBase64(file)
-  return {
-    id: crypto.randomUUID(),
-    name: file.name || (isImage ? 'pasted-image.png' : 'attachment'),
-    ...(mimeType ? { mimeType } : {}),
-    size: file.size,
-    isImage,
-    dataBase64,
-  }
 }
 
 export type ComposerToolbarContext = {
@@ -95,6 +49,7 @@ export function Composer({
   allowAttachments = true,
   slashCommands,
   onSlashCommand,
+  onConfirm,
   onSend,
   onStop,
   renderToolbar,
@@ -109,16 +64,21 @@ export function Composer({
   allowAttachments?: boolean
   slashCommands?: readonly SlashCommandItem[]
   onSlashCommand?: (rawText: string) => Promise<SlashExecutionResult>
-  onSend: (text: string, attachments?: ComposerAttachment[]) => Promise<boolean>
+  onConfirm?: () => void
+  onSend: (
+    text: string,
+    attachments: ComposerAttachment[] | undefined,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>
   /** When running or waiting and empty, turns the 44px primary action into a filled Stop square. */
   onStop?: () => void
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
   children?: ReactNode
 }) {
-  const [text, setText] = useState(() => drafts.get(draftKey) ?? '')
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>(
-    () => attachmentDrafts.get(draftKey) ?? [],
-  )
+  const draft = composerDraft(draftKey)
+  useSyncExternalStore(draft.subscribe, draft.snapshot)
+  const { text, files, waiting } = draft
+  const attachments = waiting ? [...waiting.files, ...files] : files
   const [dragOver, setDragOver] = useState(false)
   const [slashForcedOpen, setSlashForcedOpen] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
@@ -128,40 +88,14 @@ export function Composer({
   } | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
 
-  // An edit may be discarded while a send or attachment read is still pending.
-  const draftExists = () =>
-    !draftKey.startsWith('edit:') || drafts.has(draftKey)
   const write = (next: string) => {
-    if (!draftExists()) return
-    setText(next)
-    drafts.set(draftKey, next)
-    if (!next.startsWith('/')) {
-      setSlashForcedOpen(false)
-    }
-  }
-
-  const writeAttachments = (
-    updater: (prev: ComposerAttachment[]) => ComposerAttachment[],
-  ) => {
-    setAttachments((prev) => {
-      if (!draftExists()) return prev
-      const next = updater(prev)
-      if (next.length === 0) attachmentDrafts.delete(draftKey)
-      else attachmentDrafts.set(draftKey, next)
-      return next
-    })
+    draft.write(next)
+    if (!next.startsWith('/')) setSlashForcedOpen(false)
   }
 
   useEffect(() => {
     if (focusSignal > 0) field.current?.focus()
   }, [focusSignal])
-
-  useEffect(() => {
-    setText(drafts.get(draftKey) ?? '')
-    setAttachments(attachmentDrafts.get(draftKey) ?? [])
-    setSlashForcedOpen(false)
-    setCommandBanner(null)
-  }, [draftKey])
 
   const activeQuery = getActiveSlashQuery(text)
   const slashOpen = Boolean(
@@ -179,60 +113,28 @@ export function Composer({
     }
   }, [activeQuery, filteredCommands.length])
 
-  const sendPayload = (
-    body: string,
-    pendingFiles: ComposerAttachment[],
-    options?: { clearDraft?: boolean },
-  ) => {
-    if (!body && pendingFiles.length === 0) return
-    if (options?.clearDraft !== false) {
-      write('')
-      setSlashForcedOpen(false)
-    }
-    if (pendingFiles.length > 0) {
-      const submittedIds = new Set(pendingFiles.map((item) => item.id))
-      writeAttachments((cur) =>
-        cur.filter((item) => !submittedIds.has(item.id)),
-      )
-    }
-    const restore = () => {
-      if (body) write(restoreDraft(body, drafts.get(draftKey) ?? ''))
-      if (pendingFiles.length > 0) {
-        writeAttachments((cur) => [...pendingFiles, ...cur])
-      }
-    }
-    void Promise.resolve(
-      onSend(body, pendingFiles.length > 0 ? pendingFiles : undefined),
-    ).then(
-      (accepted) => {
-        if (!accepted) restore()
-      },
-      () => restore(),
-    )
-  }
-
-  const runTextOrCommand = async (
-    rawBody: string,
-    options?: { clearInput?: boolean },
-  ) => {
+  const runTextOrCommand = (rawBody = draft.text, clear = true) => {
     const body = rawBody.trim()
-    const pendingFiles = attachments
-    if (!body && pendingFiles.length === 0) return
-    if (body.startsWith('/') && onSlashCommand) {
-      if (options?.clearInput !== false) {
-        write('')
-      }
-      setSlashForcedOpen(false)
-      const res = await onSlashCommand(body)
-      if (res.handled) {
-        if (res.error) setCommandBanner({ text: res.error, isError: true })
-        else if (res.notice) setCommandBanner({ text: res.notice })
-        return
-      }
-      sendPayload(body, pendingFiles, { clearDraft: false })
-      return
-    }
-    sendPayload(body, pendingFiles)
+    setSlashForcedOpen(false)
+    const command =
+      body.startsWith('/') && onSlashCommand
+        ? async () => {
+            try {
+              const res = await onSlashCommand(body)
+              if (res.error)
+                setCommandBanner({ text: res.error, isError: true })
+              else if (res.notice) setCommandBanner({ text: res.notice })
+              return res.handled
+            } catch (cause) {
+              setCommandBanner({ text: errorMessage(cause), isError: true })
+              throw cause
+            }
+          }
+        : undefined
+    const source = field.current
+    const isCurrent = () =>
+      !!source?.isConnected && source.dataset.draft === draftKey
+    draft.submit(body, onSend, isCurrent, command, clear, onConfirm)
   }
 
   const selectSlashItem = (item: SlashCommandItem) => {
@@ -242,46 +144,34 @@ export function Composer({
       requestAnimationFrame(() => field.current?.focus())
       return
     }
-    void runTextOrCommand(`/${item.name}`, {
-      clearInput: text.trim().startsWith('/'),
-    })
+    runTextOrCommand(`/${item.name}`, text.trim().startsWith('/'))
   }
 
   const pickFiles = () => {
     if (!allowAttachments) return
-    void chooseDesktopFiles()
-      .then((picked) => {
-        if (picked.length === 0) return
-        writeAttachments((prev) => {
-          const existingPaths = new Set(prev.map((p) => p.path).filter(Boolean))
-          const fresh = picked.filter(
-            (p) => !p.path || !existingPaths.has(p.path),
-          )
-          return [...prev, ...fresh]
-        })
-        field.current?.focus()
-      })
-      .catch((cause) => {
-        setCommandBanner({ text: errorMessage(cause), isError: true })
-      })
+    draft.add([
+      {
+        id: crypto.randomUUID(),
+        name: 'Choose files',
+        image: false,
+        read: chooseDesktopFiles,
+      },
+    ])
+    field.current?.focus()
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!allowAttachments) return
     const items = [...(event.clipboardData?.items ?? [])]
     const imageFiles = items
-      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .filter((item) => item.kind === 'file')
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null)
+      .map(localFile)
+      .filter((file) => file.image)
     if (imageFiles.length === 0) return
     event.preventDefault()
-    void Promise.all(imageFiles.map(fileToComposerAttachment))
-      .then((converted) => {
-        writeAttachments((prev) => [...prev, ...converted])
-      })
-      .catch((cause) => {
-        setCommandBanner({ text: errorMessage(cause), isError: true })
-      })
+    draft.add(imageFiles)
   }
 
   const handleDragOver = (event: DragEvent<HTMLFormElement>) => {
@@ -303,14 +193,8 @@ export function Composer({
     const files = [...(event.dataTransfer?.files ?? [])]
     if (files.length === 0) return
     event.preventDefault()
-    void Promise.all(files.map(fileToComposerAttachment))
-      .then((converted) => {
-        writeAttachments((prev) => [...prev, ...converted])
-        field.current?.focus()
-      })
-      .catch((cause) => {
-        setCommandBanner({ text: errorMessage(cause), isError: true })
-      })
+    draft.add(files.map(localFile))
+    field.current?.focus()
   }
 
   const toggleSlash = () => {
@@ -326,6 +210,11 @@ export function Composer({
 
   return (
     <div className={styles.wrap}>
+      {draft.rejected && canSend && (
+        <span role="alert" className={styles.hint}>
+          Message not sent. Review the restored draft before sending again.
+        </span>
+      )}
       {commandBanner ? (
         <div
           className={styles.commandBanner}
@@ -356,7 +245,7 @@ export function Composer({
         onDrop={handleDrop}
         onSubmit={(event) => {
           event.preventDefault()
-          void runTextOrCommand(text)
+          runTextOrCommand()
         }}
       >
         {slashOpen && filteredCommands.length > 0 ? (
@@ -370,25 +259,51 @@ export function Composer({
         {attachments.length > 0 ? (
           <ul className={styles.attachStrip} aria-label="Attachments">
             {attachments.map((att) => (
-              <li key={att.id} className={styles.attachChip} title={att.name}>
-                {att.isImage ? (
+              <li
+                key={att.id}
+                className={styles.attachChip}
+                data-image={att.image || undefined}
+                title={att.error || att.name}
+              >
+                {att.image && att.ready?.dataBase64 ? (
+                  <img
+                    className={styles.thumbnail}
+                    alt={att.name}
+                    src={`data:${att.ready.mimeType};base64,${att.ready.dataBase64}`}
+                  />
+                ) : att.image ? (
                   <Image size={12} aria-hidden="true" />
                 ) : (
                   <FileText size={12} aria-hidden="true" />
                 )}
                 <span className={styles.attachName}>{att.name}</span>
-                <span className={styles.attachSize}>
-                  {formatAttachmentSize(att.size)}
+                <span
+                  className={styles.attachSize}
+                  role={att.error ? 'alert' : undefined}
+                >
+                  {att.error
+                    ? att.read
+                      ? 'Read failed'
+                      : att.error
+                    : att.ready
+                      ? formatAttachmentSize(att.ready.size)
+                      : 'Reading…'}
                 </span>
+                {att.error && att.read && (
+                  <button
+                    type="button"
+                    className={styles.attachRemove}
+                    aria-label={`Retry ${att.name}`}
+                    onClick={() => draft.retry(att)}
+                  >
+                    <RotateCw size={13} aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
                   className={styles.attachRemove}
                   aria-label={`Remove ${att.name}`}
-                  onClick={() =>
-                    writeAttachments((prev) =>
-                      prev.filter((item) => item.id !== att.id),
-                    )
-                  }
+                  onClick={() => draft.remove(att)}
                 >
                   <X size={11} aria-hidden="true" />
                 </button>
@@ -457,7 +372,7 @@ export function Composer({
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
-              void runTextOrCommand(text)
+              runTextOrCommand()
             }
           }}
         />
@@ -469,6 +384,16 @@ export function Composer({
           })}
           {children}
           <span className={styles.spacer} />
+          {waiting && !waiting.command && (
+            <span className={styles.attachSize} role="status">
+              Sending when ready…
+            </span>
+          )}
+          {(draft.sendingEdit || draft.creating) && (
+            <span className={styles.attachSize} role="status">
+              {draft.creating ? 'Creating session…' : 'Resending…'}
+            </span>
+          )}
           {!canSend && onStop ? (
             <button
               type="button"
@@ -484,7 +409,14 @@ export function Composer({
               type="submit"
               className={styles.send}
               aria-label="Send"
-              disabled={!canSend}
+              disabled={
+                !canSend ||
+                draft.sendingEdit ||
+                draft.creating ||
+                !!waiting ||
+                (files.some((file) => file.error) &&
+                  !text.trim().startsWith('/'))
+              }
             >
               <ArrowUp size={16} strokeWidth={2.5} aria-hidden="true" />
             </button>

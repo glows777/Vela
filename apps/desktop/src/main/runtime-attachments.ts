@@ -1,52 +1,16 @@
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
-import { basename, extname } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
+import {
+  attachmentMimeType,
+  isImageMimeType,
+} from '../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../shared/bridge.ts'
 
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
-
-const MIME_BY_EXTENSION: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.pdf': 'application/pdf',
-  '.txt': 'text/plain',
-  '.md': 'text/markdown',
-  '.markdown': 'text/markdown',
-  '.json': 'application/json',
-  '.csv': 'text/csv',
-  '.tsv': 'text/tab-separated-values',
-  '.xml': 'application/xml',
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.css': 'text/css',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.ts': 'text/typescript',
-  '.tsx': 'text/typescript',
-  '.jsx': 'text/javascript',
-  '.py': 'text/x-python',
-  '.sh': 'text/x-shellscript',
-  '.yaml': 'application/yaml',
-  '.yml': 'application/yaml',
-  '.toml': 'application/toml',
-  '.zip': 'application/zip',
-  '.log': 'text/plain',
-}
-
-export function inferAttachmentMimeType(name: string): string | undefined {
-  const ext = extname(name).toLowerCase()
-  return MIME_BY_EXTENSION[ext]
-}
-
-export function isImageMimeType(mimeType?: string): boolean {
-  return Boolean(mimeType?.toLowerCase().startsWith('image/'))
-}
 
 /** Validates picked host file paths and builds serializable attachment metadata. */
 export function inspectPickedFilePaths(
@@ -54,29 +18,40 @@ export function inspectPickedFilePaths(
 ): ComposerAttachment[] {
   const out: ComposerAttachment[] = []
   for (const filePath of paths) {
-    const trimmed = filePath.trim()
-    if (!trimmed) continue
-    const stat = statSync(trimmed)
+    if (!filePath) continue
+    const name = basename(filePath)
+    const stat = statSync(filePath)
     if (!stat.isFile()) {
-      throw new Error(`"${basename(trimmed)}" is not a regular file`)
+      throw new Error(`"${name}" is not a regular file`)
     }
     if (stat.size > MAX_ATTACHMENT_BYTES) {
-      throw new Error(
-        `"${basename(trimmed)}" exceeds the 20 MiB attachment limit`,
-      )
+      throw new Error(`"${name}" exceeds the 20 MiB attachment limit`)
     }
-    const name = basename(trimmed)
-    const mimeType = inferAttachmentMimeType(name)
+    const mimeType = attachmentMimeType(name)
     out.push({
       id: randomUUID(),
       name,
       ...(mimeType ? { mimeType } : {}),
       size: stat.size,
       isImage: isImageMimeType(mimeType),
-      path: trimmed,
+      path: filePath,
     })
   }
   return out
+}
+
+/** Called only with paths returned by the native picker. Freeze the bytes the user previews. */
+export async function pickAttachments(paths: readonly string[]) {
+  const files = inspectPickedFilePaths(paths)
+  for (const file of files) {
+    if (!file.isImage) continue
+    const bytes = await readFile(file.path!)
+    if (bytes.length > MAX_ATTACHMENT_BYTES)
+      throw Error(`"${file.name}" exceeds the 20 MiB attachment limit`)
+    file.size = bytes.length
+    file.dataBase64 = bytes.toString('base64')
+  }
+  return files
 }
 
 type PreparedAttachmentBytes = {
@@ -93,10 +68,12 @@ function readAndValidateAttachments(
   const prepared: PreparedAttachmentBytes[] = []
   for (const att of attachments) {
     const name = att.name.trim() || 'attachment'
-    const mimeType = att.mimeType?.trim() || inferAttachmentMimeType(name)
+    const mimeType = attachmentMimeType(name, att.mimeType)
     const isImage = att.isImage || isImageMimeType(mimeType)
     let bytes: Buffer
-    if (att.path) {
+    if (att.dataBase64 !== undefined) {
+      bytes = Buffer.from(att.dataBase64, 'base64')
+    } else if (att.path) {
       const stat = statSync(att.path)
       if (!stat.isFile()) {
         throw new Error(`"${name}" is not a regular file`)
@@ -105,8 +82,6 @@ function readAndValidateAttachments(
         throw new Error(`"${name}" exceeds the 20 MiB attachment limit`)
       }
       bytes = readFileSync(att.path)
-    } else if (att.dataBase64 !== undefined) {
-      bytes = Buffer.from(att.dataBase64, 'base64')
     } else {
       throw new Error(`Attachment "${name}" has no file path or inline data`)
     }

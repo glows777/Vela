@@ -4,10 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import {
-  inferAttachmentMimeType,
   inspectPickedFilePaths,
-  isImageMimeType,
   MAX_ATTACHMENT_BYTES,
+  pickAttachments,
   storeDesktopAttachments,
 } from '../src/main/runtime-attachments.ts'
 import {
@@ -15,13 +14,22 @@ import {
   DesktopClientIdTracker,
   submitDesktopMessage,
 } from '../src/main/runtime-bridge.ts'
+import {
+  attachmentMimeType,
+  isImageMimeType,
+} from '../src/shared/attachment-mime.ts'
+import { bluePNG, redPNG } from './image-draft-renderer.ts'
 
 describe('runtime-attachments', () => {
   test('infers common image and document MIME types and detects images', () => {
-    expect(inferAttachmentMimeType('diagram.PNG')).toBe('image/png')
-    expect(inferAttachmentMimeType('spec.md')).toBe('text/markdown')
-    expect(inferAttachmentMimeType('report.pdf')).toBe('application/pdf')
-    expect(inferAttachmentMimeType('archive.unknownext')).toBeUndefined()
+    expect(attachmentMimeType('diagram.PNG')).toBe('image/png')
+    expect(attachmentMimeType('diagram.PNG ', '')).toBe('image/png')
+    expect(attachmentMimeType('diagram.png', 'text/plain')).toBe('text/plain')
+    expect(attachmentMimeType('file', 'image/jpeg')).toBe('image/jpeg')
+    expect(attachmentMimeType('.png')).toBeUndefined()
+    expect(attachmentMimeType('spec.md')).toBe('text/markdown')
+    expect(attachmentMimeType('report.pdf')).toBe('application/pdf')
+    expect(attachmentMimeType('archive.unknownext')).toBeUndefined()
     expect(isImageMimeType('image/webp')).toBe(true)
     expect(isImageMimeType('application/pdf')).toBe(false)
   })
@@ -50,6 +58,89 @@ describe('runtime-attachments', () => {
       })
 
       expect(() => inspectPickedFilePaths([dir])).toThrow('not a regular file')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  async function storePicked(
+    attachments: Awaited<ReturnType<typeof pickAttachments>>,
+  ) {
+    const stored: Buffer[] = []
+    const runtime = {
+      blobs: {
+        storeInbound: async ({
+          bytes,
+          filename,
+        }: {
+          bytes: Buffer
+          filename: string
+        }) => {
+          stored.push(bytes)
+          return { id: filename, filename }
+        },
+      },
+    } as unknown as VelaRuntime
+    const { steerImages } = await storeDesktopAttachments(runtime, {
+      sessionId: 'alpha',
+      projectId: null,
+      attachments,
+    })
+    return { stored, steerImages }
+  }
+
+  for (const name of ['shot.png', 'note.txt']) {
+    for (const sibling of [true, false]) {
+      test(`picker preserves trailing space in ${name} with sibling ${sibling}`, async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'vela-exact-path-'))
+        try {
+          const plain = join(dir, name)
+          const selected = `${plain} `
+          const image = name.endsWith('.png')
+          const red = image ? Buffer.from(redPNG, 'base64') : Buffer.from('red')
+          const blue = image
+            ? Buffer.from(bluePNG, 'base64')
+            : Buffer.from('blue')
+          writeFileSync(selected, red)
+          if (sibling) writeFileSync(plain, blue)
+          const check = async (path: string, expected: Buffer) => {
+            const files = await pickAttachments([path])
+            const data = expected.toString('base64')
+            const delivery = await storePicked(files)
+            expect({
+              path: files[0]?.path,
+              preview: files[0]?.dataBase64,
+              ...delivery,
+            }).toEqual({
+              path,
+              preview: image ? data : undefined,
+              stored: [expected],
+              steerImages: image ? [{ data, mimeType: 'image/png' }] : [],
+            })
+          }
+          if (sibling) await check(plain, blue)
+          await check(selected, red)
+        } finally {
+          rmSync(dir, { recursive: true, force: true })
+        }
+      })
+    }
+  }
+
+  test('picker preview and delivery use the selected bytes even after the file changes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-picked-'))
+    try {
+      const image = join(dir, 'picked.png')
+      const note = join(dir, 'note.txt')
+      const original = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+      writeFileSync(image, original)
+      writeFileSync(note, 'note')
+      const files = await pickAttachments([image, note])
+      expect(files[0]?.dataBase64).toBe(original.toString('base64'))
+      expect(files[1]?.dataBase64).toBeUndefined()
+      writeFileSync(image, 'changed')
+      const { stored } = await storePicked(files)
+      expect(stored).toEqual([original, Buffer.from('note')])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
