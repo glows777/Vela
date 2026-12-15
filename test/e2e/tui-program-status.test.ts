@@ -790,7 +790,9 @@ test.skipIf(process.platform === 'win32')(
       await pane.waitFor('2. South')
       const draftAt = pane.output().length
       pane.write('1')
-      await pane.waitFor('1', draftAt)
+      // A trailing cursor move or token count can contain 1. Wait for the
+      // typed digit followed by pi-tui's inverse-video editor cursor.
+      await pane.waitFor(' 1\x1b[7m \x1b[27m', draftAt)
       pane.write('\r')
       const [rpc] = await Promise.allSettled([
         client.approvals.resolve({
