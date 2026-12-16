@@ -6,11 +6,11 @@ import { needsYou, unusedSession } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
 import {
   pageHeadingFor,
-  removeSidebarSession,
   resolveInitialNavigation,
   unpinSidebarWorkspace,
   useAppNavigation,
   usePendingSessionNavigation,
+  useSidebarSessionActions,
 } from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
@@ -402,23 +402,16 @@ export function App({ resume }: { resume?: Resume }) {
     onStopSession: stopActiveSession,
   })
 
-  const currentView = useRef(view)
-  currentView.current = view
-  const removeSession = useCallback(
-    (sessionId: string) =>
-      removeSidebarSession({
-        sessionId,
-        getActiveView: () => currentView.current,
-        navigate,
-        setPanel,
-      }),
-    [navigate],
+  const { removeSession, archiveSession } = useSidebarSessionActions(
+    view,
+    navigate,
+    setPanel,
   )
   const requestDeleteSession = useCallback(
     (session: Session, trigger?: HTMLButtonElement) => {
       // Worktree deletion has its own checkout confirmation in the store.
       if (unusedSession(session) || session.worktreeId)
-        removeSession(session.sessionId)
+        void removeSession(session.sessionId)
       else setDeleteTarget({ session, trigger })
     },
     [removeSession],
@@ -461,6 +454,7 @@ export function App({ resume }: { resume?: Resume }) {
       openProjectSettings,
       openWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
       onRenameSession: (target) => setRenamingSession(target),
+      onArchiveSession: archiveSession,
       onDeleteSession: requestDeleteSession,
       openGeneralSettings,
       openSettingsSection,
@@ -490,6 +484,7 @@ export function App({ resume }: { resume?: Resume }) {
     openSettingsSection,
     openWorkspace,
     project,
+    archiveSession,
     requestDeleteSession,
     activeStandaloneSession,
     standaloneWorkspaceFor,
@@ -611,6 +606,7 @@ export function App({ resume }: { resume?: Resume }) {
         onNewQuickChat={() => newQuickSession(quickChats.length > 0)}
         onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
         onOpenStandaloneSession={openStandaloneSession}
+        onArchiveSession={archiveSession}
         onDeleteSession={requestDeleteSession}
         onOpenWorkspaceSettings={(cwd) => setEditingWorkspaceCwd(cwd)}
         onAddWorkspace={() => setAddingWorkspace(true)}
@@ -724,7 +720,9 @@ export function App({ resume }: { resume?: Resume }) {
           onOpen={openStandaloneSession}
           onMessage={(target) => navigate({ name: 'history', target })}
           onRename={setRenamingSession}
+          onArchive={archiveSession}
           onDelete={requestDeleteSession}
+          onBulkDelete={removeSession}
         />
       )}
       <AppDialogs
