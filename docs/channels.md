@@ -14,6 +14,8 @@ The shared topic tools now use Runtime's platform-agnostic names on Lark too: `s
 
 ## Send a workspace file
 
+In Desktop, delivered images from `send_file` open from the matching conversation row while the session retains the original file.
+
 Ask in the conversation that should receive the file, for example “Send me `out/report.patch` as a file.” The sequential `send_file` tool takes one workspace-relative path. The limit is 30 MB (30,000,000 bytes). Lark posts supported images up to 10 MB inline and larger images as file attachments. An enabled Lark group with an explicit tool list must include `send_file` to use it. The bot needs `im:resource` or `im:resource:upload` and its existing send permission. If Feishu rejects the attachment post, the reply reports its error code and message. If the reply says delivery is uncertain, check the conversation before requesting another send.
 
 ## Isolation scope
@@ -179,6 +181,8 @@ The topic prompt asks the model to respond to the latest message and treat resul
 The topic list’s `task` is its original title. Follow-up requests can change what the topic is working on; `waitingReason` records the current required input. A difference between that reason and the original title alone does not indicate corrupted directory data.
 
 ### Task feedback
+
+If a top-level group mention ends in failure before a reply, Vela replies once to the original message even if it could not add a reaction. A confirmed safety refusal includes instructions for reporting a possible mistake to the model provider. Other failures get a generic notice. The notice omits provider responses and private diagnostics. Passive messages, `skip_reply`, background events, scheduled runs and Stop do not trigger a failure notice.
 
 An admitted @ or topic message receives an `OnIt` reaction before name/history/attachment preparation and model work. Unknown untagged topics are checked for ownership first. The reaction becomes `DONE` after the result is sent, or `CrossMark` on failure or Stop (the card explicitly says “Stopped”). A channel-to-topic handoff keeps the original reaction pending until the topic finishes; accepted steers finish with that run. A passive group input follows the same outcomes from the first non-empty assistant text delta instead of admission; silence, an empty answer or a topic handoff removes its marker with nothing added, so a run that writes text before going silent can show `OnIt` briefly.
 

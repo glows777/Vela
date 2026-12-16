@@ -4,6 +4,8 @@
 
 ### Added
 
+- Open images from drafts, replies, and tool results in the same viewer. An image opened during a reply stays open when the reply finishes. Desktop loads external images only after you choose to load them from the displayed host. [#896](https://github.com/glows777/Vela/issues/896)
+
 - See images in sent messages and when you reopen a conversation. Older messages label retained copies. If an original is unavailable, you can retry loading it. [#896](https://github.com/glows777/Vela/issues/896)
 
 - Choose Small, Default, Large or XL in **Settings → General → Appearance → Chat text size**. Messages and the composer use your saved size, with code blocks one pixel smaller. [#897](https://github.com/glows777/Vela/issues/897)
@@ -24,6 +26,7 @@
 - Reopening an active Codex conversation preserves earlier replies and commands when you send a follow-up. Open a running Shell row to see its latest output. [#896](https://github.com/glows777/Vela/issues/896)
 - Preview images in the order you paste, drop or choose them. Press Enter right away, even with just a screenshot. Desktop waits for every attachment and keeps your draft if a read fails. [#896](https://github.com/glows777/Vela/issues/896)
 - Streaming replies keep their place among tool calls. Scroll up to read without snapping back, then jump to the bottom or send a message to follow again. [#896](https://github.com/glows777/Vela/issues/896)
+- Streaming replies appear at full opacity as soon as they enter the conversation. [#896](https://github.com/glows777/Vela/issues/896)
 
 - Selected local projects now keep the full sidebar highlight and aligned status dots. Use the context menu or Project Settings to remove a project. [#890](https://github.com/glows777/Vela/issues/890)
 - Desktop builds now unpack the bundled CLI and its companion files even when the temporary build path contains a hidden directory. [#884](https://github.com/glows777/Vela/issues/884)
@@ -32,7 +35,7 @@
 - Session error cards now display the concise error directly (replacing the misleading "check the error above" hint and collapsing only long or multi-line details) with `Copy` and per-run `Dismiss` actions. [#912](https://github.com/glows777/Vela/issues/912)
 - Approval cards and Home `Needs you` items now show request timestamps and relative ages, expose a quiet `Cancel` action, require `⌘Enter` / `Ctrl+Enter` to approve from the optional tool note field, and refresh automatically when an approval is already resolved. [#912](https://github.com/glows777/Vela/issues/912)
 - Wire the `Open the group in Lark` thread menu action, scope the `Waiting for you` header badge to the active Quick chat or workspace session, and surface sidebar unpin/delete errors on the active Home or Project view. [#912](https://github.com/glows777/Vela/issues/912)
-- Wide Markdown tables now scroll horizontally instead of breaking words character-by-character, GFM task lists render without duplicate bullets, dark-mode running bash dots use high-contrast mint, failed-image `Retry` buttons use Desktop pill styling, the composer `EnginePicker` opens clear of the text input, Inspector `Changes` fills the remaining panel height without flashing `Loading changes…` on updates, and Branch Tree labels strip raw Markdown table pipes. [#922](https://github.com/glows777/Vela/issues/922)
+- Wide Markdown tables now scroll horizontally instead of breaking words character-by-character, GFM task lists render without duplicate bullets, dark-mode running bash dots use high-contrast mint, the composer `EnginePicker` opens clear of the text input, Inspector `Changes` fills the remaining panel height without flashing `Loading changes…` on updates, and Branch Tree labels strip raw Markdown table pipes. [#922](https://github.com/glows777/Vela/issues/922)
 
 ## [0.13.1] - 2026-12-15
 

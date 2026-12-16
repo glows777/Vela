@@ -38,7 +38,13 @@ function GroupIcon({
  * Collapses a consecutive wave of 2+ completed tool calls into one scannable
  * semantic summary line (`Ran 4 commands, 6 scripts, 3 web searches`).
  */
-export function ToolGroupRow({ tools }: { tools: readonly ToolData[] }) {
+export function ToolGroupRow({
+  tools,
+  sessionId,
+}: {
+  tools: readonly ToolData[]
+  sessionId: string
+}) {
   const [open, setOpen] = useState(false)
   const summary = summarizeToolGroup(tools)
 
@@ -71,7 +77,7 @@ export function ToolGroupRow({ tools }: { tools: readonly ToolData[] }) {
       {open ? (
         <div className={styles.groupList}>
           {tools.map((tool) => (
-            <ToolCard key={tool.id} tool={tool} />
+            <ToolCard key={tool.id} tool={tool} sessionId={sessionId} />
           ))}
         </div>
       ) : null}

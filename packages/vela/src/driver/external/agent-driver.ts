@@ -583,10 +583,16 @@ export function createExternalAgentDriver(
             entry.parked = park
             const result = await entry.decisions.turn(run, (continuation) => {
               if (continuation) park.ambiguous = true
-              const turn = externalTurn(engine.db, name, peer, native, () =>
-                entry.turn === turn && !entry.lifetime.signal.aborted
-                  ? entry.run
-                  : undefined,
+              const turn = externalTurn(
+                engine.db,
+                name,
+                peer,
+                native,
+                () =>
+                  entry.turn === turn && !entry.lifetime.signal.aborted
+                    ? entry.run
+                    : undefined,
+                engine.blobs,
               )
               entry.turn = turn
               return turn.prompt(

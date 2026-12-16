@@ -4,6 +4,11 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import type { Event, MessageToolCall, StreamEvent } from '../shared/bridge.ts'
+import {
+  isOutputImagePart,
+  outputBlocks,
+  sourcePart,
+} from './output-image-parts.ts'
 
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
 
@@ -36,10 +41,13 @@ function formatContentParts(content: readonly unknown[]): string | undefined {
     .map((item) => {
       if (typeof item !== 'object' || item === null) return ''
       const part = item as Record<string, unknown>
-      if (part.type === 'text' && typeof part.text === 'string') {
+      if (
+        (part.type === 'text' || part.type === 'inputText') &&
+        typeof part.text === 'string'
+      ) {
         return part.text
       }
-      if (part.type === 'image') return '[image]'
+      if (isOutputImagePart(part)) return '[image]'
       return ''
     })
     .filter(Boolean)
@@ -75,6 +83,7 @@ export function parseToolOutputDelta(
 /** Converts a Runtime tool result payload into a bounded readable preview string. */
 export function formatToolOutputPreview(raw: unknown): string | undefined {
   if (raw == null) return undefined
+  if (isOutputImagePart(raw)) return '[image]'
   if (typeof raw === 'string') {
     return raw ? clipToolOutput(raw) : undefined
   }
@@ -97,7 +106,13 @@ export function formatToolOutputPreview(raw: unknown): string | undefined {
   }
   if ((obj.type === 'json' || obj.type === 'error-json') && 'value' in obj) {
     try {
-      return clipToolOutput(JSON.stringify(obj.value, null, 2))
+      return clipToolOutput(
+        JSON.stringify(
+          obj.value,
+          (_key, value) => (isOutputImagePart(value) ? '[image]' : value),
+          2,
+        ),
+      )
     } catch {
       return String(obj.value)
     }
@@ -111,7 +126,13 @@ export function formatToolOutputPreview(raw: unknown): string | undefined {
     if (formatted) return clipToolOutput(formatted)
   }
   try {
-    return clipToolOutput(JSON.stringify(raw, null, 2))
+    return clipToolOutput(
+      JSON.stringify(
+        raw,
+        (_key, value) => (isOutputImagePart(value) ? '[image]' : value),
+        2,
+      ),
+    )
   } catch {
     return undefined
   }
@@ -145,7 +166,10 @@ function isToolResultError(rec: Record<string, unknown>): boolean {
   )
 }
 
-export function extractToolCalls(content: unknown): MessageToolCall[] {
+export function extractToolCalls(
+  content: unknown,
+  source?: ToolResultSource,
+): MessageToolCall[] {
   if (!Array.isArray(content)) return []
   const calls: MessageToolCall[] = []
   const byId = new Map<string, MessageToolCall>()
@@ -165,60 +189,61 @@ export function extractToolCalls(content: unknown): MessageToolCall[] {
       }
       calls.push(entry)
       byId.set(entry.id, entry)
-    } else if (
-      rec.type === 'tool_result' &&
-      typeof rec.toolCallId === 'string'
-    ) {
-      const target = byId.get(rec.toolCallId)
-      if (!target) continue
-      const isError = isToolResultError(rec)
-      const output = formatToolOutputPreview(rec.output)
-      if (output !== undefined) target.output = output
-      target.status = isError ? 'error' : 'done'
-      if (isError) {
-        target.isError = true
-      }
     }
   }
+  foldToolResults(content, byId, source)
   return calls
 }
 
-function extractToolResults(
-  content: unknown,
-): Array<{ toolCallId: string; output?: string; isError: boolean }> {
+type ToolResultSource = { id: string; details?: unknown }
+
+function extractToolResults(content: unknown, source?: ToolResultSource) {
   if (!Array.isArray(content)) return []
-  const results: Array<{
-    toolCallId: string
-    output?: string
-    isError: boolean
-  }> = []
-  for (const part of content) {
-    if (typeof part !== 'object' || part === null) continue
-    const rec = part as Record<string, unknown>
-    if (rec.type !== 'tool_result' || typeof rec.toolCallId !== 'string') {
-      continue
-    }
-    const isError = isToolResultError(rec)
-    const output = formatToolOutputPreview(rec.output)
-    results.push({
-      toolCallId: rec.toolCallId,
-      ...(output !== undefined ? { output } : {}),
-      isError,
-    })
-  }
-  return results
+  return content.flatMap(
+    (
+      part,
+      index,
+    ): (Pick<MessageToolCall, 'output' | 'resultBlocks'> & {
+      toolCallId: string
+      isError: boolean
+    })[] => {
+      if (part?.type !== 'tool_result' || typeof part.toolCallId !== 'string')
+        return []
+      const { toolCallId } = part
+      const output = formatToolOutputPreview(part.output)
+      const refs = source && sourcePart(source.details, source.id, index)
+      const resultBlocks =
+        refs &&
+        outputBlocks(part.output, undefined, (item) => ({
+          kind: 'message',
+          ...refs,
+          callId: toolCallId,
+          item,
+        }))
+      return [
+        {
+          toolCallId,
+          isError: isToolResultError(part),
+          ...(output !== undefined && { output }),
+          ...(resultBlocks && { resultBlocks }),
+        },
+      ]
+    },
+  )
 }
 
 /** Applies persisted `tool_result` outputs and errors onto matching `tool_call` entries. */
 export function foldToolResults(
   content: unknown,
   byId: ReadonlyMap<string, MessageToolCall>,
+  source?: ToolResultSource,
 ): void {
-  for (const res of extractToolResults(content)) {
+  for (const res of extractToolResults(content, source)) {
     const target = byId.get(res.toolCallId)
     if (!target) continue
     target.status = res.isError ? 'error' : 'done'
     if (res.output !== undefined) target.output = res.output
+    if (res.resultBlocks) target.resultBlocks = res.resultBlocks
     if (res.isError) target.isError = true
   }
 }
@@ -345,7 +370,20 @@ export function mapStreamRuntimeEvent(
         input: event.input,
       }
     case 'tool_finished': {
-      const output = formatToolOutputPreview(event.result)
+      const resultBlocks = outputBlocks(
+        event.result,
+        event.isError ? undefined : event.toolName,
+        (item) => ({
+          kind: 'event',
+          seq: event.seq,
+          runId: event.runId,
+          callId: event.toolCallId,
+          item,
+        }),
+      )
+      const output = resultBlocks
+        ? undefined
+        : formatToolOutputPreview(event.result)
       return {
         type: 'tool_finished',
         sessionId: event.sessionId,
@@ -357,16 +395,27 @@ export function mapStreamRuntimeEvent(
           ? { durationMs: event.durationMs }
           : {}),
         ...(output !== undefined ? { output } : {}),
+        ...(resultBlocks && { resultBlocks }),
       }
     }
     case 'message_committed': {
       if (!isStreamStepCommit(event)) return undefined
+      const role = event.message.role
+      const toolImages =
+        role === 'tool'
+          ? extractToolResults(event.message.content, {
+              id: event.messageId,
+            }).flatMap(({ toolCallId, resultBlocks }) =>
+              resultBlocks ? [{ toolCallId, resultBlocks }] : [],
+            )
+          : []
       return {
         type: 'message_committed',
         sessionId: event.sessionId,
         runId: event.runId,
         messageId: event.messageId,
-        role: event.message.role,
+        role,
+        ...(toolImages.length > 0 && { toolImages }),
         ...(options?.deltaSeq !== undefined
           ? { deltaSeq: options.deltaSeq }
           : {}),

@@ -81,8 +81,19 @@ export function imageCommit(
   )
 }
 
+export function withUserMessage<T>(
+  rt: VelaRuntime,
+  sessionId: string,
+  messageId: string,
+  read: (message: Row, current: () => boolean) => Promise<T>,
+) {
+  return withActiveMessage(rt, sessionId, messageId, async (row, current) =>
+    row.role === 'user' ? read(row, current) : undefined,
+  )
+}
+
 // Navigation may invalidate a lookup or a blob read already in flight.
-export async function withUserMessage<T>(
+export async function withActiveMessage<T>(
   rt: VelaRuntime,
   sessionId: string,
   messageId: string,
@@ -109,7 +120,6 @@ export async function withUserMessage<T>(
       !active ||
       row?.sessionId !== sessionId ||
       row.id !== messageId ||
-      row.role !== 'user' ||
       row.kind !== 'message'
     )
       return

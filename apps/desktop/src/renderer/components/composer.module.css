@@ -126,6 +126,13 @@
   border-radius: var(--vela-radius-md);
 }
 
+.thumbnailButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+}
+
 .thumbnail {
   flex: none;
   width: 44px;

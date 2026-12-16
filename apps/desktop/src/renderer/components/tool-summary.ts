@@ -228,7 +228,10 @@ function trailingAnswerStart(blocks: readonly ReplyBlock[]): number {
   let split = blocks.length
   while (split > 0) {
     const prev = blocks[split - 1]!
-    if (prev.type === 'text' && (!prev.commentary || !prev.text.trim())) {
+    if (
+      prev.type === 'image' ||
+      (prev.type === 'text' && (!prev.commentary || !prev.text.trim()))
+    ) {
       split--
     } else {
       break
@@ -256,7 +259,8 @@ export function splitCompletedBlocks(
   const answerBlocks = blocks.slice(split)
 
   const hasAnswer = answerBlocks.some(
-    (b) => b.type === 'text' && b.text.trim().length > 0,
+    (b) =>
+      b.type === 'image' || (b.type === 'text' && b.text.trim().length > 0),
   )
   if (!hasAnswer || processBlocks.length === 0) {
     return {
@@ -301,7 +305,9 @@ export function resolveMessageBlocks(
     blocks.flatMap((b) => (b.type === 'tool' ? [b.id] : [])),
   )
   const remaining = [...tools.keys()].filter((id) => !placed.has(id))
-  const answer = blocks.findIndex((b) => b.type === 'text' && !b.commentary)
+  const answer = blocks.findIndex(
+    (b) => b.type === 'image' || (b.type === 'text' && !b.commentary),
+  )
   blocks.splice(
     answer < 0 ? blocks.length : answer,
     0,
@@ -417,7 +423,10 @@ export function groupCompletedParts(parts: readonly Message[]): PartSegment[] {
     const answerStart = trailingAnswerStart(blocks)
     const hasTrailingAnswer = blocks
       .slice(answerStart)
-      .some((b) => b.type === 'text' && b.text.trim().length > 0)
+      .some(
+        (b) =>
+          b.type === 'image' || (b.type === 'text' && b.text.trim().length > 0),
+      )
 
     if (!hasTrailingAnswer) {
       pending.push(part)

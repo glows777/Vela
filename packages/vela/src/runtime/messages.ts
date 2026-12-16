@@ -544,7 +544,7 @@ function nativePart(message: RuntimeMessageRecord) {
 /** Joins one run's assistant steps and tool results into the structured content a client renders. */
 function structuredRunContent(
   runMessages: readonly RuntimeMessageRecord[] | undefined,
-): unknown {
+) {
   if (!runMessages?.length) return undefined
   const assistants = runMessages.filter(
     (message) => message.role === 'assistant' && message.kind === 'message',
@@ -552,32 +552,73 @@ function structuredRunContent(
   const tools = runMessages.filter((message) => message.role === 'tool')
   const final = assistants.at(-1)
   if (!final) return undefined
-  if (assistants.length <= 1 && tools.length === 0) return final.content
-
+  if (assistants.length === 1 && tools.length === 0)
+    return { content: final.content }
   const parts: unknown[] = []
-  for (const message of assistants.slice(0, -1)) {
+  const displaySources: (null | { messageId: string; part: number })[] = []
+  const append = (
+    message: RuntimeMessageRecord,
+    part: unknown,
+    index: number,
+  ) => {
+    parts.push(part)
+    displaySources.push({ messageId: message.id, part: index })
+  }
+  for (const message of assistants) {
     if (!Array.isArray(message.content)) continue
-    for (const part of message.content) {
+    for (const [index, part] of message.content.entries()) {
       if (
-        isRecord(part) &&
-        (part.type === 'thinking' || part.type === 'tool_call')
+        message === final ||
+        (isRecord(part) &&
+          ['thinking', 'tool_call', 'tool_result', 'image', 'file'].includes(
+            String(part.type),
+          ))
       ) {
-        parts.push(part)
+        append(message, part, index)
       }
     }
   }
-  if (Array.isArray(final.content)) {
-    parts.push(...final.content)
-  } else if (typeof final.content === 'string' && final.content) {
+  if (typeof final.content === 'string' && final.content) {
     parts.push({ type: 'text', text: final.content })
+    displaySources.push(null)
   }
   for (const message of tools) {
     if (!Array.isArray(message.content)) continue
-    for (const part of message.content) {
-      if (isRecord(part) && part.type === 'tool_result') parts.push(part)
+    for (const [index, part] of message.content.entries()) {
+      if (isRecord(part) && part.type === 'tool_result')
+        append(message, part, index)
     }
   }
-  return parts
+  return { content: parts, displaySources }
+}
+
+function deliveredFiles(db: VelaDatabase, sessionId: string, ids: string[]) {
+  const byMessage = new Map<
+    string,
+    { blobId: string; name: string; mimeType: string | null }[]
+  >()
+  const rows = db.all<{
+    messageId: string
+    blobId: string
+    name: string
+    mimeType: string | null
+  }>(
+    `SELECT o.external_message_id AS messageId,b.id AS blobId,b.filename AS name,b.mime_type AS mimeType
+     FROM outbox o, json_each(o.payload_json,'$.files') f
+     JOIN blobs b ON b.storage_path=json_extract(f.value,'$.path')
+       AND b.session_id=o.session_id AND b.direction='outbound'
+     WHERE o.session_id=? AND o.kind='file' AND o.status='sent'
+       AND o.external_message_id IN (${ids.map(() => '?').join(',')})
+     ORDER BY o.sent_at,o.id,f.key`,
+    sessionId,
+    ...ids,
+  )
+  for (const { messageId, ...image } of rows) {
+    const list = byMessage.get(messageId) ?? []
+    list.push(image)
+    byMessage.set(messageId, list)
+  }
+  return byMessage
 }
 
 /**
@@ -590,17 +631,24 @@ export function enrichChannelHistoryPage(
   page: RuntimeMessagePage,
 ): RuntimeMessagePage {
   if (page.messages.length === 0) return page
-  const links = listChannelHistoryLinks(
-    db,
-    sessionId,
-    page.messages.map((message) => message.id),
-  )
-  if (links.size === 0) return page
+  const ids = page.messages.map((message) => message.id)
+  const links = listChannelHistoryLinks(db, sessionId, ids)
+  const files = deliveredFiles(db, sessionId, ids)
+  if (!links.size && !files.size) return page
   const messages = page.messages.map((message) => {
+    const delivered = files.get(message.id)
+    const next: RuntimeMessageRecord = delivered
+      ? {
+          ...message,
+          details: {
+            ...(isRecord(message.details) ? message.details : {}),
+            deliveredFiles: delivered,
+          },
+        }
+      : { ...message }
     const link = links.get(message.id)
-    if (!link) return message
+    if (!link) return delivered ? next : message
     const persisted = link.message
-    const next: RuntimeMessageRecord = { ...message }
     if (persisted.role === 'assistant') {
       const rows = link.runMessages ?? [persisted]
       if (nativePart(persisted)?.final === true) {
@@ -610,10 +658,21 @@ export function enrichChannelHistoryPage(
             ? details.tools
             : [],
         )
+        const toolOwners = parts.flatMap(({ id, details }) =>
+          isRecord(details) && Array.isArray(details.tools)
+            ? details.tools.map(() => id)
+            : [],
+        )
+        const blocks = parts.flatMap(({ details }) =>
+          isRecord(details) && Array.isArray(details.blocks)
+            ? details.blocks
+            : [],
+        )
         next.details = {
-          ...(isRecord(message.details) ? message.details : {}),
+          ...(isRecord(next.details) ? next.details : {}),
           nativePart: { final: true, messageIds: parts.map((row) => row.id) },
-          ...(tools.length && { tools }),
+          ...(tools.length && { tools, toolOwners }),
+          ...(blocks.length && { blocks }),
         }
         next.content = [
           ...parts.flatMap(({ content }) =>
@@ -626,8 +685,15 @@ export function enrichChannelHistoryPage(
           { type: 'text', text: message.text },
         ]
       } else {
-        const content = structuredRunContent(rows)
-        if (content !== undefined) next.content = content
+        const structured = structuredRunContent(rows)
+        if (structured) {
+          next.content = structured.content
+          if (structured.displaySources)
+            next.details = {
+              ...(isRecord(next.details) ? next.details : {}),
+              displaySources: structured.displaySources,
+            }
+        }
       }
       next.runId = persisted.runId
     }

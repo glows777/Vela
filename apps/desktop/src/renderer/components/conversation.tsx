@@ -6,6 +6,7 @@ import {
   type SyntheticEvent,
 } from 'react'
 import styles from './conversation.module.css'
+import { ImageViewerScope } from './image-preview.tsx'
 
 type Anchor = {
   id?: string
@@ -332,7 +333,7 @@ export class Conversation extends Component<
   }
 
   render() {
-    const { label, centered, children } = this.props
+    const { label, centered, children, place } = this.props
     return (
       <div className={styles.wrap}>
         <section
@@ -344,7 +345,25 @@ export class Conversation extends Component<
           onScroll={this.onScroll}
           onLoadCapture={this.onLoad}
         >
-          {children}
+          <ImageViewerScope
+            key={place}
+            focusTranscript={() => {
+              const box = this.box.current
+              if (!box || this.props.place !== place) return
+              // Only a dismissed viewer whose trigger disappeared needs a focus target.
+              box.tabIndex = -1
+              box.addEventListener(
+                'blur',
+                () => box.removeAttribute('tabindex'),
+                {
+                  once: true,
+                },
+              )
+              box.focus({ preventScroll: true })
+            }}
+          >
+            {children}
+          </ImageViewerScope>
         </section>
         {this.state.showJump ? (
           <button
