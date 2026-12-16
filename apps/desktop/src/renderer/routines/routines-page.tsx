@@ -9,7 +9,6 @@ import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import { RoutineDialog } from './routine-dialog.tsx'
-import '../../styles/primitives-pages.css'
 import { styles } from './routines-page-styles.ts'
 
 /** Vela mid-yawn: nothing on the clock. */

@@ -10,7 +10,6 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import '../../styles/primitives-comp.css'
 import { errorMessage } from '../errors.ts'
 import { chooseDesktopFiles } from '../owner-api.ts'
 import { cn } from '../ui/cn.ts'

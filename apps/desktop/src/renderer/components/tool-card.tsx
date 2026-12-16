@@ -1,7 +1,6 @@
 import { AlertCircle, Check, ChevronRight, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
-import '../../styles/primitives-comp.css'
 import { cn } from '../ui/cn.ts'
 import { TranscriptImage } from './image-preview.tsx'
 import { TodoCard } from './todo-card.tsx'

@@ -1,5 +1,3 @@
-import '../../styles/primitives-chrome.css'
-
 export const styles = {
   actions:
     'vela-branch-actions flex items-center gap-[6px] flex-wrap text-[length:var(--vela-text-xs)] text-muted mt-1 mb-3 [transition:opacity_140ms_var(--vela-ease-standard)] [&_button]:inline-grid [&_button]:place-items-center [&_button]:py-1 [&_button]:px-2 [&_button]:border-0 [&_button]:rounded-[var(--vela-radius-md)] [&_button]:bg-transparent [&_button]:text-inherit [&_button:disabled]:opacity-[0.55] [&_button:disabled]:cursor-default [&_button:hover:not(:disabled)]:bg-fill-quiet [&_button:hover:not(:disabled)]:text-ink',

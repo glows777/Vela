@@ -1,6 +1,5 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import '../../styles/primitives-comp.css'
 import { cn } from '../ui/cn.ts'
 import { styles } from './thinking-block-styles.ts'
 import {

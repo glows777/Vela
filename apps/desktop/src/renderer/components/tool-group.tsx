@@ -1,7 +1,6 @@
 import { ChevronRight, GitBranch, Globe, Terminal, Wrench } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
-import '../../styles/primitives-comp.css'
 import { cn } from '../ui/cn.ts'
 import { ToolCard } from './tool-card.tsx'
 import { styles } from './tool-group-styles.ts'

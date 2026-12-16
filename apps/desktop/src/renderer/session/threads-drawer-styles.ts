@@ -1,5 +1,3 @@
-import '../../styles/primitives-chrome.css'
-
 export const styles = {
   panel:
     'vela-threads-panel flex-none flex flex-col m-0 border-0 border-l border-l-line rounded-none bg-paper',

@@ -1,5 +1,3 @@
-import '../../styles/primitives-chrome.css'
-
 export const styles = {
   wrap: 'vela-session-wrap relative flex flex-1 flex-col min-w-0 min-h-0',
   compact: 'vela-session-compact',

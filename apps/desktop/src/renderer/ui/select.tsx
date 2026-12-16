@@ -1,6 +1,5 @@
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { type KeyboardEvent, type Ref, useId, useRef, useState } from 'react'
-import '../../styles/primitives-ui.css'
 import { cn } from './cn.ts'
 
 const TRIGGER_BASE =

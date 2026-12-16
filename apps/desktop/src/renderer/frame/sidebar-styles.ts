@@ -1,10 +1,8 @@
-import '../../styles/primitives-chrome.css'
-
 export const styles = {
   sidebar:
     'vela-sidebar relative z-[2] flex min-w-0 min-h-0 bg-canvas text-ink',
   panel:
-    'vela-sidebar-panel flex flex-1 flex-col min-w-[calc(var(--vela-sidebar-width)-var(--vela-space-2))] min-h-0 overflow-hidden border border-sidebar-edge rounded-sidebar bg-sidebar shadow-sidebar',
+    'vela-sidebar-panel flex flex-1 flex-col min-w-[calc(var(--vela-sidebar-width)-var(--vela-space-2))] min-h-0 overflow-hidden border border-sidebar-edge rounded-sidebar bg-sidebar [box-shadow:var(--vela-sidebar-shadow)]',
   windowDrag:
     'flex flex-none items-center justify-end gap-1 h-[calc(var(--vela-header-height)-var(--vela-space-4)-2px)] py-0 pr-[var(--vela-space-2)] pl-[80px] app-drag',
   collapseBtn:

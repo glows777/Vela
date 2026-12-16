@@ -1,5 +1,3 @@
-import '../../styles/primitives-chrome.css'
-
 export const styles = {
   inspector:
     'vela-inspector-panel flex-none flex flex-col min-h-0 border-l border-l-line bg-paper text-ink',

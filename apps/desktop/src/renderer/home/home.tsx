@@ -46,7 +46,6 @@ import {
 } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
-import '../../styles/primitives-pages.css'
 import { styles } from './home-styles.ts'
 
 function standaloneSessionLabel(

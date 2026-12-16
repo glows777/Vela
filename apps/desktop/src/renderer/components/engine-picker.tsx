@@ -9,7 +9,6 @@ import {
   filterEngineModels,
   preserveCompatibleThinking,
 } from '../../shared/engine.ts'
-import '../../styles/primitives-comp.css'
 import { errorMessage } from '../errors.ts'
 import { useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'

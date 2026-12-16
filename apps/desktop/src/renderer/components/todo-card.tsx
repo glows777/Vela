@@ -1,5 +1,4 @@
 import { Check, Circle, ListChecks } from 'lucide-react'
-import '../../styles/primitives-comp.css'
 import { cn } from '../ui/cn.ts'
 import type { TodoItem } from './todo-model.ts'
 

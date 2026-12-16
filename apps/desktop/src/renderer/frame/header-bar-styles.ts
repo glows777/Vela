@@ -1,5 +1,3 @@
-import '../../styles/primitives-chrome.css'
-
 /* A macOS 26 unified toolbar: title over a quiet subtitle, actions grouped in one glass capsule. */
 export const styles = {
   bar: 'vela-header-bar flex flex-none items-center gap-[10px] h-[var(--vela-header-height)] py-0 pr-3 pl-5 bg-canvas app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',

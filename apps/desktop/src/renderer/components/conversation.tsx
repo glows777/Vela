@@ -5,7 +5,6 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from 'react'
-import '../../styles/primitives-comp.css'
 import { cn } from '../ui/cn.ts'
 import { styles } from './conversation-styles.ts'
 import { ImageViewerScope } from './image-preview.tsx'

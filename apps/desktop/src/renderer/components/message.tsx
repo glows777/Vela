@@ -16,7 +16,6 @@ import Markdown, {
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
-import '../../styles/primitives-comp.css'
 import { formatClock, formatFullTime } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'

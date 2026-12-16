@@ -7,7 +7,6 @@ import {
 } from 'react'
 import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import type { EngineModels } from '../../shared/engine.ts'
-import '../../styles/primitives-comp.css'
 import { styles } from './thinking-slider-styles.ts'
 
 export function levelsFor(

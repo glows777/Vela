@@ -952,8 +952,10 @@ test('applyChannelEventState preserves live Local stream on Lark reset and rende
       stream: continued.streams.g,
     }),
   )
-  expect(html).toContain('next word')
-  expect(html).not.toContain('old')
+  // Strip markup so utility class names (e.g. font-bold) do not match rendered reply text.
+  const text = html.replace(/<[^>]+>/g, '')
+  expect(text).toContain('next word')
+  expect(text).not.toContain('old')
 
   // Suffix word coincidence must NOT erase a fresh step's text.
   const suffixPreserved = stripCommittedStreamTurn(

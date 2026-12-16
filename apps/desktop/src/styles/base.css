@@ -134,11 +134,6 @@
     background: var(--vela-mint);
   }
 
-  /* Restore UA list markers inside markdown replies until message.module.css moves to .vela-prose. */
-  [data-reading-text] :is(ul, ol) {
-    list-style: revert;
-  }
-
   /* macOS keeps its native overlay scrollbars; other platforms get a thin themed bar. */
   :root:not([data-platform="mac"]) ::-webkit-scrollbar {
     width: 7px;

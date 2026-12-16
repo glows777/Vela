@@ -1,5 +1,3 @@
-import '../../styles/primitives-chrome.css'
-
 export const styles = {
   changes:
     'vela-changes flex flex-1 flex-col min-h-0 gap-[var(--vela-space-2)] p-[var(--vela-space-3)] overflow-hidden text-[length:var(--vela-text-xs)]',
