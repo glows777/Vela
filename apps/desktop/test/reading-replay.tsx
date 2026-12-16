@@ -37,11 +37,42 @@ const rows: Message[] = tools(418).map((tool, i) => ({
 const image =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const images = Array.from({ length: 96 }, (_, i) => `image${i}`)
-async function digest(node: Element) {
-  const data = new TextEncoder().encode(node.textContent!)
+async function sha256(text: string) {
+  const data = new TextEncoder().encode(text)
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)))
     .map((x) => x.toString(16).padStart(2, '0'))
     .join('')
+}
+async function digest(node: Element) {
+  return sha256(node.textContent!)
+}
+// Answer body and code content only; toolbar labels are UI chrome, not reply content.
+const answerSelector = 'h1,h2,h3,h4,h5,h6,p,li,th,td,pre > code'
+function answerContent(node: Element) {
+  return Array.from(
+    node.querySelectorAll(answerSelector),
+    (el) => `${el.tagName.toLowerCase()}:${el.textContent ?? ''}`,
+  )
+}
+async function contentDigest(node: Element) {
+  return sha256(JSON.stringify(answerContent(node)))
+}
+async function contentControls(node: Element, baseline: string) {
+  const clone = () => node.cloneNode(true) as Element
+  const relabeled = clone()
+  for (const button of relabeled.querySelectorAll('button'))
+    button.textContent = 'Relabeled'
+  const changed = clone()
+  const code = changed.querySelector('pre > code')
+  if (code) code.textContent = `${code.textContent ?? ''}changed`
+  const missing = clone()
+  missing.querySelector('pre > code')?.remove()
+  return {
+    independentOfToolbar: (await contentDigest(relabeled)) === baseline,
+    changedRejected: (await contentDigest(changed)) !== baseline,
+    missingRejected: (await contentDigest(missing)) !== baseline,
+    missingCount: answerContent(missing).length,
+  }
 }
 const integrated = location.search === '?app'
 const root = integrated ? null : createRoot(document.querySelector('#root')!)
@@ -217,10 +248,14 @@ window.bench = async (mode: string, full: boolean) => {
   stamp = String(run)
   const sync = [],
     frames: number[] = []
+  const frameTimes: number[] = []
   let prev = 0
   let recording = true
   function tick(t: number) {
-    if (prev) frames.push(t - prev)
+    if (prev) {
+      frames.push(t - prev)
+      if (full) frameTimes.push(t)
+    }
     prev = t
     if (recording) requestAnimationFrame(tick)
   }
@@ -272,10 +307,21 @@ window.bench = async (mode: string, full: boolean) => {
       ),
     )
   const syncRender = full && !integrated ? performance.now() - t : null
+  const answerHash = full ? await contentDigest(live) : null
+  const answerCount = full ? answerContent(live).length : null
+  const answerControls =
+    full && answerHash ? await contentControls(live, answerHash) : null
+  const frameProgress = full
+    ? frameTimes.map((end) => (end - start) / Math.max(1, received - start))
+    : null
   return {
     mode,
     full,
     hash,
+    answerHash,
+    answerCount,
+    answerControls,
+    frameProgress,
     equal,
     syncRender,
     tail,
