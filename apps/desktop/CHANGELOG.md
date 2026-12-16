@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-16
+
 ### Added
 
 - Added standalone session archiving and bulk archive/delete cleanup flows with safety guards. [#945](https://github.com/glows777/Vela/issues/945)
