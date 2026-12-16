@@ -1517,7 +1517,7 @@ test('replayed tool events preserve durationMs and never fabricate 0ms/1ms when 
   const missingHtml = renderToStaticMarkup(
     createElement(ToolCard, { tool: missingTool, sessionId }),
   )
-  expect(missingHtml).not.toMatch(/\d+(ms|s)/)
+  expect(missingHtml.replace(/<[^>]+>/g, '')).not.toMatch(/\d+(ms|s)/)
 
   // Replayed start + replayed finish with explicit durationMs preserves it (including 8.5s).
   apply(
