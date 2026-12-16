@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
+  initialProjectPanelChoices,
   isQuickChatNavCurrent,
   normalizeWorkspacePath,
   projectThreadCounts,
@@ -200,30 +201,47 @@ test('projectThreadCounts and resolveProjectPanelOpen collapse 0-thread projects
     false,
   )
   expect(resolveProjectPanelOpen('p1', { open: true }, undefined, 1)).toBe(true)
+  expect(resolveProjectPanelOpen('p1', { open: false }, { p1: true }, 0)).toBe(
+    true,
+  )
+  expect(resolveProjectPanelOpen('p1', { open: true }, { p1: false }, 2)).toBe(
+    false,
+  )
+  // A stored choice for another project never leaks onto this project.
+  expect(resolveProjectPanelOpen('p2', { open: false }, { p1: false }, 1)).toBe(
+    true,
+  )
+  expect(resolveProjectPanelOpen('p2', { open: true }, { p1: true }, 0)).toBe(
+    false,
+  )
+})
+
+test("resolveProjectPanelOpen keeps each project's drawer choice independent and initializes only the resumed project (#934)", () => {
+  // Per-project map: reopening Alpha preserves hide, reopening EmptyProj preserves its
+  // manual open, and toggling one project leaves the other untouched.
+  const choices = { p1: false, p2: true }
+  expect(resolveProjectPanelOpen('p1', { open: true }, choices, 2)).toBe(false)
+  expect(resolveProjectPanelOpen('p2', { open: true }, choices, 0)).toBe(true)
+  expect(resolveProjectPanelOpen('p3', { open: true }, choices, 0)).toBe(false)
+  expect(resolveProjectPanelOpen('p3', { open: true }, choices, 3)).toBe(true)
+  const updated = { ...choices, p3: true }
+  expect(resolveProjectPanelOpen('p1', { open: true }, updated, 2)).toBe(false)
+  expect(resolveProjectPanelOpen('p2', { open: true }, updated, 0)).toBe(true)
+  expect(resolveProjectPanelOpen('p3', { open: true }, updated, 0)).toBe(true)
+
   expect(
-    resolveProjectPanelOpen(
-      'p1',
-      { open: false },
-      { projectId: 'p1', open: true },
-      0,
-    ),
-  ).toBe(true)
+    initialProjectPanelChoices({
+      view: { name: 'project', projectId: 'p1' },
+      panel: { open: false, sessionId: 't1' },
+    }),
+  ).toEqual({ p1: false })
   expect(
-    resolveProjectPanelOpen(
-      'p1',
-      { open: true },
-      { projectId: 'p1', open: false },
-      2,
-    ),
-  ).toBe(false)
-  expect(
-    resolveProjectPanelOpen(
-      'p2',
-      { open: false },
-      { projectId: 'p1', open: false },
-      1,
-    ),
-  ).toBe(true)
+    initialProjectPanelChoices({
+      view: { name: 'settings' },
+      panel: { open: false },
+    }),
+  ).toEqual({})
+  expect(initialProjectPanelChoices(undefined)).toEqual({})
 })
 
 test('resolveActiveStopSession prefers running/queued active session with runId and rejects cross-project ids (#912)', () => {
