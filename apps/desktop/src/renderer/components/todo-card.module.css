@@ -92,6 +92,9 @@
   height: 7px;
   border-radius: var(--vela-radius-round);
   background: var(--vela-accent);
+}
+
+.card[data-active="true"] .progressDot {
   animation: todoPulse 1.4s var(--vela-ease-out) infinite;
 }
 
@@ -136,7 +139,7 @@
     transition: none;
   }
 
-  .progressDot {
+  .card[data-active="true"] .progressDot {
     animation: none;
   }
 }

@@ -5,6 +5,7 @@ import type {
   StreamEvent,
 } from '../../shared/bridge.ts'
 import {
+  finishStreamRun,
   legacySuffix,
   patchCommittedTool,
   updateBlocks,
@@ -64,7 +65,6 @@ export type LiveMessagesPatch = Record<string, Message[]>
 export type FinishedRunsPatch = Record<string, string[]>
 
 const STREAM_TOOL_OUTPUT_TAIL_MAX = 16_000
-const FINISHED_RUNS_LIMIT = 8
 
 function clipTail(text: string): string {
   if (text.length <= STREAM_TOOL_OUTPUT_TAIL_MAX) return text
@@ -155,19 +155,6 @@ export function commitLiveStep(
   }
 }
 
-function recordFinishedRun(
-  finishedRuns: FinishedRunsPatch,
-  sessionId: string,
-  runId: string | undefined,
-): FinishedRunsPatch {
-  if (!runId) return finishedRuns
-  const prev = finishedRuns[sessionId] ?? []
-  const next = [...prev.filter((id) => id !== runId), runId].slice(
-    -FINISHED_RUNS_LIMIT,
-  )
-  return { ...finishedRuns, [sessionId]: next }
-}
-
 /**
  * Applies a unified `stream` event across `streams` (in-flight assistant state) and, for
  * Local sessions whose `tool_call` already committed before execution, updates that tool card in place.
@@ -224,19 +211,14 @@ export function applyStreamEvent(params: {
   }
 
   if (event.type === 'run_finished') {
-    // Suspending for human approval/input ends the active turn stream, but the same `runId`
-    // resumes after the decision and must not be tombstoned before tool execution completes.
-    const nextFinished = event.suspended
-      ? finishedRuns
-      : recordFinishedRun(finishedRuns, sessionId, event.runId)
-    const cur = streams[sessionId]
-    if (!cur) return { streams, messages, finishedRuns: nextFinished }
-    if (event.runId && cur.runId && cur.runId !== event.runId) {
-      return { streams, messages, finishedRuns: nextFinished }
-    }
-    const next = { ...streams }
-    delete next[sessionId]
-    return { streams: next, messages, finishedRuns: nextFinished }
+    return finishStreamRun({
+      streams,
+      messages,
+      finishedRuns,
+      sessionId,
+      runId: event.runId,
+      suspended: event.suspended,
+    })
   }
 
   const cur = streams[sessionId]

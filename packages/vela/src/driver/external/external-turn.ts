@@ -172,10 +172,9 @@ export function externalTurn(
       seen.add(resultId)
     }
     const missing = native && final && completed && outstanding.size > 0
+    const now = Date.now()
     const durationMs =
-      turnStartedAt !== undefined
-        ? Math.max(0, Date.now() - turnStartedAt)
-        : undefined
+      turnStartedAt !== undefined ? Math.max(0, now - turnStartedAt) : undefined
     const outcome = projectResult(
       db,
       run,
@@ -191,7 +190,7 @@ export function externalTurn(
     )
     tools.clear()
     blocks = []
-    turnStartedAt = undefined
+    turnStartedAt = final ? undefined : now
     thinking = ''
     if (missing)
       return {

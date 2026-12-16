@@ -224,6 +224,19 @@ export type CompletedSplit = {
   answerBlocks: ReplyBlock[]
 }
 
+function trailingAnswerStart(blocks: readonly ReplyBlock[]): number {
+  let split = blocks.length
+  while (split > 0) {
+    const prev = blocks[split - 1]!
+    if (prev.type === 'text' && (!prev.commentary || !prev.text.trim())) {
+      split--
+    } else {
+      break
+    }
+  }
+  return split
+}
+
 /**
  * Splits a completed turn's chronological blocks into intermediate process
  * (thinking, commentary, and tool waves) vs. the trailing final answer.
@@ -238,17 +251,7 @@ export function splitCompletedBlocks(
   if (blocks.length === 0) {
     return { shouldRollup: false, processBlocks: [], answerBlocks: [] }
   }
-  let split = blocks.length
-  while (split > 0) {
-    const prev = blocks[split - 1]!
-    if (prev.type === 'text' && !prev.commentary && prev.text.trim()) {
-      split--
-    } else if (prev.type === 'text' && !prev.text.trim()) {
-      split--
-    } else {
-      break
-    }
-  }
+  const split = trailingAnswerStart(blocks)
   const processBlocks = blocks.slice(0, split)
   const answerBlocks = blocks.slice(split)
 
@@ -324,14 +327,19 @@ export type PartSegment =
       part: Message
     }
 
+function finiteDuration(ms: number | undefined): number | undefined {
+  return ms !== undefined && Number.isFinite(ms) && ms >= 0 ? ms : undefined
+}
+
 function summarizeProcessMetrics(
   parts: readonly Message[],
   extraBlocks: readonly ReplyBlock[],
   extraTools: ReadonlyMap<string, MessageToolCall>,
+  answerDurationMs: number | undefined,
 ) {
   let toolCount = 0
   let failedCount = 0
-  let durationSum = 0
+  let totalDuration = 0
   let hasDuration = false
   let hasCommentary = false
 
@@ -339,49 +347,49 @@ function summarizeProcessMetrics(
     blocks: readonly ReplyBlock[],
     tools: ReadonlyMap<string, MessageToolCall>,
   ) => {
+    let toolDuration = 0
+    let hasToolDuration = false
     for (const block of blocks) {
       if (block.type === 'tool') {
         const tool = tools.get(block.id)
         if (tool) {
           toolCount++
           if (tool.status === 'error' || tool.isError) failedCount++
-          if (
-            tool.durationMs !== undefined &&
-            Number.isFinite(tool.durationMs)
-          ) {
-            durationSum += tool.durationMs
-            hasDuration = true
+          const dur = finiteDuration(tool.durationMs)
+          if (dur !== undefined) {
+            toolDuration += dur
+            hasToolDuration = true
           }
         }
       } else if (block.type === 'text' && block.text.trim()) {
         hasCommentary = true
       }
     }
+    return hasToolDuration ? toolDuration : undefined
   }
 
-  let explicitDuration = 0
-  let hasExplicitDuration = false
+  const addDuration = (ms: number | undefined) => {
+    if (ms !== undefined) {
+      totalDuration += ms
+      hasDuration = true
+    }
+  }
+
   for (const part of parts) {
-    visit(
+    const toolDur = visit(
       resolveMessageBlocks(part),
       new Map(part.tools?.map((t) => [t.id, t])),
     )
-    if (part.durationMs !== undefined && Number.isFinite(part.durationMs)) {
-      explicitDuration += part.durationMs
-      hasExplicitDuration = true
-    }
+    addDuration(finiteDuration(part.durationMs) ?? toolDur)
   }
-  visit(extraBlocks, extraTools)
+  const extraToolDur = visit(extraBlocks, extraTools)
+  addDuration(finiteDuration(answerDurationMs) ?? extraToolDur)
 
   return {
     toolCount,
     failedCount,
     hasCommentary,
-    durationMs: hasExplicitDuration
-      ? explicitDuration
-      : hasDuration
-        ? durationSum
-        : undefined,
+    durationMs: hasDuration ? totalDuration : undefined,
   }
 }
 
@@ -406,9 +414,10 @@ export function groupCompletedParts(parts: readonly Message[]): PartSegment[] {
   for (const part of parts) {
     const blocks = resolveMessageBlocks(part)
     const split = splitCompletedBlocks(blocks)
-    const hasTrailingAnswer = blocks.some(
-      (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
-    )
+    const answerStart = trailingAnswerStart(blocks)
+    const hasTrailingAnswer = blocks
+      .slice(answerStart)
+      .some((b) => b.type === 'text' && b.text.trim().length > 0)
 
     if (!hasTrailingAnswer) {
       pending.push(part)
@@ -422,18 +431,15 @@ export function groupCompletedParts(parts: readonly Message[]): PartSegment[] {
         pending,
         answerProcessBlocks,
         new Map(part.tools?.map((t) => [t.id, t])),
+        part.durationMs,
       )
-      const partDuration =
-        part.durationMs !== undefined && Number.isFinite(part.durationMs)
-          ? (metrics.durationMs ?? 0) + part.durationMs
-          : metrics.durationMs
       segments.push({
         kind: 'rollup',
         processParts: pending,
         answerPart: part,
         answerProcessBlocks,
         answerBlocks,
-        durationMs: partDuration,
+        durationMs: metrics.durationMs,
         toolCount: metrics.toolCount,
         failedCount: metrics.failedCount,
         hasCommentary: metrics.hasCommentary,

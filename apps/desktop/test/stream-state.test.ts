@@ -1335,3 +1335,109 @@ test('resuming an approved tool on the same runId updates its committed card fro
   })
   expect(state.streams[sessionId]).toBeUndefined()
 })
+
+test('terminal run_finished settles stale running committed tools without affecting suspended or other active runs', () => {
+  const sessionId = 's-stale-bash'
+  const base = {
+    sessionId,
+    role: 'assistant' as const,
+    text: '',
+    createdAt: '2026-12-16T00:00:01.000Z',
+  }
+  const initialMessages: Record<string, Message[]> = {
+    [sessionId]: [
+      {
+        ...base,
+        id: 'm-r1',
+        runId: 'run-1',
+        tools: [
+          { id: 't-done', name: 'bash', status: 'done', output: 'ok' },
+          { id: 't-stuck', name: 'bash', status: 'running', output: 'tail' },
+        ],
+      },
+      {
+        ...base,
+        id: 'm-untagged',
+        tools: [{ id: 't-untagged', name: 'bash', status: 'running' }],
+      },
+      {
+        ...base,
+        id: 'm-r2',
+        runId: 'run-2',
+        tools: [{ id: 't-r2', name: 'bash', status: 'running' }],
+      },
+    ],
+  }
+
+  // Suspended run_finished keeps running tools intact.
+  const suspended = applyStreamEvent({
+    streams: {
+      [sessionId]: {
+        channel: 'local',
+        runId: 'run-1',
+        text: '',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    messages: initialMessages,
+    channel: 'local',
+    event: {
+      type: 'run_finished',
+      sessionId,
+      runId: 'run-1',
+      suspended: true,
+    },
+  })
+  expect(suspended.messages).toBe(initialMessages)
+
+  // Stale run_finished for run-1 while run-2 is active settles only run-1 (not untagged or run-2).
+  const staleWhileOtherActive = applyStreamEvent({
+    streams: {
+      [sessionId]: {
+        channel: 'local',
+        runId: 'run-2',
+        text: '',
+        thinking: '',
+        thinkingActive: false,
+        tools: [],
+      },
+    },
+    messages: initialMessages,
+    channel: 'local',
+    event: { type: 'run_finished', sessionId, runId: 'run-1' },
+  })
+  expect(staleWhileOtherActive.streams[sessionId]?.runId).toBe('run-2')
+  expect(staleWhileOtherActive.messages[sessionId]?.[0]?.tools?.[0]).toEqual({
+    id: 't-done',
+    name: 'bash',
+    status: 'done',
+    output: 'ok',
+  })
+  expect(
+    staleWhileOtherActive.messages[sessionId]?.[0]?.tools?.[1],
+  ).toMatchObject({
+    id: 't-stuck',
+    status: 'error',
+    isError: true,
+    output: 'tail',
+  })
+  expect(
+    staleWhileOtherActive.messages[sessionId]?.[1]?.tools?.[0]?.status,
+  ).toBe('running')
+  expect(
+    staleWhileOtherActive.messages[sessionId]?.[2]?.tools?.[0]?.status,
+  ).toBe('running')
+
+  // Terminal run_finished with no active stream still settles matching runId and untagged tools.
+  const noStream = applyStreamEvent({
+    streams: {},
+    messages: initialMessages,
+    channel: 'local',
+    event: { type: 'run_finished', sessionId, runId: 'run-1' },
+  })
+  expect(noStream.messages[sessionId]?.[0]?.tools?.[1]?.status).toBe('error')
+  expect(noStream.messages[sessionId]?.[1]?.tools?.[0]?.status).toBe('error')
+  expect(noStream.messages[sessionId]?.[2]?.tools?.[0]?.status).toBe('running')
+})
