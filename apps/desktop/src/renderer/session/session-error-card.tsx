@@ -28,16 +28,13 @@ function summarizeErrorMessage(message: string): {
   return { summary: clipped, hasDetails: true }
 }
 
-function formatErrorHint(hint?: string): string {
+function formatErrorHint(hint?: string): string | undefined {
   const trimmed = hint?.trim()
-  if (!trimmed) return 'Nothing after this point ran, and the session is saved.'
-  if (/\bcheck the error above\b/i.test(trimmed)) {
-    return 'Retry, or copy the error details if it persists.'
-  }
+  if (!trimmed || /\bcheck the error above\b/i.test(trimmed)) return undefined
   return trimmed
 }
 
-/** Error summary card shown when a session stops due to an error or key issue. */
+/** Compact D1 left-accent error strip shown when a session stops due to an error or key issue. */
 export function SessionErrorCard({
   message,
   hint,
@@ -79,6 +76,7 @@ export function SessionErrorCard({
 
   const keyIssue = isKeyError(message, errorKind)
   const { summary, hasDetails } = summarizeErrorMessage(message)
+  const detailHint = formatErrorHint(hint)
 
   const handleCopy = () => {
     if (resetTimer.current) clearTimeout(resetTimer.current)
@@ -96,45 +94,65 @@ export function SessionErrorCard({
 
   return (
     <section className={styles.errorCard} role="alert">
-      <p className={styles.errorLabel}>
-        {keyIssue ? 'Model error · Stopped' : 'Error · Stopped'}
-      </p>
-      <h3 className={styles.errorTitle}>Vela stopped on an error.</h3>
-      <p className={styles.errorMessage}>{summary}</p>
-      <p className={styles.errorText}>{formatErrorHint(hint)}</p>
-      {hasDetails ? (
-        <details>
-          <summary className={styles.errorText}>Technical details</summary>
-          <pre className={styles.raw}>{message}</pre>
-        </details>
-      ) : null}
+      <div className={styles.errorMain}>
+        <div className={styles.errorHead}>
+          <h3 className={styles.errorTitle}>Vela stopped on an error.</h3>
+          {keyIssue ? (
+            <span className={styles.errorLabel}>Model error</span>
+          ) : null}
+        </div>
+        <p className={styles.errorMessage}>{summary}</p>
+        {detailHint ? <p className={styles.errorText}>{detailHint}</p> : null}
+        {hasDetails ? (
+          <details className={styles.errorDetails}>
+            <summary className={styles.errorText}>Technical details</summary>
+            <pre className={styles.raw}>{message}</pre>
+          </details>
+        ) : null}
+      </div>
       <div className={styles.errorActions}>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          className={styles.errorActionQuiet}
+          onClick={handleCopy}
+        >
+          {copyLabel}
+        </Button>
+        {onDismiss ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className={styles.errorActionQuiet}
+            onClick={onDismiss}
+          >
+            Dismiss
+          </Button>
+        ) : null}
         {keyIssue && onUpdateKey ? (
-          <Button type="button" variant="primary" onClick={onUpdateKey}>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            onClick={onUpdateKey}
+          >
             Update the key
           </Button>
         ) : null}
         {onRetry ? (
           <Button
             type="button"
+            size="sm"
             variant={keyIssue && onUpdateKey ? 'secondary' : 'primary'}
+            className={
+              keyIssue && onUpdateKey ? styles.errorActionQuiet : undefined
+            }
             disabled={retrying}
             onClick={onRetry}
           >
             Retry
-          </Button>
-        ) : null}
-        <Button type="button" variant="secondary" onClick={handleCopy}>
-          {copyLabel}
-        </Button>
-        {onDismiss ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className={styles.errorDismiss}
-            onClick={onDismiss}
-          >
-            Dismiss
           </Button>
         ) : null}
       </div>

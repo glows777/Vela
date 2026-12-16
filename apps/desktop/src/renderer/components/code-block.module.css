@@ -1,0 +1,116 @@
+.codeBlock {
+  min-width: 0;
+  max-width: 100%;
+  margin-block-end: 0.65em;
+  overflow: hidden;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-code-bg);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vela-space-2);
+  padding: 6px 10px 6px 13px;
+  border-bottom: 1px solid var(--vela-line);
+  background: var(--vela-code-head);
+  color: var(--vela-muted);
+  font-size: 11.5px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.lang {
+  font-family: var(--vela-family-mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--vela-muted);
+}
+
+.actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.action {
+  padding: 2px 8px;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-sm);
+  background: var(--vela-white);
+  color: var(--vela-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  transition:
+    background-color var(--vela-duration-micro) var(--vela-ease-standard),
+    border-color var(--vela-duration-micro) var(--vela-ease-standard),
+    color var(--vela-duration-micro) var(--vela-ease-standard);
+}
+
+.action:hover {
+  border-color: var(--vela-border-strong);
+  color: var(--vela-ink);
+}
+
+.action[aria-pressed="true"] {
+  border-color: var(--vela-border-strong);
+  background: var(--vela-surface-active);
+  color: var(--vela-ink);
+}
+
+.codeBlock .pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--vela-family-mono);
+  font-size: calc(var(--vela-chat-text-size) - 1px);
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.codeBlock .wrap {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.kw {
+  color: var(--vela-syn-kw);
+  font-weight: 500;
+}
+
+.fn {
+  color: var(--vela-syn-fn);
+}
+
+.str {
+  color: var(--vela-syn-str);
+}
+
+.num {
+  color: var(--vela-syn-num);
+}
+
+.type {
+  color: var(--vela-syn-type);
+}
+
+.cm {
+  color: var(--vela-syn-cm);
+  font-style: italic;
+}
+
+.op {
+  color: var(--vela-syn-op);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .action {
+    transition: none;
+  }
+}

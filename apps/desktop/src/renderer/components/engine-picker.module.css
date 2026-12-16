@@ -1,5 +1,5 @@
 .triggerGroup {
-  anchor-scope: --level;
+  anchor-scope: --level, --engine;
   display: inline-flex;
   align-items: center;
   min-width: 0;
@@ -23,6 +23,9 @@
   font: inherit;
   font-size: var(--vela-text-xs);
   font-weight: 500;
+}
+.trigger {
+  anchor-name: --engine;
 }
 .trigger span {
   overflow: hidden;
@@ -96,8 +99,25 @@
     align-self: flex-start;
   }
 }
-.above {
-  position-area: block-start span-inline-end;
+/* Anchor the compact composer picker above (or below) the whole composer so it never covers the textarea. */
+.above:not(.quick) {
+  --width: min(335px, calc(100dvw - 20px));
+  --x: clamp(10px, anchor(--engine left), calc(100dvw - var(--width) - 10px));
+  position-area: none;
+  inset: 10px auto anchor(--composer top, anchor(--engine top)) var(--x);
+  justify-self: auto;
+  align-self: end;
+  width: var(--width);
+  height: fit-content;
+  max-height: min(400px, 52dvh, calc(100% - 8px));
+  margin: 0 0 8px;
+  position-try-fallbacks: --engine-below-composer;
+  position-try-order: most-height;
+}
+@position-try --engine-below-composer {
+  inset: anchor(--composer bottom, anchor(--engine bottom)) auto 10px var(--x);
+  align-self: start;
+  margin: 8px 0 0;
 }
 .popover p {
   overflow-wrap: anywhere;

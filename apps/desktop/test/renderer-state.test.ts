@@ -1322,3 +1322,15 @@ for (const scenario of [
     await verifyUxDeadends(page, initialSettings, openRenderer, scenario)
   }, 20_000)
 }
+
+for (const scenario of [
+  'markdown-and-code',
+  'error-and-picker',
+  'inspector-and-diff',
+  'branch-tree',
+] as const) {
+  test(`Wave 1-3 reading regression (#922): ${scenario}`, async () => {
+    const { verifyWave1Reading } = await import('./wave1-reading-renderer.ts')
+    await verifyWave1Reading(page, initialSettings, openRenderer, scenario)
+  }, 20_000)
+}

@@ -163,6 +163,16 @@
   --vela-on-nav-selected: #103a37;
   --vela-done: #1f7a53;
   --vela-need-soft: #fdeee9;
+  --vela-need-ring: rgba(226, 96, 68, 0.38);
+  --vela-code-bg: #f4f8f6;
+  --vela-code-head: #ebf2ee;
+  --vela-syn-kw: #1f6b64;
+  --vela-syn-fn: #143c3e;
+  --vela-syn-str: #b34a2d;
+  --vela-syn-num: #7d5c18;
+  --vela-syn-type: #376770;
+  --vela-syn-cm: #5a7772;
+  --vela-syn-op: #4f6d6a;
 }
 
 :root[data-theme="dark"] {
@@ -236,6 +246,16 @@
   --vela-on-nav-selected: #103a37;
   --vela-done: #7fdca4;
   --vela-need-soft: rgba(244, 124, 91, 0.13);
+  --vela-need-ring: rgba(244, 124, 91, 0.36);
+  --vela-code-bg: #0b2220;
+  --vela-code-head: #122f2c;
+  --vela-syn-kw: #7fdca4;
+  --vela-syn-fn: #f2eedf;
+  --vela-syn-str: #f7a185;
+  --vela-syn-num: #e8cf86;
+  --vela-syn-type: #9fd3cf;
+  --vela-syn-cm: #6b8d86;
+  --vela-syn-op: #a9beb6;
 }
 
 :root[data-theme="high-contrast"] {
@@ -309,6 +329,16 @@
   --vela-on-nav-selected: #0a2224;
   --vela-done: #166341;
   --vela-need-soft: #fde3da;
+  --vela-need-ring: #9a2a12;
+  --vela-code-bg: #f2f6f4;
+  --vela-code-head: #e2ebe6;
+  --vela-syn-kw: #0d4f49;
+  --vela-syn-fn: #0a2224;
+  --vela-syn-str: #8c260d;
+  --vela-syn-num: #634306;
+  --vela-syn-type: #1b4750;
+  --vela-syn-cm: #3a5a56;
+  --vela-syn-op: #24403d;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -383,6 +413,16 @@
   --vela-on-nav-selected: #103a37;
   --vela-done: #7fdca4;
   --vela-need-soft: rgba(244, 124, 91, 0.13);
+  --vela-need-ring: rgba(244, 124, 91, 0.36);
+  --vela-code-bg: #0b2220;
+  --vela-code-head: #122f2c;
+  --vela-syn-kw: #7fdca4;
+  --vela-syn-fn: #f2eedf;
+  --vela-syn-str: #f7a185;
+  --vela-syn-num: #e8cf86;
+  --vela-syn-type: #9fd3cf;
+  --vela-syn-cm: #6b8d86;
+  --vela-syn-op: #a9beb6;
   }
 }
 
@@ -458,5 +498,15 @@
   --vela-on-nav-selected: #0a2224;
   --vela-done: #166341;
   --vela-need-soft: #fde3da;
+  --vela-need-ring: #9a2a12;
+  --vela-code-bg: #f2f6f4;
+  --vela-code-head: #e2ebe6;
+  --vela-syn-kw: #0d4f49;
+  --vela-syn-fn: #0a2224;
+  --vela-syn-str: #8c260d;
+  --vela-syn-num: #634306;
+  --vela-syn-type: #1b4750;
+  --vela-syn-cm: #3a5a56;
+  --vela-syn-op: #24403d;
   }
 }

@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../store.ts'
@@ -7,7 +7,25 @@ import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
 import styles from './changes-view.module.css'
 
-type Load = { key: string; result?: SessionDiff; error?: string }
+export type DiffLoad = {
+  target: string
+  key: string
+  result?: SessionDiff
+  error?: string
+}
+
+/** Keeps the prior loaded diff visible during background refreshes of the same session/scope/path. */
+export function selectVisibleDiff(
+  load: DiffLoad | undefined,
+  target: string,
+  key: string,
+  enabled: boolean,
+): DiffLoad | undefined {
+  if (!enabled || !load || load.target !== target) return undefined
+  if (load.error && load.key !== key) return undefined
+  return load
+}
+
 function useDiff(
   sessionId: string,
   scope: SessionDiffOptions['scope'],
@@ -15,31 +33,34 @@ function useDiff(
   path?: string,
   enabled = true,
 ) {
-  const [load, setLoad] = useState<Load>()
+  const [load, setLoad] = useState<DiffLoad>()
+  const target = JSON.stringify([sessionId, scope, path])
   const key = JSON.stringify([sessionId, scope, refresh, path])
   useEffect(() => {
     if (!enabled) return
     let active = true
     void vela.sessionDiff(sessionId, { scope, path }).then(
       (result) => {
-        if (active) setLoad({ key, result })
+        if (active) setLoad({ target, key, result })
       },
       (cause) => {
-        if (active) setLoad({ key, error: errorMessage(cause) })
+        if (active) setLoad({ target, key, error: errorMessage(cause) })
       },
     )
     return () => {
       active = false
     }
-  }, [sessionId, scope, path, key, enabled])
-  return enabled && load?.key === key ? load : undefined
+  }, [sessionId, scope, path, target, key, enabled])
+  return selectVisibleDiff(load, target, key, enabled)
 }
 
 function patchLineClass(line: string) {
-  if (line.startsWith('+') && !line.startsWith('+++')) return styles.diffAdd
-  if (line.startsWith('-') && !line.startsWith('---')) return styles.diffDel
-  if (line.startsWith('@@')) return styles.diffHunk
-  return undefined
+  if (line.startsWith('+') && !line.startsWith('+++'))
+    return `${styles.diffLine} ${styles.diffAdd}`
+  if (line.startsWith('-') && !line.startsWith('---'))
+    return `${styles.diffLine} ${styles.diffDel}`
+  if (line.startsWith('@@')) return `${styles.diffLine} ${styles.diffHunk}`
+  return styles.diffLine
 }
 
 export function ChangesView({ session }: { session: Session }) {
@@ -140,13 +161,12 @@ export function ChangesView({ session }: { session: Session }) {
                           const count = (seen.get(line) ?? 0) + 1
                           seen.set(line, count)
                           return (
-                            <span
-                              key={`${line}:${count}`}
-                              className={patchLineClass(line)}
-                            >
-                              {line}
+                            <Fragment key={`${line}:${count}`}>
+                              <span className={patchLineClass(line)}>
+                                {line}
+                              </span>
                               {index < lines.length - 1 ? '\n' : ''}
-                            </span>
+                            </Fragment>
                           )
                         })
                       })()}

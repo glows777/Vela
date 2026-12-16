@@ -4,7 +4,6 @@ import {
   type ReactNode,
   type Ref,
   useMemo,
-  useRef,
   useState,
 } from 'react'
 import Markdown, {
@@ -18,6 +17,7 @@ import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
 import { vela } from '../vela.ts'
+import { CodeBlock } from './code-block.tsx'
 import { MarkdownImage, TranscriptImage } from './image-preview.tsx'
 import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
@@ -30,45 +30,6 @@ import {
   splitCompletedBlocks,
 } from './tool-summary.ts'
 import { UserImages } from './user-images.tsx'
-
-function CodeBlock({
-  children,
-  node,
-}: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
-  const [copy, setCopy] = useState('Copy')
-  const block = useRef<HTMLPreElement>(null)
-  const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  )
-  return (
-    <div
-      className={styles.codeBlock}
-      data-source={node?.properties['data-source']}
-    >
-      <button
-        type="button"
-        className={styles.copy}
-        onClick={() => {
-          const text = block.current?.textContent ?? ''
-          if (resetTimer.current) clearTimeout(resetTimer.current)
-          void vela.copyMessageCode(text.replace(/\n$/, '')).then(
-            () => {
-              setCopy('Copied')
-              resetTimer.current = setTimeout(() => setCopy('Copy'), 1800)
-            },
-            () => {
-              setCopy('Could not copy')
-              resetTimer.current = setTimeout(() => setCopy('Copy'), 2200)
-            },
-          )
-        }}
-      >
-        {copy}
-      </button>
-      <pre ref={block}>{children}</pre>
-    </div>
-  )
-}
 
 function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
   const [failed, setFailed] = useState(false)
