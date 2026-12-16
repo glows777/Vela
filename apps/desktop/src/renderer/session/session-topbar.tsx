@@ -88,6 +88,15 @@ export function SessionTopbar({
   const renameForm = (
     <form
       className={styles.renameForm}
+      data-inline-rename="true"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.key === 'Process') return
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          onCancelRename()
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault()
         onCommitRename()
@@ -97,19 +106,10 @@ export function SessionTopbar({
         ref={renameInputRef}
         type="text"
         aria-label="Session name"
-        data-inline-rename="true"
         data-update-blocked="true"
         className={styles.renameInput}
         value={draftName}
         onChange={(event) => onDraftNameChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.key === 'Process') return
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            onCancelRename()
-          }
-        }}
       />
       <Button type="submit" size="sm" variant="secondary">
         Save

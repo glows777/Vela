@@ -175,7 +175,7 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
 export function ToolCard({
   tool,
   sessionId,
-  active = false,
+  active,
 }: {
   tool: ToolData
   sessionId: string
@@ -193,7 +193,7 @@ export function ToolCard({
       return (
         <TodoCard
           items={todoItems}
-          active={active || tool.status === 'running'}
+          active={active ?? tool.status === 'running'}
         />
       )
     }

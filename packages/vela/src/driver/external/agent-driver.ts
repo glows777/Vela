@@ -666,9 +666,23 @@ export function createExternalAgentDriver(
         return use(
           id,
           undefined,
-          async (peer) => {
-            await peer.set('model', ref)
-            updateSessionColumn(engine.db, id, 'model', ref)
+          async (peer, entry) => {
+            if (peer.setModel) {
+              const effort = await peer.setModel(ref)
+              entry.lifetime.signal.throwIfAborted()
+              engine.db.transaction(() => {
+                updateSessionColumn(engine.db, id, 'model', ref)
+                updateSessionColumn(
+                  engine.db,
+                  id,
+                  'thinking_level',
+                  effort ?? null,
+                )
+              })
+            } else {
+              await peer.set('model', ref)
+              updateSessionColumn(engine.db, id, 'model', ref)
+            }
             return { id: ref, ref, provider: name }
           },
           { skipModel: true },

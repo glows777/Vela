@@ -4,9 +4,11 @@
 
 ### Fixed
 
+- Switching models in an existing Codex session keeps a compatible thinking level or selects one the new model supports. [#936](https://github.com/glows777/Vela/issues/936)
 - Reopening a project from the sidebar (or returning from Settings) keeps each project's Threads drawer open/closed choice instead of resetting it to the thread-count default; a 0-thread project still starts collapsed without affecting other projects. [#934](https://github.com/glows777/Vela/issues/934)
 - Pressing `Escape` while renaming a Thread inline in the expanded sheet now cancels only the rename and keeps the sheet open; `Escape` during IME composition in that input also leaves the sheet open, while `Escape` outside rename still closes the sheet and the standalone Rename session dialog still closes on `Escape`. [#926](https://github.com/glows777/Vela/issues/926)
 - Desktop motion now plays as designed: CSS Modules animations reference the global `@keyframes` in `motion.css` (palette and popover entrances, sent-message fade-in, running status dot pulse, tool and reasoning reveals, thinking shimmer, send-button pop, settings fade, and the slow-history busy spinner), the status dot pulse animates only `transform`/`opacity`, and a build-output regression test ensures every `animation` / `animation-name` in the built renderer CSS resolves to a defined `@keyframes`. [#930](https://github.com/glows777/Vela/issues/930)
+- The latest task list card in a running conversation now keeps its in-progress item pulsing across committed messages, local sessions, and Lark group timelines, while earlier cards, waiting sessions, and historical turns stay static. [#927](https://github.com/glows777/Vela/issues/927)
 
 ## [0.13.3] - 2026-12-16
 

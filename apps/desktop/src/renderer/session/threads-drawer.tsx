@@ -11,7 +11,6 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
-  useEffectEvent,
   useId,
   useRef,
   useState,
@@ -82,7 +81,6 @@ export function ThreadsDrawer({
   onToggleArchive,
   onOpenFullView,
   onClose,
-  onRestore,
   onUpdateKey,
   onNewSession,
   onOpenPalette,
@@ -103,7 +101,6 @@ export function ThreadsDrawer({
   onToggleArchive?: (sessionId: string, archived: boolean) => void
   onOpenFullView: (sessionId: string) => void
   onClose: () => void
-  onRestore: () => void
   onUpdateKey?: () => void
   onNewSession?: () => void
   onOpenPalette?: () => void
@@ -130,26 +127,6 @@ export function ThreadsDrawer({
   )
   const [dragging, setDragging] = useState(false)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
-  const initializedProjectRef = useRef<string | undefined>(undefined)
-  const restoreOnWideRef = useRef(false)
-
-  useEffect(() => {
-    if (open) restoreOnWideRef.current = false
-  }, [open])
-
-  useEffect(() => {
-    if (initializedProjectRef.current === project.id) return
-    initializedProjectRef.current = project.id
-    restoreOnWideRef.current = false
-    if (
-      window.innerWidth <= RAIL_OVERLAY_BREAKPOINT &&
-      open &&
-      !activeThreadId
-    ) {
-      restoreOnWideRef.current = true
-      onClose()
-    }
-  }, [project.id, open, activeThreadId, onClose])
 
   useEffect(() => {
     if (!open) return
@@ -181,28 +158,8 @@ export function ThreadsDrawer({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, activeThread, onBackToList, onClose])
 
-  const handleResize = useEffectEvent(() => {
-    const nextWidth = window.innerWidth
-    if (
-      viewportWidth > RAIL_OVERLAY_BREAKPOINT &&
-      nextWidth <= RAIL_OVERLAY_BREAKPOINT &&
-      open
-    ) {
-      restoreOnWideRef.current = true
-      onClose()
-    } else if (
-      viewportWidth <= RAIL_OVERLAY_BREAKPOINT &&
-      nextWidth > RAIL_OVERLAY_BREAKPOINT &&
-      restoreOnWideRef.current
-    ) {
-      restoreOnWideRef.current = false
-      onRestore()
-    }
-    setViewportWidth(nextWidth)
-  })
-
   useEffect(() => {
-    const onResize = () => handleResize()
+    const onResize = () => setViewportWidth(window.innerWidth)
     window.addEventListener('resize', onResize)
     return () => {
       window.removeEventListener('resize', onResize)

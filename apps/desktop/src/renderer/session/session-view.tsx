@@ -24,6 +24,7 @@ import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { latestActiveTodoToolId } from '../components/todo-model.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
   isSessionRunning,
@@ -318,6 +319,10 @@ export function SessionView({
     [sessionMessages, hidden, sessionId, task, failedReply],
   )
   const stream = live.stream
+  const activeTodoToolId = useMemo(
+    () => latestActiveTodoToolId(messages, stream?.tools, session.state),
+    [messages, stream?.tools, session.state],
+  )
   const activeRunId = stream?.runId
   const earlier = !lark && live.earlier
   const waitingReason =
@@ -545,6 +550,7 @@ export function SessionView({
               key={message.id}
               message={message}
               group={lark}
+              activeTodoToolId={activeTodoToolId}
               actionsForPart={branching.row}
               retryPrompt={retryPrompts?.get(message.id)}
               onRetry={canRetryMessages ? retryPrompt : undefined}
@@ -561,6 +567,7 @@ export function SessionView({
           stream={stream}
           sessionId={session.sessionId}
           group={lark}
+          activeTodoToolId={activeTodoToolId}
         />
         {activeApproval ? (
           <ApprovalCard

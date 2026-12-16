@@ -1,5 +1,12 @@
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
-import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from 'react'
 import { styles } from './session-view-styles.ts'
 
 const HIGHLIGHT_ALL = 'vela-find'
@@ -8,32 +15,50 @@ const MAX_MATCHES = 2000
 
 type TextMatchSpan = { start: number; end: number }
 
+function foldForFind(text: string): {
+  folded: string
+  starts: number[]
+  ends: number[]
+} {
+  let folded = ''
+  const starts: number[] = []
+  const ends: number[] = []
+  let sourceOffset = 0
+  let prevPlainI = false
+  for (const codePoint of text) {
+    const nextOffset = sourceOffset + codePoint.length
+    if (prevPlainI && codePoint === '\u0307') {
+      ends[ends.length - 1] = nextOffset
+      prevPlainI = false
+      sourceOffset = nextOffset
+      continue
+    }
+    prevPlainI = codePoint === 'i' || codePoint === 'I'
+    // İ (U+0130) lowercases to i + U+0307 in JS; fold it to plain i so lowercase queries match it.
+    const piece = codePoint === '\u0130' ? 'i' : codePoint.toLowerCase()
+    for (let i = 0; i < piece.length; i++) {
+      starts.push(sourceOffset)
+      ends.push(nextOffset)
+    }
+    folded += piece
+    sourceOffset = nextOffset
+  }
+  return { folded, starts, ends }
+}
+
 /**
  * Returns every non-overlapping case-insensitive match of `needle` inside `haystack`
  * as original UTF-16 spans. Case folding can change string length (for example İ
- * U+0130 folds to i + U+0307), so folded match indices map back to the source
- * code point boundaries.
+ * U+0130 and i/I + U+0307 fold to plain i), so folded match indices map back to the
+ * source code point boundaries.
  */
 export function findTextMatches(
   haystack: string,
   needle: string,
 ): TextMatchSpan[] {
   if (!needle) return []
-  const lower = haystack.toLowerCase()
-  const target = needle.toLowerCase()
-  const starts: number[] = []
-  const ends: number[] = []
-  let foldedOffset = 0
-  let sourceOffset = 0
-  for (const codePoint of haystack) {
-    const folded = codePoint.toLowerCase()
-    for (let i = 0; i < folded.length; i++) {
-      starts[foldedOffset + i] = sourceOffset
-      ends[foldedOffset + i] = sourceOffset + codePoint.length
-    }
-    foldedOffset += folded.length
-    sourceOffset += codePoint.length
-  }
+  const { folded: lower, starts, ends } = foldForFind(haystack)
+  const target = foldForFind(needle).folded
   const spans: TextMatchSpan[] = []
   let from = 0
   while (from <= lower.length - target.length) {
@@ -228,6 +253,37 @@ export function SessionFindBar({
     applyActive(ranges, next, ranges.length > 0 && termChanged)
   }, [applyActive, containerRef, contentVersion, term])
 
+  const handleDocumentEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) {
+      return
+    }
+    if (document.querySelector('[popover]:popover-open')) return
+    const root = containerRef.current
+    const hostDialog = root?.closest('[role="dialog"]')
+    const openDialogs = document.querySelectorAll(
+      '[role="dialog"][data-state="open"]',
+    )
+    const topDialog = openDialogs.item(openDialogs.length - 1)
+    if (topDialog && topDialog !== hostDialog) return
+    const target = event.target instanceof Element ? event.target : null
+    const activeSession = target?.closest('[data-session-view]')
+    if (
+      activeSession &&
+      activeSession !== root &&
+      activeSession.querySelector('search[aria-label="Find in session"]')
+    ) {
+      return
+    }
+    event.preventDefault()
+    onClose()
+  })
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => handleDocumentEscape(event)
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   useEffect(() => {
     const root = containerRef.current
     return () => {
@@ -259,6 +315,20 @@ export function SessionFindBar({
     <search
       className={styles.findBar}
       aria-label="Find in session"
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.key === 'Process'
+        ) {
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          onClose()
+        }
+      }}
       style={
         hasEarlier
           ? { flexWrap: 'wrap', rowGap: 2, paddingBottom: 6 }
@@ -278,12 +348,6 @@ export function SessionFindBar({
         }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.key === 'Process') return
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            onClose()
-            return
-          }
           if (event.key === 'Enter') {
             event.preventDefault()
             step(event.shiftKey ? -1 : 1)

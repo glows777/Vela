@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
@@ -124,3 +124,97 @@ test('General writes both slots, keeps unrelated project config, and applies Mai
     await rt.dispose()
   }
 })
+
+test.each(['warm', 'cold'] as const)(
+  'Codex model switch persists a compatible effort on a %s session (#936)',
+  async (temperature) => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-desktop-codex-effort-'))
+    const log = join(dir, 'requests.jsonl')
+    const fixture = join(
+      import.meta.dir,
+      '../../../test/fixtures/driver-turns.mjs',
+    )
+    writeFileSync(
+      join(dir, 'config.json'),
+      JSON.stringify({
+        drivers: {
+          codex: { command: process.execPath, args: [fixture, 'codex', log] },
+        },
+      }),
+    )
+    const open = () =>
+      createRuntime({
+        agentDir: dir,
+        hostEnv: { HOME: dir, TEST_CODEX_MODEL_MATRIX: 'disjoint' },
+      })
+    let rt = open()
+    const updates = () =>
+      readFileSync(log, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+        .filter((row) => row.req?.method === 'thread/settings/update')
+        .map((row) => row.req.params)
+    try {
+      const project = await rt.projects.create({
+        name: 'Codex effort',
+        cwd: dir,
+        defaultDriver: 'codex',
+      })
+      const id = project.hubSessionId!
+      await rt.sessions.setModel(id, 'a')
+      await rt.sessions.setThinkingLevel(id, 'xhigh')
+      await rt.prompt(id, { text: 'Start with the saved XHigh effort' })
+      await rt.waitForIdle(id)
+      const original = (await rt.sessions.get(id))!
+      expect(original).toMatchObject({ model: 'a', thinkingLevel: 'xhigh' })
+      expect(original.externalSessionId).toBeTruthy()
+      if (temperature === 'cold') {
+        await rt.dispose()
+        rt = open()
+      }
+
+      const selected = await applySessionEngine(
+        rt,
+        id,
+        { driver: 'codex', model: 'b' },
+        false,
+      )
+      expect(selected.record).toMatchObject({
+        model: 'b',
+        thinkingLevel: 'high',
+      })
+      expect(await rt.sessions.get(id)).toMatchObject({
+        model: 'b',
+        thinkingLevel: 'high',
+        externalSessionId: original.externalSessionId,
+      })
+      expect(updates().filter((params) => params.model === 'b')).toEqual([
+        { threadId: original.externalSessionId, model: 'b', effort: 'high' },
+      ])
+
+      // A different supported level chosen in the picker must also reach the session.
+      await rt.sessions.setModel(id, 'a')
+      expect((await rt.sessions.get(id))?.thinkingLevel).toBe('xhigh')
+      const applied = await applySessionEngine(
+        rt,
+        id,
+        { driver: 'codex', model: 'b', thinkingLevel: 'medium' },
+        false,
+      )
+      expect(applied.record).toMatchObject({
+        model: 'b',
+        thinkingLevel: 'medium',
+      })
+      expect(await rt.sessions.get(id)).toMatchObject({
+        model: 'b',
+        thinkingLevel: 'medium',
+        externalSessionId: original.externalSessionId,
+      })
+    } finally {
+      await rt.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)

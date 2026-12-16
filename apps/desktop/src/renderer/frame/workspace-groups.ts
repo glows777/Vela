@@ -2,7 +2,10 @@ import {
   type Dispatch,
   type SetStateAction,
   useCallback,
+  useEffect,
+  useEffectEvent,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import type {
@@ -19,6 +22,7 @@ import {
   visibleSession,
 } from '../format.ts'
 import type { Panel } from '../panel.ts'
+import { RAIL_OVERLAY_BREAKPOINT } from '../session/panel-width.ts'
 import type { Snapshot } from '../store-state.ts'
 
 export const QUICK_CHATS_HISTORY_KEY = '__quick__'
@@ -118,8 +122,10 @@ export function resolveProjectPanelOpen(
   panel: { open: boolean; sessionId?: string },
   choices: Readonly<Record<string, boolean>> | undefined,
   threadCount: number,
+  autoCollapsed = false,
 ): boolean {
   if (!projectId) return panel.open
+  if (autoCollapsed) return false
   if (choices && Object.hasOwn(choices, projectId))
     return Boolean(choices[projectId])
   return Boolean(panel.sessionId) || threadCount > 0
@@ -135,31 +141,104 @@ export function useProjectPanel(
   const [panelChoices, setPanelChoice] = useState<ProjectPanelChoices>(() =>
     initialProjectPanelChoices(resume),
   )
+  const [autoCollapsedProject, setAutoCollapsedProject] = useState<
+    string | null
+  >(null)
+  const prevWidthRef = useRef(
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  )
   const threadCounts = projectThreadCounts(snapshot, project)
-  const threadsOpen = resolveProjectPanelOpen(
-    project?.id,
+  const projectId = project?.id
+  const baseOpen = resolveProjectPanelOpen(
+    projectId,
     panel,
     panelChoices,
     threadCounts.total,
+  )
+  const autoCollapsed = Boolean(projectId && autoCollapsedProject === projectId)
+  const threadsOpen = resolveProjectPanelOpen(
+    projectId,
+    panel,
+    panelChoices,
+    threadCounts.total,
+    autoCollapsed,
   )
   const projectPanel = useMemo(
     () => ({ ...panel, open: threadsOpen }),
     [panel, threadsOpen],
   )
+
+  const syncProjectEntry = useEffectEvent((nextProjectId?: string) => {
+    const width = typeof window !== 'undefined' ? window.innerWidth : 1280
+    prevWidthRef.current = width
+    setAutoCollapsedProject(
+      nextProjectId &&
+        width <= RAIL_OVERLAY_BREAKPOINT &&
+        baseOpen &&
+        !panel.sessionId
+        ? nextProjectId
+        : null,
+    )
+  })
+
+  useEffect(() => {
+    syncProjectEntry(projectId)
+  }, [projectId])
+
+  useEffect(() => {
+    if (panel.sessionId) setAutoCollapsedProject(null)
+  }, [panel.sessionId])
+
+  const handleResize = useEffectEvent(() => {
+    const nextWidth = window.innerWidth
+    const prevWidth = prevWidthRef.current
+    prevWidthRef.current = nextWidth
+    if (
+      prevWidth > RAIL_OVERLAY_BREAKPOINT &&
+      nextWidth <= RAIL_OVERLAY_BREAKPOINT &&
+      projectId &&
+      baseOpen &&
+      !autoCollapsed
+    ) {
+      setAutoCollapsedProject(projectId)
+    } else if (
+      prevWidth <= RAIL_OVERLAY_BREAKPOINT &&
+      nextWidth > RAIL_OVERLAY_BREAKPOINT
+    ) {
+      setAutoCollapsedProject(null)
+    }
+  })
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    prevWidthRef.current = window.innerWidth
+    const onResize = () => handleResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
   const updateProjectPanel = useCallback(
     (next: Panel) => {
+      setAutoCollapsedProject(null)
       setPanel(next)
       if (project)
         setPanelChoice((choices) => ({ ...choices, [project.id]: next.open }))
     },
     [project, setPanel],
   )
+
+  const updatePanelChoice: Dispatch<SetStateAction<ProjectPanelChoices>> =
+    useCallback((next) => {
+      setAutoCollapsedProject(null)
+      setPanelChoice(next)
+    }, [])
+
   return {
     threadCounts,
     threadsOpen,
     projectPanel,
     updateProjectPanel,
-    setPanelChoice,
+    setPanelChoice: updatePanelChoice,
   }
 }
 

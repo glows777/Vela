@@ -110,6 +110,7 @@ export interface ExternalPeer {
     category: 'model' | 'thought_level' | 'mode',
     value: string,
   ): Promise<void>
+  setModel?(ref: string): Promise<string | undefined>
   forkMessages?(): Promise<string[]>
   branch?(
     entry?: string,

@@ -66,13 +66,10 @@ export function threadSettings(
     get effort() {
       return selectedEffort
     },
-    async set(category: 'model' | 'thought_level', value: string) {
+    async set(nextModel: string, nextEffort: string | undefined) {
       if (pending) throw Error('Codex settings update in progress')
-      const nextModel = category === 'model' ? value : model
-      const nextEffort = category === 'thought_level' ? value : selectedEffort
       const expected = nextEffort === 'off' ? 'none' : nextEffort
-      const changeEffort =
-        category === 'thought_level' && expected !== nativeEffort
+      const changeEffort = expected !== undefined && expected !== nativeEffort
       if (nextModel === model && !changeEffort) {
         // Codex acknowledges an unchanged effort without emitting thread/settings/updated.
         selectedEffort = nextEffort

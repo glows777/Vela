@@ -1353,6 +1353,7 @@ for (const scenario of [
   'stop-draft-and-queued',
   'slash-esc-and-ime',
   'lark-thread-menu',
+  'lark-group-todo-pulse',
   'error-card-copy-dismiss',
   'approval-age-cancel-refresh',
   'quick-waiting-and-unpin-error',
