@@ -1441,3 +1441,248 @@ test('terminal run_finished settles stale running committed tools without affect
   expect(noStream.messages[sessionId]?.[1]?.tools?.[0]?.status).toBe('error')
   expect(noStream.messages[sessionId]?.[2]?.tools?.[0]?.status).toBe('running')
 })
+
+test('replayed tool events preserve durationMs and never fabricate 0ms/1ms when durationMs is absent (#913)', () => {
+  const sessionId = 's-replay-dur'
+  const runId = 'r-replay-dur'
+  let state: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {
+      [sessionId]: [
+        {
+          id: 'm-committed',
+          sessionId,
+          runId,
+          role: 'assistant',
+          text: '',
+          createdAt: '2026-12-16T00:00:00.000Z',
+          tools: [
+            { id: 'c-committed', name: 'bash', status: 'pending' },
+            { id: 'c-live', name: 'bash', status: 'pending' },
+          ],
+        },
+      ],
+    },
+    finishedRuns: {},
+  }
+  const apply = (
+    event: Parameters<typeof applyStreamEvent>[0]['event'],
+    nowMs: number,
+  ) => {
+    state = applyStreamEvent({ ...state, channel: 'local', event, nowMs })
+  }
+  const durableBase = {
+    sessionId,
+    runId,
+    projectId: null,
+    timestamp: '2026-12-16T00:00:08.500Z',
+  }
+
+  apply({ type: 'run_started', sessionId, runId, reset: true }, 10_000)
+
+  // Replayed start + replayed finish without durationMs omits durationMs and ToolCard renders no ms/s.
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 't-missing',
+      toolName: 'commandExecution',
+      input: 'sleep 8',
+      replayed: true,
+    },
+    10_000,
+  )
+  apply(
+    mapStreamRuntimeEvent(
+      {
+        ...durableBase,
+        seq: 1,
+        type: 'tool_finished',
+        toolCallId: 't-missing',
+        toolName: 'commandExecution',
+        isError: false,
+      },
+      { replayed: true },
+    )!,
+    10_001,
+  )
+  const missingTool = state.streams[sessionId]!.tools.find(
+    (t) => t.id === 't-missing',
+  )!
+  expect(missingTool.status).toBe('done')
+  expect('durationMs' in missingTool).toBe(false)
+  const missingHtml = renderToStaticMarkup(
+    createElement(ToolCard, { tool: missingTool, sessionId }),
+  )
+  expect(missingHtml).not.toMatch(/\d+(ms|s)/)
+
+  // Replayed start + replayed finish with explicit durationMs preserves it (including 8.5s).
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 't-known',
+      toolName: 'commandExecution',
+      input: 'sleep 8',
+      replayed: true,
+    },
+    10_000,
+  )
+  apply(
+    mapStreamRuntimeEvent(
+      {
+        ...durableBase,
+        seq: 2,
+        type: 'tool_finished',
+        toolCallId: 't-known',
+        toolName: 'commandExecution',
+        isError: false,
+        durationMs: 8_500,
+      },
+      { replayed: true },
+    )!,
+    10_001,
+  )
+  const knownTool = state.streams[sessionId]!.tools.find(
+    (t) => t.id === 't-known',
+  )!
+  expect(knownTool.durationMs).toBe(8_500)
+  expect(
+    renderToStaticMarkup(
+      createElement(ToolCard, { tool: knownTool, sessionId }),
+    ),
+  ).toContain('8.5s')
+
+  // Live start followed by replayed finish lacking durationMs does not synthesize elapsed gap.
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 't-gap',
+      toolName: 'commandExecution',
+    },
+    10_000,
+  )
+  apply(
+    {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId: 't-gap',
+      toolName: 'commandExecution',
+      isError: false,
+      replayed: true,
+    },
+    30_000,
+  )
+  expect(
+    'durationMs' in
+      state.streams[sessionId]!.tools.find((t) => t.id === 't-gap')!,
+  ).toBe(false)
+
+  // Still-running tool at reattach finishing after replay_end keeps real durationMs, or omits if absent.
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 't-run-known',
+      toolName: 'commandExecution',
+      replayed: true,
+    },
+    10_000,
+  )
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 't-run-missing',
+      toolName: 'commandExecution',
+      replayed: true,
+    },
+    10_000,
+  )
+  apply({ type: 'replay_end', sessionId, runId }, 10_001)
+  apply(
+    {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId: 't-run-known',
+      toolName: 'commandExecution',
+      isError: false,
+      durationMs: 8_300,
+    },
+    15_000,
+  )
+  apply(
+    {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId: 't-run-missing',
+      toolName: 'commandExecution',
+      isError: false,
+    },
+    10_002,
+  )
+  expect(
+    state.streams[sessionId]?.tools.find((t) => t.id === 't-run-known')
+      ?.durationMs,
+  ).toBe(8_300)
+  expect(
+    'durationMs' in
+      state.streams[sessionId]!.tools.find((t) => t.id === 't-run-missing')!,
+  ).toBe(false)
+
+  // Committed Local tool: replayed tool_started does not seed startedAt; live tool_started still does.
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 'c-committed',
+      toolName: 'bash',
+      replayed: true,
+    },
+    10_000,
+  )
+  apply(
+    {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId: 'c-committed',
+      toolName: 'bash',
+      isError: false,
+    },
+    10_001,
+  )
+  expect('durationMs' in state.messages[sessionId]![0]!.tools![0]!).toBe(false)
+  apply(
+    {
+      type: 'tool_started',
+      sessionId,
+      runId,
+      toolCallId: 'c-live',
+      toolName: 'bash',
+    },
+    10_000,
+  )
+  apply(
+    {
+      type: 'tool_finished',
+      sessionId,
+      runId,
+      toolCallId: 'c-live',
+      toolName: 'bash',
+      isError: false,
+    },
+    10_450,
+  )
+  expect(state.messages[sessionId]?.[0]?.tools?.[1]?.durationMs).toBe(450)
+})
