@@ -15,7 +15,11 @@ import type { LarkTransport } from '../lark/transport.ts'
 import { createRuntime, type LocalVelaRuntime } from '../runtime-sdk.ts'
 import type { DocsPaths } from '../shared/docs-paths.ts'
 import { entryEnvironment, recordEnvironment } from '../shared/environment.ts'
-import { silentLogger, type VelaLogger } from '../shared/logger.ts'
+import {
+  errorMessage,
+  silentLogger,
+  type VelaLogger,
+} from '../shared/logger.ts'
 import type { ModelInput } from '../shared/provider-types.ts'
 import { registerBuiltinExtensionHostModules } from './extension-host.ts'
 import { prepareRegistration } from './installation-registry.ts'
@@ -46,6 +50,13 @@ import {
   createDaemonHandlers,
   stopDaemonJobs,
 } from './server-handlers.ts'
+import {
+  abortClientOps,
+  closeIpcServer,
+  DAEMON_SHUTDOWN_DEADLINE_MS,
+  stopQuietly,
+  withShutdownDeadline,
+} from './server-teardown.ts'
 import { resolveSettingsOwnerHooks } from './settings-discovery.ts'
 import { updateGate } from './update-gate.ts'
 import {
@@ -60,6 +71,8 @@ export { DaemonAlreadyRunningError }
 export interface StartDaemonServerOptions {
   /** @internal Supply a disposable sandbox registry for daemon integration tests. */
   environments?: import('../runtime/environments.ts').EnvironmentRegistry
+  /** @internal Override the shutdown and failed-startup cleanup deadline in ms. */
+  shutdownDeadlineMs?: number
   agentDir?: string
   socketPath?: string
   hostEnv?: Record<string, string | undefined>
@@ -258,8 +271,10 @@ export async function startDaemonServer(
     })
     return run
   }
-  const DAEMON_SHUTDOWN_DEADLINE_MS = 30_000
+  const shutdownDeadlineMs =
+    options.shutdownDeadlineMs ?? DAEMON_SHUTDOWN_DEADLINE_MS
   let nextPromptId = 1
+  let isClosing = false
   let closing: Promise<void> | undefined
   let didBindSocket = false
   let boundSocketIno: number | undefined
@@ -297,7 +312,7 @@ export async function startDaemonServer(
   let configWatcher: ReturnType<typeof startDaemonConfigWatcher> | undefined
 
   const onSigHup = () => {
-    if (closing) return
+    if (isClosing) return
     void gate.reload().catch((err) => {
       logger.warn(
         `[daemon] SIGHUP config reload failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -321,68 +336,23 @@ export async function startDaemonServer(
     })
   }
   const onSigInt = () => {
-    if (closing) forceExitOnSecondSignal('SIGINT')
+    if (isClosing) forceExitOnSecondSignal('SIGINT')
     handleSignalClose('SIGINT')
   }
   const onSigTerm = () => {
-    if (closing) forceExitOnSecondSignal('SIGTERM')
+    if (isClosing) forceExitOnSecondSignal('SIGTERM')
     handleSignalClose('SIGTERM')
   }
 
   const close = (reason = 'dispose'): Promise<void> => {
-    closing ??= (async () => {
+    if (closing) return closing
+    isClosing = true
+    closing = (async () => {
       configWatcher?.stop()
       unsubEvents()
       unsubDeltas()
       unsubChannels()
-      const serverClosed = new Promise<void>((resolve) => {
-        server.close(() => resolve())
-      }).catch(() => {})
-      const snapshotClients = [...clients]
-      for (const client of snapshotClients) {
-        client.disconnected = true
-        for (const active of client.activeLogins.values()) {
-          active.controller.abort(
-            new DOMException('Daemon closing', 'AbortError'),
-          )
-        }
-        for (const ctrl of client.activeLogouts.values()) {
-          ctrl.abort(new DOMException('Daemon closing', 'AbortError'))
-        }
-        for (const ctrl of client.activeDiscoveries.values()) {
-          ctrl.abort(new DOMException('Daemon closing', 'AbortError'))
-        }
-      }
-      await Promise.all(
-        snapshotClients.map(
-          (client) =>
-            new Promise<void>((resolve) => {
-              if (client.socket.destroyed || !client.socket.writable) {
-                client.socket.destroy()
-                resolve()
-                return
-              }
-              const timer = setTimeout(() => {
-                client.socket.destroy()
-                resolve()
-              }, 50)
-              client.socket.end(() => {
-                clearTimeout(timer)
-                client.socket.destroy()
-                resolve()
-              })
-            }),
-        ),
-      )
-      for (const leftover of clients) {
-        leftover.disconnected = true
-        leftover.socket.destroy()
-      }
-      clients.clear()
-      sessionOverrideOwners.clear()
-      await serverClosed
-      let shutdownTimer: ReturnType<typeof setTimeout> | undefined
-      let timedOut = false
+      await closeIpcServer(server, clients, sessionOverrideOwners)
       const stopServices = (async () => {
         try {
           await larkHost?.stop().catch(() => {})
@@ -404,30 +374,15 @@ export async function startDaemonServer(
         options.onClosed?.(reason)
         return
       }
-      try {
-        await Promise.race([
-          stopServices,
-          new Promise<never>((_resolve, reject) => {
-            shutdownTimer = setTimeout(() => {
-              timedOut = true
-              logger.warn(
-                `[daemon] Shutdown exceeded ${DAEMON_SHUTDOWN_DEADLINE_MS}ms deadline while runtime disposal continues`,
-              )
-              reject(
-                new Error(
-                  `Timed out waiting for Vela daemon shutdown after ${DAEMON_SHUTDOWN_DEADLINE_MS}ms`,
-                ),
-              )
-            }, DAEMON_SHUTDOWN_DEADLINE_MS)
-            shutdownTimer.unref?.()
-          }),
-        ])
-      } finally {
-        clearTimeout(shutdownTimer)
-      }
-      if (!timedOut) {
-        options.onClosed?.(reason)
-      }
+      await withShutdownDeadline(stopServices, shutdownDeadlineMs, () => {
+        logger.warn(
+          `[daemon] Shutdown exceeded ${shutdownDeadlineMs}ms deadline while runtime disposal continues`,
+        )
+        return new Error(
+          `Timed out waiting for Vela daemon shutdown after ${shutdownDeadlineMs}ms`,
+        )
+      })
+      options.onClosed?.(reason)
     })()
     return closing
   }
@@ -454,7 +409,7 @@ export async function startDaemonServer(
     logger,
     larkHost,
     webhooksHost,
-    changing: () => Boolean(closing || sessionConfigureQueues.size),
+    changing: () => isClosing || sessionConfigureQueues.size > 0,
     close: () => close('update'),
   })
   const handlers = gate.wrap(
@@ -472,7 +427,7 @@ export async function startDaemonServer(
   )
 
   const server = createServer((socket) => {
-    if (closing) {
+    if (isClosing) {
       socket.destroy()
       return
     }
@@ -489,7 +444,8 @@ export async function startDaemonServer(
       preCancelledLogins: new Set(),
       preCancelledLogouts: new Set(),
       preCancelledDiscoveries: new Set(),
-      isDisconnected: () => client.disconnected || socket.destroyed,
+      isDisconnected: () =>
+        isClosing || client.disconnected || socket.destroyed,
     }
     clients.add(client)
 
@@ -591,66 +547,72 @@ export async function startDaemonServer(
     socket.on('close', () => {
       client.disconnected = true
       clients.delete(client)
-      for (const sid of [...client.configuredSessions]) {
-        void serializeSessionConfigure(sid, async () => {
-          if (sessionOverrideOwners.get(sid) === client) {
-            try {
-              await runtime.sessions.configure(sid, {})
-              if (sessionOverrideOwners.get(sid) === client) {
-                sessionOverrideOwners.delete(sid)
+      if (!isClosing) {
+        for (const sid of [...client.configuredSessions]) {
+          void serializeSessionConfigure(sid, async () => {
+            if (sessionOverrideOwners.get(sid) === client) {
+              try {
+                await runtime.sessions.configure(sid, {})
+                if (sessionOverrideOwners.get(sid) === client) {
+                  sessionOverrideOwners.delete(sid)
+                }
+              } catch (error) {
+                logger.warn(
+                  `[daemon] Failed clearing session override on disconnect for ${sid}: ${errorMessage(error)}`,
+                )
               }
-            } catch (error) {
-              logger.warn(
-                `[daemon] Failed clearing session override on disconnect for ${sid}: ${error instanceof Error ? error.message : String(error)}`,
-              )
             }
-          }
-        })
+          })
+        }
       }
       client.configuredSessions.clear()
-      for (const active of client.activeLogins.values()) {
-        active.controller.abort(
-          new DOMException('Client disconnected', 'AbortError'),
+      abortClientOps(client, 'Client disconnected', true)
+      if (!isClosing) {
+        void resolveSettingsOwnerHooks(runtime).then((hooks) =>
+          hooks?.clearOwner(client),
         )
-        for (const pending of [...active.prompts.values()]) {
-          pending.reject(new Error('Client disconnected'))
-        }
-        active.prompts.clear()
       }
-      client.activeLogins.clear()
-      for (const ctrl of client.activeLogouts.values()) {
-        ctrl.abort(new DOMException('Client disconnected', 'AbortError'))
-      }
-      client.activeLogouts.clear()
-      for (const ctrl of client.activeDiscoveries.values()) {
-        ctrl.abort(new DOMException('Client disconnected', 'AbortError'))
-      }
-      client.activeDiscoveries.clear()
-      void resolveSettingsOwnerHooks(runtime).then((hooks) =>
-        hooks?.clearOwner(client),
-      )
     })
   })
 
-  const cleanupFailedStartup = async () => {
-    unsubEvents()
-    unsubDeltas()
-    unsubChannels()
-    await larkHost?.stop().catch(() => {})
-    await webhooksHost?.stop().catch(() => {})
-    await runtime.dispose().catch(() => {})
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve())
-    }).catch(() => {})
-    const pidInfo = readOwnerRecord(paths.pidPath)
-    if (
-      didBindSocket &&
-      (!pidInfo?.instanceId || pidInfo.instanceId === instanceId)
-    ) {
-      removeStaleSocketFile(paths.socketPath)
-      rmSync(paths.pidPath, { force: true })
-    }
-    releaseOwner()
+  const cleanupFailedStartup = (): Promise<void> => {
+    if (closing) return closing
+    isClosing = true
+    closing = (async () => {
+      try {
+        unsubEvents()
+        unsubDeltas()
+        unsubChannels()
+        await withShutdownDeadline(
+          (async () => {
+            await stopQuietly(() =>
+              closeIpcServer(server, clients, sessionOverrideOwners),
+            )
+            await Promise.all([
+              stopQuietly(() => larkHost?.stop()),
+              stopQuietly(() => webhooksHost?.stop()),
+            ])
+            await stopQuietly(() => runtime.dispose())
+          })(),
+          shutdownDeadlineMs,
+          () => {
+            logger.warn(
+              `[daemon] Failed-startup cleanup exceeded ${shutdownDeadlineMs}ms deadline while teardown continues`,
+            )
+            return undefined
+          },
+        )
+      } finally {
+        try {
+          finalizeOwnership()
+        } catch (cleanupError) {
+          logger.warn(
+            `[daemon] Failed releasing daemon ownership after startup failure: ${errorMessage(cleanupError)}`,
+          )
+        }
+      }
+    })()
+    return closing
   }
 
   const tmpPidPath = `${paths.pidPath}.${process.pid}.tmp`
@@ -711,7 +673,7 @@ export async function startDaemonServer(
     renameSync(tmpPidPath, paths.pidPath)
   } catch (error) {
     rmSync(tmpPidPath, { force: true })
-    await cleanupFailedStartup()
+    await cleanupFailedStartup().catch(() => {})
     throw error
   }
 
@@ -735,26 +697,22 @@ export async function startDaemonServer(
         }),
       ])
     }
-    if (!closing) {
+    if (!isClosing) {
       await runtime.recover()
-      if (webhooksHost && !closing) {
+      if (webhooksHost && !isClosing) {
         await webhooksHost.sync(runtime.getWebhookConfig(), false)
       }
-      if (!closing) register(hello)
+      if (!isClosing) register(hello)
     }
   } catch (error) {
     clearTimeout(larkInitTimer)
-    if (closing) {
-      await closing
-      throw error
-    }
-    await cleanupFailedStartup()
+    await cleanupFailedStartup().catch(() => {})
     throw error
   } finally {
     clearTimeout(larkInitTimer)
   }
 
-  if (!closing) {
+  if (!isClosing) {
     configWatcher = startDaemonConfigWatcher(
       paths.agentDir,
       gate.reload,
