@@ -9,9 +9,12 @@ import {
 import { unusedSession } from '../src/renderer/format.ts'
 import { groupStandaloneSessions } from '../src/renderer/frame/workspace-groups.ts'
 import {
+  bulkCleanupSkipReason,
   dotCount,
+  formatBulkSummary,
   historyRows,
   localDay,
+  partitionBulkSelection,
   shiftDay,
   startMonth,
 } from '../src/renderer/history/model.ts'
@@ -198,4 +201,68 @@ test('dates use local days across year boundaries and count conversations once p
   expect(cli.rows.map((row) => row.session.sessionId)).toEqual(['b'])
   expect(cli.days.has(localDay(now))).toBe(false)
   expect(cli.count(date)).toBe(1)
+})
+
+test('bulk cleanup guards skip active, waiting, worktree, and non-standalone sessions and format summaries (#945)', () => {
+  const idle = session('idle', { state: 'done' })
+  const stopped = session('stopped', { state: 'stopped' })
+  const running = session('running', { state: 'running' })
+  const queued = session('queued', { state: 'queued' })
+  const waiting = session('waiting', { state: 'waiting' })
+  const worktree = session('worktree', { worktreeId: 'wt-1' })
+  const hub = session('hub', { isHub: true })
+  const thread = session('thread', { projectId: 'p1', chatKind: 'direct' })
+  const lark = session('lark', { channel: 'lark', chatId: 'oc_1' })
+
+  expect(bulkCleanupSkipReason(idle)).toBeUndefined()
+  expect(bulkCleanupSkipReason(stopped)).toBeUndefined()
+  expect(bulkCleanupSkipReason(running)).toContain('Active')
+  expect(bulkCleanupSkipReason(queued)).toContain('Active')
+  expect(bulkCleanupSkipReason(waiting)).toContain('waiting')
+  expect(bulkCleanupSkipReason(worktree)).toContain('Worktree')
+  expect(bulkCleanupSkipReason(hub)).toContain('standalone')
+  expect(bulkCleanupSkipReason(thread)).toContain('standalone')
+  expect(bulkCleanupSkipReason(lark)).toContain('standalone')
+
+  const map = new Map(
+    [idle, stopped, running, queued, waiting, worktree].map((s) => [
+      s.sessionId,
+      s,
+    ]),
+  )
+  const plan = partitionBulkSelection(
+    new Set(['idle', 'running', 'missing']),
+    map,
+    new Set(['running', 'queued', 'worktree']),
+  )
+  expect(plan.eligible.map((s) => s.sessionId)).toEqual(['idle'])
+  expect([...plan.skippedIds].sort()).toEqual(['queued', 'running', 'worktree'])
+
+  expect(
+    formatBulkSummary({
+      kind: 'archive',
+      succeeded: 10,
+      skipped: 4,
+      failed: 0,
+    }),
+  ).toBe('Archived 10 sessions. Skipped 4 active or worktree sessions.')
+  expect(
+    formatBulkSummary({
+      kind: 'delete',
+      succeeded: 1,
+      skipped: 1,
+      failed: 2,
+      firstError: 'Disk full.',
+    }),
+  ).toBe(
+    'Deleted 1 session. Skipped 1 active or worktree session. Failed to delete 2 sessions (Disk full).',
+  )
+  expect(
+    formatBulkSummary({
+      kind: 'archive',
+      succeeded: 0,
+      skipped: 0,
+      failed: 0,
+    }),
+  ).toBe('No sessions archived.')
 })

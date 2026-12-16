@@ -25,6 +25,7 @@ import {
   reportPageError,
   savePreferences,
   setErrorView,
+  setSessionArchived,
 } from '../store.ts'
 import type { Snapshot } from '../store-state.ts'
 import { showUndo } from '../ui/undo-bar.tsx'
@@ -43,6 +44,7 @@ import {
   type View,
 } from './view-history.ts'
 import {
+  canArchiveStandaloneSession,
   findPinnedHomeWorkspace,
   normalizeWorkspacePath,
   resolveStandaloneTargetCwd,
@@ -154,27 +156,105 @@ export function unpinSidebarWorkspace(params: {
     .catch((cause) => reportPageError(errorTarget, cause))
 }
 
-/** Deletes a session and leaves a history view or clears the active panel when it matches. */
-export function removeSidebarSession(params: {
+/** Returns true when a caller handled and surfaced the failure inline. */
+export type SessionActionErrorHandler = (cause: unknown) => boolean
+
+function leaveSessionView(
+  sessionId: string,
+  getActiveView: () => View,
+  navigate: (next: View) => void,
+  setPanel: Dispatch<SetStateAction<Panel>>,
+) {
+  const active = getActiveView()
+  if (active.name === 'history' && active.target.sessionId === sessionId) {
+    navigate({ name: 'home' })
+  }
+  setPanel((cur) => (cur.sessionId === sessionId ? { open: cur.open } : cur))
+}
+
+/** Deletes a session and leaves a history view or clears the active panel once confirmed. */
+async function removeSidebarSession(params: {
   sessionId: string
   getActiveView: () => View
   navigate: (next: View) => void
   setPanel: Dispatch<SetStateAction<Panel>>
-}) {
-  const { sessionId, getActiveView, navigate, setPanel } = params
+  onError?: SessionActionErrorHandler
+}): Promise<boolean> {
+  const { sessionId, getActiveView, navigate, setPanel, onError } = params
   const errorTarget = errorViewFor(getActiveView())
-  void deleteSession(sessionId)
-    .then((deleted) => {
-      if (!deleted) return
-      const active = getActiveView()
-      if (active.name === 'history' && active.target.sessionId === sessionId) {
-        navigate({ name: 'home' })
-      }
-      setPanel((cur) =>
-        cur.sessionId === sessionId ? { open: cur.open } : cur,
-      )
-    })
-    .catch((cause) => reportPageError(errorTarget, cause))
+  try {
+    const deleted = await deleteSession(
+      sessionId,
+      onError
+        ? (message) => {
+            if (message && !onError(message)) {
+              reportPageError(errorTarget, message)
+            }
+          }
+        : undefined,
+    )
+    if (!deleted) return false
+    leaveSessionView(sessionId, getActiveView, navigate, setPanel)
+    return true
+  } catch (cause) {
+    if (!onError?.(cause)) reportPageError(errorTarget, cause)
+    return false
+  }
+}
+
+/** Archives a standalone session, leaving its view only after RPC confirmation so rollbacks stay put. */
+async function archiveSidebarSession(params: {
+  session: Session
+  getActiveView: () => View
+  navigate: (next: View) => void
+  setPanel: Dispatch<SetStateAction<Panel>>
+  onError?: SessionActionErrorHandler
+}): Promise<boolean> {
+  const { session, getActiveView, navigate, setPanel, onError } = params
+  if (!canArchiveStandaloneSession(session)) return false
+  const errorTarget = errorViewFor(getActiveView())
+  try {
+    const updated = await setSessionArchived(session.sessionId, true)
+    if (updated?.archived !== true) return false
+    leaveSessionView(session.sessionId, getActiveView, navigate, setPanel)
+    return true
+  } catch (cause) {
+    if (!onError?.(cause)) reportPageError(errorTarget, cause)
+    return false
+  }
+}
+
+/** Stable delete and archive handlers bound to the frame's current view and panel. */
+export function useSidebarSessionActions(
+  view: View,
+  navigate: (next: View) => void,
+  setPanel: Dispatch<SetStateAction<Panel>>,
+) {
+  const currentView = useRef(view)
+  currentView.current = view
+  const removeSession = useCallback(
+    (sessionId: string, onError?: SessionActionErrorHandler) =>
+      removeSidebarSession({
+        sessionId,
+        getActiveView: () => currentView.current,
+        navigate,
+        setPanel,
+        onError,
+      }),
+    [navigate, setPanel],
+  )
+  const archiveSession = useCallback(
+    (session: Session, onError?: SessionActionErrorHandler) =>
+      archiveSidebarSession({
+        session,
+        getActiveView: () => currentView.current,
+        navigate,
+        setPanel,
+        onError,
+      }),
+    [navigate, setPanel],
+  )
+  return { removeSession, archiveSession }
 }
 
 const historyKey = 'vela.search.message'

@@ -38,6 +38,7 @@ import { styles } from './sidebar-styles.ts'
 import { loadCollapsedGroups, saveCollapsedGroups } from './ui-persistence.ts'
 import { Wordmark } from './wordmark.tsx'
 import {
+  canArchiveStandaloneSession,
   isQuickChatNavCurrent,
   normalizeWorkspacePath,
   QUICK_CHATS_HISTORY_KEY,
@@ -142,6 +143,7 @@ export function Sidebar({
   onNewQuickChat,
   onOpenQuickChatsGroup,
   onOpenStandaloneSession,
+  onArchiveSession,
   onDeleteSession,
   onOpenWorkspaceSettings,
   onAddWorkspace,
@@ -180,6 +182,7 @@ export function Sidebar({
   onNewQuickChat?: () => void
   onOpenQuickChatsGroup?: () => void
   onOpenStandaloneSession: (session: Session) => void
+  onArchiveSession?: (session: Session) => void
   onDeleteSession: (session: Session, trigger: HTMLButtonElement) => void
   onOpenWorkspaceSettings?: (cwd: string) => void
   onAddWorkspace: () => void
@@ -267,12 +270,16 @@ export function Sidebar({
       { id: 'open', label: 'Open session' },
       { id: 'rename', label: 'Rename…' },
       { id: 'copy-title', label: 'Copy title' },
+      ...(onArchiveSession && canArchiveStandaloneSession(session)
+        ? [{ id: 'archive', label: 'Archive session' }]
+        : []),
       { type: 'separator' },
       { id: 'delete', label: 'Delete session' },
     ])
     if (action === 'open') onOpenStandaloneSession(session)
     else if (action === 'rename') setRenamingSession(session)
     else if (action === 'copy-title') void vela.copyMessageCode(title)
+    else if (action === 'archive') onArchiveSession?.(session)
     else if (action === 'delete') onDeleteSession(session, trigger)
   }
 

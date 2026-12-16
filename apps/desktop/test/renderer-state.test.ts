@@ -1410,6 +1410,24 @@ test('Wave 2-3 renderer scaling: tail paging, scroll anchor, find hint, LRU, and
   await verifyRendererScaling(page, initialSettings, scratch)
 }, 40_000)
 
+for (const scenario of [
+  'single-archive',
+  'bulk-archive-and-guards',
+  'bulk-delete-and-edges',
+] as const) {
+  test(`standalone session archive and bulk cleanup (#945): ${scenario}`, async () => {
+    const { verifyStandaloneArchiveAndBulk } = await import(
+      './issue-945-archive-bulk-renderer.ts'
+    )
+    await verifyStandaloneArchiveAndBulk(
+      page,
+      initialSettings,
+      openRenderer,
+      scenario,
+    )
+  }, 25_000)
+}
+
 test('quiet PR badge stays readable and open find bar clears Show earlier messages at narrow widths (#952, #953)', async () => {
   const { verifyNarrowWidthPolish } = await import(
     './narrow-polish-renderer.ts'
