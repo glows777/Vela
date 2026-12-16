@@ -731,17 +731,51 @@ export async function verifyWave1Reading(
       })
       expect(headStyle).toEqual({ height: 52, borderBottomWidth: '0px' })
 
+      // Wait for the motion.aside slide-in (x: 16 -> 0) to finish before grabbing the 5px resizer.
+      await page.waitForFunction(() => {
+        const el = document.querySelector<HTMLElement>(
+          'aside[aria-label="Inspector"]',
+        )
+        return (
+          el !== null &&
+          Math.abs(el.getBoundingClientRect().right - innerWidth) <= 1
+        )
+      })
+      await inspector.evaluate((el) =>
+        Promise.all(
+          el
+            .getAnimations({ subtree: true })
+            .map((animation) => animation.finished),
+        ).catch(() => {}),
+      )
       const resizer = inspector.getByRole('separator', {
         name: 'Resize inspector panel',
       })
+      await resizer.hover()
       const resizerBox = (await resizer.boundingBox())!
-      await page.mouse.move(resizerBox.x + 2, resizerBox.y + 120)
+      const startX = resizerBox.x + resizerBox.width / 2
+      const startY = resizerBox.y + 120
+      await page.mouse.move(startX, startY)
       await page.mouse.down()
-      await page.mouse.move(resizerBox.x - 78, resizerBox.y + 120, { steps: 4 })
+      await page.mouse.move(startX - 80, startY, { steps: 6 })
       await page.mouse.up()
+      await page.waitForFunction(
+        () =>
+          (document
+            .querySelector<HTMLElement>('aside[aria-label="Inspector"]')
+            ?.getBoundingClientRect().width ?? 0) > 520,
+      )
       const resizedBox = (await inspector.boundingBox())!
       expect(resizedBox.width).toBeGreaterThan(520)
       await resizer.dblclick()
+      await page.waitForFunction(
+        () =>
+          Math.round(
+            document
+              .querySelector<HTMLElement>('aside[aria-label="Inspector"]')
+              ?.getBoundingClientRect().width ?? 0,
+          ) === 480,
+      )
       const resetBox = (await inspector.boundingBox())!
       expect(Math.round(resetBox.width)).toBe(480)
 
@@ -753,6 +787,12 @@ export async function verifyWave1Reading(
             ?.getBoundingClientRect().width ?? 999) <= 400,
       )
       await page.setViewportSize({ width: 800, height: 600 })
+      await page.waitForFunction(
+        () =>
+          (document
+            .querySelector<HTMLElement>('aside[aria-label="Inspector"]')
+            ?.getBoundingClientRect().width ?? 999) < 480,
+      )
       const narrowBox = (await inspector.boundingBox())!
       expect(narrowBox.width).toBeLessThan(480)
       expect(narrowBox.x).toBeGreaterThanOrEqual(0)
