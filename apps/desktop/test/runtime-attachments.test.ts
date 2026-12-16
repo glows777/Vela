@@ -1,12 +1,15 @@
-import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import { loadExternalImage } from '../src/main/external-images.ts'
 import {
+  clearApprovedAttachmentPaths,
   inspectPickedFilePaths,
   MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_TOTAL_ATTACHMENT_BYTES,
   pickAttachments,
   storeDesktopAttachments,
 } from '../src/main/runtime-attachments.ts'
@@ -15,6 +18,7 @@ import {
   DesktopClientIdTracker,
   submitDesktopMessage,
 } from '../src/main/runtime-bridge.ts'
+import { localFile } from '../src/renderer/components/draft-files.ts'
 import {
   attachmentMimeType,
   isImageMimeType,
@@ -22,6 +26,9 @@ import {
 import { bluePNG, redPNG } from './image-draft-renderer.ts'
 
 describe('runtime-attachments', () => {
+  afterEach(() => {
+    clearApprovedAttachmentPaths()
+  })
   test('explicit external image loads reject local addresses and non-HTTP sources', async () => {
     for (const address of [
       '127.0.0.1',
@@ -56,7 +63,7 @@ describe('runtime-attachments', () => {
     expect(isImageMimeType('application/pdf')).toBe(false)
   })
 
-  test('inspectPickedFilePaths reads metadata and rejects directories or oversized files', () => {
+  test('inspectPickedFilePaths reads metadata and rejects directories or oversized files', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'vela-desktop-attach-'))
     try {
       const txtPath = join(dir, 'notes.txt')
@@ -64,7 +71,7 @@ describe('runtime-attachments', () => {
       writeFileSync(txtPath, 'hello attachment', 'utf8')
       writeFileSync(pngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
 
-      const picked = inspectPickedFilePaths([txtPath, pngPath])
+      const picked = await inspectPickedFilePaths([txtPath, pngPath])
       expect(picked).toHaveLength(2)
       expect(picked[0]).toMatchObject({
         name: 'notes.txt',
@@ -79,7 +86,9 @@ describe('runtime-attachments', () => {
         path: pngPath,
       })
 
-      expect(() => inspectPickedFilePaths([dir])).toThrow('not a regular file')
+      await expect(inspectPickedFilePaths([dir])).rejects.toThrow(
+        'not a regular file',
+      )
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -201,6 +210,7 @@ describe('runtime-attachments', () => {
     try {
       const filePath = join(dir, 'data.json')
       writeFileSync(filePath, '{"ok":true}', 'utf8')
+      await pickAttachments([filePath])
 
       const result = await storeDesktopAttachments(fakeRuntime, {
         sessionId: 'sess-1',
@@ -269,6 +279,299 @@ describe('runtime-attachments', () => {
       expect(storedCalls.length).toBe(beforeCount)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('enforces count, total bytes, pre-decode base64 limits, and picker-origin registry (#941)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-attach-sec-'))
+    const stored: string[] = []
+    const runtime = {
+      blobs: {
+        storeInbound: async (input: { filename: string }) => {
+          stored.push(input.filename)
+          return { id: `b-${stored.length}`, filename: input.filename }
+        },
+      },
+    } as unknown as VelaRuntime
+    try {
+      // Unpicked path and missing unpicked path are both rejected with the same origin error.
+      const unpicked = join(dir, 'secret.txt')
+      writeFileSync(unpicked, 'secret')
+      for (const candidate of [unpicked, join(dir, 'missing.txt')]) {
+        await expect(
+          storeDesktopAttachments(runtime, {
+            sessionId: 's1',
+            projectId: null,
+            attachments: [
+              {
+                id: 'u1',
+                name: 'secret.txt',
+                size: 6,
+                isImage: false,
+                path: candidate,
+              },
+            ],
+          }),
+        ).rejects.toThrow('not selected through the file picker')
+      }
+
+      // Symlink swapped to an unpicked target after picking is rejected.
+      const allowed = join(dir, 'allowed.txt')
+      const link = join(dir, 'link.txt')
+      writeFileSync(allowed, 'ok')
+      symlinkSync(allowed, link)
+      await pickAttachments([link])
+      rmSync(link)
+      symlinkSync(unpicked, link)
+      await expect(
+        storeDesktopAttachments(runtime, {
+          sessionId: 's1',
+          projectId: null,
+          attachments: [
+            { id: 'l1', name: 'link.txt', size: 6, isImage: false, path: link },
+          ],
+        }),
+      ).rejects.toThrow('not selected through the file picker')
+
+      // More than MAX_ATTACHMENTS_PER_MESSAGE across attachments + legacyImages is rejected.
+      await expect(
+        storeDesktopAttachments(runtime, {
+          sessionId: 's1',
+          projectId: null,
+          attachments: Array.from(
+            { length: MAX_ATTACHMENTS_PER_MESSAGE },
+            (_, i) => ({
+              id: `a-${i}`,
+              name: `f-${i}.txt`,
+              size: 1,
+              isImage: false,
+              dataBase64: 'YQ==',
+            }),
+          ),
+          legacyImages: [{ data: 'YQ==', mimeType: 'image/png' }],
+        }),
+      ).rejects.toThrow(`${MAX_ATTACHMENTS_PER_MESSAGE}`)
+
+      // Oversized dataBase64 and legacyImages are rejected BEFORE Buffer.from runs.
+      const tooLong = 'A'.repeat(4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3) + 4)
+      const fromSpy = spyOn(Buffer, 'from')
+      try {
+        await expect(
+          storeDesktopAttachments(runtime, {
+            sessionId: 's1',
+            projectId: null,
+            attachments: [
+              {
+                id: 'big',
+                name: 'big.bin',
+                size: MAX_ATTACHMENT_BYTES + 3,
+                isImage: false,
+                dataBase64: tooLong,
+              },
+            ],
+          }),
+        ).rejects.toThrow('20 MiB')
+        await expect(
+          storeDesktopAttachments(runtime, {
+            sessionId: 's1',
+            projectId: null,
+            legacyImages: [{ data: tooLong, mimeType: 'image/png' }],
+          }),
+        ).rejects.toThrow('20 MiB')
+        expect(fromSpy).not.toHaveBeenCalled()
+      } finally {
+        fromSpy.mockRestore()
+      }
+
+      // Total bytes across attachments + legacyImages capped at MAX_TOTAL_ATTACHMENT_BYTES.
+      const chunk = Buffer.alloc(MAX_ATTACHMENT_BYTES).toString('base64')
+      await expect(
+        storeDesktopAttachments(runtime, {
+          sessionId: 's1',
+          projectId: null,
+          attachments: [
+            {
+              id: 'c1',
+              name: 'c1.bin',
+              size: MAX_ATTACHMENT_BYTES,
+              isImage: false,
+              dataBase64: chunk,
+            },
+            {
+              id: 'c2',
+              name: 'c2.bin',
+              size: MAX_ATTACHMENT_BYTES,
+              isImage: false,
+              dataBase64: chunk,
+            },
+          ],
+          legacyImages: [
+            {
+              data: Buffer.alloc(
+                MAX_TOTAL_ATTACHMENT_BYTES - 2 * MAX_ATTACHMENT_BYTES + 1,
+              ).toString('base64'),
+              mimeType: 'image/png',
+            },
+          ],
+        }),
+      ).rejects.toThrow('50 MiB')
+      expect(stored).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('submitDesktopMessage leaves zero orphan sessions and releases picker leases only on success (#941)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-attach-orphan-'))
+    const created: string[] = []
+    const deleted: string[] = []
+    let failStore = false
+    let failPrompt = false
+    const runtime = {
+      sessions: {
+        create: async () => {
+          const id = `new-${created.length + 1}`
+          created.push(id)
+          return {
+            id,
+            projectId: null,
+            kind: 'work',
+            driver: 'vela',
+            name: null,
+            state: 'idle',
+            updatedAt: new Date().toISOString(),
+          }
+        },
+        delete: async (id: string) => {
+          deleted.push(id)
+          return true
+        },
+        status: async () => ({ activeRunId: undefined }),
+      },
+      blobs: {
+        storeInbound: async (input: { filename: string }) => {
+          if (failStore) throw new Error('ENOSPC')
+          return { id: 'blob-1', filename: input.filename }
+        },
+      },
+      prompt: async () => {
+        if (failPrompt) throw new Error('prompt failed')
+        return { inserted: false, eventId: 'evt-1' }
+      },
+    } as unknown as VelaRuntime
+    try {
+      const unpicked = join(dir, 'unpicked.txt')
+      writeFileSync(unpicked, 'nope')
+      await expect(
+        submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+          method: 'submit',
+          channel: 'local',
+          message: {
+            text: 'hi',
+            attachments: [
+              {
+                id: 'a1',
+                name: 'unpicked.txt',
+                size: 4,
+                isImage: false,
+                path: unpicked,
+              },
+            ],
+          },
+        }),
+      ).rejects.toThrow('not selected through the file picker')
+      expect(created).toEqual([])
+      expect(deleted).toEqual([])
+
+      const note = join(dir, 'note.txt')
+      writeFileSync(note, 'hello')
+      const [picked] = await pickAttachments([note])
+
+      // Failure during storeInbound deletes the newly created standalone session and keeps the lease.
+      failStore = true
+      await expect(
+        submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+          method: 'submit',
+          channel: 'local',
+          message: { text: 'hi', attachments: [picked!] },
+        }),
+      ).rejects.toThrow('ENOSPC')
+      expect(created).toEqual(['new-1'])
+      expect(deleted).toEqual(['new-1'])
+
+      // Failure during prompt also keeps the lease so retrying works without re-picking.
+      failStore = false
+      failPrompt = true
+      await expect(
+        submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+          method: 'submit',
+          channel: 'local',
+          message: { text: 'hi', attachments: [picked!] },
+        }),
+      ).rejects.toThrow('prompt failed')
+
+      // Successful submit consumes the lease; reusing the same un-repicked attachment fails.
+      failPrompt = false
+      const res = await submitDesktopMessage(
+        runtime,
+        false,
+        new DesktopClientIdTracker(),
+        {
+          method: 'submit',
+          channel: 'local',
+          message: { text: 'hi', attachments: [picked!] },
+        },
+      )
+      expect(res.outcome).toBe('posted')
+      await expect(
+        submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+          method: 'submit',
+          channel: 'local',
+          message: { text: 'again', attachments: [picked!] },
+        }),
+      ).rejects.toThrow('not selected through the file picker')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('localFile reads dropped non-image files via FileReader and rejects >20 MiB upfront (#941)', async () => {
+    const huge = {
+      name: 'huge.bin',
+      type: 'application/octet-stream',
+      size: MAX_ATTACHMENT_BYTES + 1,
+    } as File
+    const hugeDraft = localFile(huge)
+    expect(hugeDraft.error).toContain('20 MiB')
+    expect(hugeDraft.read).toBeUndefined()
+
+    const OriginalFileReader = globalThis.FileReader
+    class MockFileReader {
+      result: string | null = null
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      readAsDataURL() {
+        this.result = 'data:text/plain;base64,bm90ZQ=='
+        this.onload?.()
+      }
+    }
+    globalThis.FileReader = MockFileReader as unknown as typeof FileReader
+    try {
+      const draft = localFile(
+        new File(['note'], 'notes.txt', { type: 'text/plain' }),
+      )
+      expect(draft.ready).toBeUndefined()
+      expect(draft.read).toBeDefined()
+      const [att] = await draft.read!()
+      expect(att).toMatchObject({
+        name: 'notes.txt',
+        isImage: false,
+        dataBase64: 'bm90ZQ==',
+      })
+      expect(att?.path).toBeUndefined()
+    } finally {
+      globalThis.FileReader = OriginalFileReader
     }
   })
 

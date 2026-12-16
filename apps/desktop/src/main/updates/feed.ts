@@ -8,12 +8,15 @@ const index = 'https://api.github.com/repos/glows777/Vela/releases'
 const versionPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/
 
+export type FeedFetcher = (url: string, init?: RequestInit) => Promise<Response>
+
 export type FeedRequest = {
   currentVersion: string
   highestVersion?: string
   platform: string
   arch: string
   signal?: AbortSignal
+  onEnvelope?: (envelope: unknown) => void
 }
 
 export type DesktopRelease = {
@@ -191,7 +194,7 @@ function requestChannel(request: FeedRequest) {
   return channel
 }
 
-export function createDesktopFeed(publicKey: string, fetcher: typeof fetch) {
+export function createDesktopFeed(publicKey: string, fetcher: FeedFetcher) {
   function verifyDesktopFeed(
     envelope: unknown,
     request: FeedRequest,
@@ -272,9 +275,11 @@ export function createDesktopFeed(publicKey: string, fetcher: typeof fetch) {
       throw new Error('Stale Desktop release index. Retry later.')
     if (version === request.currentVersion) return null
     const response = await get(download(version, 'desktop-update.json'))
-    const target = verifyDesktopFeed(await response.json(), request)
+    const envelope: unknown = await response.json()
+    const target = verifyDesktopFeed(envelope, request)
     if (target.version !== version)
       throw new Error('Desktop update does not match the selected tag')
+    request.onEnvelope?.(envelope)
     return target
   }
   return { checkDesktopFeed, verifyDesktopFeed }

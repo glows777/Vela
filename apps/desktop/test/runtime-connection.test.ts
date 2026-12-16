@@ -18,3 +18,14 @@ test('Desktop startup and reconnect keep a compatible daemon and recover its mes
     rmSync(agentDir, { recursive: true, force: true })
   }
 })
+
+test('Desktop reconnect ignores stale onDisconnect, backs off in background, and cancels on restart/dispose (#941)', async () => {
+  const fixture = join(
+    import.meta.dir,
+    'fixtures/runtime-connection-hardening.ts',
+  )
+  const result = await $`${process.execPath} ${fixture}`
+    .env({ PATH: process.env.PATH })
+    .json()
+  expect(result.ok).toBe(true)
+})

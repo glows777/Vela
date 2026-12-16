@@ -398,4 +398,24 @@ describe('notifications', () => {
       }),
     ).toBeUndefined()
   })
+
+  test('notification controller suppresses replayed run_finished and approval_requested events (#941)', async () => {
+    const fixture = new URL(
+      './fixtures/notifications-replay.ts',
+      import.meta.url,
+    ).pathname
+    const emitted = await Bun.$`${process.execPath} ${fixture}`.json()
+    expect(emitted).toEqual([
+      {
+        title: 'Verify replay',
+        body: 'Finished and ready to review.',
+        silent: false,
+      },
+      {
+        title: 'Waiting on you · Verify replay',
+        body: 'Approve deploy?',
+        silent: false,
+      },
+    ])
+  })
 })

@@ -6,6 +6,13 @@
 
 - Switched the Desktop sidebar from the flush recessed pane back to a solid floating rounded paper card (`240px` track with `8px` top/bottom/left canvas gutter, `232px` card, `13px` radius, four-sided `1px` `--vela-sidebar-edge` border, `--vela-sidebar-shadow` in Light/Dark, `#ebf3ee` / `#091e1d` / `#ffffff` fills, and `DEFAULT_SIDEBAR_WIDTH` synced to `240`), while keeping the solid `canvas[theme]` `BrowserWindow` background without macOS `vibrancy: 'sidebar'` and keeping `nativeTheme.themeSource` and `setBackgroundColor` synchronized on theme changes.
 
+### Fixed
+
+- Isolated poison-pill runtime events during catch-up with capped exponential backoff (`150 ms`–`5 s`) and a single dropped-event notice after repeated non-disconnect failures, while keeping transport disconnect errors retried without skipping and suppressing OS notifications for replayed sync events. [#941](https://github.com/glows777/Vela/issues/941)
+- Guarded daemon disconnect callbacks against stale replaced runtime instances, added persistent capped background reconnect retries (`3 s`–`30 s`) coordinated with manual restart/quit and `powerMonitor` resume, and allowed purely local actions (copy, external link, file/folder picker, database size, data-folder reveal, pinned/cached project folder open, and local-only preference saves) while disconnected. [#941](https://github.com/glows777/Vela/issues/941)
+- Backed up corrupt `desktop-preferences.json` files to collision-safe `.corrupt.<timestamp>` copies instead of overwriting them (failing `savePreferences` loudly if backup/read fails), tightened `revealPath` and `openFolderInApp` to exclude Quick-chat home/root defaults and reject `/` unconditionally, hardened attachments with async I/O, per-message count/size limits, pre-decode base64 bounds, native-picker path origin checks, inline `FileReader` reading for dropped non-image files, and orphan-session cleanup on failed submission. [#941](https://github.com/glows777/Vela/issues/941)
+- Exited macOS native fullscreen before hiding on `Cmd+W` (cancelling the pending hide when reopened mid-transition), and routed Desktop update feed checks and archive downloads through Electron `net.fetch` so system-configured proxies work while keeping Ed25519 and SHA-256 verification inside the detached updater worker. [#941](https://github.com/glows777/Vela/issues/941)
+
 ## [0.13.2] - 2026-12-16
 
 ### Added

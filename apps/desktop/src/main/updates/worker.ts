@@ -1,4 +1,6 @@
 import { once } from 'node:events'
+import { constants, open, rm, rmdir } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import { installationUpdateHooks } from '@glows777/vela/internal/daemon/installation'
 import {
   currentDesktopInstallation,
@@ -13,11 +15,46 @@ import {
 } from '@glows777/vela/internal/updates/coordinator'
 import type { WorkerProgress } from '../../shared/update.ts'
 import { desktopPlan, relaunch, waitForExit } from './activation.ts'
-import { checkDesktopFeed, verifyDesktopArtifact } from './feed.ts'
-import { download, stageDesktop } from './installer.ts'
+import {
+  checkDesktopFeed,
+  verifyDesktopArtifact,
+  verifyDesktopFeed,
+} from './feed.ts'
+import { copyStagedArtifact, download, stageDesktop } from './installer.ts'
+
+const MAX_STAGED_ENVELOPE_BYTES = 1024 * 1024
 
 function report(value: WorkerProgress) {
   if (process.connected) process.send?.(value)
+}
+
+async function readStagedEnvelope(filePath: string): Promise<unknown> {
+  const handle = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.uid !== process.getuid?.()) {
+      throw Error('Staged update metadata must be a user-owned regular file.')
+    }
+    if (info.size > MAX_STAGED_ENVELOPE_BYTES) {
+      throw Error('Staged update metadata exceeds the allowed size.')
+    }
+    return JSON.parse(await handle.readFile('utf8'))
+  } finally {
+    await handle.close()
+  }
+}
+
+async function cleanupStagedInputs(
+  envelopePath?: string,
+  archivePath?: string,
+): Promise<void> {
+  for (const filePath of [envelopePath, archivePath]) {
+    if (filePath) await rm(filePath, { force: true }).catch(() => {})
+  }
+  const stagedDir = archivePath ? dirname(archivePath) : undefined
+  if (stagedDir && basename(stagedDir).startsWith('.vela-update-stage-')) {
+    await rmdir(stagedDir).catch(() => {})
+  }
 }
 
 async function main() {
@@ -32,6 +69,18 @@ async function main() {
   )
     throw Error('Open Desktop to confirm the update.')
   delete process.env.VELA_UPDATE_TOKEN
+  const stagedEnvelope = process.env.VELA_UPDATE_STAGED_ENVELOPE
+  const stagedArchive = process.env.VELA_UPDATE_STAGED_ARCHIVE
+  delete process.env.VELA_UPDATE_STAGED_ENVELOPE
+  delete process.env.VELA_UPDATE_STAGED_ARCHIVE
+  if (
+    mode === '--apply' &&
+    Boolean(stagedEnvelope) !== Boolean(stagedArchive)
+  ) {
+    throw Error('Incomplete staged Desktop update. Check for updates again.')
+  }
+  const useStaged =
+    mode === '--apply' && Boolean(stagedEnvelope && stagedArchive)
   const abort = new AbortController()
   const parent = process.ppid
   const id = current.resources
@@ -52,46 +101,62 @@ async function main() {
       })
     }
   })
-  const target = await checkDesktopFeed({
-    currentVersion: current.version,
-    platform: process.platform,
-    arch: process.arch,
-    signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
-  })
-  if (mode === '--check') {
-    console.log(
-      JSON.stringify({
-        version: current.version,
-        target: target?.version,
-        notes: target?.notesUrl,
-      }),
+  let stage: Awaited<ReturnType<typeof stageDesktop>>
+  let target: NonNullable<Awaited<ReturnType<typeof checkDesktopFeed>>>
+  try {
+    const candidate = useStaged
+      ? verifyDesktopFeed(await readStagedEnvelope(stagedEnvelope!), {
+          currentVersion: current.version,
+          platform: process.platform,
+          arch: process.arch,
+        })
+      : await checkDesktopFeed({
+          currentVersion: current.version,
+          platform: process.platform,
+          arch: process.arch,
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
+        })
+    if (mode === '--check') {
+      console.log(
+        JSON.stringify({
+          version: current.version,
+          target: candidate?.version,
+          notes: candidate?.notesUrl,
+        }),
+      )
+      return
+    }
+    if (
+      mode !== '--apply' ||
+      !process.connected ||
+      !candidate ||
+      candidate.sha256 !== digest
+    ) {
+      throw Error(
+        'Release changed or confirmation was lost. Check for updates again.',
+      )
+    }
+    target = candidate
+    requireWritableDesktop(current)
+    // Extract and hash app.asar as a physical file. This flag stays in the
+    // detached worker, so the relaunched GUI can still load modules from ASAR.
+    process.noAsar = true
+    stage = await stageDesktop(
+      current,
+      target,
+      AbortSignal.any([abort.signal, AbortSignal.timeout(900000)]),
+      {
+        resolve: resolveDesktopInstallation,
+        download: useStaged
+          ? (asset, file, signal) =>
+              copyStagedArtifact(asset, stagedArchive!, file, signal)
+          : download,
+        verify: verifyDesktopArtifact,
+      },
     )
-    return
+  } finally {
+    if (useStaged) await cleanupStagedInputs(stagedEnvelope, stagedArchive)
   }
-  if (
-    mode !== '--apply' ||
-    !process.connected ||
-    !target ||
-    target.sha256 !== digest
-  ) {
-    throw Error(
-      'Release changed or confirmation was lost. Check for updates again.',
-    )
-  }
-  requireWritableDesktop(current)
-  // Extract and hash app.asar as a physical file. This flag stays in the
-  // detached worker, so the relaunched GUI can still load modules from ASAR.
-  process.noAsar = true
-  const stage = await stageDesktop(
-    current,
-    target,
-    AbortSignal.any([abort.signal, AbortSignal.timeout(900000)]),
-    {
-      resolve: resolveDesktopInstallation,
-      download,
-      verify: verifyDesktopArtifact,
-    },
-  )
   let completed = false
   const restart = async () => {
     const installed = resolveDesktopInstallation(current.executable)

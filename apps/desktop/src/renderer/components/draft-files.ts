@@ -3,7 +3,6 @@ import {
   isImageMimeType,
 } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
-import { vela } from '../vela.ts'
 
 export type DraftFile = {
   id: string
@@ -33,9 +32,7 @@ export function localFile(file: File): DraftFile {
     isImage: image,
     mimeType,
   }
-  // Keep the preview and submission identical even if the dropped image changes on disk.
-  const path = vela.getDroppedFilePath?.(file)
-  if (path && !image) return readyFile({ ...metadata, path })
+  // Read dropped and pasted files inline so submission never forwards unverified host paths.
   return {
     ...slot,
     read: () =>

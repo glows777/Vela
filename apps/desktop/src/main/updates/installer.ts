@@ -17,24 +17,22 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { DesktopInstallation } from '@glows777/vela/internal/shared/desktop-installation'
 import { extract, list } from 'tar'
-import type { DesktopTarget } from './feed.ts'
+import type { DesktopTarget, FeedFetcher } from './feed.ts'
 import { verifyMacUpdate } from './macos.ts'
 
-export async function download(
-  target: DesktopTarget,
+async function writeBoundedStream(
+  source: AsyncIterable<Uint8Array>,
+  expectedSize: number,
   file: string,
   signal: AbortSignal,
 ) {
-  const response = await fetch(target.url, { signal })
-  if (!response.ok || !response.body)
-    throw Error(`Download failed (HTTP ${response.status}). Retry the update.`)
   let size = 0
   await pipeline(
-    response.body,
-    async function* (source) {
-      for await (const chunk of source) {
+    source,
+    async function* (chunks) {
+      for await (const chunk of chunks) {
         size += chunk.length
-        if (size > target.size)
+        if (size > expectedSize)
           throw Error('Download exceeded its signed size.')
         yield chunk
       }
@@ -42,8 +40,50 @@ export async function download(
     createWriteStream(file, { flags: 'wx', mode: 0o600 }),
     { signal },
   )
-  if (size !== target.size)
+  if (size !== expectedSize)
     throw Error('Incomplete download. Retry the update.')
+}
+
+export async function download(
+  target: DesktopTarget,
+  file: string,
+  signal: AbortSignal,
+  fetcher: FeedFetcher = fetch,
+) {
+  const response = await fetcher(target.url, { signal })
+  if (!response.ok || !response.body)
+    throw Error(`Download failed (HTTP ${response.status}). Retry the update.`)
+  await writeBoundedStream(response.body, target.size, file, signal)
+}
+
+/** Copies a controller-staged archive into the worker's private staging file without following symlinks. */
+export async function copyStagedArtifact(
+  target: DesktopTarget,
+  sourcePath: string,
+  file: string,
+  signal: AbortSignal,
+) {
+  const handle = await open(
+    sourcePath,
+    constants.O_RDONLY | constants.O_NOFOLLOW,
+  )
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.uid !== process.getuid?.()) {
+      throw Error('Staged Desktop update must be a user-owned regular file.')
+    }
+    if (info.size > target.size) {
+      throw Error('Download exceeded its signed size.')
+    }
+    await writeBoundedStream(
+      handle.createReadStream({ autoClose: false }),
+      target.size,
+      file,
+      signal,
+    )
+  } finally {
+    await handle.close()
+  }
 }
 
 // A signed archive may still contain packaging mistakes. Inspect all effective

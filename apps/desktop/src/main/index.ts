@@ -68,6 +68,51 @@ const shutdown = createShutdownController({
   log: trace,
 })
 
+interface HideableWindow {
+  isDestroyed(): boolean
+  isFullScreen(): boolean
+  setFullScreen(flag: boolean): void
+  hide(): void
+  once(event: 'leave-full-screen', listener: () => void): unknown
+  off(event: 'leave-full-screen', listener: () => void): unknown
+}
+
+/** Exits macOS native fullscreen before hiding so Cmd+W never strands a black Space. */
+export function createFullscreenHideController(isMac: boolean) {
+  const pending = new WeakMap<HideableWindow, () => void>()
+
+  const cancel = (window: HideableWindow) => {
+    const onLeave = pending.get(window)
+    if (!onLeave) return
+    pending.delete(window)
+    if (!window.isDestroyed()) {
+      window.off('leave-full-screen', onLeave)
+    }
+  }
+
+  const hide = (window: HideableWindow) => {
+    if (window.isDestroyed() || pending.has(window)) return
+    if (!isMac || !window.isFullScreen()) {
+      window.hide()
+      return
+    }
+    const onLeave = () => {
+      if (pending.get(window) !== onLeave) return
+      pending.delete(window)
+      if (!window.isDestroyed()) window.hide()
+    }
+    pending.set(window, onLeave)
+    window.once('leave-full-screen', onLeave)
+    window.setFullScreen(false)
+  }
+
+  return { hide, cancel }
+}
+
+const windowHider = createFullscreenHideController(
+  process.platform === 'darwin',
+)
+
 const createWindow = (
   hostError = false,
   preferredTheme: ThemePreference = 'system',
@@ -135,10 +180,14 @@ const createWindow = (
       ) {
         return
       }
-      savePreferences(
-        { windowBounds: window.getBounds() },
-        hostController?.userDataDir,
-      )
+      try {
+        savePreferences(
+          { windowBounds: window.getBounds() },
+          hostController?.userDataDir,
+        )
+      } catch (error) {
+        console.error('Failed to save window bounds:', error)
+      }
     }, 300)
   }
   window.on('resize', scheduleBoundsSave)
@@ -150,12 +199,18 @@ const createWindow = (
       shutdown.phase !== 'allowed'
     ) {
       event.preventDefault()
-      window.hide()
+      windowHider.hide(window)
+      return
     }
+    windowHider.cancel(window)
   })
-  window.on('show', () => hostController?.notifyWindowVisibilityChanged())
+  window.on('show', () => {
+    windowHider.cancel(window)
+    hostController?.notifyWindowVisibilityChanged()
+  })
   window.on('hide', () => hostController?.notifyWindowVisibilityChanged())
   window.on('closed', () => {
+    windowHider.cancel(window)
     if (boundsSaveTimer) {
       clearTimeout(boundsSaveTimer)
       boundsSaveTimer = undefined
@@ -194,6 +249,7 @@ const showOrCreateMainWindow = (hostError: boolean): BrowserWindow => {
     (window) => !window.isDestroyed(),
   )
   if (existing) {
+    windowHider.cancel(existing)
     if (existing.isMinimized()) existing.restore()
     existing.show()
     existing.focus()
@@ -298,7 +354,7 @@ app.on('before-quit', (event) => {
   if (!primary || switching) return
   if (updates?.active) {
     event.preventDefault()
-    for (const window of BrowserWindow.getAllWindows()) window.hide()
+    for (const window of BrowserWindow.getAllWindows()) windowHider.hide(window)
     return
   }
   shutdown.handleBeforeQuit(event)

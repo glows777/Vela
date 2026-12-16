@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -123,47 +124,120 @@ export function normalizeWorkspacePreferences(
   return out
 }
 
-export function loadPreferences(userDataDir?: string): DesktopPreferences {
-  const filePath = resolvePreferencesPath(userDataDir)
-  if (!existsSync(filePath)) return { ...DEFAULT_PREFERENCES }
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
-      automaticUpdates?: unknown
-      notificationsMuted?: unknown
-      defaultDriver?: unknown
-      stopDaemonOnQuit?: unknown
-      theme?: unknown
-      chatTextSize?: unknown
-      sidebarCollapsed?: unknown
-      windowBounds?: unknown
-      pinnedWorkspaces?: unknown
-      workspacePreferences?: unknown
+function backupCorruptPreferences(filePath: string): string {
+  const base = `${filePath}.corrupt.${Date.now()}`
+  let candidate = base
+  let suffix = 1
+  while (true) {
+    try {
+      lstatSync(candidate)
+      candidate = `${base}.${suffix++}`
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') break
+      throw error
     }
-    const windowBounds = normalizeBounds(parsed?.windowBounds)
-    const pinnedWorkspaces = normalizePinnedWorkspaces(parsed?.pinnedWorkspaces)
-    const workspacePreferences = normalizeWorkspacePreferences(
-      parsed?.workspacePreferences,
-    )
-    const defaultDriver: EngineId | undefined =
-      isEngine(parsed?.defaultDriver) && parsed.defaultDriver !== 'vela'
-        ? parsed.defaultDriver
-        : undefined
+  }
+  renameSync(filePath, candidate)
+  return candidate
+}
+
+function readPreferences(filePath: string): {
+  prefs: DesktopPreferences
+  error?: Error
+} {
+  let raw: string
+  try {
+    raw = readFileSync(filePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { prefs: { ...DEFAULT_PREFERENCES } }
+    }
+    const detail = error instanceof Error ? error.message : String(error)
+    console.error(`Could not read desktop preferences at ${filePath}:`, error)
     return {
-      ...(parsed?.automaticUpdates === false
-        ? { automaticUpdates: false }
-        : {}),
-      ...(parsed?.notificationsMuted === true
+      prefs: { ...DEFAULT_PREFERENCES },
+      error: new Error(
+        `Could not read existing preferences at ${filePath}: ${detail}. Fix or move the file before saving so existing preferences are not overwritten.`,
+        { cause: error },
+      ),
+    }
+  }
+
+  let parsedUnknown: unknown
+  let corruptReason: string | undefined
+  try {
+    parsedUnknown = JSON.parse(raw)
+  } catch (error) {
+    corruptReason = error instanceof Error ? error.message : String(error)
+  }
+  if (
+    corruptReason === undefined &&
+    (parsedUnknown === null ||
+      typeof parsedUnknown !== 'object' ||
+      Array.isArray(parsedUnknown))
+  ) {
+    corruptReason = 'Expected a JSON object'
+  }
+  if (corruptReason !== undefined) {
+    try {
+      const backupPath = backupCorruptPreferences(filePath)
+      console.error(
+        `Corrupt desktop preferences at ${filePath} (${corruptReason}); backed up to ${backupPath}`,
+      )
+      return { prefs: { ...DEFAULT_PREFERENCES } }
+    } catch (backupError) {
+      const detail =
+        backupError instanceof Error ? backupError.message : String(backupError)
+      console.error(
+        `Corrupt desktop preferences at ${filePath} (${corruptReason}); backup failed:`,
+        backupError,
+      )
+      return {
+        prefs: { ...DEFAULT_PREFERENCES },
+        error: new Error(
+          `Preferences file ${filePath} is corrupt (${corruptReason}) and could not be backed up (${detail}). Move or fix it before saving so it is not overwritten.`,
+          { cause: backupError },
+        ),
+      }
+    }
+  }
+
+  const parsed = parsedUnknown as {
+    automaticUpdates?: unknown
+    notificationsMuted?: unknown
+    defaultDriver?: unknown
+    stopDaemonOnQuit?: unknown
+    theme?: unknown
+    chatTextSize?: unknown
+    sidebarCollapsed?: unknown
+    windowBounds?: unknown
+    pinnedWorkspaces?: unknown
+    workspacePreferences?: unknown
+  }
+  const windowBounds = normalizeBounds(parsed.windowBounds)
+  const pinnedWorkspaces = normalizePinnedWorkspaces(parsed.pinnedWorkspaces)
+  const workspacePreferences = normalizeWorkspacePreferences(
+    parsed.workspacePreferences,
+  )
+  const defaultDriver: EngineId | undefined =
+    isEngine(parsed.defaultDriver) && parsed.defaultDriver !== 'vela'
+      ? parsed.defaultDriver
+      : undefined
+  return {
+    prefs: {
+      ...(parsed.automaticUpdates === false ? { automaticUpdates: false } : {}),
+      ...(parsed.notificationsMuted === true
         ? { notificationsMuted: true }
         : {}),
       ...(defaultDriver ? { defaultDriver } : {}),
-      stopDaemonOnQuit: parsed?.stopDaemonOnQuit === true,
-      theme: isThemePreference(parsed?.theme)
+      stopDaemonOnQuit: parsed.stopDaemonOnQuit === true,
+      theme: isThemePreference(parsed.theme)
         ? parsed.theme
         : DEFAULT_PREFERENCES.theme,
-      chatTextSize: isChatTextSize(parsed?.chatTextSize)
+      chatTextSize: isChatTextSize(parsed.chatTextSize)
         ? parsed.chatTextSize
         : DEFAULT_PREFERENCES.chatTextSize,
-      ...(typeof parsed?.sidebarCollapsed === 'boolean'
+      ...(typeof parsed.sidebarCollapsed === 'boolean'
         ? { sidebarCollapsed: parsed.sidebarCollapsed }
         : {}),
       ...(windowBounds ? { windowBounds } : {}),
@@ -171,17 +245,21 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
       ...(Object.keys(workspacePreferences).length > 0
         ? { workspacePreferences }
         : {}),
-    }
-  } catch {
-    return { ...DEFAULT_PREFERENCES }
+    },
   }
+}
+
+export function loadPreferences(userDataDir?: string): DesktopPreferences {
+  return readPreferences(resolvePreferencesPath(userDataDir)).prefs
 }
 
 export function savePreferences(
   patch: Partial<DesktopPreferences>,
   userDataDir?: string,
 ): DesktopPreferences {
-  const current = loadPreferences(userDataDir)
+  const filePath = resolvePreferencesPath(userDataDir)
+  const { prefs: current, error } = readPreferences(filePath)
+  if (error) throw error
   const patchedBounds =
     patch.windowBounds !== undefined
       ? normalizeBounds(patch.windowBounds)
@@ -229,7 +307,6 @@ export function savePreferences(
       ? { workspacePreferences }
       : {}),
   }
-  const filePath = resolvePreferencesPath(userDataDir)
   mkdirSync(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`
   try {

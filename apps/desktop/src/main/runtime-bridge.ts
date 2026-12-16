@@ -21,7 +21,7 @@ import type { CheckoutPreview } from '../shared/worktree.ts'
 import { toLocalProject } from './local-project.ts'
 import { probeLocalProjectChecks } from './project-checks.ts'
 import { toPendingApproval } from './runtime-approvals.ts'
-import { storeDesktopAttachments } from './runtime-attachments.ts'
+import * as attachmentStore from './runtime-attachments.ts'
 import { mapLocalRuntimeEvent } from './runtime-events.ts'
 import {
   DesktopClientIdTracker,
@@ -471,15 +471,15 @@ export async function submitDesktopMessage(
       msg.attachments?.length || msg.images?.length,
     )
     const text = validateLocalText(msg.text, hasAttachments)
+    const prepared = await attachmentStore.prepareDesktopAttachments(
+      msg.attachments,
+      msg.images,
+    )
     let session: SessionRecord
+    let createdSession = false
     let resolvedProjectId: string | null = msg.projectId ?? null
     if (msg.sessionId) {
-      const checked = await requireLocalSession(
-        runtime,
-        msg.sessionId,
-        msg.projectId,
-      )
-      session = checked
+      session = await requireLocalSession(runtime, msg.sessionId, msg.projectId)
       resolvedProjectId = session.projectId ?? null
     } else if (resolvedProjectId) {
       const bindings = await runtime.bindings.list({ channel: 'lark' })
@@ -504,14 +504,17 @@ export async function submitDesktopMessage(
           projectId: project.id,
           includeArchived: false,
         })
+        const existing = existingSessions.find((s) => s.kind !== 'hub')
+        createdSession = !existing
         session =
-          existingSessions.find((s) => s.kind !== 'hub') ??
+          existing ??
           (await runtime.sessions.create({
             projectId: project.id,
             kind: 'work',
           }))
       }
     } else {
+      createdSession = true
       session = await runtime.sessions.create({
         projectId: null,
         kind: 'work',
@@ -525,11 +528,11 @@ export async function submitDesktopMessage(
       })
     }
 
-    const stored = await storeDesktopAttachments(runtime, {
+    const stored = await attachmentStore.storeDesktopAttachments(runtime, {
       sessionId: session.id,
       projectId: resolvedProjectId,
-      attachments: msg.attachments,
-      legacyImages: msg.images,
+      prepared,
+      cleanupSessionOnFailure: createdSession,
     })
 
     const native =
@@ -571,6 +574,7 @@ export async function submitDesktopMessage(
           cancelSteerTrack?.()
           throw error
         }
+        attachmentStore.releaseApprovedAttachmentPaths(prepared)
         return {
           outcome: 'posted' as const,
           sessionId: session.id,
@@ -595,6 +599,7 @@ export async function submitDesktopMessage(
       source: 'user',
       metadata: resolvedProjectId ? { projectId: resolvedProjectId } : {},
     })
+    attachmentStore.releaseApprovedAttachmentPaths(prepared)
     if (!native && msg.clientMessageId && res.inserted) {
       clientIdTracker.trackPrompt(res.eventId, msg.clientMessageId)
     }
@@ -615,31 +620,25 @@ export async function submitDesktopMessage(
   if (request.channel === 'lark' && 'chatId' in request.message) {
     if (!loadLark) throw new Error('Lark is not available in this app')
     const input: LarkSubmit = request.message
-    const stored = input.attachments?.length
-      ? await storeDesktopAttachments(runtime, {
-          sessionId: 'sessionId' in input ? input.sessionId : null,
-          projectId: null,
-          attachments: input.attachments,
-        })
-      : undefined
+    const prepared = await attachmentStore.prepareDesktopAttachments(
+      input.attachments,
+    )
+    const stored = await attachmentStore.storeDesktopAttachments(runtime, {
+      sessionId: 'sessionId' in input ? input.sessionId : null,
+      projectId: null,
+      prepared,
+    })
     const larkText =
       input.text.trim() ||
-      (stored && stored.promptAttachments.length > 0
+      (stored.promptAttachments.length > 0
         ? `[Attached: ${stored.promptAttachments.map((att) => att.name).join(', ')}]`
         : '')
-    return runtime.channels.submit('lark', {
+    const receipt = await runtime.channels.submit('lark', {
       chatId: input.chatId,
       text: larkText,
       author: larkAuthor,
-      ...(stored && stored.promptAttachments.length > 0
-        ? {
-            attachments: stored.promptAttachments.map((att) => ({
-              blobId: att.blobId,
-              name: att.name,
-              ...(att.mimeType ? { mimeType: att.mimeType } : {}),
-              ...(att.inlineOnly ? { inlineOnly: att.inlineOnly } : {}),
-            })),
-          }
+      ...(stored.promptAttachments.length > 0
+        ? { attachments: stored.promptAttachments }
         : {}),
       ...(input.clientMessageId
         ? { clientMessageId: input.clientMessageId }
@@ -648,6 +647,8 @@ export async function submitDesktopMessage(
         ? { newTopic: input.newTopic }
         : { sessionId: input.sessionId }),
     })
+    attachmentStore.releaseApprovedAttachmentPaths(prepared)
+    return receipt
   }
 
   throw new Error('Invalid channel message')

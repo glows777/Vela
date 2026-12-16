@@ -196,7 +196,20 @@ test('discovery retries a missing manifest, orders paginated Desktop tags numeri
   })
   await expect(checkDesktopFeed(mac)).rejects.toThrow('404')
   await expect(checkDesktopFeed(mac)).rejects.toThrow('selected tag')
-  expect((await checkDesktopFeed(mac))?.version).toBe('1.10.0')
+  let capturedEnvelope: unknown
+  expect(
+    (
+      await checkDesktopFeed({
+        ...mac,
+        onEnvelope: (envelope) => {
+          capturedEnvelope = envelope
+        },
+      })
+    )?.version,
+  ).toBe('1.10.0')
+  expect(capturedEnvelope).toMatchObject({
+    payload: expect.stringContaining('"1.10.0"'),
+  })
   expect(
     await checkDesktopFeed({ ...mac, currentVersion: '1.10.0' }),
   ).toBeNull()

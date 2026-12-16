@@ -7,7 +7,7 @@ import {
   stopDaemon,
   type VelaRuntime,
 } from '@glows777/vela'
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import type { Event, Request } from '../shared/bridge.ts'
 import {
   type DaemonWorkState,
@@ -107,6 +107,10 @@ export interface ManagedDaemonClient {
   confirmAndStopBeforeQuit(stopDaemonOnQuit: boolean): Promise<boolean>
 }
 
+const FOREGROUND_BURST_DELAYS_MS = [0, 300, 800, 1500] as const
+const BACKGROUND_RETRY_BASE_MS = 3_000
+const BACKGROUND_RETRY_MAX_MS = 30_000
+
 export async function createManagedDaemonClient(
   publish: (event: Event) => void,
   onClearCaches: () => void,
@@ -114,16 +118,90 @@ export async function createManagedDaemonClient(
   onDisconnected?: () => void,
 ): Promise<ManagedDaemonClient> {
   const daemonEntry = resolveDaemonEntry()
+  let current!: VelaRuntime
   let disconnected = false
   let disposed = false
   let stoppingForQuit = false
   let manualRestart = false
   let reconnecting: Promise<VelaRuntime> | undefined
   let restarting: Promise<VelaRuntime> | undefined
+  let backgroundTimer: ReturnType<typeof setTimeout> | undefined
+  let backgroundDelayMs = BACKGROUND_RETRY_BASE_MS
+  let burstTimer: ReturnType<typeof setTimeout> | undefined
+  let wakeBurst: (() => void) | undefined
   let unsubBinder: (() => void) | undefined
   let bindSubscriptions: ((rt: VelaRuntime) => () => void) | undefined
 
-  const connectOnce = async (): Promise<VelaRuntime> => {
+  const cancelBackgroundRetry = (resetDelay = false) => {
+    if (backgroundTimer !== undefined) {
+      clearTimeout(backgroundTimer)
+      backgroundTimer = undefined
+    }
+    if (resetDelay) backgroundDelayMs = BACKGROUND_RETRY_BASE_MS
+  }
+
+  const cancelBurstWait = () => {
+    if (burstTimer !== undefined) {
+      clearTimeout(burstTimer)
+      burstTimer = undefined
+    }
+    wakeBurst?.()
+  }
+
+  const waitBurstDelay = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (ms <= 0 || disposed || stoppingForQuit) {
+        resolve()
+        return
+      }
+      wakeBurst = () => {
+        wakeBurst = undefined
+        resolve()
+      }
+      burstTimer = setTimeout(() => {
+        burstTimer = undefined
+        wakeBurst = undefined
+        resolve()
+      }, ms)
+      burstTimer.unref?.()
+    })
+
+  const scheduleBackgroundRetry = () => {
+    if (
+      disposed ||
+      stoppingForQuit ||
+      manualRestart ||
+      restarting ||
+      reconnecting ||
+      !disconnected ||
+      backgroundTimer !== undefined
+    ) {
+      return
+    }
+    const delay = backgroundDelayMs
+    backgroundDelayMs = Math.min(BACKGROUND_RETRY_MAX_MS, backgroundDelayMs * 2)
+    backgroundTimer = setTimeout(() => {
+      backgroundTimer = undefined
+      if (
+        disposed ||
+        stoppingForQuit ||
+        manualRestart ||
+        restarting ||
+        !disconnected
+      ) {
+        return
+      }
+      void runReconnect({ background: true }).catch(() => {})
+    }, delay)
+    backgroundTimer.unref?.()
+  }
+
+  const connectOnce = async (): Promise<{
+    runtime: VelaRuntime
+    isDisconnected: () => boolean
+  }> => {
+    let instance: VelaRuntime | undefined
+    let earlyDisconnect = false
     const next = await connectRuntime({
       hostEnv: process.env,
       daemonCommand: {
@@ -132,6 +210,10 @@ export async function createManagedDaemonClient(
         env: buildDaemonEnv(),
       },
       onDisconnect: () => {
+        if (instance === undefined || instance !== current) {
+          earlyDisconnect = true
+          return
+        }
         if (disposed || disconnected) return
         disconnected = true
         if (stoppingForQuit) return
@@ -146,14 +228,29 @@ export async function createManagedDaemonClient(
             error: 'Background service disconnected. Reconnecting…',
           },
         })
-        void reconnect().catch(() => {})
+        cancelBackgroundRetry(true)
+        if (!restarting) void runReconnect().catch(() => {})
       },
     })
+    instance = next
+    if (earlyDisconnect) {
+      await next.dispose().catch(() => {})
+      throw new Error('Disconnected from Vela daemon')
+    }
     await next.ready()
-    return next
+    if (earlyDisconnect) {
+      await next.dispose().catch(() => {})
+      throw new Error('Disconnected from Vela daemon')
+    }
+    return { runtime: next, isDisconnected: () => earlyDisconnect }
   }
 
-  let current = await connectOnce()
+  const initial = await connectOnce()
+  if (initial.isDisconnected()) {
+    await initial.runtime.dispose().catch(() => {})
+    throw new Error('Disconnected from Vela daemon')
+  }
+  current = initial.runtime
   const resolvedAgentDir =
     current.agentDir ?? (await current.settings.get()).folder
 
@@ -165,48 +262,66 @@ export async function createManagedDaemonClient(
     }
   }
 
-  const reconnect = (options?: { force?: boolean }): Promise<VelaRuntime> => {
+  const runReconnect = (options?: {
+    force?: boolean
+    background?: boolean
+  }): Promise<VelaRuntime> => {
     if (disposed || stoppingForQuit) {
       return Promise.reject(new Error('Desktop host is disposed'))
     }
     if (!options?.force && !disconnected) return Promise.resolve(current)
+    cancelBackgroundRetry(false)
     reconnecting ??= (async () => {
-      const delays = [0, 300, 800, 1500]
+      const delays: readonly number[] = options?.background
+        ? [0]
+        : FOREGROUND_BURST_DELAYS_MS
       let lastError: unknown
       for (const delay of delays) {
         if (disposed || stoppingForQuit) {
           throw new Error('Desktop host is disposed')
         }
-        if (delay > 0) await new Promise((r) => setTimeout(r, delay))
+        if (delay > 0) await waitBurstDelay(delay)
         if (disposed || stoppingForQuit) {
           throw new Error('Desktop host is disposed')
         }
         try {
-          const next = await connectOnce()
-          if (disposed || stoppingForQuit) {
-            await next.dispose().catch(() => {})
-            throw new Error('Desktop host is disposed')
+          const connected = await connectOnce()
+          if (disposed || stoppingForQuit || connected.isDisconnected()) {
+            await connected.runtime.dispose().catch(() => {})
+            throw new Error(
+              disposed || stoppingForQuit
+                ? 'Desktop host is disposed'
+                : 'Disconnected from Vela daemon',
+            )
           }
+          const next = connected.runtime
           const prev = current
           current = next
           disconnected = false
+          cancelBackgroundRetry(true)
           onClearCaches()
           attach(next)
           await prev.dispose().catch(() => {})
-          publish({
-            type: 'channel',
-            channel: 'local',
-            value: { type: 'channel_status', connected: true, reset: true },
-          })
-          onReconnected?.(next)
+          if (current === next && !disconnected && !disposed) {
+            publish({
+              type: 'channel',
+              channel: 'local',
+              value: { type: 'channel_status', connected: true, reset: true },
+            })
+            onReconnected?.(next)
+          }
           return next
         } catch (error) {
           lastError = error
         }
       }
+      if (options?.force && !disconnected) {
+        disconnected = true
+        if (!stoppingForQuit) onDisconnected?.()
+      }
       const failure =
         lastError instanceof Error ? lastError : new Error(String(lastError))
-      if (!disposed && !stoppingForQuit) {
+      if (!disposed && !stoppingForQuit && !options?.background) {
         publish({
           type: 'channel',
           channel: 'local',
@@ -219,16 +334,38 @@ export async function createManagedDaemonClient(
       }
       throw failure
     })().finally(() => {
+      cancelBurstWait()
       reconnecting = undefined
+      if (disconnected) scheduleBackgroundRetry()
     })
     return reconnecting
   }
+
+  const reconnect = (options?: { force?: boolean }): Promise<VelaRuntime> =>
+    runReconnect(options)
+
+  const onResume = () => {
+    if (
+      disposed ||
+      stoppingForQuit ||
+      manualRestart ||
+      restarting ||
+      !disconnected ||
+      reconnecting
+    ) {
+      return
+    }
+    cancelBackgroundRetry(true)
+    void runReconnect().catch(() => {})
+  }
+  powerMonitor.on('resume', onResume)
 
   const restart = (): Promise<VelaRuntime> => {
     if (disposed || stoppingForQuit) {
       return Promise.reject(new Error('Desktop host is disposed'))
     }
     restarting ??= (async () => {
+      cancelBackgroundRetry(true)
       await reconnecting?.catch(() => {})
       if (disposed || stoppingForQuit) {
         throw new Error('Desktop host is disposed')
@@ -252,9 +389,10 @@ export async function createManagedDaemonClient(
         throw new Error('Desktop host is disposed')
       }
       disconnected = true
-      return reconnect({ force: true })
+      return runReconnect({ force: true })
     })().finally(() => {
       restarting = undefined
+      if (disconnected) scheduleBackgroundRetry()
     })
     return restarting
   }
@@ -262,6 +400,9 @@ export async function createManagedDaemonClient(
   const dispose = async () => {
     if (disposed) return
     disposed = true
+    powerMonitor.off('resume', onResume)
+    cancelBackgroundRetry(false)
+    cancelBurstWait()
     unsubBinder?.()
     unsubBinder = undefined
     await current.dispose().catch(() => {})
@@ -310,6 +451,8 @@ export async function createManagedDaemonClient(
       ask,
       stopDaemon: async () => {
         stoppingForQuit = true
+        cancelBackgroundRetry(false)
+        cancelBurstWait()
         await restarting?.catch(() => {})
         await reconnecting?.catch(() => {})
         try {
