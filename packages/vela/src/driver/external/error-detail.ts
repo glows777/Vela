@@ -2,6 +2,7 @@ import { stripVTControlCharacters } from 'node:util'
 import type { ZodError } from 'zod'
 
 const MAX_ERROR_DETAIL = 300
+const MAX_SCAN_LENGTH = 8192
 const MAX_ZOD_SUMMARY = 120
 const MAX_ZOD_ISSUES = 3
 const SAFE_SEGMENT = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/
@@ -26,7 +27,8 @@ export function sanitizeErrorDetail(
   maxLength = MAX_ERROR_DETAIL,
 ): string | undefined {
   if (typeof value !== 'string') return undefined
-  let text = value
+  const scanLimit = Math.max(MAX_SCAN_LENGTH, maxLength * 4)
+  let text = value.length > scanLimit ? value.slice(0, scanLimit) : value
   if (secrets) {
     for (const secret of secrets) {
       if (!secret) continue
