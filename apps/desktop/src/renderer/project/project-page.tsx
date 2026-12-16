@@ -17,6 +17,7 @@ import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
+import { latestActiveTodoToolId } from '../components/todo-model.ts'
 import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
@@ -581,6 +582,11 @@ export function ProjectPage({
     groupMessages,
   )
   const groupRunning = isSessionRunning(groupSession)
+  const groupActiveTodoToolId = latestActiveTodoToolId(
+    timeline.flatMap((item) => (item.kind === 'message' ? [item.message] : [])),
+    groupStream?.tools,
+    groupSession?.state,
+  )
   const groupApproval =
     groupSession?.state === 'waiting' && !groupRunning
       ? groupSession.pendingApproval
@@ -635,6 +641,7 @@ export function ProjectPage({
                       key={item.message.id}
                       message={item.message}
                       group
+                      activeTodoToolId={groupActiveTodoToolId}
                     />
                   ) : (
                     <SessionCard
@@ -658,6 +665,7 @@ export function ProjectPage({
                 stream={groupStream}
                 sessionId={project.sessionId}
                 group
+                activeTodoToolId={groupActiveTodoToolId}
               />
               {groupApproval ? (
                 <ApprovalCard
