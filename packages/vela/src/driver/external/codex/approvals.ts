@@ -14,6 +14,83 @@ const questions = z.array(
       .nullish(),
   }),
 )
+function readText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed || undefined
+}
+
+function readCommand(value: unknown): string | undefined {
+  const direct = readText(value)
+  if (direct) return direct
+  if (Array.isArray(value)) {
+    const parts = value
+      .map(readText)
+      .filter((part): part is string => Boolean(part))
+    return parts.length ? parts.join(' ') : undefined
+  }
+  return undefined
+}
+
+function formatDetail(value: unknown): string | undefined {
+  if (value == null) return undefined
+  if (typeof value === 'string') return readText(value)
+  return JSON.stringify(value)
+}
+
+function formatNetworkContext(value: unknown): string | undefined {
+  const text = readText(value)
+  if (text) return `Network: ${text}`
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    const host = readText(rec.host)
+    if (host) {
+      const protocol = readText(rec.protocol)
+      return `Network: ${protocol ? `${protocol}://` : ''}${host}`
+    }
+  }
+  const detail = formatDetail(value)
+  return detail ? `Network: ${detail}` : undefined
+}
+
+function formatPermissionQuestion(
+  method: string,
+  p: Record<string, unknown>,
+): string {
+  const command = readCommand(p.command)
+  const grantRoot = readText(p.grantRoot)
+  const serverName = readText(p.serverName)
+  const message = readText(p.message)
+  const reason = readText(p.reason)
+  let heading: string
+  let usedGrantRoot = false
+  if (method === 'item/commandExecution/requestApproval') {
+    heading = command
+      ? `Allow Codex to run ${command}?`
+      : 'Allow Codex to run a command?'
+  } else if (method === 'item/fileChange/requestApproval') {
+    usedGrantRoot = Boolean(grantRoot)
+    heading = grantRoot
+      ? `Allow Codex to edit files in ${grantRoot}?`
+      : 'Allow Codex to edit files?'
+  } else if (method === 'item/permissions/requestApproval') {
+    heading = 'Allow Codex additional permissions for this turn?'
+  } else {
+    heading = serverName
+      ? `Allow Codex to use ${serverName}?`
+      : 'Allow Codex to use an MCP tool?'
+  }
+  const details = [
+    message,
+    reason ? `Reason: ${reason}` : undefined,
+    !usedGrantRoot && grantRoot ? `Folder: ${grantRoot}` : undefined,
+    formatNetworkContext(p.networkApprovalContext),
+    formatDetail(p.additionalPermissions),
+    formatDetail(p.permissions),
+  ].filter((part): part is string => Boolean(part))
+  return [heading, ...details].join('\n')
+}
+
 export async function decide(
   { method, params: p }: Frame,
   ask: AskExternal,
@@ -69,20 +146,7 @@ export async function decide(
     method !== 'item/fileChange/requestApproval'
   )
     return
-  const question = [
-    method,
-    p.serverName,
-    p.message,
-    p.command,
-    p.reason,
-    p.grantRoot,
-    p.networkApprovalContext,
-    p.additionalPermissions,
-    p.permissions,
-  ]
-    .filter((v) => v != null)
-    .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
-    .join('\n')
+  const question = formatPermissionQuestion(method, p)
   const result = await ask(
     {
       kind: 'permission',

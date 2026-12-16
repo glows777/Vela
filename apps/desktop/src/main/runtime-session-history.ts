@@ -240,8 +240,10 @@ function applyToolEvent(state: ToolFinishState, event: RuntimeEvent): void {
   }
   switch (event.type) {
     case 'run_started':
-      state.activeRunId = event.runId
-      state.toolFinishes.clear()
+      if (state.activeRunId !== event.runId) {
+        state.activeRunId = event.runId
+        state.toolFinishes.clear()
+      }
       break
     case 'auto_retry_start':
       if (event.runId === state.activeRunId) state.toolFinishes.clear()
@@ -260,7 +262,10 @@ function applyToolEvent(state: ToolFinishState, event: RuntimeEvent): void {
       }
       break
     case 'run_finished':
-      if (event.runId === state.activeRunId) {
+      if (
+        event.runId === state.activeRunId &&
+        event.status !== 'waiting_human'
+      ) {
         state.activeRunId = undefined
         state.toolFinishes.clear()
       }
@@ -523,6 +528,37 @@ async function refreshSessionSummary(
     if (!newerEvent) break
   }
   return entry.summary
+}
+
+export async function resolveStreamHydrationTarget(
+  rt: VelaRuntime,
+  record: Pick<SessionRecord, 'id' | 'state'>,
+): Promise<{ runId: string; suspended: boolean } | undefined> {
+  const status = await rt.sessions.status(record.id).catch(() => undefined)
+  if (status?.activeRunId)
+    return { runId: status.activeRunId, suspended: false }
+  const state = status?.session.state ?? record.state
+  if (state === 'running') return { runId: '', suspended: false }
+  if (state !== 'waiting_human') return undefined
+  const waiting = (await rt.approvals.list(record.id).catch(() => []))[0]
+  if (waiting?.runId) return { runId: waiting.runId, suspended: true }
+  const latest = (
+    await rt.events
+      .list({
+        sessionId: record.id,
+        types: ['run_started', 'run_finished'],
+        order: 'desc',
+        limit: 1,
+      })
+      .catch(() => [])
+  )[0]
+  if (latest?.type === 'run_started') {
+    return { runId: latest.runId, suspended: false }
+  }
+  if (latest?.type === 'run_finished' && latest.status === 'waiting_human') {
+    return { runId: latest.runId, suspended: true }
+  }
+  return undefined
 }
 
 export async function fetchActiveToolFinishes(

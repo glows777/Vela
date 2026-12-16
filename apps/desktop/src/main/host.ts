@@ -76,6 +76,7 @@ import {
   evictSessionEventHistory,
   fetchActiveToolFinishes,
   observeSessionHistoryEvent,
+  resolveStreamHydrationTarget,
 } from './runtime-session-history.ts'
 import {
   isLarkChannelEnabled as isLarkEnabled,
@@ -223,14 +224,16 @@ export async function startHost(options?: {
     const all = await rt.sessions
       .list({ includeArchived: false })
       .catch(() => [])
-    const running = all.filter((record) => record.state === 'running')
+    const resumable = all.filter(
+      (record) =>
+        record.state === 'running' || record.state === 'waiting_human',
+    )
     await Promise.all(
-      running.map(async (record) => {
+      resumable.map(async (record) => {
         if (disposed || conn.runtime() !== rt) return
-        const status = await rt.sessions
-          .status(record.id)
-          .catch(() => undefined)
-        const runId = status?.activeRunId ?? ''
+        const target = await resolveStreamHydrationTarget(rt, record)
+        if (!target || disposed || conn.runtime() !== rt) return
+        const { runId, suspended } = target
         ownershipCache.invalidate(record.id)
         await dispatcher.hydrateSession(
           record.id,
@@ -240,6 +243,7 @@ export async function startHost(options?: {
           record.driver === 'codex' && runId
             ? () => fetchActiveToolFinishes(rt, record, runId)
             : undefined,
+          suspended ? { suspended: true } : undefined,
         )
       }),
     )

@@ -1362,6 +1362,7 @@ for (const scenario of [
   'lark-group-todo-pulse',
   'error-card-copy-dismiss',
   'approval-age-cancel-refresh',
+  'native-permission-and-pause',
   'quick-waiting-and-unpin-error',
   'escape-and-ime-guardrails',
 ] as const) {

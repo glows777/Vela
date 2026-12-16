@@ -119,6 +119,62 @@ test('toPendingApproval normalizes wait_for_input questions and extension tool a
   }
 
   expect(toPendingApproval(gatedWaitRecord).kind).toBe('tool_approval')
+
+  const nativePermissionRecord: ApprovalRecord = {
+    id: 'apr-native-perm',
+    sessionId: 'sess-1',
+    runId: 'run-1',
+    toolName: 'wait_for_input',
+    summary:
+      'Allow Codex to run rm -rf build-cache?\nReason: needs write access',
+    input: {
+      native: {
+        kind: 'permission',
+        request: {
+          method: 'item/commandExecution/requestApproval',
+          itemId: 'cmd-1',
+        },
+      },
+      question:
+        'Allow Codex to run rm -rf build-cache?\nReason: needs write access',
+      reason:
+        'Allow Codex to run rm -rf build-cache?\nReason: needs write access',
+      options: [
+        { id: 'accept', label: 'Allow once' },
+        { id: 'decline', label: 'Deny' },
+      ],
+    },
+    status: 'pending',
+    createdAt: '2026-12-07T10:03:00.000Z',
+  }
+  const mappedPermission = toPendingApproval(nativePermissionRecord)
+  expect(mappedPermission).toMatchObject({
+    id: 'apr-native-perm',
+    kind: 'tool_approval',
+    replyMode: 'choice',
+    question:
+      'Allow Codex to run rm -rf build-cache?\nReason: needs write access',
+    options: [
+      { id: 'accept', label: 'Allow once' },
+      { id: 'decline', label: 'Deny' },
+    ],
+  })
+  expect(mappedPermission.input).not.toHaveProperty('native')
+
+  const nativeFormRecord: ApprovalRecord = {
+    ...nativePermissionRecord,
+    id: 'apr-native-form',
+    input: {
+      native: { kind: 'form' },
+      question: 'Enter workspace folder',
+      reason: 'Required to continue',
+    },
+  }
+  expect(toPendingApproval(nativeFormRecord)).toMatchObject({
+    id: 'apr-native-form',
+    kind: 'question',
+    replyMode: 'answer',
+  })
 })
 
 test('listDesktopApprovals and resolveDesktopApproval support wait_for_input options, tool denial, and stamp decidedBy=Vela app', async () => {

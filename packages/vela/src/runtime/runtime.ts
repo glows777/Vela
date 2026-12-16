@@ -749,7 +749,7 @@ export class VelaRuntimeEngine {
       worker.runId = claimed.runId
       worker.ownerToken = claimed.ownerToken
 
-      let outcome: { lostOwnership: boolean; status?: string }
+      let outcome: { lostOwnership: boolean; status?: string } | undefined
       try {
         outcome = await executeRuntimeClaimedTurn({
           db: this.db,
@@ -769,7 +769,12 @@ export class VelaRuntimeEngine {
       } finally {
         unregisterLiveOwner(claimed.ownerToken)
         this.activeOwners.delete(claimed.ownerToken)
-        this.eventBus.clearDeltas(sessionId)
+        const parked =
+          outcome &&
+          !outcome.lostOwnership &&
+          this.db.open &&
+          this.sessions.get(sessionId)?.state === 'waiting_human'
+        if (!parked) this.eventBus.clearDeltas(sessionId)
         stopWaitResolve?.()
       }
       if (outcome.lostOwnership) break
@@ -780,9 +785,7 @@ export class VelaRuntimeEngine {
         break
       }
 
-      if (this.channels.size > 0) {
-        await this.flushOutboxBestEffort()
-      }
+      if (this.channels.size > 0) await this.flushOutboxBestEffort()
       this.syncWakeTimer()
       if (
         outcome.status === 'waiting_human' ||

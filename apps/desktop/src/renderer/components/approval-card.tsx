@@ -48,6 +48,8 @@ export function ApprovalCard({
   const isMac =
     typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
   const isQuestion = approval.kind === 'question'
+  const isChoice = approval.replyMode === 'choice'
+  const usesPromptLayout = isQuestion || isChoice
   const createdLabel = formatApprovalAge(approval.createdAt)
   const createdTitle = formatFullTime(approval.createdAt)
   const rawTitle =
@@ -58,10 +60,10 @@ export function ApprovalCard({
         ? 'Choose an option'
         : 'Your reply'
       : rawTitle
-  const rawSubtitle = isQuestion ? approval.reason : approval.summary
+  const rawSubtitle = usesPromptLayout ? approval.reason : approval.summary
   const subtitle =
     rawSubtitle && rawSubtitle !== rawTitle ? rawSubtitle : undefined
-  const payloadPreview = isQuestion
+  const payloadPreview = usesPromptLayout
     ? null
     : formatPayloadPreview(approval.input)
   const busy = disabled || submittingAction !== null
@@ -94,7 +96,7 @@ export function ApprovalCard({
         <p className={styles.eyebrow}>
           {isQuestion ? 'Needs you · Question' : 'Needs you · Tool approval'}
         </p>
-        {createdLabel || !isQuestion ? (
+        {createdLabel || !usesPromptLayout ? (
           <div className={styles.headerMeta}>
             {createdLabel ? (
               <time
@@ -105,7 +107,7 @@ export function ApprovalCard({
                 {createdLabel}
               </time>
             ) : null}
-            {!isQuestion ? (
+            {!usesPromptLayout ? (
               <span className={styles.toolChip}>{approval.toolName}</span>
             ) : null}
           </div>
@@ -115,7 +117,7 @@ export function ApprovalCard({
       <h3 className={styles.title}>{title}</h3>
       {subtitle ? <p className={styles.reason}>{subtitle}</p> : null}
 
-      {isQuestion ? (
+      {usesPromptLayout ? (
         <>
           {approval.options && approval.options.length > 0 ? (
             <div className={styles.options}>
@@ -149,7 +151,7 @@ export function ApprovalCard({
             </div>
           ) : null}
 
-          {approval.replyMode === 'choice' ? (
+          {isChoice ? (
             <>
               {approval.options?.length ? null : (
                 <p role="alert">

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase } from '../../../../src/db/index.ts'
+import { decide } from '../../../../src/driver/external/codex/approvals.ts'
 import {
   openCodex,
   probeCodex,
@@ -275,6 +276,9 @@ test('empty MCP tool form requires explicit permission and honors denial', async
       mode: 'default',
       ask: async (req) => {
         expect(req.kind).toBe('permission')
+        expect(req.fields[0]?.question).not.toContain(
+          'mcpServer/elicitation/request',
+        )
         return { outcome: { outcome: 'selected', optionId: choice } }
       },
     })
@@ -390,6 +394,141 @@ test('Refusal preserves sanitized bounded detail and scopes inactive/missing fla
       undefined,
     ).missing,
   ).toBe(false)
+})
+
+test('Codex permission prompts format plain-text command/action/reason without raw protocol methods (#931)', async () => {
+  const signal = new AbortController().signal
+  const captured: Array<{
+    kind: string
+    request: unknown
+    question: string
+    options?: Array<{ id: string; label: string }>
+  }> = []
+  const ask =
+    (optionId: 'accept' | 'decline') =>
+    async (req: {
+      kind: string
+      request: unknown
+      fields: Array<{
+        question: string
+        options?: Array<{ id: string; label: string }>
+      }>
+    }) => {
+      captured.push({
+        kind: req.kind,
+        request: req.request,
+        question: req.fields[0]!.question,
+        options: req.fields[0]!.options,
+      })
+      return { outcome: { outcome: 'selected', optionId } }
+    }
+
+  expect(
+    await decide(
+      {
+        method: 'item/commandExecution/requestApproval',
+        params: {
+          itemId: 'cmd-1',
+          command: 'rm -rf build-cache',
+          reason: 'needs write access',
+        },
+      },
+      ask('accept'),
+      signal,
+    ),
+  ).toEqual({ decision: 'accept' })
+
+  expect(
+    await decide(
+      {
+        method: 'item/fileChange/requestApproval',
+        params: {
+          itemId: 'fc-1',
+          grantRoot: '/repo/app',
+          reason: 'update config',
+        },
+      },
+      ask('decline'),
+      signal,
+    ),
+  ).toEqual({ decision: 'decline' })
+
+  expect(
+    await decide(
+      {
+        method: 'item/permissions/requestApproval',
+        params: {
+          itemId: 'perm-1',
+          reason: 'fetch docs',
+          permissions: { network: { enabled: true } },
+        },
+      },
+      ask('accept'),
+      signal,
+    ),
+  ).toEqual({ permissions: { network: { enabled: true } }, scope: 'turn' })
+
+  expect(
+    await decide(
+      {
+        method: 'mcpServer/elicitation/request',
+        params: {
+          mode: 'form',
+          serverName: 'vela_runtime',
+          message: 'Allow task?',
+          requestedSchema: { type: 'object', properties: {} },
+          _meta: { codex_approval_kind: 'mcp_tool_call' },
+        },
+      },
+      ask('accept'),
+      signal,
+    ),
+  ).toEqual({ action: 'accept', content: {} })
+
+  const rawMethods = [
+    'item/commandExecution/requestApproval',
+    'item/fileChange/requestApproval',
+    'item/permissions/requestApproval',
+    'mcpServer/elicitation/request',
+  ]
+  for (const entry of captured) {
+    expect(entry.kind).toBe('permission')
+    for (const raw of rawMethods) {
+      expect(entry.question).not.toContain(raw)
+    }
+  }
+  expect(captured[0]!.request).toEqual({
+    method: 'item/commandExecution/requestApproval',
+    itemId: 'cmd-1',
+  })
+  expect(captured[0]!.question).toContain('rm -rf build-cache')
+  expect(captured[0]!.question).toContain('needs write access')
+  expect(captured[0]!.options).toEqual([
+    { id: 'accept', label: 'Allow once' },
+    { id: 'decline', label: 'Deny' },
+  ])
+  expect(captured[1]!.question).toContain('/repo/app')
+  expect(captured[1]!.question).toContain('update config')
+  expect(captured[2]!.question).toContain('fetch docs')
+  expect(captured[2]!.options).toEqual([
+    { id: 'accept', label: 'Allow for this turn' },
+    { id: 'decline', label: 'Deny' },
+  ])
+  expect(captured[3]!.question).toContain('vela_runtime')
+  expect(captured[3]!.question).toContain('Allow task?')
+
+  // Array command and missing optional fields still produce clean plain text.
+  captured.length = 0
+  await decide(
+    {
+      method: 'item/commandExecution/requestApproval',
+      params: { command: ['git', 'status'], reason: '   ' },
+    },
+    ask('accept'),
+    signal,
+  )
+  expect(captured[0]!.question).toContain('git status')
+  expect(captured[0]!.question).not.toContain('Reason:')
 })
 
 test('Codex turn/start refusal surfaces sanitized rejection and preserves binding history while drops and steer refusals stay uncertain', async () => {

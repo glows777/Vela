@@ -18,6 +18,7 @@ export type UxDeadendScenario =
   | 'lark-group-todo-pulse'
   | 'error-card-copy-dismiss'
   | 'approval-age-cancel-refresh'
+  | 'native-permission-and-pause'
   | 'quick-waiting-and-unpin-error'
   | 'escape-and-ime-guardrails'
 
@@ -672,6 +673,359 @@ export async function verifyUxDeadends(
       expect(await page.evaluate(() => window.__uxDeadend?.copied.at(-1))).toBe(
         longMessage,
       )
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'native-permission-and-pause') {
+    const now = '2026-12-16T16:00:00.000Z'
+    const cmdApproval = {
+      id: 'apr-cmd',
+      sessionId: 'qc-codex',
+      runId: 'run-codex',
+      toolName: 'wait_for_input',
+      kind: 'tool_approval' as const,
+      replyMode: 'choice' as const,
+      summary:
+        'Allow Codex to run rm -rf build-cache?\nReason: needs write access',
+      question:
+        'Allow Codex to run rm -rf build-cache?\nReason: needs write access',
+      options: [
+        { id: 'accept', label: 'Allow once' },
+        { id: 'decline', label: 'Deny' },
+      ],
+      createdAt: now,
+    }
+    const permApproval = {
+      id: 'apr-perm',
+      sessionId: 'qc-perm',
+      runId: 'run-perm',
+      toolName: 'wait_for_input',
+      kind: 'tool_approval' as const,
+      replyMode: 'choice' as const,
+      summary: 'Allow Codex additional permissions for this turn?',
+      question: 'Allow Codex additional permissions for this turn?',
+      options: [
+        { id: 'accept', label: 'Allow for this turn' },
+        { id: 'decline', label: 'Deny' },
+      ],
+      createdAt: now,
+    }
+    const denyApproval = {
+      id: 'apr-deny',
+      sessionId: 'qc-deny',
+      runId: 'run-deny',
+      toolName: 'wait_for_input',
+      kind: 'tool_approval' as const,
+      replyMode: 'choice' as const,
+      summary: 'Allow Codex to edit files in /repo?',
+      question: 'Allow Codex to edit files in /repo?',
+      options: [
+        { id: 'accept', label: 'Allow once' },
+        { id: 'decline', label: 'Deny' },
+      ],
+      createdAt: now,
+    }
+    const cancelApproval = {
+      id: 'apr-cancel',
+      sessionId: 'qc-cancel',
+      runId: 'run-cancel',
+      toolName: 'wait_for_input',
+      kind: 'tool_approval' as const,
+      replyMode: 'choice' as const,
+      summary: 'Allow Codex to run echo hi?',
+      question: 'Allow Codex to run echo hi?',
+      options: [
+        { id: 'accept', label: 'Allow once' },
+        { id: 'decline', label: 'Deny' },
+      ],
+      createdAt: now,
+    }
+    const codexSession = makeSession('qc-codex', {
+      task: 'Codex inspect',
+      state: 'running',
+      runId: 'run-codex',
+      engine: { driver: 'codex' },
+    })
+    const permSession = makeSession('qc-perm', {
+      task: 'Codex perms',
+      state: 'waiting',
+      waitingRunId: 'run-perm',
+      engine: { driver: 'codex' },
+      pendingApproval: permApproval,
+    })
+    const denySession = makeSession('qc-deny', {
+      task: 'Codex deny',
+      state: 'waiting',
+      waitingRunId: 'run-deny',
+      engine: { driver: 'codex' },
+      pendingApproval: denyApproval,
+    })
+    const cancelSession = makeSession('qc-cancel', {
+      task: 'Codex cancel',
+      state: 'waiting',
+      waitingRunId: 'run-cancel',
+      engine: { driver: 'codex' },
+      pendingApproval: cancelApproval,
+    })
+    const otherSession = makeSession('qc-other', {
+      task: 'Other chat',
+      state: 'done',
+    })
+    const script = await installFixture(page, initialSettings, {
+      sessions: [
+        codexSession,
+        permSession,
+        denySession,
+        cancelSession,
+        otherSession,
+      ],
+    })
+    try {
+      await openRenderer()
+      // Home labels native permission requests as "Tool approval", never "Approval for wait_for_input".
+      const needsSection = page.getByRole('region', { name: 'Needs you' })
+      await needsSection
+        .getByText(/Tool approval/)
+        .first()
+        .waitFor()
+      expect(await needsSection.textContent()).not.toContain('wait_for_input')
+
+      // Verify Allow for this turn, Deny, and Cancel send explicit optionIds / cancelled decision.
+      const clickChoice = async (
+        task: string,
+        button: string,
+        expected: ResolveApprovalInput,
+      ) => {
+        await sidebar.getByRole('button', { name: task }).click()
+        const card = page.getByRole('region', { name: 'Tool approval request' })
+        await card
+          .getByText('Needs you · Tool approval', { exact: true })
+          .waitFor()
+        await card.getByRole('button', { name: button, exact: true }).click()
+        await page.waitForFunction(
+          (id) => window.__uxDeadend?.resolved.at(-1)?.approvalId === id,
+          expected.approvalId,
+          { timeout: 2_000 },
+        )
+        expect(
+          await page.evaluate(() => window.__uxDeadend?.resolved.at(-1)),
+        ).toEqual(expected)
+      }
+      await clickChoice('Codex perms', 'Allow for this turn', {
+        approvalId: 'apr-perm',
+        decision: 'approved',
+        optionId: 'accept',
+      })
+      await clickChoice('Codex deny', 'Deny', {
+        approvalId: 'apr-deny',
+        decision: 'approved',
+        optionId: 'decline',
+      })
+      await clickChoice('Codex cancel', 'Cancel', {
+        approvalId: 'apr-cancel',
+        decision: 'cancelled',
+      })
+
+      // Stream reply + finished command + second reply, then pause on Codex command approval.
+      await sidebar.getByRole('button', { name: 'Codex inspect' }).click()
+      const waitingCodex = {
+        ...codexSession,
+        state: 'waiting' as const,
+        runId: undefined,
+        waitingRunId: 'run-codex',
+        pendingApproval: cmdApproval,
+      }
+      await page.evaluate(
+        ([waiting, other]) => {
+          const emit = window.__uxDeadend!.emit
+          const turn = { sessionId: 'qc-codex', runId: 'run-codex' }
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: { ...turn, type: 'run_started' },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: {
+              ...turn,
+              type: 'text_delta',
+              contentIndex: 0,
+              seq: 1,
+              delta: 'First answer: I will list the files.',
+            },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: {
+              ...turn,
+              type: 'toolcall_end',
+              contentIndex: 1,
+              seq: 2,
+              toolCallId: 'cmd-1',
+              toolName: 'commandExecution',
+              input: 'ls -la && cat status.json',
+            },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: {
+              ...turn,
+              type: 'tool_started',
+              toolCallId: 'cmd-1',
+              toolName: 'commandExecution',
+              input: 'ls -la && cat status.json',
+            },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: {
+              ...turn,
+              type: 'tool_finished',
+              toolCallId: 'cmd-1',
+              toolName: 'commandExecution',
+              isError: false,
+              durationMs: 3600,
+              output: 'status.json',
+            },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: {
+              ...turn,
+              type: 'text_delta',
+              contentIndex: 2,
+              seq: 3,
+              delta: 'Second answer: listing done, still thinking.',
+            },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: { ...turn, type: 'reasoning_state', seq: 4, active: true },
+          })
+          window.__uxDeadend!.setSessions([waiting, other])
+          emit({
+            type: 'local',
+            channel: 'local',
+            value: {
+              version: 1,
+              id: 'e-wait',
+              time: waiting.updatedAt,
+              sessionId: 'qc-codex',
+              type: 'session',
+              data: waiting,
+            },
+          })
+          emit({
+            type: 'stream',
+            channel: 'local',
+            value: { ...turn, type: 'run_finished', suspended: true },
+          })
+        },
+        [waitingCodex, otherSession] as const,
+      )
+
+      const main = page.locator('main')
+      const cmdCard = main.getByRole('region', {
+        name: 'Tool approval request',
+      })
+      await cmdCard
+        .getByText('Needs you · Tool approval', { exact: true })
+        .waitFor()
+      const checkPaused = async () => {
+        await main.getByText('First answer: I will list the files.').waitFor()
+        await main
+          .getByText('Second answer: listing done, still thinking.')
+          .waitFor()
+        await main.locator('[data-tool-status="done"]').waitFor()
+        const text = (await main.textContent()) ?? ''
+        expect(text).toContain('rm -rf build-cache')
+        expect(text).toContain('needs write access')
+        expect(text).not.toContain('item/commandExecution/requestApproval')
+        expect(text).not.toContain('wait_for_input')
+        expect(text).not.toContain('Thinking…')
+        expect(text).not.toContain('Waiting for response')
+        expect(await main.locator('[data-typing]').count()).toBe(0)
+      }
+      await checkPaused()
+
+      // Leave conversation and reopen while waiting: earlier reply and command row stay visible.
+      await sidebar.getByRole('button', { name: 'Other chat' }).click()
+      await sidebar.getByRole('button', { name: 'Codex inspect' }).click()
+      await checkPaused()
+
+      // Click Allow once and resume: earlier content + new text remain visible without duplication.
+      await cmdCard
+        .getByRole('button', { name: 'Allow once', exact: true })
+        .click()
+      await waitUntil(
+        page,
+        () => window.__uxDeadend?.resolved.at(-1)?.approvalId === 'apr-cmd',
+        'allow once command',
+      )
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.resolved.at(-1)),
+      ).toEqual({
+        approvalId: 'apr-cmd',
+        decision: 'approved',
+        optionId: 'accept',
+      })
+      await page.evaluate((running) => {
+        const emit = window.__uxDeadend!.emit
+        const turn = { sessionId: 'qc-codex', runId: 'run-codex' }
+        emit({
+          type: 'local',
+          channel: 'local',
+          value: {
+            version: 1,
+            id: 'e-run',
+            time: running.updatedAt,
+            sessionId: 'qc-codex',
+            type: 'session',
+            data: running,
+          },
+        })
+        emit({
+          type: 'stream',
+          channel: 'local',
+          value: { ...turn, type: 'run_started' },
+        })
+        emit({
+          type: 'stream',
+          channel: 'local',
+          value: {
+            ...turn,
+            type: 'text_delta',
+            contentIndex: 3,
+            seq: 5,
+            delta: 'Fourth answer: after approval resumed.',
+          },
+        })
+      }, codexSession)
+      await main.getByText('Fourth answer: after approval resumed.').waitFor()
+      await sidebar.getByRole('button', { name: 'Other chat' }).click()
+      await sidebar.getByRole('button', { name: 'Codex inspect' }).click()
+      await main.getByText('Fourth answer: after approval resumed.').waitFor()
+      const resumedText = (await main.textContent()) ?? ''
+      expect(
+        resumedText.split('First answer: I will list the files.').length - 1,
+      ).toBe(1)
+      expect(
+        resumedText.split('Second answer: listing done, still thinking.')
+          .length - 1,
+      ).toBe(1)
+      expect(
+        resumedText.split('Fourth answer: after approval resumed.').length - 1,
+      ).toBe(1)
+      expect(await main.locator('[data-tool-status="done"]').count()).toBe(1)
     } finally {
       await script.dispose()
     }
