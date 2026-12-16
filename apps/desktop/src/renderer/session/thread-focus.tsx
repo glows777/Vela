@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { type ReactNode, useRef } from 'react'
 import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
-import styles from './thread-focus.module.css'
+import { styles } from './thread-focus-styles.ts'
 
 /** Escape in the sheet: popovers first, never while composing or inside inline rename. */
 function handleSheetEscape(event: KeyboardEvent) {

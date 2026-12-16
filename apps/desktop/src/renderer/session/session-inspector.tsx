@@ -25,8 +25,8 @@ import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
 import { BranchTree } from './branch-tree.tsx'
-import changesStyles from './changes-view.module.css'
 import { ChangesView } from './changes-view.tsx'
+import { styles as changesStyles } from './changes-view-styles.ts'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import {
   INSPECTOR_MIN_WIDTH,
@@ -36,7 +36,7 @@ import {
   resolveInspectorWidth,
   saveInspectorWidth,
 } from './panel-width.ts'
-import styles from './session-inspector.module.css'
+import { styles } from './session-inspector-styles.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
 function formatTokenShort(value: number): string {

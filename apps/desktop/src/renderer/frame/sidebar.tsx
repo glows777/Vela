@@ -31,7 +31,7 @@ import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { vela } from '../vela.ts'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
 import { SessionTree } from './session-tree.tsx'
-import styles from './sidebar.module.css'
+import { styles } from './sidebar-styles.ts'
 import { loadCollapsedGroups, saveCollapsedGroups } from './ui-persistence.ts'
 import { Wordmark } from './wordmark.tsx'
 import {

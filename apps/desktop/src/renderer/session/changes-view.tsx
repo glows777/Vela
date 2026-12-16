@@ -5,7 +5,7 @@ import type { SessionDiff, SessionDiffOptions } from '../../shared/worktree.ts'
 import { errorMessage } from '../store.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
-import styles from './changes-view.module.css'
+import { styles } from './changes-view-styles.ts'
 
 export type DiffLoad = {
   target: string

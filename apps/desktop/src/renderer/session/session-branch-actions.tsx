@@ -21,7 +21,7 @@ import {
   startBranchEdit,
   subscribeBranchEdits,
 } from './branch-drafts.ts'
-import styles from './branching.module.css'
+import { styles } from './branching-styles.ts'
 import { ForkDialog } from './fork-dialog.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import type { SessionBranches } from './use-session-branches.ts'

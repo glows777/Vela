@@ -2,7 +2,7 @@ import { Bookmark } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
-import styles from './branching.module.css'
+import { styles } from './branching-styles.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
 /** Strips Markdown pipe/table syntax so branch node labels read as clean plain text. */

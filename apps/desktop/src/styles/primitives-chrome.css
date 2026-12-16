@@ -1,0 +1,481 @@
+/* Frame and session chrome primitives that rely on multi-selector cascades,
+ * ancestor/sibling rules, ::highlight, or exact <= 980px overlay breakpoints.
+ * Keep utilities off properties owned by these rules so @layer utilities never
+ * masks @layer components overrides. */
+
+@layer components {
+  /* header-bar */
+  .vela-header-subtitle > span + span::before {
+    content: "·";
+    padding-inline: 5px;
+    color: var(--vela-subtle);
+  }
+
+  .vela-header-group:has(.vela-header-toggle) {
+    background: var(--vela-paper);
+    box-shadow:
+      0 0 0 0.5px var(--vela-glass-edge),
+      0 1px 3px rgba(0, 0, 0, 0.06);
+  }
+
+  .vela-header-toggle {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    padding: 0;
+  }
+
+  .vela-header-bar > .vela-header-toggle {
+    width: 30px;
+  }
+
+  .vela-header-toggle-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: auto;
+    padding: 0 9px;
+  }
+
+  /* sidebar */
+  .vela-sidebar {
+    padding: var(--vela-space-2) 0 var(--vela-space-2) var(--vela-space-2);
+    overflow: visible;
+    transition: padding 280ms var(--vela-ease-standard);
+  }
+
+  .vela-sidebar[data-collapsed="true"] {
+    padding-inline: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .vela-sidebar-panel {
+    transition:
+      transform 280ms var(--vela-ease-standard),
+      opacity 200ms var(--vela-ease-standard),
+      visibility 0s linear 0s;
+  }
+
+  .vela-sidebar[data-collapsed="true"] .vela-sidebar-panel {
+    opacity: 0;
+    transform: translateX(-24px);
+    visibility: hidden;
+    transition:
+      transform 280ms var(--vela-ease-standard),
+      opacity 160ms var(--vela-ease-standard),
+      visibility 0s linear 280ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-sidebar,
+    .vela-sidebar-panel,
+    .vela-sidebar[data-collapsed="true"] .vela-sidebar-panel {
+      transition: none;
+    }
+  }
+
+  .vela-sidebar-add {
+    opacity: 0;
+  }
+
+  .vela-sidebar-section-head[data-empty="true"] .vela-sidebar-add {
+    opacity: 0.78;
+  }
+
+  .vela-sidebar-section-head:hover .vela-sidebar-add,
+  .vela-sidebar-add:focus-visible {
+    opacity: 1;
+  }
+
+  .vela-ws-row:hover {
+    background: var(--vela-sidebar-hover);
+  }
+
+  /* Mint marks where you are. An open session inside the folder takes the selection instead. */
+  .vela-ws-group:not(:has(.vela-ws-tree-row[aria-current="page"]))
+  .vela-ws-row[data-current="true"] {
+    background: var(--vela-nav-selected);
+  }
+
+  .vela-ws-group:not(:has(.vela-ws-tree-row[aria-current="page"]))
+    .vela-ws-row[data-current="true"]
+    :is(
+      .vela-ws-open,
+      .vela-ws-icon,
+      .vela-ws-chevron-btn,
+      .vela-ws-count,
+      .vela-ws-add
+    ) {
+    color: var(--vela-on-nav-selected);
+  }
+
+  .vela-ws-open {
+    color: var(--vela-ink);
+  }
+
+  .vela-ws-icon {
+    color: var(--vela-teal);
+  }
+
+  .vela-ws-chevron-btn {
+    color: var(--vela-subtle);
+  }
+
+  .vela-ws-chevron-btn:hover {
+    color: var(--vela-ink);
+  }
+
+  .vela-ws-count {
+    color: var(--vela-subtle);
+  }
+
+  .vela-ws-add {
+    background: transparent;
+    color: var(--vela-subtle);
+    opacity: 0;
+  }
+
+  .vela-ws-row:hover .vela-ws-add,
+  .vela-ws-add:focus-visible {
+    opacity: 1;
+  }
+
+  .vela-ws-add:hover {
+    background: var(--vela-sidebar-selected);
+    color: var(--vela-ink);
+  }
+
+  button.vela-ws-count {
+    min-width: 26px;
+    padding: 4px 5px;
+    border: 0;
+    border-radius: var(--vela-radius-sm);
+    background: transparent;
+    text-align: right;
+    cursor: default;
+  }
+
+  .vela-sidebar-more-bar button {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 5px;
+    cursor: default;
+    border: none;
+    border-radius: var(--vela-radius-sm);
+    background: transparent;
+    white-space: nowrap;
+    color: var(--vela-teal);
+    font-size: var(--vela-text-xs);
+    font-weight: 500;
+  }
+
+  .vela-sidebar-more-bar .vela-sidebar-more-all {
+    margin-left: auto;
+    font-weight: 600;
+  }
+
+  .vela-sidebar-more-bar button:hover,
+  button.vela-ws-count:hover {
+    background: var(--vela-sidebar-selected);
+    color: var(--vela-ink);
+  }
+
+  /* branching */
+  .vela-branch-actions {
+    opacity: 0;
+  }
+
+  /* Message actions stay out of the way until the pointer or focus reaches the message. */
+  :hover > .vela-branch-actions,
+  .vela-branch-actions:focus-within,
+  .vela-branch-actions[data-branches="true"] {
+    opacity: 1;
+  }
+
+  .vela-branch-tree ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .vela-branch-tree li {
+    display: grid;
+    gap: 4px;
+    border-inline-start: 1px solid var(--vela-line);
+    padding: 4px 8px;
+  }
+
+  .vela-branch-tree-row:not(:has(.vela-branch-bookmark-trigger)) {
+    padding-inline-end: 28px;
+  }
+
+  .vela-branch-tree-row .vela-branch-tree-node {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .vela-branch-bookmark-trigger {
+    opacity: 0.45;
+  }
+
+  .vela-branch-tree li:hover .vela-branch-bookmark-trigger,
+  .vela-branch-tree li:focus-within .vela-branch-bookmark-trigger,
+  .vela-branch-bookmark-trigger:focus-visible {
+    opacity: 1;
+  }
+
+  .vela-branch-bookmark-trigger:disabled {
+    opacity: 0.4;
+  }
+
+  .vela-branch-tree input {
+    max-width: 100%;
+    font: inherit;
+    font-size: var(--vela-text-xs);
+    color: inherit;
+    background: var(--vela-white);
+    border: 1px solid var(--vela-border-strong);
+    border-radius: var(--vela-radius-md);
+    padding: 4px 8px;
+  }
+
+  /* changes-view */
+  .vela-changes button {
+    border: 0;
+    border-radius: var(--vela-radius-control);
+    background: transparent;
+    color: var(--vela-ink);
+    font: inherit;
+    cursor: default;
+  }
+
+  .vela-changes-tools button {
+    display: grid;
+    place-items: center;
+    padding: 5px;
+  }
+
+  .vela-changes-files button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--vela-space-2);
+    width: 100%;
+    padding: 6px 8px;
+    font-family: var(--vela-family-mono);
+    text-align: left;
+  }
+
+  .vela-changes button:hover {
+    background: var(--vela-menu-hover);
+  }
+
+  .vela-changes-files button[aria-pressed="true"],
+  .vela-changes-files button[aria-pressed="true"]:hover {
+    background: var(--vela-nav-selected);
+    color: var(--vela-on-nav-selected);
+    font-weight: 600;
+  }
+
+  .vela-changes-stats span:first-child {
+    color: var(--vela-done);
+  }
+
+  .vela-changes-stats span:last-child {
+    color: var(--vela-accent-ink);
+  }
+
+  .vela-changes-files button[aria-pressed="true"] .vela-changes-stats span {
+    color: var(--vela-on-nav-selected);
+  }
+
+  /* Shared drag resizer for session-inspector and threads-drawer */
+  .vela-panel-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -2px;
+    z-index: 25;
+    width: 5px;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: col-resize;
+  }
+
+  .vela-panel-resizer::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 2px;
+    background: transparent;
+    transition: background-color var(--vela-duration-micro) var(--vela-ease-out);
+  }
+
+  .vela-panel-resizer:hover::after,
+  .vela-panel-resizer-dragging::after {
+    background: var(--vela-border-strong);
+  }
+
+  /* session-inspector and threads-drawer overlay breakpoints (inclusive 980px) */
+  .vela-inspector-panel {
+    position: relative;
+    width: 480px;
+  }
+
+  .vela-threads-panel {
+    position: relative;
+    width: var(--vela-context-width);
+  }
+
+  @media (max-width: 980px) {
+    .vela-inspector-panel {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 22;
+      width: min(380px, calc(100% - 24px));
+      max-width: calc(100% - 24px);
+      box-shadow: var(--vela-dialog-shadow);
+    }
+
+    .vela-threads-panel {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 20;
+      width: min(360px, calc(100% - 24px));
+      box-shadow: var(--vela-dialog-shadow);
+    }
+  }
+
+  /* session-view */
+  .vela-session-topbar {
+    gap: 12px;
+    padding: 12px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 8px;
+  }
+
+  .vela-session-left {
+    gap: 10px;
+  }
+
+  .vela-session-right {
+    gap: 6px;
+  }
+
+  .vela-session-state {
+    border: 1px solid transparent;
+    background: var(--vela-diff-remove);
+    color: var(--vela-muted);
+  }
+
+  .vela-session-state[data-state="running"],
+  .vela-session-state[data-state="queued"] {
+    background: var(--vela-inverse);
+    color: var(--vela-on-inverse);
+  }
+
+  .vela-session-state[data-failed="true"] {
+    border-color: var(--vela-accent);
+    background: var(--vela-paper);
+    color: var(--vela-accent-ink);
+  }
+
+  .vela-session-state[data-state="done"] {
+    background: var(--vela-mint);
+    color: var(--vela-on-mint);
+  }
+
+  .vela-session-subtle {
+    padding: 0 max(24px, calc((100% - var(--vela-chat-max)) / 2)) 6px;
+  }
+
+  .vela-session-dock {
+    padding: 10px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 18px;
+  }
+
+  /* Thread header (drawer and focus dialog): one row, nothing loud. */
+  .vela-session-thread-bar {
+    gap: 8px;
+    min-height: 52px;
+    padding: 8px 10px 8px 20px;
+    border-bottom: 1px solid var(--vela-line);
+  }
+
+  .vela-session-thread-bar .vela-session-left {
+    gap: 6px;
+  }
+
+  .vela-session-thread-bar .vela-session-right {
+    gap: 2px;
+  }
+
+  .vela-session-thread-bar .vela-session-right > :first-child:not(:only-child) {
+    margin-right: 6px;
+  }
+
+  .vela-session-compact .vela-session-topbar {
+    padding: 8px 14px 4px;
+  }
+
+  .vela-session-compact .vela-session-thread-bar {
+    height: var(--vela-header-height);
+    min-height: 0;
+    padding: 0 8px 0 12px;
+    border-bottom: 0;
+    -webkit-app-region: drag;
+  }
+
+  .vela-session-compact .vela-session-thread-bar button,
+  .vela-session-compact .vela-session-thread-bar input {
+    -webkit-app-region: no-drag;
+  }
+
+  .vela-session-compact .vela-session-subtle {
+    padding: 0 14px 4px;
+  }
+
+  .vela-session-compact .vela-session-dock {
+    padding: 8px 14px 12px;
+  }
+
+  .vela-session-raw {
+    margin: 0;
+  }
+
+  .vela-session-error-details .vela-session-raw {
+    margin-top: 6px;
+  }
+
+  .vela-session-find-bar {
+    top: 8px;
+    right: 20px;
+  }
+
+  .vela-session-wrap[data-has-topbar="true"] .vela-session-find-bar {
+    top: 56px;
+  }
+
+  .vela-session-compact .vela-session-find-bar {
+    right: 12px;
+  }
+
+  ::highlight(vela-find) {
+    background-color: color-mix(in srgb, var(--vela-teal) 26%, transparent);
+    color: var(--vela-ink);
+  }
+
+  ::highlight(vela-find-current) {
+    background-color: var(--vela-mint);
+    color: var(--vela-on-mint);
+  }
+}

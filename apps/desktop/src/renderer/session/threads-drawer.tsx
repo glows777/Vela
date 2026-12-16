@@ -38,7 +38,7 @@ import {
   saveRailWidth,
 } from './panel-width.ts'
 import { SessionView } from './session-view.tsx'
-import styles from './threads-drawer.module.css'
+import { styles } from './threads-drawer-styles.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
 const THREADS_STANDARD_DEFAULT = 416

@@ -2,7 +2,7 @@ import { History, Info, PanelLeft, PanelRight, Settings } from 'lucide-react'
 import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { Select } from '../ui/select.tsx'
-import styles from './header-bar.module.css'
+import { styles } from './header-bar-styles.ts'
 import {
   type WorkspaceGroup,
   workspaceDisplayName,

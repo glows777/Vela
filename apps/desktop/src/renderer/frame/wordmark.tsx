@@ -1,5 +1,5 @@
 import { cn } from '../ui/cn.ts'
-import styles from './wordmark.module.css'
+import { styles } from './wordmark-styles.ts'
 
 /** VELA in display type over its offset copy: the sidebar heading and the label above a Vela turn. */
 export function Wordmark({
