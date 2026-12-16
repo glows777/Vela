@@ -10,6 +10,7 @@
 
 - Choose Small, Default, Large or XL in **Settings → General → Appearance → Chat text size**. Messages and the composer use your saved size, with code blocks one pixel smaller. [#897](https://github.com/glows777/Vela/issues/897)
 - Fenced code blocks now display a header bar with the language tag, a `Wrap` toggle, an opaque `Copy` button above the code, and offline Paper & Ink syntax highlighting across Light, Dark, and High-Contrast themes. [#922](https://github.com/glows777/Vela/issues/922)
+- Added quick model/engine filtering and single-click model selection (preserving compatible thinking levels) to the Composer `EnginePicker`, external engine status and global default selection in **Settings → Models**, a persisted **Mute notification sounds** toggle in **Settings → General**, `vela.db` storage size and **Restart daemon** in **Settings → Logs & Data**, and allowlisted **Open in Editor** / **Open in Terminal** actions on local project and workspace panels. [#923](https://github.com/glows777/Vela/issues/923)
 
 ### Changed
 
@@ -20,6 +21,7 @@
 - Desktop now uses bundled Geist and Geist Mono for Latin text, system font smoothing and more space between lines in conversations. [#897](https://github.com/glows777/Vela/issues/897)
 - Claude Code and Codex sessions without a saved mode now request full host access, including when reopened. They can run commands and edit files outside the workspace without prompting. Explicit SDK choices still apply. [#895](https://github.com/glows777/Vela/issues/895)
 - Session error notices now use a compact D1 left-accent strip with `Copy`, `Dismiss`, and `Retry` pills; the Inspector defaults to a borderless-header `480px` panel with drag-to-resize and viewport clamping; and the Branch Tree collapses inline bookmark inputs behind a per-node button. [#922](https://github.com/glows777/Vela/issues/922)
+- Running Codex `commandExecution` tool calls now render in the live `RunningBashCard` with an elapsed timer and streaming output tail (settling cleanly when the tool or run finishes), matching built-in `bash` calls. [#923](https://github.com/glows777/Vela/issues/923)
 
 ### Fixed
 
@@ -40,6 +42,7 @@
 - Approval cards and Home `Needs you` items now show request timestamps and relative ages, expose a quiet `Cancel` action, require `⌘Enter` / `Ctrl+Enter` to approve from the optional tool note field, and refresh automatically when an approval is already resolved. [#912](https://github.com/glows777/Vela/issues/912)
 - Wire the `Open the group in Lark` thread menu action, scope the `Waiting for you` header badge to the active Quick chat or workspace session, and surface sidebar unpin/delete errors on the active Home or Project view. [#912](https://github.com/glows777/Vela/issues/912)
 - Wide Markdown tables now scroll horizontally instead of breaking words character-by-character, GFM task lists render without duplicate bullets, dark-mode running bash dots use high-contrast mint, the composer `EnginePicker` opens clear of the text input, Inspector `Changes` fills the remaining panel height without flashing `Loading changes…` on updates, and Branch Tree labels strip raw Markdown table pipes. [#922](https://github.com/glows777/Vela/issues/922)
+- Undoing a deleted routine in **Routines** or **Project Settings → Routines** now preserves and restores its original `rootId` target instead of dropping it. [#923](https://github.com/glows777/Vela/issues/923)
 
 ## [0.13.1] - 2026-12-15
 

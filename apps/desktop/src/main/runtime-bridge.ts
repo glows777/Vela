@@ -459,6 +459,7 @@ export async function submitDesktopMessage(
   loadLark: boolean,
   clientIdTracker: DesktopClientIdTracker,
   request: Extract<Request, { method: 'submit' }>,
+  defaultDriver?: string,
 ) {
   if (
     request.channel === 'local' &&
@@ -518,7 +519,7 @@ export async function submitDesktopMessage(
           environment: 'local',
           cwd: resolveWorkspaceCwd(msg.cwd),
         },
-        driver: msg.driver,
+        driver: msg.driver ?? defaultDriver,
         thinkingLevel: msg.thinkingLevel,
         ...(msg.model?.trim() ? { model: msg.model.trim() } : {}),
       })
@@ -725,6 +726,7 @@ export async function stopDesktopTarget(
 export async function openLocalDesktopProject(
   runtime: VelaRuntime,
   input: { cwd: string; name?: string; environment?: string },
+  defaultDriver?: string,
 ): Promise<LocalProject> {
   const rawCwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
   if (!rawCwd) throw new Error('Folder path is required')
@@ -778,6 +780,7 @@ export async function openLocalDesktopProject(
       name,
       cwd: canonicalCwd,
       defaultLocation,
+      ...(requestedEnv === 'local' && defaultDriver ? { defaultDriver } : {}),
     })
     return toLocalProject(created, canonicalCwd)
   })()

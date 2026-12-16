@@ -27,7 +27,7 @@ import {
   shortHomePath,
   stoppableRunId,
 } from '../format.ts'
-import { resolveDesktopApproval } from '../owner-api.ts'
+import { openDesktopFolder, resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
 import { RAIL_OVERLAY_BREAKPOINT } from '../session/panel-width.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
@@ -220,6 +220,11 @@ export function ProjectPage({
         project={project}
         onPickStarter={(prompt) => {
           void sendToCoordinator(prompt).catch((cause) =>
+            reportPageError(`project:${project.id}`, cause),
+          )
+        }}
+        onOpenFolder={(target) => {
+          void openDesktopFolder(project.cwd, target).catch((cause) =>
             reportPageError(`project:${project.id}`, cause),
           )
         }}

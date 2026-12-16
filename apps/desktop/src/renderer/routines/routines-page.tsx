@@ -197,7 +197,10 @@ export function RoutinesPage({ snapshot }: { snapshot: Snapshot }) {
               : routine.schedule
           await vela.createRoutine(
             group.project.channel,
-            { chatId: group.project.id },
+            {
+              chatId: group.project.id,
+              ...(routine.rootId ? { rootId: routine.rootId } : {}),
+            },
             { message: routine.message, schedule },
           )
           await refresh([group.project.id])

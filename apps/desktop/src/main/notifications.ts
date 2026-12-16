@@ -2,6 +2,7 @@ import type { RuntimeEvent } from '@glows777/vela'
 import { Notification } from 'electron'
 import type { Session } from '../shared/bridge.ts'
 import {
+  buildNotificationOptions,
   resolveNotificationPayload,
   shouldSuppressNotifications,
 } from './notifications-model.ts'
@@ -18,6 +19,7 @@ export interface DesktopNotificationController {
 /** Manages background macOS Notification instances and ensures clean disposal on quit. */
 export function createDesktopNotificationController(options: {
   onNavigateSession: (sessionId: string, channel: string) => void
+  isMuted?: () => boolean
   env?: Record<string, string | undefined>
 }): DesktopNotificationController {
   const active = new Set<Notification>()
@@ -34,11 +36,9 @@ export function createDesktopNotificationController(options: {
       })
       if (!payload || !Notification.isSupported()) return
 
-      const notification = new Notification({
-        title: payload.title,
-        body: payload.body,
-        silent: false,
-      })
+      const notification = new Notification(
+        buildNotificationOptions(payload, options.isMuted?.() === true),
+      )
       active.add(notification)
       notification.once('close', () => {
         active.delete(notification)

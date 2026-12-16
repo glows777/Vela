@@ -264,6 +264,12 @@
   font-weight: 500;
 }
 
+.badgeDefault {
+  background: var(--vela-mint);
+  color: var(--vela-on-mint);
+  font-weight: 600;
+}
+
 .credList {
   display: flex;
   flex-wrap: wrap;

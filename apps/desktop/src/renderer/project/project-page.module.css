@@ -204,6 +204,13 @@
   list-style: none;
 }
 
+.readyActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
 .checkRow {
   display: flex;
   align-items: center;

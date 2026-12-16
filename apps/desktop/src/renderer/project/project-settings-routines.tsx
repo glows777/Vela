@@ -80,7 +80,10 @@ export function ProjectSettingsRoutines({
               : routine.schedule
           await vela.createRoutine(
             project.channel,
-            { chatId: project.id },
+            {
+              chatId: project.id,
+              ...(routine.rootId ? { rootId: routine.rootId } : {}),
+            },
             { message: routine.message, schedule },
           )
           await refresh()

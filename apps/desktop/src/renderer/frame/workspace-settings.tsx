@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import type { SettingsState, WorkspacePreference } from '../../shared/bridge.ts'
+import type {
+  ExternalAppTarget,
+  SettingsState,
+  WorkspacePreference,
+} from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
 import { EnginePicker } from '../components/engine-picker.tsx'
 import { Input } from '../components/field.tsx'
 import { shortHomePath } from '../format.ts'
-import { revealDesktopPath, updateWorkspacePreference } from '../owner-api.ts'
+import {
+  openDesktopFolder,
+  revealDesktopPath,
+  updateWorkspacePreference,
+} from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
@@ -85,10 +93,10 @@ export function WorkspaceSettingsDialog({
     }
   }
 
-  const handleReveal = async () => {
+  const handleOpenIn = async (target: ExternalAppTarget) => {
     setError('')
     try {
-      await revealDesktopPath(activeCwd)
+      await openDesktopFolder(activeCwd, target)
     } catch (cause) {
       setError(errorMessage(cause))
     }
@@ -129,6 +137,7 @@ export function WorkspaceSettingsDialog({
                   label="Workspace engine and model"
                   value={choice}
                   inheritLabel="Use global default"
+                  inheritDriver={settings.defaultDriver ?? 'vela'}
                   disabled={pending}
                   onChange={setChoice}
                 />
@@ -153,7 +162,30 @@ export function WorkspaceSettingsDialog({
                 variant="secondary"
                 size="sm"
                 disabled={pending}
-                onClick={() => void handleReveal()}
+                onClick={() => void handleOpenIn('editor')}
+              >
+                Open in Editor
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={pending}
+                onClick={() => void handleOpenIn('terminal')}
+              >
+                Open in Terminal
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={pending}
+                onClick={() => {
+                  setError('')
+                  void revealDesktopPath(activeCwd).catch((cause) =>
+                    setError(errorMessage(cause)),
+                  )
+                }}
               >
                 {navigator.platform.startsWith('Mac')
                   ? 'Reveal in Finder'

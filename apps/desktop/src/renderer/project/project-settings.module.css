@@ -271,6 +271,14 @@
   flex: none;
 }
 
+.folderActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--vela-space-2);
+}
+
 .nameInput {
   width: 210px;
 }

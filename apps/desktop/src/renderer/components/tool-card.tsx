@@ -5,9 +5,18 @@ import { TranscriptImage } from './image-preview.tsx'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
 import styles from './tool-card.module.css'
-import { extractRawToolArg, normalizeToolDisplay } from './tool-summary.ts'
+import {
+  extractRawToolArg,
+  normalizeToolDisplay,
+  stripShellWrapper,
+} from './tool-summary.ts'
 
 type ToolData = MessageToolCall & { startedAt?: number }
+
+function isShellCommandTool(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'bash' || lower === 'commandexecution'
+}
 
 function formatDuration(ms?: number): string {
   if (ms === undefined || !Number.isFinite(ms)) return ''
@@ -113,7 +122,10 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
     tool.startedAt ? Math.max(0, Date.now() - tool.startedAt) : 0,
   )
   const outRef = useRef<HTMLPreElement>(null)
-  const command = extractRawToolArg('bash', tool.input) || 'bash'
+  const isBash = tool.name.toLowerCase() === 'bash'
+  const command =
+    stripShellWrapper(extractRawToolArg(tool.name, tool.input)) ||
+    (isBash ? 'bash' : 'Shell')
 
   useEffect(() => {
     const start = tool.startedAt ?? Date.now()
@@ -132,9 +144,9 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
   return (
     <section
       className={styles.bashCard}
-      data-tool-name="bash"
+      data-tool-name={tool.name}
       data-tool-status="running"
-      aria-label={`Running bash: ${command}`}
+      aria-label={`Running ${isBash ? 'bash' : 'command'}: ${command}`}
     >
       <div className={styles.bashHead}>
         <span className={styles.bashTitle}>
@@ -156,8 +168,8 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
 }
 
 /**
- * Tool call surface: live `bash` renders in dark `inverse` chrome with elapsed timer & tail stream,
- * while completed/non-bash tools collapse to one scannable row and expand on click.
+ * Tool call surface: live shell commands (`bash` / `commandExecution`) render in dark `inverse`
+ * chrome with elapsed timer & tail stream, while completed/other tools collapse to one row.
  */
 export function ToolCard({
   tool,
@@ -170,7 +182,7 @@ export function ToolCard({
 }) {
   const [open, setOpen] = useState(false)
 
-  if (tool.name === 'bash' && tool.status === 'running') {
+  if (isShellCommandTool(tool.name) && tool.status === 'running') {
     return <RunningBashCard tool={tool} />
   }
 

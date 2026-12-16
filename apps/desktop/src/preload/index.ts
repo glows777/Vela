@@ -136,6 +136,10 @@ const api: DesktopBridge = {
     ask({ method: 'exportSession', sessionId, format, outputPath }),
   cloneSession: (sessionId) => ask({ method: 'cloneSession', sessionId }),
   revealPath: (path) => ask({ method: 'revealPath', path }),
+  databaseSize: () => ask({ method: 'databaseSize' }),
+  restartDaemon: () => ask({ method: 'restartDaemon' }),
+  openFolderInApp: (path, target) =>
+    ask({ method: 'openFolderInApp', path, target }),
   listApprovals: (sessionId) => ask({ method: 'listApprovals', sessionId }),
   resolveApproval: (input) => ask({ method: 'resolveApproval', input }),
   trayState: () => ask({ method: 'trayState' }),

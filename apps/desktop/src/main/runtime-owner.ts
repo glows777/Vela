@@ -1,11 +1,22 @@
 import { existsSync, realpathSync } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
-import type { MemoryLintReport, MemoryNote, Request } from '../shared/bridge.ts'
+import type {
+  ExternalAppTarget,
+  MemoryLintReport,
+  MemoryNote,
+  Request,
+} from '../shared/bridge.ts'
 import type { EngineChoice } from '../shared/engine.ts'
+import {
+  openFolderInExternalApp,
+  readDatabaseSize,
+} from './desktop-maintenance.ts'
 import {
   applySessionEngine,
   projectEngines,
+  resolveGlobalDefaultDriver,
   workerConfig,
 } from './engine-selection.ts'
 import { toLocalProject } from './local-project.ts'
@@ -69,6 +80,8 @@ export type OwnerRequest = Extract<
       | 'exportSession'
       | 'cloneSession'
       | 'revealPath'
+      | 'databaseSize'
+      | 'openFolderInApp'
       | 'listApprovals'
       | 'resolveApproval'
   }
@@ -106,6 +119,8 @@ export function isOwnerRequestMethod(method: Request['method']): boolean {
     case 'exportSession':
     case 'cloneSession':
     case 'revealPath':
+    case 'databaseSize':
+    case 'openFolderInApp':
     case 'listApprovals':
     case 'resolveApproval':
       return true
@@ -223,6 +238,83 @@ async function resolveAllowedRevealPath(
   return canonicalizeExistingOrResolve(trimmed)
 }
 
+async function resolveAllowedWorkspaceDir(
+  rt: VelaRuntime,
+  userDataDir: string,
+  targetPath: string,
+): Promise<string> {
+  const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
+  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
+    throw new Error(
+      'Only absolute local project or workspace folders can be opened',
+    )
+  }
+  const [projects, sessions, bindings] = await Promise.all([
+    rt.projects.list({ includeArchived: false }),
+    rt.sessions.list({ includeArchived: false }),
+    rt.bindings.list({ channel: 'lark' }),
+  ])
+  const larkIds = getLarkProjectIds(bindings)
+  const prefs = loadPreferences(userDataDir)
+  const allowedRoots: string[] = [...(prefs.pinnedWorkspaces ?? [])]
+  for (const project of projects) {
+    if (larkIds.has(project.id)) continue
+    if (
+      project.defaultLocation &&
+      project.defaultLocation.environment !== 'local'
+    ) {
+      continue
+    }
+    const cwd = project.defaultLocation?.cwd ?? project.cwd
+    if (cwd) allowedRoots.push(cwd)
+  }
+  for (const session of sessions) {
+    if (
+      session.projectId === null &&
+      session.location?.cwd &&
+      (!session.location.environment ||
+        session.location.environment === 'local')
+    ) {
+      allowedRoots.push(session.location.cwd)
+    }
+  }
+  if (!isAllowedRevealPath(trimmed, allowedRoots)) {
+    throw new Error('Cannot open a folder outside project or workspace folders')
+  }
+  let canonical: string
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    canonical = await realpath(trimmed)
+    info = await stat(canonical)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error('Folder does not exist on this computer')
+    }
+    throw error
+  }
+  if (!info.isDirectory()) {
+    throw new Error(
+      'Only existing local project or workspace folders can be opened',
+    )
+  }
+  if (!isAllowedRevealPath(canonical, allowedRoots)) {
+    throw new Error('Cannot open a folder outside project or workspace folders')
+  }
+  return canonical
+}
+
+export async function resolveSessionEngineDefaults(
+  rt: VelaRuntime,
+  userDataDir: string,
+  cwd: string | undefined,
+  environment = 'local',
+): Promise<EngineChoice> {
+  const ws = cwd ? resolveWorkspaceSessionDefaults(userDataDir, cwd) : {}
+  if (ws.driver || ws.model || environment !== 'local') return ws
+  const globalDefault = await resolveGlobalDefaultDriver(rt, userDataDir)
+  return globalDefault ? { ...ws, driver: globalDefault } : ws
+}
+
 export function resolveWorkspaceSessionDefaults(
   userDataDir: string,
   cwd: string | undefined,
@@ -286,6 +378,10 @@ export async function handleDesktopOwnerRequest(
   userDataDir: string,
   request: OwnerRequest,
   revealFile: (resolvedPath: string) => void,
+  openFolder: (
+    resolvedPath: string,
+    target: ExternalAppTarget,
+  ) => Promise<void> = openFolderInExternalApp,
 ): Promise<unknown> {
   switch (request.method) {
     case 'branchInfo':
@@ -530,6 +626,20 @@ export async function handleDesktopOwnerRequest(
         request.path,
       )
       revealFile(resolved)
+      return
+    }
+    case 'databaseSize':
+      return readDatabaseSize((await rt.settings.get()).folder)
+    case 'openFolderInApp': {
+      if (request.target !== 'editor' && request.target !== 'terminal') {
+        throw new Error('Unsupported application target')
+      }
+      const resolved = await resolveAllowedWorkspaceDir(
+        rt,
+        userDataDir,
+        request.path,
+      )
+      await openFolder(resolved, request.target)
       return
     }
     case 'listApprovals':

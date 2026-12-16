@@ -49,6 +49,8 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'cloneSession',
   'branchAction',
   'resolveApproval',
+  'openFolderInApp',
+  'restartDaemon',
 ])
 
 function resolveDaemonEntry(): string {
@@ -99,6 +101,7 @@ export interface ManagedDaemonClient {
   readonly agentDir: string
   readonly disconnected: boolean
   reconnect(options?: { force?: boolean }): Promise<VelaRuntime>
+  restart(): Promise<VelaRuntime>
   setSubscriptionBinder(binder: (rt: VelaRuntime) => () => void): void
   dispose(): Promise<void>
   confirmAndStopBeforeQuit(stopDaemonOnQuit: boolean): Promise<boolean>
@@ -114,7 +117,9 @@ export async function createManagedDaemonClient(
   let disconnected = false
   let disposed = false
   let stoppingForQuit = false
+  let manualRestart = false
   let reconnecting: Promise<VelaRuntime> | undefined
+  let restarting: Promise<VelaRuntime> | undefined
   let unsubBinder: (() => void) | undefined
   let bindSubscriptions: ((rt: VelaRuntime) => () => void) | undefined
 
@@ -131,6 +136,7 @@ export async function createManagedDaemonClient(
         disconnected = true
         if (stoppingForQuit) return
         onDisconnected?.()
+        if (manualRestart) return
         publish({
           type: 'channel',
           channel: 'local',
@@ -218,6 +224,41 @@ export async function createManagedDaemonClient(
     return reconnecting
   }
 
+  const restart = (): Promise<VelaRuntime> => {
+    if (disposed || stoppingForQuit) {
+      return Promise.reject(new Error('Desktop host is disposed'))
+    }
+    restarting ??= (async () => {
+      await reconnecting?.catch(() => {})
+      if (disposed || stoppingForQuit) {
+        throw new Error('Desktop host is disposed')
+      }
+      manualRestart = true
+      try {
+        const status = await getDaemonStatus({
+          agentDir: resolvedAgentDir,
+          hostEnv: process.env,
+        })
+        if (status.running) {
+          await stopDaemon({
+            agentDir: resolvedAgentDir,
+            hostEnv: process.env,
+          })
+        }
+      } finally {
+        manualRestart = false
+      }
+      if (disposed || stoppingForQuit) {
+        throw new Error('Desktop host is disposed')
+      }
+      disconnected = true
+      return reconnect({ force: true })
+    })().finally(() => {
+      restarting = undefined
+    })
+    return restarting
+  }
+
   const dispose = async () => {
     if (disposed) return
     disposed = true
@@ -269,6 +310,7 @@ export async function createManagedDaemonClient(
       ask,
       stopDaemon: async () => {
         stoppingForQuit = true
+        await restarting?.catch(() => {})
         await reconnecting?.catch(() => {})
         try {
           await stopDaemon({
@@ -305,6 +347,7 @@ export async function createManagedDaemonClient(
       return disconnected
     },
     reconnect,
+    restart,
     setSubscriptionBinder: (binder) => {
       bindSubscriptions = binder
       attach(current)

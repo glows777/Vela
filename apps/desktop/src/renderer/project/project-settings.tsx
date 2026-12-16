@@ -24,7 +24,11 @@ import type {
 import { EnginePicker } from '../components/engine-picker.tsx'
 import { Input } from '../components/field.tsx'
 import { projectName, shortHomePath } from '../format.ts'
-import { getProjectUsage, revealDesktopPath } from '../owner-api.ts'
+import {
+  getProjectUsage,
+  openDesktopFolder,
+  revealDesktopPath,
+} from '../owner-api.ts'
 import { errorMessage, updateProjectSettings } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -532,20 +536,54 @@ export function ProjectSettingsDialog({
                                 ) : projectEnv === 'local' &&
                                   activeProject.channel === 'local' &&
                                   activeProject.cwd ? (
-                                  <Button
-                                    type="button"
-                                    variant="secondary"
-                                    size="sm"
-                                    onClick={() => {
-                                      void revealDesktopPath(
-                                        activeProject.cwd,
-                                      ).catch((cause) =>
-                                        setGeneralError(errorMessage(cause)),
-                                      )
-                                    }}
-                                  >
-                                    Reveal in Finder
-                                  </Button>
+                                  <div className={styles.folderActions}>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => {
+                                        void openDesktopFolder(
+                                          activeProject.cwd,
+                                          'editor',
+                                        ).catch((cause) =>
+                                          setGeneralError(errorMessage(cause)),
+                                        )
+                                      }}
+                                    >
+                                      Open in Editor
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => {
+                                        void openDesktopFolder(
+                                          activeProject.cwd,
+                                          'terminal',
+                                        ).catch((cause) =>
+                                          setGeneralError(errorMessage(cause)),
+                                        )
+                                      }}
+                                    >
+                                      Open in Terminal
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => {
+                                        void revealDesktopPath(
+                                          activeProject.cwd,
+                                        ).catch((cause) =>
+                                          setGeneralError(errorMessage(cause)),
+                                        )
+                                      }}
+                                    >
+                                      {navigator.platform.startsWith('Mac')
+                                        ? 'Reveal in Finder'
+                                        : 'Show in folder'}
+                                    </Button>
+                                  </div>
                                 ) : null}
                               </div>
 

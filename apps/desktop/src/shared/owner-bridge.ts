@@ -218,3 +218,23 @@ export type AppInfo = {
   platform: string
   arch: string
 }
+
+export type ExternalAppTarget = 'editor' | 'terminal'
+
+export type DatabaseStorageInfo = {
+  path: string
+  bytes: number
+  includesWal: boolean
+  exists: boolean
+}
+
+export type MaintenanceRequest =
+  | { method: 'databaseSize' }
+  | { method: 'restartDaemon' }
+  | { method: 'openFolderInApp'; path: string; target: ExternalAppTarget }
+
+export interface MaintenanceBridge {
+  databaseSize(): Promise<DatabaseStorageInfo>
+  restartDaemon(): Promise<void>
+  openFolderInApp(path: string, target: ExternalAppTarget): Promise<void>
+}
