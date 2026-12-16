@@ -1,5 +1,6 @@
 import type { Session } from '../../shared/bridge.ts'
 import type { WorkspaceActivity } from '../../shared/message-search.ts'
+import { sessionProjectId } from '../format.ts'
 
 export type HistoryView = 'list' | 'calendar'
 export type Source = 'All sources' | 'Desktop' | 'CLI'
@@ -109,4 +110,77 @@ export function historyRows(
     return unique.size
   }
   return { rows, days, count }
+}
+
+export type BulkActionKind = 'archive' | 'delete'
+
+export type BulkCleanupResult = {
+  kind: BulkActionKind
+  succeeded: number
+  skipped: number
+  failed: number
+  firstError?: string
+}
+
+/** Returns why a session must be skipped during bulk cleanup, or undefined when eligible. */
+export function bulkCleanupSkipReason(session: Session): string | undefined {
+  if (
+    session.isHub ||
+    session.channel !== 'local' ||
+    sessionProjectId(session) !== null
+  ) {
+    return 'Only standalone sessions can be cleaned up in bulk.'
+  }
+  if (session.state === 'running' || session.state === 'queued') {
+    return 'Active sessions cannot be archived or deleted in bulk.'
+  }
+  if (session.state === 'waiting') {
+    return 'Sessions waiting for input cannot be archived or deleted in bulk.'
+  }
+  if (session.worktreeId) {
+    return 'Worktree sessions must be archived or deleted individually.'
+  }
+  return undefined
+}
+
+/** Splits selected and auto-skipped visible IDs against the latest session map. */
+export function partitionBulkSelection(
+  selectedIds: ReadonlySet<string>,
+  sessionsById: ReadonlyMap<string, Session>,
+  skippedVisibleIds: ReadonlySet<string> = new Set(),
+): { eligible: Session[]; skippedIds: Set<string> } {
+  const eligible: Session[] = []
+  const skippedIds = new Set<string>()
+  for (const id of selectedIds) {
+    const session = sessionsById.get(id)
+    if (!session) continue
+    if (bulkCleanupSkipReason(session)) skippedIds.add(id)
+    else eligible.push(session)
+  }
+  for (const id of skippedVisibleIds) {
+    if (selectedIds.has(id)) continue
+    const session = sessionsById.get(id)
+    if (session && bulkCleanupSkipReason(session)) skippedIds.add(id)
+  }
+  return { eligible, skippedIds }
+}
+
+/** Formats a concise single-line summary for a completed bulk archive or delete run. */
+export function formatBulkSummary(result: BulkCleanupResult): string {
+  const verb = result.kind === 'archive' ? 'Archived' : 'Deleted'
+  const parts: string[] = []
+  if (result.succeeded > 0)
+    parts.push(`${verb} ${countLabel(result.succeeded)}.`)
+  if (result.skipped > 0) {
+    parts.push(
+      `Skipped ${result.skipped} active or worktree ${result.skipped === 1 ? 'session' : 'sessions'}.`,
+    )
+  }
+  if (result.failed > 0) {
+    const detail = result.firstError?.trim().replace(/\.$/, '')
+    parts.push(
+      `Failed to ${result.kind} ${countLabel(result.failed)}${detail ? ` (${detail})` : ''}.`,
+    )
+  }
+  return parts.join(' ') || `No sessions ${verb.toLowerCase()}.`
 }

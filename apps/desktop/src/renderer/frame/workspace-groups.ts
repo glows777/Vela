@@ -402,6 +402,19 @@ export function resolveStandaloneTargetCwd(
     : findPinnedHomeWorkspace(pinnedWorkspaces, homeDir)
 }
 
+/** Whether a session is a non-archived standalone local chat eligible for single-session archive. */
+export function canArchiveStandaloneSession(
+  session?: Session,
+): session is Session {
+  return Boolean(
+    session &&
+      session.channel === 'local' &&
+      sessionProjectId(session) === null &&
+      !session.isHub &&
+      !session.archived,
+  )
+}
+
 /**
  * Groups standalone sessions by added local folder or remote execution directory.
  * Home-directory and unlocated direct chats appear under `quickChats`.
@@ -433,7 +446,11 @@ export function groupStandaloneSessions(
 
   const quickChats: Session[] = []
   for (const session of sessionList) {
-    if (session.channel !== 'local' || sessionProjectId(session) !== null) {
+    if (
+      session.archived === true ||
+      session.channel !== 'local' ||
+      sessionProjectId(session) !== null
+    ) {
       continue
     }
     if (!visibleSession(session, activeId)) continue

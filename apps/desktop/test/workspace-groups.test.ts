@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  canArchiveStandaloneSession,
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
   initialProjectPanelChoices,
@@ -100,6 +101,53 @@ test('groupStandaloneSessions shows added local folders, home quick chats and re
     's-unlocated',
     's-home',
   ])
+})
+
+test('groupStandaloneSessions excludes archived standalone sessions even when selected (#945)', () => {
+  const sessions: Session[] = [
+    makeSession('q-active', { updatedAt: '2026-12-07T10:00:00.000Z' }),
+    makeSession('q-archived', {
+      archived: true,
+      updatedAt: '2026-12-07T11:00:00.000Z',
+    }),
+    makeSession('ws-active', {
+      location: { environment: 'local', cwd: '/Users/tester/code/alpha' },
+      updatedAt: '2026-12-07T10:00:00.000Z',
+    }),
+    makeSession('ws-archived', {
+      archived: true,
+      location: { environment: 'local', cwd: '/Users/tester/code/alpha' },
+      updatedAt: '2026-12-07T11:00:00.000Z',
+    }),
+  ]
+
+  const grouped = groupStandaloneSessions(
+    sessions,
+    ['/Users/tester/code/alpha'],
+    '/Users/tester',
+    undefined,
+    'q-archived',
+  )
+  expect(grouped.quickChats.map((s) => s.sessionId)).toEqual(['q-active'])
+  expect(grouped.workspaces[0]?.sessions.map((s) => s.sessionId)).toEqual([
+    'ws-active',
+  ])
+
+  expect(canArchiveStandaloneSession(makeSession('ok'))).toBe(true)
+  expect(
+    canArchiveStandaloneSession(makeSession('arch', { archived: true })),
+  ).toBe(false)
+  expect(canArchiveStandaloneSession(makeSession('hub', { isHub: true }))).toBe(
+    false,
+  )
+  expect(
+    canArchiveStandaloneSession(makeSession('thread', { projectId: 'p1' })),
+  ).toBe(false)
+  expect(
+    canArchiveStandaloneSession(
+      makeSession('lark', { channel: 'lark', chatId: 'oc_1' }),
+    ),
+  ).toBe(false)
 })
 
 test('resolveStandaloneTargetCwd routes Quick chat to pinned home workspace when homeDir is pinned', () => {

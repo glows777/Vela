@@ -1410,6 +1410,24 @@ test('Wave 2-3 renderer scaling: tail paging, scroll anchor, find hint, LRU, and
   await verifyRendererScaling(page, initialSettings, scratch)
 }, 40_000)
 
+for (const scenario of [
+  'single-archive',
+  'bulk-archive-and-guards',
+  'bulk-delete-and-edges',
+] as const) {
+  test(`standalone session archive and bulk cleanup (#945): ${scenario}`, async () => {
+    const { verifyStandaloneArchiveAndBulk } = await import(
+      './issue-945-archive-bulk-renderer.ts'
+    )
+    await verifyStandaloneArchiveAndBulk(
+      page,
+      initialSettings,
+      openRenderer,
+      scenario,
+    )
+  }, 25_000)
+}
+
 test('Main session restart modal, failures, read-only history, Lark boundary, and reopen persistence (#906)', async () => {
   const { verifyMainSession } = await import('./main-session-renderer.ts')
   await verifyMainSession(page, initialSettings, openRenderer)

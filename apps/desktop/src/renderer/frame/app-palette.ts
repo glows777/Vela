@@ -13,6 +13,7 @@ import type { ProjectSettingsTab } from '../project/project-settings.tsx'
 import type { SettingsSection } from '../settings/settings-page.tsx'
 import type { CommandPaletteItem } from './command-palette-model.ts'
 import {
+  canArchiveStandaloneSession,
   normalizeWorkspacePath,
   type WorkspaceGroup,
   workspaceDisplayName,
@@ -60,6 +61,7 @@ export function buildAppPaletteItems({
   openNewMainSession,
   openWorkspaceSettings,
   onRenameSession,
+  onArchiveSession,
   onDeleteSession,
   openGeneralSettings,
   openSettingsSection,
@@ -101,6 +103,7 @@ export function buildAppPaletteItems({
   openNewMainSession?: (project: Project) => void
   openWorkspaceSettings: (cwd: string) => void
   onRenameSession?: (session: Session) => void
+  onArchiveSession?: (session: Session) => void
   onDeleteSession?: (session: Session) => void
   openGeneralSettings: () => void
   openSettingsSection: (section: SettingsSection) => void
@@ -232,6 +235,19 @@ export function buildAppPaletteItems({
             iconKind: 'session' as const,
             keywords: 'rename title session',
             onSelect: () => onRenameSession(activeStandaloneSession),
+          },
+        ]
+      : []),
+    ...(canArchiveStandaloneSession(activeStandaloneSession) && onArchiveSession
+      ? [
+          {
+            id: 'cmd:archive-session',
+            group: 'Commands' as const,
+            label: 'Archive current session',
+            detail: activeStandaloneSession.task || 'New session',
+            iconKind: 'session' as const,
+            keywords: 'archive hide resolve session',
+            onSelect: () => onArchiveSession(activeStandaloneSession),
           },
         ]
       : []),

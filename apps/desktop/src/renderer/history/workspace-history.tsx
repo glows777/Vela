@@ -27,11 +27,16 @@ import type {
   WorkspaceActivity,
 } from '../../shared/message-search.ts'
 import { errorMessage } from '../errors.ts'
+import type { SessionActionErrorHandler } from '../frame/app-navigation.ts'
 import {
+  canArchiveStandaloneSession,
   normalizeWorkspacePath,
+  QUICK_CHATS_HISTORY_KEY,
   type WorkspaceGroup,
 } from '../frame/workspace-groups.ts'
 import { hasSessionDraft } from '../session/branch-drafts.ts'
+import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
 import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
@@ -39,6 +44,7 @@ import { vela } from '../vela.ts'
 import { Calendar } from './calendar.tsx'
 import { styles } from './history-styles.ts'
 import {
+  bulkCleanupSkipReason,
   countLabel,
   type HistoryRow,
   type HistoryView,
@@ -51,6 +57,13 @@ import {
   timeOf,
   titleOf,
 } from './model.ts'
+import {
+  HistoryBulkConfirmDelete,
+  HistoryBulkNotice,
+  HistoryBulkToolbar,
+  HistorySelectCheckbox,
+  useWorkspaceHistoryBulk,
+} from './workspace-history-bulk.tsx'
 
 const sources = ['All sources', 'Desktop', 'CLI'] as const
 const modes = [
@@ -145,7 +158,15 @@ type Props = {
   onOpen: (session: Session) => void
   onMessage: (target: MessageTarget) => void
   onRename: (session: Session) => void
+  onArchive: (
+    session: Session,
+    onError?: SessionActionErrorHandler,
+  ) => Promise<boolean>
   onDelete: (session: Session) => void
+  onBulkDelete: (
+    sessionId: string,
+    onError?: SessionActionErrorHandler,
+  ) => Promise<boolean>
 }
 
 export function WorkspaceHistory({
@@ -154,7 +175,9 @@ export function WorkspaceHistory({
   onOpen,
   onMessage,
   onRename,
+  onArchive,
   onDelete,
+  onBulkDelete,
 }: Props) {
   const [now] = useState(() => new Date())
   const [query, setQuery] = useState('')
@@ -167,6 +190,8 @@ export function WorkspaceHistory({
   const [index, setIndex] = useState(0)
   const [menuError, setMenuError] = useState('')
   const listId = useId()
+  const workspaceKey =
+    normalizeWorkspacePath(workspace.cwd) || QUICK_CHATS_HISTORY_KEY
   const term = query.trim()
   const response = useActivity(workspace, term)
   const { days, count, rows } = historyRows(
@@ -182,10 +207,40 @@ export function WorkspaceHistory({
   const selected = Math.min(index, rows.length - 1)
   const dateMode = view === 'calendar'
   const selectedRow = response && !response.error ? rows[selected] : undefined
+  const {
+    deleteButtonRef,
+    busyRef,
+    mountedRef,
+    scopeRef,
+    selectMode,
+    selectedIds,
+    busy,
+    bulkResult,
+    eligibleVisibleCount,
+    allVisibleSelected,
+    deletePlan,
+    setConfirmDelete,
+    clearBulkResult,
+    enterSelectMode,
+    exitSelectMode,
+    toggleSelected,
+    toggleSelectVisible,
+    runBulk,
+    requestBulkDelete,
+  } = useWorkspaceHistoryBulk({
+    workspaceKey,
+    sessions: workspace.sessions,
+    rows,
+    ready: Boolean(response && !response.error),
+    onArchive,
+    onBulkDelete,
+    onClearMenuError: () => setMenuError(''),
+  })
   function reset() {
     setIndex(0)
     list.current?.scrollTo(0, 0)
     setMenuError('')
+    clearBulkResult()
   }
   function open(row: HistoryRow) {
     const { session, hit } = row
@@ -203,15 +258,31 @@ export function WorkspaceHistory({
     } else onOpen(session)
   }
   async function actions(row: HistoryRow) {
+    if (busyRef.current) return
     try {
       const value = await vela.showContextMenu([
         { id: 'open', label: 'Open session' },
         { id: 'rename', label: 'Rename…' },
+        ...(canArchiveStandaloneSession(row.session)
+          ? [{ id: 'archive', label: 'Archive session' }]
+          : []),
         { type: 'separator' },
         { id: 'delete', label: 'Delete session…' },
       ])
       if (!input.current) return
       if (value === 'open') open(row)
+      if (value === 'archive') {
+        const startedScope = workspaceKey
+        setMenuError('')
+        clearBulkResult()
+        await onArchive(row.session, (cause) => {
+          if (!mountedRef.current || scopeRef.current !== startedScope) {
+            return false
+          }
+          setMenuError(errorMessage(cause))
+          return true
+        })
+      }
       if (value === 'rename' || value === 'delete') {
         onClose()
         if (value === 'rename') onRename(row.session)
@@ -235,8 +306,13 @@ export function WorkspaceHistory({
         ?.scrollIntoView({ block: 'nearest' })
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      open(selectedRow)
+      if (selectMode) {
+        if (!busyRef.current && !bulkCleanupSkipReason(selectedRow.session)) {
+          toggleSelected(selectedRow.session.sessionId)
+        }
+      } else open(selectedRow)
     } else if (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey)) {
+      if (selectMode || busyRef.current) return
       e.preventDefault()
       void actions(selectedRow)
     }
@@ -246,7 +322,7 @@ export function WorkspaceHistory({
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open) onClose()
+        if (!open && !busyRef.current) onClose()
       }}
     >
       <Dialog.Portal>
@@ -254,7 +330,18 @@ export function WorkspaceHistory({
         <Dialog.Content
           className={styles.history}
           data-calendar={dateMode}
-          onEscapeKeyDown={escapeClosesPopoverFirst}
+          onEscapeKeyDown={(event) => {
+            escapeClosesPopoverFirst(event)
+            if (event.defaultPrevented) return
+            if (busyRef.current) event.preventDefault()
+            else if (selectMode) {
+              event.preventDefault()
+              exitSelectMode()
+            }
+          }}
+          onInteractOutside={(event) => {
+            if (busyRef.current) event.preventDefault()
+          }}
           onOpenAutoFocus={(e) => {
             e.preventDefault()
             input.current?.focus()
@@ -280,7 +367,11 @@ export function WorkspaceHistory({
                 reset()
               }}
             />
-            <Dialog.Close aria-label="Close history" className={styles.icon}>
+            <Dialog.Close
+              aria-label="Close history"
+              className={styles.icon}
+              disabled={Boolean(busy)}
+            >
               <X size={15} />
             </Dialog.Close>
           </header>
@@ -331,8 +422,49 @@ export function WorkspaceHistory({
                 input.current?.focus()
               }}
             />
+            <Button
+              variant="secondary"
+              size="md"
+              aria-pressed={selectMode}
+              disabled={
+                Boolean(busy) ||
+                (!selectMode && (!response || workspace.sessions.length === 0))
+              }
+              className={cn(
+                'h-[35px] flex-none px-3',
+                selectMode && 'bg-nav-selected text-on-nav-selected',
+              )}
+              onClick={() =>
+                selectMode ? exitSelectMode() : enterSelectMode()
+              }
+            >
+              Select
+            </Button>
           </div>
-          {menuError && <p role="alert">{menuError}</p>}
+          {selectMode && (
+            <HistoryBulkToolbar
+              selectedCount={selectedIds.size}
+              eligibleVisibleCount={eligibleVisibleCount}
+              allVisibleSelected={allVisibleSelected}
+              busy={busy}
+              deleteButtonRef={deleteButtonRef}
+              onToggleVisible={toggleSelectVisible}
+              onArchive={() => void runBulk('archive')}
+              onDelete={requestBulkDelete}
+              onCancel={exitSelectMode}
+            />
+          )}
+          {menuError && (
+            <p
+              role="alert"
+              className="m-0 px-[20px] pb-[10px] text-[length:var(--vela-text-xs)]"
+            >
+              {menuError}
+            </p>
+          )}
+          {!menuError && bulkResult && (
+            <HistoryBulkNotice result={bulkResult} />
+          )}
           <div className={styles.body}>
             {dateMode && (
               <Calendar
@@ -405,22 +537,60 @@ export function WorkspaceHistory({
                       : session.blank === false
                         ? 'No messages on the current branch'
                         : 'No messages yet')
+                  const skipReason = selectMode
+                    ? bulkCleanupSkipReason(session)
+                    : undefined
+                  const isChecked =
+                    selectMode && selectedIds.has(session.sessionId)
                   return (
                     <Fragment key={session.sessionId}>
                       {show && <h3 role="presentation">{group}</h3>}
-                      <div className={styles.result}>
+                      <div
+                        className={cn(
+                          styles.result,
+                          isChecked &&
+                            'bg-fill-quiet hover:bg-sidebar-selected',
+                          selectMode &&
+                            selected === i &&
+                            !isChecked &&
+                            'ring-1 ring-inset ring-hairline',
+                        )}
+                      >
+                        {selectMode && (
+                          <HistorySelectCheckbox
+                            label={`Select ${titleOf(session)}`}
+                            checked={isChecked}
+                            disabled={Boolean(busy) || Boolean(skipReason)}
+                            skipReason={skipReason}
+                            onChange={() => toggleSelected(session.sessionId)}
+                          />
+                        )}
                         <button
                           type="button"
+                          title={skipReason}
+                          className={cn(
+                            selectMode && Boolean(skipReason) && 'opacity-65',
+                          )}
                           onContextMenu={(e) => {
+                            if (selectMode || busyRef.current) return
                             e.preventDefault()
                             setIndex(i)
                             void actions(row)
                           }}
                           role="option"
                           id={listId + i}
-                          aria-selected={selected === i}
+                          aria-selected={!selectMode && selected === i}
                           tabIndex={-1}
-                          onClick={() => open(row)}
+                          onClick={() => {
+                            if (!selectMode) {
+                              open(row)
+                              return
+                            }
+                            setIndex(i)
+                            if (!busyRef.current && !skipReason) {
+                              toggleSelected(session.sessionId)
+                            }
+                          }}
                         >
                           <span
                             title={
@@ -449,18 +619,20 @@ export function WorkspaceHistory({
                               : shortDate(date)}
                           </time>
                         </button>
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          className={styles.icon}
-                          aria-label={`Actions for ${titleOf(session)}`}
-                          onClick={() => {
-                            setIndex(i)
-                            void actions(row)
-                          }}
-                        >
-                          <Ellipsis size={16} />
-                        </button>
+                        {!selectMode && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            className={styles.icon}
+                            aria-label={`Actions for ${titleOf(session)}`}
+                            onClick={() => {
+                              setIndex(i)
+                              void actions(row)
+                            }}
+                          >
+                            <Ellipsis size={16} />
+                          </button>
+                        )}
                       </div>
                     </Fragment>
                   )
@@ -473,7 +645,7 @@ export function WorkspaceHistory({
               <kbd>↑</kbd> <kbd>↓</kbd> Navigate
             </span>
             <span>
-              <kbd>↵</kbd> Open
+              <kbd>↵</kbd> {selectMode ? 'Toggle' : 'Open'}
             </span>
             <span aria-live="polite">
               {response &&
@@ -481,7 +653,7 @@ export function WorkspaceHistory({
             </span>
             <button
               type="button"
-              disabled={!selectedRow}
+              disabled={!selectedRow || selectMode || Boolean(busy)}
               onClick={() => selectedRow && void actions(selectedRow)}
             >
               Actions{' '}
@@ -491,6 +663,18 @@ export function WorkspaceHistory({
           </footer>
         </Dialog.Content>
       </Dialog.Portal>
+      {deletePlan && deletePlan.eligible.length > 0 && (
+        <HistoryBulkConfirmDelete
+          eligibleCount={deletePlan.eligible.length}
+          skippedCount={deletePlan.skippedIds.size}
+          trigger={deleteButtonRef.current}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => {
+            setConfirmDelete(false)
+            void runBulk('delete')
+          }}
+        />
+      )}
     </Dialog.Root>
   )
 }
