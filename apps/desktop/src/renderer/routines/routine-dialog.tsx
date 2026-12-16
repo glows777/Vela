@@ -12,7 +12,7 @@ import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
-import styles from './routine-dialog.module.css'
+import { styles } from './routine-dialog-styles.ts'
 import { defaultRoutineDateTime, oneOffRoutineError } from './routine-form.ts'
 
 const weekdays: { day: Weekday; label: string }[] = [

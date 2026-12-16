@@ -37,7 +37,8 @@ import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
 import { Calendar } from './calendar.tsx'
-import styles from './history.module.css'
+import '../../styles/primitives-pages.css'
+import { styles } from './history-styles.ts'
 import {
   countLabel,
   type HistoryRow,

@@ -1,4 +1,4 @@
-import styles from '../app.module.css'
+import { styles } from '../app-styles.ts'
 import { Button } from '../ui/button.tsx'
 import { Wordmark } from './wordmark.tsx'
 

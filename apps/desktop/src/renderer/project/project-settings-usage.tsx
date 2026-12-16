@@ -1,6 +1,6 @@
 import type { getProjectUsage } from '../owner-api.ts'
 import { Button } from '../ui/button.tsx'
-import styles from './project-settings.module.css'
+import { styles } from './project-settings-styles.ts'
 
 type ProjectUsage = Awaited<ReturnType<typeof getProjectUsage>>
 

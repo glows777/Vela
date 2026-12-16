@@ -10,11 +10,12 @@ import { errorMessage } from '../errors.ts'
 import { providerOf } from '../format.ts'
 import { savePreferences } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
 import { ModelForm } from './model-form.tsx'
 import { Row } from './row.tsx'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 
 function engineStatusLabel(
   isVela: boolean,
@@ -198,9 +199,7 @@ export function Models({ settings }: { settings: SettingsState }) {
                   <div className={styles.cardTitle}>
                     <span>{engine.label}</span>
                     {isDefault ? (
-                      <span
-                        className={`${styles.badge} ${styles.badgeDefault}`}
-                      >
+                      <span className={cn(styles.badge, styles.badgeDefault)}>
                         Default
                       </span>
                     ) : null}

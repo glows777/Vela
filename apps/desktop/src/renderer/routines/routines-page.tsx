@@ -9,7 +9,8 @@ import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
 import { RoutineDialog } from './routine-dialog.tsx'
-import styles from './routines-page.module.css'
+import '../../styles/primitives-pages.css'
+import { styles } from './routines-page-styles.ts'
 
 /** Vela mid-yawn: nothing on the clock. */
 const YAWN_CROP = { x: 0.14, y: 0.17, width: 0.72, height: 0.42 }

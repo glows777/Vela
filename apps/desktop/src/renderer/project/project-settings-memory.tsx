@@ -7,7 +7,7 @@ import { listMemoryNotes } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
-import styles from './project-settings.module.css'
+import { styles } from './project-settings-styles.ts'
 
 const NOTE_TYPE_OPTIONS: ReadonlyArray<{
   value: MemoryNoteType

@@ -35,7 +35,6 @@ import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
-import styles from './project-settings.module.css'
 import { ProjectSettingsEnvironment } from './project-settings-environment.tsx'
 import {
   type InstructionsHandle,
@@ -43,6 +42,7 @@ import {
 } from './project-settings-instructions.tsx'
 import { ProjectSettingsMemory } from './project-settings-memory.tsx'
 import { ProjectSettingsRoutines } from './project-settings-routines.tsx'
+import { styles } from './project-settings-styles.ts'
 import { ProjectSettingsUsage } from './project-settings-usage.tsx'
 
 export type ProjectSettingsTab =

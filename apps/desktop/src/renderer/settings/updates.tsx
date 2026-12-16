@@ -12,7 +12,7 @@ import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { updateBlocked } from '../update-drafts.ts'
 import { vela } from '../vela.ts'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 
 const Updates = createContext<DesktopUpdate | undefined>(undefined)
 

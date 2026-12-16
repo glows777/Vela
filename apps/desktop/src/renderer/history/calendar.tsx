@@ -8,7 +8,8 @@ import {
   History,
 } from 'lucide-react'
 import { type KeyboardEvent, useRef, useState } from 'react'
-import styles from './history.module.css'
+import '../../styles/primitives-pages.css'
+import { styles } from './history-styles.ts'
 import {
   countLabel,
   dotCount,

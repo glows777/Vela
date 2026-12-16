@@ -7,7 +7,7 @@ import type {
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
 import { formatMemoryScopeLabel } from './memory-model.ts'
-import styles from './memory-page.module.css'
+import { styles } from './memory-page-styles.ts'
 import type { MemoryDraftNote } from './use-memory-note-editor.tsx'
 
 export function MemoryNoteEditor({

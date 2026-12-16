@@ -23,7 +23,7 @@ import {
   buildEnvironmentDefinition,
   type EnvEditorDraft,
 } from './environment-model.ts'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 
 const NETWORK_OPTIONS: ReadonlyArray<{
   value: 'on' | 'off' | 'restricted'

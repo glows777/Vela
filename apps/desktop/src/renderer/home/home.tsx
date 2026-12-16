@@ -46,7 +46,8 @@ import {
 } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
-import styles from './home.module.css'
+import '../../styles/primitives-pages.css'
+import { styles } from './home-styles.ts'
 
 function standaloneSessionLabel(
   session: Session,
@@ -229,7 +230,7 @@ export function Home({
   if (!snapshot.ready)
     return (
       <div className={styles.page} aria-busy="true">
-        <p className={styles.hint}>Loading workspace…</p>
+        <p>Loading workspace…</p>
       </div>
     )
 
