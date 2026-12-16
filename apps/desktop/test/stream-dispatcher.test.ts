@@ -5,7 +5,11 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import { createReconnectableEventCatchUp } from '../src/main/event-catchup.ts'
-import { toDesktopMessage } from '../src/main/runtime-history.ts'
+import { publishDesktopRuntimeEvent } from '../src/main/runtime-events.ts'
+import {
+  DesktopClientIdTracker,
+  toDesktopMessage,
+} from '../src/main/runtime-history.ts'
 import {
   formatToolOutputPreview,
   isStreamStepCommit,
@@ -1463,4 +1467,222 @@ test('hydration only discards snapshots covered by a delivered commit', async ()
   } finally {
     dispatcher.dispose()
   }
+})
+
+test('Codex hydration preserves durable durationMs, omits absent durationMs, and keeps live duration for still-running commands (#913)', async () => {
+  const sessionId = 's-913'
+  const runId = 'r-913'
+  const scope = { sessionId, runId }
+  const durable = {
+    ...scope,
+    projectId: null,
+    timestamp: '2026-12-16T03:52:01.911Z',
+  }
+  const makeCall = (toolCallId: string, seq: number, contentIndex: number) => ({
+    ...scope,
+    type: 'toolcall_end' as const,
+    seq,
+    contentIndex,
+    toolCall: { toolCallId, toolName: 'commandExecution', input: toolCallId },
+  })
+  const makeFinish = (
+    toolCallId: string,
+    seq: number,
+    durationMs?: number,
+  ) => ({
+    ...durable,
+    type: 'tool_finished' as const,
+    seq,
+    toolCallId,
+    toolName: 'commandExecution',
+    isError: false,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    result: 'ok',
+  })
+
+  const frames: StreamDeltaEvent[] = [
+    {
+      ...scope,
+      type: 'text_delta',
+      seq: 1,
+      contentIndex: 0,
+      delta: 'Turn begins.',
+    },
+    makeCall('done-known', 2, 1),
+    makeCall('done-zero', 3, 2),
+    makeCall('done-missing', 4, 3),
+    makeCall('finishing-missing', 5, 4),
+    makeCall('still-running', 6, 5),
+    {
+      ...scope,
+      type: 'tool_output_delta',
+      seq: 7,
+      toolCallId: 'still-running',
+      toolName: 'commandExecution',
+      delta: JSON.stringify({
+        content: [{ type: 'text', text: 'working...' }],
+      }),
+    },
+  ]
+
+  let state: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  let nowMs = 50_000
+  const publish = (event: Event) => {
+    if (event.type !== 'stream') return
+    state = applyStreamEvent({
+      ...state,
+      channel: event.channel,
+      event: event.value,
+      nowMs,
+    })
+  }
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish,
+  })
+  const finishes = new Map([
+    ['done-known', makeFinish('done-known', 10, 8_500)],
+    ['done-zero', makeFinish('done-zero', 11, 0)],
+    ['done-missing', makeFinish('done-missing', 12)],
+    ['finishing-missing', makeFinish('finishing-missing', 14)],
+  ])
+  try {
+    let firstRead = true
+    await dispatcher.hydrateSession(
+      sessionId,
+      runId,
+      async () => {
+        if (firstRead) {
+          firstRead = false
+          dispatcher.reserveDurable(sessionId, 14)
+          void dispatcher.enqueueDurable(sessionId, 14, async () => {
+            nowMs = 50_001
+            publish({
+              type: 'stream',
+              channel: 'local',
+              value: mapStreamRuntimeEvent(finishes.get('finishing-missing')!)!,
+            })
+          })
+        }
+        return frames
+      },
+      { target: publish },
+      async () => finishes,
+    )
+    await dispatcher.settle(sessionId)
+
+    const toolById = (id: string) =>
+      state.streams[sessionId]?.tools.find((t) => t.id === id)
+    expect(toolById('done-known')).toMatchObject({
+      status: 'done',
+      durationMs: 8_500,
+    })
+    expect(toolById('done-zero')).toMatchObject({
+      status: 'done',
+      durationMs: 0,
+    })
+    expect(toolById('done-missing')?.status).toBe('done')
+    expect('durationMs' in toolById('done-missing')!).toBe(false)
+    expect(toolById('finishing-missing')?.status).toBe('done')
+    expect('durationMs' in toolById('finishing-missing')!).toBe(false)
+    expect(toolById('still-running')).toMatchObject({
+      status: 'running',
+      output: 'working...',
+    })
+    expect(state.streams[sessionId]?.blocks).toMatchObject([
+      { type: 'text', text: 'Turn begins.' },
+      { type: 'tool', id: 'done-known' },
+      { type: 'tool', id: 'done-zero' },
+      { type: 'tool', id: 'done-missing' },
+      { type: 'tool', id: 'finishing-missing' },
+      { type: 'tool', id: 'still-running' },
+    ])
+
+    // Still-running command finishing later displays its real durationMs.
+    nowMs = 56_300
+    publish({
+      type: 'stream',
+      channel: 'local',
+      value: mapStreamRuntimeEvent(makeFinish('still-running', 15, 8_300))!,
+    })
+    expect(toolById('still-running')).toMatchObject({
+      status: 'done',
+      durationMs: 8_300,
+    })
+  } finally {
+    dispatcher.dispose()
+  }
+
+  // Event-catchup replay through publishDesktopRuntimeEvent forwards replayed so omitted durationMs stays omitted.
+  const catchUpEvents: Event[] = []
+  const session = {
+    channel: 'local',
+    sessionId,
+    chatId: null,
+    chatKind: 'quick' as const,
+    projectId: null,
+    task: 'hi',
+    state: 'running' as const,
+    requester: { id: 'u', name: 'User' },
+    updatedAt: durable.timestamp,
+  }
+  const emitCatchUp = (event: RuntimeEvent) =>
+    publishDesktopRuntimeEvent({
+      event,
+      info: { session, chatId: null, channel: 'local' },
+      clientIdTracker: new DesktopClientIdTracker(),
+      retryTimersBySession: new Map(),
+      isDisposed: () => false,
+      replayed: true,
+      publish: (ev) => catchUpEvents.push(ev),
+    })
+  emitCatchUp({
+    ...durable,
+    type: 'tool_started',
+    seq: 20,
+    toolCallId: 'cu-missing',
+    toolName: 'commandExecution',
+    input: 'ls',
+    timestamp: '2026-12-16T03:52:00.810Z',
+  })
+  emitCatchUp(makeFinish('cu-missing', 21))
+  emitCatchUp({
+    ...durable,
+    type: 'tool_started',
+    seq: 22,
+    toolCallId: 'cu-known',
+    toolName: 'commandExecution',
+    input: 'sleep 8',
+    timestamp: '2026-12-16T03:52:00.810Z',
+  })
+  emitCatchUp(makeFinish('cu-known', 23, 8_500))
+  let cuState: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  for (const ev of catchUpEvents) {
+    if (ev.type === 'stream') {
+      cuState = applyStreamEvent({
+        ...cuState,
+        channel: 'local',
+        event: ev.value,
+        nowMs: 90_000,
+      })
+    }
+  }
+  const cuTool = cuState.streams[sessionId]?.tools.find(
+    (t) => t.id === 'cu-missing',
+  )
+  expect(cuTool?.status).toBe('done')
+  expect('durationMs' in cuTool!).toBe(false)
+  expect(
+    cuState.streams[sessionId]?.tools.find((t) => t.id === 'cu-known'),
+  ).toMatchObject({ status: 'done', durationMs: 8_500 })
 })

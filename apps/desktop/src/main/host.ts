@@ -359,6 +359,7 @@ export async function startHost(options?: {
                   event.sessionId,
                   event.seq,
                 ),
+                replayed: deliveryMeta.replayed,
                 publish,
               })
               if (isStreamStepCommit(event)) {

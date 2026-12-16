@@ -333,6 +333,7 @@ export function applyStreamEvent(params: {
     case 'toolcall_end':
     case 'tool_started': {
       const pending = event.type === 'toolcall_end'
+      const started = pending || event.replayed ? {} : { startedAt: nowMs }
       if (
         pending &&
         (isCommitCovered(active, event.seq) ||
@@ -347,7 +348,7 @@ export function applyStreamEvent(params: {
           event.toolCallId,
           pending
             ? undefined
-            : (t) => ({ ...t, status: 'running', startedAt: nowMs }),
+            : (t) => ({ ...t, status: 'running', ...started }),
         )
         if (patched)
           return {
@@ -367,7 +368,7 @@ export function applyStreamEvent(params: {
         name: event.toolName,
         ...(event.input !== undefined ? { input: event.input } : {}),
         status: pending ? 'pending' : 'running',
-        ...(pending ? {} : { startedAt: nowMs }),
+        ...started,
       }
       const idx = active.tools.findIndex((t) => t.id === event.toolCallId)
       const nextTools =
@@ -442,7 +443,7 @@ export function applyStreamEvent(params: {
       const updateTool = (t: LiveToolState): LiveToolState => {
         const elapsed =
           event.durationMs ??
-          (t.startedAt !== undefined
+          (!event.replayed && t.startedAt !== undefined
             ? Math.max(0, nowMs - t.startedAt)
             : undefined)
         const nextOutput =

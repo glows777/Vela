@@ -120,6 +120,7 @@ export function publishDesktopRuntimeEvent(params: {
   isDisposed: () => boolean
   /** Delta cursor the dispatcher recorded for this commit, when the event is `message_committed`. */
   commitDeltaSeq?: number
+  replayed?: boolean
   publish: (event: Event) => void
 }): void {
   const {
@@ -130,10 +131,14 @@ export function publishDesktopRuntimeEvent(params: {
     persistedMeta,
     isDisposed,
     commitDeltaSeq,
+    replayed,
     publish,
   } = params
   const emitStream = () => {
-    const stream = mapStreamRuntimeEvent(event, { deltaSeq: commitDeltaSeq })
+    const stream = mapStreamRuntimeEvent(event, {
+      deltaSeq: commitDeltaSeq,
+      replayed,
+    })
     if (stream) {
       publish({ type: 'stream', channel: info.channel, value: stream })
     }

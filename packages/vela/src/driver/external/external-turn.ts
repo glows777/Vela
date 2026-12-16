@@ -88,6 +88,7 @@ export function externalTurn(
   const pending = new Set<Promise<boolean>>()
   let imageWrites = Promise.resolve()
   const tools = new Map<string, NativeToolUpdate>()
+  const toolStartedAt = new Map<string, number>()
   let blocks: ExternalReplyBlock[] = []
   let turnStartedAt: number | undefined
   let thinking = ''
@@ -209,6 +210,7 @@ export function externalTurn(
         : undefined,
     )
     tools.clear()
+    toolStartedAt.clear()
     blocks = []
     turnStartedAt = final ? undefined : now
     thinking = ''
@@ -238,7 +240,9 @@ export function externalTurn(
       name: update.name || previous?.name || 'Tool',
     }
     tools.set(update.id, item)
+    const terminal = update.status === 'completed' || update.status === 'failed'
     if (!previous) {
+      if (!terminal) toolStartedAt.set(update.id, Date.now())
       blocks.push({ type: 'tool', id: item.id })
       if (contentIndex !== undefined) {
         run.onDelta({
@@ -274,7 +278,11 @@ export function externalTurn(
         }),
       })
     }
-    if (update.status !== 'completed' && update.status !== 'failed') return
+    if (!terminal) return
+    const startedAt = toolStartedAt.get(update.id)
+    toolStartedAt.delete(update.id)
+    const durationMs =
+      startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined
     const finish = () =>
       run.onEvent({
         type: 'tool_finished',
@@ -282,6 +290,7 @@ export function externalTurn(
         toolCallId: item.id,
         toolName: item.name,
         isError: update.status === 'failed',
+        ...(durationMs !== undefined ? { durationMs } : {}),
         result: item.output,
         details: item.content,
       })

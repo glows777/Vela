@@ -54,6 +54,8 @@ export type StreamEvent =
       toolCallId: string
       toolName: string
       input?: unknown
+      /** True when replayed from prior state, so replay time must not seed `startedAt`. */
+      replayed?: true
     }
   | {
       type: 'tool_output_delta'
@@ -73,6 +75,8 @@ export type StreamEvent =
       toolName: string
       isError: boolean
       durationMs?: number
+      /** True when replayed from prior state, so missing `durationMs` must not fall back to replay time. */
+      replayed?: true
       output?: string
       resultBlocks?: import('./images.ts').ToolOutputBlock[]
     }

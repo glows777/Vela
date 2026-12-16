@@ -642,7 +642,7 @@ export function isStreamStepCommit(
 
 export function mapStreamRuntimeEvent(
   event: RuntimeEvent,
-  options?: { deltaSeq?: number },
+  options?: { deltaSeq?: number; replayed?: boolean },
 ): StreamEvent | undefined {
   switch (event.type) {
     case 'run_started':
@@ -659,6 +659,7 @@ export function mapStreamRuntimeEvent(
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         input: clipToolInput(event.input),
+        ...(options?.replayed ? { replayed: true as const } : {}),
       }
     case 'tool_finished': {
       const resultBlocks = outputBlocks(
@@ -685,6 +686,7 @@ export function mapStreamRuntimeEvent(
         ...(event.durationMs !== undefined
           ? { durationMs: event.durationMs }
           : {}),
+        ...(options?.replayed ? { replayed: true as const } : {}),
         ...(output !== undefined ? { output } : {}),
         ...(resultBlocks && { resultBlocks }),
       }
