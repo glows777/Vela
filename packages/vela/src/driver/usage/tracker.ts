@@ -446,3 +446,127 @@ export function normalizeUsage(usage: ProviderUsage | undefined): StepUsage {
     cacheWriteTokens,
   }
 }
+
+const MAX_USAGE_RAW_BYTES = 4096
+const MAX_RAW_SCALAR_BYTES = 256
+const RAW_DETAIL_KEYS = new Set([
+  'input_tokens_details',
+  'output_tokens_details',
+  'prompt_tokens_details',
+  'completion_tokens_details',
+  'cache_creation',
+  'server_tool_use',
+])
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value)
+
+const isScalar = (value: unknown): value is number | boolean | string =>
+  isFiniteNumber(value) ||
+  typeof value === 'boolean' ||
+  typeof value === 'string'
+
+function pickFields(
+  record: Record<string, unknown>,
+  predicate: (value: unknown) => boolean,
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(record)) {
+    if (predicate(value)) {
+      out[key] = value
+      count++
+    }
+  }
+  return count > 0 ? out : undefined
+}
+
+function serializeWithin(value: unknown, maxBytes: number): string | undefined {
+  try {
+    const json = JSON.stringify(value)
+    if (json && Buffer.byteLength(json, 'utf8') <= maxBytes) return json
+  } catch {}
+  return undefined
+}
+
+/**
+ * Serializes provider usage for `usage_records.raw_json` without bulky payloads
+ * such as `raw.attribution`, enforcing a strict UTF-8 byte cap while preserving
+ * top-level token counters and small detail fields.
+ */
+export function compactUsageForStorage(
+  usage: unknown,
+  maxBytes = MAX_USAGE_RAW_BYTES,
+): string | null {
+  if (!isPlainRecord(usage)) return null
+  const base: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(usage)) {
+    if (key === 'raw') continue
+    if (isScalar(value)) {
+      base[key] = value
+    } else if (isPlainRecord(value)) {
+      const picked = pickFields(value, isScalar)
+      if (picked) base[key] = picked
+    }
+  }
+  const hasBase = Object.keys(base).length > 0
+  const raw = usage.raw
+  if (isScalar(raw)) {
+    const withRaw = serializeWithin({ ...base, raw }, maxBytes)
+    if (withRaw) return withRaw
+  } else if (isPlainRecord(raw)) {
+    const { attribution: _, ...withoutAttribution } = raw
+    if (Object.keys(withoutAttribution).length > 0) {
+      const trimmed = serializeWithin(
+        { ...base, raw: withoutAttribution },
+        maxBytes,
+      )
+      if (trimmed) return trimmed
+      const compactRaw: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(withoutAttribution)) {
+        if (isFiniteNumber(value) || typeof value === 'boolean') {
+          compactRaw[key] = value
+        } else if (
+          typeof value === 'string' &&
+          Buffer.byteLength(value, 'utf8') <= MAX_RAW_SCALAR_BYTES
+        ) {
+          compactRaw[key] = value
+        } else if (RAW_DETAIL_KEYS.has(key) && isPlainRecord(value)) {
+          const picked = pickFields(
+            value,
+            (item) => isFiniteNumber(item) || typeof item === 'boolean',
+          )
+          if (picked) compactRaw[key] = picked
+        }
+      }
+      if (Object.keys(compactRaw).length > 0) {
+        const compacted = serializeWithin(
+          { ...base, raw: compactRaw },
+          maxBytes,
+        )
+        if (compacted) return compacted
+      }
+    }
+  }
+  if (!hasBase) return null
+  const baseOnly = serializeWithin(base, maxBytes)
+  if (baseOnly) return baseOnly
+  const counters: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(usage)) {
+    if (key === 'raw') continue
+    if (isFiniteNumber(value) || typeof value === 'boolean') {
+      counters[key] = value
+    } else if (isPlainRecord(value)) {
+      const picked = pickFields(
+        value,
+        (item) => isFiniteNumber(item) || typeof item === 'boolean',
+      )
+      if (picked) counters[key] = picked
+    }
+  }
+  if (!Object.keys(counters).length) return null
+  return serializeWithin(counters, maxBytes) ?? null
+}

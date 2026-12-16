@@ -21,6 +21,7 @@ import type { SessionMessageEntry } from './session/entries.ts'
 import type { SessionStore } from './session/index.ts'
 import type { ToolRegistry } from './tools/registry.ts'
 import {
+  compactUsageForStorage,
   normalizeUsage,
   type StepRecord,
   type TokenTracker,
@@ -578,7 +579,7 @@ export function persistAssistantStepTx(options: {
       stepRecord.durationMs === undefined
         ? null
         : Math.round(stepRecord.durationMs),
-      JSON.stringify(rawUsage),
+      compactUsageForStorage(rawUsage),
       usageNow,
     )
     db.run(

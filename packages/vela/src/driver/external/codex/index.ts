@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { extractErrorDetail, zodErrorMessage } from '../error-detail.ts'
 import type {
   NativeEvents,
   NativeOpen,
@@ -34,6 +35,7 @@ const terminal = z.object({
   id: z.string(),
   status: z.enum(['completed', 'interrupted', 'failed']),
   items: z.array(z.unknown()).optional(),
+  error: z.unknown().optional(),
 })
 const started = z.object({ turn: z.object({ id: z.string().min(1) }) })
 const steered = z.object({ turnId: z.string() })
@@ -56,16 +58,22 @@ function makeTurn(input: Prompt, blocks: ReturnType<typeof items>) {
 export async function openCodex(options: NativeOpen) {
   let active: Turn | undefined
   let changed: ((frame: Frame) => void) | undefined
-  const wire = await connect(options, (frame) => {
-    if (frame.method === 'thread/settings/updated') changed?.(frame)
-    const run = active
-    if (!run || run.closed || frame.params.threadId !== thread.id) {
-      if (frame.id != null) wire.reply(frame.id)
-      return
-    }
-    if (!run.id) run.early.push(frame)
-    else event(run, frame)
-  })
+  const secrets = options.control ? [options.control.token] : undefined
+  const wire = await connect(
+    options,
+    (frame) => {
+      if (frame.method === 'thread/settings/updated') changed?.(frame)
+      const run = active
+      if (!run || run.closed || frame.params.threadId !== thread.id) {
+        if (frame.id != null) wire.reply(frame.id)
+        return
+      }
+      if (!run.id) run.early.push(frame)
+      else event(run, frame)
+    },
+    undefined,
+    secrets,
+  )
   wire.signal.addEventListener(
     'abort',
     () => {
@@ -115,10 +123,19 @@ export async function openCodex(options: NativeOpen) {
       run.pending.delete(p.requestId)
       return
     }
-    const turnId =
-      method === 'turn/completed'
-        ? z.object({ id: z.string() }).parse(p.turn).id
-        : p.turnId
+    let turnId: unknown = p.turnId
+    if (method === 'turn/completed') {
+      const parsed = z.object({ id: z.string() }).safeParse(p.turn)
+      if (!parsed.success)
+        throw Error(
+          zodErrorMessage(
+            'Invalid Codex turn/completed frame',
+            parsed.error,
+            'Update Codex.',
+          ),
+        )
+      turnId = parsed.data.id
+    }
     if (run.closed || turnId !== run.id || (run.cancelled && id != null)) {
       if (id != null) wire.reply(id)
       return
@@ -132,11 +149,31 @@ export async function openCodex(options: NativeOpen) {
           if (!signal.aborted) wire.reply(id, result)
         })
         .catch((error) => {
-          if (!signal.aborted) options.revoke(error)
+          if (!signal.aborted)
+            options.revoke(
+              error instanceof z.ZodError
+                ? Error(
+                    zodErrorMessage(
+                      `Invalid Codex ${method} request`,
+                      error,
+                      'Update Codex.',
+                    ),
+                  )
+                : error,
+            )
         })
         .finally(() => run.pending.delete(id))
     } else if (method === 'turn/completed') {
-      const turn = terminal.parse(p.turn)
+      const parsed = terminal.safeParse(p.turn)
+      if (!parsed.success)
+        throw Error(
+          zodErrorMessage(
+            'Invalid Codex turn/completed frame',
+            parsed.error,
+            'Update Codex.',
+          ),
+        )
+      const turn = parsed.data
       for (const item of turn.items ?? [])
         run.blocks.observe({ method: 'item/completed', params: { item } })
       run.closed = true
@@ -178,13 +215,16 @@ export async function openCodex(options: NativeOpen) {
         const report = { model: settings?.model, usage }
         if (run.cancelled || turn.status === 'interrupted')
           return { status: 'stopped', report }
-        if (turn.status === 'failed')
+        if (turn.status === 'failed') {
+          const detail = extractErrorDetail(turn.error, secrets)
           return {
             status: 'failed',
-            error:
-              'Codex turn failed. Check provider and authentication on the daemon host.',
+            error: detail
+              ? `Codex turn failed: ${detail}`
+              : 'Codex turn failed. Check provider and authentication on the daemon host.',
             report,
           }
+        }
         if (
           run.ids.some((id) => !observed.has(id)) ||
           (answered > 0 && answered < observed.size)

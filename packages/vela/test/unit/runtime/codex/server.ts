@@ -16,8 +16,10 @@ function item(
 ) {
   emit(method, { item: { type, id, ...props } })
 }
-function finish(status = 'completed') {
-  emit('turn/completed', { turn: { id: turnId, status } })
+function finish(status = 'completed', error?: unknown) {
+  emit('turn/completed', {
+    turn: { id: turnId, status, ...(error !== undefined && { error }) },
+  })
 }
 function usage(totalTokens: number) {
   const last = {
@@ -61,6 +63,17 @@ function thread(id: string, cwd: string) {
 function prompt(text: string) {
   if (text === 'exit') process.exit(1)
   if (text === 'fail') return finish('failed')
+  if (text === 'fail-detail')
+    return finish('failed', {
+      message: 'Quota exceeded for sk-proj-secret123456\nretry later',
+      additionalDetails: 'token=tok-secret-99',
+    })
+  if (text === 'bad-turn') {
+    emit('turn/completed', {
+      turn: { id: turnId, status: 'bogus', detail: 'private-body' },
+    })
+    return
+  }
   if (text === 'approval' || text === 'stop') {
     emit(
       'mcpServer/elicitation/request',
@@ -279,7 +292,11 @@ for await (const line of createInterface({ input: process.stdin })) {
           error:
             scenario === 'inactive'
               ? { code: -32600, message: 'no active turn to steer' }
-              : { code: -32602, message: 'secret-failure' },
+              : {
+                  code: -32602,
+                  message:
+                    'invalid turn state (Authorization: Bearer secret-failure)',
+                },
         })
         finish()
         break

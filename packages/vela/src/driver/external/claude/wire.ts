@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { sanitizeErrorDetail } from '../error-detail.ts'
 import { jsonLines } from '../json-lines.ts'
 import { type NativeProbe, withSignal } from '../transport.ts'
 
@@ -16,6 +17,7 @@ export function connect(
   env: NodeJS.ProcessEnv,
   receive: (frame: Payload) => void,
   onFailure?: (error: Error) => void,
+  secrets?: readonly string[],
 ) {
   const { child, ended } = options.spawn(
     [
@@ -38,7 +40,11 @@ export function connect(
   const signal = AbortSignal.any([options.signal, ended, failed.signal])
   const pending = new Map<
     string,
-    ReturnType<typeof Promise.withResolvers<Payload>>
+    {
+      subtype: string
+      resolve(value: Payload): void
+      reject(error: Error): void
+    }
   >()
   function fail(error: Error) {
     if (!signal.aborted) failed.abort(error)
@@ -73,12 +79,16 @@ export function connect(
       pending.delete(response.request_id)
       if (response.subtype === 'success')
         waiter.resolve(response.response ?? {})
-      else
+      else {
+        const detail = sanitizeErrorDetail(response.error, secrets)
         waiter.reject(
           Error(
-            'Claude rejected a control request. Check CLI compatibility and settings.',
+            detail
+              ? `Claude rejected ${waiter.subtype}: ${detail}`
+              : `Claude rejected ${waiter.subtype}. Check CLI compatibility and settings.`,
           ),
         )
+      }
     }
     throw Error(
       'Claude closed its stream. Check the installed Claude Code version and configuration.',
@@ -106,7 +116,11 @@ export function connect(
   async function request(subtype: string, fields: Payload = {}) {
     const request_id = randomUUID()
     const waiter = Promise.withResolvers<Payload>()
-    pending.set(request_id, waiter)
+    pending.set(request_id, {
+      subtype,
+      resolve: waiter.resolve,
+      reject: waiter.reject,
+    })
     try {
       const [, response] = await Promise.all([
         send({
