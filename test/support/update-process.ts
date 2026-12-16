@@ -349,15 +349,49 @@ async function recovery() {
 
 async function failure(mode: string) {
   await start(a)
-  const p = plan([a])
+  if (mode === 'multi-rollback') await start(b)
+  const p = plan(mode === 'multi-rollback' ? [a, b] : [a])
+  const committed: string[] = []
+  const spawned: number[] = []
+  let rogue: Bun.Subprocess | undefined
   const result = await runUpdate({
     ...p,
     readyMs: 1500,
     async restart(s, token, version) {
       if (version === '1') return p.restart(s, token, version)
-      if (mode === 'offline') {
-        await start(a, version, token, 'broken')
+      if (mode === 'offline' || mode === 'uncommitted') {
+        spawned.push((await start(s.agentDir, version, token, 'broken')).pid)
         return
+      }
+      if (mode === 'multi-rollback') {
+        const proc = await start(
+          s.agentDir,
+          version,
+          token,
+          s.agentDir === b ? 'broken' : '',
+        )
+        spawned.push(proc.pid)
+        return
+      }
+      if (mode === 'newer-live') {
+        spawned.push((await start(s.agentDir, version, token, 'broken')).pid)
+        const db = new DatabaseSync(join(a, 'vela.db'))
+        db.exec('PRAGMA user_version=999')
+        db.close()
+        return
+      }
+      if (mode === 'unverified-owner') {
+        rogue = Bun.spawn([executable, '-e', 'setInterval(() => {}, 10000)'], {
+          stdin: 'ignore',
+          stdout: 'ignore',
+          stderr: 'ignore',
+        })
+        children.push(rogue)
+        writeFileSync(
+          join(a, 'daemon.owner'),
+          JSON.stringify({ pid: rogue.pid, instanceId: 'unrelated-owner' }),
+        )
+        throw Error('Replacement launch failed')
       }
       if (mode === 'newer') {
         const db = new DatabaseSync(join(a, 'vela.db'))
@@ -366,27 +400,57 @@ async function failure(mode: string) {
       }
       throw Error('Replacement launch failed')
     },
-    async rollback() {
-      writeFileSync(installationId, '1')
+    async commit(_services, version) {
+      committed.push(version)
     },
+    ...(mode === 'uncommitted'
+      ? {}
+      : {
+          async rollback() {
+            writeFileSync(installationId, '1')
+          },
+        }),
   })
   assert.equal(result.phase, 'failed')
-  if (mode === 'rollback') {
+  assert.ok(!committed.includes('2'), `unexpected commit of 2: ${committed}`)
+  for (const pid of spawned) {
+    assert.equal(isPidAlive(pid), false, `replacement pid ${pid} still alive`)
+  }
+  if (mode === 'rollback' || mode === 'offline' || mode === 'multi-rollback') {
+    if (mode === 'offline' || mode === 'multi-rollback')
+      assert.match(result.message, /not connected/)
     assert.match(result.message, /restored/)
+    assert.equal(result.intervention, undefined)
     assert.equal(result.installed, '1')
+    assert.deepEqual(committed, ['1'])
     assert.equal((await probeDaemonHello(socket(a)))?.appVersion, '1')
-  } else {
-    assert.match(
-      result.message,
-      mode === 'offline' ? /not connected/ : /schema version 999/,
-    )
-    assert.ok(result.intervention)
+    if (mode === 'multi-rollback')
+      assert.equal((await probeDaemonHello(socket(b)))?.appVersion, '1')
+  } else if (mode === 'newer' || mode === 'newer-live') {
+    assert.match(result.message, /schema version 999/)
     assert.equal(result.installed, '2')
-    if (mode === 'newer')
-      assert.equal(
-        query(a, 'SELECT user_version n FROM pragma_user_version'),
-        999,
-      )
+    assert.deepEqual(result.running, [])
+    assert.match(result.intervention ?? '', /vela daemon transfer --confirm/)
+    assert.match(result.intervention ?? '', /database schema/i)
+    assert.equal(
+      query(a, 'SELECT user_version n FROM pragma_user_version'),
+      999,
+    )
+  } else if (mode === 'uncommitted') {
+    assert.match(result.message, /not connected/)
+    assert.equal(result.installed, '2')
+    assert.deepEqual(result.running, [])
+    assert.match(result.intervention ?? '', /vela daemon transfer --confirm/)
+    assert.match(result.intervention ?? '', /registration was not committed/i)
+    assert.doesNotMatch(result.intervention ?? '', /database compatibility/i)
+  } else if (mode === 'unverified-owner') {
+    assert.ok(
+      rogue && isPidAlive(rogue.pid),
+      `unverified owner must not be killed (${result.message})`,
+    )
+    assert.equal(result.installed, '2')
+    assert.match(result.message, /unverified daemon owner/i)
+    assert.match(result.intervention ?? '', /vela daemon transfer --confirm/)
   }
 }
 

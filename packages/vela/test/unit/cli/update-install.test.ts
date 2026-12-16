@@ -75,7 +75,7 @@ else {
   chmodSync(join(root, 'dist/cli/main.js'), 0o755)
   write(
     'dist/daemon/protocol.js',
-    `export const getAppVersion = () => '${version}'`,
+    `export const DAEMON_PROTOCOL_VERSION = ${version === target ? 14 : 13};\nexport const getAppVersion = () => '${version}'\n`,
   )
   write(
     'dist/shared/desktop-installation.js',
@@ -107,6 +107,7 @@ export async function runUpdate(plan) {
  try {
    await plan.install()
    if (await plan.installedVersion() !== plan.targetVersion) throw Error('version mismatch')
+   if (typeof plan.installedProtocolVersion !== 'function' || await plan.installedProtocolVersion() !== 14) throw Error('protocol mismatch')
  } catch (error) {
    await plan.rollback()
    throw error

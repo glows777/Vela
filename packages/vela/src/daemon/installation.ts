@@ -3,6 +3,7 @@ import {
   type Installation,
   inspectInstallation,
 } from './installation-identity.ts'
+import { assertProtocolVersion } from './installation-launch.ts'
 import {
   assertManaged,
   type InstallationService,
@@ -13,6 +14,7 @@ import {
   saveService,
 } from './installation-registry.ts'
 import { launchDaemon } from './launcher.ts'
+import { DAEMON_PROTOCOL_VERSION } from './protocol.ts'
 import { registerUnderFence } from './update-fence.ts'
 
 export {
@@ -41,21 +43,25 @@ export async function replaceService(
   service: InstallationService,
   target: Installation,
   token?: string,
+  protocolVersion = DAEMON_PROTOCOL_VERSION,
 ) {
+  assertProtocolVersion(protocolVersion)
   const previous = previousOwner(service)
   const hello = await launchDaemon(
     {
       agentDir: service.agentDir,
       socketPath: service.socketPath,
       appVersion: target.version,
+      protocolVersion,
     },
-    { previous, target, token },
+    { previous, target, token, protocolVersion },
   )
   const ready = registeredService(service.agentDir, true)
   if (
     !ready ||
     ready.owner.fingerprint !== target.fingerprint ||
     ready.instanceId !== hello.instanceId ||
+    ready.protocolVersion !== protocolVersion ||
     !(await inspectService(ready)).running
   ) {
     throw new Error(
@@ -73,7 +79,9 @@ export async function replaceService(
 export async function commitReady(
   services: InstallationService[],
   resolve: (old: Installation) => Installation,
+  protocolVersion = DAEMON_PROTOCOL_VERSION,
 ) {
+  assertProtocolVersion(protocolVersion)
   const records: ServiceRecord[] = []
   for (const service of services) {
     const previous = previousOwner(service)
@@ -83,7 +91,12 @@ export async function commitReady(
         throw new Error(
           `Stopped service started during update at ${service.agentDir}`,
         )
-      records.push({ ...previous, owner: target, instanceId: undefined })
+      records.push({
+        ...previous,
+        owner: target,
+        protocolVersion,
+        instanceId: undefined,
+      })
       continue
     }
     const pending = registeredService(service.agentDir, true) ?? previous
@@ -91,6 +104,7 @@ export async function commitReady(
       !pending.instanceId ||
       pending.owner.fingerprint !== target.fingerprint ||
       pending.socketPath !== service.socketPath ||
+      pending.protocolVersion !== protocolVersion ||
       !(await inspectService(pending)).running
     ) {
       throw new Error(
@@ -132,6 +146,7 @@ export function installationUpdateHooks(installationId: string) {
       service: InstallationService,
       token: string,
       version: string,
+      protocolVersion?: number,
     ) {
       if (!token || !service.running)
         throw new Error(
@@ -141,10 +156,19 @@ export function installationUpdateHooks(installationId: string) {
         service,
         installed(previousOwner(service).owner, version),
         token,
+        protocolVersion,
       )
     },
-    async commit(services: InstallationService[], version: string) {
-      await commitReady(services, (previous) => installed(previous, version))
+    async commit(
+      services: InstallationService[],
+      version: string,
+      protocolVersion?: number,
+    ) {
+      await commitReady(
+        services,
+        (previous) => installed(previous, version),
+        protocolVersion,
+      )
     },
   }
 }

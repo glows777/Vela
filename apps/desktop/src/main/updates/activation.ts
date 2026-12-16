@@ -18,6 +18,7 @@ export function desktopPlan(
     installationId: current.resources,
     fromVersion: current.coreVersion,
     targetVersion: target.coreVersion,
+    targetProtocolVersion: target.protocolVersion,
     candidateId: target.sha256,
     verify: stage.verify,
     installedVersion: stage.installedVersion,
