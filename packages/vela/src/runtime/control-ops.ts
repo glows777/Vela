@@ -4,11 +4,7 @@ import type { VelaDatabase } from '../db/index.ts'
 import type { ExecutionEnv } from '../shared/execution.ts'
 import { legacyWorktreeDisplay } from '../shared/managed-worktree-message.ts'
 import type { ModelMessage } from '../shared/messages.ts'
-import {
-  createApprovalRequest,
-  listRuntimePendingApprovals,
-  resolveWaitForInputOnUserReplyInTx,
-} from './approvals.ts'
+import * as approvals from './approvals.ts'
 import type { BlobStore } from './blobs.ts'
 import {
   type CreateSessionInput,
@@ -19,6 +15,7 @@ import {
 import type { RuntimeEventBus } from './event-bus.ts'
 import { externalQuestion } from './external-question.ts'
 import { currentForwardOrigin, enqueueInboxEvent } from './inbox.ts'
+import { isSessionRestartingInDb } from './main-reset-tips.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
 import { MAX_HANDOFF_DEPTH } from './run-state.ts'
 import { normalizeWaitForInput, type WaitForInput } from './wait-for-input.ts'
@@ -27,12 +24,10 @@ import { resolveOutboxTargetInDb } from './worker.ts'
 const OUTSIDE_WORKSPACE_MSG =
   'Choose a file inside this workspace using a relative path.'
 
-import {
+export {
   getActiveChannelForSession,
   getBoundChannelForSession,
 } from './channel-binding-lookup.ts'
-
-export { getActiveChannelForSession, getBoundChannelForSession }
 
 function clipLine(text: string, limit = 200): string {
   const line = text.replace(/\s+/g, ' ').trim()
@@ -141,6 +136,7 @@ export interface ControlOpsContext {
   eventBus: RuntimeEventBus
   scheduleSession: (sessionId: string) => void
   flushOutbox?: () => void
+  isRestartingSession?: (sessionId: string) => boolean
 }
 
 export async function startProjectSession(
@@ -380,9 +376,12 @@ export function forwardToProjectSession(
 
   let senderName = verifiedHuman ? input.humanProvenance?.senderName : undefined
   let forwardMessageId = input.replyToMessageId
+  const restarting =
+    ctx.isRestartingSession?.(target.id) ||
+    isSessionRestartingInDb(ctx.db, target.id)
   ctx.db.transaction(() => {
-    if (sessions.get(target.id)?.state === 'waiting_human') {
-      const pending = listRuntimePendingApprovals(ctx.db, target.id)
+    if (!restarting && sessions.get(target.id)?.state === 'waiting_human') {
+      const pending = approvals.listRuntimePendingApprovals(ctx.db, target.id)
       if (
         pending.some(
           (a) =>
@@ -413,7 +412,7 @@ export function forwardToProjectSession(
           `Session ${target.id} is waiting for human input. Forward a human reply or an answer received via an external event.`,
         )
       }
-      const resolvedWait = resolveWaitForInputOnUserReplyInTx(
+      const resolvedWait = approvals.resolveWaitForInputOnUserReplyInTx(
         ctx.db,
         ctx.eventBus,
         {
@@ -659,7 +658,7 @@ export function recordWaitForInput(
   const normalized = normalizeWaitForInput(input)
   const session = new SessionStoreControl(ctx.db).get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
-  const approval = createApprovalRequest(ctx.db, ctx.eventBus, {
+  const approval = approvals.createApprovalRequest(ctx.db, ctx.eventBus, {
     sessionId: input.sessionId,
     projectId: session.projectId,
     runId: input.runId,

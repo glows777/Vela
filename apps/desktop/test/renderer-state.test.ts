@@ -1409,3 +1409,8 @@ test('Wave 2-3 renderer scaling: tail paging, scroll anchor, find hint, LRU, and
   )
   await verifyRendererScaling(page, initialSettings, scratch)
 }, 40_000)
+
+test('Main session restart modal, failures, read-only history, Lark boundary, and reopen persistence (#906)', async () => {
+  const { verifyMainSession } = await import('./main-session-renderer.ts')
+  await verifyMainSession(page, initialSettings, openRenderer)
+}, 30_000)

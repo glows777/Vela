@@ -96,9 +96,18 @@ export function submitPromptInRuntime(params: {
   sessions: SessionStoreControl
   eventBus: RuntimeEventBus
   scheduleSession: (sessionId: string) => void
+  isRestartingSession?: (sessionId: string) => boolean
   input: SubmitRuntimePromptInput
 }): { event: InboxEventRecord; inserted: boolean } {
-  const { disposed, db, sessions, eventBus, scheduleSession, input } = params
+  const {
+    disposed,
+    db,
+    sessions,
+    eventBus,
+    scheduleSession,
+    isRestartingSession,
+    input,
+  } = params
   if (disposed) throw new Error('Runtime has been disposed')
   validateClientMessageId(input.clientMessageId)
   const session = sessions.get(input.sessionId)
@@ -175,7 +184,8 @@ export function submitPromptInRuntime(params: {
       wake &&
       !passive &&
       source === 'user' &&
-      !input.steerRunId
+      !input.steerRunId &&
+      !(isRestartingSession?.(input.sessionId) ?? false)
     ) {
       resolveWaitForInputOnUserReplyInTx(db, eventBus, {
         sessionId: input.sessionId,

@@ -1,4 +1,11 @@
-import { History, Info, PanelLeft, PanelRight, Settings } from 'lucide-react'
+import {
+  History,
+  Info,
+  MessageSquarePlus,
+  PanelLeft,
+  PanelRight,
+  Settings,
+} from 'lucide-react'
 import type { Project, WorkspacePreference } from '../../shared/bridge.ts'
 import { projectName, projectTag, shortHomePath } from '../format.ts'
 import { Select } from '../ui/select.tsx'
@@ -42,6 +49,10 @@ export function HeaderBar({
   onTogglePanel,
   onToggleInspector,
   onHistory,
+  onNewMainSession,
+  previousMainCount = 0,
+  previousMainOpen = false,
+  onTogglePreviousMain,
   onOpenProjectSettings,
 }: {
   project?: Project
@@ -64,6 +75,10 @@ export function HeaderBar({
   onTogglePanel?: () => void
   onToggleInspector?: () => void
   onHistory?: () => void
+  onNewMainSession?: () => void
+  previousMainCount?: number
+  previousMainOpen?: boolean
+  onTogglePreviousMain?: () => void
   onOpenProjectSettings?: (projectId: string) => void
 }) {
   const fullDetail =
@@ -176,6 +191,27 @@ export function HeaderBar({
         ) : null}
       </div>
       <div className={styles.right}>
+        {previousMainCount > 0 && onTogglePreviousMain ? (
+          <button
+            type="button"
+            onClick={onTogglePreviousMain}
+            aria-pressed={previousMainOpen}
+            className={styles.history}
+          >
+            <History size={14} aria-hidden="true" />
+            Previous Main conversations ({previousMainCount})
+          </button>
+        ) : null}
+        {onNewMainSession ? (
+          <button
+            type="button"
+            onClick={onNewMainSession}
+            className={styles.history}
+          >
+            <MessageSquarePlus size={14} aria-hidden="true" />
+            New Main session…
+          </button>
+        ) : null}
         {onHistory && (
           <button type="button" onClick={onHistory} className={styles.history}>
             <History size={15} />

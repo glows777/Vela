@@ -28,7 +28,7 @@ import {
   shortHomePath,
   stoppableRunId,
 } from '../format.ts'
-import { openDesktopFolder, resolveDesktopApproval } from '../owner-api.ts'
+import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
 import { RAIL_OVERLAY_BREAKPOINT } from '../session/panel-width.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
@@ -44,7 +44,6 @@ import {
   reportPageError,
   sendInNewLocalSession,
   sendInProject,
-  sendInSession,
   setSessionArchived,
   shallowEqual,
   stop,
@@ -53,10 +52,11 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { LarkOff } from './lark-off.tsx'
+import * as mainHistory from './previous-main-history.tsx'
 import { styles } from './project-page-styles.ts'
-import { ProjectReadyCard } from './project-ready-card.tsx'
 import { ProjectThreadFocus } from './project-thread-focus.tsx'
 import { SessionCard } from './session-card.tsx'
+import type { MainSessionController } from './use-main-session.ts'
 
 /**
  * Local and Lark projects both keep the Main session / group timeline in the center
@@ -69,6 +69,7 @@ export function ProjectPage({
   fullViewSessionId: controlledFullViewId,
   inspectorOpen = false,
   header,
+  mainSession,
   onFullViewSessionChange,
   onCloseInspector,
   onOpenInspector,
@@ -86,6 +87,7 @@ export function ProjectPage({
   fullViewSessionId?: string
   inspectorOpen?: boolean
   header?: ReactNode
+  mainSession?: MainSessionController
   onFullViewSessionChange?: (sessionId?: string) => void
   onCloseInspector?: () => void
   onOpenInspector?: () => void
@@ -210,64 +212,33 @@ export function ProjectPage({
       cwd: project.cwd,
     }
     const homeDir = snapshot.settings?.homeDir
-    const formatLoc = (loc: { environment: string; cwd: string }) => {
-      if (loc.environment === 'local' && loc.cwd === projectLoc.cwd) {
-        return undefined
-      }
-      return loc.environment === 'local' ? (
-        <>
-          Runs in <code>{shortHomePath(loc.cwd, homeDir)}</code> on this
-          computer.
-        </>
-      ) : (
-        <>
-          Runs in <code>{loc.cwd}</code> ({loc.environment}).
-        </>
+    const formatLoc = (loc: { environment: string; cwd: string }) =>
+      mainHistory.formatProjectLocationHint(
+        loc,
+        projectLoc,
+        homeDir,
+        shortHomePath,
       )
-    }
-    const sendToCoordinator = (text: string) =>
-      hubSession
-        ? sendInSession(project, hubSession, text, (msg) =>
-            reportPageError(`project:${project.id}`, msg),
-          )
-        : sendInNewLocalSession(project.id, text, (sessionId) =>
-            onPanel({ open: true, sessionId }),
-          )
     const readyCard = (
-      <ProjectReadyCard
+      <mainHistory.LocalProjectReadyCard
         project={project}
-        onPickStarter={(prompt) => {
-          void sendToCoordinator(prompt).catch((cause) =>
-            reportPageError(`project:${project.id}`, cause),
-          )
-        }}
-        onOpenFolder={(target) => {
-          void openDesktopFolder(project.cwd, target).catch((cause) =>
-            reportPageError(`project:${project.id}`, cause),
-          )
-        }}
+        hubSession={hubSession}
+        onOpenThread={(sessionId) => onPanel({ open: true, sessionId })}
       />
     )
     const inlineThreadCards =
       activeThreads.length > 0 ? (
-        <section className={styles.threadCards} aria-label="Project threads">
-          {activeThreads.map((thread) => (
-            <SessionCard
-              key={thread.sessionId}
-              session={thread}
-              kind="thread"
-              active={
-                panel.open &&
-                !fullViewThread &&
-                thread.sessionId === panel.sessionId
-              }
-              onOpen={() => {
-                setFullViewSessionId(undefined)
-                onPanel({ open: true, sessionId: thread.sessionId })
-              }}
-            />
-          ))}
-        </section>
+        <mainHistory.LocalThreadCards
+          threads={activeThreads}
+          activeSessionId={
+            panel.open && !fullViewThread ? panel.sessionId : undefined
+          }
+          className={styles.threadCards}
+          onOpen={(sessionId) => {
+            setFullViewSessionId(undefined)
+            onPanel({ open: true, sessionId })
+          }}
+        />
       ) : undefined
 
     return (
@@ -278,7 +249,12 @@ export function ProjectPage({
         >
           {header}
           <main className={styles.centerBody}>
-            {fullViewThread ? (
+            {mainSession?.historyOpen && !fullViewThread ? (
+              <mainHistory.PreviousMainHistoryView
+                key={mainSession.sessionId}
+                controller={mainSession}
+              />
+            ) : fullViewThread ? (
               <SessionView
                 key={fullViewThread.sessionId}
                 snapshot={snapshot}
@@ -323,8 +299,11 @@ export function ProjectPage({
                 }}
                 composerLabel="Message Vela in this project"
                 hideTopbar
-                emptyState={activeThreads.length === 0 ? readyCard : undefined}
-                afterMessages={inlineThreadCards}
+                {...mainHistory.localMainSlots(
+                  mainSession,
+                  readyCard,
+                  inlineThreadCards,
+                )}
                 onUpdateKey={onUpdateKey}
                 onNewSession={onNewSession}
                 onOpenPalette={onOpenPalette}
@@ -551,32 +530,23 @@ export function ProjectPage({
     )
   }
 
-  if (groupLive?.messages === undefined) {
-    return (
-      <div className={styles.page}>
-        <div className={styles.center}>
-          {header}
-          <main className={styles.centerBody} aria-busy="true">
-            <p className={styles.empty}>Loading messages…</p>
-          </main>
-        </div>
-      </div>
-    )
+  if (groupLive?.messages === undefined && !mainSession?.historyOpen) {
+    return <mainHistory.ProjectLoadingPage header={header} styles={styles} />
   }
 
-  const groupMessages = groupLive.messages
+  const groupMessages = groupLive?.messages ?? []
   const timeline = projectTimeline(
     {
       ...snapshot,
       messages: { [project.sessionId]: groupMessages },
-      hidden: groupLive.hidden,
+      hidden: groupLive?.hidden ?? {},
     },
     project,
   )
-  const earlier = groupLive.earlier
+  const earlier = groupLive?.earlier === true
   const groupSession = snapshot.sessions[project.sessionId]
   const groupStream = visibleStream(
-    groupLive.stream ? { [project.sessionId]: groupLive.stream } : {},
+    groupLive?.stream ? { [project.sessionId]: groupLive.stream } : {},
     project.sessionId,
     groupMessages,
   )
@@ -611,136 +581,148 @@ export function ProjectPage({
       >
         {header}
         <main className={styles.centerBody}>
-          <div className={styles.chat}>
-            <Conversation
-              ref={transcript}
-              label="Project chat"
-              place={`project:${project.id}`}
-              centered
-            >
-              {earlier ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => loadEarlierLark(project)}
-                >
-                  Show earlier messages
-                </Button>
-              ) : null}
-              {timeline.length === 0 && !groupStream && !groupApproval ? (
-                <p className={styles.empty}>
-                  Ask Vela a short question here. It posts in the group as the
-                  bot; bigger work opens a topic.
-                </p>
-              ) : (
-                timeline.map((item) =>
-                  item.kind === 'message' ? (
-                    <MessageView
-                      key={item.message.id}
-                      message={item.message}
-                      group
-                      activeTodoToolId={groupActiveTodoToolId}
-                    />
-                  ) : (
-                    <SessionCard
-                      key={item.session.sessionId}
-                      session={item.session}
-                      active={
-                        panel.open && panel.sessionId === item.session.sessionId
+          {mainSession?.historyOpen ? (
+            <mainHistory.PreviousMainHistoryView
+              key={mainSession.sessionId}
+              controller={mainSession}
+            />
+          ) : (
+            <div className={styles.chat}>
+              <mainHistory.LarkMainStatusBar controller={mainSession} />
+              <Conversation
+                ref={transcript}
+                label="Project chat"
+                place={`project:${project.id}`}
+                centered
+              >
+                {earlier ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => loadEarlierLark(project)}
+                  >
+                    Show earlier messages
+                  </Button>
+                ) : null}
+                {timeline.length === 0 && !groupStream && !groupApproval ? (
+                  <p className={styles.empty}>
+                    Ask Vela a short question here. It posts in the group as the
+                    bot; bigger work opens a topic.
+                  </p>
+                ) : (
+                  timeline.map((item) =>
+                    item.kind === 'message' ? (
+                      <MessageView
+                        key={item.message.id}
+                        message={item.message}
+                        group
+                        activeTodoToolId={groupActiveTodoToolId}
+                      />
+                    ) : (
+                      <SessionCard
+                        key={item.session.sessionId}
+                        session={item.session}
+                        active={
+                          panel.open &&
+                          panel.sessionId === item.session.sessionId
+                        }
+                        onOpen={() => {
+                          setFullViewSessionId(undefined)
+                          onPanel({
+                            open: true,
+                            sessionId: item.session.sessionId,
+                          })
+                        }}
+                      />
+                    ),
+                  )
+                )}
+                <LiveStreamTurn
+                  stream={groupStream}
+                  sessionId={project.sessionId}
+                  group
+                  activeTodoToolId={groupActiveTodoToolId}
+                />
+                {groupApproval ? (
+                  <ApprovalCard
+                    key={groupApproval.id}
+                    approval={groupApproval}
+                    disabled={groupRunning}
+                    duplicatePromptInMessages={duplicateGroupPrompt}
+                    onResolve={resolveDesktopApproval}
+                  />
+                ) : null}
+              </Conversation>
+              <div className={styles.composerDock}>
+                <Composer
+                  key={project.id}
+                  label="Message Vela in this group"
+                  draftKey={`project:${project.id}`}
+                  running={groupRunning}
+                  hint={larkGroupComposer}
+                  slashCommands={slashCommands}
+                  onSlashCommand={(rawText) =>
+                    executeDesktopSlashCommand({
+                      rawText,
+                      isLark: true,
+                      onNewSession,
+                      onOpenPalette,
+                      onOpenModelsSettings,
+                      onOpenLarkSettings,
+                    })
+                  }
+                  renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
+                    <ComposerControls
+                      onAttachFiles={pickFiles}
+                      slashOpen={slashOpen}
+                      onToggleSlash={toggleSlash}
+                      engine={
+                        groupSession?.engine ?? {
+                          driver: project.defaultDriver ?? 'vela',
+                          model: project.defaultModel ?? undefined,
+                          thinkingLevel:
+                            project.defaultThinkingLevel ?? undefined,
+                        }
                       }
-                      onOpen={() => {
-                        setFullViewSessionId(undefined)
-                        onPanel({
-                          open: true,
-                          sessionId: item.session.sessionId,
-                        })
+                      sessionId={project.sessionId}
+                      environment={project.location?.environment}
+                      handoffLabel={
+                        groupSession?.blank === false
+                          ? 'Start new Thread with summary'
+                          : undefined
+                      }
+                      onEngineChange={async (choice) => {
+                        const target = await applyEngine(
+                          project.sessionId,
+                          choice,
+                          groupSession?.blank === false &&
+                            choice.driver !== groupSession.engine?.driver,
+                        )
+                        if (target.sessionId !== project.sessionId)
+                          onPanel({ open: true, sessionId: target.sessionId })
                       }}
                     />
-                  ),
-                )
-              )}
-              <LiveStreamTurn
-                stream={groupStream}
-                sessionId={project.sessionId}
-                group
-                activeTodoToolId={groupActiveTodoToolId}
-              />
-              {groupApproval ? (
-                <ApprovalCard
-                  key={groupApproval.id}
-                  approval={groupApproval}
-                  disabled={groupRunning}
-                  duplicatePromptInMessages={duplicateGroupPrompt}
-                  onResolve={resolveDesktopApproval}
+                  )}
+                  onStop={
+                    groupStopRunId && groupSession
+                      ? () => void stop(groupSession)
+                      : undefined
+                  }
+                  onConfirm={() => transcript.current?.jumpToBottom()}
+                  onSend={(text, attachments) =>
+                    sendInProject(project, text, { attachments })
+                  }
                 />
-              ) : null}
-            </Conversation>
-            <div className={styles.composerDock}>
-              <Composer
-                key={project.id}
-                label="Message Vela in this group"
-                draftKey={`project:${project.id}`}
-                running={groupRunning}
-                hint={larkGroupComposer}
-                slashCommands={slashCommands}
-                onSlashCommand={(rawText) =>
-                  executeDesktopSlashCommand({
-                    rawText,
-                    isLark: true,
-                    onNewSession,
-                    onOpenPalette,
-                    onOpenModelsSettings,
-                    onOpenLarkSettings,
-                  })
-                }
-                renderToolbar={({ slashOpen, toggleSlash, pickFiles }) => (
-                  <ComposerControls
-                    onAttachFiles={pickFiles}
-                    slashOpen={slashOpen}
-                    onToggleSlash={toggleSlash}
-                    engine={
-                      groupSession?.engine ?? {
-                        driver: project.defaultDriver ?? 'vela',
-                        model: project.defaultModel ?? undefined,
-                        thinkingLevel:
-                          project.defaultThinkingLevel ?? undefined,
-                      }
-                    }
-                    sessionId={project.sessionId}
-                    environment={project.location?.environment}
-                    handoffLabel={
-                      groupSession?.blank === false
-                        ? 'Start new Thread with summary'
-                        : undefined
-                    }
-                    onEngineChange={async (choice) => {
-                      const target = await applyEngine(
-                        project.sessionId,
-                        choice,
-                        groupSession?.blank === false &&
-                          choice.driver !== groupSession.engine?.driver,
-                      )
-                      if (target.sessionId !== project.sessionId)
-                        onPanel({ open: true, sessionId: target.sessionId })
-                    }}
+                {snapshot.error ? (
+                  <PageError
+                    message={snapshot.error}
+                    className={styles.error}
                   />
-                )}
-                onStop={
-                  groupStopRunId && groupSession
-                    ? () => void stop(groupSession)
-                    : undefined
-                }
-                onConfirm={() => transcript.current?.jumpToBottom()}
-                onSend={(text, attachments) =>
-                  sendInProject(project, text, { attachments })
-                }
-              />
-              {snapshot.error ? (
-                <PageError message={snapshot.error} className={styles.error} />
-              ) : null}
+                ) : null}
+              </div>
             </div>
-          </div>
+          )}
         </main>
       </div>
       <ThreadsDrawer

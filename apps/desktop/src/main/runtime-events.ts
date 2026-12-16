@@ -361,6 +361,27 @@ export function publishDesktopRuntimeEvent(params: {
       channel: 'lark',
       value: { session: info.session },
     })
+  } else if (event.type === 'session_reset') {
+    publish({
+      type: 'session',
+      channel: 'lark',
+      value: { session: info.session },
+    })
+    publish({
+      type: 'status',
+      channel: 'lark',
+      value: {
+        chatId: info.chatId ?? '',
+        rootId,
+        sessionId: info.session.sessionId,
+        text: '',
+      },
+    })
+    publish({
+      type: 'session_reset',
+      channel: 'lark',
+      sessionId: info.session.sessionId,
+    })
   }
   emitStream()
 }

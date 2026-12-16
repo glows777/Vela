@@ -1,5 +1,6 @@
 import { rmSync } from 'node:fs'
 import type { VelaDatabase } from '../db/index.ts'
+import { mainResetTipsKey } from './main-reset-tips.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
 
 function collectSessionBlobPathsInTx(
@@ -71,7 +72,7 @@ export function cleanupSessionMetadataInTx(
   const routineSessionPrefix = 'project_routine_session:'
   db.run(
     `DELETE FROM kv_meta
-      WHERE key IN (?, ?, ?, ?, ?)
+      WHERE key IN (?, ?, ?, ?, ?, ?)
          OR substr(key, 1, length(?)) = ?
          OR substr(key, 1, length(?)) = ?
          OR (
@@ -84,6 +85,7 @@ export function cleanupSessionMetadataInTx(
     `legacy_session_channel:${sessionId}`,
     `session_env_instance:${sessionId}`,
     `session_env_reset:${sessionId}`,
+    mainResetTipsKey(sessionId),
     uploadPrefix,
     uploadPrefix,
     runTargetPrefix,

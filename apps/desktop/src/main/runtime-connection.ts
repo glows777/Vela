@@ -24,6 +24,7 @@ export const MUTATING_REQUEST_METHODS = new Set<Request['method']>([
   'deleteSession',
   'setSessionArchived',
   'ensureProjectHub',
+  'restartMainSession',
   'openProject',
   'removeProject',
   'pinWorkspace',
