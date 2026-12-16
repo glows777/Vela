@@ -1,3 +1,4 @@
+import { cn } from '../ui/cn.ts'
 import styles from './wordmark.module.css'
 
 /** VELA in display type over its offset copy: the sidebar heading and the label above a Vela turn. */
@@ -8,7 +9,7 @@ export function Wordmark({
   small?: boolean
   heading?: boolean
 }) {
-  const className = [styles.base, small ? styles.small : ''].join(' ')
+  const className = cn(styles.base, small && styles.small)
   return heading ? (
     <h1 className={className}>VELA</h1>
   ) : (

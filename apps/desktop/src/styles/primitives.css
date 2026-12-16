@@ -1,0 +1,13 @@
+/* Shared CSS primitives that cannot be expressed cleanly as single utilities. */
+
+@utility app-drag {
+  -webkit-app-region: drag;
+}
+
+@utility app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@layer components {
+  /* Populated in subsequent Tailwind migration waves (anchor positioning, popovers, prose). */
+}

@@ -1,33 +1,168 @@
+/* Limit candidate scanning to renderer source so test/script/design tokens (e.g. m-940) never leak into prod CSS. */
+@import "tailwindcss" source("../renderer");
 @import "./tokens.generated.css";
 @import "./motion.css";
+@import "./primitives.css";
 
-:root,
-:root[data-theme="light"],
-:root[data-theme="high-contrast"] {
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: dark) and (prefers-contrast: no-preference) and (
-    forced-colors: none
-  ) {
-  :root:not([data-theme]) {
-    color-scheme: dark;
+/*
+ * Match both explicit data-theme and system mode (when data-theme is unset),
+ * mirroring the color-scheme rules below and tokens.generated.css.
+ * High-contrast and forced-colors take precedence over prefers-color-scheme: dark.
+ */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) and (
+      prefers-contrast: no-preference
+    ) and (forced-colors: none) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
   }
 }
 
-:root {
-  font-family: var(--vela-family-sans);
-  color: var(--vela-ink);
-  background: var(--vela-white);
-  font-synthesis: none;
-  -webkit-font-smoothing: auto;
-  -moz-osx-font-smoothing: auto;
+@custom-variant hc {
+  &:where([data-theme="high-contrast"], [data-theme="high-contrast"] *) {
+    @slot;
+  }
+  @media (prefers-contrast: more), (forced-colors: active) {
+    &:where(:root:not([data-theme]), :root:not([data-theme]) *) {
+      @slot;
+    }
+  }
 }
 
+@layer base {
+  :root,
+  :root[data-theme="light"],
+  :root[data-theme="high-contrast"] {
+    color-scheme: light;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: dark) and (
+      prefers-contrast: no-preference
+    ) and (forced-colors: none) {
+    :root:not([data-theme]) {
+      color-scheme: dark;
+    }
+  }
+
+  :root {
+    font-family: var(--vela-family-sans);
+    color: var(--vela-ink);
+    background: var(--vela-white);
+    font-synthesis: none;
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+  }
+
+  :lang(zh) {
+    font-family: var(--vela-family-sans-zh);
+  }
+
+  :lang(ja) {
+    font-family: var(--vela-family-sans-ja);
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-touch-callout: none;
+  }
+
+  html,
+  body {
+    margin: 0;
+    min-width: 320px;
+    color: var(--vela-ink);
+    background: var(--vela-white);
+    /* Override Tailwind Preflight's 1.5 so 11.5px/13px/15px text keeps browser-native line heights
+       and avoids fractional-pixel scroll drift across unmigrated CSS Modules. */
+    line-height: normal;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  button,
+  select {
+    cursor: default;
+  }
+
+  input,
+  textarea {
+    cursor: text;
+  }
+
+  input,
+  textarea,
+  code,
+  pre,
+  .selectable,
+  .selectable * {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  :focus-visible {
+    outline: 2.5px solid var(--vela-focus-ring);
+    outline-offset: 0;
+  }
+
+  :root[data-theme="high-contrast"] :focus-visible {
+    outline: 2px solid var(--vela-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    color: var(--vela-on-mint);
+    background: var(--vela-mint);
+  }
+
+  /* Restore UA list markers inside markdown replies until message.module.css moves to .vela-prose. */
+  [data-reading-text] :is(ul, ol) {
+    list-style: revert;
+  }
+
+  /* macOS keeps its native overlay scrollbars; other platforms get a thin themed bar. */
+  :root:not([data-platform="mac"]) ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  :root:not([data-platform="mac"]) ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  :root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: var(--vela-radius-pill);
+    background: color-mix(in oklab, var(--vela-ink) 18%, transparent);
+    background-clip: content-box;
+  }
+
+  :root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklab, var(--vela-ink) 32%, transparent);
+    background-clip: content-box;
+  }
+}
+
+/* Keep unlayered so overrides beat tokens.generated.css's unlayered :root defaults. */
 :root[data-chat-size="small"] {
   --vela-chat-text-size: var(--vela-text-sm);
 }
@@ -40,102 +175,11 @@
   --vela-chat-text-size: var(--vela-chat-text-xl);
 }
 
-:lang(zh) {
-  font-family: var(--vela-family-sans-zh);
-}
-
-:lang(ja) {
-  font-family: var(--vela-family-sans-ja);
-}
-
-* {
-  box-sizing: border-box;
-  -webkit-touch-callout: none;
-}
-
-html,
-body {
-  margin: 0;
-  min-width: 320px;
-  color: var(--vela-ink);
-  background: var(--vela-white);
-  cursor: default;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-button,
-select {
-  cursor: default;
-}
-
-input,
-textarea {
-  cursor: text;
-}
-
-input,
-textarea,
-code,
-pre,
-.selectable,
-.selectable * {
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-button,
-input,
-select,
-textarea {
-  font: inherit;
-}
-
-:focus:not(:focus-visible) {
-  outline: none;
-}
-
-:focus-visible {
-  outline: 2.5px solid var(--vela-focus-ring);
-  outline-offset: 0;
-}
-
-:root[data-theme="high-contrast"] :focus-visible {
-  outline: 2px solid var(--vela-accent);
-  outline-offset: 2px;
-}
-
-::selection {
-  color: var(--vela-on-mint);
-  background: var(--vela-mint);
-}
-
+/* Keep unlayered so atomic theme switches beat @layer utilities transitions and animations. */
 html.theme-switching:root,
 html.theme-switching:root *,
 html.theme-switching:root *::before,
 html.theme-switching:root *::after {
   transition: none;
   animation: none;
-}
-
-/* macOS keeps its native overlay scrollbars; other platforms get a thin themed bar. */
-:root:not([data-platform="mac"]) ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-
-:root:not([data-platform="mac"]) ::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--vela-radius-pill);
-  background: color-mix(in oklab, var(--vela-ink) 18%, transparent);
-  background-clip: content-box;
-}
-
-:root:not([data-platform="mac"]) ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in oklab, var(--vela-ink) 32%, transparent);
-  background-clip: content-box;
 }

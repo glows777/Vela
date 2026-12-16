@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
@@ -8,7 +9,7 @@ export default defineConfig({
     preserveSymlinks: false,
     alias: { '@': fileURLToPath(new URL('./src/renderer', import.meta.url)) },
   },
-  plugins: [react()],
+  plugins: [tailwindcss(), react()],
   optimizeDeps: { entries: ['index.html', 'specimen.html'] },
   server: { host: '127.0.0.1' },
   build: { rollupOptions: { input: 'index.html' } },

@@ -28,8 +28,9 @@ let page: Page
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'vela-renderer-test-'))
   const desktop = resolve(import.meta.dir, '..')
-  // Build in a fresh Bun process so the test runner's loader never handles browser assets.
-  await $`bun build src/renderer/main.tsx --target=browser --format=iife --define 'process.env.NODE_ENV="development"' --outdir ${scratch}`
+  // Build via Vite in a fresh process so Tailwind v4 compiles identically to production
+  // and Vite's signal handlers never collide with the Bun test runner.
+  await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
     .cwd(desktop)
     .quiet()
   await Bun.write(
