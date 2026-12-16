@@ -211,6 +211,7 @@ export async function verifyWave1ShellLayout(
       }
       window.vela = { ...window.vela, ...bridge } as DesktopBridge
       localStorage.removeItem('vela:rail-width')
+      localStorage.removeItem('vela:theme')
     },
     {
       baseSettings: initialSettings,
@@ -230,18 +231,53 @@ export async function verifyWave1ShellLayout(
     // A3 recessed sidebar pane + selected Settings shortcut hint across all 3 themes.
     await settingsBtn.click()
     await page.getByRole('navigation', { name: 'Settings sections' }).waitFor()
+    const themeLabels: Record<(typeof tokens.themes)[number], string> = {
+      light: 'Light',
+      dark: 'Dark',
+      'high-contrast': 'High contrast',
+    }
+    const themeSelect = page.getByRole('combobox', { name: 'Theme' })
+    const selectTheme = async (next: (typeof tokens.themes)[number]) => {
+      await themeSelect.click()
+      await page
+        .getByRole('option', { name: themeLabels[next], exact: true })
+        .click()
+      const expectedBg = await resolveCssColor(
+        page,
+        tokens.tokens['vela-sidebar'][next],
+      )
+      const expectedHint = await resolveCssColor(
+        page,
+        tokens.tokens['vela-on-nav-selected-hint'][next],
+      )
+      try {
+        // Match verify.ts / verify-controls.ts: wait for Blink to flush the
+        // inherited custom-property update on the hidden macOS BrowserWindow.
+        await page.waitForFunction(
+          ({ theme, bg, hintColor }) => {
+            const aside = document.querySelector('aside[aria-label="Sidebar"]')
+            const panel = aside?.firstElementChild as HTMLElement | null
+            const settings = aside?.querySelector('button[aria-current="page"]')
+            const hint = settings?.querySelector(
+              'span[aria-hidden="true"]:last-child',
+            )
+            return (
+              document.documentElement.dataset.theme === theme &&
+              panel !== null &&
+              hint !== null &&
+              getComputedStyle(panel).backgroundColor === bg &&
+              getComputedStyle(hint).color === hintColor
+            )
+          },
+          { theme: next, bg: expectedBg, hintColor: expectedHint },
+        )
+      } catch {
+        // Fall through so assertions below print the exact computed styles.
+      }
+      return { expectedSidebarBg: expectedBg, expectedHintColor: expectedHint }
+    }
     for (const theme of tokens.themes) {
-      await page.evaluate((next) => {
-        document.documentElement.dataset.theme = next
-      }, theme)
-      const expectedSidebarBg = await resolveCssColor(
-        page,
-        tokens.tokens['vela-sidebar'][theme],
-      )
-      const expectedHintColor = await resolveCssColor(
-        page,
-        tokens.tokens['vela-on-nav-selected-hint'][theme],
-      )
+      const { expectedSidebarBg, expectedHintColor } = await selectTheme(theme)
       const sidebarCheck = await page.evaluate(() => {
         const aside = document.querySelector('aside[aria-label="Sidebar"]')!
         const panel = aside.firstElementChild as HTMLElement
@@ -252,24 +288,37 @@ export async function verifyWave1ShellLayout(
           'span[aria-hidden="true"]:last-child',
         )!
         const drag = panel.firstElementChild as HTMLElement
+        const hintColor = getComputedStyle(hint).color
+        void document.documentElement.offsetHeight
         return {
           asidePadding: csAside.padding,
           asideWidth: aside.getBoundingClientRect().width,
           radius: csPanel.borderRadius,
           borderRightWidth: csPanel.borderRightWidth,
           bg: csPanel.backgroundColor,
-          hintColor: getComputedStyle(hint).color,
+          hintColor,
+          hintAfterReflow: getComputedStyle(hint).color,
+          datasetTheme: document.documentElement.dataset.theme ?? null,
+          rootHintVar: getComputedStyle(document.documentElement)
+            .getPropertyValue('--vela-on-nav-selected-hint')
+            .trim(),
+          hintVar: getComputedStyle(hint)
+            .getPropertyValue('--vela-on-nav-selected-hint')
+            .trim(),
           dragHeight: drag.getBoundingClientRect().height,
         }
       })
-      expect(sidebarCheck.asidePadding).toBe('0px')
-      expect(Math.round(sidebarCheck.asideWidth)).toBe(236)
-      expect(sidebarCheck.radius).toBe('0px')
-      expect(sidebarCheck.borderRightWidth).toBe('1px')
-      expect(sidebarCheck.bg).toBe(expectedSidebarBg)
-      expect(sidebarCheck.hintColor).toBe(expectedHintColor)
-      expect(Math.round(sidebarCheck.dragHeight)).toBe(52)
+      const detail = JSON.stringify({ theme, ...sidebarCheck })
+      expect(sidebarCheck.asidePadding, detail).toBe('0px')
+      expect(Math.round(sidebarCheck.asideWidth), detail).toBe(236)
+      expect(sidebarCheck.radius, detail).toBe('0px')
+      expect(sidebarCheck.borderRightWidth, detail).toBe('1px')
+      expect(sidebarCheck.bg, detail).toBe(expectedSidebarBg)
+      expect(sidebarCheck.hintColor, detail).toBe(expectedHintColor)
+      expect(Math.round(sidebarCheck.dragHeight), detail).toBe(52)
     }
+
+    await selectTheme('dark')
 
     // 800x600: zero sidebar horizontal clipping & single-line Settings tabs.
     await page.setViewportSize({ width: 800, height: 600 })
@@ -281,9 +330,6 @@ export async function verifyWave1ShellLayout(
             ?.getBoundingClientRect().width ?? 0,
         ) === 220,
     )
-    await page.evaluate(() => {
-      document.documentElement.dataset.theme = 'dark'
-    })
     const narrowCheck = await page.evaluate(() => {
       const aside = document.querySelector('aside[aria-label="Sidebar"]')!
       const panel = aside.firstElementChild as HTMLElement
@@ -508,7 +554,9 @@ export async function verifyWave1ShellLayout(
   } finally {
     await page.evaluate(() => {
       delete document.documentElement.dataset.theme
+      document.documentElement.classList.remove('theme-switching')
       localStorage.removeItem('vela:rail-width')
+      localStorage.removeItem('vela:theme')
     })
     await page.setViewportSize({ width: 1280, height: 800 })
     await script.dispose()

@@ -808,19 +808,19 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   checks.push('A transient error can be dismissed and is gone on navigation.')
   await projectComposer.fill('')
 
-  const hint = page
-    .locator('main')
-    .getByText(/on this computer/)
-    .first()
-  await hint.waitFor()
-  assert(
-    (await hint.textContent())?.includes(alpha),
-    'The composer names the folder where Vela runs',
+  await page.getByRole('banner').getByText(alpha, { exact: true }).waitFor()
+  assert.equal(
+    await page
+      .locator('main')
+      .getByText(/on this computer/)
+      .count(),
+    0,
+    'The header names the default project folder without repeating a local composer hint',
   )
   await noOverflow(page)
   await themes(page, 'journey-1')
   checks.push(
-    'The composer names the folder where Vela runs, in light and dark, with no horizontal overflow.',
+    'The header names the default project folder without duplicating it under the composer, in light and dark, with no horizontal overflow.',
   )
   await longPathHeader(page)
   await longNameHeader(page)
