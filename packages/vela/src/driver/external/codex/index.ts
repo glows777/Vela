@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { THINKING_LEVELS } from '../../../shared/provider-types.ts'
 import { extractErrorDetail, zodErrorMessage } from '../error-detail.ts'
 import type {
   NativeEvents,
@@ -104,13 +105,24 @@ export async function openCodex(options: NativeOpen) {
         'Reopen the Codex thread with sessions.setMode to change its policy.',
       )
     const model = category === 'model' ? value : settings.model
-    const level = category === 'thought_level' ? value : settings.effort
+    let level = category === 'thought_level' ? value : settings.effort
     const choice = available.models.find((m) => m.id === model)
     if (!choice) throw Error('Unavailable Codex model. Refresh model options.')
-    if (level !== undefined && !choice.thinkingLevels?.includes(level))
-      throw Error('Unsupported Codex effort for the selected model')
+    if (level !== undefined && !choice.thinkingLevels?.includes(level)) {
+      if (category === 'thought_level')
+        throw Error('Unsupported Codex effort for the selected model')
+      const supported = THINKING_LEVELS.filter((entry) =>
+        choice.thinkingLevels?.includes(entry),
+      )
+      const order: readonly string[] = THINKING_LEVELS
+      const rank = order.indexOf(level)
+      level =
+        supported.find((entry) => THINKING_LEVELS.indexOf(entry) >= rank) ??
+        supported.at(-1)
+    }
     try {
-      await settings.set(category, value)
+      await settings.set(model, level)
+      return level
     } catch (error) {
       options.revoke(Error('Codex settings change failed. Reopen the session.'))
       throw error
@@ -183,7 +195,10 @@ export async function openCodex(options: NativeOpen) {
   return {
     id: thread.id,
     branch: thread.branch,
-    set,
+    async set(...args: Parameters<ExternalPeer['set']>) {
+      await set(...args)
+    },
+    setModel: (ref: string) => set('model', ref),
     async prompt(
       input: Prompt,
       delta: Parameters<ExternalPeer['prompt']>[1],
