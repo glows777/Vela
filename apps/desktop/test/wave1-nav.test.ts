@@ -247,7 +247,11 @@ test('findTextMatches maps case-folded İ offsets back to original UTF-16 bounds
   expect(findTextMatches('İstanbul tail', 'tail')).toEqual([
     { start: 9, end: 13 },
   ])
-  expect(findTextMatches('Final İ', 'İ')).toEqual([{ start: 6, end: 7 }])
+  // İ folds symmetrically to plain i (#965), so it matches both the i in Final and the trailing İ.
+  expect(findTextMatches('Final İ', 'İ')).toEqual([
+    { start: 1, end: 2 },
+    { start: 6, end: 7 },
+  ])
   expect(findTextMatches('İ', 'i\u0307')).toEqual([{ start: 0, end: 1 }])
   expect(findTextMatches('i\u0307', 'İ')).toEqual([{ start: 0, end: 2 }])
 })

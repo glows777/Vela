@@ -461,7 +461,6 @@ export function ProjectPage({
               setFullViewSessionId(undefined)
               onPanel({ open: false, sessionId: panel.sessionId })
             }}
-            onRestore={() => onPanel({ ...panel, open: true })}
             onUpdateKey={onUpdateKey}
           />
         ) : null}
@@ -756,7 +755,6 @@ export function ProjectPage({
           setFullViewSessionId(undefined)
           onPanel({ open: false, sessionId: panel.sessionId })
         }}
-        onRestore={() => onPanel({ ...panel, open: true })}
         onUpdateKey={onUpdateKey}
         onNewSession={onNewSession}
         onOpenPalette={onOpenPalette}
