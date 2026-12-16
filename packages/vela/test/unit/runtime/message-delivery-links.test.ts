@@ -110,6 +110,58 @@ function channelPage(ids: readonly string[]): RuntimeMessagePage {
   }
 }
 
+test('delivered image history matches exact sent outbox and session-owned blob without exposing its path', () => {
+  const database = openTestDb()
+  const now = '2026-12-16T00:00:00.000Z'
+  for (const [id, session, path] of [
+    ['owned', 's-delivery', '/fixture/owned.png'],
+    ['unbound', null, '/fixture/unbound.png'],
+  ] as const) {
+    database.run(
+      `INSERT INTO blobs (id, session_id, direction, filename, mime_type, size_bytes, sha256, storage_path, created_at) VALUES (?, ?, 'outbound', 'sample.png', 'image/png', 1, 'fixture', ?, ?)`,
+      id,
+      session,
+      path,
+      now,
+    )
+  }
+  for (const [id, status, path] of [
+    ['delivered', 'sent', '/fixture/owned.png'],
+    ['unowned', 'sent', '/fixture/unbound.png'],
+    ['pending', 'pending', '/fixture/owned.png'],
+  ] as const) {
+    database.run(
+      `INSERT INTO outbox (id, session_id, channel, external_chat_id, kind, payload_json, status, external_message_id, created_at, updated_at) VALUES (?, 's-delivery', 'lark', 'oc_group', 'file', ?, ?, ?, ?, ?)`,
+      id,
+      JSON.stringify({ text: '', files: [{ path }] }),
+      status,
+      id,
+      now,
+      now,
+    )
+  }
+  const page = channelPage(['unowned', 'delivered', 'pending'])
+  const enriched = enrichChannelHistoryPage(database, 's-delivery', page)
+  expect(enriched.messages.map((row) => row.id)).toEqual([
+    'unowned',
+    'delivered',
+    'pending',
+  ])
+  expect(enriched.messages.map((row) => row.text)).toEqual(
+    page.messages.map((row) => row.text),
+  )
+  expect(enriched.messages.map((row) => row.details)).toEqual([
+    undefined,
+    {
+      deliveredFiles: [
+        { blobId: 'owned', name: 'sample.png', mimeType: 'image/png' },
+      ],
+    },
+    undefined,
+  ])
+  expect(JSON.stringify(enriched)).not.toContain('/fixture/')
+})
+
 test('a malformed assistant message keeps its metadata and reports the failed receipt', async () => {
   const database = openTestDb()
   insertMessage(database, {

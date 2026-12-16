@@ -5,6 +5,8 @@ import type {
   StreamEvent,
 } from '../../shared/bridge.ts'
 import {
+  commitResultImages,
+  isCommitCovered,
   legacySuffix,
   patchCommittedTool,
   updateBlocks,
@@ -455,6 +457,7 @@ export function applyStreamEvent(params: {
           isError: event.isError,
           ...(elapsed !== undefined ? { durationMs: elapsed } : {}),
           ...(nextOutput !== undefined ? { output: nextOutput } : {}),
+          ...(event.resultBlocks ? { resultBlocks: event.resultBlocks } : {}),
         }
       }
       let nextStreams = streams
@@ -547,7 +550,12 @@ export function applyStreamEvent(params: {
           finishedRuns,
         }
       }
-      return { streams, messages, finishedRuns }
+      return {
+        streams,
+        messages:
+          channel === 'local' ? commitResultImages(messages, event) : messages,
+        finishedRuns,
+      }
     }
   }
 }
@@ -568,17 +576,6 @@ export function visibleStream(
   _messages: readonly Message[],
 ): LiveStreamState | undefined {
   return streams[sessionId]
-}
-
-function isCommitCovered(
-  active: LiveStreamState,
-  seq: number | undefined,
-): boolean {
-  return (
-    typeof seq === 'number' &&
-    active.deltaSeqCommitted !== undefined &&
-    seq <= active.deltaSeqCommitted
-  )
 }
 
 /** The part of a Lark live buffer the step that just committed wrote. */

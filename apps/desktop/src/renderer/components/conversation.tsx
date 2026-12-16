@@ -1,6 +1,7 @@
 import { ArrowDown } from 'lucide-react'
 import { Component, createRef, type ReactNode } from 'react'
 import styles from './conversation.module.css'
+import { ImageViewerScope } from './image-preview.tsx'
 
 type Anchor = {
   id?: string
@@ -232,7 +233,7 @@ export class Conversation extends Component<
   }
 
   render() {
-    const { label, centered, children } = this.props
+    const { label, centered, children, place } = this.props
     return (
       <div className={styles.wrap}>
         <section
@@ -242,8 +243,17 @@ export class Conversation extends Component<
             .join(' ')}
           aria-label={label}
           onScroll={this.onScroll}
+          tabIndex={-1}
         >
-          {children}
+          <ImageViewerScope
+            key={place}
+            focusTranscript={() => {
+              if (this.props.place === place)
+                this.box.current?.focus({ preventScroll: true })
+            }}
+          >
+            {children}
+          </ImageViewerScope>
         </section>
         {this.state.showJump ? (
           <button

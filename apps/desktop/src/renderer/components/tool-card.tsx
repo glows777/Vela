@@ -1,6 +1,7 @@
 import { AlertCircle, Check, ChevronRight, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { TranscriptImage } from './image-preview.tsx'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
 import styles from './tool-card.module.css'
@@ -158,7 +159,13 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
  * Tool call surface: live `bash` renders in dark `inverse` chrome with elapsed timer & tail stream,
  * while completed/non-bash tools collapse to one scannable row and expand on click.
  */
-export function ToolCard({ tool }: { tool: ToolData }) {
+export function ToolCard({
+  tool,
+  sessionId,
+}: {
+  tool: ToolData
+  sessionId: string
+}) {
   const [open, setOpen] = useState(false)
 
   if (tool.name === 'bash' && tool.status === 'running') {
@@ -230,7 +237,20 @@ export function ToolCard({ tool }: { tool: ToolData }) {
           ) : inputText ? (
             <pre className={styles.pre}>{inputText}</pre>
           ) : null}
-          {tool.output ? (
+          {tool.resultBlocks?.map((block) =>
+            block.type === 'image' ? (
+              <TranscriptImage
+                key={block.index}
+                image={block.image}
+                sessionId={sessionId}
+              />
+            ) : (
+              <pre key={block.index} className={styles.pre}>
+                {block.text}
+              </pre>
+            ),
+          )}
+          {!tool.resultBlocks && tool.output ? (
             <pre
               className={[
                 styles.pre,

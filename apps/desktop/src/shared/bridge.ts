@@ -122,6 +122,7 @@ export type MessageToolCall = {
   name: string
   input?: unknown
   output?: string
+  resultBlocks?: import('./images.ts').ToolOutputBlock[]
   isError?: boolean
   durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'
@@ -136,6 +137,7 @@ export type ReplyBlock =
       commentary?: boolean
     }
   | { type: 'tool'; id: string; index?: number }
+  | { type: 'image'; image: import('./images.ts').OutputImage; index: number }
 
 export type UserImage =
   | { source: 'original' | 'retained'; name: string }
@@ -145,6 +147,7 @@ export type UserImageRequest = {
   sessionId: string
   messageId: string
   index: number
+  thumbnail?: true
 }
 
 export type Message = {
@@ -525,6 +528,10 @@ export interface DesktopBridge
   /** Native file picker in main for composer attachments. */
   chooseFiles(): Promise<ComposerAttachment[]>
   readUserImage(input: UserImageRequest): Promise<string | undefined>
+  readOutputImage(
+    input: import('./images.ts').ReadOutputImageInput,
+  ): Promise<string | undefined>
+  loadExternalImage(url: string): Promise<string>
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
   /** Unified session history (`after` for local/forward catch-up, `cursor` for pagination). */
@@ -681,7 +688,11 @@ export type Request =
   | { method: 'removeProject'; input: { projectId: string } }
   | { method: 'chooseFolder' }
   | { method: 'chooseFiles' }
-  | { method: 'readUserImage'; input: UserImageRequest }
+  | {
+      method: 'readImage'
+      input: UserImageRequest | import('./images.ts').ReadOutputImageInput
+    }
+  | { method: 'loadExternalImage'; url: string }
   | {
       method: 'messages'
       input: {

@@ -15,6 +15,7 @@ import { chooseDesktopFiles } from '../owner-api.ts'
 import styles from './composer.module.css'
 import { composerDraft } from './composer-drafts.ts'
 import { localFile } from './draft-files.ts'
+import { ImageViewer } from './image-preview.tsx'
 import {
   filterSlashCommands,
   getActiveSlashQuery,
@@ -266,11 +267,20 @@ export function Composer({
                 title={att.error || att.name}
               >
                 {att.image && att.ready?.dataBase64 ? (
-                  <img
-                    className={styles.thumbnail}
-                    alt={att.name}
-                    src={`data:${att.ready.mimeType};base64,${att.ready.dataBase64}`}
-                  />
+                  <ImageViewer
+                    key={draftKey}
+                    name={att.name}
+                    className={styles.thumbnailButton}
+                    load={async () =>
+                      `data:${att.ready?.mimeType};base64,${att.ready?.dataBase64}`
+                    }
+                  >
+                    <img
+                      className={styles.thumbnail}
+                      alt={att.name}
+                      src={`data:${att.ready.mimeType};base64,${att.ready.dataBase64}`}
+                    />
+                  </ImageViewer>
                 ) : att.image ? (
                   <Image size={12} aria-hidden="true" />
                 ) : (

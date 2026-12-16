@@ -14,6 +14,8 @@ The shared topic tools now use Runtime's platform-agnostic names on Lark too: `s
 
 ## Send a workspace file
 
+In Desktop, delivered images from `send_file` open from the matching conversation row while the session retains the original file.
+
 Ask in the conversation that should receive the file, for example “Send me `out/report.patch` as a file.” The sequential `send_file` tool takes one workspace-relative path. The limit is 30 MB (30,000,000 bytes). Lark posts supported images up to 10 MB inline and larger images as file attachments. An enabled Lark group with an explicit tool list must include `send_file` to use it. The bot needs `im:resource` or `im:resource:upload` and its existing send permission. If Feishu rejects the attachment post, the reply reports its error code and message. If the reply says delivery is uncertain, check the conversation before requesting another send.
 
 ## Isolation scope

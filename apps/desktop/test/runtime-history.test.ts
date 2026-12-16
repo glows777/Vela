@@ -599,6 +599,23 @@ test('a history read catches up when a live failure arrives after the page snaps
   expect((await messagesRead).map(({ id }) => id)).toEqual(['failed-live-run'])
 })
 
+test('an image-only assistant row retains its ordered image without exposing bytes', () => {
+  const base64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const row = toDesktopMessage({
+    id: 'assistant-image',
+    sessionId: 'sess-1',
+    runId: 'run',
+    kind: 'message',
+    role: 'assistant',
+    text: '',
+    createdAt: '2026-12-16T00:00:00Z',
+    content: [{ type: 'file', mediaType: 'image/png', data: base64 }],
+  })
+  expect(row?.blocks?.map((block) => block.type)).toEqual(['image'])
+  expect(JSON.stringify(row)).not.toContain(base64)
+})
+
 test('toDesktopMessage and fetchDesktopMessages preserve thinking and fold tool_result outputs cleanly', async () => {
   const mapped = toDesktopMessage({
     id: 'm-think',
@@ -913,6 +930,55 @@ for (const source of ['local', 'lark'] as const) {
       output: 'ok\n',
       status: 'done',
     })
+  })
+
+  test(`fetchDesktopMessages preserves a ${source} image result across a history page boundary`, async () => {
+    const data =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const rows = [
+      splitToolRows[0]!,
+      {
+        ...splitToolRows[1]!,
+        content: [
+          {
+            type: 'tool_result',
+            toolCallId: 'tc-1',
+            output: {
+              type: 'content',
+              value: [
+                { type: 'text', text: 'before' },
+                { type: 'image', data, mimeType: 'image/png' },
+                { type: 'text', text: 'after' },
+              ],
+            },
+          },
+        ],
+      },
+    ]
+    const page = await fetchDesktopMessages(
+      makePagedHistoryRuntime(rows, { source, pageSize: 1 }),
+      { sessionId: 'sess-1', limit: 1 },
+      new Map(),
+    )
+    expect(page.messages[0]?.tools?.[0]?.resultBlocks).toMatchObject([
+      { type: 'text', text: 'before' },
+      {
+        type: 'image',
+        image: {
+          width: 1,
+          height: 1,
+          ref: {
+            kind: 'message',
+            messageId: 'm-tool',
+            part: 0,
+            callId: 'tc-1',
+            item: 1,
+          },
+        },
+      },
+      { type: 'text', text: 'after' },
+    ])
+    expect(JSON.stringify(page)).not.toContain(data)
   })
 
   test(`fetchDesktopMessages leaves a ${source} tool_call pending when no result row follows`, async () => {

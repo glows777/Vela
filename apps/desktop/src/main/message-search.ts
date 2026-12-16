@@ -108,7 +108,7 @@ export async function desktopMessageSearch(
   const tools = new Map<string, MessageToolCall>()
   for (const row of page.messages) {
     if (row.role === 'tool') {
-      foldToolResults(row.content, tools)
+      foldToolResults(row.content, tools, row)
       continue
     }
     const mapped = toDesktopMessage(

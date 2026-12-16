@@ -12,6 +12,7 @@ import type {
   Project,
   Session,
   SettingsState,
+  StreamEvent,
 } from '../src/shared/bridge.ts'
 import type { SessionBranchInfo } from '../src/shared/session-branching.ts'
 import {
@@ -808,6 +809,320 @@ for (const mode of ['hold', 'idle-race', 'collision', 'active'] as const) {
     await verifyDaemonImages(page, initialSettings, openRenderer, mode)
   }, 20000)
 }
+
+declare global {
+  interface Window {
+    externalPreview: {
+      requests: string[]
+      links: string[]
+      deliver(event: Event): void
+    }
+  }
+}
+
+async function installPreviewFixture(failFirstLoad = false) {
+  const { redPNG } = await import('./image-draft-renderer.ts')
+  return page.addInitScript(
+    ({ settings, png, failFirstLoad }) => {
+      const listeners = new Set<(event: Event) => void>()
+      const requests: string[] = []
+      const links: string[] = []
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => settings,
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        connection: async () => ({ connected: true }),
+        projects: async () => [],
+        sessions: async () =>
+          ['Preview Alpha', 'Preview Beta'].map(
+            (sessionId): Session => ({
+              sessionId,
+              channel: 'local',
+              chatId: null,
+              chatKind: 'quick',
+              projectId: null,
+              requester: { id: 'owner', name: 'You' },
+              engine: { driver: 'codex' },
+              state: 'done',
+              task: sessionId,
+              updatedAt: '2026-12-16T00:00:00Z',
+            }),
+          ),
+        messages: async () => ({ messages: [] }),
+        loadExternalImage: async (url) => {
+          requests.push(url)
+          if (failFirstLoad && requests.length === 1)
+            throw Error('Fixture image was unavailable')
+          return `data:image/png;base64,${png}`
+        },
+        readOutputImage: async () => `data:image/png;base64,${png}`,
+        openMessageLink: async (url) => {
+          links.push(url)
+        },
+        onEvent(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      }
+      window.vela = { ...window.vela, ...bridge }
+      window.externalPreview = {
+        requests,
+        links,
+        deliver(event) {
+          for (const listener of listeners) listener(event)
+        },
+      }
+    },
+    { settings: initialSettings, png: redPNG, failFirstLoad },
+  )
+}
+
+const previewRunId = 'preview-run'
+const previewSession = (sessionId: string) =>
+  page.getByLabel('Sidebar').getByTitle(sessionId, { exact: true })
+
+function deliverPreview(...events: Event[]) {
+  return page.evaluate((events) => {
+    for (const event of events) window.externalPreview.deliver(event)
+  }, events)
+}
+
+function previewStream(value: StreamEvent): Event {
+  return { type: 'stream', channel: 'local', value }
+}
+
+function streamPreviewText(sessionId: string, delta: string, start = false) {
+  const ids = { sessionId, runId: previewRunId }
+  const events = [
+    previewStream({ ...ids, type: 'text_delta', contentIndex: 0, delta }),
+  ]
+  if (start) events.unshift(previewStream({ ...ids, type: 'run_started' }))
+  return deliverPreview(...events)
+}
+
+test('an external Markdown preview survives a live delta and stays scoped to its URL and session', async () => {
+  const script = await installPreviewFixture()
+  const url = 'https://images.example.test/chart'
+  const markdown = `| Preview |\n| --- |\n| ![Chart][chart] |\n\n[chart]: ${url}`
+  const load = page.getByRole('button', {
+    name: 'Load image from images.example.test',
+    exact: true,
+  })
+  const chart = page.getByRole('button', { name: 'View Chart', exact: true })
+  const requests = () => page.evaluate(() => window.externalPreview.requests)
+  try {
+    await openRenderer()
+    await previewSession('Preview Alpha').click()
+    await streamPreviewText('Preview Alpha', markdown, true)
+    await load.waitFor()
+    expect(await requests()).toEqual([])
+    await load.click()
+    await chart.evaluate((button) =>
+      button.setAttribute('data-fixture', 'loaded'),
+    )
+
+    await streamPreviewText('Preview Alpha', '\n\nContinuation')
+    await page.getByText('Continuation', { exact: true }).waitFor()
+    expect(await chart.count()).toBe(1)
+    expect(await chart.getAttribute('data-fixture')).toBe('loaded')
+    expect(await requests()).toEqual([url])
+
+    await previewSession('Preview Beta').click()
+    await streamPreviewText('Preview Beta', markdown, true)
+    await load.waitFor()
+    expect(await chart.count()).toBe(0)
+    expect(await requests()).toEqual([url])
+    await load.click()
+    await chart.waitFor()
+
+    // Extending the Markdown reference changes the URL of the same image node.
+    await streamPreviewText('Preview Beta', '.png')
+    await load.waitFor()
+    expect(await chart.count()).toBe(0)
+    expect(await requests()).toEqual([url, url])
+    await load.click()
+    await chart.waitFor()
+    expect(await requests()).toEqual([url, url, `${url}.png`])
+  } finally {
+    await script.dispose()
+  }
+})
+
+test('linked Markdown preview actions stay separate from message links', async () => {
+  const script = await installPreviewFixture(true)
+  const picture = 'https://images.example.com/a.png'
+  const report = 'https://docs.example.com/report'
+  const readLinks = () => page.evaluate(() => window.externalPreview.links)
+  const linkCounts: number[] = []
+  const countLinks = async () => linkCounts.push((await readLinks()).length)
+  const load = page.getByRole('button', {
+    name: 'Load image from images.example.com',
+    exact: true,
+  })
+  const preview = page.getByRole('button', { name: 'View Screenshot' })
+  const dialog = page.getByRole('dialog', { name: 'Screenshot' })
+  try {
+    await openRenderer()
+    await previewSession('Preview Alpha').click()
+    await streamPreviewText(
+      'Preview Alpha',
+      `[![Screenshot](${picture})](${report})\n\n[*Read the report* ![Detail](${picture})](${report})`,
+      true,
+    )
+    await load.first().click()
+    await page.getByText('Image could not be loaded').waitFor()
+    await countLinks()
+    await load.first().click()
+    await preview.waitFor()
+    await countLinks()
+    await preview.click()
+    const image = dialog.getByRole('img', { name: 'Screenshot' })
+    await image.click()
+    await countLinks()
+    await dialog.getByRole('button', { name: 'Close dialog' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    await countLinks()
+    await page.getByText('Read the report', { exact: true }).click()
+    expect(linkCounts).toEqual([0, 0, 0, 0])
+    expect(await readLinks()).toEqual([report])
+    expect(await page.evaluate(() => window.externalPreview.requests)).toEqual([
+      picture,
+      picture,
+    ])
+  } finally {
+    await script.dispose()
+  }
+})
+
+test('a live Codex tool preview stays open through commit and closes on session switch', async () => {
+  const script = await installPreviewFixture()
+  const ids = { sessionId: 'Preview Alpha', runId: previewRunId }
+  const call = { toolName: 'imageGeneration', toolCallId: 'image-call' }
+  const name = 'Generated screenshot'
+  const messageId = 'preview-answer'
+  const time = '2026-12-16T00:00:01Z'
+  const liveTurn = page.locator('[data-streaming]')
+  const tool = page.locator('[data-tool-name="imageGeneration"]')
+  const preview = page.getByRole('button', { name: `View ${name}` })
+  const dialog = page.getByRole('dialog', { name })
+  const image = dialog.getByRole('img', { name })
+  try {
+    await openRenderer()
+    await previewSession(ids.sessionId).click()
+    await deliverPreview(
+      previewStream({ ...ids, type: 'run_started' }),
+      previewStream({ ...ids, ...call, type: 'tool_started' }),
+      previewStream({
+        ...ids,
+        ...call,
+        type: 'tool_finished',
+        isError: false,
+        resultBlocks: [
+          {
+            type: 'image',
+            index: 0,
+            image: {
+              name,
+              ref: {
+                kind: 'event',
+                seq: 2,
+                runId: ids.runId,
+                callId: call.toolCallId,
+                item: 0,
+              },
+            },
+          },
+        ],
+      }),
+    )
+    await liveTurn.locator(tool).getByRole('button').click()
+    await preview.click()
+    await image.evaluate(async (node) => {
+      await (node as HTMLImageElement).decode()
+      node.setAttribute('data-fixture', 'opened-live')
+    })
+    await deliverPreview(
+      {
+        type: 'local',
+        channel: 'local',
+        value: {
+          ...ids,
+          id: messageId,
+          type: 'message',
+          time,
+          version: 1,
+          data: {
+            ...ids,
+            id: messageId,
+            role: 'assistant',
+            text: 'Ready after image',
+            createdAt: time,
+            nativePart: { runId: ids.runId, final: true },
+            blocks: [
+              { type: 'tool', id: call.toolCallId },
+              { type: 'text', text: 'Ready after image' },
+            ],
+            tools: [
+              {
+                id: call.toolCallId,
+                name: call.toolName,
+                status: 'done',
+                resultBlocks: [
+                  {
+                    type: 'image',
+                    index: 0,
+                    image: {
+                      name,
+                      ref: {
+                        kind: 'native',
+                        messageId,
+                        callId: call.toolCallId,
+                        item: 0,
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      previewStream({
+        ...ids,
+        type: 'message_committed',
+        role: 'assistant',
+        messageId,
+      }),
+      previewStream({ ...ids, type: 'run_finished' }),
+    )
+    await page
+      .locator(`[data-reading-id="${messageId}"]`)
+      .first()
+      .waitFor({ state: 'attached' })
+    await liveTurn.waitFor({ state: 'detached' })
+    expect(await dialog.count()).toBe(1)
+    expect(await image.getAttribute('data-fixture')).toBe('opened-live')
+    await dialog.getByRole('button', { name: 'Close dialog' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.getAttribute('aria-label') ===
+        'Session messages',
+    )
+
+    await page.getByRole('button', { name: 'Worked · 1 step' }).click()
+    await tool.getByRole('button').click()
+    await preview.click()
+    await image.waitFor()
+    // Switch from outside the modal's focus trap, as an app navigation command would.
+    await previewSession('Preview Beta').evaluate((button) =>
+      (button as HTMLButtonElement).click(),
+    )
+    await page.locator('[data-draft="session:Preview Beta"]').waitFor()
+    await dialog.waitFor({ state: 'detached' })
+  } finally {
+    await script.dispose()
+  }
+})
 
 test('user image history preserves optimistic and committed bytes, scroll position, reload and retry', async () => {
   const { verifyImageHistory } = await import('./user-image-renderer.ts')

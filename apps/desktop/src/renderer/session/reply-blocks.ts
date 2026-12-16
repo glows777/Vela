@@ -117,6 +117,36 @@ export function legacySuffix(
   return suffix.length ? suffix : undefined
 }
 
+export function isCommitCovered(
+  active: { deltaSeqCommitted?: number },
+  seq: number | undefined,
+): boolean {
+  return (
+    typeof seq === 'number' &&
+    active.deltaSeqCommitted !== undefined &&
+    seq <= active.deltaSeqCommitted
+  )
+}
+
+export function commitResultImages(
+  messages: Record<string, Message[]>,
+  event: Extract<StreamEvent, { type: 'message_committed' }>,
+) {
+  return (
+    event.toolImages?.reduce(
+      (updated, { toolCallId, resultBlocks }) =>
+        patchCommittedTool(
+          updated,
+          event.sessionId,
+          event.runId,
+          toolCallId,
+          (tool) => ({ ...tool, resultBlocks }),
+        ) ?? updated,
+      messages,
+    ) ?? messages
+  )
+}
+
 /** A committed call keeps its slot as execution events update that same run. */
 export function patchCommittedTool(
   messages: Record<string, Message[]>,

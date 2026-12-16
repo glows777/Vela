@@ -6,13 +6,18 @@ import {
   useRef,
   useState,
 } from 'react'
-import Markdown, { type AllowElement, type ExtraProps } from 'react-markdown'
+import Markdown, {
+  type AllowElement,
+  type Components,
+  type ExtraProps,
+} from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { formatClock } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
 import { vela } from '../vela.ts'
+import { MarkdownImage, TranscriptImage } from './image-preview.tsx'
 import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
@@ -72,7 +77,14 @@ function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
       <a
         href={href}
         onClick={(event) => {
+          const target = event.target
+          if (
+            !(target instanceof Element) ||
+            !event.currentTarget.contains(target)
+          )
+            return
           event.preventDefault()
+          if (target.closest('button')) return
           setFailed(false)
           void vela.openMessageLink(href).catch(() => setFailed(true))
         }}
@@ -170,7 +182,8 @@ export const MessageView = memo(function MessageView({
   if (
     !message.text.trim() &&
     !message.thinking?.trim() &&
-    !message.tools?.length
+    !message.tools?.length &&
+    !message.blocks?.some((block) => block.type === 'image')
   ) {
     return null
   }
@@ -299,6 +312,23 @@ function markSources(index?: number, starts?: ReadonlyMap<number, number>) {
   }
 }
 
+const replyComponents: Components = {
+  a: MessageLink,
+  img: ({ src, alt }) => (
+    <MarkdownImage
+      key={src}
+      src={typeof src === 'string' ? src : undefined}
+      alt={alt}
+    />
+  ),
+  pre: CodeBlock,
+  table: ({ children, node }) => (
+    <div className={styles.table} data-source={node?.properties['data-source']}>
+      <table>{children}</table>
+    </div>
+  ),
+}
+
 const ReplyText = memo(function ReplyText({
   text,
   live,
@@ -318,24 +348,12 @@ const ReplyText = memo(function ReplyText({
     >
       <Markdown
         skipHtml
-        disallowedElements={['img']}
         remarkPlugins={[remarkGfm]}
         rehypePlugins={
           index !== undefined || starts ? [markSources(index, starts)] : []
         }
         urlTransform={httpLink}
-        components={{
-          a: MessageLink,
-          pre: CodeBlock,
-          table: ({ children, node }) => (
-            <div
-              className={styles.table}
-              data-source={node?.properties['data-source']}
-            >
-              <table>{children}</table>
-            </div>
-          ),
-        }}
+        components={replyComponents}
       >
         {text}
       </Markdown>
@@ -392,10 +410,20 @@ export const AssistantBody = memo(function AssistantBody({
           previousCall = wave.at(-1)!.id
           if (wave.length >= 2) {
             nodes.push(
-              <ToolGroupRow key={`group-${wave[0]!.id}`} tools={wave} />,
+              <ToolGroupRow
+                key={`group-${wave[0]!.id}`}
+                tools={wave}
+                sessionId={message.sessionId}
+              />,
             )
           } else {
-            nodes.push(<ToolCard key={`call-${wave[0]!.id}`} tool={wave[0]!} />)
+            nodes.push(
+              <ToolCard
+                key={`call-${wave[0]!.id}`}
+                tool={wave[0]!}
+                sessionId={message.sessionId}
+              />,
+            )
           }
           i = j - 1
           continue
@@ -410,12 +438,33 @@ export const AssistantBody = memo(function AssistantBody({
         ) {
           nodes.push(<RunningToolRow key={`call-${block.id}`} tool={tool} />)
         } else {
-          nodes.push(<ToolCard key={`call-${block.id}`} tool={tool} />)
+          nodes.push(
+            <ToolCard
+              key={`call-${block.id}`}
+              tool={tool}
+              sessionId={message.sessionId}
+            />,
+          )
         }
         continue
       }
+      if (block.type === 'image') {
+        nodes.push(
+          <TranscriptImage
+            key={`image-${block.index}`}
+            sessionId={message.sessionId}
+            image={block.image}
+          />,
+        )
+        continue
+      }
       if (!block.text.trim()) continue
-      const source = JSON.stringify([previousCall, block.type, block.index])
+      const source = JSON.stringify([
+        message.sessionId,
+        previousCall,
+        block.type,
+        block.index,
+      ])
       const key = keys.has(source) ? `${source}-${i}` : source
       keys.add(source)
       if (block.type === 'thinking') {

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
+import { readOutputImage } from '../src/main/output-images.ts'
 import { publishDesktopRuntimeEvent } from '../src/main/runtime-events.ts'
 import {
   type BridgedMessage,
@@ -232,6 +233,73 @@ test('the active message slot selects the original, or only the retained part on
         JSON.stringify({ sessionId: 's', aroundMessageId: 'm', limit: 1 }),
     ),
   ).toBe(true)
+})
+
+test('a returned image is read only through its active owning result and session', async () => {
+  const { state, rt, listeners } = fixture()
+  state.row.role = 'assistant'
+  state.row.details = {
+    tools: [
+      {
+        id: 'tool',
+        name: 'imageGeneration',
+        output: [{ type: 'image-ref', blobId: 'r' }],
+      },
+    ],
+  }
+  Object.assign(state.blob, { direction: 'outbound' })
+  const read = (callId = 'tool') =>
+    readOutputImage(
+      rt,
+      {
+        sessionId: 's',
+        ref: { kind: 'native', messageId: 'm', callId, item: 0 },
+      },
+      ['/p'],
+    )
+  expect(await read()).toBe(`data:image/png;base64,${redPNG}`)
+  expect(await read('other-call')).toBeUndefined()
+  Object.assign(state.blob, { sessionId: 'foreign' })
+  expect(await read()).toBeUndefined()
+  Object.assign(state.blob, { sessionId: 's', messageId: 'other-message' })
+  expect(await read()).toBeUndefined()
+  expect(state.reads).toEqual(['r'])
+  state.row.details = {
+    tools: [
+      {
+        id: 'tool',
+        name: 'imageGeneration',
+        output: [{ type: 'image-ref', fileId: 'file-only' }],
+      },
+    ],
+  }
+  expect(await read()).toBeUndefined()
+  state.row.content = [
+    { type: 'file', mediaType: 'image/png', data: '/private/secret.png' },
+  ]
+  expect(
+    await readOutputImage(
+      rt,
+      { sessionId: 's', ref: { kind: 'message', messageId: 'm', part: 0 } },
+      ['/p'],
+    ),
+  ).toBeUndefined()
+  Object.assign(state.blob, { messageId: null })
+  state.row.details = {
+    tools: [
+      {
+        id: 'tool',
+        name: 'imageGeneration',
+        output: [{ type: 'image-ref', blobId: 'r' }],
+      },
+    ],
+  }
+  state.switchAt = 'lookup'
+  expect(await read()).toBeUndefined()
+  state.switchAt = 'get'
+  expect(await read()).toBeUndefined()
+  expect(state.reads).toEqual(['r'])
+  expect(listeners.size).toBe(0)
 })
 
 test('foreign or missing originals never read bytes or silently substitute the retained version', async () => {

@@ -165,13 +165,22 @@ export async function verifyDaemonImages(
     const row = page.locator(`[data-reading-id="${id}"]`)
     await row.scrollIntoViewIfNeeded()
     const image = row.locator('img')
+    expect(await image.getAttribute('alt')).toBe(filename)
+    await image.evaluate((el: HTMLImageElement) => el.decode())
+    const trigger = row.getByRole('button', { name: `View ${filename}` })
+    await trigger.click()
+    const viewer = page.getByRole('dialog', { name: filename, exact: true })
     expect(
-      await image.evaluate(async (el: HTMLImageElement) => {
+      await viewer.getByRole('img').evaluate(async (el: HTMLImageElement) => {
         await el.decode()
         return el.src.split(',')[1]
       }),
     ).toBe(data)
-    expect(await image.getAttribute('alt')).toBe(filename)
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({ state: 'hidden' })
+    expect(await trigger.evaluate((el) => document.activeElement === el)).toBe(
+      true,
+    )
     expect(await row.innerText()).toBe(caption)
   }
   if (active) {

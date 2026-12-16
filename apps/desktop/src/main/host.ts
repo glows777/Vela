@@ -17,10 +17,12 @@ import {
 } from '../shared/bridge.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
+import { loadExternalImage } from './external-images.ts'
 import {
   createHydratedSenderTracker,
   createTargetStreamPublisher,
 } from './hydrated-senders.ts'
+import { readImage } from './image-thumbnails.ts'
 import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import {
@@ -88,7 +90,6 @@ import {
   startDesktopTrayHost,
   TRAY_REFRESH_METHODS,
 } from './tray-host.ts'
-import { readUserImage } from './user-images.ts'
 import { applyWindowTheme } from './window-material.ts'
 
 const larkChatLink = (chatId: string) =>
@@ -519,6 +520,7 @@ export async function startHost(options?: {
       request: Request,
       sender?: WebContents,
     ) => {
+      const current = () => !disposed && conn.runtime() === rt
       switch (request.method) {
         case 'channels': {
           const state = await rt.settings.get().catch(() => undefined)
@@ -648,11 +650,8 @@ export async function startHost(options?: {
           return pickAttachments(
             await pickNativeDialogPaths(['openFile', 'multiSelections']),
           )
-        case 'readUserImage':
-          return readUserImage(rt, request.input, pinnedWorkspaces).then(
-            (image) => (conn.runtime() === rt && !disposed ? image : undefined),
-            () => undefined,
-          )
+        case 'readImage':
+          return readImage(rt, request.input, pinnedWorkspaces, current)
         case 'workspaceActivity':
           return workspaceActivity(rt, request.input, pinnedWorkspaces)
         case 'searchMessages':
@@ -723,6 +722,8 @@ export async function startHost(options?: {
 
     const handle = async (request: Request, sender?: WebContents) => {
       if (request.method === 'terminal') return handleTerminal(request.action)
+      if (request.method === 'loadExternalImage')
+        return loadExternalImage(request.url)
       if (request.method === 'showContextMenu') {
         return showNativeContextMenu(sender, request.items)
       }
