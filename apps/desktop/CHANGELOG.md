@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Reopening a project from the sidebar (or returning from Settings) keeps each project's Threads drawer open/closed choice instead of resetting it to the thread-count default; a 0-thread project still starts collapsed without affecting other projects. [#934](https://github.com/glows777/Vela/issues/934)
+
 ## [0.13.3] - 2026-12-16
 
 ### Changed

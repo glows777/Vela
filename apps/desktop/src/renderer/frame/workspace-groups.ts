@@ -81,7 +81,19 @@ export function resolveActiveStandaloneSession(params: {
   return hasComposerDraft(draftKey) ? undefined : list[0]
 }
 
-type PanelChoice = { projectId: string; open: boolean }
+export type ProjectPanelChoices = Record<string, boolean>
+
+/** Restores the stored drawer toggle for the resumed project only, without persisting new state. */
+export function initialProjectPanelChoices(resume?: {
+  view?: { name: string; projectId?: string }
+  panel?: Panel
+}): ProjectPanelChoices {
+  return resume?.panel &&
+    resume.view?.name === 'project' &&
+    resume.view.projectId
+    ? { [resume.view.projectId]: resume.panel.open }
+    : {}
+}
 
 /** Counts total and active (non-archived) threads/topics for a project, excluding a Local hub. */
 export function projectThreadCounts(
@@ -104,11 +116,12 @@ export function projectThreadCounts(
 export function resolveProjectPanelOpen(
   projectId: string | undefined,
   panel: { open: boolean; sessionId?: string },
-  choice: PanelChoice | undefined,
+  choices: Readonly<Record<string, boolean>> | undefined,
   threadCount: number,
 ): boolean {
   if (!projectId) return panel.open
-  if (choice?.projectId === projectId) return choice.open
+  if (choices && Object.hasOwn(choices, projectId))
+    return Boolean(choices[projectId])
   return Boolean(panel.sessionId) || threadCount > 0
 }
 
@@ -119,16 +132,14 @@ export function useProjectPanel(
   setPanel: Dispatch<SetStateAction<Panel>>,
   resume?: { view?: { name: string; projectId?: string }; panel?: Panel },
 ) {
-  const [panelChoice, setPanelChoice] = useState<PanelChoice | undefined>(() =>
-    resume?.panel && resume.view?.name === 'project' && resume.view.projectId
-      ? { projectId: resume.view.projectId, open: resume.panel.open }
-      : undefined,
+  const [panelChoices, setPanelChoice] = useState<ProjectPanelChoices>(() =>
+    initialProjectPanelChoices(resume),
   )
   const threadCounts = projectThreadCounts(snapshot, project)
   const threadsOpen = resolveProjectPanelOpen(
     project?.id,
     panel,
-    panelChoice,
+    panelChoices,
     threadCounts.total,
   )
   const projectPanel = useMemo(
@@ -138,7 +149,8 @@ export function useProjectPanel(
   const updateProjectPanel = useCallback(
     (next: Panel) => {
       setPanel(next)
-      if (project) setPanelChoice({ projectId: project.id, open: next.open })
+      if (project)
+        setPanelChoice((choices) => ({ ...choices, [project.id]: next.open }))
     },
     [project, setPanel],
   )

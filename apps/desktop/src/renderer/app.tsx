@@ -188,7 +188,8 @@ export function App({ resume }: { resume?: Resume }) {
               : undefined,
           )
           setPanel(openingThread ? { open: true, sessionId } : { open: true })
-          setPanelChoice(openingThread ? { projectId, open: true } : undefined)
+          if (openingThread)
+            setPanelChoice((choices) => ({ ...choices, [projectId]: true }))
           void loadProject(projectId)
         },
         openingThread ? { panelSessionId: sessionId } : undefined,

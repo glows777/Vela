@@ -1386,6 +1386,13 @@ for (const scenario of [
   }, 20_000)
 }
 
+test('Threads drawer choices persist per project across sidebar re-entry and Settings (#934)', async () => {
+  const { verifyThreadsDrawerChoice } = await import(
+    './threads-drawer-choice-renderer.ts'
+  )
+  await verifyThreadsDrawerChoice(page, initialSettings, openRenderer)
+}, 20_000)
+
 test('Wave 2-3 renderer scaling: tail paging, scroll anchor, find hint, LRU, and selector isolation (#944)', async () => {
   const { verifyRendererScaling } = await import(
     './renderer-scaling-renderer.ts'
