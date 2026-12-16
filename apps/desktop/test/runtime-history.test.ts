@@ -20,6 +20,7 @@ import {
   listAllSessionFailureMessages,
   observeSessionHistoryEvent,
 } from '../src/main/runtime-session-history.ts'
+import { mapStreamRuntimeEvent } from '../src/main/runtime-stream.ts'
 
 function baseEvent(seq: number, sessionId: string) {
   return {
@@ -597,6 +598,37 @@ test('a history read catches up when a live failure arrives after the page snaps
     retryText: 'Live prompt',
   })
   expect((await messagesRead).map(({ id }) => id)).toEqual(['failed-live-run'])
+})
+
+test('failed image generation keeps the provider error live and in history', () => {
+  const output = 'Image quota exceeded'
+  const name = 'imageGeneration'
+  const live = mapStreamRuntimeEvent({
+    ...baseEvent(1, 'session'),
+    type: 'tool_finished',
+    runId: 'run',
+    toolCallId: 'call',
+    toolName: name,
+    isError: true,
+    result: output,
+  })
+  const row = toDesktopMessage({
+    id: 'reply',
+    sessionId: 'session',
+    runId: 'run',
+    kind: 'message',
+    role: 'assistant',
+    text: '',
+    createdAt: '2026-12-16T00:00:00Z',
+    details: {
+      nativePart: { final: true },
+      tools: [{ id: 'call', name, status: 'failed', output }],
+    },
+  })
+  for (const tool of [live, row?.tools?.[0]]) {
+    expect(tool).toMatchObject({ isError: true, output })
+    expect(tool).not.toHaveProperty('resultBlocks')
+  }
 })
 
 test('an image-only assistant row retains its ordered image without exposing bytes', () => {

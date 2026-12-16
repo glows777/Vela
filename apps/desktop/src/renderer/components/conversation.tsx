@@ -243,13 +243,22 @@ export class Conversation extends Component<
             .join(' ')}
           aria-label={label}
           onScroll={this.onScroll}
-          tabIndex={-1}
         >
           <ImageViewerScope
             key={place}
             focusTranscript={() => {
-              if (this.props.place === place)
-                this.box.current?.focus({ preventScroll: true })
+              const box = this.box.current
+              if (!box || this.props.place !== place) return
+              // Only a dismissed viewer whose trigger disappeared needs a focus target.
+              box.tabIndex = -1
+              box.addEventListener(
+                'blur',
+                () => box.removeAttribute('tabindex'),
+                {
+                  once: true,
+                },
+              )
+              box.focus({ preventScroll: true })
             }}
           >
             {children}

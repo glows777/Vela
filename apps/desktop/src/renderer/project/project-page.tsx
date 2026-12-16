@@ -20,10 +20,12 @@ import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { useEngineDraft } from '../components/use-engine-draft.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
 import {
+  isSessionRunning,
   larkGroupComposer,
   projectSessions,
   projectTimeline,
   shortHomePath,
+  stoppableRunId,
 } from '../format.ts'
 import { resolveDesktopApproval } from '../owner-api.ts'
 import type { Panel } from '../panel.ts'
@@ -543,7 +545,7 @@ export function ProjectPage({
     project.sessionId,
     groupMessages,
   )
-  const groupRunning = groupSession?.state === 'running'
+  const groupRunning = isSessionRunning(groupSession)
   const groupApproval =
     groupSession?.state === 'waiting' && !groupRunning
       ? groupSession.pendingApproval
@@ -560,11 +562,7 @@ export function ProjectPage({
         (m) => m.role === 'assistant' && m.text.trim() === groupApprovalPrompt,
       ),
   )
-  const groupStopRunId = groupRunning
-    ? groupSession?.runId
-    : groupSession?.state === 'waiting'
-      ? groupSession.waitingRunId
-      : undefined
+  const groupStopRunId = stoppableRunId(groupSession)
   return (
     <div className={styles.page}>
       <div
@@ -687,7 +685,9 @@ export function ProjectPage({
                   />
                 )}
                 onStop={
-                  groupStopRunId ? () => void stop(groupSession!) : undefined
+                  groupStopRunId && groupSession
+                    ? () => void stop(groupSession)
+                    : undefined
                 }
                 onConfirm={() => transcript.current?.jumpToBottom()}
                 onSend={(text, attachments) =>

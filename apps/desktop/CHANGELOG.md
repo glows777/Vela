@@ -24,6 +24,11 @@
 
 - Selected local projects now keep the full sidebar highlight and aligned status dots. Use the context menu or Project Settings to remove a project. [#890](https://github.com/glows777/Vela/issues/890)
 - Desktop builds now unpack the bundled CLI and its companion files even when the temporary build path contains a hidden directory. [#884](https://github.com/glows777/Vela/issues/884)
+- Keep the Stop button beside Send while typing a draft or attaching files, allow stopping queued runs, and add `⌘.` (macOS) / `Ctrl+.` to stop the active running or queued session. [#912](https://github.com/glows777/Vela/issues/912)
+- Pressing `Escape` while filtering `/` slash commands (such as `/mod`) now closes the menu without wiping the text so `Enter` sends normally; IME composition is ignored on composer, inline thread rename, and project rename keys, and `Escape` inside a Threads drawer input no longer leaves the thread. [#912](https://github.com/glows777/Vela/issues/912)
+- Session error cards now display the concise error directly (replacing the misleading "check the error above" hint and collapsing only long or multi-line details) with `Copy` and per-run `Dismiss` actions. [#912](https://github.com/glows777/Vela/issues/912)
+- Approval cards and Home `Needs you` items now show request timestamps and relative ages, expose a quiet `Cancel` action, require `⌘Enter` / `Ctrl+Enter` to approve from the optional tool note field, and refresh automatically when an approval is already resolved. [#912](https://github.com/glows777/Vela/issues/912)
+- Wire the `Open the group in Lark` thread menu action, scope the `Waiting for you` header badge to the active Quick chat or workspace session, and surface sidebar unpin/delete errors on the active Home or Project view. [#912](https://github.com/glows777/Vela/issues/912)
 
 ## [0.13.1] - 2026-12-15
 

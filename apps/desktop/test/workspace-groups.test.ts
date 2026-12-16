@@ -2,12 +2,15 @@ import { expect, test } from 'bun:test'
 import {
   findPinnedHomeWorkspace,
   groupStandaloneSessions,
+  isHeaderWaiting,
   isQuickChatNavCurrent,
   normalizeWorkspacePath,
+  resolveActiveStopSession,
   resolveStandaloneTargetCwd,
   workspaceDisplayName,
 } from '../src/renderer/frame/workspace-groups.ts'
-import type { Session } from '../src/shared/bridge.ts'
+import { initialSnapshot } from '../src/renderer/store-state.ts'
+import type { Project, Session } from '../src/shared/bridge.ts'
 
 function makeSession(id: string, overrides: Partial<Session> = {}): Session {
   return {
@@ -149,4 +152,100 @@ test('isQuickChatNavCurrent only marks Quick chat current when no workspace fold
   expect(isQuickChatNavCurrent('quick', '')).toBe(true)
   expect(isQuickChatNavCurrent('quick', '/Users/liam/code/alpha')).toBe(false)
   expect(isQuickChatNavCurrent('home', undefined)).toBe(false)
+})
+
+test('isHeaderWaiting scopes standalone Waiting for you to the active session (#912)', () => {
+  const waitingQuick = makeSession('q1', { state: 'waiting' })
+  const idleQuick = makeSession('q2', { state: 'done' })
+  const project: Project = {
+    id: 'p1',
+    channel: 'local',
+    name: 'Alpha',
+    cwd: '/Users/liam/code/alpha',
+  }
+  const waitingThread = makeSession('t1', {
+    chatKind: 'direct',
+    projectId: 'p1',
+    chatId: 'p1',
+    state: 'waiting',
+  })
+  expect(
+    isHeaderWaiting([waitingQuick], 'quick', undefined, waitingQuick),
+  ).toBe(true)
+  expect(isHeaderWaiting([waitingQuick], 'quick', undefined, idleQuick)).toBe(
+    false,
+  )
+  expect(isHeaderWaiting([waitingQuick], 'quick', undefined, undefined)).toBe(
+    false,
+  )
+  expect(isHeaderWaiting([waitingThread], 'project', project, undefined)).toBe(
+    true,
+  )
+  expect(isHeaderWaiting([waitingQuick], 'project', project, undefined)).toBe(
+    false,
+  )
+})
+
+test('resolveActiveStopSession prefers running/queued active session with runId and rejects cross-project ids (#912)', () => {
+  const project: Project = {
+    id: 'p1',
+    channel: 'local',
+    name: 'Alpha',
+    cwd: '/Users/liam/code/alpha',
+    hubSessionId: 'hub-1',
+  }
+  const hub = makeSession('hub-1', {
+    chatKind: 'direct',
+    projectId: 'p1',
+    chatId: 'p1',
+    isHub: true,
+    state: 'queued',
+    runId: 'run-hub',
+  })
+  const foreign = makeSession('other-1', {
+    chatKind: 'direct',
+    projectId: 'p2',
+    chatId: 'p2',
+    state: 'running',
+    runId: 'run-other',
+  })
+  const waitingQuick = makeSession('q-wait', {
+    state: 'waiting',
+    waitingRunId: 'run-w',
+  })
+  const snapshot = {
+    ...initialSnapshot,
+    sessions: {
+      [hub.sessionId]: hub,
+      [foreign.sessionId]: foreign,
+      [waitingQuick.sessionId]: waitingQuick,
+    },
+  }
+  expect(
+    resolveActiveStopSession({
+      snapshot,
+      viewName: 'project',
+      project,
+      panelOpen: true,
+      panelSessionId: 'other-1',
+      inspectorOpen: false,
+    })?.sessionId,
+  ).toBe('hub-1')
+  expect(
+    resolveActiveStopSession({
+      snapshot,
+      viewName: 'quick',
+      activeStandalone: waitingQuick,
+      panelOpen: false,
+      inspectorOpen: false,
+    }),
+  ).toBeUndefined()
+  expect(
+    resolveActiveStopSession({
+      snapshot,
+      viewName: 'home',
+      panelOpen: false,
+      inspectorOpen: false,
+    }),
+  ).toBeUndefined()
 })

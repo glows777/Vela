@@ -14,7 +14,7 @@ import type {
   ThinkingLevel,
   WorkspacePreference,
 } from '../shared/bridge.ts'
-import { refreshProjects, savePreferences } from './store.ts'
+import { refresh, refreshProjects, savePreferences } from './store.ts'
 import { vela } from './vela.ts'
 
 export function listMemoryNotes(
@@ -145,10 +145,12 @@ export function cloneDesktopSession(
   return vela.cloneSession(sessionId)
 }
 
-export function resolveDesktopApproval(
+export async function resolveDesktopApproval(
   input: ResolveApprovalInput,
 ): Promise<boolean> {
-  return vela.resolveApproval(input)
+  const resolved = await vela.resolveApproval(input)
+  if (!resolved) await refresh()
+  return resolved
 }
 
 export async function updateWorkspacePreference(

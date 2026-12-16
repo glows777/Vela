@@ -372,7 +372,7 @@ export function mapStreamRuntimeEvent(
     case 'tool_finished': {
       const resultBlocks = outputBlocks(
         event.result,
-        event.toolName,
+        event.isError ? undefined : event.toolName,
         (item) => ({
           kind: 'event',
           seq: event.seq,

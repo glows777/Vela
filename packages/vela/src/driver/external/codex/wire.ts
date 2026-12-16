@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { sanitizeErrorDetail, zodErrorMessage } from '../error-detail.ts'
 import { jsonLines } from '../json-lines.ts'
 import type { NativeProbe } from '../transport.ts'
 
@@ -14,25 +15,35 @@ export class Refusal extends Error {
   constructor(
     method: string,
     code: number,
-    message: string,
+    message: unknown,
     threadId: unknown,
+    secrets?: readonly string[],
   ) {
-    // Protocol errors can echo headers, prompt bodies and local paths.
+    const raw = typeof message === 'string' ? message : ''
+    const detail = sanitizeErrorDetail(raw, secrets)
     super(
       /unauthorized|not logged in|authentication required|invalid api key/i.test(
-        message,
+        raw,
       )
         ? 'Authentication required. Sign in to Codex on the daemon host.'
-        : `Codex rejected ${method} (${code}). Check CLI compatibility and configuration.`,
+        : detail
+          ? `Codex rejected ${method} (${code}): ${detail}`
+          : `Codex rejected ${method} (${code}). Check CLI compatibility and configuration.`,
     )
+    const normalized = raw.trim().toLowerCase()
+    const normalizedThreadId =
+      typeof threadId === 'string' && threadId.length > 0
+        ? threadId.toLowerCase()
+        : undefined
     this.inactive =
       method === 'turn/steer' &&
       code === -32600 &&
-      message === 'no active turn to steer'
+      normalized === 'no active turn to steer'
     this.missing =
       method === 'thread/resume' &&
       code === -32600 &&
-      message === `no rollout found for thread id ${threadId}`
+      normalizedThreadId !== undefined &&
+      normalized === `no rollout found for thread id ${normalizedThreadId}`
   }
 }
 
@@ -40,6 +51,7 @@ export async function connect(
   options: NativeProbe,
   onEvent?: (frame: Frame) => void,
   helper?: ReturnType<NativeProbe['spawn']>,
+  secrets?: readonly string[],
 ) {
   options.signal.throwIfAborted()
   const { child, ended } =
@@ -99,6 +111,7 @@ export async function connect(
             Number(frame.error.code),
             frame.error.message,
             waiter.threadId,
+            secrets,
           ),
         )
       else waiter.resolve(frame.result)
@@ -109,7 +122,15 @@ export async function connect(
     stream.abort(
       error instanceof SyntaxError
         ? Error('Invalid Codex App Server frame. Update Codex.')
-        : error,
+        : error instanceof z.ZodError
+          ? Error(
+              zodErrorMessage(
+                'Invalid Codex App Server frame',
+                error,
+                'Update Codex.',
+              ),
+            )
+          : error,
     ),
   )
   async function request<T>(
@@ -125,7 +146,13 @@ export async function connect(
     })
     const parsed = schema.safeParse(value)
     if (!parsed.success)
-      throw Error(`Invalid Codex ${method} response. Update Codex.`)
+      throw Error(
+        zodErrorMessage(
+          `Invalid Codex ${method} response`,
+          parsed.error,
+          'Update Codex.',
+        ),
+      )
     return parsed.data
   }
   async function pages<T>(method: string, params: Params, item: z.ZodType<T>) {

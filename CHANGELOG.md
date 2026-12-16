@@ -12,6 +12,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Claude Code and Codex now request full host access on the next open of new or existing sessions without a saved mode. Shared channels, workers, forks and clones are included. To use the CLI’s native policy, save `default` with `sessions.setMode` before sending input. [#895](https://github.com/glows777/Vela/issues/895)
 
+### Fixed
+
+- Preserve sanitized, length-capped error details from Codex and Claude Code protocol rejections and failed turns while redacting credentials and wrapping schema errors, fail the Claude stream when an interrupt request fails or leaves queued inputs so sessions do not stay stuck, and compact `usage_records.raw_json` (stripping `raw.attribution` with a 4 KiB cap) while skipping unused `raw_json` parsing during tracker hydration. [#911](https://github.com/glows777/Vela/issues/911)
+
 ## [0.13.1] - 2026-12-15
 
 ### Added

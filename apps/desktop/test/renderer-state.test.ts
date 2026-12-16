@@ -921,7 +921,11 @@ test('an external Markdown preview survives a live delta and stays scoped to its
     )
 
     await streamPreviewText('Preview Alpha', '\n\nContinuation')
-    await page.getByText('Continuation', { exact: true }).waitFor()
+    const continuation = page.getByText('Continuation', { exact: true })
+    await continuation.click()
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe(
+      'BODY',
+    )
     expect(await chart.count()).toBe(1)
     expect(await chart.getAttribute('data-fixture')).toBe('loaded')
     expect(await requests()).toEqual([url])
@@ -1283,3 +1287,18 @@ test('first run offers installed agents and restores standalone chat without a V
     initialSettings,
   )
 }, 20000)
+
+for (const scenario of [
+  'stop-draft-and-queued',
+  'slash-esc-and-ime',
+  'lark-thread-menu',
+  'error-card-copy-dismiss',
+  'approval-age-cancel-refresh',
+  'quick-waiting-and-unpin-error',
+  'escape-and-ime-guardrails',
+] as const) {
+  test(`UX dead-ends regression (#912): ${scenario}`, async () => {
+    const { verifyUxDeadends } = await import('./ux-deadends-renderer.ts')
+    await verifyUxDeadends(page, initialSettings, openRenderer, scenario)
+  }, 20_000)
+}

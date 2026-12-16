@@ -464,6 +464,12 @@ export function ProjectSettingsDialog({
                                         setNameInput(event.target.value)
                                       }
                                       onKeyDown={(event) => {
+                                        if (
+                                          event.nativeEvent.isComposing ||
+                                          event.key === 'Process'
+                                        ) {
+                                          return
+                                        }
                                         if (event.key === 'Enter') {
                                           event.preventDefault()
                                           void handleRenameSave()

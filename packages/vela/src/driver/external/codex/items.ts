@@ -136,7 +136,7 @@ export function items(
           contentIndex: block.index,
           status: done ? (i.status ?? 'completed') : 'in_progress',
           input: i.arguments ?? i.command ?? i.changes ?? i.query,
-          output: generated ? undefined : output,
+          output: generated ? i.error : output,
           ...(generated &&
             done &&
             i.status !== 'failed' && {

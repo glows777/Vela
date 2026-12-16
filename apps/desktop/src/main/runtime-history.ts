@@ -212,12 +212,16 @@ function nativeTools(msg: BridgedMessage, tools: MessageToolCall[]) {
     const resultBlocks =
       item.status === 'in_progress'
         ? undefined
-        : outputBlocks(result, item.name, (part) => ({
-            kind: 'native',
-            messageId,
-            callId: item.id,
-            item: part,
-          }))
+        : outputBlocks(
+            result,
+            item.status === 'failed' ? undefined : item.name,
+            (part) => ({
+              kind: 'native',
+              messageId,
+              callId: item.id,
+              item: part,
+            }),
+          )
     const output = resultBlocks ? undefined : formatToolOutputPreview(result)
     tools.push({
       id: item.id,

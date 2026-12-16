@@ -4,7 +4,7 @@ import styles from './app.module.css'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
 import { needsYou, sessionProjectId, unusedSession } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
-import { useAppNavigation } from './frame/app-navigation.ts'
+import { errorViewFor, useAppNavigation } from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import { HeaderBar } from './frame/header-bar.tsx'
@@ -13,8 +13,12 @@ import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
 import {
   findPinnedHomeWorkspace,
+  isHeaderWaiting,
   normalizeWorkspacePath,
+  resolveActiveStandaloneSession,
+  resolveActiveStopSession,
   resolveInspectableSession,
+  standaloneWorkspaceFor as resolveStandaloneWorkspace,
   useWorkspaceGroups,
 } from './frame/workspace-groups.ts'
 import { WorkspaceHistory } from './history/workspace-history.tsx'
@@ -46,6 +50,7 @@ import {
   reportPageError,
   savePreferences,
   start,
+  stop,
   useStore,
 } from './store.ts'
 import { showUndo } from './ui/undo-bar.tsx'
@@ -192,21 +197,8 @@ export function App({ resume }: { resume?: Resume }) {
   }, [view, newWorkspaceSession, newSession])
 
   const standaloneWorkspaceFor = useCallback(
-    (
-      session: Session,
-    ): { workspaceCwd?: string; preserveNoWorkspace: boolean } => {
-      const rawCwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
-      if (!rawCwd) return { preserveNoWorkspace: true }
-      const norm = normalizeWorkspacePath(rawCwd)
-      const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
-      const pinned = pinnedWorkspaces.some(
-        (item) => normalizeWorkspacePath(item) === norm,
-      )
-      if (!pinned && normHome && norm === normHome) {
-        return { preserveNoWorkspace: true }
-      }
-      return { workspaceCwd: rawCwd, preserveNoWorkspace: false }
-    },
+    (session: Session) =>
+      resolveStandaloneWorkspace(session, homeDir, pinnedWorkspaces),
     [homeDir, pinnedWorkspaces],
   )
 
@@ -228,11 +220,12 @@ export function App({ resume }: { resume?: Resume }) {
       const next = pinnedWorkspaces.filter(
         (item) => normalizeWorkspacePath(item) !== target,
       )
-      if (
+      const leaving =
         view.name === 'quick' &&
         view.workspaceCwd &&
         normalizeWorkspacePath(view.workspaceCwd) === target
-      ) {
+      const errorTarget = leaving ? 'quick' : errorViewFor(view)
+      if (leaving) {
         const fallbackCwd = findPinnedHomeWorkspace(next, homeDir)
         navigate({
           name: 'quick',
@@ -250,7 +243,7 @@ export function App({ resume }: { resume?: Resume }) {
             },
           })
         })
-        .catch((cause) => reportPageError('quick', cause))
+        .catch((cause) => reportPageError(errorTarget, cause))
     },
     [pinnedWorkspaces, homeDir, view, navigate],
   )
@@ -347,28 +340,19 @@ export function App({ resume }: { resume?: Resume }) {
     [navigate, view],
   )
 
-  const inspectableSession = useMemo(
-    () =>
-      resolveInspectableSession({
-        snapshot,
-        viewName: view.name,
-        workspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
-        workspaces,
-        quickChats,
-        project,
-        panelSessionId: panel.sessionId,
-        fullViewSessionId,
-      }),
-    [
-      snapshot,
-      view,
-      workspaces,
-      quickChats,
-      project,
-      panel.sessionId,
-      fullViewSessionId,
-    ],
-  )
+  const frameCtx = {
+    snapshot,
+    viewName: view.name,
+    workspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
+    workspaces,
+    quickChats,
+    project,
+    panelOpen: panel.open,
+    panelSessionId: panel.sessionId,
+    fullViewSessionId,
+    inspectorOpen,
+  }
+  const inspectableSession = resolveInspectableSession(frameCtx)
 
   const fullViewCandidate =
     project && fullViewSessionId && panel.sessionId === fullViewSessionId
@@ -395,9 +379,16 @@ export function App({ resume }: { resume?: Resume }) {
   }, [inspectorOpen, inProjectFullView, setInspectorOpen, setFullViewState])
 
   const activeStandaloneSession =
-    view.name === 'quick' && panel.sessionId
-      ? snapshot.sessions[panel.sessionId]
-      : undefined
+    view.name === 'quick' ? resolveActiveStandaloneSession(frameCtx) : undefined
+  const stopActiveSession = () => {
+    const target = resolveActiveStopSession({
+      ...frameCtx,
+      activeStandalone: activeStandaloneSession,
+    })
+    if (!target) return false
+    void stop(target)
+    return true
+  }
 
   useAppShortcuts({
     ready,
@@ -414,12 +405,14 @@ export function App({ resume }: { resume?: Resume }) {
     onTogglePanel: toggleThreadsPanel,
     onNewWorkspaceSession: newWorkspaceSession,
     onNewSession: newSession,
+    onStopSession: stopActiveSession,
   })
 
   const currentView = useRef(view)
   currentView.current = view
   const removeSession = useCallback(
     (sessionId: string) => {
+      const errorTarget = errorViewFor(currentView.current)
       void deleteSession(sessionId)
         .then((deleted) => {
           if (!deleted) return
@@ -433,7 +426,7 @@ export function App({ resume }: { resume?: Resume }) {
             cur.sessionId === sessionId ? { open: cur.open } : cur,
           )
         })
-        .catch((cause) => reportPageError('quick', cause))
+        .catch((cause) => reportPageError(errorTarget, cause))
     },
     [navigate],
   )
@@ -522,21 +515,12 @@ export function App({ resume }: { resume?: Resume }) {
   ])
 
   const allNeeds = needsYou(snapshot)
-  const waiting = project
-    ? allNeeds.some(
-        (s) =>
-          sessionProjectId(s) === project.id && s.channel === project.channel,
-      )
-    : view.name === 'quick' &&
-      allNeeds.some((s) => {
-        if (s.chatKind !== 'quick') return false
-        const ws = standaloneWorkspaceFor(s).workspaceCwd
-        return view.workspaceCwd
-          ? ws !== undefined &&
-              normalizeWorkspacePath(ws) ===
-                normalizeWorkspacePath(view.workspaceCwd)
-          : ws === undefined
-      })
+  const waiting = isHeaderWaiting(
+    allNeeds,
+    view.name,
+    project,
+    activeStandaloneSession,
+  )
 
   if (!snapshot.settings)
     return <BootScreen error={snapshot.error} onRetry={() => void refresh()} />
