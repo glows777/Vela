@@ -557,6 +557,18 @@ export function requeueProcessingForRunInTx(
   return res.changes
 }
 
+export function isArchivedStandaloneSessionInDb(
+  db: VelaDatabase,
+  sessionId: string,
+): boolean {
+  return Boolean(
+    db.get<{ ok: number }>(
+      'SELECT 1 AS ok FROM sessions WHERE id = ? AND archived = 1 AND worktree_id IS NULL LIMIT 1',
+      sessionId,
+    ),
+  )
+}
+
 export function isTopicAwaitingBindingInDb(
   db: VelaDatabase,
   sessionId: string,

@@ -2,7 +2,11 @@ import type { VelaDatabase } from '../db/index.ts'
 import { cancelPendingApprovalsForSession } from './approvals.ts'
 import type { BackgroundJobManager } from './background-jobs.ts'
 import { recordChildStatusNoteForHubInTx } from './child-status.ts'
-import type { SessionRecord, SessionStoreControl } from './domain.ts'
+import type {
+  SessionRecord,
+  SessionState,
+  SessionStoreControl,
+} from './domain.ts'
 import {
   type AgentDriver,
   abortLiveProcessOwner,
@@ -12,6 +16,7 @@ import type { RuntimeEventBus } from './event-bus.ts'
 import {
   enqueueInboxEvent,
   hasSessionPendingWake,
+  isArchivedStandaloneSessionInDb,
   isTopicAwaitingBindingInDb,
   listSessionsWithPendingWake,
   requeueProcessingForRunInTx,
@@ -27,6 +32,36 @@ import {
 } from './wake-timer.ts'
 
 export { isSessionInChannels, scheduleRuntimeWakeTimer }
+
+function interruptAndDropRunInTx(
+  db: VelaDatabase,
+  runId: string,
+  sessionId: string,
+  nowIso: string,
+  interruptToolCalls: boolean,
+  fromState: SessionState = 'running',
+): void {
+  db.run(
+    `UPDATE runs SET status = 'interrupted', owner_token = NULL, finished_at = COALESCE(finished_at, ?), updated_at = ? WHERE id = ?`,
+    nowIso,
+    nowIso,
+    runId,
+  )
+  setSessionStateInTx(db, sessionId, 'idle', null, nowIso, [fromState])
+  db.run(
+    `UPDATE inbox_events SET status = 'dropped', processed_at = COALESCE(processed_at, ?) WHERE run_id = ? AND status IN ('pending', 'processing')`,
+    nowIso,
+    runId,
+  )
+  if (interruptToolCalls) {
+    db.run(
+      `UPDATE vela_tool_calls SET status = 'interrupted', updated_at = ? WHERE run_id = ? AND status IN ('pending', 'running', 'awaiting_approval')`,
+      nowIso,
+      runId,
+    )
+  }
+  clearRunKvMetaInTx(db, runId)
+}
 
 /** Single-DB startup crash recovery across `background_jobs`, `outbox`, `runs`, `approvals`, `inbox_events`, and `timers`. */
 export function recoverRuntimeState(params: {
@@ -93,26 +128,18 @@ export function recoverRuntimeState(params: {
       const isPassiveOnlyRun =
         (runInboxStats?.total ?? 0) > 0 &&
         (runInboxStats?.non_passive ?? 0) === 0
-      if (isPassiveOnlyRun) {
-        db.run(
-          `UPDATE runs
-           SET status = 'interrupted', owner_token = NULL, finished_at = COALESCE(finished_at, ?), updated_at = ?
-           WHERE id = ?`,
-          nowIso,
-          nowIso,
+      const archivedStandalone = isArchivedStandaloneSessionInDb(
+        db,
+        run.session_id,
+      )
+      if (isPassiveOnlyRun || archivedStandalone) {
+        interruptAndDropRunInTx(
+          db,
           run.id,
-        )
-        setSessionStateInTx(db, run.session_id, 'idle', null, nowIso, [
-          'running',
-        ])
-        db.run(
-          `UPDATE inbox_events
-           SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
-           WHERE run_id = ? AND status IN ('pending', 'processing')`,
+          run.session_id,
           nowIso,
-          run.id,
+          archivedStandalone,
         )
-        clearRunKvMetaInTx(db, run.id)
         requeuedInboxRuns.push(run.id)
         continue
       }
@@ -162,6 +189,19 @@ export function recoverRuntimeState(params: {
         run.id,
       )
       if (pendingApproval) continue
+      if (isArchivedStandaloneSessionInDb(db, run.session_id)) {
+        // Skip approval-resume (which would flip archived = 0) and interrupt the
+        // resolved run so a later unarchive or reopen does not replay it.
+        interruptAndDropRunInTx(
+          db,
+          run.id,
+          run.session_id,
+          nowIso,
+          true,
+          'waiting_human',
+        )
+        continue
+      }
       const existingPendingWake = db.get<{ id: string }>(
         `SELECT id FROM inbox_events WHERE session_id = ? AND source = 'approval' AND status = 'pending' LIMIT 1`,
         run.session_id,
@@ -235,6 +275,17 @@ export function recoverRuntimeState(params: {
         )
         continue
       }
+      if (
+        row.session_id &&
+        isArchivedStandaloneSessionInDb(db, row.session_id)
+      ) {
+        db.run(
+          `UPDATE inbox_events SET status = 'dropped', processed_at = COALESCE(processed_at, ?) WHERE id = ?`,
+          nowIso,
+          row.id,
+        )
+        continue
+      }
       db.run(
         `UPDATE inbox_events SET status = 'pending', run_id = NULL WHERE id = ?`,
         row.id,
@@ -302,7 +353,13 @@ export function recoverRuntimeState(params: {
           continue
         }
       }
-      if (payload?.imagesPending === true) {
+      if (
+        payload?.imagesPending === true ||
+        (row.session_id !== null &&
+          payload?.steer === true &&
+          payload.stopped !== true &&
+          isArchivedStandaloneSessionInDb(db, row.session_id))
+      ) {
         db.run(
           `UPDATE inbox_events
            SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
