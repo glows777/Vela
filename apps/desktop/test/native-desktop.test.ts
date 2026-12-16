@@ -1200,3 +1200,229 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
     await fetchActiveToolFinishes(histRt, { id: sid, createdAt: now }, rid),
   ).toBeUndefined()
 })
+
+test('Lark suspended run_finished drops already-committed wait_for_input previews while keeping uncommitted work (#931)', () => {
+  const now = '2026-12-16T17:00:00.000Z'
+  const sid = 'lark-topic-wfi'
+  const rid = 'r-lark-wfi'
+  const apply = (
+    state: ReturnType<typeof applyStreamEvent>,
+    event: StreamEvent,
+  ) => applyStreamEvent({ ...state, channel: 'lark', event })
+
+  // 1. Unopened Lark topic running built-in wait_for_input followed by the matching text prompt.
+  let state: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  state = apply(state, { type: 'run_started', sessionId: sid, runId: rid })
+  state = apply(state, {
+    type: 'toolcall_end',
+    sessionId: sid,
+    runId: rid,
+    contentIndex: 0,
+    seq: 1,
+    toolCallId: 'tc-wfi',
+    toolName: 'wait_for_input',
+    input: { reason: 'Which colour should I use?' },
+  })
+  state = apply(state, {
+    type: 'tool_started',
+    sessionId: sid,
+    runId: rid,
+    toolCallId: 'tc-wfi',
+    toolName: 'wait_for_input',
+    input: { reason: 'Which colour should I use?' },
+  })
+  state = apply(state, {
+    type: 'tool_finished',
+    sessionId: sid,
+    runId: rid,
+    toolCallId: 'tc-wfi',
+    toolName: 'wait_for_input',
+    isError: false,
+    output: 'waiting',
+  })
+  state = apply(state, {
+    type: 'message_committed',
+    sessionId: sid,
+    runId: rid,
+    messageId: 'm1',
+    role: 'assistant',
+  })
+  state = apply(state, {
+    type: 'text_delta',
+    sessionId: sid,
+    runId: rid,
+    contentIndex: 0,
+    seq: 2,
+    delta: 'Which colour should I use?',
+  })
+  state = apply(state, {
+    type: 'message_committed',
+    sessionId: sid,
+    runId: rid,
+    messageId: 'm2',
+    role: 'assistant',
+  })
+  expect(state.streams[sid]?.pendingCommits?.length).toBe(2)
+  state = apply(state, {
+    type: 'run_finished',
+    sessionId: sid,
+    runId: rid,
+    suspended: true,
+  })
+  expect(state.streams[sid]).toBeUndefined()
+  expect(state.finishedRuns[sid]).toBeUndefined()
+
+  // 2. Lark turn with an intermediate committed step followed by uncommitted text + tool:
+  //    keeps only the uncommitted tail and records the dropped commit ID as retired so its
+  //    later Lark receipt cannot erase the open tail.
+  const midSid = 'lark-topic-mid'
+  const midRid = 'r-lark-mid'
+  let mid: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  mid = apply(mid, { type: 'run_started', sessionId: midSid, runId: midRid })
+  mid = apply(mid, {
+    type: 'text_delta',
+    sessionId: midSid,
+    runId: midRid,
+    contentIndex: 0,
+    seq: 1,
+    delta: 'Committed intro',
+  })
+  mid = apply(mid, {
+    type: 'toolcall_end',
+    sessionId: midSid,
+    runId: midRid,
+    contentIndex: 1,
+    seq: 2,
+    toolCallId: 'c-old',
+    toolName: 'commandExecution',
+    input: 'pwd',
+  })
+  mid = apply(mid, {
+    type: 'tool_finished',
+    sessionId: midSid,
+    runId: midRid,
+    toolCallId: 'c-old',
+    toolName: 'commandExecution',
+    isError: false,
+  })
+  mid = apply(mid, {
+    type: 'message_committed',
+    sessionId: midSid,
+    runId: midRid,
+    messageId: 'm-intro',
+    role: 'assistant',
+  })
+  mid = apply(mid, {
+    type: 'toolcall_end',
+    sessionId: midSid,
+    runId: midRid,
+    contentIndex: 0,
+    seq: 3,
+    toolCallId: 'c-open',
+    toolName: 'commandExecution',
+    input: 'ls',
+  })
+  mid = apply(mid, {
+    type: 'tool_finished',
+    sessionId: midSid,
+    runId: midRid,
+    toolCallId: 'c-open',
+    toolName: 'commandExecution',
+    isError: false,
+  })
+  mid = apply(mid, {
+    type: 'text_delta',
+    sessionId: midSid,
+    runId: midRid,
+    contentIndex: 1,
+    seq: 4,
+    delta: 'Still working',
+  })
+  mid = apply(mid, {
+    type: 'run_finished',
+    sessionId: midSid,
+    runId: midRid,
+    suspended: true,
+  })
+  expect(mid.streams[midSid]).toMatchObject({
+    text: 'Still working',
+    suspended: true,
+    thinkingActive: false,
+    pendingCommits: undefined,
+  })
+  expect(mid.streams[midSid]?.tools.map((t) => t.id)).toEqual(['c-open'])
+  expect(mid.streams[midSid]?.retiredCommits).toContain('m-intro')
+  const afterReceipt = retireCommittedLarkSpans(mid.streams, midSid, [
+    {
+      id: 'lark-row-1',
+      sessionId: midSid,
+      role: 'assistant',
+      text: 'Committed intro',
+      sourceMessageId: 'm-intro',
+      sourceRunId: midRid,
+      createdAt: now,
+    },
+  ])
+  expect(afterReceipt[midSid]?.text).toBe('Still working')
+  expect(afterReceipt[midSid]?.tools.map((t) => t.id)).toEqual(['c-open'])
+
+  // 3. Lark Codex turn with no prior commit keeps its uncommitted reply and completed tool.
+  const openSid = 'lark-topic-open'
+  const openRid = 'r-lark-open'
+  let open: ReturnType<typeof applyStreamEvent> = {
+    streams: {},
+    messages: {},
+    finishedRuns: {},
+  }
+  open = apply(open, {
+    type: 'run_started',
+    sessionId: openSid,
+    runId: openRid,
+  })
+  open = apply(open, {
+    type: 'text_delta',
+    sessionId: openSid,
+    runId: openRid,
+    contentIndex: 0,
+    seq: 1,
+    delta: 'Before approval',
+  })
+  open = apply(open, {
+    type: 'toolcall_end',
+    sessionId: openSid,
+    runId: openRid,
+    contentIndex: 1,
+    seq: 2,
+    toolCallId: 'c1',
+    toolName: 'commandExecution',
+    input: 'ls',
+  })
+  open = apply(open, {
+    type: 'tool_finished',
+    sessionId: openSid,
+    runId: openRid,
+    toolCallId: 'c1',
+    toolName: 'commandExecution',
+    isError: false,
+  })
+  open = apply(open, {
+    type: 'run_finished',
+    sessionId: openSid,
+    runId: openRid,
+    suspended: true,
+  })
+  expect(open.streams[openSid]).toMatchObject({
+    text: 'Before approval',
+    suspended: true,
+    thinkingActive: false,
+  })
+  expect(open.streams[openSid]?.tools.map((t) => t.id)).toEqual(['c1'])
+})

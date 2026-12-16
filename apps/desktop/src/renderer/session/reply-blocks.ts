@@ -200,22 +200,82 @@ function settleRunningTools(
 }
 
 type StreamEntryLike = {
+  channel?: 'local' | 'lark'
   runId: string
   text: string
   thinking: string
   thinkingActive: boolean
+  blocks?: readonly ReplyBlock[]
   tools: readonly (MessageToolCall & { startedAt?: number })[]
-  pendingCommits?: readonly unknown[]
+  pendingCommits?: readonly { messageId: string }[]
+  retiredCommits?: readonly string[]
+  textStepCommitted?: boolean
+  thinkingStepCommitted?: boolean
+  textStepStart?: number
+  thinkingStepStart?: number
+  awaitingCommitId?: string
   suspended?: boolean
 }
 
 function hasStreamContent(stream: StreamEntryLike): boolean {
   return Boolean(
-    stream.text.trim() ||
-      stream.thinking.trim() ||
-      stream.tools.length ||
-      stream.pendingCommits?.length,
+    stream.text.trim() || stream.thinking.trim() || stream.tools.length,
   )
+}
+
+/**
+ * Lark keeps already-committed assistant steps in `pendingCommits` (and their tools in `tools`)
+ * until the channel history row lands. On `waiting_human`, drop only those committed spans so a
+ * built-in `wait_for_input` or tool-approval pause never leaves a stale live preview beside the
+ * approval card while keeping any uncommitted tail intact.
+ */
+function stripCommittedLarkStep<T extends StreamEntryLike>(stream: T): T {
+  const hasCommitted =
+    stream.channel === 'lark' &&
+    Boolean(
+      stream.pendingCommits?.length ||
+        stream.retiredCommits?.length ||
+        stream.textStepCommitted ||
+        stream.thinkingStepCommitted ||
+        stream.awaitingCommitId,
+    )
+  if (!hasCommitted) return stream
+  const droppedIds = (stream.pendingCommits ?? []).map(
+    (commit) => commit.messageId,
+  )
+  const retiredCommits = droppedIds.length
+    ? [
+        ...(stream.retiredCommits ?? []).filter(
+          (id) => !droppedIds.includes(id),
+        ),
+        ...droppedIds,
+      ].slice(-20)
+    : stream.retiredCommits
+  const text =
+    stream.textStepStart === undefined
+      ? stream.text
+      : stream.text.slice(stream.textStepStart)
+  const thinking =
+    stream.thinkingStepStart === undefined
+      ? stream.thinking
+      : stream.thinking.slice(stream.thinkingStepStart)
+  const openToolIds = new Set(
+    (stream.blocks ?? []).flatMap((block) =>
+      block.type === 'tool' ? [block.id] : [],
+    ),
+  )
+  return {
+    ...stream,
+    text,
+    thinking,
+    tools: stream.tools.filter((tool) => openToolIds.has(tool.id)),
+    pendingCommits: undefined,
+    ...(retiredCommits ? { retiredCommits } : {}),
+    textStepCommitted: false,
+    thinkingStepCommitted: false,
+    textStepStart: undefined,
+    thinkingStepStart: undefined,
+  }
 }
 
 export function resumeStream<T extends { suspended?: boolean }>(stream: T): T {
@@ -229,8 +289,12 @@ export function setOrDropEmptySuspended<T extends StreamEntryLike>(
   sessionId: string,
   next: T,
 ): Record<string, T> {
-  if (!next.suspended || hasStreamContent(next)) {
+  if (!next.suspended) {
     return { ...streams, [sessionId]: next }
+  }
+  const trimmed = stripCommittedLarkStep(next)
+  if (hasStreamContent(trimmed)) {
+    return { ...streams, [sessionId]: trimmed }
   }
   const copy = { ...streams }
   delete copy[sessionId]
@@ -272,21 +336,29 @@ export function finishStreamRun<T extends StreamEntryLike>(params: {
   if (!cur || otherRun) {
     return { streams, messages: nextMessages, finishedRuns: nextFinished }
   }
-  if (suspended && hasStreamContent(cur)) {
-    const tools = cur.tools.some((tool) => tool.status === 'running')
-      ? cur.tools.map((tool) => {
-          if (tool.status !== 'running') return tool
-          const { startedAt: _started, ...rest } = tool
-          return { ...rest, status: 'pending' as const }
-        })
-      : cur.tools
-    return {
-      streams: {
-        ...streams,
-        [sessionId]: { ...cur, thinkingActive: false, suspended: true, tools },
-      },
-      messages: nextMessages,
-      finishedRuns: nextFinished,
+  if (suspended) {
+    const trimmed = stripCommittedLarkStep(cur)
+    if (hasStreamContent(trimmed)) {
+      const tools = trimmed.tools.some((tool) => tool.status === 'running')
+        ? trimmed.tools.map((tool) => {
+            if (tool.status !== 'running') return tool
+            const { startedAt: _started, ...rest } = tool
+            return { ...rest, status: 'pending' as const }
+          })
+        : trimmed.tools
+      return {
+        streams: {
+          ...streams,
+          [sessionId]: {
+            ...trimmed,
+            thinkingActive: false,
+            suspended: true,
+            tools,
+          },
+        },
+        messages: nextMessages,
+        finishedRuns: nextFinished,
+      }
     }
   }
   const nextStreams = { ...streams }
