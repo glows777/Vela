@@ -8,6 +8,7 @@ import {
 } from '../../providers/subscription-errors.ts'
 import type { AgentErrorKind } from './events.ts'
 import { isContextOverflow } from './overflow.ts'
+import { CONTENT_FILTER_ERROR } from './step.ts'
 
 // --- Error classification ---
 
@@ -83,6 +84,31 @@ export function agentErrorHint(
   return kind === undefined ? undefined : ERROR_HINTS[kind]
 }
 
+export const PROVIDER_SAFETY_HINT =
+  'The model provider declined this request for safety reasons. If this seems mistaken, report it to the provider’s support team.'
+
+const SAFETY_REFUSAL =
+  /^(?:HTTP[ :]+)?(?:[45]\d{2}[: ]+)?Your request was (?:rejected|blocked) (?:by|as a result of) (?:the|our) safety system(?:[.!]|$)/i
+
+function isSafetyRefusal(kind: AgentErrorKind | undefined, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message === CONTENT_FILTER_ERROR) return true
+  const api = inspectProviderApiError(error)
+  if (!api && kind !== 'provider') return false
+  if (SAFETY_REFUSAL.test(message)) return true
+  if (!api?.responseBody) return false
+  try {
+    const detail = JSON.parse(api.responseBody)?.error
+    return (
+      detail?.code === 'content_policy_violation' ||
+      (typeof detail?.message === 'string' &&
+        SAFETY_REFUSAL.test(detail.message))
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * The hint for a failed run: the documented plan sentence when the failure carries a plan code (it names what the
  * user can change and, for a plan limit, where usage is managed), otherwise the hint for its category. Reading the
@@ -96,6 +122,7 @@ export function failureHint(
   const code = subscriptionErrorCode(errorText(error))
   const planHint = code && subscriptionHint(code)
   if (planHint) return planHint
+  if (isSafetyRefusal(kind, error)) return PROVIDER_SAFETY_HINT
   return agentErrorHint(kind)
 }
 

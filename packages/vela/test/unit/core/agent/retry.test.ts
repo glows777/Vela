@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { APICallError } from '@ai-sdk/provider'
 import {
   calculateDelay,
+  failureHint,
   isRetryable,
   sleep,
 } from '../../../../src/driver/agent/retry.ts'
@@ -108,6 +109,37 @@ test('a plan code that refuses the credentials or grant reads as auth, not as bi
     expect(isRetryable(api(status, code))).toBe(false)
     expect(classifyAgentError(api(status, code))).toBe('provider')
   }
+})
+
+test('only confirmed safety refusals replace the provider retry hint', () => {
+  const api = (error: object) =>
+    new APICallError({
+      statusCode: 400,
+      message: 'Request failed',
+      url: 'x',
+      requestBodyValues: {},
+      responseBody: JSON.stringify({ error }),
+    })
+  for (const error of [
+    api({ code: 'content_policy_violation', message: 'private detail' }),
+    api({
+      message: 'Your request was rejected as a result of our safety system.',
+    }),
+    new Error('Provider stopped the response: content_filter'),
+  ]) {
+    const hint = failureHint('provider', error)
+    expect(hint).toContain('provider declined')
+    expect(hint).toContain('report')
+    expect(hint).not.toMatch(/private detail|retry/i)
+  }
+  for (const error of [
+    api({ code: 'invalid_request', message: 'Invalid safety_identifier' }),
+    api({
+      message: 'Invalid prompt: Your request was blocked by our safety system.',
+    }),
+    new Error('503 Safety system unavailable'),
+  ])
+    expect(failureHint('provider', error)).toBe(failureHint('provider', ''))
 })
 
 test('backoff grows exponentially with ±25% jitter, is capped, and 0 means no wait', () => {
