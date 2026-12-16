@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import {
+  extractErrorDetail,
+  formatErrorMap,
+  sanitizeErrorDetail,
+  zodErrorMessage,
+} from '../error-detail.ts'
 import type {
   ExternalPeer,
   ExternalPrompt,
@@ -53,7 +59,16 @@ export async function probeClaude(
   )
   const init = await wire.request('initialize')
   auth.verify(init.account)
-  const choices = models.parse(init.models).map((m) => ({
+  const parsedModels = models.safeParse(init.models)
+  if (!parsedModels.success)
+    throw Error(
+      zodErrorMessage(
+        'Invalid Claude initialize models response',
+        parsedModels.error,
+        'Update Claude Code.',
+      ),
+    )
+  const choices = parsedModels.data.map((m) => ({
     id: m.value,
     name: m.displayName,
     thinkingLevels: m.supportedEffortLevels ?? [],
@@ -72,6 +87,7 @@ function turn(...callbacks: Parameters<typeof stream>) {
     pending: new Set<string>(),
     started: new Set<string>(),
     stopping: false,
+    lastError: undefined as string | undefined,
     result: Promise.withResolvers<NativeResult>(),
     callbacks,
     output: stream(...callbacks),
@@ -116,6 +132,7 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
   const results = new Set<string>()
   const auth = credentials(options, history.env)
   await auth.check()
+  const secrets = control ? [control.token] : undefined
   const wire = connect(
     options,
     args,
@@ -125,6 +142,7 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       receive(frame)
     },
     (error) => options.revoke(error),
+    secrets,
   )
   const decisions = permissions(wire, options.ask, auth.check)
   wire.signal.addEventListener(
@@ -158,7 +176,15 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       return
     }
     if (frame.type !== 'result') {
-      if (frame.type === 'assistant' && frame.error) return
+      if (frame.type === 'assistant' && frame.error) {
+        if (
+          typeof frame.user_message_uuid !== 'string' ||
+          run.pending.has(frame.user_message_uuid)
+        )
+          run.lastError =
+            extractErrorDetail(frame.error, secrets) ?? run.lastError
+        return
+      }
       if (!run.started.size) return
       if (
         typeof frame.user_message_uuid === 'string' &&
@@ -192,6 +218,14 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       typeof frame.total_cost_usd === 'number'
         ? frame.total_cost_usd
         : undefined
+    const detail = failed
+      ? (extractErrorDetail(frame.errors, secrets) ??
+        extractErrorDetail(frame.result, secrets) ??
+        run.lastError ??
+        (typeof frame.subtype === 'string' && frame.subtype !== 'success'
+          ? sanitizeErrorDetail(frame.subtype, secrets)
+          : undefined))
+      : undefined
     const result: NativeResult = {
       status: failed ? 'failed' : 'completed',
       resultId,
@@ -202,8 +236,9 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       report: usage,
       ...(failed
         ? {
-            error:
-              'Claude Code failed to complete the request. Check authentication and model availability.',
+            error: detail
+              ? `Claude Code failed to complete the request: ${detail}`
+              : 'Claude Code failed to complete the request. Check authentication and model availability.',
           }
         : { replyText }),
     }
@@ -215,6 +250,7 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
           'Claude received another result without an active result handler',
         )
       events.result(result)
+      run.lastError = undefined
       run.output = stream(...run.callbacks)
     } else {
       active = undefined
@@ -224,7 +260,9 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
   async function send(run: ReturnType<typeof turn>, input: ExternalPrompt) {
     if (options.channel) await auth.check()
     if (active !== run || run.stopping) return false
-    const key = z.uuid().parse(input.id)
+    const parsedKey = z.uuid().safeParse(input.id)
+    if (!parsedKey.success) throw Error('Invalid Claude input UUID')
+    const key = parsedKey.data
     if (run.pending.has(key)) throw Error('Duplicate Claude input UUID')
     run.pending.add(key)
     await wire.send({
@@ -267,10 +305,14 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       !Array.isArray(response.added) ||
       !response.added.includes('vela_runtime') ||
       Object.keys(response.errors ?? {}).length
-    )
+    ) {
+      const detail = formatErrorMap(response.errors, secrets)
       throw Error(
-        'Claude could not register Vela project tools. Reconnect this session.',
+        detail
+          ? `Claude could not register Vela project tools: ${detail}`
+          : 'Claude could not register Vela project tools. Reconnect this session.',
       )
+    }
   }
   return {
     id,
@@ -301,11 +343,24 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
       cost = undefined
       decisions.clear()
       run.output.stop()
-      const response = await wire.request('interrupt', { cancel_queued: true })
-      if (!Array.isArray(response.still_queued) || response.still_queued.length)
-        throw Error('Claude did not confirm queue cancellation')
-      active = undefined
-      run.result.resolve({ status: 'stopped' })
+      try {
+        const response = await wire.request('interrupt', {
+          cancel_queued: true,
+        })
+        if (
+          !Array.isArray(response.still_queued) ||
+          response.still_queued.length
+        )
+          throw Error('Claude did not confirm queue cancellation')
+      } catch (error) {
+        const failure = error instanceof Error ? error : Error(String(error))
+        wire.fail(failure)
+        throw failure
+      }
+      if (active === run) {
+        active = undefined
+        run.result.resolve({ status: 'stopped' })
+      }
     },
     async set(category, value) {
       if (category === 'model') {
@@ -313,10 +368,16 @@ export async function openClaude(options: NativeOpen): Promise<ExternalPeer> {
         return
       }
       if (category === 'thought_level') {
-        const effortLevel = z
+        const parsedEffort = z
           .enum(['low', 'medium', 'high', 'xhigh', 'max'])
-          .parse(value)
-        await wire.request('apply_flag_settings', { settings: { effortLevel } })
+          .safeParse(value)
+        if (!parsedEffort.success)
+          throw Error(
+            'Unsupported Claude effort level. Choose low, medium, high, xhigh or max.',
+          )
+        await wire.request('apply_flag_settings', {
+          settings: { effortLevel: parsedEffort.data },
+        })
         return
       }
       const response = await wire.request('set_permission_mode', {

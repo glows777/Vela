@@ -30,9 +30,13 @@ function fixture() {
     found: true,
     mode: 'bypassPermissions' as string | undefined,
     account,
-    registration: true,
+    registration: true as boolean | Record<string, unknown>,
     auth: { ...account, loggedIn: true },
     child: randomUUID(),
+    models: undefined as unknown,
+    interruptError: undefined as string | undefined,
+    interruptResponse: undefined as Record<string, unknown> | undefined,
+    setModelError: undefined as string | undefined,
   }
   function frame(data: object) {
     output.write(`${JSON.stringify(data)}\n`)
@@ -85,25 +89,57 @@ function fixture() {
             Object.assign(response, {
               account: state.account,
               current_permission_mode: state.mode,
-              models: [
-                {
-                  value: 'opus',
-                  displayName: 'Opus',
-                  supportedEffortLevels: ['high'],
-                },
-              ],
+              models:
+                state.models !== undefined
+                  ? state.models
+                  : [
+                      {
+                        value: 'opus',
+                        displayName: 'Opus',
+                        supportedEffortLevels: ['high'],
+                      },
+                    ],
             })
             break
           case 'mcp_set_servers':
             Object.assign(
               response,
-              state.registration
+              state.registration === true
                 ? { added: ['vela_runtime'], errors: {} }
-                : { errors: { vela_runtime: 'sensitive' } },
+                : state.registration === false
+                  ? { errors: { vela_runtime: 'sensitive' } }
+                  : state.registration,
             )
             break
           case 'interrupt':
-            Object.assign(response, { still_queued: [], cancelled: [] })
+            if (state.interruptError !== undefined) {
+              frame({
+                type: 'control_response',
+                response: {
+                  request_id: msg.request_id,
+                  subtype: 'error',
+                  error: state.interruptError,
+                },
+              })
+              return
+            }
+            Object.assign(
+              response,
+              state.interruptResponse ?? { still_queued: [], cancelled: [] },
+            )
+            break
+          case 'set_model':
+            if (state.setModelError !== undefined) {
+              frame({
+                type: 'control_response',
+                response: {
+                  request_id: msg.request_id,
+                  subtype: 'error',
+                  error: state.setModelError,
+                },
+              })
+              return
+            }
             break
           case 'set_permission_mode':
             response.mode = msg.request.mode
@@ -476,7 +512,7 @@ test('Claude keeps project secrets off argv, refuses a rejected grant and drops 
   expect(denied.sent.filter((m) => m.type === 'user')).toHaveLength(0)
 })
 
-test('Claude does not retry uncertain sends or project raw provider errors', async () => {
+test('Claude does not retry uncertain sends or project failed provider errors into replies', async () => {
   const f = fixture()
   const peer = await openClaude(f.options)
   const a = input('a'),
@@ -497,10 +533,20 @@ test('Claude does not retry uncertain sends or project raw provider errors', asy
   const text: string[] = []
   const failed = other.prompt(a, (_, t) => text.push(t))
   g.start(a)
-  g.frame({ ...g.result([a], 'sensitive', 0), is_error: true })
+  g.frame({
+    ...g.result(
+      [a],
+      'Model overloaded (Bearer sensitive-tok, sk-ant-secret1234)',
+      0,
+    ),
+    is_error: true,
+  })
   const result = await failed
   expect(result.status).toBe('failed')
-  expect(JSON.stringify(result)).not.toContain('sensitive')
+  expect(result.replyText).toBeUndefined()
+  expect(result.error).toContain('Model overloaded')
+  expect(JSON.stringify(result)).not.toContain('sensitive-tok')
+  expect(JSON.stringify(result)).not.toContain('sk-ant-secret1234')
   expect(text).toEqual([])
 })
 
@@ -613,5 +659,154 @@ test('Claude rejects malformed frames without exposing the provider body', async
     expect(reason.stack).not.toContain('private-provider-body')
     expect(reason.cause).toBeUndefined()
     expect(deltas).toEqual([])
+  }
+})
+
+test('Claude surfaces sanitized control rejections, result errors, assistant error fallback and wraps validation errors', async () => {
+  const f = fixture()
+  f.state.setModelError = 'Unknown model foo; Authorization: Bearer tok123456'
+  const peer = await openClaude(f.options)
+  const modelErr = await peer.set('model', 'foo').catch((error: Error) => error)
+  expect((modelErr as Error).message).toContain('set_model')
+  expect((modelErr as Error).message).toContain('Unknown model foo')
+  expect((modelErr as Error).message).not.toContain('tok123456')
+
+  const denied = fixture()
+  denied.state.registration = {
+    errors: { vela_runtime: 'refused with fixture-secret and Bearer tok999' },
+  }
+  const grantErr = await openClaude({
+    ...denied.options,
+    control: {
+      url: 'http://127.0.0.1:9999/mcp',
+      token: 'fixture-secret',
+      guidance: 'Worker',
+    },
+  }).catch((error: Error) => error)
+  expect((grantErr as Error).message).toContain('register Vela')
+  expect((grantErr as Error).message).toContain('refused with')
+  expect((grantErr as Error).message).not.toContain('fixture-secret')
+  expect((grantErr as Error).message).not.toContain('tok999')
+
+  const a = input('a')
+  const errTurn = peer.prompt(a, () => {})
+  f.start(a)
+  f.frame({
+    type: 'result',
+    uuid: randomUUID(),
+    subtype: 'error_during_execution',
+    is_error: true,
+    errors: ['Rate limit hit', 'api_key=sk-12345678'],
+    user_message_uuids: [a.id],
+  })
+  const errRes = await errTurn
+  expect(errRes.status).toBe('failed')
+  expect(errRes.error).toContain('Rate limit hit')
+  expect(errRes.error).not.toContain('sk-12345678')
+
+  const b = input('b')
+  const asstTurn = peer.prompt(b, () => {})
+  f.start(b)
+  f.frame({ type: 'assistant', error: 'overloaded', message: { content: [] } })
+  f.frame({
+    type: 'result',
+    uuid: randomUUID(),
+    subtype: 'success',
+    is_error: true,
+    user_message_uuids: [b.id],
+  })
+  const asstRes = await asstTurn
+  expect(asstRes.status).toBe('failed')
+  expect(asstRes.error).toContain('overloaded')
+
+  const c = input('c')
+  const longTurn = peer.prompt(c, () => {})
+  f.start(c)
+  f.frame({
+    ...f.result([c], 'e'.repeat(500), 0),
+    is_error: true,
+  })
+  const longRes = await longTurn
+  const prefix = 'Claude Code failed to complete the request: '
+  expect(longRes.error?.startsWith(prefix)).toBe(true)
+  expect(longRes.error!.length).toBeLessThanOrEqual(prefix.length + 300)
+
+  const effortErr = await peer
+    .set('thought_level', 'bogus-secret-level')
+    .catch((error: Error) => error)
+  expect((effortErr as Error).name).toBe('Error')
+  expect((effortErr as Error).message).not.toContain('bogus-secret-level')
+
+  const badProbe = fixture()
+  badProbe.state.models = [{ value: '' }]
+  const probeErr = await probeClaude(badProbe.options).catch(
+    (error: Error) => error,
+  )
+  expect((probeErr as Error).name).toBe('Error')
+  expect((probeErr as Error).message).toContain(
+    'Invalid Claude initialize models response',
+  )
+
+  const badIdPeer = await openClaude(fixture().options)
+  const badIdErr = await badIdPeer
+    .prompt({ ...input('x'), id: 'not-a-uuid' }, () => {})
+    .catch((error: Error) => error)
+  expect((badIdErr as Error).name).toBe('Error')
+  expect((badIdErr as Error).message).toBe('Invalid Claude input UUID')
+})
+
+test('Claude failed or unconfirmed cancel fails the wire instead of wedging the session', async () => {
+  const b = input('B')
+  for (const setup of [
+    {
+      label: 'non-empty still_queued',
+      configure: (state: ReturnType<typeof fixture>['state']) => {
+        state.interruptResponse = { still_queued: [b.id] }
+      },
+      expected: 'Claude did not confirm queue cancellation',
+      noopRevoke: false,
+    },
+    {
+      label: 'rejected interrupt',
+      configure: (state: ReturnType<typeof fixture>['state']) => {
+        state.interruptError = 'interrupt unsupported'
+      },
+      expected: 'Claude rejected interrupt: interrupt unsupported',
+      noopRevoke: true,
+    },
+    {
+      label: 'missing still_queued',
+      configure: (state: ReturnType<typeof fixture>['state']) => {
+        state.interruptResponse = {}
+      },
+      expected: 'Claude did not confirm queue cancellation',
+      noopRevoke: false,
+    },
+  ]) {
+    const f = fixture()
+    setup.configure(f.state)
+    const peer = await openClaude({
+      ...f.options,
+      ...(setup.noopRevoke && { revoke: () => {} }),
+    })
+    const a = input(`A-${setup.label}`)
+    const turn = peer.prompt(a, () => {})
+    const turnSettled = turn.catch((error: Error) => error)
+    f.start(a)
+    await expect(peer.cancel()).rejects.toThrow(setup.expected)
+    await expect(peer.cancel()).resolves.toBeUndefined()
+    const nextErr = await peer
+      .prompt(input('C'), () => {})
+      .catch((error: Error) => error)
+    expect((nextErr as Error).message).not.toContain(
+      'already has an active turn',
+    )
+    expect((nextErr as Error).message).toContain(setup.expected)
+    const turnErr = await Promise.race([
+      turnSettled,
+      Bun.sleep(100).then(() => Error('turn remained wedged')),
+    ])
+    expect(turnErr).toBeInstanceOf(Error)
+    expect((turnErr as Error).message).toContain(setup.expected)
   }
 })

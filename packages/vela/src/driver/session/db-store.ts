@@ -6,7 +6,7 @@ import type {
 import type { ModelPricing } from '../../shared/pricing.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 import type { ModelMessage } from '../messages.ts'
-import type { StepRecord } from '../usage/tracker.ts'
+import { compactUsageForStorage, type StepRecord } from '../usage/tracker.ts'
 import type {
   BashExecutionEntry,
   BranchSummaryEntry,
@@ -631,7 +631,7 @@ export function insertUsageRecord(
     record.cacheWriteTokens,
     record.cost ?? null,
     record.durationMs === undefined ? null : Math.round(record.durationMs),
-    record.usage ? JSON.stringify(record.usage) : null,
+    compactUsageForStorage(record.usage),
     new Date(record.ts).toISOString(),
   )
 }
@@ -658,22 +658,15 @@ export function hydrateTrackerUsageFromDb(
     cache_write_tokens: number
     cost_usd: number | null
     duration_ms: number | null
-    raw_json: string | null
     created_at: string
   }>(
-    `SELECT kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, raw_json, created_at
+    `SELECT kind, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, created_at
      FROM usage_records
      WHERE session_id = ?
      ORDER BY created_at ASC, rowid ASC`,
     sessionId,
   )
   for (const row of rows) {
-    let usage: StepRecord['usage']
-    if (row.raw_json) {
-      try {
-        usage = JSON.parse(row.raw_json) as StepRecord['usage']
-      } catch {}
-    }
     const kind: StepRecord['kind'] =
       row.kind === 'summary' || row.kind === 'dream' ? row.kind : 'main'
     tracker.hydrateRecord(
@@ -686,7 +679,6 @@ export function hydrateTrackerUsageFromDb(
         cacheWriteTokens: row.cache_write_tokens,
         ...(row.cost_usd !== null ? { cost: row.cost_usd } : {}),
         ...(row.duration_ms !== null ? { durationMs: row.duration_ms } : {}),
-        ...(usage ? { usage } : {}),
         kind,
       },
       row.model === currentId ? current?.info.cost : undefined,

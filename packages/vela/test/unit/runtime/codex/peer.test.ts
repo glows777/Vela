@@ -3,6 +3,7 @@ import {
   openCodex,
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
+import { Refusal } from '../../../../src/driver/external/codex/wire.ts'
 import { closeHarnesses, harness, input } from './harness.ts'
 
 afterEach(closeHarnesses)
@@ -190,7 +191,7 @@ test('one turn covers both confirmed sends even when completion races steer ACK'
   expect(tools).toEqual(['in_progress', 'in_progress', 'completed'])
   expect(await peer.steer(input('late'))).toBe(false)
 })
-test('only a proven stale steer returns to Runtime, ambiguous RPC errors stay private', async () => {
+test('only a proven stale steer returns to Runtime, ambiguous RPC errors preserve sanitized detail without secrets', async () => {
   const stale = await openCodex(fixture('inactive').options)
   const running = stale.prompt(input('start'), () => {})
   expect(await stale.steer(input('late'))).toBe(false)
@@ -202,8 +203,10 @@ test('only a proven stale steer returns to Runtime, ambiguous RPC errors stay pr
   ])
   for (const r of results) {
     expect(r.status).toBe('rejected')
-    if (r.status === 'rejected')
+    if (r.status === 'rejected') {
+      expect(String(r.reason)).toContain('invalid turn state')
       expect(String(r.reason)).not.toContain('secret-failure')
+    }
   }
   const missing = await openCodex(fixture('missing').options)
   const task = missing.prompt(input('start'), () => {})
@@ -253,5 +256,94 @@ test('interrupt withdraws a pending decision, failures and EOF cannot become suc
   expect(signal.aborted).toBe(true)
   expect((await run).status).toBe('stopped')
   expect((await peer.prompt(input('fail'), () => {})).status).toBe('failed')
+  const detailed = await peer.prompt(input('fail-detail'), () => {})
+  expect(detailed.status).toBe('failed')
+  expect(detailed.error).toContain('Quota exceeded')
+  expect(detailed.error).toContain('retry later')
+  expect(detailed.error).not.toContain('sk-proj-secret123456')
+  expect(detailed.error).not.toContain('tok-secret-99')
+  expect(detailed.error).not.toContain('\n')
   await expect(peer.prompt(input('exit'), () => {})).rejects.toThrow()
+  const badTurnPeer = await openCodex(fixture().options)
+  const badTurnErr = await badTurnPeer
+    .prompt(input('bad-turn'), () => {})
+    .catch((error: Error) => error)
+  expect(badTurnErr).toBeInstanceOf(Error)
+  expect((badTurnErr as Error).name).toBe('Error')
+  expect((badTurnErr as Error).message).toContain(
+    'Invalid Codex turn/completed frame',
+  )
+  expect((badTurnErr as Error).message).not.toContain('private-body')
+})
+
+test('Refusal preserves sanitized bounded detail and scopes inactive/missing flags', () => {
+  const locked = new Refusal(
+    'thread/resume',
+    -32600,
+    '\u001b[31mThread writer lock busy\u001b[0m\nAuthorization: Bearer topsecret sk-ant-12345678 ghp_abcdef123456 https://user:pass@proxy.local?key=k999&token=t888 x-api-key: xk123',
+    'thr-1',
+  )
+  expect(locked.message).toContain(
+    'Codex rejected thread/resume (-32600): Thread writer lock busy',
+  )
+  expect(locked.message).not.toMatch(/\p{Cc}/u)
+  for (const secret of [
+    'topsecret',
+    'sk-ant-12345678',
+    'ghp_abcdef123456',
+    'user:pass',
+    'k999',
+    't888',
+    'xk123',
+  ])
+    expect(locked.message).not.toContain(secret)
+  expect(locked.missing).toBe(false)
+
+  const prefix = 'Codex rejected turn/start (-32000): '
+  const long = new Refusal('turn/start', -32000, 'x'.repeat(500), 'thr-1')
+  expect(long.message.startsWith(prefix)).toBe(true)
+  expect(long.message.length).toBeLessThanOrEqual(prefix.length + 300)
+
+  const auth = new Refusal(
+    'turn/start',
+    -32000,
+    '401 Unauthorized: Bearer sk-12345678',
+    'thr-1',
+  )
+  expect(auth.message).toBe(
+    'Authentication required. Sign in to Codex on the daemon host.',
+  )
+  const empty = new Refusal('turn/start', -32000, '  \n\t ', 'thr-1')
+  expect(empty.message).toBe(
+    'Codex rejected turn/start (-32000). Check CLI compatibility and configuration.',
+  )
+
+  expect(
+    new Refusal('turn/steer', -32600, 'No Active Turn To Steer', 'thr-1')
+      .inactive,
+  ).toBe(true)
+  expect(
+    new Refusal(
+      'thread/resume',
+      -32600,
+      'No Rollout Found For Thread Id THR-1',
+      'thr-1',
+    ).missing,
+  ).toBe(true)
+  expect(
+    new Refusal(
+      'thread/resume',
+      -32600,
+      'no rollout found for thread id thr-2',
+      'thr-1',
+    ).missing,
+  ).toBe(false)
+  expect(
+    new Refusal(
+      'thread/resume',
+      -32600,
+      'no rollout found for thread id undefined',
+      undefined,
+    ).missing,
+  ).toBe(false)
 })
