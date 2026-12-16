@@ -1,6 +1,16 @@
-import type { StreamDeltaEvent } from '@glows777/vela'
+import type { RuntimeEvent, StreamDeltaEvent } from '@glows777/vela'
 import type { Event } from '../shared/bridge.ts'
-import { mapStreamDeltaEvent } from './runtime-stream.ts'
+import { mapStreamDeltaEvent, mapStreamRuntimeEvent } from './runtime-stream.ts'
+
+type ToolFinish = Extract<RuntimeEvent, { type: 'tool_finished' }>
+
+type HydrationCapture = {
+  runId: string
+  frames: StreamDeltaEvent[]
+  queuedFrom?: number
+  durableFrom?: number
+  coveredByCommit?: boolean
+}
 
 type HydrationTargets = {
   target: (event: Event) => void
@@ -12,7 +22,7 @@ export type SessionStreamDispatcher = {
   releaseDurable: (sessionId: string, seq: number) => void
   clearBarriers: () => void
   /**
-   * Captures the per-session delta cursor a `message_committed` covers, from the live ingress path
+   * Captures the per-session delta cursor an assistant or tool commit covers, from the live ingress path
    * only (`onIngress`). A commit listed during reconnect catch-up never reaches live ingress and
    * therefore has no boundary: delivery must not infer one from the cursor it happens to see, or a
    * later live step's delta would be treated as already committed (#625).
@@ -53,6 +63,9 @@ export type SessionStreamDispatcher = {
     runId: string,
     fetchBuffered: () => Promise<readonly StreamDeltaEvent[]>,
     publishTo?: HydrationTargets,
+    fetchToolFinishes?: () => Promise<
+      ReadonlyMap<string, ToolFinish> | undefined
+    >,
   ) => Promise<void>
   invalidateSession: (sessionId: string) => void
   dispose: () => void
@@ -158,15 +171,7 @@ export function createSessionStreamDispatcher(deps: {
   // While a hydration read is in flight, live frames are captured for replay. If a durable event
   // is reserved or enqueued first, capture stops and `queuedFrom` records the first cursor that is
   // instead queued behind that event on the session tail.
-  const hydratingLive = new Map<
-    string,
-    {
-      frames: StreamDeltaEvent[]
-      queuedFrom?: number
-      /** A commit of this run claimed the tail while the read was in flight. */
-      coveredByCommit?: boolean
-    }
-  >()
+  const hydratingLive = new Map<string, HydrationCapture>()
   // Queued batches keep this reference until publication. Live assistant commit ingress can
   // identify their step even while an earlier host task is still resolving its session.
   const openSteps = new Map<string, { runId: string; messageId?: string }>()
@@ -209,11 +214,11 @@ export function createSessionStreamDispatcher(deps: {
   }
 
   /** Stops capturing live frames for hydration after a durable event claims the tail. */
-  const stopHydrationCapture = (sessionId: string) => {
+  const stopHydrationCapture = (sessionId: string, durableSeq: number) => {
     const capture = hydratingLive.get(sessionId)
-    if (capture) {
-      capture.queuedFrom ??= (lastSeenSeq.get(sessionId) ?? -1) + 1
-      hydratingLive.delete(sessionId)
+    if (capture && capture.queuedFrom === undefined) {
+      capture.queuedFrom = (lastSeenSeq.get(sessionId) ?? -1) + 1
+      capture.durableFrom = durableSeq
     }
   }
 
@@ -222,9 +227,11 @@ export function createSessionStreamDispatcher(deps: {
    * the step it closes. The commit frame (or its history row) represents that step, so replaying
    * the frames first would paint it beside the row until the commit clears it (#625).
    */
-  const markCommitDuringHydration = (sessionId: string) => {
+  const markCommitDuringHydration = (sessionId: string, runId: string) => {
     const capture = hydratingLive.get(sessionId)
-    if (capture) capture.coveredByCommit = true
+    if (capture && (!capture.runId || capture.runId === runId)) {
+      capture.coveredByCommit = true
+    }
   }
 
   const resolveAuthorizedChannel = async (
@@ -300,7 +307,7 @@ export function createSessionStreamDispatcher(deps: {
   return {
     reserveDurable: (sessionId, seq) => {
       if (!canRun()) return
-      stopHydrationCapture(sessionId)
+      stopHydrationCapture(sessionId, seq)
       const key = keyOf(sessionId, seq)
       if (barriers.has(key)) return
       activeBuckets.delete(sessionId)
@@ -364,7 +371,7 @@ export function createSessionStreamDispatcher(deps: {
     },
     noteCommitIngress: (sessionId, runId, eventSeq, assistantMessageId) => {
       if (!canRun()) return
-      markCommitDuringHydration(sessionId)
+      markCommitDuringHydration(sessionId, runId)
       const key = keyOf(sessionId, eventSeq)
       if (!commitSeqByEvent.has(key)) {
         const step = openSteps.get(sessionId)
@@ -393,7 +400,7 @@ export function createSessionStreamDispatcher(deps: {
     },
     enqueueDurable: (sessionId, seq, fn) => {
       if (!canRun()) return Promise.resolve()
-      stopHydrationCapture(sessionId)
+      stopHydrationCapture(sessionId, seq)
       const key = keyOf(sessionId, seq)
       const barrier = barriers.get(key)
       // A failed delivery is retried by catch-up and still needs the original ingress boundary.
@@ -421,7 +428,7 @@ export function createSessionStreamDispatcher(deps: {
         lastSeenSeq.set(delta.sessionId, seq)
       }
       const capture = hydratingLive.get(delta.sessionId)
-      if (capture) {
+      if (capture && capture.queuedFrom === undefined) {
         capture.frames.push(delta)
         return
       }
@@ -451,7 +458,13 @@ export function createSessionStreamDispatcher(deps: {
         )
       })
     },
-    hydrateSession: (sessionId, runId, fetchBuffered, publishTo) => {
+    hydrateSession: (
+      sessionId,
+      runId,
+      fetchBuffered,
+      publishTo,
+      fetchToolFinishes,
+    ) => {
       if (!canRun()) return Promise.resolve()
       return schedule(sessionId, async () => {
         if (!canRun()) return
@@ -459,11 +472,7 @@ export function createSessionStreamDispatcher(deps: {
         if (!channel || !canRun()) return
         // Frames already queued on the tail were never published; keep them with the live frames
         // captured during hydration so each window receives them exactly once.
-        const capture: {
-          frames: StreamDeltaEvent[]
-          queuedFrom?: number
-          coveredByCommit?: boolean
-        } = { frames: [] }
+        const capture: HydrationCapture = { runId, frames: [] }
         const pending = activeBuckets.get(sessionId)
         if (pending?.length) {
           activeBuckets.delete(sessionId)
@@ -471,6 +480,7 @@ export function createSessionStreamDispatcher(deps: {
         }
         hydratingLive.set(sessionId, capture)
         let deltas: readonly StreamDeltaEvent[] = []
+        let toolFinishes: ReadonlyMap<string, ToolFinish> | undefined
         let cleared = false
         try {
           deltas = await fetchBuffered().catch(() => [])
@@ -490,14 +500,22 @@ export function createSessionStreamDispatcher(deps: {
               }
             }
           }
+          const hasCall = (item: StreamDeltaEvent) =>
+            item.type === 'toolcall_end' && item.runId === runId
+          if (
+            fetchToolFinishes &&
+            !capture.coveredByCommit &&
+            (deltas.some(hasCall) || capture.frames.some(hasCall))
+          ) {
+            toolFinishes = await fetchToolFinishes()
+          }
+          const stillChannel = await resolveAuthorizedChannel(sessionId)
+          if (stillChannel !== channel || !canRun()) return
         } finally {
           if (hydratingLive.get(sessionId) === capture) {
             hydratingLive.delete(sessionId)
           }
         }
-        if (!canRun()) return
-        const stillChannel = await resolveAuthorizedChannel(sessionId)
-        if (stillChannel !== channel || !canRun()) return
 
         // Buffered frames and live frames share one per-session cursor. Drop the captured prefix
         // the snapshot already covers; the text-overlap fallback only serves frames without one.
@@ -516,6 +534,7 @@ export function createSessionStreamDispatcher(deps: {
           cleared || coveredByCommit
             ? []
             : deltas.filter((item) => {
+                if (runId && item.runId !== runId) return false
                 const seq = (item as { seq?: unknown }).seq
                 if (typeof seq !== 'number') return true
                 if (commitSeq !== undefined && seq <= commitSeq) return false
@@ -524,12 +543,13 @@ export function createSessionStreamDispatcher(deps: {
               })
         const liveTail = coveredByCommit
           ? []
-          : useSeq
-            ? captured.filter(
-                (item) =>
-                  item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
-              )
-            : captured.slice(overlap)
+          : (useSeq
+              ? captured.filter(
+                  (item) =>
+                    item.seq > bufferedSeq && item.seq > (commitSeq ?? -1),
+                )
+              : captured.slice(overlap)
+            ).filter((item) => !runId || item.runId === runId)
         const maxHydratedSeq = Math.max(
           lastSeenSeq.get(sessionId) ?? -1,
           bufferedSeq,
@@ -547,13 +567,32 @@ export function createSessionStreamDispatcher(deps: {
             value: { type: 'run_started', sessionId, runId, reset: true },
           })
         }
-        for (const item of replay) {
+        const replayedToolFinishes: ToolFinish[] = []
+        for (const item of [...replay, ...liveTail]) {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
+          if (fetchToolFinishes && item.type === 'toolcall_end') {
+            // Codex announces calls when they begin. Use their buffered position and the
+            // durable results, which may already have been delivered to other windows.
+            targetPublish({
+              type: 'stream',
+              channel,
+              value: {
+                type: 'tool_started',
+                sessionId,
+                runId,
+                ...item.toolCall,
+              },
+            })
+            const finished = toolFinishes?.get(item.toolCall.toolCallId)
+            if (finished && finished.seq < (capture.durableFrom ?? Infinity)) {
+              replayedToolFinishes.push(finished)
+            }
+          }
         }
-        for (const item of liveTail) {
-          const mapped = mapStreamDeltaEvent(item, channel)
-          if (mapped) targetPublish(mapped)
+        for (const finished of replayedToolFinishes) {
+          const value = mapStreamRuntimeEvent(finished)
+          if (value) targetPublish({ type: 'stream', channel, value })
         }
         // Only here is the replay over: the deltas captured while fetching are the tail of the same
         // text the buffer held, so marking the boundary before them made the renderer treat the

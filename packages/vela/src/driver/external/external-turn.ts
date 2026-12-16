@@ -201,7 +201,7 @@ export function externalTurn(
       }
     return outcome
   }
-  function tool(update: NativeToolUpdate) {
+  function tool({ contentIndex, outputPreview, ...update }: NativeToolUpdate) {
     const run = current()
     if (!run || !accepting) return
     const previous = tools.get(update.id)
@@ -216,12 +216,38 @@ export function externalTurn(
     tools.set(update.id, item)
     if (!previous) {
       blocks.push({ type: 'tool', id: item.id })
+      if (contentIndex !== undefined) {
+        run.onDelta({
+          type: 'toolcall_end',
+          sessionId: run.sessionId,
+          runId: run.runId,
+          contentIndex,
+          toolCall: {
+            toolCallId: item.id,
+            toolName: item.name,
+            input: item.input ?? {},
+          },
+        })
+      }
       run.onEvent({
         type: 'tool_started',
         runId: run.runId,
         toolCallId: item.id,
         toolName: item.name,
         input: item.input ?? {},
+      })
+    }
+    if (outputPreview !== undefined) {
+      // Desktop already treats tool content parts as replacement snapshots.
+      run.onDelta({
+        type: 'tool_output_delta',
+        sessionId: run.sessionId,
+        runId: run.runId,
+        toolCallId: item.id,
+        toolName: item.name,
+        delta: JSON.stringify({
+          content: [{ type: 'text', text: outputPreview }],
+        }),
       })
     }
     if (update.status === 'completed' || update.status === 'failed')

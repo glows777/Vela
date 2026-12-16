@@ -64,6 +64,9 @@ export interface NativeToolUpdate {
   input?: unknown
   output?: unknown
   content?: unknown
+  contentIndex?: number
+  /** Bounded literal command output through the latest chunk. */
+  outputPreview?: string
 }
 export interface NativeReport {
   model?: string

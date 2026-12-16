@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Reopening an active Codex conversation preserves earlier replies and commands when you send a follow-up. Open a running Shell row to see its latest output. [#896](https://github.com/glows777/Vela/issues/896)
 - Preview images in the order you paste, drop or choose them. Press Enter right away, even with just a screenshot. Desktop waits for every attachment and keeps your draft if a read fails. [#896](https://github.com/glows777/Vela/issues/896)
 - Streaming replies keep their place among tool calls. Scroll up to read without snapping back, then jump to the bottom or send a message to follow again. [#896](https://github.com/glows777/Vela/issues/896)
 

@@ -315,6 +315,15 @@ export function mapStreamDeltaEvent(
   }
 }
 
+export function isStreamStepCommit(
+  event: RuntimeEvent,
+): event is Extract<RuntimeEvent, { type: 'message_committed' }> {
+  return (
+    event.type === 'message_committed' &&
+    (event.message.role === 'assistant' || event.message.role === 'tool')
+  )
+}
+
 export function mapStreamRuntimeEvent(
   event: RuntimeEvent,
   options?: { deltaSeq?: number },
@@ -351,14 +360,13 @@ export function mapStreamRuntimeEvent(
       }
     }
     case 'message_committed': {
-      const role = event.message.role
-      if (role !== 'assistant' && role !== 'tool') return undefined
+      if (!isStreamStepCommit(event)) return undefined
       return {
         type: 'message_committed',
         sessionId: event.sessionId,
         runId: event.runId,
         messageId: event.messageId,
-        role,
+        role: event.message.role,
         ...(options?.deltaSeq !== undefined
           ? { deltaSeq: options.deltaSeq }
           : {}),

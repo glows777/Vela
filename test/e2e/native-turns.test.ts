@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
+import { items } from '../../packages/vela/src/driver/external/codex/items.ts'
 import {
   nativePeers,
   processScope,
@@ -269,6 +270,71 @@ for (const mode of ['split', 'equal', 'merged'])
     if (split)
       expect(parts[0]?.details).toMatchObject({ nativePart: { final: false } })
   })
+
+test('Codex command progress preserves literal lines and one final result', async () => {
+  const started = Promise.withResolvers<ReturnType<typeof items>>()
+  const finish = Promise.withResolvers<NativeResult>()
+  await using f = await fixture(() => ({
+    async prompt(_input, delta, tool, events) {
+      started.resolve(items(delta, tool, events))
+      return finish.promise
+    },
+    async cancel() {
+      finish.resolve({ status: 'stopped' })
+    },
+  }))
+  const { id, rt } = f
+  const chunks = ['begin\n', '{"phase":1}\n', 'progress\n']
+  const prefix = Array<string>(2100).fill('old line\n')
+  await rt.prompt(id, { text: 'start' })
+  const turn = await started.promise
+  const command = { type: 'commandExecution', id: 'command', command: 'ls' }
+  turn.observe({ method: 'item/started', params: { item: command } })
+  for (const delta of [...prefix, ...chunks]) {
+    turn.observe({
+      method: 'item/commandExecution/outputDelta',
+      params: { itemId: command.id, delta },
+    })
+  }
+  const buffered = await rt.events.bufferedDeltas(id)
+  expect(buffered.map((frame) => frame.type)).toEqual([
+    'toolcall_end',
+    'tool_output_delta',
+  ])
+  expect(buffered.at(-1)).toMatchObject({
+    toolCallId: command.id,
+    delta: JSON.stringify({
+      content: [
+        {
+          type: 'text',
+          text: (prefix.join('') + chunks.join('')).slice(-12_000),
+        },
+      ],
+    }),
+  })
+
+  const aggregate = [...prefix, ...chunks, 'end\n'].join('')
+  const completed = {
+    method: 'item/completed',
+    params: {
+      item: { ...command, status: 'completed', aggregatedOutput: aggregate },
+    },
+  }
+  turn.observe(completed)
+  turn.observe(completed)
+  expect(
+    (await rt.events.list({ sessionId: id })).filter(
+      (e) => e.type === 'tool_finished',
+    ),
+  ).toMatchObject([{ toolCallId: command.id, result: aggregate }])
+  finish.resolve(answer(f.sends, 'Final answer'))
+  await rt.waitForIdle(id)
+  expect(await rt.events.bufferedDeltas(id)).toEqual([])
+  expect((await f.messages()).at(-1)).toMatchObject({
+    text: 'Final answer',
+    details: { tools: [{ id: command.id, output: aggregate }] },
+  })
+})
 
 for (const mode of [
   'accepted',

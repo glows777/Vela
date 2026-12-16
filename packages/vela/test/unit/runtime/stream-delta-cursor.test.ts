@@ -87,6 +87,107 @@ test('StreamDeltaEvent carries a per-session monotonic cursor aligned with buffe
   off()
 })
 
+test('a steer and command finish preserve the open reply until its assistant boundary', () => {
+  const { bus, sessionId } = busAndSession()
+  const runId = 'r1'
+  const scope = { sessionId, projectId: null, runId }
+  const first = bus.emitDelta({
+    ...scope,
+    type: 'text_delta',
+    contentIndex: 0,
+    delta: 'First answer',
+  })
+  bus.append({
+    ...scope,
+    payload: {
+      type: 'message_committed',
+      runId,
+      messageId: 'steer',
+      message: { role: 'user', content: 'Follow-up' },
+    },
+  })
+  expect(bus.bufferedDeltas(sessionId)).toEqual([first])
+
+  const call = bus.emitDelta({
+    ...scope,
+    type: 'toolcall_end',
+    contentIndex: 1,
+    toolCall: { toolCallId: 'call', toolName: 'commandExecution', input: 'ls' },
+  })
+  bus.emitDelta({
+    ...scope,
+    type: 'tool_output_delta',
+    toolCallId: 'call',
+    toolName: 'commandExecution',
+    delta: 'progress',
+  })
+  bus.append({
+    ...scope,
+    payload: {
+      type: 'tool_finished',
+      runId,
+      toolCallId: 'call',
+      toolName: 'commandExecution',
+      isError: false,
+    },
+  })
+  expect(bus.bufferedDeltas(sessionId)).toEqual([first, call])
+  const last = bus.emitDelta({
+    ...scope,
+    type: 'text_delta',
+    contentIndex: 2,
+    delta: 'Later answer',
+  })
+  expect(bus.bufferedDeltas(sessionId, first.seq)).toEqual([call, last])
+
+  const commit = {
+    type: 'message_committed' as const,
+    messageId: 'assistant',
+    message: {
+      role: 'assistant' as const,
+      content: 'First answer\n\nLater answer',
+    },
+  }
+  bus.append({
+    ...scope,
+    runId: 'other-run',
+    payload: { ...commit, runId: 'other-run' },
+  })
+  expect(bus.bufferedDeltas(sessionId)).toEqual([first, call, last])
+  bus.append({ ...scope, payload: { ...commit, runId } })
+  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+})
+
+test('retry and interruption retire their own frames without resetting the cursor', () => {
+  const { bus, sessionId } = busAndSession()
+  const runId = 'r1'
+  const scope = { sessionId, projectId: null, runId }
+  const stream = { ...scope, type: 'text_delta' as const, contentIndex: 0 }
+  const first = bus.emitDelta({ ...stream, delta: 'failed attempt' })
+  bus.append({
+    ...scope,
+    payload: {
+      type: 'auto_retry_start',
+      runId,
+      attempt: 1,
+      maxAttempts: 2,
+      delayMs: 10,
+      errorMessage: 'Interrupted',
+    },
+  })
+  expect(bus.bufferedDeltas(sessionId)).toEqual([])
+  const retry = bus.emitDelta({ ...stream, delta: 'new attempt' })
+  expect(retry.seq).toBe(first.seq + 1)
+  bus.append({
+    ...scope,
+    payload: { type: 'run_finished', runId, status: 'stopped' },
+  })
+  expect(bus.bufferedDeltas(sessionId, first.seq)).toEqual([])
+  const next = bus.emitDelta({ ...stream, runId: 'r2', delta: 'new turn' })
+  expect(next.seq).toBe(retry.seq + 1)
+  expect(bus.bufferedDeltas(sessionId, retry.seq)).toEqual([next])
+})
+
 test('a new daemon instance starts its in-memory delta cursor at 1 on the same database', () => {
   const { bus, sessionId } = busAndSession()
   bus.emitDelta({

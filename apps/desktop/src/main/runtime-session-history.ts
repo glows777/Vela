@@ -62,6 +62,8 @@ interface SessionHistory {
   firstSeq?: number
   afterSeq?: number
   summary: LastRunSummary
+  activeRunId?: string
+  toolFinishes: Map<string, Extract<RuntimeEvent, { type: 'tool_finished' }>>
   failuresById: Map<string, Message>
   userTextByRunId: Map<string, string | undefined>
 }
@@ -69,6 +71,7 @@ interface SessionHistory {
 function emptyHistory(): SessionHistory {
   return {
     summary: {},
+    toolFinishes: new Map(),
     failuresById: new Map(),
     userTextByRunId: new Map(),
   }
@@ -80,13 +83,29 @@ function applyEvent(history: SessionHistory, event: RuntimeEvent): void {
     case 'session_reset':
       if (event.type === 'branch_changed' && !event.navigation) break
       history.summary = {}
+      history.activeRunId = undefined
+      history.toolFinishes.clear()
       history.failuresById.clear()
       history.userTextByRunId.clear()
       break
     case 'run_started':
       history.summary = { status: 'running' }
+      history.activeRunId = event.runId
+      history.toolFinishes.clear()
+      break
+    case 'auto_retry_start':
+      if (event.runId === history.activeRunId) history.toolFinishes.clear()
+      break
+    case 'tool_finished':
+      if (event.runId === history.activeRunId)
+        history.toolFinishes.set(event.toolCallId, event)
       break
     case 'message_committed':
+      if (
+        event.runId === history.activeRunId &&
+        event.message.role === 'assistant'
+      )
+        history.toolFinishes.clear()
       if (
         event.runId &&
         !event.customType &&
@@ -106,6 +125,10 @@ function applyEvent(history: SessionHistory, event: RuntimeEvent): void {
       break
     case 'run_finished': {
       history.summary = { status: event.status }
+      if (event.runId === history.activeRunId) {
+        history.activeRunId = undefined
+        history.toolFinishes.clear()
+      }
       const retryText = history.userTextByRunId.get(event.runId)
       // An approved run resumes with the same id and original input.
       if (event.status !== 'waiting_human')
@@ -206,10 +229,7 @@ async function readSessionHistory(
   sessionId: string,
   createdAt: string,
   throughSeq?: number,
-): Promise<
-  | { summary: LastRunSummary; failuresById: ReadonlyMap<string, Message> }
-  | undefined
-> {
+): Promise<SessionHistory | undefined> {
   let sessions = historiesByRuntime.get(runtime)
   if (!sessions) {
     sessions = new Map()
@@ -236,7 +256,20 @@ async function readSessionHistory(
   const summary = await entry.refreshing
   // An evicted refresh belongs to the old generation, even when the id is reused.
   if (sessions.get(sessionId) !== entry) return undefined
-  return { summary, failuresById: entry.history.failuresById }
+  return { ...entry.history, summary }
+}
+
+export async function fetchActiveToolFinishes(
+  runtime: VelaRuntime,
+  session: Pick<SessionRecord, 'id' | 'createdAt'>,
+  runId: string,
+) {
+  const history = await readSessionHistory(
+    runtime,
+    session.id,
+    session.createdAt,
+  )
+  if (history?.activeRunId === runId) return history.toolFinishes
 }
 
 export async function fetchLastRunSummary(

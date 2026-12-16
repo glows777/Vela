@@ -116,6 +116,12 @@ export function appendDurableEvent(
 const MAX_DELTA_BUFFER_EVENTS = 2000
 const MAX_DELTA_BUFFER_CHARS = 512 * 1024
 
+function deltaSize(frame: StreamDeltaEvent): number {
+  if ('delta' in frame) return frame.delta.length
+  if ('toolCall' in frame) return JSON.stringify(frame.toolCall).length
+  return 1
+}
+
 export class RuntimeEventBus {
   private readonly deltaListeners = new Set<StreamDeltaListener>()
   private readonly channelListeners = new Set<ChannelRuntimeEventListener>()
@@ -128,13 +134,42 @@ export class RuntimeEventBus {
   constructor(private readonly db: VelaDatabase) {}
 
   append(input: EventInput): RuntimeEvent {
+    const { payload, sessionId } = input
     return appendDurableEvent(this.db, input, () => {
-      if (
-        input.payload.type === 'message_committed' ||
-        input.payload.type === 'tool_finished'
-      ) {
-        this.activeDeltaBuffer.delete(input.sessionId)
+      if (payload.type === 'session_reset') {
+        this.clearDeltas(sessionId)
+        return
       }
+      const entry = this.activeDeltaBuffer.get(sessionId)
+      if (!entry) return
+      // A user receipt can arrive while a steer is still part of the open assistant step.
+      // Tool completion settles one call. Its aggregate is durable, while the call and nearby
+      // text still belong to the live step until an assistant commit or turn boundary.
+      if (payload.type === 'tool_finished') {
+        entry.events = entry.events.filter((frame) => {
+          if (
+            frame.type !== 'tool_output_delta' ||
+            frame.runId !== payload.runId ||
+            frame.toolCallId !== payload.toolCallId
+          )
+            return true
+          entry.chars -= deltaSize(frame)
+          return false
+        })
+      } else if (
+        payload.type === 'auto_retry_start' ||
+        payload.type === 'run_finished' ||
+        (payload.type === 'message_committed' &&
+          (payload.message.role === 'assistant' ||
+            payload.message.role === 'tool'))
+      ) {
+        entry.events = entry.events.filter((frame) => {
+          if (frame.runId !== payload.runId) return true
+          entry.chars -= deltaSize(frame)
+          return false
+        })
+      }
+      if (entry.events.length === 0) this.clearDeltas(sessionId)
     })
   }
 
@@ -176,34 +211,37 @@ export class RuntimeEventBus {
     return rows.map((row) => rowToEvent(this.db, row))
   }
 
-  emitDelta(delta: StreamDeltaFrame): StreamDeltaEvent {
+  emitDelta(
+    delta: StreamDeltaFrame,
+    replaceToolOutput = false,
+  ): StreamDeltaEvent {
     const seq = (this.deltaSeqBySession.get(delta.sessionId) ?? 0) + 1
     this.deltaSeqBySession.set(delta.sessionId, seq)
     const event: StreamDeltaEvent = { ...delta, seq }
-    const deltaChars =
-      'delta' in event
-        ? event.delta.length
-        : 'toolCall' in event
-          ? JSON.stringify(event.toolCall).length
-          : 1
     let entry = this.activeDeltaBuffer.get(event.sessionId)
     if (!entry) {
       entry = { events: [], chars: 0 }
       this.activeDeltaBuffer.set(event.sessionId, entry)
     }
+    if (replaceToolOutput && event.type === 'tool_output_delta') {
+      // A command can produce thousands of snapshots. Keep its latest preview from
+      // taking the replay space that holds the call and surrounding answer.
+      const previous = entry.events.findLastIndex(
+        (frame) =>
+          frame.type === 'tool_output_delta' &&
+          frame.runId === event.runId &&
+          frame.toolCallId === event.toolCallId,
+      )
+      if (previous >= 0)
+        entry.chars -= deltaSize(entry.events.splice(previous, 1)[0]!)
+    }
     entry.events.push(event)
-    entry.chars += deltaChars
+    entry.chars += deltaSize(event)
     while (
       entry.events.length > MAX_DELTA_BUFFER_EVENTS ||
       (entry.chars > MAX_DELTA_BUFFER_CHARS && entry.events.length > 1)
     ) {
-      const removed = entry.events.shift()!
-      entry.chars -=
-        'delta' in removed
-          ? removed.delta.length
-          : 'toolCall' in removed
-            ? JSON.stringify(removed.toolCall).length
-            : 1
+      entry.chars -= deltaSize(entry.events.shift()!)
     }
     for (const listener of this.deltaListeners) {
       try {
