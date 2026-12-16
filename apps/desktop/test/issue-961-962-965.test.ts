@@ -204,7 +204,7 @@ let page: Page
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), 'vela-p3-ux-test-'))
   const desktop = resolve(import.meta.dir, '..')
-  await $`bun build src/renderer/main.tsx --target=browser --format=iife --define 'process.env.NODE_ENV="development"' --outdir ${scratch}`
+  await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${scratch} --mode development --logLevel error`
     .cwd(desktop)
     .quiet()
   await Bun.write(
