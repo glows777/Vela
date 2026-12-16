@@ -99,6 +99,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+.recentCount {
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.sectionToggle {
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: var(--vela-radius-sm);
+  background: transparent;
+  color: var(--vela-teal);
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+  cursor: default;
+  transition: background-color 120ms var(--vela-ease-standard);
+}
+
+.sectionToggle:hover {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
+
 .emptyLine {
   margin: 0;
   padding: 2px 2px 0;

@@ -12,7 +12,7 @@ import {
   SlidersHorizontal,
   SquarePen,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
   Connection,
@@ -32,10 +32,12 @@ import { vela } from '../vela.ts'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
 import { SessionTree } from './session-tree.tsx'
 import styles from './sidebar.module.css'
+import { loadCollapsedGroups, saveCollapsedGroups } from './ui-persistence.ts'
 import { Wordmark } from './wordmark.tsx'
 import {
   isQuickChatNavCurrent,
   normalizeWorkspacePath,
+  QUICK_CHATS_HISTORY_KEY,
   type WorkspaceGroup,
 } from './workspace-groups.ts'
 
@@ -121,6 +123,7 @@ export function Sidebar({
   onProject,
   onOpenWorkspace,
   onNewWorkspaceSession,
+  onNewQuickChat,
   onOpenQuickChatsGroup,
   onOpenStandaloneSession,
   onDeleteSession,
@@ -158,6 +161,7 @@ export function Sidebar({
   onProject: (projectId: string) => void
   onOpenWorkspace: (cwd: string) => void
   onNewWorkspaceSession: (cwd: string) => void
+  onNewQuickChat?: () => void
   onOpenQuickChatsGroup?: () => void
   onOpenStandaloneSession: (session: Session) => void
   onDeleteSession: (session: Session, trigger: HTMLButtonElement) => void
@@ -177,7 +181,9 @@ export function Sidebar({
 }) {
   const lark = connections.lark
   const larkGroupCount = projects.filter((p) => p.channel === 'lark').length
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  const [collapsed, setCollapsed] =
+    useState<Record<string, boolean>>(loadCollapsedGroups)
+  const mountedRef = useRef(false)
   const [confirmRemove, setConfirmRemove] = useState<{
     project: LocalProject
     trigger: HTMLButtonElement
@@ -189,13 +195,23 @@ export function Sidebar({
     : undefined
 
   useEffect(() => {
-    if (!activeSessionId || !normalizedActiveWorkspace) return
+    if (!activeSessionId) return
+    const key =
+      normalizedActiveWorkspace ??
+      (current === 'quick' ? QUICK_CHATS_HISTORY_KEY : undefined)
+    if (!key) return
     setCollapsed((previous) =>
-      previous[normalizedActiveWorkspace]
-        ? { ...previous, [normalizedActiveWorkspace]: false }
-        : previous,
+      previous[key] ? { ...previous, [key]: false } : previous,
     )
-  }, [activeSessionId, normalizedActiveWorkspace])
+  }, [activeSessionId, current, normalizedActiveWorkspace])
+
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true
+      return
+    }
+    saveCollapsedGroups(collapsed)
+  }, [collapsed])
 
   const isExpanded = (key: string) => collapsed[key] !== true
   const toggleGroup = (key: string) =>
@@ -342,6 +358,7 @@ export function Sidebar({
               current={isQuickChatNavCurrent(
                 current,
                 normalizedActiveWorkspace,
+                activeSessionId,
               )}
               onClick={onQuick}
             />
@@ -359,7 +376,10 @@ export function Sidebar({
             />
           </nav>
           <section className={styles.projects} aria-label="Projects">
-            <div className={styles.sectionHead}>
+            <div
+              className={styles.sectionHead}
+              data-empty={projects.length === 0 ? 'true' : undefined}
+            >
               <h2 className={styles.label}>Projects</h2>
               <button
                 type="button"
@@ -435,7 +455,14 @@ export function Sidebar({
             )}
           </section>
           <section className={styles.projects} aria-label="Sessions">
-            <div className={styles.sectionHead}>
+            <div
+              className={styles.sectionHead}
+              data-empty={
+                workspaces.length === 0 && quickChats.length === 0
+                  ? 'true'
+                  : undefined
+              }
+            >
               <h2 className={styles.label}>Sessions</h2>
               <button
                 type="button"
@@ -546,17 +573,17 @@ export function Sidebar({
                         type="button"
                         className={styles.chevronBtn}
                         aria-label={
-                          isExpanded('__quick__')
+                          isExpanded(QUICK_CHATS_HISTORY_KEY)
                             ? 'Collapse Quick chats'
                             : 'Expand Quick chats'
                         }
-                        aria-expanded={isExpanded('__quick__')}
-                        onClick={() => toggleGroup('__quick__')}
+                        aria-expanded={isExpanded(QUICK_CHATS_HISTORY_KEY)}
+                        onClick={() => toggleGroup(QUICK_CHATS_HISTORY_KEY)}
                       >
                         <ChevronRight
                           size={12}
                           className={styles.chevron}
-                          data-open={isExpanded('__quick__')}
+                          data-open={isExpanded(QUICK_CHATS_HISTORY_KEY)}
                           aria-hidden="true"
                         />
                       </button>
@@ -571,17 +598,35 @@ export function Sidebar({
                           aria-hidden="true"
                         />
                         <span className={styles.rowLabel}>Quick chats</span>
-                        <span className={styles.workspaceCount}>
-                          {quickChats.length}
-                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.workspaceCount}
+                        title="View all quick chats"
+                        aria-label={`View all ${quickChats.length} quick ${quickChats.length === 1 ? 'chat' : 'chats'}`}
+                        onClick={() => onHistory(QUICK_CHATS_HISTORY_KEY)}
+                      >
+                        {quickChats.length}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.workspaceAdd}
+                        aria-label="New quick chat"
+                        title="New quick chat"
+                        onClick={onNewQuickChat ?? onQuick}
+                      >
+                        <Plus size={13} aria-hidden="true" />
                       </button>
                     </div>
                     <SessionTree
-                      expanded={isExpanded('__quick__')}
+                      expanded={isExpanded(QUICK_CHATS_HISTORY_KEY)}
                       sessions={quickChats}
                       activeId={
-                        current === 'quick' ? activeSessionId : undefined
+                        current === 'quick' && !normalizedActiveWorkspace
+                          ? activeSessionId
+                          : undefined
                       }
+                      onHistory={() => onHistory(QUICK_CHATS_HISTORY_KEY)}
                       onOpen={onOpenStandaloneSession}
                       onContext={handleSessionContextMenu}
                     />

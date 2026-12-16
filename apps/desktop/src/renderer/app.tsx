@@ -2,9 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '../shared/bridge.ts'
 import styles from './app.module.css'
 import { useApprovalDraftCleanup } from './components/approval-drafts.ts'
-import { needsYou, sessionProjectId, unusedSession } from './format.ts'
+import { needsYou, unusedSession } from './format.ts'
 import { AppDialogs, type SessionDeleteTarget } from './frame/app-dialogs.tsx'
-import { errorViewFor, useAppNavigation } from './frame/app-navigation.ts'
+import {
+  pageHeadingFor,
+  removeSidebarSession,
+  resolveInitialNavigation,
+  unpinSidebarWorkspace,
+  useAppNavigation,
+  usePendingSessionNavigation,
+} from './frame/app-navigation.ts'
 import { buildAppPaletteItems } from './frame/app-palette.ts'
 import { BootScreen } from './frame/boot-screen.tsx'
 import { HeaderBar } from './frame/header-bar.tsx'
@@ -12,8 +19,7 @@ import { Sidebar } from './frame/sidebar.tsx'
 import { useAppShortcuts } from './frame/use-app-shortcuts.ts'
 import { useViewFade } from './frame/use-view-fade.ts'
 import {
-  findPinnedHomeWorkspace,
-  normalizeWorkspacePath,
+  QUICK_CHATS_HISTORY_KEY,
   resolveActiveStandaloneSession,
   resolveActiveStopSession,
   resolveInspectableSession,
@@ -40,20 +46,14 @@ import {
 import { useSettingsMenuEvent } from './settings/use-settings-menu-event.ts'
 import { FirstRun, useFirstRun } from './setup/first-run.tsx'
 import {
-  deleteSession,
   loadProject,
-  loadQuickChats,
-  onNavigateSession,
-  pinWorkspace,
   refresh,
   removeProject,
-  reportPageError,
   savePreferences,
   start,
   stop,
   useStore,
 } from './store.ts'
-import { showUndo } from './ui/undo-bar.tsx'
 import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 
 const isMac = navigator.platform.startsWith('Mac')
@@ -77,15 +77,22 @@ export function App({ resume }: { resume?: Resume }) {
   const [deleteTarget, setDeleteTarget] = useState<SessionDeleteTarget>()
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [focusSignal, setFocusSignal] = useState(0)
-  const [panel, setPanel] = useState<Panel>(resume?.panel ?? { open: true })
+  const [initialNav] = useState(() => resolveInitialNavigation(resume))
+  const [panel, setPanel] = useState<Panel>(initialNav.panel)
   const appRef = useRef<HTMLDivElement>(null)
+  const { ready, onContinue } = useFirstRun(snapshot)
   const {
     view,
     navigate,
+    goBack,
+    goForward,
     memoryNavigationGuard,
     openQuickChat,
     newWorkspaceSession,
+    newQuickSession,
+    newProjectThread,
     focusSessionId,
+    emptyQuickFocusSeq,
     consumeComposerFocus,
     inspectorOpen,
     setInspectorOpen,
@@ -93,7 +100,7 @@ export function App({ resume }: { resume?: Resume }) {
     setFullViewState,
     setProjectFullViewSession,
     navigation,
-  } = useAppNavigation(setPanel, snapshot, resume?.view)
+  } = useAppNavigation(panel, setPanel, snapshot, initialNav, ready)
   const project =
     view.name === 'project'
       ? snapshot.projects.find((item) => item.id === view.projectId)
@@ -170,17 +177,21 @@ export function App({ resume }: { resume?: Resume }) {
       const isHubSession =
         sessionId !== undefined &&
         (sessionId === hubId || snapshot.sessions[sessionId]?.isHub === true)
-      navigate({ name: 'project', projectId }, () => {
-        setFullViewState((cur) =>
-          cur?.projectId === projectId && cur.sessionId === sessionId
-            ? cur
-            : undefined,
-        )
-        const openingThread = Boolean(sessionId && !isHubSession)
-        setPanel(openingThread ? { open: true, sessionId } : { open: true })
-        setPanelChoice(openingThread ? { projectId, open: true } : undefined)
-        void loadProject(projectId)
-      })
+      const openingThread = Boolean(sessionId && !isHubSession)
+      navigate(
+        { name: 'project', projectId },
+        () => {
+          setFullViewState((cur) =>
+            cur?.projectId === projectId && cur.sessionId === sessionId
+              ? cur
+              : undefined,
+          )
+          setPanel(openingThread ? { open: true, sessionId } : { open: true })
+          setPanelChoice(openingThread ? { projectId, open: true } : undefined)
+          void loadProject(projectId)
+        },
+        openingThread ? { panelSessionId: sessionId } : undefined,
+      )
     },
     [
       navigate,
@@ -199,12 +210,28 @@ export function App({ resume }: { resume?: Resume }) {
   )
 
   const newContextualSession = useCallback(() => {
-    if (view.name === 'quick' && view.workspaceCwd) {
-      newWorkspaceSession(view.workspaceCwd)
-    } else {
-      newSession()
+    if (view.name === 'quick') {
+      if (view.workspaceCwd) newWorkspaceSession(view.workspaceCwd)
+      else newQuickSession(quickChats.length > 0)
+      return
     }
-  }, [view, newWorkspaceSession, newSession])
+    if (project?.channel === 'local') {
+      newProjectThread(project.id, (sessionId) =>
+        updateProjectPanel({ open: true, sessionId }),
+      )
+      return
+    }
+    newSession()
+  }, [
+    view,
+    project,
+    quickChats.length,
+    newWorkspaceSession,
+    newQuickSession,
+    newProjectThread,
+    updateProjectPanel,
+    newSession,
+  ])
 
   const standaloneWorkspaceFor = useCallback(
     (session: Session) =>
@@ -225,36 +252,15 @@ export function App({ resume }: { resume?: Resume }) {
   )
 
   const unpinWorkspace = useCallback(
-    (cwd: string) => {
-      const target = normalizeWorkspacePath(cwd)
-      const next = pinnedWorkspaces.filter(
-        (item) => normalizeWorkspacePath(item) !== target,
-      )
-      const leaving =
-        view.name === 'quick' &&
-        view.workspaceCwd &&
-        normalizeWorkspacePath(view.workspaceCwd) === target
-      const errorTarget = leaving ? 'quick' : errorViewFor(view)
-      if (leaving) {
-        const fallbackCwd = findPinnedHomeWorkspace(next, homeDir)
-        navigate({
-          name: 'quick',
-          ...(fallbackCwd ? { workspaceCwd: fallbackCwd } : {}),
-        })
-        setPanel((cur) => ({ open: cur.open }))
-        void loadQuickChats()
-      }
-      void savePreferences({ pinnedWorkspaces: next })
-        .then(() => {
-          showUndo({
-            message: 'Removed workspace from sidebar.',
-            onUndo: async () => {
-              await pinWorkspace(cwd)
-            },
-          })
-        })
-        .catch((cause) => reportPageError(errorTarget, cause))
-    },
+    (cwd: string) =>
+      unpinSidebarWorkspace({
+        cwd,
+        pinnedWorkspaces,
+        homeDir,
+        view,
+        navigate,
+        setPanel,
+      }),
     [pinnedWorkspaces, homeDir, view, navigate],
   )
 
@@ -277,32 +283,7 @@ export function App({ resume }: { resume?: Resume }) {
     [snapshot.sessions, standaloneWorkspaceFor, openProjectPage, openQuickChat],
   )
 
-  const [pendingNavSessionId, setPendingNavSessionId] = useState<string>()
-  const navRefreshRef = useRef<string | undefined>(undefined)
-
-  useEffect(() => {
-    return onNavigateSession((sessionId) => {
-      navRefreshRef.current = undefined
-      setPendingNavSessionId(sessionId)
-    })
-  }, [])
-
-  useEffect(() => {
-    if (!pendingNavSessionId || !snapshot.ready) return
-    const target = snapshot.sessions[pendingNavSessionId]
-    if (target) {
-      navRefreshRef.current = undefined
-      setPendingNavSessionId(undefined)
-      openSession(sessionProjectId(target), target.sessionId)
-      return
-    }
-    if (navRefreshRef.current === pendingNavSessionId) {
-      setPendingNavSessionId(undefined)
-      return
-    }
-    navRefreshRef.current = pendingNavSessionId
-    void refresh()
-  }, [pendingNavSessionId, snapshot.ready, snapshot.sessions, openSession])
+  usePendingSessionNavigation(snapshot, openSession)
 
   const openSettingsSection = useCallback(
     (section: SettingsSection) => {
@@ -374,7 +355,6 @@ export function App({ resume }: { resume?: Resume }) {
   const inProjectFullView = Boolean(fullViewSession)
 
   const hasSessionsRail = Boolean(project)
-  const { ready, onContinue } = useFirstRun(snapshot)
 
   const toggleThreadsPanel = useCallback(() => {
     const nextOpen = inspectorOpen || inProjectFullView ? true : !threadsOpen
@@ -409,38 +389,27 @@ export function App({ resume }: { resume?: Resume }) {
     paletteOpen,
     hasSessionsRail,
     canInspect: Boolean(inspectableSession),
-    isQuickView: view.name === 'quick',
-    activeWorkspaceCwd: view.name === 'quick' ? view.workspaceCwd : undefined,
     onTogglePalette: () => setPaletteOpen((open) => !open),
     onToggleSidebar: toggleSidebar,
     onOpenGeneralSettings: openGeneralSettings,
     onToggleInspector: () => setInspectorOpen((cur) => !cur),
     onTogglePanel: toggleThreadsPanel,
-    onNewWorkspaceSession: newWorkspaceSession,
-    onNewSession: newSession,
+    onNewSession: newContextualSession,
+    onGoBack: goBack,
+    onGoForward: goForward,
     onStopSession: stopActiveSession,
   })
 
   const currentView = useRef(view)
   currentView.current = view
   const removeSession = useCallback(
-    (sessionId: string) => {
-      const errorTarget = errorViewFor(currentView.current)
-      void deleteSession(sessionId)
-        .then((deleted) => {
-          if (!deleted) return
-          const active = currentView.current
-          if (
-            active.name === 'history' &&
-            active.target.sessionId === sessionId
-          )
-            navigate({ name: 'home' })
-          setPanel((cur) =>
-            cur.sessionId === sessionId ? { open: cur.open } : cur,
-          )
-        })
-        .catch((cause) => reportPageError(errorTarget, cause))
-    },
+    (sessionId: string) =>
+      removeSidebarSession({
+        sessionId,
+        getActiveView: () => currentView.current,
+        navigate,
+        setPanel,
+      }),
     [navigate],
   )
   const requestDeleteSession = useCallback(
@@ -536,33 +505,34 @@ export function App({ resume }: { resume?: Resume }) {
 
   const mod = isMac ? '⌘' : 'Ctrl+'
 
-  const history = workspaces.find((w) => w.cwd === historyCwd)
+  const history =
+    historyCwd === QUICK_CHATS_HISTORY_KEY
+      ? { cwd: '', name: 'Quick chats', pinned: false, sessions: quickChats }
+      : workspaces.find((w) => w.cwd === historyCwd)
   const activeCwd =
     view.name === 'quick'
       ? view.workspaceCwd
       : workspaces.find((w) =>
           w.sessions.some((s) => s.sessionId === selectedId),
         )?.cwd
+  const heading = pageHeadingFor(
+    view,
+    snapshot.sessions,
+    activeStandaloneSession,
+  )
   const headerBar = (
     <HeaderBar
       project={project}
       homeDir={homeDir}
-      title={
-        view.name === 'quick'
-          ? 'Quick chat'
-          : view.name === 'routines'
-            ? 'Routines'
-            : view.name === 'memory'
-              ? 'Memory'
-              : view.name === 'settings'
-                ? 'Settings'
-                : view.name === 'history'
-                  ? snapshot.sessions[view.target.sessionId]?.task ||
-                    view.target.sessionTitle ||
-                    'Message'
-                  : undefined
+      title={heading.title}
+      subtitle={heading.subtitle}
+      onHistory={
+        activeCwd
+          ? () => setHistoryCwd(activeCwd)
+          : view.name === 'quick' && quickChats.length > 0
+            ? () => setHistoryCwd(QUICK_CHATS_HISTORY_KEY)
+            : undefined
       }
-      onHistory={activeCwd ? () => setHistoryCwd(activeCwd) : undefined}
       fullViewTitle={
         inProjectFullView ? fullViewSession?.task || 'New thread' : undefined
       }
@@ -634,6 +604,7 @@ export function App({ resume }: { resume?: Resume }) {
         onProject={openProjectPage}
         onOpenWorkspace={(cwd) => openWorkspace(cwd)}
         onNewWorkspaceSession={newWorkspaceSession}
+        onNewQuickChat={() => newQuickSession(quickChats.length > 0)}
         onOpenQuickChatsGroup={() => openWorkspace(undefined, true)}
         onOpenStandaloneSession={openStandaloneSession}
         onDeleteSession={requestDeleteSession}
@@ -667,6 +638,7 @@ export function App({ resume }: { resume?: Resume }) {
           <QuickChatPage
             snapshot={snapshot}
             focusSessionId={focusSessionId}
+            emptyFocusSignal={emptyQuickFocusSeq}
             onComposerFocused={consumeComposerFocus}
             workspaceCwd={view.workspaceCwd}
             panel={panel}

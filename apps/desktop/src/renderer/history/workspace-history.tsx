@@ -6,6 +6,7 @@ import {
   FolderOpen,
   FolderSearch,
   List,
+  MessageCircle,
   MessageSquare,
   Search,
   SquareTerminal,
@@ -69,8 +70,22 @@ function Highlight({ text, term }: { text: string; term: string }) {
   )
 }
 
-function useActivity(workspace: WorkspaceGroup, term: string) {
+type ActivityResponse = {
+  key: string
+  rows: WorkspaceActivity[]
+  error?: string
+}
+
+function useActivity(
+  workspace: WorkspaceGroup,
+  term: string,
+): ActivityResponse | undefined {
   const cwd = normalizeWorkspacePath(workspace.cwd)
+  const isQuickChats = !cwd
+  const sessionById = useMemo(
+    () => new Map(workspace.sessions.map((s) => [s.sessionId, s])),
+    [workspace.sessions],
+  )
   const titleMatches = useMemo(
     () =>
       term
@@ -86,17 +101,41 @@ function useActivity(workspace: WorkspaceGroup, term: string) {
     titleMatches,
     workspace.sessions.map((s) => [s.sessionId, s.updatedAt]),
   ])
-  const [response, setResponse] = useState<{
-    key: string
-    rows: WorkspaceActivity[]
-    error?: string
-  }>()
+  const [response, setResponse] = useState<ActivityResponse>()
+  const quickIdleResponse = useMemo<ActivityResponse | undefined>(() => {
+    if (!isQuickChats || term) return undefined
+    return {
+      key,
+      rows: workspace.sessions.map((s) => ({
+        sessionId: s.sessionId,
+        messageId: '',
+        createdAt: s.updatedAt,
+        preview: '',
+      })),
+    }
+  }, [isQuickChats, key, term, workspace.sessions])
   useEffect(() => {
+    if (isQuickChats && !term) return
     let active = true
     const timer = window.setTimeout(
       () => {
-        void vela
-          .workspaceActivity({ cwd, query: term, titleMatches })
+        const request = isQuickChats
+          ? vela.searchMessages({ query: term }).then((hits) =>
+              hits.flatMap((hit) => {
+                const session = sessionById.get(hit.sessionId)
+                if (!session) return []
+                return [
+                  {
+                    sessionId: hit.sessionId,
+                    messageId: hit.messageId,
+                    createdAt: session.updatedAt,
+                    preview: hit.snippet,
+                  },
+                ]
+              }),
+            )
+          : vela.workspaceActivity({ cwd, query: term, titleMatches })
+        void request
           .then((rows) => {
             if (active) setResponse({ key, rows })
           })
@@ -110,7 +149,8 @@ function useActivity(workspace: WorkspaceGroup, term: string) {
       active = false
       window.clearTimeout(timer)
     }
-  }, [key, term, cwd, titleMatches])
+  }, [isQuickChats, key, term, cwd, titleMatches, sessionById])
+  if (quickIdleResponse) return quickIdleResponse
   return response?.key === key ? response : undefined
 }
 
@@ -165,7 +205,10 @@ export function WorkspaceHistory({
   function open(row: HistoryRow) {
     const { session, hit } = row
     onClose()
-    if (hit && (dateMode || (term && !includesText(titleOf(session), term)))) {
+    if (
+      hit?.messageId &&
+      (dateMode || (term && !includesText(titleOf(session), term)))
+    ) {
       onMessage({
         sessionId: session.sessionId,
         projectId: null,
@@ -233,7 +276,11 @@ export function WorkspaceHistory({
           }}
         >
           <header className={styles.header}>
-            <FolderOpen size={21} />
+            {normalizeWorkspacePath(workspace.cwd) ? (
+              <FolderOpen size={21} />
+            ) : (
+              <MessageCircle size={21} />
+            )}
             <Dialog.Title>{workspace.name}</Dialog.Title>
             <Dialog.Description>
               {countLabel(workspace.sessions.length)}

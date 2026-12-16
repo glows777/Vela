@@ -1,22 +1,37 @@
 import { useEffect, useRef } from 'react'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N). */
+export const FIND_IN_SESSION_EVENT = 'vela:find-in-session'
+
+function dispatchFindInActiveSession(): boolean {
+  const active =
+    document.activeElement instanceof Element
+      ? document.activeElement.closest('[data-session-view]')
+      : null
+  const target =
+    active ??
+    document.querySelector('main [data-session-view]') ??
+    document.querySelector('[data-session-view]')
+  if (!target) return false
+  target.dispatchEvent(new CustomEvent(FIND_IN_SESSION_EVENT))
+  return true
+}
+
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N, ⌘F, ⌘[/⌘]). */
 export function useAppShortcuts({
   ready,
   isMac,
   paletteOpen,
   hasSessionsRail,
   canInspect,
-  isQuickView,
-  activeWorkspaceCwd,
   onTogglePalette,
   onToggleSidebar,
   onOpenGeneralSettings,
   onToggleInspector,
   onTogglePanel,
-  onNewWorkspaceSession,
   onNewSession,
+  onGoBack,
+  onGoForward,
   onStopSession,
 }: {
   ready: boolean
@@ -24,15 +39,14 @@ export function useAppShortcuts({
   paletteOpen: boolean
   hasSessionsRail: boolean
   canInspect: boolean
-  isQuickView: boolean
-  activeWorkspaceCwd?: string
   onTogglePalette: () => void
   onToggleSidebar: () => void
   onOpenGeneralSettings: () => void
   onToggleInspector: () => void
   onTogglePanel: () => void
-  onNewWorkspaceSession: (cwd: string) => void
   onNewSession: () => void
+  onGoBack: () => boolean
+  onGoForward: () => boolean
   onStopSession?: () => boolean
 }) {
   const stopSessionRef = useRef(onStopSession)
@@ -41,20 +55,48 @@ export function useAppShortcuts({
   useEffect(() => {
     if (!ready) return
     const onShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.altKey ||
-        event.metaKey !== isMac ||
-        event.ctrlKey === isMac
-      ) {
+      if (event.defaultPrevented || event.isComposing || event.repeat) {
         return
       }
-      const key = event.key.toLowerCase()
       const hasOpenDialog = Boolean(
         document.querySelector('[role="dialog"][data-state="open"]'),
       )
+      const inEditable =
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          event.target.tagName === 'INPUT' ||
+          event.target.tagName === 'SELECT')
+      const inTextarea =
+        event.target instanceof HTMLElement &&
+        event.target.tagName === 'TEXTAREA'
+
+      if (
+        !isMac &&
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        !paletteOpen &&
+        !hasOpenDialog &&
+        !inEditable &&
+        !inTextarea
+      ) {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault()
+          onGoBack()
+          return
+        }
+        if (event.key === 'ArrowRight') {
+          event.preventDefault()
+          onGoForward()
+          return
+        }
+      }
+
+      if (event.altKey || event.metaKey !== isMac || event.ctrlKey === isMac) {
+        return
+      }
+      const key = event.key.toLowerCase()
       if (
         !event.shiftKey &&
         shouldToggleCommandPalette(key, paletteOpen, hasOpenDialog)
@@ -64,16 +106,25 @@ export function useAppShortcuts({
         return
       }
       if (paletteOpen || hasOpenDialog) return
-      const inEditable =
-        event.target instanceof HTMLElement &&
-        (event.target.isContentEditable ||
-          event.target.tagName === 'INPUT' ||
-          event.target.tagName === 'SELECT')
       if (event.shiftKey) {
         if (key === 'i' && hasSessionsRail && !inEditable) {
           event.preventDefault()
           onTogglePanel()
         }
+        return
+      }
+      if (key === 'f' && dispatchFindInActiveSession()) {
+        event.preventDefault()
+        return
+      }
+      if (event.key === '[' && !inEditable) {
+        event.preventDefault()
+        onGoBack()
+        return
+      }
+      if (event.key === ']' && !inEditable) {
+        event.preventDefault()
+        onGoForward()
         return
       }
       if (event.key === '.' && stopSessionRef.current?.()) {
@@ -101,11 +152,7 @@ export function useAppShortcuts({
       }
       if (key === 'n') {
         event.preventDefault()
-        if (isQuickView && activeWorkspaceCwd) {
-          onNewWorkspaceSession(activeWorkspaceCwd)
-        } else {
-          onNewSession()
-        }
+        onNewSession()
       }
     }
     window.addEventListener('keydown', onShortcut)
@@ -116,14 +163,13 @@ export function useAppShortcuts({
     paletteOpen,
     hasSessionsRail,
     canInspect,
-    isQuickView,
-    activeWorkspaceCwd,
     onTogglePalette,
     onToggleSidebar,
     onOpenGeneralSettings,
     onToggleInspector,
     onTogglePanel,
-    onNewWorkspaceSession,
     onNewSession,
+    onGoBack,
+    onGoForward,
   ])
 }

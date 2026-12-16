@@ -36,6 +36,7 @@ import { vela } from '../vela.ts'
 export function QuickChatPage({
   snapshot,
   focusSessionId,
+  emptyFocusSignal = 0,
   onComposerFocused,
   workspaceCwd,
   panel,
@@ -54,6 +55,7 @@ export function QuickChatPage({
 }: {
   snapshot: Snapshot
   focusSessionId?: string
+  emptyFocusSignal?: number
   onComposerFocused?: () => void
   workspaceCwd?: string
   panel: Panel
@@ -210,6 +212,7 @@ export function QuickChatPage({
                   label={label}
                   hint={setup?.hint}
                   draftKey={emptyDraftKey}
+                  focusSignal={emptyFocusSignal}
                   slashCommands={slashCommands}
                   onSlashCommand={(rawText) =>
                     executeDesktopSlashCommand({

@@ -181,7 +181,7 @@ export async function verifyDaemonImages(
     expect(await trigger.evaluate((el) => document.activeElement === el)).toBe(
       true,
     )
-    expect(await row.innerText()).toBe(caption)
+    expect(await row.locator('p').innerText()).toBe(caption)
   }
   if (active) {
     await rt.prompt(sessionId, { text: 'begin' })

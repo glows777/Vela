@@ -36,6 +36,10 @@ beforeAll(async () => {
     join(scratch, 'index.html'),
     '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>',
   )
+  await Bun.write(
+    join(scratch, 'clear.html'),
+    '<!doctype html><meta charset="utf-8"><script>for(const k of ["vela:sidebar-groups-collapsed","vela:last-view","vela:composer-drafts"])try{localStorage.removeItem(k)}catch{}</script>',
+  )
   await $`bun build ./test/image-draft-main.ts --target=node --format=cjs --external electron --outdir ${scratch}`
     .cwd(desktop)
     .quiet()
@@ -92,6 +96,22 @@ afterAll(async () => {
 }, 15_000)
 
 async function openRenderer() {
+  if (page.url().startsWith('file:')) {
+    await page.evaluate(() => {
+      // Flush any pending debounced draft timer before clearing so the
+      // navigation's own pagehide cannot write it back to localStorage.
+      window.dispatchEvent(new Event('pagehide'))
+      for (const key of [
+        'vela:sidebar-groups-collapsed',
+        'vela:last-view',
+        'vela:composer-drafts',
+      ]) {
+        localStorage.removeItem(key)
+      }
+    })
+  } else {
+    await page.goto(pathToFileURL(join(scratch, 'clear.html')).href)
+  }
   await page.goto(pathToFileURL(join(scratch, 'index.html')).href)
   await page
     .getByRole('button', { name: 'Engine and model', exact: true })
@@ -1307,6 +1327,17 @@ test('recessed shell, fluid widescreen layout, 0-thread drawer default, and aler
   const { verifyWave1ShellLayout } = await import('./wave1-shell-renderer.ts')
   await verifyWave1ShellLayout(page, initialSettings, openRenderer)
 }, 20_000)
+
+for (const scenario of [
+  'sidebar-and-home',
+  'quick-and-messages',
+  'shortcuts-and-persistence',
+] as const) {
+  test(`Wave 1-2 navigation and daily chat primitives (#921): ${scenario}`, async () => {
+    const { verifyWave1Nav } = await import('./wave1-nav-renderer.ts')
+    await verifyWave1Nav(page, initialSettings, openRenderer, scenario)
+  }, 20_000)
+}
 
 test('first run offers installed agents and restores standalone chat without a Vela model', async () => {
   const { verifyInstalledAgentSetup } = await import('./first-run-renderer.ts')

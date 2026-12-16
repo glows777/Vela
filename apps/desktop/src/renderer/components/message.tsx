@@ -1,9 +1,12 @@
+import { Check, Copy, RotateCw } from 'lucide-react'
 import {
   type ComponentPropsWithoutRef,
   memo,
   type ReactNode,
   type Ref,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import Markdown, {
@@ -13,7 +16,7 @@ import Markdown, {
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
-import { formatClock } from '../format.ts'
+import { formatClock, formatFullTime } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
 import { vela } from '../vela.ts'
@@ -64,6 +67,103 @@ const httpLink = (href: string) => {
   return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''
 }
 
+function MessageActionRow({
+  messageId,
+  copyText,
+  retryPrompt,
+  onRetry,
+  timestamp,
+  timestampIso,
+  extra,
+}: {
+  messageId: string
+  copyText?: string
+  retryPrompt?: string
+  onRetry?: (prompt: string, messageId: string) => void
+  timestamp?: string
+  timestampIso?: string
+  extra?: ReactNode
+}) {
+  const [copyState, setCopyState] = useState<
+    'Copy' | 'Copied' | 'Could not copy'
+  >('Copy')
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== undefined) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (!copyText) return
+    if (timerRef.current !== undefined) clearTimeout(timerRef.current)
+    void vela.copyMessageCode(copyText).then(
+      () => {
+        setCopyState('Copied')
+        timerRef.current = setTimeout(() => setCopyState('Copy'), 1800)
+      },
+      () => {
+        setCopyState('Could not copy')
+        timerRef.current = setTimeout(() => setCopyState('Copy'), 2200)
+      },
+    )
+  }
+
+  return (
+    <div
+      className={styles.actionRow}
+      data-message-actions="true"
+      data-copied={copyState !== 'Copy' ? 'true' : undefined}
+    >
+      {timestamp ? (
+        <time
+          className={styles.time}
+          dateTime={timestampIso}
+          title={timestampIso ? formatFullTime(timestampIso) : undefined}
+        >
+          {timestamp}
+        </time>
+      ) : null}
+      {copyText ? (
+        <button
+          type="button"
+          className={styles.actionBtn}
+          aria-label={
+            copyState === 'Copy'
+              ? 'Copy message'
+              : copyState === 'Copied'
+                ? 'Copied message'
+                : 'Could not copy message'
+          }
+          title={copyState}
+          onClick={handleCopy}
+        >
+          {copyState === 'Copied' ? (
+            <Check size={12} aria-hidden="true" />
+          ) : (
+            <Copy size={12} aria-hidden="true" />
+          )}
+          <span>{copyState}</span>
+        </button>
+      ) : null}
+      {retryPrompt && onRetry ? (
+        <button
+          type="button"
+          className={styles.actionBtn}
+          aria-label="Retry message"
+          title="Retry"
+          onClick={() => onRetry(retryPrompt, messageId)}
+        >
+          <RotateCw size={12} aria-hidden="true" />
+          <span>Retry</span>
+        </button>
+      ) : null}
+      {extra}
+    </div>
+  )
+}
+
 /**
  * A person's message is a plain-text bubble; Vela answers in Markdown under its turn label.
  * In a Lark group every person keeps their name and timestamp, and the app's own posts
@@ -73,11 +173,17 @@ export const MessageView = memo(function MessageView({
   message,
   group = false,
   actionsForPart,
+  retryPrompt,
+  onRetry,
+  hideActions = false,
   partAnchor,
 }: {
   message: DisplayMessage
   group?: boolean
   actionsForPart?: (id: string) => ReactNode
+  retryPrompt?: string
+  onRetry?: (prompt: string, messageId: string) => void
+  hideActions?: boolean
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
 }) {
   let actions = actionsForPart?.(message.id)
@@ -94,6 +200,9 @@ export const MessageView = memo(function MessageView({
     }
   }
   const time = formatClock(message.createdAt)
+  const copyText =
+    !group && message.text.trim() ? message.text.replace(/\n$/, '') : undefined
+  const activeRetry = !group && retryPrompt && onRetry ? retryPrompt : undefined
   const segments = useMemo(
     () =>
       message.parts
@@ -150,13 +259,25 @@ export const MessageView = memo(function MessageView({
         className={styles.user}
         data-role="user"
         data-reading-id={message.id}
-        data-actions={actions ? true : undefined}
+        data-actions={
+          actions || copyText || activeRetry || time ? true : undefined
+        }
       >
         <p className={styles.bubble}>
           <UserImages message={message} />
           {message.text}
         </p>
-        {actions}
+        {actions || copyText || activeRetry || time ? (
+          <MessageActionRow
+            messageId={message.id}
+            copyText={copyText}
+            retryPrompt={activeRetry}
+            onRetry={onRetry}
+            timestamp={time || undefined}
+            timestampIso={message.createdAt}
+            extra={actions}
+          />
+        ) : null}
       </div>
     )
   if (group && message.postedByApp) {
@@ -193,9 +314,19 @@ export const MessageView = memo(function MessageView({
       data-reading-id={message.parts ? undefined : message.id}
       data-run={message.parts ? undefined : message.runId}
     >
-      <div className={styles.turnHeader} aria-hidden="true" data-turn-header>
-        <span className={styles.sender}>Vela</span>
-        {group && time ? <time className={styles.time}>{time}</time> : null}
+      <div className={styles.turnHeader} data-turn-header>
+        <span className={styles.sender} aria-hidden="true">
+          Vela
+        </span>
+        {time ? (
+          <time
+            className={styles.time}
+            dateTime={message.createdAt}
+            title={formatFullTime(message.createdAt)}
+          >
+            {time}
+          </time>
+        ) : null}
       </div>
       {segments ? (
         segments.map((segment) => {
@@ -277,9 +408,27 @@ export const MessageView = memo(function MessageView({
                 message.mergedMessageIds?.includes(partAnchor.id),
             )}
           />
-          {actions}
+          {!hideActions && (copyText || activeRetry) ? (
+            <MessageActionRow
+              messageId={message.id}
+              copyText={copyText}
+              retryPrompt={activeRetry}
+              onRetry={onRetry}
+              extra={actions}
+            />
+          ) : (
+            actions
+          )}
         </>
       )}
+      {segments && !hideActions && (copyText || activeRetry) ? (
+        <MessageActionRow
+          messageId={message.id}
+          copyText={copyText}
+          retryPrompt={activeRetry}
+          onRetry={onRetry}
+        />
+      ) : null}
     </article>
   )
 })
