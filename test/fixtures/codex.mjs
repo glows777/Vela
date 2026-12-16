@@ -26,12 +26,16 @@ export function probe(method, levels = ['low']) {
       }
     case 'model/list':
       return {
-        data: ['a', 'b'].map((model) => ({
+        data: Object.entries(
+          process.env.TEST_CODEX_MODEL_MATRIX === 'disjoint'
+            ? { a: ['xhigh'], b: ['medium', 'high'] }
+            : { a: levels, b: levels },
+        ).map(([model, supported]) => ({
           model,
           isDefault: model === 'a',
           hidden: false,
           displayName: model,
-          supportedReasoningEfforts: levels.map((reasoningEffort) => ({
+          supportedReasoningEfforts: supported.map((reasoningEffort) => ({
             reasoningEffort,
           })),
         })),
