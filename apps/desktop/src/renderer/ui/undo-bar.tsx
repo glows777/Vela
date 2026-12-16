@@ -1,7 +1,6 @@
 import { X } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
 import { Button } from './button.tsx'
-import styles from './undo-bar.module.css'
 
 type UndoEntry = {
   id: number
@@ -96,16 +95,23 @@ export function UndoBar() {
   }
 
   return (
-    <div className={styles.bar} role="status" aria-live="polite">
-      <span className={styles.message} title={entry.message}>
+    <div
+      className="fixed bottom-5 left-1/2 z-60 flex max-w-[min(460px,calc(100vw-32px))] -translate-x-1/2 translate-y-0 items-center gap-3 rounded-dialog border border-line bg-paper py-2 pr-3 pl-4 text-[length:var(--vela-text-sm)] text-ink shadow-dialog"
+      role="status"
+      aria-live="polite"
+    >
+      <span className="min-w-0 truncate" title={entry.message}>
         {entry.message}
       </span>
       {error ? (
-        <span className={styles.error} role="alert">
+        <span
+          className="text-[length:var(--vela-text-xs)] text-accent-ink"
+          role="alert"
+        >
           {error}
         </span>
       ) : null}
-      <div className={styles.actions}>
+      <div className="flex shrink-0 items-center gap-1">
         <Button
           type="button"
           variant="secondary"

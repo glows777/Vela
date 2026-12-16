@@ -1,5 +1,5 @@
 import { type ReactNode, useId } from 'react'
-import styles from './mac-segmented.module.css'
+import { cn } from './cn.ts'
 
 interface MacSegmentedOption<T extends string> {
   value: T
@@ -32,21 +32,26 @@ export function MacSegmented<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className={[styles.track, className].filter(Boolean).join(' ')}
+      className={cn(
+        'inline-flex gap-[2px] rounded-control border border-line bg-surface-subtle p-[2px]',
+        className,
+      )}
     >
       {options.map((option) => {
         const active = option.value === value
+        const isDisabled = Boolean(disabled || option.disabled)
         return (
           <label
             key={option.value}
             title={option.title}
-            className={[
-              styles.option,
-              active ? styles.active : undefined,
-              disabled || option.disabled ? styles.disabled : undefined,
-            ]
-              .filter(Boolean)
-              .join(' ')}
+            className={cn(
+              'relative inline-flex h-[24px] items-center gap-[6px] rounded-[5px] border-0 px-[11px] py-0 text-[length:var(--vela-text-xs)] whitespace-nowrap cursor-default transition-[background-color,color] duration-[110ms] ease-vela-out has-[>input:focus-visible]:outline-[2.5px] has-[>input:focus-visible]:outline-solid has-[>input:focus-visible]:outline-focus-ring has-[>input:focus-visible]:outline-offset-0',
+              active
+                ? 'bg-canvas font-semibold text-ink shadow-[0_1px_2px_rgba(10,34,36,0.07)]'
+                : 'bg-transparent font-medium text-muted',
+              !active && !isDisabled && 'hover:text-ink',
+              isDisabled && 'opacity-55',
+            )}
           >
             <input
               type="radio"
@@ -54,7 +59,7 @@ export function MacSegmented<T extends string>({
               value={option.value}
               checked={active}
               disabled={disabled || option.disabled}
-              className={styles.input}
+              className="pointer-events-none absolute m-0 size-px opacity-0"
               onChange={() => onChange(option.value)}
             />
             {option.icon}

@@ -1,9 +1,30 @@
 import type { ButtonHTMLAttributes } from 'react'
 import { forwardRef } from 'react'
-import styles from './button.module.css'
+import { cn } from './cn.ts'
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 type ButtonSize = 'sm' | 'md' | 'lg'
+
+const BUTTON_BASE =
+  'relative inline-flex items-center justify-center gap-2 rounded-[var(--vela-radius-pill)] border font-medium leading-none whitespace-nowrap cursor-default select-none transition-[background-color,border-color,color] duration-micro ease-vela-out disabled:cursor-default disabled:opacity-45 aria-busy:cursor-progress motion-reduce:transition-none'
+
+/* Push buttons follow AppKit on macOS 26: capsules, no hover change, a darker face while pressed. */
+const VARIANT_CLASSES: Record<ButtonVariant, string> = {
+  primary:
+    'border-button bg-button text-on-button shadow-[0_1px_2px_rgba(0,0,0,0.12)] disabled:border-transparent disabled:bg-fill-quiet disabled:text-subtle disabled:shadow-none disabled:opacity-100 active:not-disabled:border-button-active active:not-disabled:bg-button-active',
+  secondary:
+    'border-transparent bg-fill-quiet text-ink active:not-disabled:bg-surface-active',
+  ghost:
+    'border-transparent bg-transparent text-muted hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink active:not-disabled:bg-sidebar-selected',
+  danger:
+    'border-transparent bg-fill-quiet text-accent-ink active:not-disabled:bg-accent-soft',
+}
+
+const SIZE_CLASSES: Record<ButtonSize, string> = {
+  sm: 'min-h-[24px] px-[11px] py-0 text-[length:var(--vela-text-xs)]',
+  md: 'min-h-[var(--vela-control-xs)] px-[14px] py-0 text-[length:var(--vela-text-sm)]',
+  lg: 'min-h-[var(--vela-control-sm)] px-[18px] py-0 text-[length:var(--vela-text-sm)]',
+}
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant
@@ -28,14 +49,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     ref,
   ) {
     const resolvedSize = size ?? (variant === 'primary' ? 'lg' : 'md')
-    const classes = [
-      styles.button,
-      styles[variant],
-      styles[resolvedSize],
+    const classes = cn(
+      BUTTON_BASE,
+      VARIANT_CLASSES[variant],
+      SIZE_CLASSES[resolvedSize],
       className,
-    ]
-      .filter(Boolean)
-      .join(' ')
+    )
 
     return (
       <button
@@ -49,11 +68,19 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         {...props}
       >
         {loading ? (
-          <span className={styles.loader} aria-hidden="true">
-            <span className={styles.spinner} />
+          <span
+            className="absolute top-1/2 left-1/2 -m-2 grid size-4"
+            aria-hidden="true"
+          >
+            <span className="animate-[vela-busy-spin_0.7s_linear_infinite] rounded-[var(--vela-radius-round)] border-2 border-current border-r-transparent motion-reduce:[animation-duration:0.01ms] motion-reduce:[animation-iteration-count:1]" />
           </span>
         ) : null}
-        <span className={loading ? styles.loadingLabel : styles.label}>
+        <span
+          className={cn(
+            'inline-flex items-center justify-center gap-2',
+            loading && 'opacity-0',
+          )}
+        >
           {children}
         </span>
       </button>

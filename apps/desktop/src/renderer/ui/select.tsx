@@ -1,6 +1,19 @@
 import { Check, ChevronsUpDown } from 'lucide-react'
 import { type KeyboardEvent, type Ref, useId, useRef, useState } from 'react'
-import styles from './select.module.css'
+import '../../styles/primitives-ui.css'
+import { cn } from './cn.ts'
+
+const TRIGGER_BASE =
+  'inline-flex min-w-0 items-center justify-between gap-[7px] rounded-[var(--vela-radius-pill)] border-0 py-0 text-left whitespace-nowrap shadow-none cursor-default [transition:border-color_var(--vela-duration-micro)_var(--vela-ease-out),background-color_var(--vela-duration-micro)_var(--vela-ease-out),transform_90ms_var(--vela-ease-out)] [&>svg]:flex-none [&>svg]:text-subtle disabled:cursor-default disabled:text-muted disabled:opacity-60'
+const TRIGGER_DEFAULT =
+  'w-full min-h-[var(--vela-control-xs)] bg-fill-quiet pr-[9px] pl-3 text-[length:var(--vela-text-sm)] font-normal text-ink hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active'
+const TRIGGER_COMPACT =
+  'w-auto max-w-full min-h-[25px] overflow-hidden border-transparent bg-transparent pr-1.5 pl-[9px] text-[length:var(--vela-text-xs)] font-medium text-muted hover:not-disabled:border-transparent hover:not-disabled:bg-menu-hover hover:not-disabled:text-ink active:not-disabled:transform-none active:not-disabled:bg-surface-active'
+const MENU_CLASS =
+  'vela-select-menu fixed mx-0 my-[5px] max-h-[min(16rem,45dvh)] max-w-[calc(100dvw-24px)] overflow-auto rounded-[12px] border-0 bg-popover p-[5px] text-ink shadow-popover overscroll-contain backdrop-blur-[24px] backdrop-saturate-[1.6] animate-[vela-popover-in_var(--vela-duration-micro)_var(--vela-ease-out)] [justify-self:start]'
+/* The hovered item takes the mint selection, as rows do in the sidebar. */
+const OPTION_CLASS =
+  'flex min-h-[24px] w-full items-center justify-between gap-[7px] rounded-[7px] border-0 bg-transparent px-[9px] py-[3px] text-left text-[length:var(--vela-text-sm)] whitespace-nowrap text-inherit cursor-default transition-[background-color] duration-[90ms] ease-vela-out data-[active]:bg-nav-selected data-[active]:text-on-nav-selected active:bg-nav-selected active:text-on-nav-selected [&>svg]:flex-none [&>svg]:text-teal data-[active]:[&>svg]:text-inherit'
 
 export type SelectOption<T extends string> = { value: T; label: string }
 
@@ -127,14 +140,12 @@ export function Select<T extends string>({
         }
         popoverTarget={listId}
         disabled={disabled || options.length === 0}
-        className={[
-          styles.trigger,
-          compact ? styles.compact : '',
-          hideDot ? styles.noDot : '',
-          className ?? '',
-        ]
-          .filter(Boolean)
-          .join(' ')}
+        className={cn(
+          TRIGGER_BASE,
+          compact ? TRIGGER_COMPACT : TRIGGER_DEFAULT,
+          hideDot && 'before:hidden',
+          className,
+        )}
         onClick={(event) => {
           event.currentTarget.focus()
           if (!menu.current?.matches(':popover-open'))
@@ -143,9 +154,9 @@ export function Select<T extends string>({
         onKeyDown={keyDown}
         onBlur={() => menu.current?.hidePopover()}
       >
-        <span className={styles.value}>
+        <span className="truncate">
           {displayPrefix ? (
-            <span className={styles.prefix}>{displayPrefix} </span>
+            <span className="font-normal text-muted">{displayPrefix} </span>
           ) : null}
           {displayLabel ?? options[selected]?.label ?? 'Choose…'}
         </span>
@@ -155,7 +166,7 @@ export function Select<T extends string>({
         id={listId}
         role="listbox"
         aria-label={label}
-        className={dropUp ? `${styles.menu} ${styles.dropUp}` : styles.menu}
+        className={cn(MENU_CLASS, dropUp && 'vela-select-menu-up')}
         ref={menu}
         popover="auto"
         onToggle={(event) => {
@@ -176,7 +187,7 @@ export function Select<T extends string>({
             role="option"
             aria-selected={index === selected}
             data-active={index === active || undefined}
-            className={styles.option}
+            className={OPTION_CLASS}
             onPointerDown={(event) => event.preventDefault()}
             onPointerMove={() => setActive(index)}
             onClick={() => choose(index)}
