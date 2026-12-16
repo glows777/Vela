@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import {
   chmodSync,
   existsSync,
@@ -16,15 +16,21 @@ import {
   startDaemon,
   stopDaemon,
 } from '../../../src/daemon/index.ts'
+import { DaemonLarkHost } from '../../../src/daemon/lark-host.ts'
 import {
   defaultSocketPath,
   ensurePrivateSocketDir,
   legacyFallbackSocketPath,
 } from '../../../src/daemon/paths.ts'
+import { encodeWireLine } from '../../../src/daemon/protocol.ts'
 import {
+  DaemonAlreadyRunningError,
   type DaemonServerHandle,
   startDaemonServer,
 } from '../../../src/daemon/server.ts'
+import { DaemonWebhooksHost } from '../../../src/daemon/webhooks-host.ts'
+import { updateControls } from '../../../src/runtime/update-admission.ts'
+import type { LocalVelaRuntime } from '../../../src/runtime-sdk-types.ts'
 
 const cleanupTasks: Array<() => Promise<void> | void> = []
 
@@ -466,4 +472,487 @@ test('status rejects malformed ownership records without changing them', async (
     expect(await Bun.file(file).text()).toBe('broken')
     rmSync(file)
   }
+})
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Timed out after ${ms}ms waiting for ${label}`)),
+      ms,
+    )
+    timer.unref?.()
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+test('failed startup destroys connected IPC clients, blocks RPCs during cleanup, closes DB, and releases ownership', async () => {
+  const { connect, Server } = await import('node:net')
+  const agentDir = makeShortTempDir('vd-fail-bind-')
+  const paths = resolveDaemonPaths(agentDir)
+  const ownerPath = join(agentDir, 'daemon.owner')
+  const startupError = new Error('Simulated post-bind startup failure')
+
+  const larkEntered = deferred()
+  const larkGate = deferred()
+  const disposeEntered = deferred()
+  let capturedRuntime: LocalVelaRuntime | undefined
+  let disposed = false
+  let disposeCalled = false
+  let logoutAborted = false
+  const logoutStarted = deferred()
+  const modelsCalls: Array<{ duringDispose: boolean }> = []
+  const order: string[] = []
+  let idleClient: ReturnType<typeof connect> | undefined
+  let rpcSocket: ReturnType<typeof connect> | undefined
+  let sentDuringServerClose = false
+  let sentAfterDispose = false
+
+  const larkSyncSpy = spyOn(
+    DaemonLarkHost.prototype,
+    'sync',
+  ).mockImplementation(function (this: DaemonLarkHost) {
+    capturedRuntime = (this as unknown as { runtime: LocalVelaRuntime }).runtime
+    larkEntered.resolve()
+    return larkGate.promise
+  })
+  const larkStopSpy = spyOn(
+    DaemonLarkHost.prototype,
+    'stop',
+  ).mockImplementation(async () => {
+    order.push('lark:stop')
+  })
+  const webhookSyncSpy = spyOn(
+    DaemonWebhooksHost.prototype,
+    'sync',
+  ).mockImplementation(async () => {
+    throw startupError
+  })
+  const webhookStopSpy = spyOn(
+    DaemonWebhooksHost.prototype,
+    'stop',
+  ).mockImplementation(async () => {
+    order.push('webhooks:stop')
+    throw new Error('webhooks stop failed')
+  })
+  const origServerClose = Server.prototype.close
+  const serverCloseSpy = spyOn(Server.prototype, 'close').mockImplementation(
+    function (this: InstanceType<typeof Server>, cb?: (err?: Error) => void) {
+      order.push('server:close')
+      if (!sentDuringServerClose && rpcSocket && !rpcSocket.destroyed) {
+        sentDuringServerClose = true
+        rpcSocket.write(
+          encodeWireLine({ type: 'req', id: 2, method: 'runtime.models' }),
+        )
+      }
+      return origServerClose.call(this, cb)
+    },
+  )
+  cleanupTasks.push(() => {
+    larkSyncSpy.mockRestore()
+    larkStopSpy.mockRestore()
+    webhookSyncSpy.mockRestore()
+    webhookStopSpy.mockRestore()
+    serverCloseSpy.mockRestore()
+  })
+
+  const startPromise = startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    registerSignalHandlers: false,
+  })
+  // Prevent unhandled rejection if an assertion throws before startPromise is awaited.
+  startPromise.catch(() => {})
+  cleanupTasks.push(() => {
+    larkGate.resolve()
+    idleClient?.destroy()
+    rpcSocket?.destroy()
+    return startPromise.then(
+      (h) => h.close('test-cleanup').catch(() => {}),
+      () => {},
+    )
+  })
+
+  await withTimeout(larkEntered.promise, 3000, 'lark sync entry')
+  expect(capturedRuntime).toBeDefined()
+  const runtime = capturedRuntime!
+  const db = updateControls.get(runtime)!.db
+  expect(db.open).toBe(true)
+
+  const origDispose = runtime.dispose.bind(runtime)
+  runtime.dispose = async () => {
+    disposeCalled = true
+    disposed = true
+    order.push('runtime:dispose')
+    disposeEntered.resolve()
+    await origDispose()
+    await withTimeout(rpcClosed.promise, 1000, 'rpc client close at dispose')
+    if (!sentAfterDispose && rpcSocket && !rpcSocket.destroyed) {
+      sentAfterDispose = true
+      rpcSocket.write(
+        encodeWireLine({ type: 'req', id: 3, method: 'runtime.models' }),
+      )
+    }
+  }
+  runtime.models = async () => {
+    modelsCalls.push({ duringDispose: disposed })
+    return []
+  }
+  runtime.logout = async (_provider, opts) =>
+    new Promise((_resolve, reject) => {
+      logoutStarted.resolve()
+      opts?.signal?.addEventListener(
+        'abort',
+        () => {
+          logoutAborted = true
+          reject(new DOMException('Aborted', 'AbortError'))
+        },
+        { once: true },
+      )
+    })
+
+  // Connect an idle client and pause it so it neither reads nor closes the socket.
+  idleClient = connect(paths.socketPath)
+  const idleClosed = deferred()
+  idleClient.on('error', () => {})
+  idleClient.once('close', () => idleClosed.resolve())
+  cleanupTasks.push(() => {
+    idleClient.destroy()
+  })
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      idleClient.once('connect', resolve)
+      idleClient.once('error', reject)
+    }),
+    2000,
+    'idle client connect',
+  )
+  idleClient.pause()
+
+  // Connect a second client to confirm the server is accepting and to send RPCs.
+  rpcSocket = connect(paths.socketPath)
+  const rpcClosed = deferred()
+  let rpcBuf = ''
+  const helloReply = deferred()
+  rpcSocket.on('error', () => {})
+  rpcSocket.once('close', () => rpcClosed.resolve())
+  rpcSocket.on('data', (chunk: Buffer) => {
+    rpcBuf += chunk.toString('utf8')
+    if (rpcBuf.includes('\n')) helloReply.resolve()
+  })
+  cleanupTasks.push(() => {
+    rpcSocket?.destroy()
+  })
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      rpcSocket!.once('connect', resolve)
+      rpcSocket!.once('error', reject)
+    }),
+    2000,
+    'rpc client connect',
+  )
+  rpcSocket.write(
+    encodeWireLine({ type: 'req', id: 1, method: 'daemon.hello' }),
+  )
+  await withTimeout(helloReply.promise, 2000, 'daemon.hello reply')
+  // Start an in-flight logout to verify failed-startup cleanup aborts per-client ops.
+  rpcSocket.write(
+    encodeWireLine({
+      type: 'req',
+      id: 4,
+      method: 'runtime.logout',
+      params: { provider: 'openai', logoutId: 1 },
+    }),
+  )
+  await withTimeout(logoutStarted.promise, 2000, 'in-flight logout start')
+
+  // Trigger startup failure while both sockets remain open (idleClient paused).
+  larkGate.resolve()
+  await withTimeout(disposeEntered.promise, 2000, 'runtime.dispose entry')
+
+  let caught: unknown
+  try {
+    await withTimeout(startPromise, 2000, 'startDaemonServer rejection')
+  } catch (error) {
+    caught = error
+  }
+  expect(caught).toBe(startupError)
+
+  // Resume the paused reader to observe the FIN/close delivered by server teardown.
+  idleClient.resume()
+  await withTimeout(idleClosed.promise, 2000, 'idle client close')
+  await withTimeout(rpcClosed.promise, 2000, 'rpc client close')
+
+  expect(idleClient.destroyed).toBe(true)
+  expect(idleClient.bytesRead).toBe(0)
+  expect(rpcSocket.destroyed).toBe(true)
+  expect(logoutAborted).toBe(true)
+  expect(sentDuringServerClose).toBe(true)
+  expect(sentAfterDispose).toBe(false)
+  expect(modelsCalls).toEqual([])
+  expect(disposeCalled).toBe(true)
+  expect(db.open).toBe(false)
+  expect(order.indexOf('server:close')).toBeGreaterThanOrEqual(0)
+  expect(order.indexOf('server:close')).toBeLessThan(
+    order.indexOf('runtime:dispose'),
+  )
+  expect(existsSync(paths.socketPath)).toBe(false)
+  expect(existsSync(paths.pidPath)).toBe(false)
+  expect(existsSync(ownerPath)).toBe(false)
+})
+
+test('failed startup bounds hung host stop, preserves single-writer ownership until dispose, and rethrows original error', async () => {
+  const { connect } = await import('node:net')
+  const agentDir = makeShortTempDir('vd-fail-hang-')
+  const paths = resolveDaemonPaths(agentDir)
+  const ownerPath = join(agentDir, 'daemon.owner')
+  const startupError = new Error('Simulated registration failure')
+
+  const larkEntered = deferred()
+  const larkGate = deferred()
+  const larkStopEntered = deferred()
+  const releaseHungStop = deferred()
+  const disposeDone = deferred()
+  let capturedRuntime: LocalVelaRuntime | undefined
+  let webhooksStopCalled = false
+  let client: ReturnType<typeof connect> | undefined
+
+  const larkSyncSpy = spyOn(
+    DaemonLarkHost.prototype,
+    'sync',
+  ).mockImplementation(async function (this: DaemonLarkHost) {
+    capturedRuntime = (this as unknown as { runtime: LocalVelaRuntime }).runtime
+    const origDispose = capturedRuntime.dispose.bind(capturedRuntime)
+    capturedRuntime.dispose = async () => {
+      try {
+        await origDispose()
+      } finally {
+        disposeDone.resolve()
+      }
+    }
+    larkEntered.resolve()
+    await larkGate.promise
+  })
+  const larkStopSpy = spyOn(
+    DaemonLarkHost.prototype,
+    'stop',
+  ).mockImplementation(() => {
+    larkStopEntered.resolve()
+    return releaseHungStop.promise
+  })
+  const webhookSyncSpy = spyOn(
+    DaemonWebhooksHost.prototype,
+    'sync',
+  ).mockImplementation(async () => {
+    throw startupError
+  })
+  const webhookStopSpy = spyOn(
+    DaemonWebhooksHost.prototype,
+    'stop',
+  ).mockImplementation(async () => {
+    webhooksStopCalled = true
+  })
+  const restoreSpies = () => {
+    larkSyncSpy.mockRestore()
+    larkStopSpy.mockRestore()
+    webhookSyncSpy.mockRestore()
+    webhookStopSpy.mockRestore()
+  }
+  const startPromise = startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    registerSignalHandlers: false,
+    shutdownDeadlineMs: 120,
+  })
+  startPromise.catch(() => {})
+  cleanupTasks.push(async () => {
+    restoreSpies()
+    larkGate.resolve()
+    releaseHungStop.resolve()
+    client?.destroy()
+    await startPromise.then(
+      (h) => h.close('test-cleanup').catch(() => {}),
+      () => {},
+    )
+    if (capturedRuntime) {
+      await withTimeout(disposeDone.promise, 3000, 'deferred runtime dispose')
+    }
+  })
+
+  await withTimeout(larkEntered.promise, 3000, 'hung-stop lark sync entry')
+  const db = updateControls.get(capturedRuntime!)!.db
+  expect(db.open).toBe(true)
+
+  client = connect(paths.socketPath)
+  const clientClosed = deferred()
+  client.on('error', () => {})
+  client.once('close', () => clientClosed.resolve())
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      client!.once('connect', resolve)
+      client!.once('error', reject)
+    }),
+    2000,
+    'hung-stop client connect',
+  )
+
+  larkGate.resolve()
+  let caught: unknown
+  try {
+    await withTimeout(startPromise, 2000, 'bounded failed startup rejection')
+  } catch (error) {
+    caught = error
+  }
+  await withTimeout(larkStopEntered.promise, 1000, 'lark stop entry')
+  await withTimeout(clientClosed.promise, 2000, 'hung-stop client close')
+
+  // (a) Original error rejects promptly at the deadline; sibling host stop ran.
+  expect(caught).toBe(startupError)
+  expect(webhooksStopCalled).toBe(true)
+  expect(client.destroyed).toBe(true)
+
+  // (b) Ownership stays held while runtime.dispose() is still blocked.
+  expect(db.open).toBe(true)
+  expect(existsSync(ownerPath)).toBe(true)
+  await expect(
+    startDaemonServer({
+      agentDir,
+      hostEnv: {},
+      enableLark: false,
+      enableWebhooks: false,
+      registerSignalHandlers: false,
+    }),
+  ).rejects.toBeInstanceOf(DaemonAlreadyRunningError)
+
+  // (c) Once the hung stop resolves, dispose + finalizeOwnership complete and a new start succeeds.
+  restoreSpies()
+  releaseHungStop.resolve()
+  await withTimeout(disposeDone.promise, 3000, 'deferred runtime dispose')
+  const deadline = Date.now() + 2000
+  while (
+    Date.now() < deadline &&
+    (existsSync(ownerPath) ||
+      existsSync(paths.pidPath) ||
+      existsSync(paths.socketPath))
+  ) {
+    await Bun.sleep(10)
+  }
+  expect(db.open).toBe(false)
+  expect(existsSync(paths.socketPath)).toBe(false)
+  expect(existsSync(paths.pidPath)).toBe(false)
+  expect(existsSync(ownerPath)).toBe(false)
+
+  const replacement = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    enableLark: false,
+    enableWebhooks: false,
+    registerSignalHandlers: false,
+  })
+  cleanupTasks.push(() => replacement.close('test-cleanup').catch(() => {}))
+  expect(existsSync(replacement.socketPath)).toBe(true)
+})
+
+test('close preserves update exemption from job reaping and shutdown deadline', async () => {
+  const { connect } = await import('node:net')
+  const agentDir = makeShortTempDir('vd-close-update-')
+  const paths = resolveDaemonPaths(agentDir)
+  const ownerPath = join(agentDir, 'daemon.owner')
+  const closedReasons: string[] = []
+
+  const handle = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    enableLark: false,
+    enableWebhooks: false,
+    registerSignalHandlers: false,
+    shutdownDeadlineMs: 40,
+    onClosed: (reason) => closedReasons.push(reason),
+  })
+  cleanupTasks.push(() => handle.close('test-cleanup').catch(() => {}))
+
+  const db = updateControls.get(handle.runtime)!.db
+  const sessionsListSpy = spyOn(handle.runtime.sessions, 'list')
+  const origDispose = handle.runtime.dispose.bind(handle.runtime)
+  handle.runtime.dispose = async () => {
+    await Bun.sleep(100)
+    await origDispose()
+  }
+
+  const client = connect(paths.socketPath)
+  const clientClosed = deferred()
+  client.on('error', () => {})
+  client.once('close', () => clientClosed.resolve())
+  cleanupTasks.push(() => {
+    client.destroy()
+  })
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      client.once('connect', resolve)
+      client.once('error', reject)
+    }),
+    2000,
+    'update test client connect',
+  )
+
+  await handle.close('update')
+  await withTimeout(clientClosed.promise, 2000, 'update test client close')
+  expect(sessionsListSpy).not.toHaveBeenCalled()
+  expect(closedReasons).toEqual(['update'])
+  expect(db.open).toBe(false)
+  expect(existsSync(paths.socketPath)).toBe(false)
+  expect(existsSync(paths.pidPath)).toBe(false)
+  expect(existsSync(ownerPath)).toBe(false)
+
+  // Non-update close still enforces shutdownDeadlineMs and omits onClosed on timeout.
+  const timeoutDir = makeShortTempDir('vd-close-timeout-')
+  const timeoutReasons: string[] = []
+  const slowDispose = deferred()
+  const slowHandle = await startDaemonServer({
+    agentDir: timeoutDir,
+    hostEnv: {},
+    enableLark: false,
+    enableWebhooks: false,
+    registerSignalHandlers: false,
+    shutdownDeadlineMs: 40,
+    onClosed: (reason) => timeoutReasons.push(reason),
+  })
+  const origSlowDispose = slowHandle.runtime.dispose.bind(slowHandle.runtime)
+  slowHandle.runtime.dispose = async () => {
+    await Bun.sleep(120)
+    try {
+      await origSlowDispose()
+    } finally {
+      slowDispose.resolve()
+    }
+  }
+  cleanupTasks.push(async () => {
+    await slowDispose.promise
+  })
+  await expect(slowHandle.close('dispose')).rejects.toThrow(
+    /Timed out waiting for Vela daemon shutdown after 40ms/,
+  )
+  expect(timeoutReasons).toEqual([])
 })
