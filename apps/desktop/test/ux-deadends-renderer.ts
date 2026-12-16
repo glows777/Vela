@@ -8,6 +8,7 @@ import type {
   Session,
   SettingsState,
 } from '../src/shared/bridge.ts'
+import { verifyExpandedSheetEscape } from './ux-deadends-sheet-escape.ts'
 
 export type UxDeadendScenario =
   | 'stop-draft-and-queued'
@@ -745,9 +746,13 @@ export async function verifyUxDeadends(
     projectId: 'proj-esc',
     task: 'Worker thread',
   })
+  const quickChat = makeSession('qc-esc', {
+    task: 'Quick rename',
+    updatedAt: '2026-12-16T01:00:00.000Z',
+  })
   const script = await installFixture(page, initialSettings, {
     projects: [project],
-    sessions: [hub, thread],
+    sessions: [hub, thread, quickChat],
     nextMenuChoice: 'rename',
   })
   try {
@@ -792,6 +797,8 @@ export async function verifyUxDeadends(
     ).toBe(0)
     await page.getByRole('button', { name: 'Close dialog' }).click()
     await page.getByRole('dialog').waitFor({ state: 'hidden' })
+
+    await verifyExpandedSheetEscape(page, sidebar, drawer)
 
     // Outside inputs, Escape still pops back to the thread list and then closes the drawer.
     await drawer.getByRole('button', { name: 'Back to threads' }).focus()
