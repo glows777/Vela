@@ -21,6 +21,7 @@ const item = z.looseObject({
   tool: z.string().optional(),
   summary: z.array(z.string()).optional(),
 })
+const COMMAND_OUTPUT_PREVIEW_MAX = 12_000
 const tools = new Set([
   'commandExecution',
   'fileChange',
@@ -121,12 +122,20 @@ export function items(
           if (!block.text && answer) delta('text_delta', answer, block.index)
         }
       } else if (tools.has(i.type)) {
+        const output =
+          i.result ?? i.error ?? i.aggregatedOutput ?? i.contentItems
         tool?.({
           id: i.id,
           name: block.name,
+          contentIndex: block.index,
           status: done ? (i.status ?? 'completed') : 'in_progress',
           input: i.arguments ?? i.command ?? i.changes ?? i.query,
-          output: i.result ?? i.error ?? i.aggregatedOutput ?? i.contentItems,
+          output:
+            done &&
+            i.type === 'commandExecution' &&
+            (output == null || output === '')
+              ? block.text || output
+              : output,
         })
       }
       return
@@ -135,8 +144,21 @@ export function items(
     const b = blocks.get(p.itemId)
     if (!b || b.done) return
     if (
+      method === 'item/commandExecution/outputDelta' &&
+      b.type === 'commandExecution'
+    ) {
+      const chunk = z.string().parse(p.delta)
+      if (!chunk) return
+      b.text = (b.text + chunk).slice(-COMMAND_OUTPUT_PREVIEW_MAX)
+      tool?.({
+        id: p.itemId,
+        name: b.name,
+        status: 'in_progress',
+        content: chunk,
+        outputPreview: b.text,
+      })
+    } else if (
       method === 'item/mcpToolCall/progress' ||
-      method === 'item/commandExecution/outputDelta' ||
       method === 'item/fileChange/outputDelta'
     ) {
       tool?.({

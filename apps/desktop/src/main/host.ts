@@ -71,9 +71,13 @@ import { createDesktopReveal } from './runtime-reveal.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
 import {
   evictSessionEventHistory,
+  fetchActiveToolFinishes,
   observeSessionHistoryEvent,
 } from './runtime-session-history.ts'
-import { isLarkChannelEnabled as isLarkEnabled } from './runtime-stream.ts'
+import {
+  isLarkChannelEnabled as isLarkEnabled,
+  isStreamStepCommit,
+} from './runtime-stream.ts'
 import {
   createSessionStreamDispatcher,
   type SessionStreamDispatcher,
@@ -223,6 +227,9 @@ export async function startHost(options?: {
           runId,
           () => rt.events.bufferedDeltas(record.id),
           publishTo,
+          record.driver === 'codex' && runId
+            ? () => fetchActiveToolFinishes(rt, record, runId)
+            : undefined,
         )
       }),
     )
@@ -342,18 +349,14 @@ export async function startHost(options?: {
                 retryTimersBySession,
                 persistedMeta,
                 isDisposed: () => disposed,
-                ...(event.type === 'message_committed'
-                  ? {
-                      // Use the ingress cursor so later steps keep their own deltas.
-                      commitDeltaSeq: dispatcher.commitBoundary(
-                        event.sessionId,
-                        event.seq,
-                      ),
-                    }
-                  : {}),
+                // Use the ingress cursor so later steps keep their own deltas.
+                commitDeltaSeq: dispatcher.commitBoundary(
+                  event.sessionId,
+                  event.seq,
+                ),
                 publish,
               })
-              if (event.type === 'message_committed') {
+              if (isStreamStepCommit(event)) {
                 // Only now is the commit on the page: hydration may discard snapshots it covers.
                 dispatcher.noteCommitDelivered(
                   event.sessionId,
@@ -380,7 +383,7 @@ export async function startHost(options?: {
           () => !disposed && conn.runtime() === rt,
           {
             onIngress: (event) => {
-              if (event.type === 'message_committed') {
+              if (isStreamStepCommit(event)) {
                 dispatcher.noteCommitIngress(
                   event.sessionId,
                   event.runId,

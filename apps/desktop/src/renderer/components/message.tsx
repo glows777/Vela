@@ -403,7 +403,11 @@ export const AssistantBody = memo(function AssistantBody({
         previousCall = block.id
         const tool = tools.get(block.id)
         if (!tool) continue
-        if (tool.status === 'running' && tool.name !== 'bash') {
+        if (
+          tool.status === 'running' &&
+          tool.name !== 'bash' &&
+          tool.name !== 'commandExecution'
+        ) {
           nodes.push(<RunningToolRow key={`call-${block.id}`} tool={tool} />)
         } else {
           nodes.push(<ToolCard key={`call-${block.id}`} tool={tool} />)

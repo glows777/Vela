@@ -139,7 +139,8 @@ export async function executeRuntimeClaimedTurn(params: {
       recoverPending: effectiveClaimed.recoverPending,
       allowWaitingHuman: effectiveClaimed.allowWaitingHuman,
       abortSignal: abortController.signal,
-      onDelta: (delta) => eventBus.emitDelta(delta),
+      onDelta: (delta) =>
+        eventBus.emitDelta(delta, effectiveClaimed.session.driver === 'codex'),
       onEvent: (payload) => {
         if (
           db.get(

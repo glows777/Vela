@@ -8,6 +8,7 @@ import { createReconnectableEventCatchUp } from '../src/main/runtime-events.ts'
 import { toDesktopMessage } from '../src/main/runtime-history.ts'
 import {
   formatToolOutputPreview,
+  isStreamStepCommit,
   mapStreamRuntimeEvent,
   parseToolOutputDelta,
 } from '../src/main/runtime-stream.ts'
@@ -914,6 +915,208 @@ test('a delta queued behind the commit is delivered once to the target and once 
     ),
   ).toEqual(['run_started', 'text_delta', 'replay_end'])
   dispatcher.dispose()
+})
+
+test.each(['running', 'completed', 'finishing'] as const)(
+  'Codex hydration replays one ordered call when the command is %s',
+  async (phase) => {
+    const sessionId = 'native'
+    const runId = 'run'
+    const scope = { sessionId, runId }
+    const durable = {
+      ...scope,
+      projectId: null,
+      timestamp: '2026-12-16T00:00:00Z',
+    }
+    const tool = { toolCallId: 'call', toolName: 'commandExecution' }
+    const progress = 'begin\n{"phase":1}\nprogress\n'
+    const finished = {
+      ...durable,
+      ...tool,
+      type: 'tool_finished' as const,
+      seq: phase === 'completed' ? 9 : 11,
+      isError: false,
+      result: `${progress}end\n`,
+    }
+    const frames: StreamDeltaEvent[] = [
+      {
+        ...scope,
+        runId: 'stale',
+        type: 'text_delta',
+        seq: 1,
+        contentIndex: 0,
+        delta: 'Old run',
+      },
+      {
+        ...scope,
+        type: 'text_delta',
+        seq: 2,
+        contentIndex: 0,
+        delta: 'First answer',
+      },
+      {
+        ...scope,
+        type: 'toolcall_end',
+        seq: 3,
+        contentIndex: 1,
+        toolCall: { ...tool, input: 'ls' },
+      },
+      {
+        ...scope,
+        type: 'tool_output_delta',
+        seq: 4,
+        ...tool,
+        delta: JSON.stringify({ content: [{ type: 'text', text: progress }] }),
+      },
+      {
+        ...scope,
+        type: 'text_delta',
+        seq: 5,
+        contentIndex: 2,
+        delta: 'Later answer',
+      },
+    ]
+    let state: ReturnType<typeof applyStreamEvent> = {
+      streams: {},
+      messages: {},
+      finishedRuns: {},
+    }
+    const lifecycle: string[] = []
+    const publish = (event: Event) => {
+      if (event.type !== 'stream') return
+      lifecycle.push(event.value.type)
+      state = applyStreamEvent({
+        ...state,
+        channel: event.channel,
+        event: event.value,
+      })
+    }
+    const dispatcher = createSessionStreamDispatcher({
+      isActive: () => true,
+      resolveChannel: async () => 'local',
+      isLarkAuthorized: async () => false,
+      publish,
+    })
+    const steer = {
+      ...durable,
+      seq: 10,
+      type: 'message_committed' as const,
+      messageId: 'steer',
+      message: { role: 'user' as const, content: 'Follow-up' },
+    }
+    try {
+      for (const frame of frames) dispatcher.enqueueDelta(frame)
+      await dispatcher.settle(sessionId)
+      lifecycle.length = 0
+      let firstRead = true
+      await dispatcher.hydrateSession(
+        sessionId,
+        runId,
+        async () => {
+          if (firstRead) {
+            firstRead = false
+            if (isStreamStepCommit(steer))
+              dispatcher.noteCommitIngress(sessionId, runId, steer.seq)
+            dispatcher.reserveDurable(sessionId, steer.seq)
+            void dispatcher.enqueueDurable(sessionId, steer.seq, async () => {
+              if (isStreamStepCommit(steer))
+                dispatcher.noteCommitDelivered(sessionId, runId, steer.seq)
+            })
+            if (phase === 'finishing') {
+              dispatcher.reserveDurable(sessionId, finished.seq)
+              void dispatcher.enqueueDurable(
+                sessionId,
+                finished.seq,
+                async () => {
+                  publish({
+                    type: 'stream',
+                    channel: 'local',
+                    value: mapStreamRuntimeEvent(finished)!,
+                  })
+                },
+              )
+            }
+          }
+          return phase === 'completed'
+            ? frames.filter((frame) => frame.type !== 'tool_output_delta')
+            : frames
+        },
+        { target: publish },
+        async () =>
+          phase === 'running'
+            ? new Map()
+            : new Map([[tool.toolCallId, finished]]),
+      )
+      await dispatcher.settle(sessionId)
+      expect(state.streams[sessionId]?.blocks).toMatchObject([
+        { type: 'text', text: 'First answer' },
+        { type: 'tool', id: 'call' },
+        { type: 'text', text: 'Later answer' },
+      ])
+      expect(state.streams[sessionId]?.tools).toMatchObject([
+        {
+          id: 'call',
+          status: phase === 'running' ? 'running' : 'done',
+          output: phase === 'running' ? progress : finished.result,
+        },
+      ])
+      expect(lifecycle.filter((type) => type === 'tool_finished')).toHaveLength(
+        phase === 'running' ? 0 : 1,
+      )
+    } finally {
+      dispatcher.dispose()
+    }
+  },
+)
+
+test('an assistant commit can retire a snapshot after a steer already claimed the hydration tail', async () => {
+  const sessionId = 'native'
+  const runId = 'run'
+  const events: Event[] = []
+  const dispatcher = createSessionStreamDispatcher({
+    isActive: () => true,
+    resolveChannel: async () => 'local',
+    isLarkAuthorized: async () => false,
+    publish: (event) => events.push(event),
+  })
+  const before: StreamDeltaEvent = {
+    type: 'text_delta',
+    sessionId,
+    runId,
+    seq: 1,
+    contentIndex: 0,
+    delta: 'Committed answer',
+  }
+  try {
+    dispatcher.enqueueDelta(before)
+    await dispatcher.settle(sessionId)
+    events.length = 0
+    let firstRead = true
+    await dispatcher.hydrateSession(sessionId, runId, async () => {
+      if (firstRead) {
+        firstRead = false
+        dispatcher.reserveDurable(sessionId, 10)
+        void dispatcher.enqueueDurable(sessionId, 10, async () => {})
+        dispatcher.noteCommitIngress(sessionId, runId, 11, 'assistant')
+        dispatcher.reserveDurable(sessionId, 11)
+        void dispatcher.enqueueDurable(sessionId, 11, async () => {
+          dispatcher.noteCommitDelivered(sessionId, runId, 11)
+        })
+        dispatcher.enqueueDelta({ ...before, seq: 2, delta: 'Next step' })
+      }
+      return [before]
+    })
+    await dispatcher.settle(sessionId)
+    expect(
+      events.flatMap((event) =>
+        event.type === 'stream' && event.value.type === 'text_delta'
+          ? [event.value.delta]
+          : [],
+      ),
+    ).toEqual(['Next step'])
+  } finally {
+    dispatcher.dispose()
+  }
 })
 
 test('hydration only discards snapshots covered by a delivered commit', async () => {
