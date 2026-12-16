@@ -129,7 +129,7 @@
   gap: var(--vela-space-2);
   padding: var(--vela-space-2) var(--vela-space-3) var(--vela-space-3);
   border-top: 0.5px solid var(--vela-hairline);
-  animation: vela-reveal-down 180ms var(--vela-ease-standard);
+  animation: global(vela-reveal-down) 180ms var(--vela-ease-standard);
 }
 
 .pre {

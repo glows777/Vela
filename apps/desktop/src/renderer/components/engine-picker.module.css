@@ -85,7 +85,7 @@
   box-shadow: var(--vela-popover-shadow);
   overflow: auto;
   overscroll-behavior: contain;
-  animation: vela-popover-in 150ms var(--vela-ease-standard);
+  animation: global(vela-popover-in) 150ms var(--vela-ease-standard);
 }
 /* Keep the controls fixed while the warnings and model list share the remaining height. */
 .popover:not(.quick):popover-open {

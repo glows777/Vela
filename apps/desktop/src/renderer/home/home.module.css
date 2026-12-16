@@ -266,7 +266,7 @@
 
 .dotRunning {
   background: var(--vela-live-dot);
-  animation: vela-live-pulse 2.2s ease-in-out infinite;
+  animation: global(vela-live-pulse) 2.2s ease-in-out infinite;
 }
 
 .dotIdle {
