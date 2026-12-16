@@ -122,7 +122,7 @@ export type StoredDesktopAttachments = {
     mimeType?: string
     inlineOnly?: boolean
   }>
-  steerImages: Array<{ data: string; mimeType: string }>
+  steerImages: Array<{ data: string; mimeType: string; blobId: string }>
   hasNonImageFiles: boolean
 }
 
@@ -169,6 +169,7 @@ export async function storeDesktopAttachments(
     })
     if (item.isImage && item.mimeType) {
       steerImages.push({
+        blobId: blob.id,
         data: item.bytes.toString('base64'),
         mimeType: item.mimeType,
       })

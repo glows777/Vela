@@ -1,16 +1,30 @@
+import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
+import { sanitizeBlobFilename } from '../runtime/blob-files.ts'
 import { enqueueInboxEvent } from '../runtime/inbox.ts'
 import type { BlobStore } from '../runtime/index.ts'
+import type {
+  SteeringAttachment,
+  SteeringInput,
+} from '../runtime/steer-input.ts'
 import type { ModelMessage } from './messages.ts'
 import type { DriverSharedState } from './runtime-dispose.ts'
 import { messageText } from './session/message-queue.ts'
 
-type SteeringImageAttachment = {
-  kind: 'image'
-  blobId: string
-  name: string
-  mimeType: string
-  inlineOnly: true
+// A step can consume its inbox item before the first write finishes. Reserve
+// the same IDs for the inbox, transcript and BlobStore before admitting it.
+function reserveImages(images: readonly { mimeType: string }[]) {
+  return images.map<SteeringAttachment>((img, i) => {
+    const mimeType = img.mimeType || 'image/png'
+    const ext = mimeType.split('/')[1] || 'png'
+    return {
+      kind: 'image',
+      blobId: randomUUID(),
+      name: sanitizeBlobFilename(`steer-image-${i + 1}.${ext}`),
+      mimeType,
+      inlineOnly: true,
+    }
+  })
 }
 
 async function storeSteeringImageAttachments(
@@ -18,25 +32,16 @@ async function storeSteeringImageAttachments(
   sessionId: string,
   projectId: string | null,
   images: readonly { data: string; mimeType: string }[],
-): Promise<SteeringImageAttachment[]> {
-  const attachments: SteeringImageAttachment[] = []
-  for (let i = 0; i < images.length; i++) {
-    const img = images[i]!
-    const mimeType = img.mimeType || 'image/png'
-    const ext = mimeType.split('/')[1] || 'png'
-    const blob = await blobs.storeInbound({
+  attachments = reserveImages(images),
+): Promise<SteeringAttachment[]> {
+  for (const [i, att] of attachments.entries()) {
+    await blobs.storeInbound({
+      id: att.blobId,
       sessionId,
       ...(projectId ? { projectId } : {}),
-      filename: `steer-image-${i + 1}.${ext}`,
-      mimeType,
-      bytes: Buffer.from(img.data, 'base64'),
-    })
-    attachments.push({
-      kind: 'image',
-      blobId: blob.id,
-      name: blob.filename,
-      mimeType,
-      inlineOnly: true,
+      filename: att.name,
+      mimeType: att.mimeType,
+      bytes: Buffer.from(images[i]!.data, 'base64'),
     })
   }
   return attachments
@@ -47,20 +52,21 @@ async function storeSteeringImageAttachments(
  * before pushing into `state.activeSteering`, keeping current-step timing while
  * ensuring acknowledged steers survive daemon crashes.
  */
-export function enqueueDurableSteer(params: {
-  state: DriverSharedState
-  db: VelaDatabase
-  blobs?: BlobStore
-  sessionId: string
-  text: string
-  images?: Array<{ data: string; mimeType: string }>
-}): boolean | Promise<boolean> {
-  const { state, db, blobs, sessionId, text, images } = params
+export function enqueueDurableSteer(
+  params: SteeringInput & { state: DriverSharedState },
+): boolean | Promise<boolean> {
+  const { state, sessionId, text, images, clientMessageId } = params
+  const {
+    db,
+    options: { blobs },
+  } = state
   const list = state.activeSteering.get(sessionId)
   if (!list) return false
   const activeRun = state.activeSteeringRun.get(sessionId)
   const msg = buildSteeringMessage(text, images)
-  const hasImages = Boolean(images && images.length > 0 && blobs)
+  const pending =
+    !params.attachments && images?.length ? reserveImages(images) : undefined
+  const attachments = params.attachments ?? pending
   const storedText =
     text.trim().length > 0
       ? text
@@ -71,6 +77,8 @@ export function enqueueDurableSteer(params: {
     type: 'user',
     text: storedText,
     steer: true,
+    ...(attachments && { attachments }),
+    ...(clientMessageId && { clientMessageId }),
     ...(activeRun ? { steerRunId: activeRun.runId } : {}),
   }
   const enqueued = enqueueInboxEvent(db, {
@@ -79,27 +87,27 @@ export function enqueueDurableSteer(params: {
     source: 'user',
     wake: false,
     passive: false,
-    payload: hasImages ? { ...basePayload, imagesPending: true } : basePayload,
+    payload: pending ? { ...basePayload, imagesPending: true } : basePayload,
   })
   state.activeSteeringInboxIds.set(msg, enqueued.event.id)
   list.push(msg)
-  if (!hasImages) return true
+  if (!pending) return true
 
   const attachPromise = (async (): Promise<boolean> => {
     if (state.disposed) return false
     try {
-      const attachments = await storeSteeringImageAttachments(
-        blobs!,
+      await storeSteeringImageAttachments(
+        blobs,
         sessionId,
         activeRun?.projectId ?? null,
         images!,
+        pending,
       )
       if (state.disposed) return false
       db.run(
         `UPDATE inbox_events
-         SET payload_json = ?
-         WHERE id = ? AND status = 'pending'`,
-        JSON.stringify({ ...basePayload, attachments }),
+         SET payload_json = json_remove(payload_json, '$.imagesPending')
+         WHERE id = ? AND status IN ('pending','done')`,
         enqueued.event.id,
       )
       return true
@@ -225,10 +233,12 @@ function appendUniqueId(
   return true
 }
 
-function attachSteeredMessageIdsInTx(
+function attachSteeredDetailsInTx(
   db: VelaDatabase,
+  sessionId: string,
   messageId: string,
   payloadJson: string,
+  message: ModelMessage,
 ): void {
   let payload: Record<string, unknown>
   try {
@@ -250,10 +260,30 @@ function attachSteeredMessageIdsInTx(
       : typeof payload.messageId === 'string' && payload.messageId
         ? payload.messageId
         : undefined
-  if (!clientMessageId && !externalMessageId) return
+  // Channel admission builds one image part per inline attachment, in order,
+  // and may have inferred the MIME from the bytes of an untyped file.
+  const parts = Array.isArray(message.content)
+    ? message.content.filter((part) => part.type === 'image')
+    : []
+  const attachments = payload.attachments
+  const originals =
+    parts.length &&
+    Array.isArray(attachments) &&
+    attachments.length === parts.length &&
+    attachments.every(
+      (att) => typeof att?.blobId === 'string' && typeof att.name === 'string',
+    )
+      ? parts.map(({ mimeType }, i) => ({
+          blobId: attachments[i].blobId,
+          name: sanitizeBlobFilename(attachments[i].name),
+          mimeType,
+        }))
+      : undefined
+  if (!clientMessageId && !externalMessageId && !originals) return
 
   const msgRow = db.get<{ details_json: string | null }>(
-    'SELECT details_json FROM vela_messages WHERE id = ?',
+    'SELECT details_json FROM vela_messages WHERE session_id = ? AND id = ?',
+    sessionId,
     messageId,
   )
   if (!msgRow) return
@@ -279,10 +309,12 @@ function attachSteeredMessageIdsInTx(
     'externalMessageIds',
     externalMessageId,
   )
-  if (changedClient || changedExternal) {
+  if (originals) details.attachments = originals
+  if (changedClient || changedExternal || originals) {
     db.run(
-      'UPDATE vela_messages SET details_json = ? WHERE id = ?',
+      'UPDATE vela_messages SET details_json = ? WHERE session_id = ? AND id = ?',
       JSON.stringify(details),
+      sessionId,
       messageId,
     )
   }
@@ -325,11 +357,18 @@ export function commitSteeredInboxInTx(params: {
     throw new Error(`Steering inbox event ${inboxEventId} is no longer pending`)
   }
   if (messageId) {
-    const row = db.get<{ payload_json: string }>(
-      'SELECT payload_json FROM inbox_events WHERE id = ?',
+    const row = db.get<{ session_id: string | null; payload_json: string }>(
+      'SELECT session_id, payload_json FROM inbox_events WHERE id = ?',
       inboxEventId,
     )
-    if (row) attachSteeredMessageIdsInTx(db, messageId, row.payload_json)
+    if (row?.session_id)
+      attachSteeredDetailsInTx(
+        db,
+        row.session_id,
+        messageId,
+        row.payload_json,
+        message,
+      )
   }
 }
 

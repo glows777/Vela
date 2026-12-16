@@ -570,8 +570,9 @@ export function createRuntime(
           ),
       },
       prompt: withRefresh((id, input) => worktreePrompt(id, input)),
-      steer: async (sessionId, text, images) => {
-        await engine.steerSession(sessionId, text, images)
+      steer: async (id, text, images, opts) => {
+        const token = opts?.clientMessageId
+        await engine.steerSession(id, text, images, false, token)
       },
       stop: (sessionId, reason, opts) =>
         engine.stopSession(sessionId, reason, opts),

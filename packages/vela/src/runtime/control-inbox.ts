@@ -82,6 +82,14 @@ export interface SubmitRuntimePromptInput {
   metadata?: Record<string, unknown>
 }
 
+export function validateClientMessageId(id: unknown) {
+  if (
+    id !== undefined &&
+    (typeof id !== 'string' || id.length < 1 || id.length > 200)
+  )
+    throw new Error('clientMessageId must be a string from 1 to 200 characters')
+}
+
 export function submitPromptInRuntime(params: {
   disposed: boolean
   db: VelaDatabase
@@ -92,17 +100,7 @@ export function submitPromptInRuntime(params: {
 }): { event: InboxEventRecord; inserted: boolean } {
   const { disposed, db, sessions, eventBus, scheduleSession, input } = params
   if (disposed) throw new Error('Runtime has been disposed')
-  if (input.clientMessageId !== undefined) {
-    if (
-      typeof input.clientMessageId !== 'string' ||
-      input.clientMessageId.length < 1 ||
-      input.clientMessageId.length > 200
-    ) {
-      throw new Error(
-        'clientMessageId must be a string from 1 to 200 characters',
-      )
-    }
-  }
+  validateClientMessageId(input.clientMessageId)
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
   const passive = input.passive === true

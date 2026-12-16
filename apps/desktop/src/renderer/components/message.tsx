@@ -17,6 +17,7 @@ import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
+import { UserImages } from './user-images.tsx'
 
 function CodeBlock({
   children,
@@ -122,7 +123,10 @@ export const MessageView = memo(function MessageView({
           <span className={styles.name}>{message.senderName ?? 'Someone'}</span>
           {time ? <time className={styles.time}>{time}</time> : null}
         </div>
-        <p className={styles.personBubble}>{message.text}</p>
+        <p className={styles.personBubble}>
+          <UserImages message={message} />
+          {message.text}
+        </p>
       </div>
     ) : (
       <div
@@ -131,7 +135,10 @@ export const MessageView = memo(function MessageView({
         data-reading-id={message.id}
         data-actions={actions ? true : undefined}
       >
-        <p className={styles.bubble}>{message.text}</p>
+        <p className={styles.bubble}>
+          <UserImages message={message} />
+          {message.text}
+        </p>
         {actions}
       </div>
     )
@@ -143,7 +150,10 @@ export const MessageView = memo(function MessageView({
         data-reading-id={message.id}
       >
         <div className={styles.appPost}>
-          <p className={styles.bubble}>{message.text}</p>
+          <p className={styles.bubble}>
+            <UserImages message={message} />
+            {message.text}
+          </p>
           <p className={styles.appCaption}>
             Posted as bot{time ? ` · ${time}` : ''}
           </p>

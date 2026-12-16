@@ -11,6 +11,7 @@ import { composerDraft } from './components/composer-drafts.ts'
 import { errorMessage } from './errors.ts'
 import { hasSessionDraft } from './session/branch-drafts.ts'
 import {
+  draftImages,
   type LocalSendOutcome,
   type Snapshot,
   submitLocalFlow,
@@ -195,6 +196,7 @@ export function createSubmitActions(deps: SubmitActionsDeps) {
         sessionId: targetSessionId,
         role: 'user',
         text: input.text,
+        ...draftImages(input.attachments),
         createdAt: new Date().toISOString(),
       }
       deps.publish({

@@ -1208,6 +1208,20 @@ test('PR #601 Codex P2-1 & P2-2: busy steer preserves image/file attachments and
   writeFileSync(inlineHold, 'go')
   await inlineRt.waitForIdle()
   expect(steeredInlinePrompt).toContain(pngBytes.toString('base64'))
+  const [inlineBlob] = await inlineRt.blobs.list(inlineSessId, 'inbound')
+  const inlineRows = await inlineRt.sessions.messages({
+    sessionId: inlineSessId,
+  })
+  expect(
+    inlineRows.messages.find(
+      (row) =>
+        row.role === 'user' && row.text.includes('look at this inline img'),
+    )?.details,
+  ).toMatchObject({
+    attachments: [
+      { blobId: inlineBlob!.id, name: 'clip.bin', mimeType: 'image/png' },
+    ],
+  })
 
   // P2-2: Removing `readUntagged: false` from lark chat config removes stale false on reload
   const daemonDir = join(dir, 'daemon-p2')

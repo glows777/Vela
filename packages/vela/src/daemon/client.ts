@@ -450,8 +450,31 @@ function createSocketRuntimeClient(
         rpc('sessions.export', { sessionId, format, outputPath, baseCwd }),
     },
     prompt: (sessionId, input) => rpc('runtime.prompt', { sessionId, input }),
-    steer: (sessionId, text, images) =>
-      rpc('runtime.steer', { sessionId, text, images }),
+    steer: async (sessionId, text, images, options) => {
+      if (
+        options?.clientMessageId === undefined &&
+        !images?.some((image) => image.blobId !== undefined)
+      )
+        return rpc<void>('runtime.steer', { sessionId, text, images })
+      try {
+        await rpc('runtime.steerWithReferences', {
+          sessionId,
+          text,
+          images,
+          options,
+        })
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message ===
+            'Unknown daemon RPC method: runtime.steerWithReferences'
+        )
+          throw Error(
+            'Message not sent. Update and restart the Vela background service, then send again.',
+          )
+        throw error
+      }
+    },
     stop: (sessionId, reason, options) =>
       rpc('runtime.stop', { sessionId, reason, options }),
     waitForIdle: (sessionId) =>

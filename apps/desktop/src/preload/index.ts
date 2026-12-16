@@ -82,6 +82,7 @@ const api: DesktopBridge = {
   searchMessages: (input) => ask({ method: 'searchMessages', input }),
   openMessage: (input) => ask({ method: 'openMessage', input }),
   messages: (input) => ask({ method: 'messages', input }),
+  readUserImage: (input) => ask({ method: 'readUserImage', input }),
   openLarkChat: (chatId) => ask({ method: 'openLarkChat', chatId }),
   openMessageLink: (url) => ask({ method: 'openMessageLink', url }),
   copyMessageCode: (text) => ask({ method: 'copyMessageCode', text }),

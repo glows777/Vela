@@ -458,13 +458,14 @@ export class BlobStore {
     branchTexts: readonly string[]
     resolveEnv: () => Promise<ExecutionEnv>
     signal?: AbortSignal
-  }): Promise<{ rewrites: [string, string][]; blobIds: string[] }> {
+  }) {
     assertSafePathSegment(options.parentSessionId, 'parentSessionId')
     assertSafePathSegment(options.targetSessionId, 'targetSessionId')
     const rewrites: [string, string][] = []
     const blobIds: string[] = []
+    const copies = new Map<string, string>()
     if (!options.branchTexts.some((t) => t.includes(', saved at '))) {
-      return { rewrites, blobIds }
+      return { rewrites, blobIds, copies }
     }
 
     const parentBlobs = this.listBySession(options.parentSessionId, 'inbound')
@@ -584,6 +585,8 @@ export class BlobStore {
             environment: env.id,
           })
           blobIds.push(clonedBlob.id)
+          if (clonedBlob.sha256 === sourceBlob.sha256)
+            copies.set(sourceBlob.id, clonedBlob.id)
           if (dest !== savedPath) {
             rewrites.push([savedPath, dest])
           }
@@ -628,12 +631,14 @@ export class BlobStore {
           throw error
         }
         blobIds.push(clonedBlob.id)
+        if (clonedBlob.sha256 === source.sha256)
+          copies.set(source.id, clonedBlob.id)
         if (dest !== savedPath) {
           rewrites.push([savedPath, dest])
         }
       }
     }
-    return { rewrites, blobIds }
+    return { rewrites, blobIds, copies }
   }
 
   private findMatchingBlob(

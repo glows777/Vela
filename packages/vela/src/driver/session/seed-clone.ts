@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   copyFileSync,
@@ -154,7 +154,7 @@ export async function prepareSeedBranch(
       ? [messageText(replayTurnMessage(e.message, e.details).content)]
       : [],
   )
-  const { rewrites, blobIds } = await targetBlobs.inheritForFork({
+  const { rewrites, blobIds, copies } = await targetBlobs.inheritForFork({
     parentSessionId: parentId,
     targetSessionId: targetId,
     branchTexts,
@@ -335,6 +335,59 @@ export async function prepareSeedBranch(
   }
 
   const cloned = structuredClone(branch)
+  // Inline originals have no saved-file marker. Only follow exact references
+  // from selected user entries, including images omitted by the model.
+  for (const entry of cloned) {
+    if (entry.type !== 'message' || entry.message.role !== 'user') continue
+    const attachments = entry.details?.attachments
+    if (!Array.isArray(attachments)) continue
+    for (const att of attachments) {
+      if (
+        typeof att?.blobId !== 'string' ||
+        typeof att.mimeType !== 'string' ||
+        !att.mimeType.startsWith('image/')
+      )
+        continue
+      const source = targetBlobs.get(att.blobId)
+      // Keep the named slot unavailable if its original cannot be verified.
+      delete att.blobId
+      if (
+        source?.sessionId !== parentId ||
+        source.direction !== 'inbound' ||
+        (source.messageId !== null && source.messageId !== entry.id) ||
+        (source.mimeType !== null &&
+          source.mimeType.toLowerCase() !== att.mimeType.toLowerCase())
+      )
+        continue
+      let id = copies.get(source.id)
+      if (!id) {
+        const bytes = await targetBlobs
+          .readOwnedBytes(source, parentId)
+          .catch((error) => {
+            if (error.code === 'ENOENT') return
+            throw error
+          })
+        if (
+          !bytes ||
+          bytes.length !== source.sizeBytes ||
+          createHash('sha256').update(bytes).digest('hex') !== source.sha256
+        )
+          continue
+        const copy = await targetBlobs.storeInbound({
+          sessionId: targetId,
+          projectId: source.projectId,
+          filename: source.filename,
+          mimeType: source.mimeType ?? undefined,
+          bytes,
+        })
+        params.onFailure?.(() => targetBlobs.deleteBlob(copy.id))
+        id = copy.id
+        blobIds.push(id)
+        copies.set(source.id, id)
+      }
+      att.blobId = id
+    }
+  }
   if (rewrites.length) rewriteEntryStrings(cloned, rewrites)
   return {
     entries: copyBranch(cloned),

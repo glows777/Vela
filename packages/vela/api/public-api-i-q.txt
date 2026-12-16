@@ -126,7 +126,7 @@
     registerChannel: (adapter: ChannelAdapter) => Promise<void>
     registerDriver: (driver: AgentDriver) => void
     reloadConfig: () => Promise<void>
-    steer: (sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => Promise<void>
+    steer: (sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; blobId?: string; }>, options?: { clientMessageId?: string; }) => Promise<void>
     stop: (sessionId: string, reason?: string, options?: { expectedRunId?: string; }) => Promise<boolean>
     unregisterChannel: (name: string) => Promise<void>
     waitForIdle: (sessionId?: string) => Promise<void>

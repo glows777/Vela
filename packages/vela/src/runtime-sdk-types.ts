@@ -388,10 +388,12 @@ export interface VelaRuntime {
     sessionId: string,
     input: RuntimePromptInput,
   ): Promise<{ eventId: string; inserted: boolean }>
+  /** Built-in sessions can reuse previously stored inbound images and correlate the consumed input. */
   steer(
     sessionId: string,
     text: string,
-    images?: Array<{ data: string; mimeType: string }>,
+    images?: Array<{ data: string; mimeType: string; blobId?: string }>,
+    options?: { clientMessageId?: string },
   ): Promise<void>
   stop(
     sessionId: string,

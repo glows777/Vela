@@ -115,7 +115,9 @@ describe('runtime-attachments', () => {
               path,
               preview: image ? data : undefined,
               stored: [expected],
-              steerImages: image ? [{ data, mimeType: 'image/png' }] : [],
+              steerImages: image
+                ? [{ data, mimeType: 'image/png', blobId: name }]
+                : [],
             })
           }
           if (sibling) await check(plain, blue)

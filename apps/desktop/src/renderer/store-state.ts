@@ -1,6 +1,7 @@
 import type {
   ComposerAttachment,
   Connection,
+  DesktopBridge,
   Event,
   Message,
   Project,
@@ -253,10 +254,7 @@ function reloadAfterChannelReset(
 }
 
 export async function readDesktopFrame(
-  api: Pick<
-    Window['vela'],
-    'channels' | 'projects' | 'sessions' | 'connection'
-  >,
+  api: Pick<DesktopBridge, 'channels' | 'projects' | 'sessions' | 'connection'>,
   formatError: (cause: unknown) => string,
 ) {
   const channels = await api.channels()
@@ -299,7 +297,7 @@ export function mergeSessionMessages(
     if (clientIds.length > 0) {
       for (const [id, existing] of merged) {
         if (
-          id !== message.id &&
+          id.startsWith('pending:') &&
           clientMessageIdsOf(existing).some((clientId) =>
             clientIds.includes(clientId),
           )
@@ -347,6 +345,7 @@ export function reconcileLocalMessages(
   const newIncomingUsers = incoming.filter(
     (m) =>
       m.role === 'user' &&
+      !m.images?.length &&
       clientMessageIdsOf(m).length === 0 &&
       !existingNonPendingIds.has(m.id),
   )
@@ -357,7 +356,7 @@ export function reconcileLocalMessages(
     if (clientMessageIdsOf(m).some((id) => incomingClientIds.has(id))) {
       continue
     }
-    if (m.role === 'user' && !usesNativeReceipts(driver)) {
+    if (m.role === 'user' && !m.images?.length && !usesNativeReceipts(driver)) {
       const trimmed = m.text.trim()
       const idx = newIncomingUsers.findIndex(
         (inc, i) =>
@@ -517,13 +516,31 @@ export function applyLocalEventState(params: {
 
 export type LocalSendOutcome = 'accepted' | 'rejected' | 'unknown'
 
+export function draftImages(attachments?: readonly ComposerAttachment[]) {
+  const images = attachments?.flatMap((file) =>
+    file.isImage && file.dataBase64
+      ? [
+          {
+            source: 'draft' as const,
+            name: file.name,
+            preview: `data:${file.mimeType};base64,${file.dataBase64}`,
+          },
+        ]
+      : [],
+  )
+  return images?.length ? { images } : {}
+}
+
 function formatOptimisticUserText(
   text: string,
   attachments?: readonly ComposerAttachment[],
 ): string {
   const trimmed = text.trim()
-  if (!attachments?.length) return trimmed
-  const names = attachments.map((att) => att.name).join(', ')
+  const names = attachments
+    ?.filter((file) => !file.isImage || !file.dataBase64)
+    .map((att) => att.name)
+    .join(', ')
+  if (!names) return trimmed
   return trimmed ? `${trimmed}\n[Attached: ${names}]` : `[Attached: ${names}]`
 }
 
@@ -540,7 +557,7 @@ export async function submitLocalFlow(params: {
   publish: (change: Partial<Snapshot>) => void
   mergeMessages: (sessionId: string, incoming: Message[]) => void
   onUnknown: (sessionId: string) => void
-  submit: Window['vela']['submit']
+  submit: DesktopBridge['submit']
   report: (notice: string) => void
   formatError: (cause: unknown) => string
 }): Promise<LocalSendOutcome> {
@@ -553,6 +570,7 @@ export async function submitLocalFlow(params: {
       sessionId,
       role: 'user',
       text: formatOptimisticUserText(text, attachments),
+      ...draftImages(attachments),
       createdAt: new Date().toISOString(),
       clientMessageId,
     },

@@ -376,6 +376,7 @@ export function publishDesktopRuntimeEvent(params: {
                 event.runId,
                 visiblePreview.text,
                 event.messageId,
+                !visiblePreview.images?.length,
               )
             : []
         if (persistedIds.length > 0) {

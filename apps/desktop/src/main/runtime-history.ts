@@ -18,6 +18,7 @@ import {
   foldToolResults,
   formatToolOutputPreview,
 } from './runtime-stream.ts'
+import { imageCommit, userMedia, withUserMessage } from './user-image-slots.ts'
 
 const BACKGROUND_NOTE_PREFIX_RE = /(?:^|\n\n)\[Background note\] /
 
@@ -122,6 +123,22 @@ export function needsCommitMetadata(
   )
 }
 
+/** A null result suppresses a commit that is no longer on the active branch. */
+export function localCommitMetadata(
+  rt: VelaRuntime,
+  event: Extract<RuntimeEvent, { type: 'message_committed' }>,
+) {
+  if (imageCommit(event))
+    return withUserMessage(
+      rt,
+      event.sessionId,
+      event.messageId,
+      async ({ details, clientMessageIds }) => ({ details, clientMessageIds }),
+    ).then((row) => row ?? null)
+  if (needsCommitMetadata(event))
+    return lookupPersistedMessageMeta(rt, event.sessionId, event.messageId)
+}
+
 function nativePartOf(
   details: unknown,
   runId: string | null,
@@ -187,20 +204,6 @@ function nativeTools(details: unknown, tools: MessageToolCall[]) {
   }
 }
 
-function attachmentLabel(details: unknown): string {
-  if (
-    !details ||
-    typeof details !== 'object' ||
-    !('attachments' in details) ||
-    !Array.isArray(details.attachments)
-  )
-    return ''
-  const names = details.attachments.flatMap((item) =>
-    typeof item?.name === 'string' ? [item.name] : [],
-  )
-  return names.length ? `[Attached: ${names.join(', ')}]` : ''
-}
-
 function assistantBlocks(content: unknown): ReplyBlock[] | undefined {
   if (!Array.isArray(content)) return
   const blocks: ReplyBlock[] = []
@@ -227,10 +230,11 @@ export function toDesktopMessage(
   if (msg.role === 'tool' || !msg.role) return undefined
   if (msg.role === 'system' && msg.display !== true) return undefined
   if (msg.kind === 'custom_message' && msg.display !== true) return undefined
+  const { slots, files } = userMedia(msg)
   const text =
     msg.role === 'user'
       ? visibleUserMessageText(msg.text, msg.details) ||
-        attachmentLabel(msg.details)
+        (files.length ? `[Attached: ${files.join(', ')}]` : '')
       : msg.text
   const thinking =
     msg.role === 'assistant' ? extractThinkingText(msg.content) : undefined
@@ -265,6 +269,7 @@ export function toDesktopMessage(
     role: msg.role,
     text,
     createdAt: msg.createdAt,
+    ...(slots.length ? { images: slots.map((slot) => slot.image) } : {}),
     ...(msg.senderName ? { senderName: msg.senderName } : {}),
     ...(primaryClientId ? { clientMessageId: primaryClientId } : {}),
     ...(persistedIds?.length ? { clientMessageIds: persistedIds } : {}),
@@ -364,6 +369,7 @@ export class DesktopClientIdTracker {
     runId: string | null,
     text: string,
     messageId: string,
+    matchSteerText = true,
   ): string[] {
     let ids: string[] = []
     if (runId) {
@@ -374,7 +380,7 @@ export class DesktopClientIdTracker {
         ids = batched
       }
     }
-    if (ids.length === 0) {
+    if (matchSteerText && ids.length === 0) {
       const queue = this.bySteerText.get(sessionId)
       const idx = queue?.findIndex((q) => q.text === text) ?? -1
       if (queue && idx >= 0) {
@@ -545,7 +551,9 @@ export async function fetchDesktopMessages(
         const persistedIds = row.clientMessageIds?.filter(
           (id): id is string => typeof id === 'string' && id.length > 0,
         )
+        const { slots } = userMedia(row)
         larkMsgs.push({
+          ...(slots.length ? { images: slots.map((slot) => slot.image) } : {}),
           id: row.id,
           sessionId: row.sessionId,
           role: 'assistant' as const,

@@ -108,7 +108,7 @@ Key `VelaRuntime` namespaces and methods:
 | Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
 | Sessions | `sessions.{list,listSummaries,activity,searchMessages,get,create,setArchived,rename,delete,reset,status,messages,configure,setDriver,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
-| Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
+| Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?, options?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
@@ -237,7 +237,7 @@ Pass a hit to `runtime.sessions.messages({ sessionId: hit.sessionId, aroundMessa
 
 Read a session's messages with `await runtime.sessions.messages({ sessionId, limit: 20 })`. Pass the returned `nextCursor` as `cursor` to fetch the next page.
 
-Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)` or a channel host submission. They are persisted with the message, deduplicated in input order, and survive reconnect and restart, so a client can reconcile an optimistic send strictly by ID. Batched inputs merged into one turn keep every token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`). The receipt's optional `messageId` names the persisted assistant message the delivery belongs to; it is filled at write time and on connected channel history rows, so a client can link an external row to its internal message without comparing text. Receipts written before the field existed parse unchanged without it.
+Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)`, built-in `runtime.steer(..., { clientMessageId })` or a channel host submission. Batched inputs keep all distinct tokens in input order. They survive reconnect and restart. Use a fresh token per send to match a pending row. Identify committed rows by message ID because different messages can share a token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`). The receipt's optional `messageId` names the persisted assistant message the delivery belongs to; it is filled at write time and on connected channel history rows, so a client can link an external row to its internal message without comparing text. Receipts written before the field existed parse unchanged without it.
 
 ### Session tree
 
@@ -267,6 +267,16 @@ When `run_finished` has `status: 'failed'`, `errorKind` carries a closed classif
 ## Image input
 
 Store inbound images via `runtime.blobs.storeInbound(...)` and attach them on `runtime.prompt(sessionId, { text, attachments: [{ blobId, name, mimeType, inlineOnly: true }] })` (or pass base64 `{ data, mimeType }` images to `runtime.steer(...)`).
+
+For a built-in Vela session, you can reuse an inbound image you already stored. Supply a `blobId` for every image in the call or omit it for all of them. The runtime checks each reference before queuing any input. The blob must belong to the session, be unbound to a message, and match the MIME type and SHA-256 of the bytes decoded from canonical base64. Vela keeps the stored filenames and input order, including when the active run ends before the input arrives.
+
+```ts
+await runtime.steer(sessionId, caption, [{ data, mimeType, blobId: blob.id }], {
+  clientMessageId: 'desk-42',
+})
+```
+
+The optional `clientMessageId` follows the same 1–200 character rule as `prompt`. It correlates the inbox input with the saved message and does not deduplicate retries. The return type remains `Promise<void>`. Older daemons reject requests using either new field. Update and restart the service before resending a rejected request. If the connection broke during delivery, check history before retrying. Hosted external drivers use `prompt` with `steerRunId` and attachments for this workflow.
 
 Vela detects PNG, JPEG, GIF, WebP, and BMP by bytes, applies EXIF orientation, and uses Photon WASM to resize images to a longest side of 2000 px and at most 4.5 MiB base64 (preserving alpha as PNG, encoding opaque images as JPEG quality 80). Normalized images persist in SQLite (`vela.db`) and degrade cleanly to `(image omitted: model does not support images)` on text-only models. See [05-images.ts](../examples/sdk/05-images.ts) and [06-tool-images.ts](../examples/sdk/06-tool-images.ts).
 

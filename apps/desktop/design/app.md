@@ -98,6 +98,7 @@ A new one-off routine starts about an hour ahead in the target project's time zo
 
 ### Toolbar and conversation
 
+- Show sent images in order above the caption, including messages with no text. Reuse the preview while sending. Load saved images as they come into view, with space reserved during loading. Label older normalized copies **Retained version**. If an original is missing or unreadable, show **Original image unavailable** and **Retry**.
 - Show the first available reply text immediately and publish subsequent updates per frame. Keep reasoning, tool calls and text in source order. Live and committed replies share the same Markdown layout.
 - Follow the newest content until the reader scrolls up. Keep the visible Markdown block at its offset through earlier text updates, tool collapse, image sizing, history loads and completion. Returning to the bottom or confirming a send resumes following. Scrolling up after confirmation keeps the reader in place even when attachments finish later.
 

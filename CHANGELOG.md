@@ -4,6 +4,10 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+### Added
+
+- Built-in Vela sessions can reuse stored inbound images with `runtime.steer` and correlate the saved message with a `clientMessageId`. Existing byte-only calls still work. See [Image input](docs/sdk.md#image-input). [#896](https://github.com/glows777/Vela/issues/896)
+
 ### Changed
 
 - Claude Code and Codex now request full host access on the next open of new or existing sessions without a saved mode. Shared channels, workers, forks and clones are included. To use the CLI’s native policy, save `default` with `sessions.setMode` before sending input. [#895](https://github.com/glows777/Vela/issues/895)

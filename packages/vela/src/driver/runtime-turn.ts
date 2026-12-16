@@ -1,4 +1,5 @@
 import type { VelaDatabase } from '../db/index.ts'
+import { sanitizeBlobFilename } from '../runtime/blob-files.ts'
 import type { DriverInboxItem, DriverTurnRequest } from '../runtime/driver.ts'
 import type { BlobStore } from '../runtime/index.ts'
 import type { MemoryStore } from '../runtime/memory/index.ts'
@@ -586,6 +587,7 @@ export async function prepareRuntimeTurnMessages(options: {
   const lines: string[] = []
   const humanLines: string[] = []
   const imageParts: ImageContent[] = []
+  const originals: { blobId: string; name: string; mimeType: string }[] = []
   const clientMessageIds: string[] = []
   const externalMessageIds: string[] = []
   for (const item of usableInputs) {
@@ -637,6 +639,11 @@ export async function prepareRuntimeTurnMessages(options: {
           )
           imageMime ??= inferImageMimeFromBytes(bytes)
           if (imageMime) {
+            originals.push({
+              blobId: att.blobId,
+              name: sanitizeBlobFilename(att.name),
+              mimeType: imageMime,
+            })
             imageParts.push({
               type: 'image',
               data: Buffer.from(bytes).toString('base64'),
@@ -719,6 +726,7 @@ export async function prepareRuntimeTurnMessages(options: {
         ...(worktree ? { managedWorktreeModelText: combinedText } : {}),
         ...(dreamHumanText ? { dreamHumanText } : {}),
         inboxEventIds: usableInputs.map((i) => i.id),
+        ...(originals.length ? { attachments: originals } : {}),
         ...(clientMessageIds.length > 0 ? { clientMessageIds } : {}),
         ...(externalMessageIds.length > 0 ? { externalMessageIds } : {}),
       },

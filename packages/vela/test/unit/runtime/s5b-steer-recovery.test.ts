@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { waitForImageTurn } from '../../../../../test/support/image-turn.ts'
 import { openDatabase } from '../../../src/db/sqlite.ts'
 import { BlobStore } from '../../../src/runtime/blobs.ts'
 import type { ChannelAdapter } from '../../../src/runtime/channels.ts'
@@ -371,6 +372,141 @@ test('P1: concurrent steer arriving while Stop drains an image write stays pause
     await runtime.dispose()
   }
 })
+
+test('image-only steers retain their own originals across a late blob write and restart', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'vela-steer-originals-'))
+  dirs.push(agentDir)
+  const sessionId = 'originals'
+  const mimeType = 'image/png'
+  const red =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+  const blue =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'
+  const release = Promise.withResolvers<void>()
+  const consumed = Promise.withResolvers<void>()
+  const ids: string[] = []
+  BlobStore.prototype.storeInbound = async function (input) {
+    const index = ids.length
+    ids.push('')
+    if (index === 1) await release.promise
+    const blob = await origStoreInbound.call(this, input)
+    ids[index] = blob.id
+    return blob
+  }
+  const inner = createFauxModel({
+    responses: [fauxToolCall('ls', {}), fauxText('Done')],
+  })
+  let first: Promise<void> | undefined
+  const model: typeof inner = {
+    ...inner,
+    async doStream(opts) {
+      if (!first) {
+        first = runtime.steer(sessionId, '', [{ data: red, mimeType }])
+        await runtime.steer(sessionId, '', [{ data: blue, mimeType }])
+      } else consumed.resolve()
+      return inner.doStream(opts)
+    },
+  }
+  const start = () =>
+    createRuntime({
+      agentDir,
+      defaultModel: 'faux/test',
+      providers: {
+        faux: {
+          models: [{ id: 'test', input: ['text', 'image'] }],
+          createModel: () => model,
+        },
+      },
+    })
+  let runtime = start()
+  await runtime.ready()
+  const users = async () =>
+    (await runtime.sessions.messages({ sessionId })).messages.filter(
+      (row) => row.role === 'user',
+    )
+  try {
+    await runtime.sessions.create({
+      id: sessionId,
+      location: { environment: 'local', cwd: agentDir },
+    })
+    const original = readFileSync(
+      new URL('../../../../../test/fixtures/images/wide.png', import.meta.url),
+    )
+    const mixed = await runtime.blobs.storeInbound({
+      sessionId,
+      filename: 'wide.png',
+      mimeType,
+      bytes: original,
+    })
+    await runtime.prompt(sessionId, {
+      text: 'mixed',
+      attachments: [
+        { blobId: mixed.id, name: mixed.filename, mimeType, inlineOnly: true },
+      ],
+    })
+    await waitForImageTurn(consumed.promise, 'both image steers to be consumed')
+    const live = await users()
+    expect(live.map((row) => row.text)).toEqual(['mixed', '', ''])
+    expect(ids[1]).toBe('')
+    expect(ids[2]).toBeTruthy()
+    release.resolve()
+    await first
+    await runtime.waitForIdle(sessionId)
+    expect(inner.calls).toHaveLength(2)
+    const committed = await users()
+    const receipts = (await runtime.events.list({ sessionId })).flatMap((e) =>
+      e.type === 'message_committed' && e.message.role === 'user' ? [e] : [],
+    )
+    expect(receipts.map((e) => e.messageId)).toEqual(live.map((row) => row.id))
+    expect(receipts.map((e) => e.details)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ])
+    await runtime.dispose()
+    runtime = start()
+    await runtime.ready()
+    const reopened = await users()
+    expect(reopened).toEqual(committed)
+    expect(reopened.map((row) => row.id)).toEqual(live.map((row) => row.id))
+    const refs = reopened.map((row) =>
+      (
+        row.details as { attachments?: { blobId: string }[] } | undefined
+      )?.attachments?.map((a) => a.blobId),
+    )
+    expect(refs).toEqual(ids.map((id) => [id]))
+    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+    try {
+      const steers = db.all<{ status: string; payload_json: string }>(
+        `SELECT status, payload_json FROM inbox_events
+         WHERE session_id = ? AND json_extract(payload_json, '$.steer') = 1`,
+        sessionId,
+      )
+      expect(steers).toHaveLength(2)
+      for (const steer of steers) {
+        expect(steer.status).toBe('done')
+        expect(JSON.parse(steer.payload_json).imagesPending).toBeUndefined()
+      }
+    } finally {
+      db.close()
+    }
+    expect(live.map((row) => row.details)).toEqual(
+      reopened.map((row) => row.details),
+    )
+    expect(JSON.stringify(reopened[0]!.content)).not.toContain(
+      original.toString('base64'),
+    )
+    const bytes = await Promise.all(
+      ids.map(async (id) =>
+        Buffer.from(await runtime.blobs.read(id)).toString('base64'),
+      ),
+    )
+    expect(bytes).toEqual([original.toString('base64'), red, blue])
+  } finally {
+    release.resolve()
+    await runtime.dispose()
+  }
+}, 15000)
 
 test('P1: blob write failure after step already consumed the image steer does not reject steer()', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'vela-s5b-late-blob-fail-'))
