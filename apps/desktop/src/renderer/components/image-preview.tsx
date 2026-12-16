@@ -170,6 +170,7 @@ export function ImagePreview({
   name,
   load,
   previewLoad = load,
+  onRetry,
   width,
   height,
   retained,
@@ -180,6 +181,7 @@ export function ImagePreview({
   name: string
   load?: LoadImage
   previewLoad?: LoadImage
+  onRetry?: () => void
   width?: number
   height?: number
   retained?: boolean
@@ -235,7 +237,10 @@ export function ImagePreview({
         <span role="status">
           {missing}{' '}
           {load && (
-            <button type="button" onClick={() => setPreview(undefined)}>
+            <button
+              type="button"
+              onClick={onRetry ?? (() => setPreview(undefined))}
+            >
               Retry
             </button>
           )}
@@ -278,25 +283,33 @@ export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   if (!url) return alt ? <span>{alt}</span> : null
   const href = url.href
   const name = alt || 'External image'
+  const requestImage = () => {
+    setLoaded(undefined)
+    setPending(true)
+    setFailed(false)
+    void vela
+      .loadExternalImage(href)
+      .then(
+        (data) => setLoaded({ url: href, data }),
+        () => setFailed(true),
+      )
+      .finally(() => setPending(false))
+  }
   if (loaded?.url === href)
-    return <ImagePreview name={name} load={async () => loaded.data} />
+    return (
+      <ImagePreview
+        name={name}
+        load={async () => loaded.data}
+        onRetry={requestImage}
+      />
+    )
   return (
     <span className={styles.external}>
       <button
         type="button"
         disabled={pending}
         aria-label={`Load image from ${url.host}`}
-        onClick={() => {
-          setPending(true)
-          setFailed(false)
-          void vela
-            .loadExternalImage(href)
-            .then(
-              (data) => setLoaded({ url: href, data }),
-              () => setFailed(true),
-            )
-            .finally(() => setPending(false))
-        }}
+        onClick={requestImage}
       >
         {pending ? 'Loading image…' : `Load image from ${url.host}`}
       </button>

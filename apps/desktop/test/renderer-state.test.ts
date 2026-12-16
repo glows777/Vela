@@ -820,10 +820,10 @@ declare global {
   }
 }
 
-async function installPreviewFixture(failFirstLoad = false) {
+async function installPreviewFixture(failThenTruncate = false) {
   const { redPNG } = await import('./image-draft-renderer.ts')
   return page.addInitScript(
-    ({ settings, png, failFirstLoad }) => {
+    ({ settings, png, failThenTruncate }) => {
       const listeners = new Set<(event: Event) => void>()
       const requests: string[] = []
       const links: string[] = []
@@ -850,8 +850,10 @@ async function installPreviewFixture(failFirstLoad = false) {
         messages: async () => ({ messages: [] }),
         loadExternalImage: async (url) => {
           requests.push(url)
-          if (failFirstLoad && requests.length === 1)
+          if (failThenTruncate && requests.length === 1)
             throw Error('Fixture image was unavailable')
+          if (failThenTruncate && requests.length === 2)
+            return `data:image/png;base64,${png.slice(0, 12)}`
           return `data:image/png;base64,${png}`
         },
         readOutputImage: async () => `data:image/png;base64,${png}`,
@@ -872,7 +874,7 @@ async function installPreviewFixture(failFirstLoad = false) {
         },
       }
     },
-    { settings: initialSettings, png: redPNG, failFirstLoad },
+    { settings: initialSettings, png: redPNG, failThenTruncate },
   )
 }
 
@@ -972,10 +974,19 @@ test('linked Markdown preview actions stay separate from message links', async (
       `[![Screenshot](${picture})](${report})\n\n[*Read the report* ![Detail](${picture})](${report})`,
       true,
     )
+    const requests = () => page.evaluate(() => window.externalPreview.requests)
+    await load.first().waitFor()
+    expect(await requests()).toEqual([])
     await load.first().click()
     await page.getByText('Image could not be loaded').waitFor()
     await countLinks()
     await load.first().click()
+    const retry = page.getByRole('button', { name: 'Retry', exact: true })
+    await retry.waitFor()
+    expect(await requests()).toEqual([picture, picture])
+    await retry.click()
+    await preview.or(retry).first().waitFor()
+    expect(await requests()).toEqual([picture, picture, picture])
     await preview.waitFor()
     await countLinks()
     await preview.click()
@@ -988,10 +999,7 @@ test('linked Markdown preview actions stay separate from message links', async (
     await page.getByText('Read the report', { exact: true }).click()
     expect(linkCounts).toEqual([0, 0, 0, 0])
     expect(await readLinks()).toEqual([report])
-    expect(await page.evaluate(() => window.externalPreview.requests)).toEqual([
-      picture,
-      picture,
-    ])
+    expect(await requests()).toEqual([picture, picture, picture])
   } finally {
     await script.dispose()
   }
