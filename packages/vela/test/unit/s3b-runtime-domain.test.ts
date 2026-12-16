@@ -13,13 +13,22 @@ import { projectDataDir } from '../../src/driver/config/paths.ts'
 import { createVelaAgentDriver } from '../../src/driver/runtime-adapter.ts'
 import { exportSavedSession } from '../../src/driver/session/export.ts'
 import { ProjectStore, SessionStoreControl } from '../../src/runtime/domain.ts'
-import { enqueueInboxEvent } from '../../src/runtime/inbox.ts'
+import {
+  enqueueInboxEvent,
+  listDeferredWakeSessionIds,
+  listSessionsWithPendingWake,
+} from '../../src/runtime/inbox.ts'
 import {
   type ChannelAdapter,
   type ChannelAdapterContext,
   type ChannelOutboundMessage,
   VelaRuntimeEngine,
 } from '../../src/runtime/index.ts'
+import {
+  canWakeSessionInDb,
+  claimNextTurnInDb,
+  recoverRuntimeState,
+} from '../../src/runtime/worker.ts'
 import { createRuntime } from '../../src/runtime-sdk.ts'
 import {
   createFauxModel,
@@ -516,6 +525,252 @@ test('failed hub creation rolls back promotion, and an archived legacy hub retai
     })
     expect(projects.ensureHub(cli.id)?.hubSessionId).toBe(replacement)
   } finally {
+    db.close()
+  }
+})
+
+test('archived standalone sessions stay asleep on leftover pending wakes, drop pending rows on archive, and still reopen on fresh input', async () => {
+  const db = openDatabase({ path: ':memory:' })
+  const runtime = new VelaRuntimeEngine({
+    db,
+    agentDir: tempRoot('vela-archive-wake-'),
+  })
+  const now = new Date().toISOString()
+  const seedWaitingHuman = (sessionId: string, runId: string) => {
+    db.run(
+      `INSERT INTO runs (id, session_id, driver, trigger, status, started_at, updated_at)
+       VALUES (?, ?, 'vela', 'user', 'waiting_human', ?, ?)`,
+      runId,
+      sessionId,
+      now,
+      now,
+    )
+    db.run(
+      `UPDATE sessions SET state = 'waiting_human', waiting_reason = 'approval' WHERE id = ?`,
+      sessionId,
+    )
+    return runtime.requestApproval({
+      sessionId,
+      runId,
+      toolName: 'wait_for_input',
+      summary: 'Proceed?',
+      input: { question: 'Proceed?' },
+    })
+  }
+  const runRecovery = () =>
+    recoverRuntimeState({
+      db,
+      backgroundJobs: runtime.backgroundJobs,
+      outbox: runtime.outbox,
+      timers: runtime.timers,
+      activeOwners: new Set(),
+      nowMs: Date.now(),
+    })
+  const claim = (sessionId: string) =>
+    claimNextTurnInDb({
+      db,
+      sessions: runtime.sessions,
+      eventBus: runtime.eventBus,
+      activeOwners: new Set(),
+      sessionId,
+    })
+  try {
+    // 1. Archive boundary: setArchived(id, true) drops pre-existing pending rows for standalone sessions
+    // while keeping dedupe records, so cancelling wait_for_input or later unarchiving never replays them.
+    const archivedViaApi = runtime.sessions.create({ kind: 'chat' })
+    const apiApproval = seedWaitingHuman(archivedViaApi.id, 'run-wait-api')
+    const { event: preArchive } = enqueueInboxEvent(db, {
+      sessionId: archivedViaApi.id,
+      source: 'webhook',
+      dedupeKey: 'wh-pre-archive',
+      wake: true,
+      passive: false,
+      payload: { type: 'webhook', summary: 'stale' },
+    })
+    runtime.sessions.setArchived(archivedViaApi.id, true)
+    const droppedRow = db.get<{ status: string; processed_at: string | null }>(
+      'SELECT status, processed_at FROM inbox_events WHERE id = ?',
+      preArchive.id,
+    )
+    expect(droppedRow?.status).toBe('dropped')
+    expect(droppedRow?.processed_at).not.toBeNull()
+    expect(
+      enqueueInboxEvent(db, {
+        sessionId: archivedViaApi.id,
+        source: 'webhook',
+        dedupeKey: 'wh-pre-archive',
+        wake: true,
+        passive: false,
+        payload: { type: 'webhook', summary: 'stale duplicate' },
+      }).inserted,
+    ).toBe(false)
+    expect(runtime.sessions.get(archivedViaApi.id)?.archived).toBe(true)
+
+    const apiCancel = runtime.resolveApproval({
+      approvalId: apiApproval.id,
+      decision: 'cancelled',
+    })
+    expect(apiCancel.shouldWake).toBe(false)
+    expect(runtime.sessions.get(archivedViaApi.id)).toMatchObject({
+      archived: true,
+      state: 'idle',
+    })
+    expect(runRecovery().sessionsToWake.has(archivedViaApi.id)).toBe(false)
+    expect(listSessionsWithPendingWake(db)).not.toContain(archivedViaApi.id)
+    expect(listDeferredWakeSessionIds(db)).not.toContain(archivedViaApi.id)
+    expect(canWakeSessionInDb(db, runtime.sessions, archivedViaApi.id)).toBe(
+      false,
+    )
+    expect(claim(archivedViaApi.id)).toBeUndefined()
+
+    // Manual unarchive must not replay the dropped pre-archive webhook.
+    runtime.sessions.setArchived(archivedViaApi.id, false)
+    expect(listSessionsWithPendingWake(db)).not.toContain(archivedViaApi.id)
+    expect(canWakeSessionInDb(db, runtime.sessions, archivedViaApi.id)).toBe(
+      false,
+    )
+    expect(claim(archivedViaApi.id)).toBeUndefined()
+
+    // Fresh non-passive wake on an archived standalone non-hub session still reopens and claims only the new event.
+    runtime.sessions.setArchived(archivedViaApi.id, true)
+    const { event: fresh } = enqueueInboxEvent(db, {
+      sessionId: archivedViaApi.id,
+      source: 'user',
+      dedupeKey: 'fresh-after-archive',
+      wake: true,
+      passive: false,
+      payload: { type: 'user', text: 'hello again' },
+    })
+    expect(runtime.sessions.get(archivedViaApi.id)?.archived).toBe(false)
+    expect(listSessionsWithPendingWake(db)).toContain(archivedViaApi.id)
+    expect(listDeferredWakeSessionIds(db)).toContain(archivedViaApi.id)
+    expect(canWakeSessionInDb(db, runtime.sessions, archivedViaApi.id)).toBe(
+      true,
+    )
+    const claimed = claim(archivedViaApi.id)
+    expect(claimed?.inputs.map((item) => item.id)).toEqual([fresh.id])
+
+    // 2. Worktree-backed archived sessions retain pending rows across setArchived(true) and stay wake-eligible
+    // (but unclaimed until restored) so ensureWorktreeWake can restore them before claiming.
+    const wtSession = runtime.sessions.create({ kind: 'work' })
+    db.run(
+      `INSERT INTO worktrees (id, repo_root, environment, path, branch, base_ref, status, created_at, updated_at)
+       VALUES ('wt-1', '/repo', 'local', '/repo-wt', 'vela/wt-1', 'main', 'active', ?, ?)`,
+      now,
+      now,
+    )
+    db.run(
+      `UPDATE sessions SET worktree_id = 'wt-1' WHERE id = ?`,
+      wtSession.id,
+    )
+    const { event: wtEvent } = enqueueInboxEvent(db, {
+      sessionId: wtSession.id,
+      source: 'user',
+      dedupeKey: 'wt-pending',
+      wake: true,
+      passive: false,
+      payload: { type: 'user', text: 'restore me' },
+    })
+    runtime.sessions.setArchived(wtSession.id, true)
+    db.run(`UPDATE worktrees SET status = 'archived' WHERE id = 'wt-1'`)
+    expect(
+      db.get<{ status: string }>(
+        'SELECT status FROM inbox_events WHERE id = ?',
+        wtEvent.id,
+      )?.status,
+    ).toBe('pending')
+    expect(listSessionsWithPendingWake(db)).toContain(wtSession.id)
+    expect(listDeferredWakeSessionIds(db)).toContain(wtSession.id)
+    expect(canWakeSessionInDb(db, runtime.sessions, wtSession.id)).toBe(true)
+    expect(claim(wtSession.id)).toBeUndefined()
+  } finally {
+    await runtime.dispose()
+    db.close()
+  }
+})
+
+test('wake discovery, eligibility, recovery, and claiming block archived standalone sessions with leftover pending wakes', async () => {
+  const db = openDatabase({ path: ':memory:' })
+  const runtime = new VelaRuntimeEngine({
+    db,
+    agentDir: tempRoot('vela-archive-leftover-'),
+  })
+  const now = new Date().toISOString()
+  try {
+    const leftoverSession = runtime.sessions.create({ kind: 'chat' })
+    db.run(
+      `INSERT INTO runs (id, session_id, driver, trigger, status, started_at, updated_at)
+       VALUES ('run-wait-leftover', ?, 'vela', 'user', 'waiting_human', ?, ?)`,
+      leftoverSession.id,
+      now,
+      now,
+    )
+    db.run(
+      `UPDATE sessions SET state = 'waiting_human', waiting_reason = 'approval' WHERE id = ?`,
+      leftoverSession.id,
+    )
+    const approval = runtime.requestApproval({
+      sessionId: leftoverSession.id,
+      runId: 'run-wait-leftover',
+      toolName: 'wait_for_input',
+      summary: 'Proceed?',
+      input: { question: 'Proceed?' },
+    })
+    enqueueInboxEvent(db, {
+      sessionId: leftoverSession.id,
+      source: 'handoff',
+      dedupeKey: 'handoff-leftover',
+      wake: true,
+      passive: false,
+      payload: { type: 'handoff', text: 'leftover' },
+    })
+    // Simulate a pre-fix DB, updateArchivedInDb, or detached worktree leaving archived=1 with pending inbox rows.
+    db.run(
+      'UPDATE sessions SET archived = 1, updated_at = ? WHERE id = ?',
+      now,
+      leftoverSession.id,
+    )
+    expect(
+      runtime.resolveApproval({
+        approvalId: approval.id,
+        decision: 'cancelled',
+      }).shouldWake,
+    ).toBe(false)
+    expect(runtime.sessions.get(leftoverSession.id)).toMatchObject({
+      archived: true,
+      worktreeId: null,
+      state: 'idle',
+    })
+    expect({
+      pendingWake: listSessionsWithPendingWake(db).includes(leftoverSession.id),
+      deferredWake: listDeferredWakeSessionIds(db).includes(leftoverSession.id),
+      canWake: canWakeSessionInDb(db, runtime.sessions, leftoverSession.id),
+      recoveryWake: recoverRuntimeState({
+        db,
+        backgroundJobs: runtime.backgroundJobs,
+        outbox: runtime.outbox,
+        timers: runtime.timers,
+        activeOwners: new Set(),
+        nowMs: Date.now(),
+      }).sessionsToWake.has(leftoverSession.id),
+      claimed:
+        claimNextTurnInDb({
+          db,
+          sessions: runtime.sessions,
+          eventBus: runtime.eventBus,
+          activeOwners: new Set(),
+          sessionId: leftoverSession.id,
+        }) !== undefined,
+    }).toEqual({
+      pendingWake: false,
+      deferredWake: false,
+      canWake: false,
+      recoveryWake: false,
+      claimed: false,
+    })
+    expect(runtime.sessions.get(leftoverSession.id)?.state).toBe('idle')
+  } finally {
+    await runtime.dispose()
     db.close()
   }
 })

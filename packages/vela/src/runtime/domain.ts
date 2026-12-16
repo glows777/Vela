@@ -579,12 +579,27 @@ export class SessionStoreControl {
       }
       if (session.archived === archived) return session
       if (!archived) checkReopenSubscriptions(this.db, id, session.projectId)
+      const now = new Date().toISOString()
       this.db.run(
         'UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?',
         archived ? 1 : 0,
-        new Date().toISOString(),
+        now,
         id,
       )
+      if (archived && !session.worktreeId) {
+        // Archive boundary for standalone sessions: drop pre-existing pending
+        // inbox rows while keeping dedupe records so cancelling an approval,
+        // manual unarchive, or a fresh auto-reopen cannot replay stale work.
+        // Worktree sessions are left intact because their async archive/restore
+        // transitions rely on pending rows to trigger ensureWorktreeWake.
+        this.db.run(
+          `UPDATE inbox_events
+           SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
+           WHERE session_id = ? AND status = 'pending'`,
+          now,
+          id,
+        )
+      }
       appendThreadUpdateInTx(this.db, id, {
         reason: archived ? 'archived' : 'reopened',
         archived,

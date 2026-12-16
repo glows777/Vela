@@ -94,9 +94,11 @@ export function claimNextTurnInDb(params: {
   return db.transaction(() => {
     const session = sessions.get(sessionId)
     if (!session) return undefined
+    // Reject archived sessions (standalone or worktree-backed) and non-active
+    // worktrees; archived worktree sessions must be restored via ensureWorktreeWake first.
     if (
       db.get(
-        "SELECT 1 FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
+        "SELECT 1 FROM sessions s LEFT JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
         sessionId,
       )
     )
