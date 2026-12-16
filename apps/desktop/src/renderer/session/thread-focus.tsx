@@ -5,6 +5,23 @@ import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import styles from './thread-focus.module.css'
 
+/** Escape in the sheet: popovers first, never while composing or inside inline rename. */
+function handleSheetEscape(event: KeyboardEvent) {
+  if (event.isComposing || event.key === 'Process') {
+    event.preventDefault()
+    return
+  }
+  const target = event.target
+  if (
+    target instanceof Element &&
+    target.closest('[data-inline-rename="true"]')
+  ) {
+    event.preventDefault()
+    return
+  }
+  escapeClosesPopoverFirst(event)
+}
+
 /**
  * A Thread enlarged in place: the drawer's expand button lifts the same conversation into a
  * large sheet over the project, and closing it puts the Thread back in the drawer.
@@ -48,7 +65,7 @@ export function ThreadFocus({
               asChild
               forceMount
               aria-describedby={undefined}
-              onEscapeKeyDown={escapeClosesPopoverFirst}
+              onEscapeKeyDown={handleSheetEscape}
               onOpenAutoFocus={(event) => {
                 event.preventDefault()
                 const input = sheet.current?.querySelector<HTMLElement>(

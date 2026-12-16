@@ -97,6 +97,7 @@ export function SessionTopbar({
         ref={renameInputRef}
         type="text"
         aria-label="Session name"
+        data-inline-rename="true"
         data-update-blocked="true"
         className={styles.renameInput}
         value={draftName}
