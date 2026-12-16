@@ -356,38 +356,6 @@ export function ThreadsDrawer({
             />
           ) : null}
 
-          {activeThread ? null : (
-            <header className={styles.head}>
-              <div className={styles.headLeft}>
-                <h2 className={styles.title}>Threads</h2>
-                <span className={styles.count}>{activeCount}</span>
-              </div>
-              <div className={styles.actions}>
-                {onNewThread ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label="New thread"
-                    title="New thread"
-                    onClick={onNewThread}
-                  >
-                    <Plus size={15} aria-hidden="true" />
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Close threads"
-                  onClick={onClose}
-                >
-                  <X size={15} aria-hidden="true" />
-                </Button>
-              </div>
-            </header>
-          )}
-
           {storageError ? (
             <div role="alert" className={styles.storageError}>
               <span className={styles.storageErrorText}>{storageError}</span>
@@ -403,7 +371,7 @@ export function ThreadsDrawer({
           ) : null}
 
           <div className={styles.stage}>
-            <AnimatePresence mode="popLayout" initial={false}>
+            <AnimatePresence mode="wait" initial={false}>
               {activeThread ? (
                 <motion.div
                   key={`detail-${activeThread.sessionId}`}
@@ -468,7 +436,7 @@ export function ThreadsDrawer({
               ) : (
                 <motion.div
                   key="thread-list"
-                  className={styles.body}
+                  className="flex flex-1 flex-col min-h-0"
                   initial={reduced ? { opacity: 0 } : { opacity: 0, x: -14 }}
                   animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
                   exit={
@@ -497,73 +465,107 @@ export function ThreadsDrawer({
                         }
                   }
                 >
-                  {activeGroups.length === 0 && resolved.length === 0 ? (
-                    <div className={styles.emptyState}>
-                      <span className={styles.emptyIcon} aria-hidden="true">
-                        <MessageSquareDashed size={20} />
-                      </span>
-                      <p className={styles.emptyHeading}>No threads yet</p>
-                      <p className={styles.emptySubtle}>
-                        {emptyCopy ??
-                          'Ask the coordinator to split work or click + to start a thread.'}
-                      </p>
+                  <header className={styles.head}>
+                    <div className={styles.headLeft}>
+                      <h2 className={styles.title}>Threads</h2>
+                      <span className={styles.count}>{activeCount}</span>
                     </div>
-                  ) : (
-                    <>
-                      {activeGroups.map((group) => (
-                        <section
-                          key={group.label}
-                          className={styles.group}
-                          aria-labelledby={groupHeading(group.label)}
+                    <div className={styles.actions}>
+                      {onNewThread ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label="New thread"
+                          title="New thread"
+                          onClick={onNewThread}
                         >
-                          <h3
-                            id={groupHeading(group.label)}
-                            className={[
-                              styles.label,
-                              groupTone(group.label),
-                            ].join(' ')}
+                          <Plus size={15} aria-hidden="true" />
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label="Close threads"
+                        onClick={onClose}
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </header>
+                  <div className={styles.body}>
+                    {activeGroups.length === 0 && resolved.length === 0 ? (
+                      <div className={styles.emptyState}>
+                        <span className={styles.emptyIcon} aria-hidden="true">
+                          <MessageSquareDashed size={20} />
+                        </span>
+                        <p className={styles.emptyHeading}>No threads yet</p>
+                        <p className={styles.emptySubtle}>
+                          {emptyCopy ??
+                            'Ask the coordinator to split work or click + to start a thread.'}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        {activeGroups.map((group) => (
+                          <section
+                            key={group.label}
+                            className={styles.group}
+                            aria-labelledby={groupHeading(group.label)}
                           >
-                            {group.label}
-                          </h3>
-                          <ul className={styles.list}>
-                            {group.sessions.map((thread) =>
-                              renderThreadRow(thread),
-                            )}
-                          </ul>
-                        </section>
-                      ))}
-                      {resolved.length > 0 ? (
-                        <section className={styles.group} aria-label="Resolved">
-                          <button
-                            type="button"
-                            className={styles.resolvedToggle}
-                            aria-expanded={resolvedOpen}
-                            onClick={() => setResolvedOpen((v) => !v)}
-                          >
-                            <ChevronRight
-                              size={12}
-                              aria-hidden="true"
-                              className={cn(
-                                styles.resolvedChevron,
-                                resolvedOpen && styles.resolvedChevronOpen,
-                              )}
-                            />
-                            <span>Resolved</span>
-                            <span className={styles.resolvedCount}>
-                              {resolved.length}
-                            </span>
-                          </button>
-                          <Collapsible open={resolvedOpen}>
+                            <h3
+                              id={groupHeading(group.label)}
+                              className={[
+                                styles.label,
+                                groupTone(group.label),
+                              ].join(' ')}
+                            >
+                              {group.label}
+                            </h3>
                             <ul className={styles.list}>
-                              {resolved.map((thread) =>
-                                renderThreadRow(thread, true),
+                              {group.sessions.map((thread) =>
+                                renderThreadRow(thread),
                               )}
                             </ul>
-                          </Collapsible>
-                        </section>
-                      ) : null}
-                    </>
-                  )}
+                          </section>
+                        ))}
+                        {resolved.length > 0 ? (
+                          <section
+                            className={styles.group}
+                            aria-label="Resolved"
+                          >
+                            <button
+                              type="button"
+                              className={styles.resolvedToggle}
+                              aria-expanded={resolvedOpen}
+                              onClick={() => setResolvedOpen((v) => !v)}
+                            >
+                              <ChevronRight
+                                size={12}
+                                aria-hidden="true"
+                                className={cn(
+                                  styles.resolvedChevron,
+                                  resolvedOpen && styles.resolvedChevronOpen,
+                                )}
+                              />
+                              <span>Resolved</span>
+                              <span className={styles.resolvedCount}>
+                                {resolved.length}
+                              </span>
+                            </button>
+                            <Collapsible open={resolvedOpen}>
+                              <ul className={styles.list}>
+                                {resolved.map((thread) =>
+                                  renderThreadRow(thread, true),
+                                )}
+                              </ul>
+                            </Collapsible>
+                          </section>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
