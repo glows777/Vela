@@ -7,6 +7,7 @@ type ToolFinish = Extract<RuntimeEvent, { type: 'tool_finished' }>
 type HydrationCapture = {
   runId: string
   frames: StreamDeltaEvent[]
+  liveToolCalls: Set<number>
   queuedFrom?: number
   durableFrom?: number
   coveredByCommit?: boolean
@@ -168,10 +169,9 @@ export function createSessionStreamDispatcher(deps: {
   let disposed = false
   const tails = new Map<string, Promise<void>>()
   const activeBuckets = new Map<string, StreamDeltaEvent[]>()
-  // While a hydration read is in flight, live frames are captured for replay. If a durable event
-  // is reserved or enqueued first, capture stops and `queuedFrom` records the first cursor that is
-  // instead queued behind that event on the session tail.
-  const hydratingLive = new Map<string, HydrationCapture>()
+  // Register hydration on the session tail before it waits for an earlier task or authorization.
+  // The first hydration without a durable boundary can claim live frames in arrival order.
+  const hydratingLive = new Map<string, Set<HydrationCapture>>()
   // Queued batches keep this reference until publication. Live assistant commit ingress can
   // identify their step even while an earlier host task is still resolving its session.
   const openSteps = new Map<string, { runId: string; messageId?: string }>()
@@ -215,10 +215,11 @@ export function createSessionStreamDispatcher(deps: {
 
   /** Stops capturing live frames for hydration after a durable event claims the tail. */
   const stopHydrationCapture = (sessionId: string, durableSeq: number) => {
-    const capture = hydratingLive.get(sessionId)
-    if (capture && capture.queuedFrom === undefined) {
-      capture.queuedFrom = (lastSeenSeq.get(sessionId) ?? -1) + 1
-      capture.durableFrom = durableSeq
+    for (const capture of hydratingLive.get(sessionId) ?? []) {
+      capture.durableFrom = Math.min(
+        capture.durableFrom ?? durableSeq,
+        durableSeq,
+      )
     }
   }
 
@@ -228,9 +229,10 @@ export function createSessionStreamDispatcher(deps: {
    * the frames first would paint it beside the row until the commit clears it (#625).
    */
   const markCommitDuringHydration = (sessionId: string, runId: string) => {
-    const capture = hydratingLive.get(sessionId)
-    if (capture && (!capture.runId || capture.runId === runId)) {
-      capture.coveredByCommit = true
+    for (const capture of hydratingLive.get(sessionId) ?? []) {
+      if (!capture.runId || capture.runId === runId) {
+        capture.coveredByCommit = true
+      }
     }
   }
 
@@ -427,9 +429,21 @@ export function createSessionStreamDispatcher(deps: {
         if (seq <= watermark) return
         lastSeenSeq.set(delta.sessionId, seq)
       }
-      const capture = hydratingLive.get(delta.sessionId)
-      if (capture && capture.queuedFrom === undefined) {
-        capture.frames.push(delta)
+      let capturing: HydrationCapture | undefined
+      for (const capture of hydratingLive.get(delta.sessionId) ?? []) {
+        if (typeof seq === 'number' && delta.type === 'toolcall_end') {
+          capture.liveToolCalls.add(seq)
+        }
+        if (capture.durableFrom === undefined) {
+          capturing ??= capture
+        } else if (typeof seq === 'number') {
+          // A durable reservation alone says nothing about the pre-subscription snapshot.
+          // Only a live frame reaching the tail supplies a cursor to withhold from replay.
+          capture.queuedFrom ??= seq
+        }
+      }
+      if (capturing) {
+        capturing.frames.push(delta)
         return
       }
       const existing = activeBuckets.get(delta.sessionId)
@@ -466,23 +480,31 @@ export function createSessionStreamDispatcher(deps: {
       fetchToolFinishes,
     ) => {
       if (!canRun()) return Promise.resolve()
+      const capture: HydrationCapture = {
+        runId,
+        frames: [],
+        liveToolCalls: new Set(),
+      }
+      const captures =
+        hydratingLive.get(sessionId) ?? new Set<HydrationCapture>()
+      captures.add(capture)
+      hydratingLive.set(sessionId, captures)
       return schedule(sessionId, async () => {
-        if (!canRun()) return
-        const channel = await resolveAuthorizedChannel(sessionId)
-        if (!channel || !canRun()) return
-        // Frames already queued on the tail were never published; keep them with the live frames
-        // captured during hydration so each window receives them exactly once.
-        const capture: HydrationCapture = { runId, frames: [] }
-        const pending = activeBuckets.get(sessionId)
-        if (pending?.length) {
-          activeBuckets.delete(sessionId)
-          capture.frames.push(...pending)
-        }
-        hydratingLive.set(sessionId, capture)
+        let channel: 'local' | 'lark' | undefined
         let deltas: readonly StreamDeltaEvent[] = []
         let toolFinishes: ReadonlyMap<string, ToolFinish> | undefined
         let cleared = false
         try {
+          if (hydratingLive.get(sessionId) !== captures) return
+          channel = await resolveAuthorizedChannel(sessionId)
+          if (!channel) {
+            // Captured frames still belong to the live stream. Check ownership again on its
+            // normal broadcast path before the queued durable events can overtake them.
+            captures.delete(capture)
+            await authorizeAndEmit(sessionId, capture.frames, undefined)
+            return
+          }
+          if (!canRun()) return
           deltas = await fetchBuffered().catch(() => [])
           if (deltas.length > 0 && canRun()) {
             // The first read can be superseded while it is in flight: a step commits, the runtime
@@ -510,9 +532,18 @@ export function createSessionStreamDispatcher(deps: {
             toolFinishes = await fetchToolFinishes()
           }
           const stillChannel = await resolveAuthorizedChannel(sessionId)
-          if (stillChannel !== channel || !canRun()) return
+          if (
+            stillChannel !== channel ||
+            !canRun() ||
+            hydratingLive.get(sessionId) !== captures
+          )
+            return
         } finally {
-          if (hydratingLive.get(sessionId) === capture) {
+          captures.delete(capture)
+          if (
+            captures.size === 0 &&
+            hydratingLive.get(sessionId) === captures
+          ) {
             hydratingLive.delete(sessionId)
           }
         }
@@ -572,18 +603,20 @@ export function createSessionStreamDispatcher(deps: {
           const mapped = mapStreamDeltaEvent(item, channel)
           if (mapped) targetPublish(mapped)
           if (fetchToolFinishes && item.type === 'toolcall_end') {
-            // Codex announces calls when they begin. Use their buffered position and the
-            // durable results, which may already have been delivered to other windows.
-            targetPublish({
-              type: 'stream',
-              channel,
-              value: {
-                type: 'tool_started',
-                sessionId,
-                runId,
-                ...item.toolCall,
-              },
-            })
+            // Live Codex call frames have a durable start queued on the tail. A snapshot-only
+            // call needs a start here so its progress or durable result can update the same row.
+            if (!capture.liveToolCalls.has(item.seq)) {
+              targetPublish({
+                type: 'stream',
+                channel,
+                value: {
+                  type: 'tool_started',
+                  sessionId,
+                  runId,
+                  ...item.toolCall,
+                },
+              })
+            }
             const finished = toolFinishes?.get(item.toolCall.toolCallId)
             if (finished && finished.seq < (capture.durableFrom ?? Infinity)) {
               replayedToolFinishes.push(finished)

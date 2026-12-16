@@ -917,9 +917,16 @@ test('a delta queued behind the commit is delivered once to the target and once 
   dispatcher.dispose()
 })
 
-test.each(['running', 'completed', 'finishing'] as const)(
-  'Codex hydration replays one ordered call when the command is %s',
-  async (phase) => {
+test.each([
+  ['warm', 'running'],
+  ['warm', 'completed'],
+  ['warm', 'finishing'],
+  ['fresh', 'running'],
+  ['fresh', 'completed'],
+  ['fresh', 'finishing'],
+] as const)(
+  '%s Codex hydration replays one ordered call when the command is %s',
+  async (connection, phase) => {
     const sessionId = 'native'
     const runId = 'run'
     const scope = { sessionId, runId }
@@ -1005,15 +1012,19 @@ test.each(['running', 'completed', 'finishing'] as const)(
       message: { role: 'user' as const, content: 'Follow-up' },
     }
     try {
-      for (const frame of frames) dispatcher.enqueueDelta(frame)
-      await dispatcher.settle(sessionId)
-      lifecycle.length = 0
+      if (connection === 'warm') {
+        for (const frame of frames) dispatcher.enqueueDelta(frame)
+        await dispatcher.settle(sessionId)
+        lifecycle.length = 0
+      }
+      const queueLaterAnswer = connection === 'fresh' && phase === 'finishing'
       let firstRead = true
       await dispatcher.hydrateSession(
         sessionId,
         runId,
         async () => {
-          if (firstRead) {
+          const first = firstRead
+          if (first) {
             firstRead = false
             if (isStreamStepCommit(steer))
               dispatcher.noteCommitIngress(sessionId, runId, steer.seq)
@@ -1035,11 +1046,14 @@ test.each(['running', 'completed', 'finishing'] as const)(
                   })
                 },
               )
+              if (queueLaterAnswer) dispatcher.enqueueDelta(frames.at(-1)!)
             }
           }
-          return phase === 'completed'
-            ? frames.filter((frame) => frame.type !== 'tool_output_delta')
-            : frames
+          const snapshot =
+            queueLaterAnswer && first ? frames.slice(0, -1) : frames
+          return phase === 'completed' || (queueLaterAnswer && !first)
+            ? snapshot.filter((frame) => frame.type !== 'tool_output_delta')
+            : snapshot
         },
         { target: publish },
         async () =>
@@ -1063,7 +1077,163 @@ test.each(['running', 'completed', 'finishing'] as const)(
       expect(lifecycle.filter((type) => type === 'tool_finished')).toHaveLength(
         phase === 'running' ? 0 : 1,
       )
+      if (queueLaterAnswer) {
+        expect(lifecycle.slice(-3)).toEqual([
+          'replay_end',
+          'tool_finished',
+          'text_delta',
+        ])
+      }
     } finally {
+      dispatcher.dispose()
+    }
+  },
+)
+
+test.each([
+  ['before delivery', 'running'],
+  ['before delivery', 'completed'],
+  ['during authorization', 'running'],
+  ['during authorization', 'completed'],
+  ['during a failed ownership read', 'running'],
+] as const)(
+  'Codex tool events queued %s reach both windows once when the command is %s',
+  async (timing, phase) => {
+    const scope = { sessionId: 'native', runId: 'run' }
+    const { sessionId, runId } = scope
+    const call = {
+      toolCallId: 'call',
+      toolName: 'commandExecution',
+      input: 'ls',
+    }
+    const progress = 'begin\n{"phase":1}\nprogress\n'
+    const text = {
+      ...scope,
+      type: 'text_delta' as const,
+      seq: 1,
+      contentIndex: 0,
+      delta: 'First answer',
+    }
+    const anchor = {
+      ...scope,
+      type: 'toolcall_end' as const,
+      seq: 2,
+      contentIndex: 1,
+      toolCall: call,
+    }
+    const output = {
+      ...scope,
+      type: 'tool_output_delta' as const,
+      seq: 3,
+      toolCallId: call.toolCallId,
+      toolName: call.toolName,
+      delta: JSON.stringify({ content: [{ type: 'text', text: progress }] }),
+    }
+    const durable = { ...scope, ...call, projectId: null, timestamp: '' }
+    const started = { ...durable, type: 'tool_started' as const, seq: 10 }
+    const finished = {
+      ...durable,
+      type: 'tool_finished' as const,
+      seq: 11,
+      isError: false,
+      result: `${progress}end\n`,
+    }
+    const lookupStarted = Promise.withResolvers<void>()
+    const authorized = Promise.withResolvers<'local' | undefined>()
+    let firstLookup = true
+    const target: Event[] = []
+    const others: Event[] = []
+    const publish = (event: Event) => {
+      target.push(event)
+      others.push(event)
+    }
+    const dispatcher = createSessionStreamDispatcher({
+      isActive: () => true,
+      resolveChannel: async () => {
+        if (!firstLookup) return 'local'
+        firstLookup = false
+        lookupStarted.resolve()
+        return authorized.promise
+      },
+      isLarkAuthorized: async () => false,
+      publish,
+    })
+    const deliver = (event: typeof started | typeof finished) => {
+      dispatcher.reserveDurable(sessionId, event.seq)
+      return dispatcher.enqueueDurable(sessionId, event.seq, async () => {
+        publish({
+          type: 'stream',
+          channel: 'local',
+          value: mapStreamRuntimeEvent(event)!,
+        })
+      })
+    }
+    const completed = phase === 'completed'
+    const failedOwnershipRead = timing === 'during a failed ownership read'
+    try {
+      const hydrated = dispatcher.hydrateSession(
+        sessionId,
+        runId,
+        async () => (completed ? [text, anchor] : [text, anchor, output]),
+        {
+          target: (event) => target.push(event),
+          others: (event) => others.push(event),
+        },
+        async () =>
+          completed ? new Map([[call.toolCallId, finished]]) : new Map(),
+      )
+      if (timing !== 'before delivery') await lookupStarted.promise
+      dispatcher.enqueueDelta(text)
+      dispatcher.enqueueDelta(anchor)
+      void deliver(started)
+      dispatcher.enqueueDelta(output)
+      if (completed) void deliver(finished)
+      authorized.resolve(failedOwnershipRead ? undefined : 'local')
+      await hydrated
+      await dispatcher.settle(sessionId)
+
+      const lifecycle = ['tool_started', 'tool_output_delta']
+      if (completed) lifecycle.push('tool_finished')
+      const types = (events: Event[]) =>
+        events.map((event) => event.type === 'stream' && event.value.type)
+      const liveTypes = ['text_delta', 'toolcall_end', ...lifecycle]
+      expect(types(target)).toEqual(
+        failedOwnershipRead
+          ? liveTypes
+          : [
+              'run_started',
+              'text_delta',
+              'toolcall_end',
+              'replay_end',
+              ...lifecycle,
+            ],
+      )
+      expect(types(others)).toEqual(liveTypes)
+      for (const events of [target, others]) {
+        let state: ReturnType<typeof applyStreamEvent> = {
+          streams: {},
+          messages: {},
+          finishedRuns: {},
+        }
+        for (const event of events) {
+          if (event.type === 'stream') {
+            state = applyStreamEvent({
+              ...state,
+              channel: event.channel,
+              event: event.value,
+            })
+          }
+        }
+        expect(state.streams[sessionId]?.tools).toMatchObject([
+          {
+            id: call.toolCallId,
+            status: completed ? 'done' : 'running',
+            output: completed ? finished.result : progress,
+          },
+        ])
+      }
+    } finally {
+      authorized.resolve('local')
       dispatcher.dispose()
     }
   },
