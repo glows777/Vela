@@ -1,42 +1,88 @@
+import { Bookmark } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
 import styles from './branching.module.css'
 import type { SessionBranches } from './use-session-branches.ts'
 
-function BookmarkInput({
-  text,
+/** Strips Markdown pipe/table syntax so branch node labels read as clean plain text. */
+export function formatBranchPreview(text: string): string {
+  const parts: string[] = []
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (line.includes('|') && line.includes('-') && /^[\s|:-]+$/.test(line)) {
+      continue
+    }
+    const cleaned = line.replaceAll('|', ' ').replace(/\s+/g, ' ').trim()
+    if (cleaned) parts.push(cleaned)
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim()
+}
+
+function BookmarkEditor({
+  preview,
   savedLabel,
   disabled,
   onSave,
+  onClose,
 }: {
-  text: string
+  preview: string
   savedLabel: string | undefined
   disabled: boolean
   onSave: (label: string | undefined) => Promise<boolean>
+  onClose: () => void
 }) {
   const [value, setValue] = useState(savedLabel ?? '')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const cancelledRef = useRef(false)
+  const submittedRef = useRef(false)
+
   useEffect(() => {
     setValue(savedLabel ?? '')
   }, [savedLabel])
+
+  useEffect(() => {
+    inputRef.current?.focus()
+    inputRef.current?.select()
+  }, [])
+
   return (
     <input
-      aria-label={`Bookmark for ${text}`}
+      ref={inputRef}
+      aria-label={`Bookmark for ${preview}`}
       placeholder="Bookmark"
       value={value}
       disabled={disabled}
       onChange={(event) => setValue(event.currentTarget.value)}
       onKeyDown={(event) => {
-        if (event.key === 'Enter') event.currentTarget.blur()
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          event.currentTarget.blur()
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          cancelledRef.current = true
+          setValue(savedLabel ?? '')
+          onClose()
+        }
       }}
       onBlur={() => {
+        if (cancelledRef.current || submittedRef.current) {
+          cancelledRef.current = false
+          return
+        }
+        submittedRef.current = true
         const trimmed = value.trim()
         if (trimmed === (savedLabel ?? '')) {
           setValue(savedLabel ?? '')
+          onClose()
           return
         }
         void onSave(trimmed || undefined).then((ok) => {
+          submittedRef.current = false
           if (!ok) setValue(savedLabel ?? '')
+          onClose()
         })
       }}
     />
@@ -52,6 +98,7 @@ export function BranchTree({
 }) {
   const [notice, setNotice] = useState('')
   const [acting, setActing] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const actLock = useRef(false)
   const depth = new Map<string, number>()
   if (!info) return <p role="status">{error ?? 'Loading branches…'}</p>
@@ -83,48 +130,83 @@ export function BranchTree({
             ? (depth.get(entry.parentId) ?? 0) + 1
             : 0
           depth.set(entry.id, level)
+          const preview = formatBranchPreview(entry.text)
+          const isEditing = editingId === entry.id
           return (
             <li
               key={entry.id}
               style={{ marginInlineStart: `${Math.min(level, 6) * 8}px` }}
             >
-              <button
-                type="button"
-                className={styles.treeNode}
-                disabled={blocked || acting}
-                aria-current={entry.active ? 'step' : undefined}
-                onClick={() =>
-                  void act(async () => {
-                    const result = await vela.branchAction(sessionId, {
-                      kind: 'navigate',
-                      entryId: entry.id,
-                      exact: true,
-                      expectedLeafId: info.leafId,
+              <div className={styles.treeRow}>
+                <button
+                  type="button"
+                  className={styles.treeNode}
+                  disabled={blocked || acting}
+                  aria-current={entry.active ? 'step' : undefined}
+                  onClick={() =>
+                    void act(async () => {
+                      const result = await vela.branchAction(sessionId, {
+                        kind: 'navigate',
+                        entryId: entry.id,
+                        exact: true,
+                        expectedLeafId: info.leafId,
+                      })
+                      if (result.cancelled) setNotice('Navigation cancelled.')
                     })
-                    if (result.cancelled) setNotice('Navigation cancelled.')
-                  })
-                }
-              >
-                <small>
-                  {entry.role}
-                  {entry.active ? ' · Active path' : ''}
-                </small>
-                {entry.text}
-              </button>
-              <BookmarkInput
-                text={entry.text}
-                savedLabel={entry.label}
-                disabled={blocked || acting}
-                onSave={(label) =>
-                  act(() =>
-                    vela.branchAction(sessionId, {
-                      kind: 'label',
-                      entryId: entry.id,
-                      label,
-                    }),
-                  )
-                }
-              />
+                  }
+                >
+                  <small>
+                    {entry.role}
+                    {entry.active ? ' · Active path' : ''}
+                  </small>
+                  <span className={styles.treeText}>{preview}</span>
+                </button>
+                {!isEditing && !entry.label ? (
+                  <button
+                    type="button"
+                    className={styles.bookmarkTrigger}
+                    aria-label="Add bookmark"
+                    title="Add bookmark"
+                    disabled={blocked || acting}
+                    onClick={() => setEditingId(entry.id)}
+                  >
+                    <Bookmark size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+              {isEditing ? (
+                <BookmarkEditor
+                  preview={preview}
+                  savedLabel={entry.label}
+                  disabled={blocked || acting}
+                  onClose={() =>
+                    setEditingId((current) =>
+                      current === entry.id ? null : current,
+                    )
+                  }
+                  onSave={(label) =>
+                    act(() =>
+                      vela.branchAction(sessionId, {
+                        kind: 'label',
+                        entryId: entry.id,
+                        label,
+                      }),
+                    )
+                  }
+                />
+              ) : entry.label ? (
+                <button
+                  type="button"
+                  className={styles.bookmarkChip}
+                  aria-label={`Edit bookmark: ${entry.label}`}
+                  title={`Edit bookmark: ${entry.label}`}
+                  disabled={blocked || acting}
+                  onClick={() => setEditingId(entry.id)}
+                >
+                  <Bookmark size={11} aria-hidden="true" />
+                  <span>{entry.label}</span>
+                </button>
+              ) : null}
             </li>
           )
         })}

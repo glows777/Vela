@@ -7,12 +7,14 @@
 - See images in sent messages and when you reopen a conversation. Older messages label retained copies. If an original is unavailable, you can retry loading it. [#896](https://github.com/glows777/Vela/issues/896)
 
 - Choose Small, Default, Large or XL in **Settings → General → Appearance → Chat text size**. Messages and the composer use your saved size, with code blocks one pixel smaller. [#897](https://github.com/glows777/Vela/issues/897)
+- Fenced code blocks now display a header bar with the language tag, a `Wrap` toggle, an opaque `Copy` button above the code, and offline Paper & Ink syntax highlighting across Light, Dark, and High-Contrast themes. [#922](https://github.com/glows777/Vela/issues/922)
 
 ### Changed
 
 - Main Chat now groups consecutive completed tool calls into one semantic summary row while running, normalizes external tool labels, drops the redundant top `Working / Stop` bar on Project Main Sessions, restores Codex intermediate commentary, and automatically rolls up completed turns into a single `Worked for Xs` disclosure above the final answer. [#894](https://github.com/glows777/Vela/issues/894)
 - Desktop now uses bundled Geist and Geist Mono for Latin text, system font smoothing and more space between lines in conversations. [#897](https://github.com/glows777/Vela/issues/897)
 - Claude Code and Codex sessions without a saved mode now request full host access, including when reopened. They can run commands and edit files outside the workspace without prompting. Explicit SDK choices still apply. [#895](https://github.com/glows777/Vela/issues/895)
+- Session error notices now use a compact D1 left-accent strip with `Copy`, `Dismiss`, and `Retry` pills; the Inspector defaults to a borderless-header `480px` panel with drag-to-resize and viewport clamping; and the Branch Tree collapses inline bookmark inputs behind a per-node button. [#922](https://github.com/glows777/Vela/issues/922)
 
 ### Fixed
 
@@ -30,6 +32,7 @@
 - Session error cards now display the concise error directly (replacing the misleading "check the error above" hint and collapsing only long or multi-line details) with `Copy` and per-run `Dismiss` actions. [#912](https://github.com/glows777/Vela/issues/912)
 - Approval cards and Home `Needs you` items now show request timestamps and relative ages, expose a quiet `Cancel` action, require `⌘Enter` / `Ctrl+Enter` to approve from the optional tool note field, and refresh automatically when an approval is already resolved. [#912](https://github.com/glows777/Vela/issues/912)
 - Wire the `Open the group in Lark` thread menu action, scope the `Waiting for you` header badge to the active Quick chat or workspace session, and surface sidebar unpin/delete errors on the active Home or Project view. [#912](https://github.com/glows777/Vela/issues/912)
+- Wide Markdown tables now scroll horizontally instead of breaking words character-by-character, GFM task lists render without duplicate bullets, dark-mode running bash dots use high-contrast mint, failed-image `Retry` buttons use Desktop pill styling, the composer `EnginePicker` opens clear of the text input, Inspector `Changes` fills the remaining panel height without flashing `Loading changes…` on updates, and Branch Tree labels strip raw Markdown table pipes. [#922](https://github.com/glows777/Vela/issues/922)
 
 ## [0.13.1] - 2026-12-15
 

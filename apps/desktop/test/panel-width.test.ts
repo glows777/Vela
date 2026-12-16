@@ -1,11 +1,17 @@
 import { afterEach, expect, test } from 'bun:test'
 import {
+  INSPECTOR_DEFAULT_WIDTH,
+  INSPECTOR_MAX_WIDTH,
+  INSPECTOR_MIN_WIDTH,
+  loadSavedInspectorWidth,
   loadSavedRailWidth,
   RAIL_MAX_WIDTH,
   RAIL_MIN_WIDTH,
   RAIL_NARROW_DEFAULT,
   RAIL_WIDE_DEFAULT,
+  resolveInspectorWidth,
   resolveRailWidth,
+  saveInspectorWidth,
   saveRailWidth,
 } from '../src/renderer/session/panel-width.ts'
 
@@ -78,4 +84,33 @@ test('loadSavedRailWidth and saveRailWidth surface actionable errors on storage 
   })
   expect(saveRailWidth(480)).toBe('Could not save drawer width: Quota exceeded')
   expect(saveRailWidth(null)).toBe('Could not save drawer width: Blocked')
+})
+
+test('resolveInspectorWidth defaults to 480px, clamps to viewport bounds, and persists width', () => {
+  expect(resolveInspectorWidth(null, 1440)).toBe(INSPECTOR_DEFAULT_WIDTH)
+  expect(resolveInspectorWidth(null, 1280)).toBe(INSPECTOR_DEFAULT_WIDTH)
+  expect(resolveInspectorWidth(200, 1440)).toBe(INSPECTOR_MIN_WIDTH)
+  expect(resolveInspectorWidth(900, 1600)).toBe(INSPECTOR_MAX_WIDTH)
+  expect(resolveInspectorWidth(560, 1440)).toBe(560)
+  // Clamps so center keeps >=420px (1040 - 232 - 420 = 388) and falls back to 320px at 800px.
+  expect(resolveInspectorWidth(null, 1040)).toBe(388)
+  expect(resolveInspectorWidth(null, 800)).toBe(INSPECTOR_MIN_WIDTH)
+
+  const store = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+      removeItem: (key: string) => {
+        store.delete(key)
+      },
+    },
+  })
+  expect(saveInspectorWidth(544)).toBeNull()
+  expect(loadSavedInspectorWidth()).toEqual({ width: 544, error: null })
+  expect(saveInspectorWidth(null)).toBeNull()
+  expect(loadSavedInspectorWidth()).toEqual({ width: null, error: null })
 })

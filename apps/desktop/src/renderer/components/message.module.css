@@ -79,9 +79,29 @@
 }
 
 .preview button {
-  display: block;
-  margin: auto;
-  text-decoration: underline;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  min-height: 24px;
+  margin: 6px auto 0;
+  padding: 0 10px;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-pill);
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+  font-size: var(--vela-text-xs);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.preview button:hover {
+  border-color: var(--vela-border-strong);
+  background: var(--vela-menu-hover);
+}
+
+.preview button:active {
+  background: var(--vela-surface-active);
 }
 
 .appPost .bubble {
@@ -222,6 +242,62 @@
   color: var(--vela-subtle);
 }
 
+.text :global(ul.contains-task-list) {
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.text :global(li.task-list-item) {
+  position: relative;
+  display: block;
+  padding-inline-start: 23px;
+  list-style: none;
+}
+
+.text :global(li.task-list-item) + :global(li.task-list-item) {
+  margin-block-start: 0.35em;
+}
+
+.text :global(li.task-list-item)::marker {
+  content: none;
+}
+
+.text :global(li.task-list-item) > input[type="checkbox"],
+.text :global(li.task-list-item) > p > input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0.28em;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border: 1.5px solid var(--vela-border-strong);
+  border-radius: 4px;
+  background: var(--vela-paper);
+  opacity: 1;
+  cursor: default;
+}
+
+.text :global(li.task-list-item) > input[type="checkbox"]:checked,
+.text :global(li.task-list-item) > p > input[type="checkbox"]:checked {
+  border-color: var(--vela-done);
+  background: var(--vela-mint);
+}
+
+.text :global(li.task-list-item) > input[type="checkbox"]:checked::after,
+.text :global(li.task-list-item) > p > input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--vela-on-mint);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
 .text a {
   color: var(--vela-teal);
   text-decoration: none;
@@ -256,98 +332,53 @@
   font-size: 0.88em;
 }
 
-.codeBlock,
-.table {
-  max-width: 100%;
-  margin-block-end: 0.65em;
-}
-
-.codeBlock {
-  position: relative;
-  border-radius: var(--vela-radius-inner);
-  background: var(--vela-group-bg);
-  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
-  padding: 10px 14px;
-}
-
-.codeBlock pre,
-.table {
-  overflow-x: auto;
-}
-
-.codeBlock pre {
-  margin: 0;
-  font-size: calc(var(--vela-chat-text-size) - 1px);
-  line-height: 1.55;
-  white-space: pre;
-}
-
-.copy {
-  display: block;
-  margin-inline-start: auto;
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  padding: 2px 8px;
-  border: 0;
-  border-radius: var(--vela-radius-sm);
-  background: transparent;
-  color: var(--vela-subtle);
-  font-size: 11px;
-  font-weight: 500;
-  opacity: 0;
-  transition:
-    opacity 140ms var(--vela-ease-standard),
-    background-color 120ms var(--vela-ease-standard);
-}
-
-.codeBlock:hover .copy,
-.copy:focus-visible {
-  opacity: 1;
-}
-
-.copy:hover {
-  background: var(--vela-fill-quiet);
-  color: var(--vela-ink);
-}
-
 .table {
   width: fit-content;
-  border-radius: var(--vela-radius-inner);
-  box-shadow: inset 0 0 0 0.5px var(--vela-hairline);
+  max-width: 100%;
+  margin-block-end: 0.65em;
+  overflow-x: auto;
+  border: 1px solid var(--vela-line);
+  border-radius: var(--vela-radius-paper);
+  background: var(--vela-paper);
 }
 
 .table table {
+  width: max-content;
+  min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
 }
 
 .table th,
 .table td {
-  padding: 7px 14px;
+  padding: 8px 12px;
   border: 0;
   font-size: var(--vela-chat-text-size);
   text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .table tbody tr + tr td {
-  border-top: 0.5px solid var(--vela-hairline);
+  border-top: 1px solid var(--vela-line);
 }
 
 .table th {
-  border-bottom: 0.5px solid var(--vela-hairline);
-  background: var(--vela-group-bg);
+  border-bottom: 1px solid var(--vela-line);
+  background: var(--vela-code-bg);
   color: var(--vela-muted);
   font-size: calc(var(--vela-chat-text-size) - 2px);
   font-weight: 600;
 }
 
 .table th:first-child {
-  border-top-left-radius: var(--vela-radius-inner);
+  border-top-left-radius: calc(var(--vela-radius-paper) - 1px);
 }
 
 .table th:last-child {
-  border-top-right-radius: var(--vela-radius-inner);
+  border-top-right-radius: calc(var(--vela-radius-paper) - 1px);
 }
 
 .system {

@@ -1,6 +1,8 @@
 import { X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useContext,
   useEffect,
@@ -26,6 +28,14 @@ import { BranchTree } from './branch-tree.tsx'
 import changesStyles from './changes-view.module.css'
 import { ChangesView } from './changes-view.tsx'
 import { InspectorNavigation } from './inspector-navigation.ts'
+import {
+  INSPECTOR_MIN_WIDTH,
+  loadSavedInspectorWidth,
+  maxInspectorWidth,
+  RAIL_OVERLAY_BREAKPOINT,
+  resolveInspectorWidth,
+  saveInspectorWidth,
+} from './panel-width.ts'
 import styles from './session-inspector.module.css'
 import type { SessionBranches } from './use-session-branches.ts'
 
@@ -73,6 +83,86 @@ export function SessionInspector({
   const activeSessionRef = useRef(session.sessionId)
   const lastResetIdRef = useRef<string | undefined>(undefined)
   activeSessionRef.current = session.sessionId
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  )
+  const [initialSaved] = useState(() => loadSavedInspectorWidth())
+  const [savedWidth, setSavedWidth] = useState<number | null>(
+    initialSaved.width,
+  )
+  const [storageError, setStorageError] = useState<string | null>(
+    initialSaved.error,
+  )
+  const [dragging, setDragging] = useState(false)
+  const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      dragCleanupRef.current?.()
+    }
+  }, [])
+
+  const isOverlay = viewportWidth <= RAIL_OVERLAY_BREAKPOINT
+  const resolvedWidth = resolveInspectorWidth(savedWidth, viewportWidth)
+  const upperWidth = maxInspectorWidth(viewportWidth)
+
+  const beginDrag = (event: ReactPointerEvent<HTMLHRElement>) => {
+    if (isOverlay || event.button !== 0) return
+    event.preventDefault()
+    dragCleanupRef.current?.()
+    const startX = event.clientX
+    const startWidth = resolvedWidth
+    let latestWidth = startWidth
+    setDragging(true)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = resolveInspectorWidth(
+        startWidth + (startX - moveEvent.clientX),
+        window.innerWidth,
+      )
+      setSavedWidth(latestWidth)
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      dragCleanupRef.current = undefined
+    }
+
+    const onUp = () => {
+      cleanup()
+      setDragging(false)
+      setStorageError(saveInspectorWidth(latestWidth))
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    dragCleanupRef.current = cleanup
+  }
+
+  const resetWidth = () => {
+    setSavedWidth(null)
+    setStorageError(saveInspectorWidth(null))
+  }
+
+  const handleResizerKeyDown = (event: ReactKeyboardEvent<HTMLHRElement>) => {
+    if (isOverlay) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      const delta = event.key === 'ArrowLeft' ? 24 : -24
+      const next = resolveInspectorWidth(resolvedWidth + delta, viewportWidth)
+      setSavedWidth(next)
+      setStorageError(saveInspectorWidth(next))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      resetWidth()
+    }
+  }
 
   const refreshSignal = `${session.sessionId}:${session.updatedAt}:${session.state}:${refreshKey}`
 
@@ -175,6 +265,7 @@ export function SessionInspector({
     >
       <motion.aside
         className={styles.inspector}
+        style={isOverlay ? undefined : { width: resolvedWidth }}
         aria-label="Inspector"
         initial={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
         animate={{ opacity: 1, x: 0 }}
@@ -188,6 +279,24 @@ export function SessionInspector({
               }
         }
       >
+        {!isOverlay ? (
+          <hr
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label="Resize inspector panel"
+            aria-valuemin={INSPECTOR_MIN_WIDTH}
+            aria-valuemax={upperWidth}
+            aria-valuenow={resolvedWidth}
+            title="Drag to resize · Double-click to reset"
+            className={
+              dragging ? `${styles.resizer} ${styles.dragging}` : styles.resizer
+            }
+            onPointerDown={beginDrag}
+            onDoubleClick={resetWidth}
+            onKeyDown={handleResizerKeyDown}
+          />
+        ) : null}
+
         <header className={styles.head}>
           <h2 className={styles.title}>Inspector</h2>
           <button
@@ -199,6 +308,20 @@ export function SessionInspector({
             <X size={15} aria-hidden="true" />
           </button>
         </header>
+
+        {storageError ? (
+          <div role="alert" className={styles.storageError}>
+            <span className={styles.storageErrorText}>{storageError}</span>
+            <button
+              type="button"
+              className={styles.storageErrorDismiss}
+              aria-label="Dismiss inspector width error"
+              onClick={() => setStorageError(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
 
         <TabsList className={changesStyles.tabs} aria-label="Inspector view">
           <TabsTrigger value="Overview">Overview</TabsTrigger>

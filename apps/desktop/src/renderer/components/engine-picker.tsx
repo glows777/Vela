@@ -156,45 +156,41 @@ export function EnginePicker({
   const levels = choices ? levelsFor(choices, driver, model(draft, driver)) : []
   const handoff = driver !== current ? handoffLabel : undefined
   return (
-    <>
-      <span className={styles.triggerGroup}>
-        <button
-          ref={triggerRef}
-          type="button"
-          aria-label={label}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          popoverTarget={id}
-          disabled={disabled}
-          className={styles.trigger}
-        >
-          <span>
-            {!value.driver && inheritLabel && !value.model
-              ? inheritLabel
-              : [name, value.model].filter(Boolean).join(' · ')}
-          </span>
-          <ChevronsUpDown size={12} />
-        </button>
-        {compact && (
-          <ThinkingPicker
-            key={JSON.stringify([
-              sessionId,
-              current,
-              model(value, current),
-              environment,
-            ])}
-            triggerRef={thinkingRef}
-            driver={current}
-            model={model(value, current)}
-            value={value}
-            sessionId={sessionId}
-            disabled={
-              disabled || saving || Boolean(docker && current !== 'vela')
-            }
-            onChange={onChange}
-          />
-        )}
-      </span>
+    <span className={styles.triggerGroup}>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        popoverTarget={id}
+        disabled={disabled}
+        className={styles.trigger}
+      >
+        <span>
+          {!value.driver && inheritLabel && !value.model
+            ? inheritLabel
+            : [name, value.model].filter(Boolean).join(' · ')}
+        </span>
+        <ChevronsUpDown size={12} />
+      </button>
+      {compact && (
+        <ThinkingPicker
+          key={JSON.stringify([
+            sessionId,
+            current,
+            model(value, current),
+            environment,
+          ])}
+          triggerRef={thinkingRef}
+          driver={current}
+          model={model(value, current)}
+          value={value}
+          sessionId={sessionId}
+          disabled={disabled || saving || Boolean(docker && current !== 'vela')}
+          onChange={onChange}
+        />
+      )}
       <dialog
         ref={popover}
         id={id}
@@ -318,6 +314,6 @@ export function EnginePicker({
           </Button>
         </footer>
       </dialog>
-    </>
+    </span>
   )
 }

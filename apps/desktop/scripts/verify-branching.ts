@@ -61,6 +61,11 @@ export async function verifyBranching(page: Page, rt: VelaRuntime, id: string) {
     await page.screenshot({
       path: `${process.env.VELA_DESKTOP_EVIDENCE}/d2-u1c-branch-tree.png`,
     })
+  await tree
+    .getByRole('listitem')
+    .filter({ hasText: 'Prepare checkout' })
+    .getByRole('button', { name: 'Add bookmark' })
+    .click()
   await tree.getByLabel('Bookmark for Prepare checkout').fill('original')
   await tree.getByLabel('Bookmark for Prepare checkout').press('Enter')
   await button('Close inspector').click()

@@ -234,7 +234,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--vela-radius-round);
-  background: var(--vela-on-live);
+  background: var(--vela-mint);
   animation: bashPulse 1.6s var(--vela-ease-out) infinite;
 }
 
