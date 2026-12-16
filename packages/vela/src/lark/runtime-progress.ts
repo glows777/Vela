@@ -1,3 +1,4 @@
+import { PROVIDER_SAFETY_HINT } from '../driver/agent/retry.ts'
 import {
   type ChannelAdapterStateStore,
   getChannelAdapterStateStore,
@@ -742,6 +743,32 @@ export class LarkRuntimeProgressManager {
         return
       }
 
+      if (
+        event.status === 'failed' &&
+        !event.replyPending &&
+        !event.silent &&
+        !active.sawSkipReply &&
+        active.isGroup &&
+        !active.threadId &&
+        !active.isPassive &&
+        active.inboxEventIds?.length
+      ) {
+        try {
+          this.stateStore?.enqueueMentionFailureNotice({
+            sessionId: active.sessionId,
+            runId: active.runId,
+            inboxEventIds: active.inboxEventIds,
+            text:
+              event.errorHint === PROVIDER_SAFETY_HINT
+                ? PROVIDER_SAFETY_HINT
+                : 'I couldn’t complete this request. The bot operator can check what went wrong.',
+          })
+        } catch (error) {
+          this.options.logger.warn(
+            `[lark] Failed to queue failure notice: ${errorMessage(error)}`,
+          )
+        }
+      }
       this.trackInflight(finalize(outcome))
     }
   }

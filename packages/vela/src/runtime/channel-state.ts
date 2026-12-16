@@ -1,6 +1,10 @@
 import type { VelaDatabase } from '../db/index.ts'
 import { isChannelEnabledInDb } from './channel-ingress.ts'
-import type { ChannelAdapterContext } from './channels.ts'
+import type {
+  ChannelAdapterContext,
+  ChannelInboundMessage,
+} from './channels.ts'
+import { enqueueOutboxInTx } from './outbox.ts'
 
 export interface ChannelAdapterStateStore {
   get<T>(key: string): T | undefined
@@ -12,6 +16,12 @@ export interface ChannelAdapterStateStore {
     outboxStatus: string | null
     silent: boolean
   }
+  enqueueMentionFailureNotice(input: {
+    sessionId: string
+    runId: string
+    inboxEventIds: readonly string[]
+    text: string
+  }): void
   isControlPending(
     sessionId: string,
     runId: string,
@@ -159,6 +169,52 @@ export function attachChannelAdapterStateStore(
         outboxStatus: outboxRow?.status ?? null,
         silent,
       }
+    },
+    enqueueMentionFailureNotice({ runId, inboxEventIds, sessionId, text }) {
+      db.transaction(() => {
+        // Queued mentions can outlive the adapter's in-memory acknowledgements.
+        // Match the newest explicit channel input in this turn, even after restart.
+        const row = db.get<{ payload_json: string }>(
+          `SELECT i.payload_json FROM json_each(?) batch
+           JOIN inbox_events i ON i.id = batch.value
+           WHERE i.run_id = ? AND i.session_id = ? AND i.source = 'channel'
+             AND i.wake = 1 AND i.passive = 0
+           ORDER BY batch.key DESC LIMIT 1`,
+          JSON.stringify(inboxEventIds),
+          runId,
+          sessionId,
+        )
+        if (!row) return
+        const input = JSON.parse(row.payload_json) as ChannelInboundMessage
+        if (
+          input.channel !== channel ||
+          input.kind !== 'group' ||
+          input.threadId ||
+          !input.mentioned ||
+          !input.messageId ||
+          input.senderId.startsWith('sdk:')
+        )
+          return
+        // Keep the notice separate from assistant delivery receipts. Its stable
+        // outbox ID also supplies the transport UUID across retries and recovery.
+        const id = `failure:${runId}`
+        if (
+          db.get(
+            `SELECT 1 FROM outbox WHERE id = ? OR (run_id = ? AND kind = 'reply') LIMIT 1`,
+            id,
+            runId,
+          )
+        )
+          return
+        enqueueOutboxInTx(db, {
+          id,
+          sessionId,
+          channel,
+          text,
+          externalChatId: input.externalChatId,
+          replyToMessageId: input.messageId,
+        })
+      })
     },
     isControlPending: (sessionId, runId, inboxEventId) =>
       isRunControlPending(db, sessionId, runId, inboxEventId),
