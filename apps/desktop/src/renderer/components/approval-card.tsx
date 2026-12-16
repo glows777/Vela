@@ -1,3 +1,4 @@
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useState } from 'react'
 import type {
   PendingApproval,
@@ -5,6 +6,7 @@ import type {
 } from '../../shared/bridge.ts'
 import { formatApprovalAge, formatFullTime } from '../format.ts'
 import { Button } from '../ui/button.tsx'
+import { velaMotion } from '../ui/motion.ts'
 import { styles } from './approval-card-styles.ts'
 import { approvalDrafts } from './approval-drafts.ts'
 
@@ -27,9 +29,39 @@ export function ApprovalCard({
   duplicatePromptInMessages = false,
   onResolve,
 }: {
-  approval: PendingApproval
+  approval?: PendingApproval | null
   disabled?: boolean
   duplicatePromptInMessages?: boolean
+  onResolve: (input: ResolveApprovalInput) => Promise<boolean>
+}) {
+  const reduced = useReducedMotion() ?? false
+  return (
+    <AnimatePresence>
+      {approval ? (
+        <ApprovalCardBody
+          key={approval.id}
+          approval={approval}
+          disabled={disabled}
+          duplicatePromptInMessages={duplicatePromptInMessages}
+          reduced={reduced}
+          onResolve={onResolve}
+        />
+      ) : null}
+    </AnimatePresence>
+  )
+}
+
+function ApprovalCardBody({
+  approval,
+  disabled,
+  duplicatePromptInMessages,
+  reduced,
+  onResolve,
+}: {
+  approval: PendingApproval
+  disabled: boolean
+  duplicatePromptInMessages: boolean
+  reduced: boolean
   onResolve: (input: ResolveApprovalInput) => Promise<boolean>
 }) {
   const [draft, setDraft] = useState(
@@ -86,11 +118,35 @@ export function ApprovalCard({
   }
 
   return (
-    <section
+    <motion.section
       className={styles.card}
       aria-label={isQuestion ? 'Question from Vela' : 'Tool approval request'}
       data-approval-id={approval.id}
       data-approval-kind={approval.kind}
+      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0, pointerEvents: 'unset' }}
+      exit={
+        reduced
+          ? {
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: velaMotion.instant,
+            }
+          : {
+              opacity: 0,
+              scale: 0.98,
+              pointerEvents: 'none',
+              transition: {
+                duration: velaMotion.duration.micro,
+                ease: [...velaMotion.ease.standard],
+              },
+            }
+      }
+      transition={
+        reduced
+          ? velaMotion.instant
+          : { duration: 0.18, ease: [...velaMotion.ease.calm] }
+      }
     >
       <div className={styles.header}>
         <p className={styles.eyebrow}>
@@ -310,6 +366,6 @@ export function ApprovalCard({
           {error}
         </p>
       ) : null}
-    </section>
+    </motion.section>
   )
 }

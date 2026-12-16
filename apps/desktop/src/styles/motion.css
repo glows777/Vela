@@ -1,111 +1,9 @@
-/* Restrained GPU-only micro-animations (120–200ms cubic-bezier(0.16, 1, 0.3, 1)). */
+/* Restrained GPU-only micro-animations: brisk start, quiet settle, zero overshoot. */
 
-@keyframes vela-scrim-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes vela-dialog-in {
-  from {
-    opacity: 0;
-    transform: scale(0.965) translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-@keyframes vela-dialog-out {
-  from {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-  to {
-    opacity: 0;
-    transform: scale(0.975) translateY(4px);
-  }
-}
-
-@keyframes vela-popover-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97) translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-@keyframes vela-popover-up-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97) translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
-}
-
-@keyframes vela-tab-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes vela-rail-push-in {
-  from {
-    opacity: 0;
-    transform: translateX(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes vela-rail-pop-in {
-  from {
-    opacity: 0;
-    transform: translateX(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes vela-reveal-down {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes vela-palette-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+@property --vela-shimmer-x {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: -20%;
 }
 
 @keyframes vela-message-in {
@@ -119,32 +17,32 @@
   }
 }
 
-@keyframes vela-pop-in {
+@keyframes vela-ink-in {
   from {
-    opacity: 0;
-    transform: scale(0.6);
+    opacity: 0.18;
   }
   to {
     opacity: 1;
-    transform: scale(1);
   }
 }
 
-@keyframes vela-content-in {
-  from {
-    opacity: 0.4;
+@keyframes vela-caret-breathe {
+  0%,
+  100% {
+    opacity: 0.9;
   }
-  to {
-    opacity: 1;
+  50% {
+    opacity: 0.18;
   }
 }
 
 @keyframes vela-shimmer {
-  from {
-    background-position: 100% 0;
+  0% {
+    --vela-shimmer-x: -20%;
   }
-  to {
-    background-position: -100% 0;
+  70%,
+  100% {
+    --vela-shimmer-x: 120%;
   }
 }
 
@@ -167,8 +65,8 @@
     transform: scale(1);
   }
   50% {
-    opacity: 0.45;
-    transform: scale(0.82);
+    opacity: 0.42;
+    transform: scale(0.84);
   }
 }
 
@@ -178,7 +76,8 @@
   html:root:root:root *::after {
     animation-duration: 0.01ms;
     animation-iteration-count: 1;
-    transition-duration: 0.01ms;
+    transition-duration: 0s;
+    transition-delay: 0s;
     scroll-behavior: auto;
   }
 }

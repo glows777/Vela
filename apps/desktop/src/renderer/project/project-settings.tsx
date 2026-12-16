@@ -1,20 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import {
-  Bookmark,
-  Clock,
-  Cpu,
-  FileText,
-  Folder,
-  MessageSquare,
-  Settings,
-  X,
-} from 'lucide-react'
-import {
-  AnimatePresence,
-  motion,
-  type Transition,
-  useReducedMotion,
-} from 'motion/react'
+import { X } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Project,
@@ -32,7 +18,11 @@ import {
 import { errorMessage, updateProjectSettings } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
+import {
+  dialogMotion,
+  escapeClosesPopoverFirst,
+  isStaleOutsidePointer,
+} from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { CoordinatorRow } from './new-main-session-dialog.tsx'
@@ -42,42 +32,16 @@ import {
   ProjectSettingsInstructions,
 } from './project-settings-instructions.tsx'
 import { ProjectSettingsMemory } from './project-settings-memory.tsx'
+import {
+  PROJECT_SETTINGS_NAV_ITEMS,
+  ProjectSettingsNav,
+  type ProjectSettingsTab,
+} from './project-settings-nav.tsx'
 import { ProjectSettingsRoutines } from './project-settings-routines.tsx'
 import { styles } from './project-settings-styles.ts'
 import { ProjectSettingsUsage } from './project-settings-usage.tsx'
 
-export type ProjectSettingsTab =
-  | 'general'
-  | 'instructions'
-  | 'environment'
-  | 'memory'
-  | 'routines'
-
-const NAV_ITEMS: ReadonlyArray<{
-  id: ProjectSettingsTab
-  label: string
-}> = [
-  { id: 'general', label: 'General' },
-  { id: 'instructions', label: 'Instructions' },
-  { id: 'environment', label: 'Environment' },
-  { id: 'memory', label: 'Memory' },
-  { id: 'routines', label: 'Routines' },
-]
-
-function navIcon(tab: ProjectSettingsTab) {
-  switch (tab) {
-    case 'general':
-      return <Settings size={14} aria-hidden="true" />
-    case 'instructions':
-      return <FileText size={14} aria-hidden="true" />
-    case 'environment':
-      return <Cpu size={14} aria-hidden="true" />
-    case 'memory':
-      return <Bookmark size={14} aria-hidden="true" />
-    case 'routines':
-      return <Clock size={14} aria-hidden="true" />
-  }
-}
+export type { ProjectSettingsTab }
 
 /** 860×600 warm Project Settings modal with 5 real-RPC sections. */
 export function ProjectSettingsDialog({
@@ -121,6 +85,10 @@ export function ProjectSettingsDialog({
   if (project) lastProjectRef.current = project
   const activeProject = project ?? lastProjectRef.current
   const usageReqRef = useRef(0)
+  const wasOpenRef = useRef(false)
+  const openedAtRef = useRef(0)
+  if (open && !wasOpenRef.current) openedAtRef.current = performance.now()
+  wasOpenRef.current = open
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -256,7 +224,9 @@ export function ProjectSettingsDialog({
 
   if (!activeProject) return null
 
-  const activeNav = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0]!
+  const activeNav =
+    PROJECT_SETTINGS_NAV_ITEMS.find((item) => item.id === tab) ??
+    PROJECT_SETTINGS_NAV_ITEMS[0]!
   const projectEnv =
     activeProject.channel === 'local'
       ? (activeProject.location?.environment ?? 'local')
@@ -269,18 +239,7 @@ export function ProjectSettingsDialog({
           projectEnv === 'local' ? settings.homeDir : undefined,
         )
 
-  const dialogTransition: Transition = reduced
-    ? { duration: 0 }
-    : {
-        duration: velaMotion.duration.dialog,
-        ease: [...velaMotion.ease.out],
-      }
-  const overlayTransition: Transition = reduced
-    ? { duration: 0 }
-    : {
-        duration: velaMotion.duration.micro,
-        ease: [...velaMotion.ease.out],
-      }
+  const preset = dialogMotion(reduced)
   const mod = navigator.platform.startsWith('Mac') ? '⌘S' : 'Ctrl+S'
 
   return (
@@ -302,17 +261,16 @@ export function ProjectSettingsDialog({
         {open ? (
           <DialogPrimitive.Portal key="project-settings" forceMount>
             <DialogPrimitive.Overlay asChild forceMount>
-              <motion.div
-                className={styles.overlay}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={overlayTransition}
-              />
+              <motion.div className={styles.overlay} {...preset.overlay} />
             </DialogPrimitive.Overlay>
             <DialogPrimitive.Content
               aria-describedby={undefined}
               onEscapeKeyDown={escapeClosesPopoverFirst}
+              onPointerDownOutside={(event) => {
+                if (isStaleOutsidePointer(event, openedAtRef.current)) {
+                  event.preventDefault()
+                }
+              }}
               asChild
               forceMount
             >
@@ -325,52 +283,20 @@ export function ProjectSettingsDialog({
                   (Boolean(localProject) && nameInput.trim() !== currentTitle)
                 }
                 aria-label={`${displayTitle} · Project Settings`}
-                initial={
-                  reduced ? { opacity: 0 } : { opacity: 0, scale: 0.965 }
-                }
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0 }}
-                transition={dialogTransition}
+                {...preset.content}
               >
-                <nav
-                  className={styles.navPane}
-                  aria-label="Project settings sections"
-                >
-                  <div className={styles.projectIdent}>
-                    <span className={styles.identIcon}>
-                      {activeProject.channel === 'lark' ? (
-                        <MessageSquare size={14} aria-hidden="true" />
-                      ) : (
-                        <Folder size={14} aria-hidden="true" />
-                      )}
-                    </span>
-                    <div className={styles.identText}>
-                      <span className={styles.identName}>{displayTitle}</span>
-                      <span className={styles.identSub}>Project Settings</span>
-                    </div>
-                  </div>
-                  <div className={styles.navList}>
-                    {NAV_ITEMS.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={styles.navBtn}
-                        aria-current={tab === item.id ? 'page' : undefined}
-                        onClick={(event) => {
-                          if (tab === item.id) return
-                          guardDiscard(() => {
-                            setInstructionsDirty(false)
-                            setMemoryDirty(false)
-                            setTab(item.id)
-                          }, event.currentTarget)
-                        }}
-                      >
-                        {navIcon(item.id)}
-                        <span>{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </nav>
+                <ProjectSettingsNav
+                  channel={activeProject.channel}
+                  title={displayTitle}
+                  tab={tab}
+                  onSelect={(nextTab, trigger) => {
+                    guardDiscard(() => {
+                      setInstructionsDirty(false)
+                      setMemoryDirty(false)
+                      setTab(nextTab)
+                    }, trigger)
+                  }}
+                />
 
                 <div className={styles.mainPane}>
                   <header className={styles.paneHeader}>

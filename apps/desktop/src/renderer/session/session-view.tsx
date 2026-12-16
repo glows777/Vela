@@ -21,7 +21,7 @@ import {
 import { takeSessionFocus } from '../components/composer-drafts.ts'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
-import { MessageView } from '../components/message.tsx'
+import { MessageView, messageRenderKey } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { latestActiveTodoToolId } from '../components/todo-model.ts'
@@ -504,15 +504,14 @@ export function SessionView({
         }
       />
       {status ? <p className={styles.subtle}>{status}</p> : null}
-      {findOpen ? (
-        <SessionFindBar
-          containerRef={wrapRef}
-          contentVersion={findVersion}
-          focusSeq={findFocusSeq}
-          hasEarlier={earlier}
-          onClose={() => setFindOpen(false)}
-        />
-      ) : null}
+      <SessionFindBar
+        open={findOpen}
+        containerRef={wrapRef}
+        contentVersion={findVersion}
+        focusSeq={findFocusSeq}
+        hasEarlier={earlier}
+        onClose={() => setFindOpen(false)}
+      />
       <Conversation
         ref={transcript}
         label="Session messages"
@@ -547,7 +546,7 @@ export function SessionView({
         ) : (
           messages.map((message) => (
             <MessageView
-              key={message.id}
+              key={messageRenderKey(message)}
               message={message}
               group={lark}
               activeTodoToolId={activeTodoToolId}
@@ -569,15 +568,12 @@ export function SessionView({
           group={lark}
           activeTodoToolId={activeTodoToolId}
         />
-        {activeApproval ? (
-          <ApprovalCard
-            key={activeApproval.id}
-            approval={activeApproval}
-            disabled={running}
-            duplicatePromptInMessages={duplicatePromptInMessages}
-            onResolve={resolveDesktopApproval}
-          />
-        ) : null}
+        <ApprovalCard
+          approval={activeApproval}
+          disabled={running}
+          duplicatePromptInMessages={duplicatePromptInMessages}
+          onResolve={resolveDesktopApproval}
+        />
         {visibleFailure ? (
           <SessionErrorCard
             message={visibleFailure.message}

@@ -107,8 +107,8 @@ test('selected sidebar hint token achieves WCAG AA contrast across all themes an
   >
   expect(all['vela-sidebar-glass']).toBeUndefined()
   expect(tokens.tokens['vela-sidebar']).toEqual({
-    light: '#ebf3ee',
-    dark: '#091e1d',
+    light: '#f1f4f2',
+    dark: '#0b1110',
     'high-contrast': '#ffffff',
   })
   expect(tokens.tokens['vela-sidebar-shadow'].light).not.toBe('none')

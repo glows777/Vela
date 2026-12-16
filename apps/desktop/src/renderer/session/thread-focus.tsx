@@ -2,7 +2,10 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { type ReactNode, useRef } from 'react'
 import { DISMISS_SLASH_EVENT } from '../components/composer.tsx'
-import { escapeClosesPopoverFirst } from '../ui/dialog.tsx'
+import {
+  escapeClosesPopoverFirst,
+  isStaleOutsidePointer,
+} from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { styles } from './thread-focus-styles.ts'
 
@@ -48,6 +51,10 @@ export function ThreadFocus({
 }) {
   const reduced = useReducedMotion() ?? false
   const sheet = useRef<HTMLDivElement>(null)
+  const wasOpenRef = useRef(false)
+  const openedAtRef = useRef(0)
+  if (open && !wasOpenRef.current) openedAtRef.current = performance.now()
+  wasOpenRef.current = open
   return (
     <DialogPrimitive.Root
       open={open}
@@ -62,12 +69,19 @@ export function ThreadFocus({
               <motion.div
                 className={styles.overlay}
                 initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{
-                  duration: reduced ? 0 : velaMotion.duration.quick,
-                  ease: [...velaMotion.ease.out],
+                animate={{ opacity: 1, pointerEvents: 'auto' }}
+                exit={{
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  transition: reduced
+                    ? velaMotion.instant
+                    : { duration: 0.12, ease: [...velaMotion.ease.standard] },
                 }}
+                transition={
+                  reduced
+                    ? velaMotion.instant
+                    : { duration: 0.15, ease: [...velaMotion.ease.calm] }
+                }
               />
             </DialogPrimitive.Overlay>
             <DialogPrimitive.Content
@@ -77,6 +91,11 @@ export function ThreadFocus({
               onEscapeKeyDown={(event) =>
                 handleSheetEscape(event, sheet.current)
               }
+              onPointerDownOutside={(event) => {
+                if (isStaleOutsidePointer(event, openedAtRef.current)) {
+                  event.preventDefault()
+                }
+              }}
               onOpenAutoFocus={(event) => {
                 event.preventDefault()
                 const input = sheet.current?.querySelector<HTMLElement>(
@@ -90,21 +109,40 @@ export function ThreadFocus({
                 ref={sheet}
                 tabIndex={-1}
                 className={styles.sheet}
-                initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
+                initial={
+                  reduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.965 }
+                }
+                animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'auto' }}
                 exit={
                   reduced
-                    ? { opacity: 0 }
+                    ? {
+                        opacity: 0,
+                        pointerEvents: 'none',
+                        transition: velaMotion.instant,
+                      }
                     : {
                         opacity: 0,
-                        scale: 0.98,
-                        transition: { duration: velaMotion.duration.micro },
+                        y: 5,
+                        scale: 0.985,
+                        pointerEvents: 'none',
+                        transition: {
+                          duration: 0.12,
+                          ease: [...velaMotion.ease.standard],
+                        },
                       }
                 }
-                transition={{
-                  duration: reduced ? 0 : velaMotion.duration.dialog,
-                  ease: [...velaMotion.ease.out],
-                }}
+                transition={
+                  reduced
+                    ? velaMotion.instant
+                    : {
+                        opacity: {
+                          duration: 0.15,
+                          ease: [...velaMotion.ease.calm],
+                        },
+                        y: velaMotion.spring.smooth,
+                        scale: velaMotion.spring.smooth,
+                      }
+                }
               >
                 {/* Names the dialog without a second heading: the header's own title is the heading. */}
                 <DialogPrimitive.Title asChild>

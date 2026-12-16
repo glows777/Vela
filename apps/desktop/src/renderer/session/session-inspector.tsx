@@ -281,15 +281,31 @@ export function SessionInspector({
         className={styles.inspector}
         style={isOverlay ? undefined : { width: resolvedWidth }}
         aria-label="Inspector"
-        initial={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
-        animate={{ opacity: 1, x: 0 }}
-        exit={{ opacity: 0 }}
+        initial={reduced ? { opacity: 0 } : { opacity: 0, x: 20 }}
+        animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
+        exit={
+          reduced
+            ? {
+                opacity: 0,
+                pointerEvents: 'none',
+                transition: velaMotion.instant,
+              }
+            : {
+                opacity: 0,
+                x: 14,
+                pointerEvents: 'none',
+                transition: {
+                  duration: velaMotion.duration.exit,
+                  ease: [...velaMotion.ease.standard],
+                },
+              }
+        }
         transition={
           reduced
-            ? { duration: 0 }
+            ? velaMotion.instant
             : {
-                duration: velaMotion.duration.quick,
-                ease: [...velaMotion.ease.out],
+                opacity: { duration: 0.15, ease: [...velaMotion.ease.calm] },
+                x: velaMotion.spring.smooth,
               }
         }
       >

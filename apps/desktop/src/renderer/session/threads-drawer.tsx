@@ -1,10 +1,4 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  MessageSquareDashed,
-  Plus,
-  X,
-} from 'lucide-react'
+import { ChevronRight, MessageSquareDashed, Plus, X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -25,6 +19,8 @@ import {
 } from '../format.ts'
 import type { Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { CheckoutBadge } from './checkout-controls.tsx'
@@ -312,18 +308,31 @@ export function ThreadsDrawer({
           className={styles.panel}
           style={isOverlay ? undefined : { width: resolvedWidth }}
           aria-label="Threads"
-          initial={reduced ? { opacity: 0 } : { opacity: 0, x: 24 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{
-            opacity: 0,
-            transition: { duration: reduced ? 0 : velaMotion.duration.quick },
-          }}
+          initial={reduced ? { opacity: 0 } : { opacity: 0, x: 20 }}
+          animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
+          exit={
+            reduced
+              ? {
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  transition: velaMotion.instant,
+                }
+              : {
+                  opacity: 0,
+                  x: 14,
+                  pointerEvents: 'none',
+                  transition: {
+                    duration: velaMotion.duration.exit,
+                    ease: [...velaMotion.ease.standard],
+                  },
+                }
+          }
           transition={
             reduced
-              ? { duration: 0 }
+              ? velaMotion.instant
               : {
-                  duration: velaMotion.duration.quick,
-                  ease: [...velaMotion.ease.out],
+                  opacity: { duration: 0.15, ease: [...velaMotion.ease.calm] },
+                  x: velaMotion.spring.smooth,
                 }
           }
         >
@@ -347,38 +356,6 @@ export function ThreadsDrawer({
             />
           ) : null}
 
-          {activeThread ? null : (
-            <header className={styles.head}>
-              <div className={styles.headLeft}>
-                <h2 className={styles.title}>Threads</h2>
-                <span className={styles.count}>{activeCount}</span>
-              </div>
-              <div className={styles.actions}>
-                {onNewThread ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label="New thread"
-                    title="New thread"
-                    onClick={onNewThread}
-                  >
-                    <Plus size={15} aria-hidden="true" />
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Close threads"
-                  onClick={onClose}
-                >
-                  <X size={15} aria-hidden="true" />
-                </Button>
-              </div>
-            </header>
-          )}
-
           {storageError ? (
             <div role="alert" className={styles.storageError}>
               <span className={styles.storageErrorText}>{storageError}</span>
@@ -393,151 +370,206 @@ export function ThreadsDrawer({
             </div>
           ) : null}
 
-          <AnimatePresence mode="wait" initial={false}>
-            {activeThread ? (
-              <motion.div
-                key={`detail-${activeThread.sessionId}`}
-                className={styles.detailBody}
-                initial={reduced ? { opacity: 0 } : { opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={
-                  reduced
-                    ? { opacity: 0 }
-                    : {
-                        opacity: 0,
-                        x: 16,
-                        transition: { duration: 0.12 },
-                      }
-                }
-                transition={
-                  reduced
-                    ? { duration: 0 }
-                    : {
-                        duration: 0.16,
-                        ease: [...velaMotion.ease.out],
-                      }
-                }
-              >
-                <SessionView
-                  key={activeThread.sessionId}
-                  compact
-                  threadChrome={{
-                    onBack: onBackToList,
-                    onToggleArchive: onToggleArchive
-                      ? (archived) =>
-                          onToggleArchive(activeThread.sessionId, archived)
-                      : undefined,
-                    onExpand: () => onOpenFullView(activeThread.sessionId),
-                    onClose,
-                    closeLabel: 'Close threads',
-                  }}
-                  snapshot={snapshot}
-                  place={`project:${project.id}`}
-                  session={activeThread}
-                  project={project}
-                  branches={branches}
-                  hint={hint}
-                  emptyCopy="Ask Vela in this thread. Progress updates sync live."
-                  onDeleted={onBackToList}
-                  onOpenSession={onSelectThread}
-                  onUpdateKey={onUpdateKey}
-                  onNewSession={onNewSession}
-                  onOpenPalette={onOpenPalette}
-                  onOpenModelsSettings={onOpenModelsSettings}
-                  onOpenLarkSettings={onOpenLarkSettings}
-                />
-              </motion.div>
-            ) : (
-              <motion.div
-                key="thread-list"
-                className={styles.body}
-                initial={reduced ? { opacity: 0 } : { opacity: 0, x: -12 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={
-                  reduced
-                    ? { opacity: 0 }
-                    : {
-                        opacity: 0,
-                        x: -12,
-                        transition: { duration: 0.12 },
-                      }
-                }
-                transition={
-                  reduced
-                    ? { duration: 0 }
-                    : {
-                        duration: 0.16,
-                        ease: [...velaMotion.ease.out],
-                      }
-                }
-              >
-                {activeGroups.length === 0 && resolved.length === 0 ? (
-                  <div className={styles.emptyState}>
-                    <span className={styles.emptyIcon} aria-hidden="true">
-                      <MessageSquareDashed size={20} />
-                    </span>
-                    <p className={styles.emptyHeading}>No threads yet</p>
-                    <p className={styles.emptySubtle}>
-                      {emptyCopy ??
-                        'Ask the coordinator to split work or click + to start a thread.'}
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    {activeGroups.map((group) => (
-                      <section
-                        key={group.label}
-                        className={styles.group}
-                        aria-labelledby={groupHeading(group.label)}
-                      >
-                        <h3
-                          id={groupHeading(group.label)}
-                          className={[
-                            styles.label,
-                            groupTone(group.label),
-                          ].join(' ')}
-                        >
-                          {group.label}
-                        </h3>
-                        <ul className={styles.list}>
-                          {group.sessions.map((thread) =>
-                            renderThreadRow(thread),
-                          )}
-                        </ul>
-                      </section>
-                    ))}
-                    {resolved.length > 0 ? (
-                      <section className={styles.group} aria-label="Resolved">
-                        <button
+          <div className={styles.stage}>
+            <AnimatePresence mode="wait" initial={false}>
+              {activeThread ? (
+                <motion.div
+                  key={`detail-${activeThread.sessionId}`}
+                  className={styles.detailBody}
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, x: 14 }}
+                  animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
+                  exit={
+                    reduced
+                      ? {
+                          opacity: 0,
+                          pointerEvents: 'none',
+                          transition: velaMotion.instant,
+                        }
+                      : {
+                          opacity: 0,
+                          x: 14,
+                          pointerEvents: 'none',
+                          transition: {
+                            duration: velaMotion.duration.exit,
+                            ease: [...velaMotion.ease.standard],
+                          },
+                        }
+                  }
+                  transition={
+                    reduced
+                      ? velaMotion.instant
+                      : {
+                          duration: velaMotion.duration.fast,
+                          ease: [...velaMotion.ease.standard],
+                        }
+                  }
+                >
+                  <SessionView
+                    key={activeThread.sessionId}
+                    compact
+                    threadChrome={{
+                      onBack: onBackToList,
+                      onToggleArchive: onToggleArchive
+                        ? (archived) =>
+                            onToggleArchive(activeThread.sessionId, archived)
+                        : undefined,
+                      onExpand: () => onOpenFullView(activeThread.sessionId),
+                      onClose,
+                      closeLabel: 'Close threads',
+                    }}
+                    snapshot={snapshot}
+                    place={`project:${project.id}`}
+                    session={activeThread}
+                    project={project}
+                    branches={branches}
+                    hint={hint}
+                    emptyCopy="Ask Vela in this thread. Progress updates sync live."
+                    onDeleted={onBackToList}
+                    onOpenSession={onSelectThread}
+                    onUpdateKey={onUpdateKey}
+                    onNewSession={onNewSession}
+                    onOpenPalette={onOpenPalette}
+                    onOpenModelsSettings={onOpenModelsSettings}
+                    onOpenLarkSettings={onOpenLarkSettings}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="thread-list"
+                  className="flex flex-1 flex-col min-h-0"
+                  initial={reduced ? { opacity: 0 } : { opacity: 0, x: -14 }}
+                  animate={{ opacity: 1, x: 0, pointerEvents: 'unset' }}
+                  exit={
+                    reduced
+                      ? {
+                          opacity: 0,
+                          pointerEvents: 'none',
+                          transition: velaMotion.instant,
+                        }
+                      : {
+                          opacity: 0,
+                          x: -14,
+                          pointerEvents: 'none',
+                          transition: {
+                            duration: velaMotion.duration.exit,
+                            ease: [...velaMotion.ease.standard],
+                          },
+                        }
+                  }
+                  transition={
+                    reduced
+                      ? velaMotion.instant
+                      : {
+                          duration: velaMotion.duration.fast,
+                          ease: [...velaMotion.ease.standard],
+                        }
+                  }
+                >
+                  <header className={styles.head}>
+                    <div className={styles.headLeft}>
+                      <h2 className={styles.title}>Threads</h2>
+                      <span className={styles.count}>{activeCount}</span>
+                    </div>
+                    <div className={styles.actions}>
+                      {onNewThread ? (
+                        <Button
                           type="button"
-                          className={styles.resolvedToggle}
-                          aria-expanded={resolvedOpen}
-                          onClick={() => setResolvedOpen((v) => !v)}
+                          variant="ghost"
+                          size="sm"
+                          aria-label="New thread"
+                          title="New thread"
+                          onClick={onNewThread}
                         >
-                          {resolvedOpen ? (
-                            <ChevronDown size={12} aria-hidden="true" />
-                          ) : (
-                            <ChevronRight size={12} aria-hidden="true" />
-                          )}
-                          <span>Resolved</span>
-                          <span className={styles.resolvedCount}>
-                            {resolved.length}
-                          </span>
-                        </button>
-                        {resolvedOpen ? (
-                          <ul className={styles.list}>
-                            {resolved.map((thread) =>
-                              renderThreadRow(thread, true),
-                            )}
-                          </ul>
+                          <Plus size={15} aria-hidden="true" />
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label="Close threads"
+                        onClick={onClose}
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </header>
+                  <div className={styles.body}>
+                    {activeGroups.length === 0 && resolved.length === 0 ? (
+                      <div className={styles.emptyState}>
+                        <span className={styles.emptyIcon} aria-hidden="true">
+                          <MessageSquareDashed size={20} />
+                        </span>
+                        <p className={styles.emptyHeading}>No threads yet</p>
+                        <p className={styles.emptySubtle}>
+                          {emptyCopy ??
+                            'Ask the coordinator to split work or click + to start a thread.'}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        {activeGroups.map((group) => (
+                          <section
+                            key={group.label}
+                            className={styles.group}
+                            aria-labelledby={groupHeading(group.label)}
+                          >
+                            <h3
+                              id={groupHeading(group.label)}
+                              className={[
+                                styles.label,
+                                groupTone(group.label),
+                              ].join(' ')}
+                            >
+                              {group.label}
+                            </h3>
+                            <ul className={styles.list}>
+                              {group.sessions.map((thread) =>
+                                renderThreadRow(thread),
+                              )}
+                            </ul>
+                          </section>
+                        ))}
+                        {resolved.length > 0 ? (
+                          <section
+                            className={styles.group}
+                            aria-label="Resolved"
+                          >
+                            <button
+                              type="button"
+                              className={styles.resolvedToggle}
+                              aria-expanded={resolvedOpen}
+                              onClick={() => setResolvedOpen((v) => !v)}
+                            >
+                              <ChevronRight
+                                size={12}
+                                aria-hidden="true"
+                                className={cn(
+                                  styles.resolvedChevron,
+                                  resolvedOpen && styles.resolvedChevronOpen,
+                                )}
+                              />
+                              <span>Resolved</span>
+                              <span className={styles.resolvedCount}>
+                                {resolved.length}
+                              </span>
+                            </button>
+                            <Collapsible open={resolvedOpen}>
+                              <ul className={styles.list}>
+                                {resolved.map((thread) =>
+                                  renderThreadRow(thread, true),
+                                )}
+                              </ul>
+                            </Collapsible>
+                          </section>
                         ) : null}
-                      </section>
-                    ) : null}
-                  </>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
+                      </>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
         </motion.aside>
       ) : null}
     </AnimatePresence>

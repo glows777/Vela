@@ -16,56 +16,6 @@
   }
 }
 
-@keyframes blink {
-  50% {
-    opacity: 0;
-  }
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.38;
-    transform: scale(0.85);
-  }
-}
-
-@keyframes todoPulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.82);
-  }
-}
-
-@keyframes bashPulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@keyframes livePulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.4;
-  }
-}
-
 @position-try --engine-below-composer {
   inset: anchor(--composer bottom, anchor(--engine bottom)) auto 10px
     var(--vela-picker-x);
@@ -90,8 +40,168 @@
   }
 }
 
+@layer base {
+  :root {
+    --vela-fade-bg: var(--vela-white);
+  }
+}
+
 @layer components {
   /* === UI primitives === */
+  .vela-collapsible {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 140ms var(--vela-ease-standard);
+  }
+
+  .vela-collapsible[data-open="true"] {
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 200ms var(--vela-ease-calm);
+  }
+
+  .vela-collapsible[data-open="true"]:not([data-instant="true"]) {
+    @starting-style {
+      grid-template-rows: 0fr;
+    }
+  }
+
+  .vela-collapsible:not([data-open="true"]) {
+    pointer-events: none;
+  }
+
+  .vela-collapsible > .vela-collapsible-inner {
+    min-height: 0;
+    overflow: hidden;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition:
+      opacity 120ms var(--vela-ease-standard),
+      transform 140ms var(--vela-ease-standard);
+  }
+
+  .vela-collapsible[data-open="true"] > .vela-collapsible-inner {
+    opacity: 1;
+    transform: translateY(0);
+    transition:
+      opacity 180ms var(--vela-ease-calm),
+      transform 200ms var(--vela-ease-calm);
+  }
+
+  .vela-collapsible[data-open="true"]:not([data-instant="true"])
+    > .vela-collapsible-inner {
+    @starting-style {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  .vela-collapsible[data-open="true"][data-settled="true"]
+    > .vela-collapsible-inner {
+    overflow: visible;
+  }
+
+  .vela-collapsible[data-instant="true"],
+  .vela-collapsible[data-instant="true"] > .vela-collapsible-inner {
+    transition: none;
+  }
+
+  .vela-popover {
+    --vela-pop-y: -4px;
+    transform-origin: top left;
+    opacity: 0;
+    transform: translateY(var(--vela-pop-y)) scale(0.975);
+    pointer-events: none;
+    transition:
+      opacity 105ms var(--vela-ease-standard),
+      transform 105ms var(--vela-ease-standard),
+      overlay 105ms allow-discrete,
+      display 105ms allow-discrete;
+  }
+
+  .vela-popover-up {
+    --vela-pop-y: 4px;
+    transform-origin: bottom left;
+  }
+
+  .vela-popover:popover-open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+    transition:
+      opacity 140ms var(--vela-ease-calm),
+      transform 220ms var(--vela-ease-spring),
+      overlay 220ms allow-discrete,
+      display 220ms allow-discrete;
+
+    @starting-style {
+      opacity: 0;
+      transform: translateY(var(--vela-pop-y)) scale(0.975);
+    }
+  }
+
+  .vela-tactile {
+    transition:
+      transform 140ms var(--vela-ease-out),
+      background-color var(--vela-duration-micro) var(--vela-ease-out),
+      border-color var(--vela-duration-micro) var(--vela-ease-out),
+      color var(--vela-duration-micro) var(--vela-ease-out);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .vela-tactile:active:not(
+        :disabled,
+        [aria-disabled="true"],
+        [aria-haspopup],
+        [role="combobox"],
+        [popovertarget],
+        [data-no-tactile]
+      ) {
+      transform: scale(0.97);
+      transition-duration: 90ms;
+    }
+  }
+
+  .vela-scroll-fade-top {
+    --vela-fade-top: 0;
+  }
+
+  .vela-scroll-fade-top::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 4;
+    height: 22px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      var(--vela-fade-bg, var(--vela-white)),
+      transparent
+    );
+    opacity: var(--vela-fade-top);
+  }
+
+  [data-theme="high-contrast"] .vela-scroll-fade-top::before {
+    display: none;
+  }
+
+  @media (prefers-contrast: more), (forced-colors: active) {
+    :root:not([data-theme]) .vela-scroll-fade-top::before {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .vela-collapsible,
+    .vela-collapsible > .vela-collapsible-inner,
+    .vela-popover,
+    .vela-popover:popover-open,
+    .vela-tactile {
+      transition: none;
+    }
+  }
+
   .vela-select-menu {
     position-area: block-end span-inline-end;
     position-try-fallbacks:
@@ -334,6 +444,8 @@
   .vela-history-result:has([aria-selected="true"]) {
     background: var(--vela-nav-selected);
     color: var(--vela-on-nav-selected);
+    box-shadow: inset 0 0 0 0.5px
+      light-dark(transparent, rgba(215, 246, 226, 0.14));
   }
 
   .vela-history-result:has([aria-selected="true"])
@@ -366,6 +478,7 @@
 
   .vela-history-footer [aria-live] {
     margin-left: auto;
+    font-variant-numeric: tabular-nums;
   }
 
   .vela-history-footer button {
@@ -670,6 +783,8 @@
   .vela-ws-group:not(:has(.vela-ws-tree-row[aria-current="page"]))
   .vela-ws-row[data-current="true"] {
     background: var(--vela-nav-selected);
+    box-shadow: inset 0 0 0 0.5px
+      light-dark(transparent, rgba(215, 246, 226, 0.14));
   }
 
   .vela-ws-group:not(:has(.vela-ws-tree-row[aria-current="page"]))
@@ -850,6 +965,8 @@
   .vela-changes-files button[aria-pressed="true"]:hover {
     background: var(--vela-nav-selected);
     color: var(--vela-on-nav-selected);
+    box-shadow: inset 0 0 0 0.5px
+      light-dark(transparent, rgba(215, 246, 226, 0.14));
     font-weight: 600;
   }
 
@@ -933,6 +1050,10 @@
   }
 
   /* session-view */
+  .vela-session-wrap {
+    container-type: inline-size;
+  }
+
   .vela-session-topbar {
     gap: 12px;
     padding: 12px max(24px, calc((100% - var(--vela-chat-max)) / 2)) 8px;
@@ -965,8 +1086,10 @@
   }
 
   .vela-session-state[data-state="done"] {
-    background: var(--vela-mint);
-    color: var(--vela-on-mint);
+    background: var(--vela-nav-selected);
+    color: var(--vela-on-nav-selected);
+    box-shadow: inset 0 0 0 0.5px
+      light-dark(transparent, rgba(215, 246, 226, 0.14));
   }
 
   .vela-session-subtle {
@@ -979,10 +1102,17 @@
 
   /* Thread header (drawer and focus dialog): one row, nothing loud. */
   .vela-session-thread-bar {
+    container-type: inline-size;
     gap: 8px;
     min-height: 52px;
     padding: 8px 10px 8px 20px;
     border-bottom: 1px solid var(--vela-line);
+  }
+
+  @container (width <= 460px) {
+    .vela-checkout-quiet-meta {
+      display: none;
+    }
   }
 
   .vela-session-thread-bar .vela-session-left {
@@ -1031,6 +1161,7 @@
   }
 
   .vela-session-find-bar {
+    position: absolute;
     top: 8px;
     right: 20px;
   }
@@ -1041,6 +1172,24 @@
 
   .vela-session-compact .vela-session-find-bar {
     right: 12px;
+  }
+
+  /* Drop into flex flow when narrow so a wrapped find bar never covers Show earlier messages. */
+  @container (width <= 920px) {
+    .vela-session-find-bar {
+      position: static;
+      flex: none;
+      align-self: flex-end;
+      margin: 8px 20px 0 16px;
+    }
+
+    .vela-session-wrap[data-has-topbar="true"] .vela-session-find-bar {
+      margin-top: 4px;
+    }
+
+    .vela-session-compact .vela-session-find-bar {
+      margin-right: 12px;
+    }
   }
 
   ::highlight(vela-find) {
@@ -1061,17 +1210,21 @@
   }
 
   /* Conversation consecutive-assistant grouping and entrance motion. */
+  .vela-conversation > [data-history-control="true"] {
+    align-self: center;
+  }
+
   .vela-conversation
     > article[data-role="assistant"]
     + article[data-role="assistant"] {
-    margin-top: -10px;
-  }
-
-  .vela-conversation > [data-role="user"]:last-of-type {
-    animation: vela-message-in 240ms var(--vela-ease-standard);
+    margin-top: -14px;
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    .vela-conversation > [data-role="user"][data-enter="true"] {
+      animation: vela-message-in 240ms var(--vela-ease-standard);
+    }
+
     .vela-conversation > [data-streaming="true"] {
       animation: reply-in 240ms var(--vela-ease-standard);
     }
@@ -1107,29 +1260,31 @@
     margin: 6px 0;
     padding: 10px;
     border: 0;
-    border-radius: 14px;
+    border-radius: 12px;
     background: var(--vela-popover-bg);
-    backdrop-filter: blur(24px) saturate(1.6);
+    backdrop-filter: blur(28px) saturate(1.8);
     color: var(--vela-ink);
     box-shadow: var(--vela-popover-shadow);
     overflow: auto;
     overscroll-behavior: contain;
-    animation: vela-popover-in 150ms var(--vela-ease-standard);
   }
 
-  /* Keep the controls fixed while the warnings and model list share the remaining height. */
-  .vela-engine-popover:not(.vela-thinking-quick):popover-open {
-    display: flex;
+  /* Keep the controls fixed while the warnings and model list share the remaining height.
+   * Keep flex layout off :popover-open so the exit fade stays vertical while display: flex lingers. */
+  .vela-engine-popover:not(.vela-thinking-quick) {
     flex-direction: column;
   }
 
-  .vela-engine-popover:not(.vela-thinking-quick):popover-open
+  .vela-engine-popover:not(.vela-thinking-quick):popover-open {
+    display: flex;
+  }
+
+  .vela-engine-popover:not(.vela-thinking-quick)
     > :not(.vela-engine-list, .vela-engine-issues) {
     flex-shrink: 0;
   }
 
-  .vela-engine-popover:not(.vela-thinking-quick):popover-open
-    > [role="radiogroup"] {
+  .vela-engine-popover:not(.vela-thinking-quick) > [role="radiogroup"] {
     align-self: flex-start;
   }
 
@@ -1168,10 +1323,8 @@
     margin-top: 6px;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .vela-engine-popover {
-      animation: none;
-    }
+  .vela-thinking-quick.vela-popover-up {
+    transform-origin: bottom center;
   }
 
   .vela-thinking-quick {
@@ -1189,7 +1342,7 @@
     margin: 0 0 10px;
     width: var(--vela-picker-width);
     padding: 10px 9px 9px;
-    background: var(--vela-white);
+    background: var(--vela-paper);
   }
 
   .vela-thinking-quick:has([data-count="3"]) {
@@ -1215,7 +1368,7 @@
     bottom: -4px;
     width: 9px;
     height: 9px;
-    background: var(--vela-white);
+    background: var(--vela-paper);
     box-shadow: 1px 1px 0 var(--vela-glass-edge);
     transform: translateX(-50%) rotate(45deg);
     border-radius: 0 0 2px;
@@ -1226,24 +1379,37 @@
     margin: 0;
     color: var(--vela-ink);
     font-size: var(--vela-chat-text-size);
+    letter-spacing: -0.006em;
     line-height: var(--vela-leading-body);
     overflow-wrap: anywhere;
     user-select: text;
     -webkit-user-select: text;
   }
 
-  .vela-prose[data-typing] > p:last-child::after {
+  .vela-ink-chunk {
+    display: inline;
+    --vela-d: 0ms;
+    animation: vela-ink-in 150ms var(--vela-ease-calm) var(--vela-d) both;
+  }
+
+  .vela-prose[data-typing] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .vela-prose[data-typing] > :is(ul, ol):last-child > li:last-child::after,
+  .vela-prose[data-typing] > blockquote:last-child > p:last-child::after {
     content: "";
-    position: absolute;
-    margin-inline-start: 2px;
+    display: inline-block;
     width: 2px;
-    height: 1.05em;
-    background: var(--vela-ink);
+    height: 1.02em;
+    vertical-align: -0.14em;
+    margin-inline-start: 2px;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--vela-teal) 85%, var(--vela-ink));
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .vela-prose[data-typing] > p:last-child::after {
-      animation: blink 1s step-end infinite;
+    .vela-prose[data-typing] > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+    .vela-prose[data-typing] > :is(ul, ol):last-child > li:last-child::after,
+    .vela-prose[data-typing] > blockquote:last-child > p:last-child::after {
+      animation: vela-caret-breathe 1.1s var(--vela-ease-in-out) infinite;
     }
   }
 
@@ -1255,10 +1421,16 @@
     margin-block-end: 0;
   }
 
+  .vela-prose p {
+    text-wrap: pretty;
+  }
+
   .vela-prose :is(h1, h2, h3, h4) {
     margin-block-start: 1.1em;
     font-weight: 600;
+    letter-spacing: -0.015em;
     line-height: 1.3;
+    text-wrap: balance;
   }
 
   .vela-prose > :is(h1, h2, h3, h4):first-child {
@@ -1330,7 +1502,7 @@
   .vela-prose li.task-list-item > input[type="checkbox"]:checked,
   .vela-prose li.task-list-item > p > input[type="checkbox"]:checked {
     border-color: var(--vela-done);
-    background: var(--vela-mint);
+    background: var(--vela-nav-selected);
   }
 
   .vela-prose li.task-list-item > input[type="checkbox"]:checked::after,
@@ -1341,7 +1513,7 @@
     top: 1px;
     width: 4px;
     height: 8px;
-    border: solid var(--vela-on-mint);
+    border: solid var(--vela-on-nav-selected);
     border-width: 0 2px 2px 0;
     transform: rotate(45deg);
   }
@@ -1429,22 +1601,43 @@
     border-top-right-radius: calc(var(--vela-radius-paper) - 1px);
   }
 
-  /* While the model reasons, the label carries a slow light sweep instead of a spinner. */
-  .vela-thinking-wrap[data-thinking-active="true"] .vela-thinking-label {
-    background:
-      linear-gradient(
-        90deg,
-        var(--vela-muted) 0%,
-        var(--vela-muted) 40%,
-        var(--vela-ink) 50%,
-        var(--vela-muted) 60%,
-        var(--vela-muted) 100%
-      )
-      0 0 / 200% 100%;
+  /* Pure-CSS @property light sweep over muted ink for active status labels. */
+  .vela-shimmer {
+    display: inline-block;
+    color: inherit;
+  }
+
+  .vela-shimmer[data-active="true"] {
+    --vela-shimmer-x: -20%;
+    --vela-shimmer-band: 2.2em;
+    background-image: linear-gradient(
+      90deg,
+      var(--vela-muted) calc(var(--vela-shimmer-x) - var(--vela-shimmer-band)),
+      color-mix(in oklab, var(--vela-muted) 86%, var(--vela-ink))
+        calc(var(--vela-shimmer-x) - var(--vela-shimmer-band) * 0.66),
+      color-mix(in oklab, var(--vela-muted) 42%, var(--vela-ink))
+        calc(var(--vela-shimmer-x) - var(--vela-shimmer-band) * 0.33),
+      var(--vela-ink) var(--vela-shimmer-x),
+      color-mix(in oklab, var(--vela-muted) 42%, var(--vela-ink))
+        calc(var(--vela-shimmer-x) + var(--vela-shimmer-band) * 0.33),
+      color-mix(in oklab, var(--vela-muted) 86%, var(--vela-ink))
+        calc(var(--vela-shimmer-x) + var(--vela-shimmer-band) * 0.66),
+      var(--vela-muted) calc(var(--vela-shimmer-x) + var(--vela-shimmer-band))
+    );
     color: transparent;
     -webkit-background-clip: text;
     background-clip: text;
-    animation: vela-shimmer 1.8s linear infinite;
+    animation: vela-shimmer var(--vela-duration-shimmer) linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce), (forced-colors: active) {
+    .vela-shimmer[data-active="true"] {
+      background-image: none;
+      -webkit-background-clip: border-box;
+      background-clip: border-box;
+      color: var(--vela-muted);
+      animation: none;
+    }
   }
 
   /* ThinkingSlider stepped halftone rail. */
@@ -1503,7 +1696,11 @@
   }
 
   .vela-thinking-fill {
-    background: linear-gradient(90deg, var(--vela-mint), #97e4c1);
+    background: linear-gradient(
+      90deg,
+      light-dark(var(--vela-nav-selected), #1b3630),
+      light-dark(#a7e0be, #2b5a4e)
+    );
     clip-path: inset(
       0
         calc(
@@ -1516,7 +1713,7 @@
   }
 
   .vela-thinking-fill .vela-thinking-screen {
-    background: #165955;
+    background: light-dark(rgba(22, 89, 85, 0.85), rgba(143, 208, 202, 0.72));
     opacity: 1;
   }
 
@@ -1536,10 +1733,10 @@
     place-items: center;
     border-radius: 8px;
     cursor: grab;
-    background: light-dark(var(--vela-on-mint), var(--vela-mint));
+    background: var(--vela-on-nav-selected);
     box-shadow:
-      0 0 0 2px var(--vela-white),
-      0 2px 5px #061e1c37;
+      0 0 0 2px var(--vela-paper),
+      0 2px 6px rgba(0, 0, 0, 0.24);
   }
 
   .vela-thinking-thumb::before {
@@ -1547,7 +1744,7 @@
     width: 2px;
     height: 13px;
     border-radius: 3px;
-    background: light-dark(var(--vela-mint), var(--vela-on-mint));
+    background: var(--vela-nav-selected);
   }
 
   .vela-thinking-slider[data-dragging="true"],
@@ -1603,8 +1800,10 @@
   }
 
   .vela-thinking-stops [data-selected="true"] {
-    background: var(--vela-mint);
-    color: var(--vela-on-mint);
+    background: var(--vela-nav-selected);
+    color: var(--vela-on-nav-selected);
+    box-shadow: inset 0 0 0 0.5px
+      light-dark(transparent, rgba(215, 246, 226, 0.14));
     font-weight: 600;
   }
 

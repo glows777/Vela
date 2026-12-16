@@ -243,8 +243,8 @@ export async function verifyWave1ShellLayout(
     await settingsBtn.click()
     await page.getByRole('navigation', { name: 'Settings sections' }).waitFor()
     const expectedSidebarHex: Record<(typeof tokens.themes)[number], string> = {
-      light: '#ebf3ee',
-      dark: '#091e1d',
+      light: '#f1f4f2',
+      dark: '#0b1110',
       'high-contrast': '#ffffff',
     }
     const themeLabels: Record<(typeof tokens.themes)[number], string> = {
@@ -376,7 +376,7 @@ export async function verifyWave1ShellLayout(
       expect(Math.round(sidebarCheck.panelWidth), detail).toBe(232)
       expect(sidebarCheck.panelOverflow, detail).toBe('hidden')
       expect(Number.parseFloat(sidebarCheck.radius), detail).toBeGreaterThan(0)
-      expect(sidebarCheck.radius, detail).toBe('13px')
+      expect(sidebarCheck.radius, detail).toBe('14px')
       expect(sidebarCheck.borderWidths, detail).toEqual([
         '1px',
         '1px',
@@ -592,10 +592,19 @@ export async function verifyWave1ShellLayout(
       page,
       tokens.tokens['vela-nav-selected'].dark,
     )
-    const generalBg = await projDlg
+    const generalNav = await projDlg
       .locator('nav button[aria-current="page"]')
-      .evaluate((el) => getComputedStyle(el).backgroundColor)
-    expect(generalBg).toBe(expectedMint)
+      .evaluate((el) => {
+        const pill = el.firstElementChild
+        return {
+          buttonBg: getComputedStyle(el).backgroundColor,
+          pillBg: pill ? getComputedStyle(pill).backgroundColor : null,
+          isPill: pill?.getAttribute('data-nav-pill') === 'true',
+        }
+      })
+    expect(generalNav.isPill).toBe(true)
+    expect(generalNav.buttonBg).toBe('rgba(0, 0, 0, 0)')
+    expect(generalNav.pillBg).toBe(expectedMint)
     const dangerSection = projDlg.getByRole('region', { name: 'Danger zone' })
     await dangerSection
       .getByRole('button', { name: 'Remove project' })

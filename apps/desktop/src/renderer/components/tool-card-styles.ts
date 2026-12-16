@@ -6,7 +6,8 @@ export const styles = {
     'flex flex-col rounded-[var(--vela-radius-md)] overflow-hidden transition-[background-color] duration-fast ease-standard has-[.vela-tool-chevron-open]:bg-group has-[.vela-tool-chevron-open]:shadow-[inset_0_0_0_0.5px_var(--vela-hairline)]',
   row: 'group/tool-row flex items-center gap-2 w-full min-h-[26px] py-[3px] px-2 border-0 bg-transparent text-ink font-sans text-[length:var(--vela-text-sm)] text-start rounded-[var(--vela-radius-md)] transition-[background-color] duration-micro ease-standard hover:bg-fill-quiet motion-reduce:[transition-property:opacity] motion-reduce:duration-quick',
   mark: 'grid flex-none place-items-center size-3.5',
-  liveDot: 'size-1.5 rounded-[var(--vela-radius-round)] bg-live',
+  liveDot:
+    'size-1.5 rounded-[var(--vela-radius-round)] bg-live animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
   pendingDot: 'size-1.5 rounded-[var(--vela-radius-round)] bg-muted',
   srOnly: 'sr-only',
   okIcon: 'text-done',
@@ -14,12 +15,13 @@ export const styles = {
   name: 'flex-none font-mono text-[length:var(--vela-text-xs)] font-medium text-muted',
   arg: 'flex-auto min-w-0 overflow-hidden text-subtle font-mono text-[length:var(--vela-text-xs)] text-ellipsis whitespace-nowrap',
   spacer: 'flex-auto',
-  duration: 'flex-none text-muted font-mono text-[length:var(--vela-text-xs)]',
+  duration:
+    'flex-none text-muted font-mono text-[length:var(--vela-text-xs)] tabular-nums',
   chevron:
     'flex-none text-subtle opacity-0 [transition:transform_200ms_var(--vela-ease-standard),opacity_120ms_var(--vela-ease-standard)] group-hover/tool-row:opacity-100 group-focus-visible/tool-row:opacity-100 motion-reduce:[transition-property:opacity] motion-reduce:duration-quick',
   chevronOpen: 'vela-tool-chevron-open opacity-100 [transform:rotate(90deg)]',
   details:
-    'flex flex-col gap-[var(--vela-space-2)] pt-[var(--vela-space-2)] px-[var(--vela-space-3)] pb-[var(--vela-space-3)] border-t-[0.5px] border-hairline animate-[vela-reveal-down_180ms_var(--vela-ease-standard)]',
+    'flex flex-col gap-[var(--vela-space-2)] pt-[var(--vela-space-2)] px-[var(--vela-space-3)] pb-[var(--vela-space-3)] border-t-[0.5px] border-hairline',
   pre: 'm-0 p-[var(--vela-space-2)] rounded-[var(--vela-radius-sm)] bg-bubble text-ink font-mono text-[length:var(--vela-text-xs)] leading-[1.5] max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere select-text',
   preError: 'text-accent-ink',
   diff: 'flex flex-col rounded-[var(--vela-radius-sm)] overflow-auto max-h-56 font-mono text-[length:var(--vela-text-xs)] leading-[1.5]',
@@ -32,9 +34,9 @@ export const styles = {
   bashTitle:
     'inline-flex items-center gap-[7px] min-w-0 text-terminal-tool font-mono text-[length:var(--vela-text-xs)] [&_code]:overflow-hidden [&_code]:text-ellipsis [&_code]:whitespace-nowrap',
   bashMeta:
-    'inline-flex flex-none items-center gap-1.5 text-terminal-tool font-mono text-[length:var(--vela-text-xs)]',
+    'inline-flex flex-none items-center gap-1.5 text-terminal-tool font-mono text-[length:var(--vela-text-xs)] tabular-nums',
   bashDot:
-    'size-1.5 rounded-[var(--vela-radius-round)] bg-mint animate-[bashPulse_1.6s_var(--vela-ease-out)_infinite] motion-reduce:animate-none',
+    'size-1.5 rounded-[var(--vela-radius-round)] bg-mint animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] motion-reduce:animate-none',
   bashOutput:
     'm-0 py-2.5 px-3 max-h-52 overflow-auto font-mono text-[length:var(--vela-text-xs)] leading-[1.55] whitespace-pre-wrap wrap-anywhere select-text',
 } as const

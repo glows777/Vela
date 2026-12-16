@@ -1432,3 +1432,20 @@ test('Main session restart modal, failures, read-only history, Lark boundary, an
   const { verifyMainSession } = await import('./main-session-renderer.ts')
   await verifyMainSession(page, initialSettings, openRenderer)
 }, 30_000)
+
+test('quiet PR badge stays readable and open find bar clears Show earlier messages at narrow widths (#952, #953)', async () => {
+  const { verifyNarrowWidthPolish } = await import(
+    './narrow-polish-renderer.ts'
+  )
+  await verifyNarrowWidthPolish(page, initialSettings, openRenderer)
+}, 30_000)
+
+test('streaming code blocks preserve Wrap/scrollLeft on commit and sent user messages animate once (#932, #972)', async () => {
+  const { verifyM1Streaming } = await import('./m1-streaming-renderer.ts')
+  await verifyM1Streaming(page, initialSettings, openRenderer)
+}, 30_000)
+
+test('collapsibles, find bar, jump pill, scroll fade, and NavPill invariants hold (M2/M3)', async () => {
+  const { verifyM2M3Motion } = await import('./m2-m3-motion-renderer.ts')
+  await verifyM2M3Motion(page, initialSettings, openRenderer)
+}, 30_000)

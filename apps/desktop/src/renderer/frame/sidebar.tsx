@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
   SquarePen,
 } from 'lucide-react'
+import { LayoutGroup, motion } from 'motion/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import velaFaceUrl from '../../assets/vela-icon-180.png'
 import type {
@@ -27,7 +28,9 @@ import {
   sessionProjectId,
 } from '../format.ts'
 import { UpdateNotice } from '../settings/updates.tsx'
+import { cn } from '../ui/cn.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
+import { NavPill } from '../ui/nav-pill.tsx'
 import { vela } from '../vela.ts'
 import { RenameSessionDialog } from './rename-session-dialog.tsx'
 import { SessionTree } from './session-tree.tsx'
@@ -42,10 +45,14 @@ import {
   type WorkspaceGroup,
 } from './workspace-groups.ts'
 
+const SIDEBAR_PILL_ID = 'sidebar-nav-pill'
+
 function Row({
   icon,
   label,
   current = false,
+  pill = false,
+  pillDependency,
   disabled = false,
   badge,
   hint,
@@ -54,6 +61,8 @@ function Row({
   icon: ReactNode
   label: string
   current?: boolean
+  pill?: boolean
+  pillDependency?: string
   disabled?: boolean
   badge?: number
   hint?: string
@@ -62,11 +71,18 @@ function Row({
   return (
     <button
       type="button"
-      className={styles.row}
+      className={cn(styles.row, pill && styles.rowPill)}
       aria-current={current ? 'page' : undefined}
       disabled={disabled}
       onClick={onClick}
     >
+      {pill && current ? (
+        <NavPill
+          layoutId={SIDEBAR_PILL_ID}
+          dependency={pillDependency}
+          className={styles.navPill}
+        />
+      ) : null}
       <span className={styles.icon} aria-hidden="true">
         {icon}
       </span>
@@ -196,6 +212,11 @@ export function Sidebar({
   const normalizedActiveWorkspace = activeWorkspaceCwd
     ? normalizeWorkspacePath(activeWorkspaceCwd)
     : undefined
+  const navDependency = [
+    current,
+    normalizedActiveWorkspace ?? '',
+    activeSessionId ?? '',
+  ].join('|')
 
   useEffect(() => {
     if (!activeSessionId) return
@@ -350,299 +371,319 @@ export function Sidebar({
             <SquarePen size={14} aria-hidden="true" />
           </button>
         </div>
-        <div className={styles.inner}>
-          <nav className={styles.nav} aria-label="Pages">
-            <Row
-              icon={<House size={15} />}
-              label="Home"
-              current={current === 'home'}
-              badge={needsCount}
-              onClick={onHome}
-            />
-            <Row
-              icon={<MessageCircle size={15} />}
-              label="Quick chat"
-              current={isQuickChatNavCurrent(
-                current,
-                normalizedActiveWorkspace,
-                activeSessionId,
-              )}
-              onClick={onQuick}
-            />
-            <Row
-              icon={<Clock size={15} />}
-              label="Routines"
-              current={current === 'routines'}
-              onClick={onRoutines}
-            />
-            <Row
-              icon={<Bookmark size={15} />}
-              label="Memory"
-              current={current === 'memory'}
-              onClick={onMemory}
-            />
-          </nav>
-          <section className={styles.projects} aria-label="Projects">
-            <div
-              className={styles.sectionHead}
-              data-empty={projects.length === 0 ? 'true' : undefined}
-            >
-              <h2 className={styles.label}>Projects</h2>
-              <button
-                type="button"
-                className={styles.add}
-                aria-label="New project"
-                onClick={onNewProject}
+        <LayoutGroup id="sidebar-nav">
+          <motion.div layoutScroll className={styles.inner}>
+            <nav className={styles.nav} aria-label="Pages">
+              <Row
+                icon={<House size={15} />}
+                label="Home"
+                current={current === 'home'}
+                pill
+                pillDependency={navDependency}
+                badge={needsCount}
+                onClick={onHome}
+              />
+              <Row
+                icon={<MessageCircle size={15} />}
+                label="Quick chat"
+                current={isQuickChatNavCurrent(
+                  current,
+                  normalizedActiveWorkspace,
+                  activeSessionId,
+                )}
+                pill
+                pillDependency={navDependency}
+                onClick={onQuick}
+              />
+              <Row
+                icon={<Clock size={15} />}
+                label="Routines"
+                current={current === 'routines'}
+                pill
+                pillDependency={navDependency}
+                onClick={onRoutines}
+              />
+              <Row
+                icon={<Bookmark size={15} />}
+                label="Memory"
+                current={current === 'memory'}
+                pill
+                pillDependency={navDependency}
+                onClick={onMemory}
+              />
+            </nav>
+            <section className={styles.projects} aria-label="Projects">
+              <div
+                className={styles.sectionHead}
+                data-empty={projects.length === 0 ? 'true' : undefined}
               >
-                <Plus size={14} aria-hidden="true" />
-              </button>
-            </div>
-            {projects.length === 0 ? (
-              <p className={styles.empty}>No projects yet.</p>
-            ) : (
-              <ul className={styles.list}>
-                {projects.map((project) => {
-                  const tone = projectTone(project, sessions)
-                  return (
-                    <li key={project.id}>
-                      <button
-                        type="button"
-                        className={styles.row}
-                        aria-current={
-                          current === project.id ? 'page' : undefined
-                        }
-                        onClick={() => onProject(project.id)}
-                        onContextMenu={(event) => {
-                          event.preventDefault()
-                          void handleProjectContextMenu(
-                            project,
-                            event.currentTarget,
-                          )
-                        }}
-                      >
-                        <span className={styles.icon} aria-hidden="true">
-                          {project.channel === 'lark' ? (
-                            <MessagesSquare size={15} />
-                          ) : (
-                            <Folder size={15} />
-                          )}
-                        </span>
-                        <span
-                          className={[
-                            styles.rowLabel,
-                            projectIsUnnamed(project) ? styles.unnamed : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' ')}
-                          title={
-                            project.channel === 'lark'
-                              ? project.id
-                              : project.cwd
+                <h2 className={styles.label}>Projects</h2>
+                <button
+                  type="button"
+                  className={styles.add}
+                  aria-label="New project"
+                  onClick={onNewProject}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+              {projects.length === 0 ? (
+                <p className={styles.empty}>No projects yet.</p>
+              ) : (
+                <ul className={styles.list}>
+                  {projects.map((project) => {
+                    const tone = projectTone(project, sessions)
+                    return (
+                      <li key={project.id}>
+                        <button
+                          type="button"
+                          className={cn(styles.row, styles.rowPill)}
+                          aria-current={
+                            current === project.id ? 'page' : undefined
                           }
+                          onClick={() => onProject(project.id)}
+                          onContextMenu={(event) => {
+                            event.preventDefault()
+                            void handleProjectContextMenu(
+                              project,
+                              event.currentTarget,
+                            )
+                          }}
                         >
-                          {projectName(project)}
-                        </span>
-                        {/* The icon shows the kind; screen readers hear it with the name. */}
-                        <span className={styles.srOnly}>
-                          {projectTag(project)}
-                        </span>
-                        {tone !== 'idle' ? (
-                          <span
-                            className={[styles.dot, styles[`dot_${tone}`]].join(
-                              ' ',
+                          {current === project.id ? (
+                            <NavPill
+                              layoutId={SIDEBAR_PILL_ID}
+                              dependency={navDependency}
+                              className={styles.navPill}
+                            />
+                          ) : null}
+                          <span className={styles.icon} aria-hidden="true">
+                            {project.channel === 'lark' ? (
+                              <MessagesSquare size={15} />
+                            ) : (
+                              <Folder size={15} />
                             )}
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </section>
-          <section className={styles.projects} aria-label="Sessions">
-            <div
-              className={styles.sectionHead}
-              data-empty={
-                workspaces.length === 0 && quickChats.length === 0
-                  ? 'true'
-                  : undefined
-              }
-            >
-              <h2 className={styles.label}>Sessions</h2>
-              <button
-                type="button"
-                className={styles.add}
-                aria-label="Add workspace"
-                title="Add workspace"
-                onClick={onAddWorkspace}
+                          </span>
+                          <span
+                            className={[
+                              styles.rowLabel,
+                              projectIsUnnamed(project) ? styles.unnamed : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
+                            title={
+                              project.channel === 'lark'
+                                ? project.id
+                                : project.cwd
+                            }
+                          >
+                            {projectName(project)}
+                          </span>
+                          {/* The icon shows the kind; screen readers hear it with the name. */}
+                          <span className={styles.srOnly}>
+                            {projectTag(project)}
+                          </span>
+                          {tone !== 'idle' ? (
+                            <span
+                              className={[
+                                styles.dot,
+                                styles[`dot_${tone}`],
+                              ].join(' ')}
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+            <section className={styles.projects} aria-label="Sessions">
+              <div
+                className={styles.sectionHead}
+                data-empty={
+                  workspaces.length === 0 && quickChats.length === 0
+                    ? 'true'
+                    : undefined
+                }
               >
-                <Plus size={14} aria-hidden="true" />
-              </button>
-            </div>
-            {workspaces.length === 0 && quickChats.length === 0 ? (
-              <p className={styles.empty}>No workspaces yet.</p>
-            ) : (
-              <div className={styles.workspaceList}>
-                {workspaces.map((ws) => {
-                  const wsKey = normalizeWorkspacePath(ws.cwd)
-                  const expanded = isExpanded(wsKey)
-                  const wsCurrent =
-                    current === 'quick' && normalizedActiveWorkspace === wsKey
-                  return (
-                    <div key={wsKey} className={styles.workspaceGroup}>
+                <h2 className={styles.label}>Sessions</h2>
+                <button
+                  type="button"
+                  className={styles.add}
+                  aria-label="Add workspace"
+                  title="Add workspace"
+                  onClick={onAddWorkspace}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+              {workspaces.length === 0 && quickChats.length === 0 ? (
+                <p className={styles.empty}>No workspaces yet.</p>
+              ) : (
+                <div className={styles.workspaceList}>
+                  {workspaces.map((ws) => {
+                    const wsKey = normalizeWorkspacePath(ws.cwd)
+                    const expanded = isExpanded(wsKey)
+                    const wsCurrent =
+                      current === 'quick' && normalizedActiveWorkspace === wsKey
+                    return (
+                      <div key={wsKey} className={styles.workspaceGroup}>
+                        <div
+                          className={styles.workspaceRow}
+                          data-current={wsCurrent ? 'true' : undefined}
+                        >
+                          <button
+                            type="button"
+                            className={styles.chevronBtn}
+                            disabled={ws.sessions.length === 0}
+                            aria-label={
+                              expanded
+                                ? `Collapse ${ws.name}`
+                                : `Expand ${ws.name}`
+                            }
+                            aria-expanded={
+                              ws.sessions.length > 0 ? expanded : undefined
+                            }
+                            onClick={() => toggleGroup(wsKey)}
+                          >
+                            <ChevronRight
+                              size={12}
+                              className={styles.chevron}
+                              data-open={ws.sessions.length > 0 && expanded}
+                              aria-hidden="true"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.workspaceOpen}
+                            title={ws.cwd}
+                            onClick={() => onOpenWorkspace(ws.cwd)}
+                            onContextMenu={(event) => {
+                              event.preventDefault()
+                              void handleWorkspaceContextMenu(ws)
+                            }}
+                          >
+                            <Folder
+                              size={13}
+                              className={styles.workspaceIcon}
+                              aria-hidden="true"
+                            />
+                            <span className={styles.rowLabel}>{ws.name}</span>
+                          </button>
+                          {ws.sessions.length > 0 && (
+                            <button
+                              type="button"
+                              className={styles.workspaceCount}
+                              title={`View all sessions in ${ws.name}`}
+                              aria-label={`View all ${ws.sessions.length} ${ws.sessions.length === 1 ? 'session' : 'sessions'} in ${ws.name}`}
+                              onClick={() => onHistory(ws.cwd)}
+                            >
+                              {ws.sessions.length}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={styles.workspaceAdd}
+                            aria-label={`New session in ${ws.name}`}
+                            title={`New session in ${ws.name}`}
+                            onClick={() => onNewWorkspaceSession(ws.cwd)}
+                          >
+                            <Plus size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <SessionTree
+                          expanded={expanded}
+                          sessions={ws.sessions}
+                          activeId={wsCurrent ? activeSessionId : undefined}
+                          pillDependency={navDependency}
+                          onHistory={() => onHistory(ws.cwd)}
+                          onOpen={onOpenStandaloneSession}
+                          onContext={handleSessionContextMenu}
+                        />
+                      </div>
+                    )
+                  })}
+                  {quickChats.length > 0 ? (
+                    <div className={styles.workspaceGroup}>
                       <div
                         className={styles.workspaceRow}
-                        data-current={wsCurrent ? 'true' : undefined}
+                        data-current={
+                          current === 'quick' && !normalizedActiveWorkspace
+                            ? 'true'
+                            : undefined
+                        }
                       >
                         <button
                           type="button"
                           className={styles.chevronBtn}
-                          disabled={ws.sessions.length === 0}
                           aria-label={
-                            expanded
-                              ? `Collapse ${ws.name}`
-                              : `Expand ${ws.name}`
+                            isExpanded(QUICK_CHATS_HISTORY_KEY)
+                              ? 'Collapse Quick chats'
+                              : 'Expand Quick chats'
                           }
-                          aria-expanded={
-                            ws.sessions.length > 0 ? expanded : undefined
-                          }
-                          onClick={() => toggleGroup(wsKey)}
+                          aria-expanded={isExpanded(QUICK_CHATS_HISTORY_KEY)}
+                          onClick={() => toggleGroup(QUICK_CHATS_HISTORY_KEY)}
                         >
                           <ChevronRight
                             size={12}
                             className={styles.chevron}
-                            data-open={ws.sessions.length > 0 && expanded}
+                            data-open={isExpanded(QUICK_CHATS_HISTORY_KEY)}
                             aria-hidden="true"
                           />
                         </button>
                         <button
                           type="button"
                           className={styles.workspaceOpen}
-                          title={ws.cwd}
-                          onClick={() => onOpenWorkspace(ws.cwd)}
-                          onContextMenu={(event) => {
-                            event.preventDefault()
-                            void handleWorkspaceContextMenu(ws)
-                          }}
+                          onClick={onOpenQuickChatsGroup ?? onQuick}
                         >
-                          <Folder
+                          <MessageCircle
                             size={13}
                             className={styles.workspaceIcon}
                             aria-hidden="true"
                           />
-                          <span className={styles.rowLabel}>{ws.name}</span>
+                          <span className={styles.rowLabel}>Quick chats</span>
                         </button>
-                        {ws.sessions.length > 0 && (
-                          <button
-                            type="button"
-                            className={styles.workspaceCount}
-                            title={`View all sessions in ${ws.name}`}
-                            aria-label={`View all ${ws.sessions.length} ${ws.sessions.length === 1 ? 'session' : 'sessions'} in ${ws.name}`}
-                            onClick={() => onHistory(ws.cwd)}
-                          >
-                            {ws.sessions.length}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className={styles.workspaceCount}
+                          title="View all quick chats"
+                          aria-label={`View all ${quickChats.length} quick ${quickChats.length === 1 ? 'chat' : 'chats'}`}
+                          onClick={() => onHistory(QUICK_CHATS_HISTORY_KEY)}
+                        >
+                          {quickChats.length}
+                        </button>
                         <button
                           type="button"
                           className={styles.workspaceAdd}
-                          aria-label={`New session in ${ws.name}`}
-                          title={`New session in ${ws.name}`}
-                          onClick={() => onNewWorkspaceSession(ws.cwd)}
+                          aria-label="New quick chat"
+                          title="New quick chat"
+                          onClick={onNewQuickChat ?? onQuick}
                         >
                           <Plus size={13} aria-hidden="true" />
                         </button>
                       </div>
                       <SessionTree
-                        expanded={expanded}
-                        sessions={ws.sessions}
-                        activeId={wsCurrent ? activeSessionId : undefined}
-                        onHistory={() => onHistory(ws.cwd)}
+                        expanded={isExpanded(QUICK_CHATS_HISTORY_KEY)}
+                        sessions={quickChats}
+                        activeId={
+                          current === 'quick' && !normalizedActiveWorkspace
+                            ? activeSessionId
+                            : undefined
+                        }
+                        pillDependency={navDependency}
+                        onHistory={() => onHistory(QUICK_CHATS_HISTORY_KEY)}
                         onOpen={onOpenStandaloneSession}
                         onContext={handleSessionContextMenu}
                       />
                     </div>
-                  )
-                })}
-                {quickChats.length > 0 ? (
-                  <div className={styles.workspaceGroup}>
-                    <div
-                      className={styles.workspaceRow}
-                      data-current={
-                        current === 'quick' && !normalizedActiveWorkspace
-                          ? 'true'
-                          : undefined
-                      }
-                    >
-                      <button
-                        type="button"
-                        className={styles.chevronBtn}
-                        aria-label={
-                          isExpanded(QUICK_CHATS_HISTORY_KEY)
-                            ? 'Collapse Quick chats'
-                            : 'Expand Quick chats'
-                        }
-                        aria-expanded={isExpanded(QUICK_CHATS_HISTORY_KEY)}
-                        onClick={() => toggleGroup(QUICK_CHATS_HISTORY_KEY)}
-                      >
-                        <ChevronRight
-                          size={12}
-                          className={styles.chevron}
-                          data-open={isExpanded(QUICK_CHATS_HISTORY_KEY)}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.workspaceOpen}
-                        onClick={onOpenQuickChatsGroup ?? onQuick}
-                      >
-                        <MessageCircle
-                          size={13}
-                          className={styles.workspaceIcon}
-                          aria-hidden="true"
-                        />
-                        <span className={styles.rowLabel}>Quick chats</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.workspaceCount}
-                        title="View all quick chats"
-                        aria-label={`View all ${quickChats.length} quick ${quickChats.length === 1 ? 'chat' : 'chats'}`}
-                        onClick={() => onHistory(QUICK_CHATS_HISTORY_KEY)}
-                      >
-                        {quickChats.length}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.workspaceAdd}
-                        aria-label="New quick chat"
-                        title="New quick chat"
-                        onClick={onNewQuickChat ?? onQuick}
-                      >
-                        <Plus size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                    <SessionTree
-                      expanded={isExpanded(QUICK_CHATS_HISTORY_KEY)}
-                      sessions={quickChats}
-                      activeId={
-                        current === 'quick' && !normalizedActiveWorkspace
-                          ? activeSessionId
-                          : undefined
-                      }
-                      onHistory={() => onHistory(QUICK_CHATS_HISTORY_KEY)}
-                      onOpen={onOpenStandaloneSession}
-                      onContext={handleSessionContextMenu}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </section>
-        </div>
+                  ) : null}
+                </div>
+              )}
+            </section>
+          </motion.div>
+        </LayoutGroup>
         <div className={styles.footer}>
           <UpdateNotice className={styles.larkRow} />
           {lark ? (

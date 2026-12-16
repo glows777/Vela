@@ -70,16 +70,20 @@ export function CheckoutBadge({
         type="button"
         aria-label={`Show changes for ${session.task || 'session'}`}
         onClick={() => navigation?.openChanges(session.sessionId)}
-        className={styles.badge}
-        title={[preview?.branch, preview?.linkedPrUrl]
+        className={styles.badgeQuiet}
+        title={[
+          preview?.branch,
+          dirty ? 'Dirty' : undefined,
+          preview?.linkedPrUrl,
+        ]
           .filter(Boolean)
           .join(' · ')}
       >
-        <span className={styles.badgeBranch}>
+        <span className={styles.badgePrimary}>
           {preview?.linkedPrUrl ? (pr ? `PR #${pr}` : 'Linked PR') : 'Changes'}
         </span>
         {preview?.linkedPrUrl && dirty ? (
-          <span className={styles.badgeMeta}>· Dirty</span>
+          <span className={styles.badgeQuietMeta}>· Dirty</span>
         ) : null}
       </button>
     )

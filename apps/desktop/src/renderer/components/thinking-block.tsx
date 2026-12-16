@@ -1,6 +1,8 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { styles } from './thinking-block-styles.ts'
 import {
   claimThinkingFocus,
@@ -142,14 +144,20 @@ export function ThinkingBlock({
         onClick={() => setThinkingOpen(sessionId, blockId, !open)}
       >
         {active ? <span className={styles.liveDot} aria-hidden="true" /> : null}
-        <span className={styles.label}>{active ? 'Thinking…' : 'Thought'}</span>
+        <StatusShimmer
+          className={styles.label}
+          label={active ? 'Thinking…' : 'Thought'}
+          active={active}
+        />
         <ChevronRight
           size={13}
           aria-hidden="true"
           className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
-      {open && trimmed ? <pre className={styles.body}>{trimmed}</pre> : null}
+      <Collapsible open={open && Boolean(trimmed)}>
+        <pre className={styles.body}>{trimmed}</pre>
+      </Collapsible>
     </div>
   )
 }

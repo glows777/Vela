@@ -8,11 +8,11 @@ export const styles = {
   commandBannerClose:
     'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[5px] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   composer:
-    'vela-composer-anchor relative flex flex-none flex-col border-0 rounded-[18px] bg-paper shadow-[0_0_0_1px_var(--vela-glass-edge),0_10px_28px_-18px_rgba(10,34,36,0.28)] transition-shadow duration-[180ms] ease-standard has-[:focus-visible]:shadow-[0_0_0_0.5px_var(--vela-border-strong),0_1px_2px_rgba(0,0,0,0.05),0_10px_28px_-12px_rgba(10,34,36,0.26)] hc:has-[:focus-visible]:outline-2 hc:has-[:focus-visible]:outline-solid hc:has-[:focus-visible]:outline-accent hc:has-[:focus-visible]:outline-offset-2 hc:has-[:focus-visible]:shadow-none',
+    'vela-composer-anchor relative flex flex-none flex-col border-0 rounded-[18px] bg-paper shadow-[0_1px_2px_rgba(12,30,30,0.04),0_10px_28px_-14px_rgba(12,30,30,0.10),0_0_0_0.5px_rgba(12,30,30,0.09)] dark:shadow-[0_10px_30px_-12px_rgba(0,0,0,0.52),0_0_0_0.5px_rgba(230,242,236,0.10),inset_0_1px_0_rgba(255,255,255,0.045)] hc:shadow-[0_0_0_1px_var(--vela-border-strong)] transition-shadow duration-[180ms] ease-standard has-[:focus-visible]:shadow-[0_0_0_1px_var(--vela-teal),0_0_0_3.5px_color-mix(in_srgb,var(--vela-teal)_16%,transparent),0_10px_28px_-14px_rgba(12,30,30,0.12)] dark:has-[:focus-visible]:shadow-[0_0_0_1px_rgba(143,208,202,0.55),0_0_0_3.5px_rgba(143,208,202,0.14),0_10px_30px_-12px_rgba(0,0,0,0.56),inset_0_1px_0_rgba(255,255,255,0.05)] hc:has-[:focus-visible]:outline-2 hc:has-[:focus-visible]:outline-solid hc:has-[:focus-visible]:outline-accent hc:has-[:focus-visible]:outline-offset-2 hc:has-[:focus-visible]:shadow-none',
   running:
-    'shadow-[0_0_0_0.5px_var(--vela-border-strong),0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(10,34,36,0.2)]',
+    'shadow-[0_1px_2px_rgba(12,30,30,0.04),0_8px_24px_-14px_rgba(12,30,30,0.10),0_0_0_0.5px_var(--vela-border-strong)] dark:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.52),0_0_0_0.5px_rgba(230,242,236,0.16),inset_0_1px_0_rgba(255,255,255,0.045)]',
   dragOver:
-    'shadow-[0_0_0_2.5px_var(--vela-focus-ring),0_8px_24px_-12px_rgba(10,34,36,0.2)]',
+    'shadow-[0_0_0_2.5px_var(--vela-focus-ring),0_8px_24px_-12px_rgba(10,34,36,0.2)] dark:shadow-[0_0_0_2.5px_var(--vela-focus-ring),0_10px_28px_-12px_rgba(0,0,0,0.52)] hc:shadow-[0_0_0_2.5px_var(--vela-accent)]',
   attachStrip:
     'flex flex-wrap gap-1.5 m-0 pt-2.5 px-3.5 pb-0 max-h-[140px] overflow-y-auto list-none',
   attachChip:
@@ -21,15 +21,15 @@ export const styles = {
   thumbnail: 'flex-none size-11 rounded-[6px] object-contain bg-paper',
   attachName: 'min-w-0 overflow-hidden text-ellipsis whitespace-nowrap',
   attachSize:
-    'flex-none text-subtle font-mono text-[10.5px] [&[role=alert]]:text-accent-ink',
+    'flex-none text-subtle font-mono text-[10.5px] tabular-nums [&[role=alert]]:text-accent-ink',
   attachRemove:
     'grid flex-none place-items-center size-4 p-0 border-0 rounded-[var(--vela-radius-round)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
-  text: 'field-sizing-content w-full min-h-[40px] max-h-48 pt-[13px] px-4 pb-0.5 border-0 bg-transparent text-ink text-[length:var(--vela-chat-text-size)] leading-[1.5] overflow-y-auto resize-none outline-none placeholder:text-subtle',
+  text: 'field-sizing-content w-full min-h-[40px] max-h-48 pt-[13px] px-4 pb-0.5 border-0 bg-transparent text-ink text-[length:var(--vela-chat-text-size)] tracking-[-0.006em] leading-[1.5] overflow-y-auto resize-none outline-none placeholder:text-subtle',
   tools: 'flex flex-wrap items-center gap-1.5 pt-1 pr-[9px] pb-[9px] pl-[9px]',
   hint: 'min-w-0 -mt-0.5 mx-0 mb-0 px-4 overflow-hidden text-subtle text-[11px] text-center text-ellipsis whitespace-nowrap [&_code]:font-mono [&_code]:text-[11px]',
   spacer: 'flex-auto',
-  actions: 'inline-flex flex-none items-center gap-1.5 ml-auto',
-  send: 'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button animate-[vela-pop-in_180ms_var(--vela-ease-standard)] transition-[background-color,color,transform] duration-fast ease-standard active:not-disabled:bg-button-active active:not-disabled:[transform:scale(0.94)] disabled:bg-sidebar-selected disabled:text-canvas',
+  actions: 'relative inline-flex flex-none items-center gap-1.5 ml-auto',
+  send: 'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button transition-[background-color,color] duration-fast ease-standard active:not-disabled:bg-button-active disabled:bg-sidebar-selected disabled:text-canvas',
   stopSecondary:
     'bg-fill-quiet text-ink hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active',
 } as const

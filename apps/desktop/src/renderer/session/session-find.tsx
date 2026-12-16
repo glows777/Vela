@@ -1,12 +1,15 @@
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   type RefObject,
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
+import { velaMotion } from '../ui/motion.ts'
 import { styles } from './session-view-styles.ts'
 
 const HIGHLIGHT_ALL = 'vela-find'
@@ -146,18 +149,21 @@ function scrollRangeIntoView(container: HTMLElement, range: Range) {
  * mutate the transcript DOM or interfere with Conversation scroll anchoring.
  */
 export function SessionFindBar({
+  open = true,
   containerRef,
   contentVersion,
   focusSeq,
   hasEarlier = false,
   onClose,
 }: {
+  open?: boolean
   containerRef: RefObject<HTMLElement | null>
   contentVersion: string | number
   focusSeq: number
   hasEarlier?: boolean
   onClose: () => void
 }) {
+  const reduced = useReducedMotion() ?? false
   const [query, setQuery] = useState('')
   const [matchCount, setMatchCount] = useState(0)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -165,7 +171,12 @@ export function SessionFindBar({
   const rangesRef = useRef<Range[]>([])
   const activeIndexRef = useRef(0)
   const lastTermRef = useRef('')
+  const openRef = useRef(open)
   const term = query.trim()
+
+  useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
 
   const applyActive = useCallback(
     (ranges: Range[], index: number, scroll: boolean) => {
@@ -201,11 +212,12 @@ export function SessionFindBar({
 
   useEffect(() => {
     void focusSeq
+    if (!open) return
     const input = inputRef.current
     if (!input) return
     input.focus({ preventScroll: true })
     input.select()
-  }, [focusSeq])
+  }, [open, focusSeq])
 
   useEffect(() => {
     void contentVersion
@@ -215,10 +227,13 @@ export function SessionFindBar({
         'section[aria-label="Session messages"]',
       ) ?? null
     clearHighlights(box)
-    if (!box || !term) {
+    if (!open || !box || !term) {
       rangesRef.current = []
+      lastTermRef.current = ''
+      activeIndexRef.current = 0
       setMatchCount(0)
       setActiveIndex(0)
+      if (!open) setQuery('')
       return
     }
     const ranges = collectRanges(box, term)
@@ -251,7 +266,7 @@ export function SessionFindBar({
     activeIndexRef.current = next
     setActiveIndex(next)
     applyActive(ranges, next, ranges.length > 0 && termChanged)
-  }, [applyActive, containerRef, contentVersion, term])
+  }, [applyActive, containerRef, contentVersion, open, term])
 
   const handleDocumentEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) {
@@ -279,10 +294,11 @@ export function SessionFindBar({
   })
 
   useEffect(() => {
+    if (!open) return
     const onKeyDown = (event: KeyboardEvent) => handleDocumentEscape(event)
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [open])
 
   useEffect(() => {
     const root = containerRef.current
@@ -312,90 +328,124 @@ export function SessionFindBar({
     : ''
 
   return (
-    <search
-      className={styles.findBar}
-      aria-label="Find in session"
-      onKeyDown={(event) => {
-        if (
-          event.defaultPrevented ||
-          event.nativeEvent.isComposing ||
-          event.key === 'Process'
-        ) {
-          return
-        }
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          onClose()
-        }
-      }}
-      style={
-        hasEarlier
-          ? { flexWrap: 'wrap', rowGap: 2, paddingBottom: 6 }
-          : undefined
-      }
-    >
-      <input
-        ref={inputRef}
-        type="text"
-        className={styles.findInput}
-        aria-label="Find in session"
-        placeholder="Find in session…"
-        value={query}
-        onChange={(event) => {
-          setActiveIndex(0)
-          setQuery(event.target.value)
-        }}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.key === 'Process') return
-          if (event.key === 'Enter') {
-            event.preventDefault()
-            step(event.shiftKey ? -1 : 1)
+    <AnimatePresence>
+      {open ? (
+        <motion.search
+          key="session-find"
+          className={styles.findBar}
+          aria-label="Find in session"
+          onKeyDown={(event) => {
+            if (
+              !openRef.current ||
+              event.defaultPrevented ||
+              event.nativeEvent.isComposing ||
+              event.key === 'Process'
+            ) {
+              return
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              onClose()
+            }
+          }}
+          initial={reduced ? { opacity: 0 } : { opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0, pointerEvents: 'unset' }}
+          exit={
+            reduced
+              ? {
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  transition: velaMotion.instant,
+                }
+              : {
+                  opacity: 0,
+                  y: -4,
+                  pointerEvents: 'none',
+                  transition: {
+                    duration: 0.115,
+                    ease: [...velaMotion.ease.standard],
+                  },
+                }
           }
-        }}
-      />
-      {counter ? (
-        <span className={styles.findCount} role="status" aria-live="polite">
-          {counter}
-        </span>
-      ) : null}
-      <button
-        type="button"
-        className={styles.findBtn}
-        aria-label="Previous match"
-        title="Previous match (Shift+Enter)"
-        disabled={matchCount === 0}
-        onClick={() => step(-1)}
-      >
-        <ChevronUp size={14} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={styles.findBtn}
-        aria-label="Next match"
-        title="Next match (Enter)"
-        disabled={matchCount === 0}
-        onClick={() => step(1)}
-      >
-        <ChevronDown size={14} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={styles.findBtn}
-        aria-label="Close find"
-        title="Close (Esc)"
-        onClick={onClose}
-      >
-        <X size={14} aria-hidden="true" />
-      </button>
-      {hasEarlier ? (
-        <span
-          className={styles.findCount}
-          style={{ flexBasis: '100%', paddingInline: 0 }}
+          transition={
+            reduced
+              ? velaMotion.instant
+              : {
+                  duration: velaMotion.duration.fast,
+                  ease: [...velaMotion.ease.standard],
+                }
+          }
+          style={
+            hasEarlier
+              ? { flexWrap: 'wrap', rowGap: 2, paddingBottom: 6 }
+              : undefined
+          }
         >
-          Loaded only · ⌘K for all
-        </span>
+          <input
+            ref={inputRef}
+            type="text"
+            className={styles.findInput}
+            aria-label="Find in session"
+            placeholder="Find in session…"
+            value={query}
+            onChange={(event) => {
+              setActiveIndex(0)
+              setQuery(event.target.value)
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.key === 'Process')
+                return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                step(event.shiftKey ? -1 : 1)
+              }
+            }}
+          />
+          {counter ? (
+            <span className={styles.findCount} role="status" aria-live="polite">
+              {counter}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={styles.findBtn}
+            aria-label="Previous match"
+            title="Previous match (Shift+Enter)"
+            disabled={matchCount === 0}
+            onClick={() => step(-1)}
+          >
+            <ChevronUp size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={styles.findBtn}
+            aria-label="Next match"
+            title="Next match (Enter)"
+            disabled={matchCount === 0}
+            onClick={() => step(1)}
+          >
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={styles.findBtn}
+            aria-label="Close find"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+          {hasEarlier ? (
+            <span
+              className={styles.findCount}
+              style={{ flexBasis: '100%', paddingInline: 0 }}
+            >
+              Loaded only · ⌘K for all
+            </span>
+          ) : null}
+        </motion.search>
       ) : null}
-    </search>
+    </AnimatePresence>
   )
 }

@@ -1,8 +1,14 @@
+const badgeBase =
+  'cursor-default app-no-drag inline-flex items-center gap-1 max-w-full py-[2px] border-0 rounded-[999px] bg-fill-quiet text-muted text-[11px] tabular-nums whitespace-nowrap hover:bg-menu-hover hover:text-ink'
+
 export const styles = {
-  badge:
-    'cursor-default app-no-drag inline-flex items-center gap-1 min-w-0 max-w-full py-[2px] px-2 border-0 rounded-[999px] bg-fill-quiet text-muted text-[11px] whitespace-nowrap hover:bg-menu-hover hover:text-ink',
+  badge: `${badgeBase} min-w-0 px-2`,
+  badgeQuiet: `${badgeBase} flex-[0_1_auto] px-[7px]`,
   badgeBranch: 'min-w-0 overflow-hidden text-ellipsis',
+  badgePrimary: 'flex-none',
   badgeMeta: 'flex-none',
+  badgeQuietMeta:
+    'vela-checkout-quiet-meta min-w-0 overflow-hidden text-ellipsis',
   preview:
     'grid gap-2 p-3 max-h-[45vh] overflow-auto bg-group border border-line rounded-[8px] wrap-anywhere [&_p]:m-0 [&_ul]:m-0 [&_ul]:list-disc [&_ul]:ps-[18px]',
   actions: 'flex justify-end gap-2 mt-3',

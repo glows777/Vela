@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useRef } from 'react'
 
 /**
  * Switching pages settles in with a short fade of the content pane (the frame's second
- * child; the sidebar stays put). Native apps cut between views, so this stays at 160ms
+ * child; the sidebar stays put). Native apps cut between views, so this stays at 140ms
  * of opacity only and is skipped under reduced motion.
  */
 export function useViewFade(
@@ -22,8 +22,8 @@ export function useViewFade(
     shown.current = viewKey
     const pane = frame.current?.children[1]
     if (!pane || matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    pane.animate([{ opacity: 0.35 }, { opacity: 1 }], {
-      duration: 160,
+    pane.animate([{ opacity: 0.6 }, { opacity: 1 }], {
+      duration: 140,
       easing: 'cubic-bezier(0.32, 0.72, 0, 1)',
     })
   }, [frame, viewKey])

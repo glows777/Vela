@@ -1,3 +1,4 @@
+import { MotionConfig } from 'motion/react'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import tokens from '../../design/tokens.json'
@@ -188,6 +189,8 @@ const root = document.getElementById('root')
 if (!root) throw new Error('Missing specimen root')
 createRoot(root).render(
   <StrictMode>
-    <Specimen />
+    <MotionConfig reducedMotion="user">
+      <Specimen />
+    </MotionConfig>
   </StrictMode>,
 )

@@ -5,7 +5,7 @@ export const styles = {
     'flex flex-col items-end gap-1 max-w-[78%] [&_.vela-bubble]:max-w-full',
   appCaption: 'm-0 text-muted text-[length:var(--vela-text-xs)]',
   bubble:
-    'vela-bubble max-w-[78%] m-0 py-2 px-3.5 rounded-bubble bg-bubble text-ink text-[length:var(--vela-chat-text-size)] leading-[var(--vela-leading-body)] wrap-anywhere whitespace-pre-wrap select-text',
+    'vela-bubble max-w-[78%] m-0 py-2 px-3.5 rounded-bubble bg-bubble text-ink text-[length:var(--vela-chat-text-size)] tracking-[-0.006em] leading-[var(--vela-leading-body)] dark:shadow-[inset_0_0_0_0.5px_rgba(230,242,236,0.08)] wrap-anywhere whitespace-pre-wrap select-text',
   previews:
     'flex flex-wrap gap-[var(--vela-space-2)] max-w-full data-[caption]:mb-[var(--vela-space-2)]',
   person: 'flex flex-col items-start gap-[var(--vela-space-1)] max-w-[78%]',
@@ -13,7 +13,7 @@ export const styles = {
   name: 'm-0 text-ink text-[length:var(--vela-text-xs)] font-semibold',
   time: 'text-subtle text-[11px] tabular-nums',
   personBubble:
-    'm-0 py-2.5 px-[15px] border border-paper-edge [border-radius:var(--vela-radius-bubble)_var(--vela-radius-bubble)_var(--vela-radius-bubble)_var(--vela-radius-sm)] bg-paper text-ink text-[length:var(--vela-chat-text-size)] leading-[var(--vela-leading-body)] wrap-anywhere whitespace-pre-wrap select-text',
+    'm-0 py-2.5 px-[15px] border border-paper-edge [border-radius:var(--vela-radius-bubble)_var(--vela-radius-bubble)_var(--vela-radius-bubble)_var(--vela-radius-sm)] bg-paper text-ink text-[length:var(--vela-chat-text-size)] tracking-[-0.006em] leading-[var(--vela-leading-body)] wrap-anywhere whitespace-pre-wrap select-text',
   assistant:
     'min-w-0 flex flex-col gap-2 hover:[&>.vela-action-row]:opacity-100 focus-within:[&>.vela-action-row]:opacity-100 [&>.vela-action-row]:[margin-block:-2px_0]',
   liveTag: 'text-muted text-[length:var(--vela-text-xs)]',

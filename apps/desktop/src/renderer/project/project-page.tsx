@@ -14,7 +14,7 @@ import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
-import { MessageView } from '../components/message.tsx'
+import { MessageView, messageRenderKey } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { latestActiveTodoToolId } from '../components/todo-model.ts'
@@ -614,7 +614,7 @@ export function ProjectPage({
                   timeline.map((item) =>
                     item.kind === 'message' ? (
                       <MessageView
-                        key={item.message.id}
+                        key={messageRenderKey(item.message)}
                         message={item.message}
                         group
                         activeTodoToolId={groupActiveTodoToolId}
@@ -644,15 +644,12 @@ export function ProjectPage({
                   group
                   activeTodoToolId={groupActiveTodoToolId}
                 />
-                {groupApproval ? (
-                  <ApprovalCard
-                    key={groupApproval.id}
-                    approval={groupApproval}
-                    disabled={groupRunning}
-                    duplicatePromptInMessages={duplicateGroupPrompt}
-                    onResolve={resolveDesktopApproval}
-                  />
-                ) : null}
+                <ApprovalCard
+                  approval={groupApproval}
+                  disabled={groupRunning}
+                  duplicatePromptInMessages={duplicateGroupPrompt}
+                  onResolve={resolveDesktopApproval}
+                />
               </Conversation>
               <div className={styles.composerDock}>
                 <Composer

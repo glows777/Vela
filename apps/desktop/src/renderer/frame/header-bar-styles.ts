@@ -4,14 +4,15 @@ export const styles = {
   noDrag: 'app-no-drag',
   titles: 'flex flex-auto flex-col justify-center gap-px min-w-0',
   title:
-    'max-w-full [min-inline-size:min(100%,4ch)] m-0 text-ink text-[15px] font-semibold tracking-[-0.01em] leading-[1.2] truncate',
+    'max-w-full [min-inline-size:min(100%,4ch)] m-0 text-ink text-[15px] font-semibold tracking-[-0.015em] leading-[1.2] truncate',
   subtitle:
     'vela-header-subtitle flex items-baseline min-w-0 text-muted text-[11px] leading-[1.3] whitespace-nowrap',
   breadcrumb: 'flex-none',
   tag: 'flex-none',
   path: 'flex-[0_1_auto] [min-inline-size:6ch] truncate',
   switcher: 'flex-[0_1_auto] min-w-0 max-w-[260px] -ml-[6px] app-no-drag',
-  titleSelect: 'pl-[6px] text-ink text-[15px] font-semibold',
+  titleSelect:
+    'pl-[6px] text-ink text-[15px] font-semibold tracking-[-0.015em]',
   right: 'flex flex-none items-center gap-2 ml-auto app-no-drag',
   group:
     'vela-header-group flex items-center gap-[2px] p-[2px] rounded-[var(--vela-radius-pill)]',

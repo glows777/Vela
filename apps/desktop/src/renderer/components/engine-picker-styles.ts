@@ -6,11 +6,11 @@ export const styles = {
   triggerGroup:
     'vela-engine-trigger-group inline-flex items-center min-w-0 max-w-full rounded-[var(--vela-radius-pill)] bg-transparent',
   trigger: `vela-engine-trigger ${triggerBase} [&_span]:overflow-hidden [&_span]:whitespace-nowrap [&_span]:text-ellipsis [&_svg]:flex-none hover:bg-fill-quiet hover:text-ink`,
-  thinkingTrigger: `vela-thinking-trigger ${triggerBase} flex-none touch-pan-y select-none cursor-ew-resize aria-expanded:bg-nav-selected aria-expanded:text-on-nav-selected hover:not-aria-expanded:bg-fill-quiet hover:not-aria-expanded:text-ink`,
+  thinkingTrigger: `vela-thinking-trigger ${triggerBase} flex-none touch-pan-y select-none cursor-ew-resize aria-expanded:bg-nav-selected aria-expanded:text-on-nav-selected aria-expanded:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)] hover:not-aria-expanded:bg-fill-quiet hover:not-aria-expanded:text-ink`,
   meter:
     'inline-flex items-end gap-[1.4px] [&_i]:w-[2px] [&_i]:rounded-[1px] [&_i]:bg-current',
-  popover: 'vela-engine-popover',
-  above: 'vela-engine-popover-above',
+  popover: 'vela-engine-popover vela-popover',
+  above: 'vela-engine-popover-above vela-popover-up',
   quick: 'vela-thinking-quick',
   heading: 'mt-1.5 mb-[3px] text-muted text-[length:var(--vela-text-xs)]',
   issues: 'vela-engine-issues min-h-0 overflow-auto',
@@ -22,7 +22,7 @@ export const styles = {
   searchClear:
     'grid flex-none place-items-center size-4 p-0 border-0 rounded-[4px] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
   empty: 'py-2 px-[7px] text-muted text-[length:var(--vela-text-xs)]',
-  list: 'vela-engine-list min-h-[28px] max-h-[124px] overflow-auto bg-group rounded-[7px]',
+  list: 'vela-engine-list min-h-[28px] max-h-[124px] p-[3px] overflow-auto bg-group rounded-[8px]',
   option:
-    'flex items-center justify-between gap-1.5 min-h-[28px] py-[3px] px-[7px] border-0 rounded-[5px] bg-transparent text-inherit text-[length:var(--vela-text-xs)] text-left w-full wrap-anywhere hover:not-aria-pressed:bg-menu-hover aria-pressed:bg-nav-selected aria-pressed:text-on-nav-selected',
+    'flex items-center justify-between gap-1.5 min-h-[28px] py-[3px] px-[7px] border-0 rounded-[7px] bg-transparent text-inherit text-[length:var(--vela-text-xs)] text-left w-full wrap-anywhere hover:not-aria-pressed:bg-menu-hover aria-pressed:bg-nav-selected aria-pressed:text-on-nav-selected aria-pressed:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
 } as const

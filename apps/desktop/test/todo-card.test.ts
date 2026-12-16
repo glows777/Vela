@@ -174,7 +174,10 @@ function assistantTodoMessage(id: string, tool: MessageToolCall): Message {
 }
 
 function activeMarkupCount(html: string): number {
-  return html.match(/data-active="true"/g)?.length ?? 0
+  return (
+    html.match(/<section\b[^>]*data-tool-name="todo"[^>]*data-active="true"/g)
+      ?.length ?? 0
+  )
 }
 
 test('latestActiveTodoToolId marks only the newest committed todo card active while running', () => {
