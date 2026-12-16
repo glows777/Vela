@@ -147,9 +147,7 @@ export function SessionView({
   )
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
   const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
-  const [dismissedFailureKey, setDismissedFailureKey] = useState<
-    string | undefined
-  >(() => dismissedFailures.get(session.sessionId))
+  const [, bumpDismissed] = useState(0)
   const [inspection, setInspection] = useState<
     SessionInspectionSummary | undefined
   >()
@@ -251,20 +249,17 @@ export function SessionView({
   const failureDismissKey = activeFailure
     ? (activeFailure.runId ?? `live:${activeFailure.message}`)
     : undefined
+  const dismissedFailureKey = dismissedFailures.get(session.sessionId)
   const visibleFailure =
     activeFailure && failureDismissKey !== dismissedFailureKey
       ? activeFailure
       : undefined
   const retrying = retryingRunId === retryRunKey
   useEffect(() => {
-    setDismissedFailureKey(dismissedFailures.get(session.sessionId))
-  }, [session.sessionId])
-  useEffect(() => {
     if (!activeFailure || running) {
       setRetryingRunId(undefined)
-      if (running) {
-        dismissedFailures.delete(session.sessionId)
-        setDismissedFailureKey(undefined)
+      if (running && dismissedFailures.delete(session.sessionId)) {
+        bumpDismissed((n) => n + 1)
       }
     }
   }, [activeFailure, running, session.sessionId])
@@ -463,7 +458,7 @@ export function SessionView({
               failureDismissKey
                 ? () => {
                     dismissedFailures.set(session.sessionId, failureDismissKey)
-                    setDismissedFailureKey(failureDismissKey)
+                    bumpDismissed((n) => n + 1)
                   }
                 : undefined
             }

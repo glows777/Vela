@@ -123,10 +123,11 @@ export function Composer({
 
   const runTextOrCommand = (rawBody = draft.text, clear = true) => {
     const body = rawBody.trim()
+    const skipSlash = slashDismissed && rawBody === text
     setSlashForcedOpen(false)
     setDismissedSlashText(null)
     const command =
-      body.startsWith('/') && onSlashCommand
+      body.startsWith('/') && onSlashCommand && !skipSlash
         ? async () => {
             try {
               const res = await onSlashCommand(body)
