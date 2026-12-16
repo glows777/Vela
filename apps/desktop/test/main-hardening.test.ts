@@ -15,6 +15,7 @@ import type {
   VelaRuntime,
 } from '@glows777/vela'
 import {
+  invalidatesLocalProjectCache,
   localProjectRootsFrom,
   tryHandleLocalRequest,
 } from '../src/main/desktop-maintenance.ts'
@@ -299,6 +300,34 @@ describe('offline local requests (#941)', () => {
       { id: 'oc_1', channel: 'lark', sessionId: 's1' },
     ])
     expect(cachedRoots).toEqual([projectDir])
+    expect(
+      invalidatesLocalProjectCache({
+        method: 'updateProject',
+        projectId: 'p1',
+        patch: { archived: true },
+      }),
+    ).toBe(true)
+    expect(
+      invalidatesLocalProjectCache({
+        method: 'updateProject',
+        projectId: 'p1',
+        patch: { defaultEnvironment: 'docker' },
+      }),
+    ).toBe(true)
+    expect(
+      invalidatesLocalProjectCache({
+        method: 'updateProject',
+        projectId: 'p1',
+        patch: { defaultEnvironment: 'local' },
+      }),
+    ).toBe(false)
+    expect(
+      invalidatesLocalProjectCache({
+        method: 'updateProject',
+        projectId: 'p1',
+        patch: { name: 'Renamed' },
+      }),
+    ).toBe(false)
 
     const makeDeps = (
       disconnected: boolean,

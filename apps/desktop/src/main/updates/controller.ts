@@ -64,7 +64,20 @@ export function setupUpdates(options: {
       ? 'Check for a new Desktop release.'
       : `Release updates are disabled for ${info.name}.`,
   }
-  const netFetch: FeedFetcher = (url, init) => net.fetch(url, init)
+  const netFetch: FeedFetcher = async (url, init) => {
+    const response = await net.fetch(url, {
+      ...init,
+      credentials: 'omit',
+      bypassCustomProtocolHandlers: true,
+    })
+    if (/^https:/i.test(url) && /^http:/i.test(response.url)) {
+      await response.body?.cancel().catch(() => {})
+      throw Error(
+        'Refused insecure HTTP redirect while downloading Desktop update.',
+      )
+    }
+    return response
+  }
   const { checkDesktopFeed } = createDesktopFeed(pinnedKey, netFetch)
   let worker: ChildProcess | undefined
   let downloadAbort: AbortController | undefined
@@ -264,7 +277,8 @@ export function setupUpdates(options: {
         fail(error)
       })
       child.once('close', () => {
-        worker = undefined
+        const isCurrent = worker === child
+        if (isCurrent) worker = undefined
         stopListening?.()
         cleanupStage()
         if (saved && !quitting) {
@@ -274,7 +288,11 @@ export function setupUpdates(options: {
             fail(error)
           }
         }
-        if (state.phase !== 'failed' && state.phase !== 'cancelled')
+        if (
+          isCurrent &&
+          state.phase !== 'failed' &&
+          state.phase !== 'cancelled'
+        )
           fail('Updater stopped. Check service status and retry.')
       })
     }

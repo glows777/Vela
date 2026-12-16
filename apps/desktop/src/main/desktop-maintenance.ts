@@ -428,6 +428,14 @@ export function localProjectRootsFrom(projects: readonly Project[]): string[] {
   return roots
 }
 
+/** Returns true when a `updateProject` request archives a project or moves it off `local`. */
+export function invalidatesLocalProjectCache(request: Request): boolean {
+  if (request.method !== 'updateProject') return false
+  if (request.patch.archived === true) return true
+  if (request.patch.defaultEnvironment === undefined) return false
+  return (request.patch.defaultEnvironment?.trim() || 'local') !== 'local'
+}
+
 /** Handles daemon-free local requests and strictly scoped offline fallbacks before reconnect gating. */
 export async function tryHandleLocalRequest(
   request: Request,

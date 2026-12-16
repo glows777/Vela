@@ -183,6 +183,7 @@ async function collectAllowedLocalRoots(
     ...(settings?.folder ? [settings.folder] : []),
     ...(prefs.pinnedWorkspaces ?? []),
   ]
+  const activeLocalProjectIds = new Set<string>()
   for (const project of projects) {
     if (larkIds.has(project.id)) continue
     if (
@@ -191,6 +192,7 @@ async function collectAllowedLocalRoots(
     ) {
       continue
     }
+    activeLocalProjectIds.add(project.id)
     const cwd = project.defaultLocation?.cwd ?? project.cwd
     if (cwd) allowedRoots.push(cwd)
   }
@@ -199,7 +201,7 @@ async function collectAllowedLocalRoots(
       tree.status === 'active' &&
       tree.environment === 'local' &&
       tree.path &&
-      (!tree.projectId || !larkIds.has(tree.projectId)) &&
+      (!tree.projectId || activeLocalProjectIds.has(tree.projectId)) &&
       !isBroadStandaloneRoot(tree.path, home)
     ) {
       allowedRoots.push(tree.path)

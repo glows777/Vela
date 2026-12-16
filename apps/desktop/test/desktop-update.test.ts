@@ -282,6 +282,65 @@ test('staged Electron updater verifies Ed25519 envelope and SHA-256 with zero di
   expect(badErr).toContain('SHA-256')
   expect(existsSync(badDir)).toBe(false)
 
+  // Staged paths outside .vela-update-stage-*, with wrong basenames, or via a symlinked stage dir
+  // are rejected without deleting any of the target files on disk.
+  const outsideDir = join(base, 'keep-outside')
+  mkdirSync(outsideDir)
+  const keepEnv = join(outsideDir, 'envelope.json')
+  const keepArc = join(outsideDir, 'update.tar.gz')
+  writeFileSync(keepEnv, 'keep-env')
+  writeFileSync(keepArc, 'keep-arc')
+
+  const wrongNameDir = join(base, '.vela-update-stage-wrong')
+  mkdirSync(wrongNameDir)
+  const wrongEnv = join(wrongNameDir, 'other.json')
+  const wrongArc = join(wrongNameDir, 'other.tar.gz')
+  writeFileSync(wrongEnv, 'wrong-env')
+  writeFileSync(wrongArc, 'wrong-arc')
+
+  const linkStageDir = join(base, '.vela-update-stage-link')
+  symlinkSync(outsideDir, linkStageDir)
+
+  for (const [envPath, arcPath, preserved] of [
+    [keepEnv, keepArc, [keepEnv, keepArc]],
+    [wrongEnv, wrongArc, [wrongEnv, wrongArc]],
+    [
+      join(linkStageDir, 'envelope.json'),
+      join(linkStageDir, 'update.tar.gz'),
+      [keepEnv, keepArc],
+    ],
+  ] as const) {
+    const rejected = Bun.spawn(
+      [
+        createRequire(import.meta.url)('electron'),
+        join(import.meta.dir, 'fixtures/update-worker.mjs'),
+        '--apply',
+        build.sha256,
+        input,
+      ],
+      {
+        env: {
+          HOME: base,
+          VELA_DIR: join(base, 'data'),
+          ELECTRON_RUN_AS_NODE: '1',
+          VELA_UPDATE_STAGED_ENVELOPE: envPath,
+          VELA_UPDATE_STAGED_ARCHIVE: arcPath,
+        },
+        serialization: 'json',
+        ipc: () => {},
+        stderr: 'pipe',
+        timeout: 10000,
+      },
+    )
+    const [rejCode, rejErr] = await Promise.all([
+      rejected.exited,
+      new Response(rejected.stderr).text(),
+    ])
+    expect(rejCode).not.toBe(0)
+    expect(rejErr).toContain('Invalid staged Desktop update paths')
+    for (const file of preserved) expect(existsSync(file)).toBe(true)
+  }
+
   // copyStagedArtifact rejects symlinks and size mismatches; download routes through custom fetcher.
   const scratchDir = scratch()
   const linkPath = join(scratchDir, 'link.tgz')

@@ -72,7 +72,10 @@ process.send?.({ phase: 'preparing', message: 'worker-ready' })
 )
 
 const netFetchUrls: string[] = []
+const netFetchInits: Array<Record<string, unknown> | undefined> = []
 let hangDownload = false
+let downgradeDownload = false
+let downgradedBodyCancelled = false
 let downloadStarted!: () => void
 const handlers = new Map<string, (event: unknown, arg?: unknown) => unknown>()
 const sentUpdates: Array<{ phase: string; message: string }> = []
@@ -135,6 +138,7 @@ mock.module('electron', () => ({
     isOnline: () => false,
     fetch: async (url: string, init?: RequestInit) => {
       netFetchUrls.push(url)
+      netFetchInits.push(init as Record<string, unknown> | undefined)
       if (url.includes('api.github.com')) {
         return Response.json([
           { tag_name: 'desktop-v1.1.0', prerelease: false, draft: false },
@@ -153,6 +157,22 @@ mock.module('electron', () => ({
               ),
             )
           })
+        }
+        if (downgradeDownload) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(archiveBytes)
+              controller.close()
+            },
+            cancel() {
+              downgradedBodyCancelled = true
+            },
+          })
+          const res = new Response(stream)
+          Object.defineProperty(res, 'url', {
+            value: 'http://insecure.example/update.tar.gz',
+          })
+          return res
         }
         return new Response(archiveBytes)
       }
@@ -236,6 +256,24 @@ try {
   assert.equal(updates.active, true)
   await invoke('cancel')
   await waitFor(() => sentUpdates.at(-1)?.phase === 'cancelled')
+  assert.equal(updates.active, false)
+  assert.equal(existsSync(capturedPath), false)
+
+  // Every net.fetch call omits credentials and bypasses custom protocol handlers.
+  for (const init of netFetchInits) {
+    assert.equal(init?.credentials, 'omit')
+    assert.equal(init?.bypassCustomProtocolHandlers, true)
+  }
+
+  // 4) An https -> http downgrade redirect cancels the response body and fails loudly.
+  hangDownload = false
+  downgradeDownload = true
+  await invoke('check')
+  await waitFor(() => sentUpdates.at(-1)?.phase === 'available')
+  await invoke({ install: archiveSha })
+  await waitFor(() => sentUpdates.at(-1)?.phase === 'failed')
+  assert.match(sentUpdates.at(-1)!.message, /insecure HTTP redirect/i)
+  assert.equal(downgradedBodyCancelled, true)
   assert.equal(updates.active, false)
   assert.equal(existsSync(capturedPath), false)
 

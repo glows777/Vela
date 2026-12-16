@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
@@ -11,6 +12,7 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TOTAL_ATTACHMENT_BYTES,
   pickAttachments,
+  readBoundedRegularFile,
   storeDesktopAttachments,
 } from '../src/main/runtime-attachments.ts'
 import {
@@ -530,6 +532,86 @@ describe('runtime-attachments', () => {
           message: { text: 'again', attachments: [picked!] },
         }),
       ).rejects.toThrow('not selected through the file picker')
+
+      // Picked images are NOT registered in approvedAttachmentPaths; stripping dataBase64 fails.
+      const imgPath = join(dir, 'picked.png')
+      writeFileSync(imgPath, Buffer.from(redPNG, 'base64'))
+      const [pickedImg] = await pickAttachments([imgPath])
+      expect(pickedImg?.dataBase64).toBe(redPNG)
+      const { dataBase64: _stripped, ...strippedImg } = pickedImg!
+      await expect(
+        submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+          method: 'submit',
+          channel: 'local',
+          message: { text: 'spoof', attachments: [strippedImg] },
+        }),
+      ).rejects.toThrow('not selected through the file picker')
+
+      // Replacing an approved canonical regular file with a symlink after pick is rejected.
+      const victim = join(dir, 'victim.txt')
+      const canonicalNote = join(dir, 'swap-me.txt')
+      writeFileSync(victim, 'top-secret')
+      writeFileSync(canonicalNote, 'benign')
+      const [pickedSwap] = await pickAttachments([canonicalNote])
+      rmSync(canonicalNote)
+      symlinkSync(victim, canonicalNote)
+      await expect(
+        submitDesktopMessage(runtime, false, new DesktopClientIdTracker(), {
+          method: 'submit',
+          channel: 'local',
+          message: { text: 'swap', attachments: [pickedSwap!] },
+        }),
+      ).rejects.toThrow('not selected through the file picker')
+      await expect(
+        readBoundedRegularFile(canonicalNote, 1024, '"swap-me.txt"'),
+      ).rejects.toThrow()
+      await expect(
+        readBoundedRegularFile('/dev/null', 1024, '"null"'),
+      ).rejects.toThrow('not a regular file')
+
+      // readBoundedRegularFile rejects stat.size > maxBytes and files growing past maxBytes without
+      // reading more than maxBytes + 1 bytes into memory.
+      const big = join(dir, 'big.bin')
+      writeFileSync(big, Buffer.alloc(100, 0x41))
+      await expect(
+        readBoundedRegularFile(big, 10, '"big.bin"'),
+      ).rejects.toThrow('20 MiB')
+      const probe = await open(big, 'r')
+      const handleProto = Object.getPrototypeOf(probe) as typeof probe
+      await probe.close()
+      let maxRequested = 0
+      const statSpy = spyOn(handleProto, 'stat').mockResolvedValueOnce({
+        isFile: () => true,
+        size: 10,
+      } as Awaited<ReturnType<typeof probe.stat>>)
+      const origRead = handleProto.read
+      const readSpy = spyOn(handleProto, 'read').mockImplementation(function (
+        this: typeof probe,
+        buffer: unknown,
+        offset?: unknown,
+        length?: unknown,
+        position?: unknown,
+      ) {
+        if (typeof length === 'number' && length > maxRequested) {
+          maxRequested = length
+        }
+        return origRead.call(
+          this,
+          buffer as never,
+          offset as never,
+          length as never,
+          position as never,
+        )
+      })
+      try {
+        await expect(
+          readBoundedRegularFile(big, 10, '"big.bin"'),
+        ).rejects.toThrow('20 MiB')
+        expect(maxRequested).toBeLessThanOrEqual(11)
+      } finally {
+        statSpy.mockRestore()
+        readSpy.mockRestore()
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

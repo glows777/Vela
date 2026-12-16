@@ -1,6 +1,6 @@
 import { once } from 'node:events'
-import { constants, open, rm, rmdir } from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
+import { constants, lstat, open, rm, rmdir } from 'node:fs/promises'
+import { basename, dirname, isAbsolute } from 'node:path'
 import { installationUpdateHooks } from '@glows777/vela/internal/daemon/installation'
 import {
   currentDesktopInstallation,
@@ -44,17 +44,58 @@ async function readStagedEnvelope(filePath: string): Promise<unknown> {
   }
 }
 
-async function cleanupStagedInputs(
-  envelopePath?: string,
-  archivePath?: string,
-): Promise<void> {
-  for (const filePath of [envelopePath, archivePath]) {
-    if (filePath) await rm(filePath, { force: true }).catch(() => {})
+const STAGED_DIR_PREFIX = '.vela-update-stage-'
+const STAGED_ENVELOPE_NAME = 'envelope.json'
+const STAGED_ARCHIVE_NAME = 'update.tar.gz'
+
+type StagedUpdatePaths = {
+  dir: string
+  envelope: string
+  archive: string
+}
+
+function stagedDirFor(envelope: string, archive: string): string | undefined {
+  if (
+    !isAbsolute(envelope) ||
+    !isAbsolute(archive) ||
+    basename(envelope) !== STAGED_ENVELOPE_NAME ||
+    basename(archive) !== STAGED_ARCHIVE_NAME
+  ) {
+    return undefined
   }
-  const stagedDir = archivePath ? dirname(archivePath) : undefined
-  if (stagedDir && basename(stagedDir).startsWith('.vela-update-stage-')) {
-    await rmdir(stagedDir).catch(() => {})
+  const dir = dirname(envelope)
+  if (dir !== dirname(archive) || !basename(dir).startsWith(STAGED_DIR_PREFIX))
+    return undefined
+  return dir
+}
+
+async function isOwnedStagedDirectory(dir: string): Promise<boolean> {
+  const info = await lstat(dir).catch(() => undefined)
+  return Boolean(
+    info &&
+      !info.isSymbolicLink() &&
+      info.isDirectory() &&
+      info.uid === process.getuid?.(),
+  )
+}
+
+async function validateStagedPaths(
+  envelope: string,
+  archive: string,
+): Promise<StagedUpdatePaths> {
+  const dir = stagedDirFor(envelope, archive)
+  if (!dir || !(await isOwnedStagedDirectory(dir))) {
+    throw Error('Invalid staged Desktop update paths. Check for updates again.')
   }
+  return { dir, envelope, archive }
+}
+
+async function cleanupStagedInputs(staged: StagedUpdatePaths): Promise<void> {
+  const dir = stagedDirFor(staged.envelope, staged.archive)
+  if (!dir || dir !== staged.dir || !(await isOwnedStagedDirectory(dir))) return
+  await rm(staged.envelope, { force: true }).catch(() => {})
+  await rm(staged.archive, { force: true }).catch(() => {})
+  await rmdir(dir).catch(() => {})
 }
 
 async function main() {
@@ -79,8 +120,10 @@ async function main() {
   ) {
     throw Error('Incomplete staged Desktop update. Check for updates again.')
   }
-  const useStaged =
-    mode === '--apply' && Boolean(stagedEnvelope && stagedArchive)
+  const staged =
+    mode === '--apply' && stagedEnvelope && stagedArchive
+      ? await validateStagedPaths(stagedEnvelope, stagedArchive)
+      : undefined
   const abort = new AbortController()
   const parent = process.ppid
   const id = current.resources
@@ -104,8 +147,8 @@ async function main() {
   let stage: Awaited<ReturnType<typeof stageDesktop>>
   let target: NonNullable<Awaited<ReturnType<typeof checkDesktopFeed>>>
   try {
-    const candidate = useStaged
-      ? verifyDesktopFeed(await readStagedEnvelope(stagedEnvelope!), {
+    const candidate = staged
+      ? verifyDesktopFeed(await readStagedEnvelope(staged.envelope), {
           currentVersion: current.version,
           platform: process.platform,
           arch: process.arch,
@@ -147,15 +190,15 @@ async function main() {
       AbortSignal.any([abort.signal, AbortSignal.timeout(900000)]),
       {
         resolve: resolveDesktopInstallation,
-        download: useStaged
+        download: staged
           ? (asset, file, signal) =>
-              copyStagedArtifact(asset, stagedArchive!, file, signal)
+              copyStagedArtifact(asset, staged.archive, file, signal)
           : download,
         verify: verifyDesktopArtifact,
       },
     )
   } finally {
-    if (useStaged) await cleanupStagedInputs(stagedEnvelope, stagedArchive)
+    if (staged) await cleanupStagedInputs(staged)
   }
   let completed = false
   const restart = async () => {

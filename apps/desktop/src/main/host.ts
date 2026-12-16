@@ -117,6 +117,7 @@ export async function startHost(options?: {
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let trayHost: DesktopTrayHost | undefined
   let disposed = false
+  let cachedLocalProjectRoots: string[] = []
 
   const publish = (event: Event) => {
     if (disposed) return
@@ -155,6 +156,7 @@ export async function startHost(options?: {
       clearTimeout(timer)
     }
     retryTimersBySession.clear()
+    cachedLocalProjectRoots = []
   }
 
   let hydrateRunningStreams = async (
@@ -176,7 +178,6 @@ export async function startHost(options?: {
   const userDataDir = safeUserDataDir(conn.agentDir)
   const initialPrefs = loadPreferences(userDataDir)
   let pinnedWorkspaces = initialPrefs.pinnedWorkspaces ?? []
-  let cachedLocalProjectRoots: string[] = []
   let lastRuntimeSettings: RuntimeSettingsState | undefined
   notificationsMuted = initialPrefs.notificationsMuted === true
   const applySavedPreferences = (saved: DesktopPreferences) => {
@@ -657,12 +658,15 @@ export async function startHost(options?: {
           return handleDesktopRoutineRequest(rt, undefined, request)
         default:
           if (isOwnerRequestMethod(request.method)) {
-            return handleDesktopOwnerRequest(
+            const result = await handleDesktopOwnerRequest(
               rt,
               userDataDir,
               request as OwnerRequest,
               (resolvedPath) => shell.showItemInFolder(resolvedPath),
             )
+            if (maintenance.invalidatesLocalProjectCache(request))
+              cachedLocalProjectRoots = []
+            return result
           }
           throw new Error('Unknown desktop request')
       }

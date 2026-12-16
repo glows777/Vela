@@ -357,5 +357,6 @@ app.on('before-quit', (event) => {
     for (const window of BrowserWindow.getAllWindows()) windowHider.hide(window)
     return
   }
+  for (const window of BrowserWindow.getAllWindows()) windowHider.cancel(window)
   shutdown.handleBeforeQuit(event)
 })

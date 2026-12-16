@@ -130,4 +130,17 @@ linux.hide(win5)
 assert.equal(win5.hideCalls, 1)
 assert.deepEqual(win5.setFullScreenCalls, [])
 
+// Cancelling every open window (as before-quit does) keeps fullscreen windows visible for the quit sheet.
+const win6 = new FakeWindow()
+const win7 = new FakeWindow()
+win6.fullscreen = true
+win7.fullscreen = true
+mac.hide(win6)
+mac.hide(win7)
+for (const win of [win6, win7]) mac.cancel(win)
+win6.emit('leave-full-screen')
+win7.emit('leave-full-screen')
+assert.equal(win6.hideCalls, 0)
+assert.equal(win7.hideCalls, 0)
+
 console.log(JSON.stringify({ ok: true }))

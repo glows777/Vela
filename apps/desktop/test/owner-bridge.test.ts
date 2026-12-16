@@ -100,6 +100,7 @@ test('Quick chat at homeDir or root does not allowlist home/root for revealPath 
   const secretDir = join(fakeHome, 'secret')
   const projectDir = tempDir('vela-proj-allow-')
   const worktreeDir = tempDir('vela-wt-allow-')
+  const archivedWorktreeDir = tempDir('vela-wt-archived-')
   const quickWorkspace = tempDir('vela-quick-ws-')
   const agentDir = tempDir('vela-agent-allow-')
   const userDataDir = tempDir('vela-user-allow-')
@@ -131,6 +132,13 @@ test('Quick chat at homeDir or root does not allowlist home/root for revealPath 
           projectId: 'p-local',
           environment: 'local',
           path: worktreeDir,
+          status: 'active',
+        },
+        {
+          id: 'wt-archived-proj',
+          projectId: 'p-archived',
+          environment: 'local',
+          path: archivedWorktreeDir,
           status: 'active',
         },
       ],
@@ -167,7 +175,13 @@ test('Quick chat at homeDir or root does not allowlist home/root for revealPath 
     opened.push(p)
   }
 
-  for (const blocked of [fakeHome, secretDir, join(secretDir, 'id_rsa'), '/']) {
+  for (const blocked of [
+    fakeHome,
+    secretDir,
+    join(secretDir, 'id_rsa'),
+    '/',
+    archivedWorktreeDir,
+  ]) {
     await expect(
       handleDesktopOwnerRequest(
         fakeRt,
