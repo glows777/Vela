@@ -2,14 +2,25 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added standalone session archiving and bulk archive/delete cleanup flows with safety guards. [#945](https://github.com/glows777/Vela/issues/945)
+- Added a **New Main session** modal, status bar, and read-only previous Main history view so projects can start a fresh Main conversation while keeping earlier history browsable. [#906](https://github.com/glows777/Vela/issues/906)
+- Refined the Paper & Ink Desktop design system across Light, Dark, and High-Contrast themes with incremental streaming Markdown (preserving code-block `Wrap` and horizontal scroll across commit), calm `motion/react` transitions for dialogs, drawers, collapsibles, nav pills, and copy/status affordances, and full `prefers-reduced-motion` support. [#932](https://github.com/glows777/Vela/issues/932), [#952](https://github.com/glows777/Vela/issues/952), [#953](https://github.com/glows777/Vela/issues/953), [#972](https://github.com/glows777/Vela/issues/972)
+
+### Changed
+
+- Migrated the Desktop renderer styling from CSS Modules to Tailwind CSS v4 while preserving the generated Paper & Ink design token contract.
+
 ### Fixed
 
 - Switching models in an existing Codex session keeps a compatible thinking level or selects one the new model supports. [#936](https://github.com/glows777/Vela/issues/936)
 - Reopening a project from the sidebar (or returning from Settings) keeps each project's Threads drawer open/closed choice instead of resetting it to the thread-count default; a 0-thread project still starts collapsed without affecting other projects. [#934](https://github.com/glows777/Vela/issues/934)
 - Pressing `Escape` while renaming a Thread inline in the expanded sheet now cancels only the rename and keeps the sheet open; `Escape` during IME composition in that input also leaves the sheet open, while `Escape` outside rename still closes the sheet and the standalone Rename session dialog still closes on `Escape`. [#926](https://github.com/glows777/Vela/issues/926)
-- Desktop motion now plays as designed: CSS Modules animations reference the global `@keyframes` in `motion.css` (palette and popover entrances, sent-message fade-in, running status dot pulse, tool and reasoning reveals, thinking shimmer, send-button pop, settings fade, and the slow-history busy spinner), the status dot pulse animates only `transform`/`opacity`, and a build-output regression test ensures every `animation` / `animation-name` in the built renderer CSS resolves to a defined `@keyframes`. [#930](https://github.com/glows777/Vela/issues/930)
+- Desktop motion now plays as designed: animations resolve cleanly against defined `@keyframes` and `motion/react` presets, status pulses animate only `transform`/`opacity`, and a build-output regression test ensures every `animation` / `animation-name` in the built renderer CSS resolves to a defined `@keyframes`. [#930](https://github.com/glows777/Vela/issues/930)
 - The latest task list card in a running conversation now keeps its in-progress item pulsing across committed messages, local sessions, and Lark group timelines, while earlier cards, waiting sessions, and historical turns stay static. [#927](https://github.com/glows777/Vela/issues/927)
 - Scoped **Quick chats → View all** message search to non-archived Quick chats in the main process before any result cap by extending `workspaceActivity` with a `quick` scope mirrored from the sidebar's Quick chats group and routing Quick chat queries through it instead of unscoped `searchMessages`, so newer workspace or project hits no longer hide Quick chat matches behind the 30-hit limit while preserving the existing full-text case-folding semantics for non-ASCII text. [#938](https://github.com/glows777/Vela/issues/938)
+- Fixed external tool duration recording on mid-turn reattach, approval/streaming handoff edge cases, session state sync, and narrow-width/find-bar `Escape` polish. [#913](https://github.com/glows777/Vela/issues/913), [#931](https://github.com/glows777/Vela/issues/931), [#954](https://github.com/glows777/Vela/issues/954), [#961](https://github.com/glows777/Vela/issues/961), [#962](https://github.com/glows777/Vela/issues/962), [#965](https://github.com/glows777/Vela/issues/965)
 
 ## [0.13.3] - 2026-12-16
 

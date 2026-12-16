@@ -8,6 +8,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 - Page backward through persisted active-branch messages with `sessions.messages({ sessionId, before, limit })` using the returned `prevCursor` (also populated when `recent: true` has older rows), and filter or reverse durable events server-side with `events.list({ types, order })`. Upgrade clients and the daemon together for protocol v13. SQLite remains at schema 4. [#940](https://github.com/glows777/Vela/issues/940)
 - Built-in Vela sessions can reuse stored inbound images with `runtime.steer` and correlate the saved message with a `clientMessageId`. Existing byte-only calls still work. See [Image input](docs/sdk.md#image-input). [#896](https://github.com/glows777/Vela/issues/896)
+- Added a New Main session reset flow (`sessions.reset`) that snapshots the prior Main session tip and exposes read-only previous Main history without losing earlier branches or threads. [#906](https://github.com/glows777/Vela/issues/906)
 
 ### Changed
 
@@ -18,6 +19,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 - Preserve sanitized, length-capped error details from Codex and Claude Code protocol rejections and failed turns while redacting credentials and wrapping schema errors, fail the Claude stream when an interrupt request fails or leaves queued inputs so sessions do not stay stuck, and compact `usage_records.raw_json` (stripping `raw.attribution` with a 4 KiB cap) while skipping unused `raw_json` parsing during tracker hydration. [#911](https://github.com/glows777/Vela/issues/911)
 - Lark now replies to an unanswered top-level group mention when the model fails, even if the progress reaction failed. Confirmed safety refusals include a way to report a possible mistake. [#905](https://github.com/glows777/Vela/issues/905)
 - Switching models in an existing Codex session preserves a compatible reasoning effort or adjusts it to one the new model supports. [#936](https://github.com/glows777/Vela/issues/936)
+- Hardened daemon and runtime lifecycle, security boundaries, approval/streaming handoffs, and Codex mid-turn reattach tool-duration tracking. [#913](https://github.com/glows777/Vela/issues/913), [#925](https://github.com/glows777/Vela/issues/925), [#931](https://github.com/glows777/Vela/issues/931), [#942](https://github.com/glows777/Vela/issues/942), [#954](https://github.com/glows777/Vela/issues/954), [#955](https://github.com/glows777/Vela/issues/955)
 
 ## [0.13.1] - 2026-12-15
 
