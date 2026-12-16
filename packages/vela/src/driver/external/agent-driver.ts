@@ -301,22 +301,24 @@ export function createExternalAgentDriver(
         try {
           return await withSignal(fn(peer, entry, ctx.cwd), operation)
         } catch (error) {
-          const auth = authenticationError(name, error)
+          const actual = entry.turn?.refusal ?? error
+          const auth = authenticationError(name, actual)
           const lost =
             native &&
             run &&
             operation.aborted &&
             !run.abortSignal.aborted &&
             entry.turn &&
+            !entry.turn.refusal &&
             !auth
           if (run || openOpts?.mode || operation.aborted || auth)
             await close(id, entry)
-          if (lost && !(error instanceof UncertainDeliveryError))
+          if (lost && !(actual instanceof UncertainDeliveryError))
             throw new UncertainDeliveryError(
               'Native connection closed before completion. Check session history before retrying.',
-              { cause: error },
+              { cause: actual },
             )
-          throw auth ?? error
+          throw auth ?? actual
         }
       } finally {
         entry.users--

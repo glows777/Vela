@@ -6,6 +6,7 @@ import {
   LostRunOwnershipError,
 } from '../../runtime/driver.ts'
 import type { ExternalDriverId } from '../../shared/external-drivers.ts'
+import { Refusal } from './codex/wire.ts'
 import { authenticationError } from './driver-helpers.ts'
 import { nativeBinding, saveBinding } from './native-session.ts'
 import {
@@ -22,6 +23,17 @@ import type {
 } from './transport.ts'
 
 export class UncertainDeliveryError extends Error {}
+
+function isPreTurnRefusal(
+  driver: ExternalDriverId,
+  error: unknown,
+): error is Refusal {
+  return (
+    driver === 'codex' &&
+    error instanceof Refusal &&
+    error.method === 'turn/start'
+  )
+}
 
 export function deliveryAttempted(run: DriverTurnRequest, native: boolean) {
   return run.inputs.some(({ payload }) => {
@@ -82,6 +94,7 @@ export function externalTurn(
   let reasoning = false
   let accepting = false
   let uncertain = false
+  let refusal: Refusal | undefined
   function appendBlock(
     type: 'text' | 'thinking',
     text: string,
@@ -141,11 +154,14 @@ export function externalTurn(
           'External input delivery was already attempted or ownership changed',
         )
     }
+    let previousHistory: ReturnType<typeof nativeBinding>['history'] | undefined
     if (native) {
       const binding = nativeBinding(db, run.sessionId, peer.id)
+      previousHistory = binding.history
       saveBinding(db, run.sessionId, { ...binding, history: 'uncertain' })
     }
     outstanding.set(input.id, input)
+    return previousHistory
   }
   function project(result: NativeResult, final: boolean): DriverTurnResult {
     const run = current()
@@ -303,12 +319,15 @@ export function externalTurn(
     get uncertain() {
       return uncertain
     },
+    get refusal() {
+      return refusal
+    },
     async prompt(input: ExternalPrompt) {
       const run = current()
       if (!run) throw Error('External prompt is no longer active')
-      db.transaction(() => {
+      const previousHistory = db.transaction(() => {
         projectInput(db, run)
-        mark(run, input)
+        return mark(run, input)
       })
       accepting = true
       turnStartedAt ??= Date.now()
@@ -349,8 +368,13 @@ export function externalTurn(
           },
         )
       } catch (cause) {
+        if (isPreTurnRefusal(driver, cause)) {
+          refusal = cause
+          outstanding.delete(input.id)
+        }
         if (
           !native ||
+          refusal ||
           run.abortSignal.aborted ||
           authenticationError(driver, cause) ||
           cause instanceof LostRunOwnershipError
@@ -363,6 +387,26 @@ export function externalTurn(
       } finally {
         accepting = false
         await Promise.all([...pending, imageWrites])
+        if (
+          refusal &&
+          native &&
+          previousHistory &&
+          previousHistory !== 'uncertain' &&
+          !uncertain &&
+          !seen.size &&
+          !outstanding.size &&
+          db.open
+        ) {
+          db.transaction(() => {
+            if (!ownsTurn(db, run, peer.id)) return
+            const binding = nativeBinding(db, run.sessionId, peer.id)
+            if (binding.history === 'uncertain')
+              saveBinding(db, run.sessionId, {
+                ...binding,
+                history: previousHistory,
+              })
+          })
+        }
         activity(false)
       }
     },

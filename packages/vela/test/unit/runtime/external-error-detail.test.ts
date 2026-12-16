@@ -1,0 +1,347 @@
+import { expect, test } from 'bun:test'
+import { sanitizeErrorDetail } from '../../../src/driver/external/error-detail.ts'
+
+test('sanitizeErrorDetail redacts credential keys, quoted token forms, and doubly JSON-escaped secrets', () => {
+  const cases: Array<{
+    name: string
+    input: string
+    expected: string
+    secrets?: string[]
+  }> = [
+    {
+      name: 'credential=',
+      input: 'credential=CCC666',
+      expected: 'credential=[redacted]',
+    },
+    {
+      name: 'prefixed credential=',
+      input: 'client_credential=CCC666',
+      expected: 'client_credential=[redacted]',
+    },
+    {
+      name: 'aws_secret_access_key=',
+      input: 'aws_secret_access_key=WWW777',
+      expected: 'aws_secret_access_key=[redacted]',
+    },
+    {
+      name: 'uppercase AWS_SECRET_ACCESS_KEY=',
+      input: 'AWS_SECRET_ACCESS_KEY=WWW777',
+      expected: 'AWS_SECRET_ACCESS_KEY=[redacted]',
+    },
+    {
+      name: 'secret_access_key=',
+      input: 'secret_access_key=WWW777',
+      expected: 'secret_access_key=[redacted]',
+    },
+    {
+      name: 'secret_key=',
+      input: 'secret_key=abc123secret',
+      expected: 'secret_key=[redacted]',
+    },
+    {
+      name: 'hyphenated secret-key:',
+      input: 'secret-key: abc123secret',
+      expected: 'secret-key: [redacted]',
+    },
+    {
+      name: 'compact secretkey=',
+      input: 'secretkey=abc123secret',
+      expected: 'secretkey=[redacted]',
+    },
+    {
+      name: 'access_key=',
+      input: 'access_key=AAA111',
+      expected: 'access_key=[redacted]',
+    },
+    {
+      name: 'aws_access_key=',
+      input: 'aws_access_key=AAA111',
+      expected: 'aws_access_key=[redacted]',
+    },
+    {
+      name: 'single-quoted space-separated token',
+      input: "token 'QQQ888'",
+      expected: "token '[redacted]'",
+    },
+    {
+      name: 'double-quoted space-separated token',
+      input: 'token "QQQ888"',
+      expected: 'token "[redacted]"',
+    },
+    {
+      name: 'quoted secret with spaces',
+      input: "secret 'my secret value'",
+      expected: "secret '[redacted]'",
+    },
+    {
+      name: 'CLI flag quoted token',
+      input: "--token 'QQQ888'",
+      expected: "--token '[redacted]'",
+    },
+    {
+      name: 'quoted credential',
+      input: 'credential "CCC666"',
+      expected: 'credential "[redacted]"',
+    },
+    {
+      name: 'empty quoted token stays unchanged',
+      input: "token ''",
+      expected: "token ''",
+    },
+    {
+      name: 'already-redacted quoted token stays unchanged',
+      input: "token '[redacted]'",
+      expected: "token '[redacted]'",
+    },
+    {
+      name: 'combined upstream rejection line',
+      input:
+        "lock busy; credential=CCC666 aws_secret_access_key=WWW777 token 'QQQ888'",
+      expected:
+        "lock busy; credential=[redacted] aws_secret_access_key=[redacted] token '[redacted]'",
+    },
+    {
+      name: 'raw known secret with quotes and newline',
+      input: 'err: tok"a\\b\nc',
+      expected: 'err: [redacted]',
+      secrets: ['tok"a\\b\nc'],
+    },
+    {
+      name: 'singly JSON-escaped known secret',
+      input: `err: ${JSON.stringify({ s: 'tok"a\\b\nc' })}`,
+      expected: 'err: {"s":"[redacted]"}',
+      secrets: ['tok"a\\b\nc'],
+    },
+    {
+      name: 'doubly JSON-escaped known secret',
+      input: `err: ${JSON.stringify(JSON.stringify({ s: 'tok"a\\b\nc' }))}`,
+      expected: 'err: "{\\"s\\":\\"[redacted]\\"}"',
+      secrets: ['tok"a\\b\nc'],
+    },
+    {
+      name: 'plain known secret inside doubly JSON-escaped body',
+      input: `err: ${JSON.stringify(JSON.stringify({ s: 'ctrl-tok-999' }))}`,
+      expected: 'err: "{\\"s\\":\\"[redacted]\\"}"',
+      secrets: ['ctrl-tok-999'],
+    },
+  ]
+
+  for (const { name, input, expected, secrets } of cases) {
+    expect(sanitizeErrorDetail(input, secrets), name).toBe(expected)
+  }
+})
+
+test('sanitizeErrorDetail preserves allowlisted status words after token:/secret: and avoids stray ]', () => {
+  const cases: Array<{
+    name: string
+    input: string
+    expected: string
+    secrets?: string[]
+  }> = [
+    {
+      name: 'token: expired reason preserved',
+      input: 'token: expired, run /login',
+      expected: 'token: expired, run /login',
+    },
+    {
+      name: 'client secret: invalid_client preserved',
+      input: 'client secret: invalid_client',
+      expected: 'client secret: invalid_client',
+    },
+    {
+      name: 'client_secret: invalid_client preserved',
+      input: 'client_secret: invalid_client',
+      expected: 'client_secret: invalid_client',
+    },
+    {
+      name: 'access_token: expired preserved',
+      input: 'access_token: expired',
+      expected: 'access_token: expired',
+    },
+    {
+      name: 'refresh_token: revoked preserved',
+      input: 'refresh_token: revoked',
+      expected: 'refresh_token: revoked',
+    },
+    {
+      name: 'uppercase status word preserved',
+      input: 'token: EXPIRED',
+      expected: 'token: EXPIRED',
+    },
+    {
+      name: 'token: with non-allowlisted prefix-matching value is redacted',
+      input: 'token: expired123',
+      expected: 'token: [redacted]',
+    },
+    {
+      name: 'token=expired is still redacted',
+      input: 'token=expired',
+      expected: 'token=[redacted]',
+    },
+    {
+      name: 'JSON-quoted token expired is still redacted',
+      input: '{"token":"expired"}',
+      expected: '{"token":"[redacted]"}',
+    },
+    {
+      name: 'password: expired is still redacted',
+      input: 'password: expired',
+      expected: 'password: [redacted]',
+    },
+    {
+      name: 'credential: expired is still redacted',
+      input: 'credential: expired',
+      expected: 'credential: [redacted]',
+    },
+    {
+      name: 'secret_key: expired is still redacted',
+      input: 'secret_key: expired',
+      expected: 'secret_key: [redacted]',
+    },
+    {
+      name: 'x-auth-token: expired header is still redacted',
+      input: 'x-auth-token: expired',
+      expected: 'x-auth-token: [redacted]',
+    },
+    {
+      name: 'Authorization Bearer without stray ]',
+      input: 'Authorization: Bearer topsecret',
+      expected: 'Authorization: Bearer [redacted]',
+    },
+    {
+      name: 'already-redacted Authorization Bearer stays unchanged',
+      input: 'Authorization: Bearer [redacted]',
+      expected: 'Authorization: Bearer [redacted]',
+    },
+    {
+      name: 'Authorization Basic without stray ]',
+      input: 'Authorization: Basic dXNlcjpwYXNz',
+      expected: 'Authorization: Basic [redacted]',
+    },
+    {
+      name: 'Authorization token without stray ]',
+      input: 'Authorization: token ghp_abcdef123456',
+      expected: 'Authorization: token [redacted]',
+    },
+    {
+      name: 'JSON Authorization Bearer without stray ]',
+      input: '{"Authorization":"Bearer topsecret"}',
+      expected: '{"Authorization":"Bearer [redacted]"}',
+    },
+    {
+      name: 'JSON Authorization Bearer with known secret without stray ]',
+      input: '{"Authorization":"Bearer ctrl-tok"}',
+      expected: '{"Authorization":"Bearer [redacted]"}',
+      secrets: ['ctrl-tok'],
+    },
+    {
+      name: 'x-api-key without stray ]',
+      input: 'x-api-key: xk123',
+      expected: 'x-api-key: [redacted]',
+    },
+    {
+      name: 'x-api-key with known secret without stray ]',
+      input: 'x-api-key: xk123',
+      expected: 'x-api-key: [redacted]',
+      secrets: ['xk123'],
+    },
+    {
+      name: 'x-auth-token without stray ]',
+      input: 'x-auth-token: xt123',
+      expected: 'x-auth-token: [redacted]',
+    },
+    {
+      name: 'x-goog-api-key without stray ]',
+      input: 'x-goog-api-key: xg123',
+      expected: 'x-goog-api-key: [redacted]',
+    },
+    {
+      name: 'JSON x-api-key without stray ]',
+      input: '{"x-api-key":"xk123"}',
+      expected: '{"x-api-key":"[redacted]"}',
+    },
+    {
+      name: 'Cookie with known secret without stray ]',
+      input: 'Cookie: mycookie',
+      expected: 'Cookie: [redacted]',
+      secrets: ['mycookie'],
+    },
+    {
+      name: 'query key= with known secret without stray ]',
+      input: '?key=k999',
+      expected: '?key=[redacted]',
+      secrets: ['k999'],
+    },
+    {
+      name: 'token= with known secret without stray ]',
+      input: 'token=t888',
+      expected: 'token=[redacted]',
+      secrets: ['t888'],
+    },
+    {
+      name: 'outer bracket preserved around Bearer token',
+      input: '[error: Bearer topsecret]',
+      expected: '[error: Bearer [redacted]]',
+    },
+    {
+      name: 'partial known-secret overlap inside Bearer still redacted completely',
+      input: 'Authorization: Bearer abc123',
+      expected: 'Authorization: Bearer [redacted]',
+      secrets: ['abc'],
+    },
+    {
+      name: 'partial known-secret overlap inside token= still redacted completely',
+      input: 'token=abc123',
+      expected: 'token=[redacted]',
+      secrets: ['abc'],
+    },
+    {
+      name: 'Claude set_model error without stray ]',
+      input:
+        'Claude rejected set_model: Unknown model foo; Authorization: Bearer topsecret',
+      expected:
+        'Claude rejected set_model: Unknown model foo; Authorization: Bearer [redacted]',
+    },
+  ]
+
+  for (const { name, input, expected, secrets } of cases) {
+    expect(sanitizeErrorDetail(input, secrets), name).toBe(expected)
+  }
+})
+
+test('sanitizeErrorDetail keeps existing shapes, plain prose, bounds, and linear scan behavior', () => {
+  expect(sanitizeErrorDetail(null)).toBeUndefined()
+  expect(sanitizeErrorDetail('   \n\t  ')).toBeUndefined()
+  expect(sanitizeErrorDetail('The token expired, please log in again')).toBe(
+    'The token expired, please log in again',
+  )
+  expect(sanitizeErrorDetail('Invalid bearer token expired')).toBe(
+    'Invalid bearer token expired',
+  )
+  expect(
+    sanitizeErrorDetail(
+      'api_key=ak123 OPENAI_API_KEY=oak123 "token": "t123" https://user:pass@proxy.local?key=k999&access_token=at123 Cookie: sid=abc; pref=1',
+    ),
+  ).toBe(
+    'api_key=[redacted] OPENAI_API_KEY=[redacted] "token": "[redacted]" https://[redacted]@proxy.local?key=[redacted]&access_token=[redacted] Cookie: [redacted]',
+  )
+  for (const token of [
+    'sk-ant-12345678',
+    'ghp_abcdef123456',
+    'github_pat_0123456789',
+    'xoxb-12345678',
+    'AKIAIOSFODNN7EXAMPLE',
+    'AIzaSyA1234567890123',
+    'eyJaaaaaaaaaa.eyJbbbbbbbbbb.eyJcccccccccc',
+  ]) {
+    expect(sanitizeErrorDetail(`leaked ${token}`)).toBe('leaked [redacted]')
+  }
+  const long = sanitizeErrorDetail('x'.repeat(20_000))
+  expect(long?.length).toBeLessThanOrEqual(300)
+  expect(long?.endsWith('…')).toBe(true)
+
+  const start = performance.now()
+  sanitizeErrorDetail('a-'.repeat(4096))
+  sanitizeErrorDetail(`token=${'[redacted'.repeat(800)}`)
+  expect(performance.now() - start).toBeLessThan(200)
+})

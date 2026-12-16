@@ -6,6 +6,80 @@ const MAX_SCAN_LENGTH = 8192
 const MAX_ZOD_SUMMARY = 120
 const MAX_ZOD_ISSUES = 3
 const SAFE_SEGMENT = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/
+const REDACTED = '[redacted]'
+
+// Disjoint alternatives keep matching linear while consuming a whole `[redacted]`
+// marker so subsequent passes do not re-redact up to the closing `]`.
+const HEADER_VALUE =
+  '(?:\\[redacted\\]|\\[(?!redacted\\])|[^\\s,;)\'"}\\[\\]])+'
+const KV_VALUE = '(?:\\[redacted\\]|\\[(?!redacted\\])|[^\\s&;,)\'"}\\[\\]])+'
+const SECRET_KEYS = [
+  'api[_-]?key',
+  'access[_-]?key',
+  'secret[_-]?key',
+  'access[_-]?token',
+  'refresh[_-]?token',
+  'id[_-]?token',
+  'auth[_-]?token',
+  'session[_-]?token',
+  'client[_-]?secret',
+  'private[_-]?key',
+  'credential',
+  'secret',
+  'token',
+  'password',
+  'passwd',
+].join('|')
+const SAFE_STATUS_KEY = /(?:^|[_-])(?:token|secret)$/i
+const SAFE_STATUS_WORDS = new Set([
+  'expired',
+  'invalid',
+  'invalid_client',
+  'invalid_grant',
+  'invalid_token',
+  'missing',
+  'required',
+  'revoked',
+])
+
+const AUTH_HEADER_RE = new RegExp(
+  `(["']?\\b(?:proxy-)?authorization["']?\\s*[:=]\\s*["']?(?:(?:bearer|basic|token)\\s+)?)(${HEADER_VALUE})(["']?)`,
+  'gi',
+)
+const COOKIE_HEADER_RE = new RegExp(
+  `(["']?\\b(?:set-)?cookie["']?\\s*[:=]\\s*["']?)(${HEADER_VALUE}(?:\\s*;\\s*[A-Za-z0-9_.-]+=${HEADER_VALUE})*)(["']?)`,
+  'gi',
+)
+const API_KEY_HEADER_RE = new RegExp(
+  `(["']?\\b(?:x-api-key|x-auth-token|x-goog-api-key)["']?\\s*[:=]\\s*["']?)(${HEADER_VALUE})(["']?)`,
+  'gi',
+)
+const BEARER_RE = new RegExp(
+  `\\b(bearer)\\s+(?!token\\b|auth(?:entication|orization)?\\b)(${HEADER_VALUE})`,
+  'gi',
+)
+const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@:]+(?::[^/\s@]+)?@/gi
+const KEY_VALUE_RE = new RegExp(
+  `(["']?)(?<![a-z0-9_-])((?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS}))(["']?\\s*)([:=])(\\s*)(["']?)(${KV_VALUE})(["']?)`,
+  'gi',
+)
+const QUOTED_KEY_VALUE_RE = new RegExp(
+  `((?<![a-z0-9_-])(?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS})\\s+)(?:'([^']+)'|"([^"]+)")`,
+  'gi',
+)
+const QUERY_KEY_RE = new RegExp(`((?:^|[\\s?&,(])key=)(${KV_VALUE})`, 'gi')
+const JSON_KEY_RE = /(["']key["']\s*:\s*["'])[^"']*(["'])/gi
+const KNOWN_TOKEN_RE =
+  /\b(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g
+
+function redactWrapped(
+  match: string,
+  prefix: string,
+  value: string,
+  suffix: string,
+): string {
+  return value === REDACTED ? match : `${prefix}${REDACTED}${suffix}`
+}
 
 function truncate(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text
@@ -33,44 +107,69 @@ export function sanitizeErrorDetail(
     for (const secret of secrets) {
       if (!secret) continue
       const escaped = JSON.stringify(secret).slice(1, -1)
-      if (escaped !== secret) text = text.replaceAll(escaped, '[redacted]')
-      text = text.replaceAll(secret, '[redacted]')
+      const doubleEscaped = JSON.stringify(escaped).slice(1, -1)
+      if (doubleEscaped !== escaped)
+        text = text.replaceAll(doubleEscaped, REDACTED)
+      if (escaped !== secret) text = text.replaceAll(escaped, REDACTED)
+      text = text.replaceAll(secret, REDACTED)
     }
   }
   text = stripVTControlCharacters(text)
     .replace(/[\p{Cc}\uFFF9-\uFFFB]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(AUTH_HEADER_RE, redactWrapped)
+    .replace(COOKIE_HEADER_RE, redactWrapped)
+    .replace(API_KEY_HEADER_RE, redactWrapped)
+    .replace(BEARER_RE, (match, scheme: string, value: string) =>
+      value === REDACTED ? match : `${scheme} ${REDACTED}`,
+    )
+    .replace(URL_USERINFO_RE, '$1[redacted]@')
     .replace(
-      /(["']?\b(?:proxy-)?authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)[^\s,;)'"}\]]+(["']?)/gi,
-      '$1[redacted]$2',
+      KEY_VALUE_RE,
+      (
+        match,
+        keyQuote: string,
+        key: string,
+        afterKey: string,
+        sep: string,
+        afterSep: string,
+        openQuote: string,
+        value: string,
+        closeQuote: string,
+      ) => {
+        if (value === REDACTED) return match
+        const keyQuoted = Boolean(keyQuote && afterKey.startsWith(keyQuote))
+        if (
+          sep === ':' &&
+          !keyQuoted &&
+          !openQuote &&
+          SAFE_STATUS_KEY.test(key) &&
+          SAFE_STATUS_WORDS.has(value.toLowerCase())
+        )
+          return match
+        return `${keyQuote}${key}${afterKey}${sep}${afterSep}${openQuote}${REDACTED}${closeQuote}`
+      },
     )
     .replace(
-      /(["']?\b(?:set-)?cookie["']?\s*[:=]\s*["']?)[^\s,;)'"}\]]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^\s,;)'"}\]]+)*(["']?)/gi,
-      '$1[redacted]$2',
+      QUOTED_KEY_VALUE_RE,
+      (
+        match,
+        prefix: string,
+        single: string | undefined,
+        double: string | undefined,
+      ) => {
+        const value = single ?? double
+        if (value === REDACTED) return match
+        const quote = single !== undefined ? "'" : '"'
+        return `${prefix}${quote}${REDACTED}${quote}`
+      },
     )
-    .replace(
-      /(["']?\b(?:x-api-key|x-auth-token|x-goog-api-key)["']?\s*[:=]\s*["']?)[^\s,;)'"}\]]+(["']?)/gi,
-      '$1[redacted]$2',
+    .replace(QUERY_KEY_RE, (match, prefix: string, value: string) =>
+      value === REDACTED ? match : `${prefix}${REDACTED}`,
     )
-    .replace(
-      /\b(bearer)\s+(?!token\b|auth(?:entication|orization)?\b)[^\s,;)'"}\]]+/gi,
-      '$1 [redacted]',
-    )
-    .replace(
-      /(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@:]+(?::[^/\s@]+)?@/gi,
-      '$1[redacted]@',
-    )
-    .replace(
-      /(["']?\b(?:[a-z0-9_-]*[_-])?(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["']?)[^\s&;,)'"}\]]+(["']?)/gi,
-      '$1[redacted]$2',
-    )
-    .replace(/((?:^|[\s?&,(])key=)[^\s&;,)'"}\]]+/gi, '$1[redacted]')
-    .replace(/(["']key["']\s*:\s*["'])[^"']*(["'])/gi, '$1[redacted]$2')
-    .replace(
-      /\b(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
-      '[redacted]',
-    )
+    .replace(JSON_KEY_RE, '$1[redacted]$2')
+    .replace(KNOWN_TOKEN_RE, REDACTED)
   if (!text) return undefined
   return truncate(text, maxLength)
 }
