@@ -46,7 +46,7 @@ function collectRanges(container: HTMLElement, query: string): Range[] {
       if (!parent) return NodeFilter.FILTER_REJECT
       if (
         parent.closest(
-          '[data-message-actions],[data-turn-header],script,style,noscript',
+          '[data-message-actions],[data-turn-header],[data-history-control],script,style,noscript',
         )
       ) {
         return NodeFilter.FILTER_REJECT
@@ -98,11 +98,13 @@ export function SessionFindBar({
   containerRef,
   contentVersion,
   focusSeq,
+  hasEarlier = false,
   onClose,
 }: {
   containerRef: RefObject<HTMLElement | null>
   contentVersion: string | number
   focusSeq: number
+  hasEarlier?: boolean
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -228,7 +230,15 @@ export function SessionFindBar({
     : ''
 
   return (
-    <search className={styles.findBar} aria-label="Find in session">
+    <search
+      className={styles.findBar}
+      aria-label="Find in session"
+      style={
+        hasEarlier
+          ? { flexWrap: 'wrap', rowGap: 2, paddingBottom: 6 }
+          : undefined
+      }
+    >
       <input
         ref={inputRef}
         type="text"
@@ -288,6 +298,14 @@ export function SessionFindBar({
       >
         <X size={14} aria-hidden="true" />
       </button>
+      {hasEarlier ? (
+        <span
+          className={styles.findCount}
+          style={{ flexBasis: '100%', paddingInline: 0 }}
+        >
+          Loaded only · ⌘K for all
+        </span>
+      ) : null}
     </search>
   )
 }

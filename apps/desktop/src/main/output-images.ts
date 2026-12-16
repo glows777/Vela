@@ -16,12 +16,18 @@ import {
 import { MAX_ATTACHMENT_BYTES } from './runtime-attachments.ts'
 import { withActiveMessage } from './user-image-slots.ts'
 
+type AuthorizedImageResolver = (
+  identity: string,
+  load: () => Promise<string | undefined>,
+) => Promise<string | undefined>
+
 async function readBlob(
   rt: VelaRuntime,
   sessionId: string,
   id: string,
   messageId?: string,
   current?: () => boolean,
+  resolve?: AuthorizedImageResolver,
 ) {
   const blob = await rt.blobs.get(id)
   if (
@@ -34,13 +40,26 @@ async function readBlob(
     blob.sizeBytes > MAX_ATTACHMENT_BYTES
   )
     return
-  const bytes = Buffer.from(await rt.blobs.read(id))
-  if (
-    bytes.length !== blob.sizeBytes ||
-    createHash('sha256').update(bytes).digest('hex') !== blob.sha256
-  )
-    return
-  return rasterDataUrl(bytes)
+  const load = async () => {
+    const bytes = Buffer.from(await rt.blobs.read(id))
+    if (
+      current?.() === false ||
+      bytes.length !== blob.sizeBytes ||
+      createHash('sha256').update(bytes).digest('hex') !== blob.sha256
+    )
+      return
+    return rasterDataUrl(bytes)
+  }
+  if (!resolve) return load()
+  const identity = JSON.stringify([
+    'out-blob',
+    sessionId,
+    messageId ?? '',
+    id,
+    blob.sha256,
+    blob.sizeBytes,
+  ])
+  return resolve(identity, load)
 }
 
 async function imageUrl(
@@ -49,16 +68,27 @@ async function imageUrl(
   part: unknown,
   messageId?: string,
   current?: () => boolean,
+  resolve?: AuthorizedImageResolver,
 ) {
   if (!isOutputImagePart(part)) return
   const entry = record(part)
   if (entry?.type === 'image-ref') {
     if (typeof entry.blobId === 'string')
-      return readBlob(rt, sessionId, entry.blobId, messageId, current)
+      return readBlob(rt, sessionId, entry.blobId, messageId, current, resolve)
     return
   }
   const bytes = decodeImageBytes(imageData(entry))
-  if (bytes) return rasterDataUrl(bytes)
+  if (!bytes) return
+  if (!resolve) return rasterDataUrl(bytes)
+  const sha = createHash('sha256').update(bytes).digest('hex')
+  const identity = JSON.stringify([
+    'out-inline',
+    sessionId,
+    messageId ?? '',
+    sha,
+    bytes.length,
+  ])
+  return resolve(identity, async () => rasterDataUrl(bytes))
 }
 
 function position(value: number): boolean {
@@ -69,6 +99,7 @@ export async function readOutputImage(
   rt: VelaRuntime,
   input: ReadOutputImageInput,
   pinned: readonly string[],
+  resolve?: AuthorizedImageResolver,
 ) {
   if (
     !input ||
@@ -89,7 +120,14 @@ export async function readOutputImage(
       scope.ownership.channel === 'lark' &&
       verifiesDeliveredImage(sessionId, ref)
     )
-      return readBlob(rt, sessionId, ref.blobId, ref.messageId)
+      return readBlob(
+        rt,
+        sessionId,
+        ref.blobId,
+        ref.messageId,
+        undefined,
+        resolve,
+      )
     return
   }
   if (ref.kind === 'event') {
@@ -112,6 +150,9 @@ export async function readOutputImage(
       rt,
       sessionId,
       resultParts(event.result, event.toolName)[ref.item],
+      undefined,
+      undefined,
+      resolve,
     )
     if ((await rt.sessions.status(sessionId)).activeRunId === ref.runId)
       return url
@@ -144,6 +185,7 @@ export async function readOutputImage(
           resultParts(tool?.output ?? tool?.content, name)[ref.item],
           row.id,
           current,
+          resolve,
         )
       }
       if (
@@ -154,7 +196,7 @@ export async function readOutputImage(
         return
       const part = row.content[ref.part]
       if (ref.item === undefined && row.role === 'assistant')
-        return imageUrl(rt, sessionId, part, row.id)
+        return imageUrl(rt, sessionId, part, row.id, current, resolve)
       if (
         typeof ref.item === 'number' &&
         position(ref.item) &&
@@ -167,6 +209,8 @@ export async function readOutputImage(
           sessionId,
           resultParts(part.output)[ref.item],
           row.id,
+          current,
+          resolve,
         )
     },
   )

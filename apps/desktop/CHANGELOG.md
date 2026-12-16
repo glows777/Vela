@@ -5,6 +5,7 @@
 ### Changed
 
 - Switched the Desktop sidebar from the flush recessed pane back to a solid floating rounded paper card (`240px` track with `8px` top/bottom/left canvas gutter, `232px` card, `13px` radius, four-sided `1px` `--vela-sidebar-edge` border, `--vela-sidebar-shadow` in Light/Dark, `#ebf3ee` / `#091e1d` / `#ffffff` fills, and `DEFAULT_SIDEBAR_WIDTH` synced to `240`), while keeping the solid `canvas[theme]` `BrowserWindow` background without macOS `vibrancy: 'sidebar'` and keeping `nativeTheme.themeSource` and `setBackgroundColor` synchronized on theme changes.
+- Scaled the Desktop renderer for multi-thousand-message local sessions with tail-first local history paging (60 visible messages per page, `Show earlier messages` with scroll-anchor preservation, cross-page tool-result folding, a `Loaded only · ⌘K for all` hint in `SessionFindBar`, and single-RPC `aroundMessageId` metadata lookup), a 12-session LRU cache for inactive `snapshot.messages` (protecting visible, streaming, `pending:*`, and in-flight sessions), structural `tool.input` truncation (`12,000` chars/leaf, `24,000` chars serialized) across all 5 IPC projection paths while leaving SQLite and `approval.input` intact, an authorization-checked byte-bounded thumbnail LRU cache (`32` entries / `16 MiB` per runtime), and narrowed `useStoreSelector` subscriptions with `paletteOpen`-gated command palette items. [#944](https://github.com/glows777/Vela/issues/944)
 
 ### Fixed
 

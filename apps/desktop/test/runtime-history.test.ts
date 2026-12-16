@@ -1204,26 +1204,24 @@ test('toDesktopMessage uses details.dreamHumanText provenance and preserves lite
   })
   expect(withLiteralProvenance?.text).toBe(literalMulti)
 
-  // Live message_committed lookup resolves persisted details.dreamHumanText beyond 20 pages (>2,000 rows).
+  // Live message_committed lookup resolves persisted details.dreamHumanText in one aroundMessageId RPC.
+  const lookupCalls: Array<{
+    sessionId?: string
+    aroundMessageId?: string
+    limit?: number
+  }> = []
   const mockRuntime = {
     sessions: {
-      messages: async ({ cursor }: { cursor?: string }) => {
-        const pageNum = cursor ? Number(cursor.replace('page-', '')) : 1
-        if (pageNum < 22) {
-          return {
-            messages: Array.from({ length: 100 }, (_, i) => ({
-              id: `m-old-${pageNum}-${i}`,
-              sessionId: 'hub-1',
-              runId: 'run-old',
-              seq: (pageNum - 1) * 100 + i + 1,
-              kind: 'message',
-              role: 'assistant' as const,
-              text: 'old',
-              content: 'old',
-              createdAt: '2026-12-08T00:00:00.000Z',
-            })),
-            nextCursor: `page-${pageNum + 1}`,
-          }
+      messages: async (input: {
+        sessionId?: string
+        aroundMessageId?: string
+        limit?: number
+      }) => {
+        lookupCalls.push(input)
+        if (input.aroundMessageId === 'm-off-branch') {
+          throw new Error(
+            'This message is no longer on the active session branch. Search again.',
+          )
         }
         return {
           messages: [
@@ -1247,10 +1245,16 @@ test('toDesktopMessage uses details.dreamHumanText provenance and preserves lite
   } as unknown as Parameters<typeof lookupPersistedMessageMeta>[0]
 
   const meta = await lookupPersistedMessageMeta(mockRuntime, 'hub-1', 'm-live')
+  expect(lookupCalls).toEqual([
+    { sessionId: 'hub-1', aroundMessageId: 'm-live', limit: 1 },
+  ])
   expect(meta).toEqual({
     details: { dreamHumanText: cleanPrompt },
     clientMessageIds: ['cid-1'],
   })
+  expect(
+    await lookupPersistedMessageMeta(mockRuntime, 'hub-1', 'm-off-branch'),
+  ).toBeUndefined()
   const liveMapped = toDesktopMessage({
     id: 'm-live',
     sessionId: 'hub-1',

@@ -10,7 +10,7 @@ import {
   preserveCompatibleThinking,
 } from '../../shared/engine.ts'
 import { errorMessage } from '../errors.ts'
-import { useStore } from '../store.ts'
+import { useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
@@ -154,9 +154,9 @@ export function EnginePicker({
     }
   }
   const name = engineLabel(current)
-  const settings = useStore().settings
+  const settingsModel = useStoreSelector((state) => state.settings?.model)
   const model = (choice: EngineChoice, engine: string) =>
-    choice.model ?? (engine === 'vela' ? settings?.model : undefined)
+    choice.model ?? (engine === 'vela' ? settingsModel : undefined)
   const levels = choices ? levelsFor(choices, driver, model(draft, driver)) : []
   const handoff = driver !== current ? handoffLabel : undefined
   const instantApply = Boolean(compact && !handoff)
@@ -194,7 +194,7 @@ export function EnginePicker({
     const nextLevels = levelsFor(
       choices,
       driver,
-      nextModel ?? (driver === 'vela' ? settings?.model : undefined),
+      nextModel ?? (driver === 'vela' ? settingsModel : undefined),
     )
     const nextChoice: EngineChoice = {
       ...draft,

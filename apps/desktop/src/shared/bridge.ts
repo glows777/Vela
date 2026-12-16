@@ -543,13 +543,15 @@ export interface DesktopBridge
   loadExternalImage(url: string): Promise<string>
   /** Resolves the OS path of a dropped File object when available in Electron. */
   getDroppedFilePath?(file: File): string | undefined
-  /** Unified session history (`after` for local/forward catch-up, `cursor` for pagination). */
+  /** Unified session history (`after`/`cursor` forward, `recent`/`before` backward). */
   messages(input: {
     sessionId: string
     after?: string
     cursor?: string
+    before?: string
+    recent?: boolean
     limit?: number
-  }): Promise<{ messages: Message[]; nextCursor?: string }>
+  }): Promise<{ messages: Message[]; nextCursor?: string; prevCursor?: string }>
   /** Opens the enabled group in Lark. A topic has no documented deep link. */
   openLarkChat(chatId: string): Promise<void>
   openMessageLink(url: string): Promise<void>
@@ -709,6 +711,8 @@ export type Request =
         sessionId: string
         after?: string
         cursor?: string
+        before?: string
+        recent?: boolean
         limit?: number
       }
     }

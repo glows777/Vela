@@ -521,12 +521,23 @@ export async function verifyWorktreeJourney(
       source: 'github',
       eventKey: 'github:fixture/atlas#pr/27',
     })
-    const prBadge = panel.getByText(/PR #27/).first()
+    // Wait for the detail header so AnimatePresence's exiting thread-list row cannot match and detach mid-evaluate.
+    const prBadge = panel
+      .locator('header')
+      .filter({
+        has: page.getByRole('button', { name: 'Back to threads', exact: true }),
+      })
+      .getByText(/PR #27/)
+      .first()
     await prBadge.waitFor({ timeout: 30000 })
     const prVisible = await prBadge.evaluate((el) => {
       const rect = el.getBoundingClientRect()
       const parent = el.parentElement?.getBoundingClientRect()
-      return rect.width > 0 && (!parent || rect.right <= parent.right + 1)
+      return (
+        el.isConnected &&
+        rect.width > 0 &&
+        (!parent || rect.right <= parent.right + 1)
+      )
     })
     assert.equal(prVisible, true)
     await themes(page, 'd2-thread-detail')

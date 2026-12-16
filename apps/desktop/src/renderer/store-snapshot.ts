@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 import { initialSnapshot, type Snapshot } from './store-state.ts'
 import { applyChatTextSize, applyTheme } from './theme.ts'
 
@@ -34,4 +34,99 @@ function subscribe(listener: () => void) {
   }
 }
 
-export const useStore = () => useSyncExternalStore(subscribe, current)
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    typeof a !== 'object' ||
+    a === null ||
+    typeof b !== 'object' ||
+    b === null
+  ) {
+    return false
+  }
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  const keysA = Object.keys(recA)
+  if (keysA.length !== Object.keys(recB).length) return false
+  for (const key of keysA) {
+    if (!Object.hasOwn(recB, key) || !Object.is(recA[key], recB[key])) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Subscribes to a selected slice of the store snapshot, retaining the previous
+ * reference while `isEqual` holds so `useSyncExternalStore` skips unrelated renders.
+ */
+export function useStoreSelector<T>(
+  selector: (state: Snapshot) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const cacheRef = useRef<{
+    hasValue: boolean
+    snapshot: Snapshot
+    selector: (state: Snapshot) => T
+    isEqual: (a: T, b: T) => boolean
+    value: T
+  }>({
+    hasValue: false,
+    snapshot: initialSnapshot,
+    selector,
+    isEqual,
+    value: undefined as T,
+  })
+  const getSnapshot = () => {
+    const nextSnapshot = current()
+    const cache = cacheRef.current
+    if (
+      cache.hasValue &&
+      cache.snapshot === nextSnapshot &&
+      cache.selector === selector &&
+      cache.isEqual === isEqual
+    ) {
+      return cache.value
+    }
+    const nextValue = selector(nextSnapshot)
+    cache.snapshot = nextSnapshot
+    cache.selector = selector
+    cache.isEqual = isEqual
+    if (cache.hasValue && isEqual(cache.value, nextValue)) {
+      return cache.value
+    }
+    cache.value = nextValue
+    cache.hasValue = true
+    return nextValue
+  }
+  return useSyncExternalStore(subscribe, getSnapshot)
+}
+
+const identitySnapshot = (state: Snapshot) => state
+const sameFrameSnapshot = (a: Snapshot, b: Snapshot) =>
+  a.ready === b.ready &&
+  a.settings === b.settings &&
+  a.projects === b.projects &&
+  a.sessions === b.sessions &&
+  a.connections === b.connections &&
+  a.error === b.error
+
+/** Subscribes only to structural frame fields so stream/message updates skip App, Sidebar, and HeaderBar. */
+export const useFrameSnapshot = () =>
+  useStoreSelector(identitySnapshot, sameFrameSnapshot)
+
+/** Subscribes to one session's volatile display fields without tracking other sessions. */
+export function useSessionSlice(sessionId: string) {
+  return useStoreSelector(
+    (state) => ({
+      messages: state.messages[sessionId],
+      hidden: state.hidden,
+      stream: state.streams[sessionId],
+      progress: state.progress[sessionId],
+      failure: state.failures[sessionId],
+      status: state.statuses[sessionId],
+      earlier: state.earlier[sessionId] === true,
+    }),
+    shallowEqual,
+  )
+}

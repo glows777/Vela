@@ -45,7 +45,9 @@ import {
   sendInProject,
   sendInSession,
   setSessionArchived,
+  shallowEqual,
   stop,
+  useStoreSelector,
   watchLarkProject,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
@@ -95,6 +97,21 @@ export function ProjectPage({
   onOpenLarkSettings?: () => void
 }) {
   useEffect(() => watchLarkProject(project), [project])
+
+  const larkSessionId =
+    project.channel === 'lark' ? project.sessionId : undefined
+  const groupLive = useStoreSelector(
+    (state) =>
+      larkSessionId
+        ? {
+            messages: state.messages[larkSessionId],
+            earlier: state.earlier[larkSessionId] === true,
+            stream: state.streams[larkSessionId],
+            hidden: state.hidden,
+          }
+        : undefined,
+    shallowEqual,
+  )
 
   const [inspectorRefreshKey, setInspectorRefreshKey] = useState(0)
   const transcript = useRef<Conversation>(null)
@@ -534,7 +551,7 @@ export function ProjectPage({
     )
   }
 
-  if (snapshot.messages[project.sessionId] === undefined) {
+  if (groupLive?.messages === undefined) {
     return (
       <div className={styles.page}>
         <div className={styles.center}>
@@ -547,12 +564,19 @@ export function ProjectPage({
     )
   }
 
-  const timeline = projectTimeline(snapshot, project)
-  const earlier = snapshot.earlier[project.sessionId] === true
+  const groupMessages = groupLive.messages
+  const timeline = projectTimeline(
+    {
+      ...snapshot,
+      messages: { [project.sessionId]: groupMessages },
+      hidden: groupLive.hidden,
+    },
+    project,
+  )
+  const earlier = groupLive.earlier
   const groupSession = snapshot.sessions[project.sessionId]
-  const groupMessages = snapshot.messages[project.sessionId] ?? []
   const groupStream = visibleStream(
-    snapshot.streams,
+    groupLive.stream ? { [project.sessionId]: groupLive.stream } : {},
     project.sessionId,
     groupMessages,
   )

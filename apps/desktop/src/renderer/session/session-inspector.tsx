@@ -20,7 +20,7 @@ import { extractLatestSessionTodos } from '../components/todo-model.ts'
 import { shortHomePath, visibleMessages } from '../format.ts'
 import { compactDesktopSession, inspectDesktopSession } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
-import { errorMessage } from '../store.ts'
+import { errorMessage, shallowEqual, useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
@@ -200,13 +200,27 @@ export function SessionInspector({
     }
   }, [refresh, session.sessionId, session.channel, refreshSignal, tab])
 
+  const live = useStoreSelector(
+    (state) => ({
+      messages: state.messages[session.sessionId],
+      hidden: state.hidden,
+      tools: state.streams[session.sessionId]?.tools,
+    }),
+    shallowEqual,
+  )
+  const { messages: sessionMessages, hidden, tools: liveTools } = live
   const todos = useMemo(
     () =>
       extractLatestSessionTodos(
-        visibleMessages(snapshot, session.sessionId),
-        snapshot.streams[session.sessionId]?.tools,
+        sessionMessages
+          ? visibleMessages(
+              { messages: { [session.sessionId]: sessionMessages }, hidden },
+              session.sessionId,
+            )
+          : [],
+        liveTools,
       ),
-    [snapshot, session.sessionId],
+    [sessionMessages, hidden, session.sessionId, liveTools],
   )
 
   const handleCompact = async () => {

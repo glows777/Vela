@@ -1,8 +1,9 @@
-import type { Message, Project } from '../shared/bridge.ts'
+import type { DesktopBridge, Message, Project } from '../shared/bridge.ts'
 import { errorMessage } from './errors.ts'
 import { vela } from './vela.ts'
 
 const LARK_PAGE_LIMIT = 50
+const LOCAL_PAGE_LIMIT = 60
 const larkCursors = new Map<string, string>()
 const exhaustedLarkSessions = new Set<string>()
 const localHistoryGen = new Map<string, number>()
@@ -20,6 +21,11 @@ function bumpLocalHistoryGeneration(sessionId: string): number {
 export function clearLarkCursors(): void {
   larkCursors.clear()
   exhaustedLarkSessions.clear()
+}
+
+export function clearLarkSession(sessionId: string): void {
+  larkCursors.delete(sessionId)
+  exhaustedLarkSessions.delete(sessionId)
 }
 
 function orderedMessages(messages: Message[]): Message[] {
@@ -173,33 +179,62 @@ export async function readLarkTopicHistory(params: {
 export function createLocalHistoryController(deps: {
   hasMessages: (sessionId: string) => boolean
   onMerge: (sessionId: string, incoming: Message[]) => void
+  onPrepend?: (
+    sessionId: string,
+    incoming: Message[],
+    hasEarlier: boolean,
+  ) => void
   onReplace: (
     sessionId: string,
     incoming: Message[],
     liveSinceReadStart?: ReadonlySet<string>,
+    hasEarlier?: boolean,
   ) => void
   report: (place: string, message: string) => void
+  fetchMessages?: DesktopBridge['messages']
 }) {
   const complete = new Set<string>()
   const loading = new Map<string, Promise<boolean>>()
+  const loadingOlder = new Map<string, Promise<boolean>>()
+  const prevCursors = new Map<string, string>()
   const activeReadLiveIds = new Map<string, Set<string>>()
+  const fetch = () => deps.fetchMessages ?? vela.messages
 
   const readLocalHistory = async (
     place: string,
     sessionId: string,
     firstOnly: boolean,
   ) => {
-    const generation = getLocalHistoryGeneration(sessionId)
+    const generation = firstOnly
+      ? getLocalHistoryGeneration(sessionId)
+      : bumpLocalHistoryGeneration(sessionId)
+    if (!firstOnly) loadingOlder.delete(sessionId)
     const readLive = firstOnly ? undefined : new Set<string>()
     if (readLive) activeReadLiveIds.set(sessionId, readLive)
     try {
-      const incoming = await readLocalHistoryPages(sessionId, firstOnly)
+      const page = await fetch()({
+        sessionId,
+        recent: true,
+        limit: firstOnly ? 1 : LOCAL_PAGE_LIMIT,
+      })
       if (getLocalHistoryGeneration(sessionId) !== generation) return false
-      if (firstOnly) deps.onMerge(sessionId, incoming)
-      else deps.onReplace(sessionId, incoming, readLive)
+      if (firstOnly) {
+        deps.onMerge(sessionId, page.messages)
+        return true
+      }
+      if (page.prevCursor) prevCursors.set(sessionId, page.prevCursor)
+      else prevCursors.delete(sessionId)
+      deps.onReplace(
+        sessionId,
+        page.messages,
+        readLive,
+        Boolean(page.prevCursor),
+      )
       return true
     } catch (cause) {
-      deps.report(place, errorMessage(cause))
+      if (getLocalHistoryGeneration(sessionId) === generation) {
+        deps.report(place, errorMessage(cause))
+      }
       return false
     } finally {
       if (readLive && activeReadLiveIds.get(sessionId) === readLive) {
@@ -216,8 +251,12 @@ export function createLocalHistoryController(deps: {
         if (!message.id.startsWith('pending:')) liveSet.add(message.id)
       }
     },
+    hasInFlight(sessionId: string): boolean {
+      return loading.has(sessionId) || loadingOlder.has(sessionId)
+    },
     markComplete(sessionId: string) {
       complete.add(sessionId)
+      prevCursors.delete(sessionId)
     },
     deleteComplete(sessionId: string) {
       complete.delete(sessionId)
@@ -226,12 +265,22 @@ export function createLocalHistoryController(deps: {
       bumpLocalHistoryGeneration(sessionId)
       complete.delete(sessionId)
       loading.delete(sessionId)
+      loadingOlder.delete(sessionId)
+      prevCursors.delete(sessionId)
     },
     invalidateAll(extraIds: readonly string[]) {
-      const ids = new Set<string>([...extraIds, ...complete, ...loading.keys()])
+      const ids = new Set<string>([
+        ...extraIds,
+        ...complete,
+        ...loading.keys(),
+        ...loadingOlder.keys(),
+        ...prevCursors.keys(),
+      ])
       for (const sessionId of ids) bumpLocalHistoryGeneration(sessionId)
       complete.clear()
       loading.clear()
+      loadingOlder.clear()
+      prevCursors.clear()
     },
     async load(place: string, sessionId: string, firstOnly = false) {
       const key = sessionId
@@ -256,24 +305,44 @@ export function createLocalHistoryController(deps: {
         if (!(await read) || firstOnly) return
       }
     },
+    async loadOlder(place: string, sessionId: string): Promise<boolean> {
+      const existing = loadingOlder.get(sessionId)
+      if (existing) return existing
+      if (loading.has(sessionId)) return false
+      const cursor = prevCursors.get(sessionId)
+      if (!cursor) return false
+      const generation = getLocalHistoryGeneration(sessionId)
+      const read = (async () => {
+        try {
+          const page = await fetch()({
+            sessionId,
+            before: cursor,
+            limit: LOCAL_PAGE_LIMIT,
+          })
+          if (getLocalHistoryGeneration(sessionId) !== generation) return false
+          if (page.prevCursor && page.prevCursor !== cursor) {
+            prevCursors.set(sessionId, page.prevCursor)
+          } else {
+            prevCursors.delete(sessionId)
+          }
+          const hasEarlier = prevCursors.has(sessionId)
+          if (deps.onPrepend) {
+            deps.onPrepend(sessionId, page.messages, hasEarlier)
+          } else {
+            deps.onMerge(sessionId, page.messages)
+          }
+          return true
+        } catch (cause) {
+          if (getLocalHistoryGeneration(sessionId) === generation) {
+            deps.report(place, errorMessage(cause))
+          }
+          return false
+        }
+      })().finally(() => {
+        if (loadingOlder.get(sessionId) === read) loadingOlder.delete(sessionId)
+      })
+      loadingOlder.set(sessionId, read)
+      return read
+    },
   }
-}
-
-async function readLocalHistoryPages(
-  sessionId: string,
-  firstOnly: boolean,
-): Promise<Message[]> {
-  const collected: Message[] = []
-  let after: string | undefined
-  do {
-    const page = await vela.messages({
-      sessionId,
-      after,
-      limit: firstOnly ? 1 : 100,
-    })
-    collected.push(...page.messages)
-    after = firstOnly ? undefined : page.nextCursor
-    if (page.messages.length === 0) break
-  } while (after)
-  return collected
 }

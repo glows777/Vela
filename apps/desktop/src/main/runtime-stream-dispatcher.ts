@@ -1,6 +1,10 @@
 import type { RuntimeEvent, StreamDeltaEvent } from '@glows777/vela'
 import type { Event } from '../shared/bridge.ts'
-import { mapStreamDeltaEvent, mapStreamRuntimeEvent } from './runtime-stream.ts'
+import {
+  clipToolInput,
+  mapStreamDeltaEvent,
+  mapStreamRuntimeEvent,
+} from './runtime-stream.ts'
 
 type ToolFinish = Extract<RuntimeEvent, { type: 'tool_finished' }>
 
@@ -622,6 +626,7 @@ export function createSessionStreamDispatcher(deps: {
                   sessionId,
                   runId,
                   ...item.toolCall,
+                  input: clipToolInput(item.toolCall.input),
                 },
               })
             }
