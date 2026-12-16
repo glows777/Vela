@@ -7,6 +7,7 @@ import {
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
 import { externalDriverLocation } from './external-driver-location.ts'
+import { recordMainResetTipInTx } from './main-reset-tips.ts'
 import { clearPendingBash } from './pending-bash.ts'
 import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
@@ -654,11 +655,17 @@ export class SessionStoreControl {
     return deleted
   }
 
-  reset(id: string): SessionRecord {
+  reset(
+    id: string,
+    options?: { dropInboxIds?: readonly string[] },
+  ): SessionRecord {
     const now = new Date().toISOString()
     return this.db.transaction(() => {
       const existing = this.get(id)
       if (!existing) throw new Error(`Session ${id} not found`)
+      if (existing.leafMessageId !== null) {
+        recordMainResetTipInTx(this.db, id, existing.leafMessageId, now)
+      }
       this.db.run(
         `UPDATE sessions
          SET leaf_message_id = NULL,
@@ -672,13 +679,30 @@ export class SessionStoreControl {
         now,
         id,
       )
-      this.db.run(
-        `UPDATE inbox_events
-         SET status = 'dropped', processed_at = ?
-         WHERE session_id = ? AND status IN ('pending', 'processing')`,
-        now,
-        id,
-      )
+      if (options?.dropInboxIds === undefined) {
+        this.db.run(
+          `UPDATE inbox_events
+           SET status = 'dropped', processed_at = ?
+           WHERE session_id = ? AND status IN ('pending', 'processing')`,
+          now,
+          id,
+        )
+      } else {
+        for (let i = 0; i < options.dropInboxIds.length; i += 500) {
+          const chunk = options.dropInboxIds.slice(i, i + 500)
+          const placeholders = chunk.map(() => '?').join(', ')
+          this.db.run(
+            `UPDATE inbox_events
+             SET status = 'dropped', processed_at = ?
+             WHERE session_id = ?
+               AND status IN ('pending', 'processing')
+               AND id IN (${placeholders})`,
+            now,
+            id,
+            ...chunk,
+          )
+        }
+      }
       clearPendingBash(this.db, id)
       this.db.run(
         'DELETE FROM kv_meta WHERE key IN (?,?)',

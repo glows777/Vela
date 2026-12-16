@@ -26,6 +26,7 @@ import {
   createTargetStreamPublisher,
 } from './hydrated-senders.ts'
 import { readImage } from './image-thumbnails.ts'
+import * as mainSession from './main-session-request.ts'
 import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import { createSessionOwnershipCache } from './ownership-cache.ts'
@@ -93,9 +94,6 @@ import {
   TRAY_REFRESH_METHODS,
 } from './tray-host.ts'
 import { applyWindowTheme } from './window-material.ts'
-
-const larkChatLink = (chatId: string) =>
-  `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`
 
 export interface DesktopHostController {
   readonly userDataDir: string
@@ -479,16 +477,8 @@ export async function startHost(options?: {
     ) => {
       const current = () => !disposed && conn.runtime() === rt
       switch (request.method) {
-        case 'channels': {
-          const state = await rt.settings.get().catch(() => undefined)
-          const larkAvailable = state
-            ? state.lark.enabled && !state.lark.startupError
-            : await isLarkEnabled(rt)
-          return [
-            { name: 'local', description: 'Work on this computer' },
-            ...(larkAvailable ? [{ name: 'lark', description: 'Lark' }] : []),
-          ]
-        }
+        case 'channels':
+          return maintenance.listAvailableChannels(rt, () => isLarkEnabled(rt))
         case 'settings': {
           const token = hydratedSenders.capture(sender)
           const state = withPreferences(await rt.settings.get())
@@ -645,17 +635,13 @@ export async function startHost(options?: {
           }
           return fetchDesktopMessages(rt, request.input, clientIdTracker)
         }
-        case 'openLarkChat': {
-          if (!(await isLarkEnabled(rt))) {
-            throw new Error('Lark is not available in this app')
-          }
-          const chats = await rt.channels.chats('lark').catch(() => [])
-          if (!chats.some((chat) => chat.chatId === request.chatId)) {
-            throw new Error('Open a Lark group that is enabled in this app')
-          }
-          await shell.openExternal(larkChatLink(request.chatId))
-          return
-        }
+        case 'openLarkChat':
+          return maintenance.openEnabledLarkChat(
+            rt,
+            request.chatId,
+            () => isLarkEnabled(rt),
+            (url) => shell.openExternal(url),
+          )
         case 'trayState':
           return fetchDesktopTraySnapshot(rt, pinnedWorkspaces, liveSeq())
         case 'listRoutines':
@@ -664,6 +650,11 @@ export async function startHost(options?: {
         case 'cancelRoutine':
           return handleDesktopRoutineRequest(rt, undefined, request)
         default:
+          if (mainSession.isMainSessionRequest(request))
+            return mainSession.dispatch(rt, request, (sid) => {
+              activeDispatcher?.invalidateSession(sid)
+              ownershipCache.invalidate(sid)
+            })
           if (isOwnerRequestMethod(request.method)) {
             const result = await handleDesktopOwnerRequest(
               rt,

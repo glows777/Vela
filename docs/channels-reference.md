@@ -87,7 +87,9 @@ In Runtime sessions, platform-agnostic control tools (`session_start`, `session_
 
 ### Topic commands
 
-In an owned Lark topic, send `!stop`, `!restart`, `!status`, or `!timers` as the whole message to bypass model turns and inspect or control the topic run. `!stop` interrupts the active run cleanly while keeping history; `!restart` closes the active physical session generation cleanly; `!status` prints model/token/cost status; `!timers` lists active timers in the local timezone without invoking the model.
+In an owned Lark group or topic, send `!stop`, `!restart`, `!status`, or `!timers` as the whole message to bypass model turns and inspect or control the run. `!stop` interrupts the active run cleanly while keeping history; `!restart` stops the active run, clears `leaf_message_id`, and drops all currently pending and processing inbox items in place without confirmation (recording the replaced tip for read-only history); `!status` prints model/token/cost status; `!timers` lists active timers in the local timezone without invoking the model.
+
+In Desktop, **New Main session…** (project header, Project Settings → General → Coordinator, or command palette) is the guarded alternative for replacing a Local or Lark project's Main conversation. It reuses the same project and single Hub session (keeping bindings, topics, managed worktrees, memory, routines, and subscriptions intact), leaves the Lark group timeline unchanged, runs without calling the model or restarting the daemon, previews active work before applying, drops only the explicitly confirmed queued inputs while holding messages that arrive after confirmation for the new Main conversation, and keeps replaced Main transcripts readable via **Previous Main conversations (N)**. To split off separate work without resetting Main, create a thread or topic instead. See [Starting a new Main conversation](sessions.md#starting-a-new-main-conversation) for the full comparison.
 
 ### Restart recovery
 

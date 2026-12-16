@@ -547,7 +547,7 @@ function drawsHistoryRow(row: BridgedMessage): boolean {
  * nothing themselves (the page's cursor still points at them, so the next page reads them again
  * for free), and reading them here is what lets the trailing call arrive folded.
  */
-async function foldToolResultsAcrossPages(params: {
+export async function foldToolResultsAcrossPages(params: {
   read: (
     cursor: string,
     limit: number,

@@ -63,12 +63,9 @@ import {
 } from './event-bus.ts'
 import type { RuntimeEvent, StreamDeltaEvent } from './events.ts'
 import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
+import { registerMainResetHost, restartSessionInRuntime } from './main-reset.ts'
 import { OutboxDispatcher } from './outbox.ts'
-import {
-  assertNoLiveRun,
-  isSessionInChannels,
-  scheduleRuntimeWakeTimer,
-} from './recovery.ts'
+import { isSessionInChannels, scheduleRuntimeWakeTimer } from './recovery.ts'
 import type { ActiveWorker, VelaRuntimeEngineOptions } from './runtime-types.ts'
 import { type ControlShortcut, executeRuntimeShortcut } from './shortcuts.ts'
 import { SubscriptionManager } from './subscriptions.ts'
@@ -177,6 +174,9 @@ export class VelaRuntimeEngine {
       this.scheduleSession(sessionId),
     )
     for (const driver of options.drivers ?? []) this.registerDriver(driver)
+    registerMainResetHost(this, this.activeOwners, (sid) =>
+      this.options.onRestartSession?.(sid),
+    )
   }
 
   registerDriver(driver: AgentDriver): void {
@@ -208,6 +208,7 @@ export class VelaRuntimeEngine {
         resolveApproval: (input) => this.resolveApproval(input),
         executeShortcut: (s) => this.executeShortcut(s),
         scheduleSession: (sid) => this.scheduleSession(sid),
+        isRestartingSession: (sid) => this.admission.isRestarting(sid),
         stopSession: (sid, r, expectedRunId) =>
           this.stopSession(sid, r, { expectedRunId }),
         steerSession: async (sid, t) => {
@@ -339,6 +340,7 @@ export class VelaRuntimeEngine {
       sessions: this.sessions,
       eventBus: this.eventBus,
       scheduleSession: (sid) => this.scheduleSession(sid),
+      isRestartingSession: (sid) => this.admission.isRestarting(sid),
       input,
     })
   }
@@ -358,6 +360,7 @@ export class VelaRuntimeEngine {
       drivers: this.drivers,
       activeWorkers: this.activeWorkers,
       isStoppingSession: (sid) => this.admission.isStopping(sid),
+      isRestartingSession: (sid) => this.admission.isRestarting(sid),
       submitPrompt: (input) => this.submitPrompt(input),
       sessionId,
       text,
@@ -426,24 +429,13 @@ export class VelaRuntimeEngine {
     }
   }
 
-  async restartSession(sessionId: string): Promise<SessionRecord> {
-    this.admission.assertNotBranching(sessionId)
-    this.admission.enterStop(sessionId)
-    try {
-      await this.stopSession(sessionId, 'Session restarted')
-      assertNoLiveRun(this.db, sessionId, this.activeOwners)
-      this.timers.cancelFollowupsForSession(sessionId)
-      await this.options.onRestartSession?.(sessionId)
-      const resetSession = this.sessions.reset(sessionId)
-      this.eventBus.append({
-        sessionId,
-        projectId: resetSession.projectId,
-        payload: { type: 'session_reset' },
-      })
-      return resetSession
-    } finally {
-      this.admission.leaveStop(sessionId)
-    }
+  restartSession(sessionId: string): Promise<SessionRecord> {
+    return restartSessionInRuntime(
+      this,
+      this.activeOwners,
+      this.options.onRestartSession,
+      sessionId,
+    )
   }
 
   async executeShortcut(input: {

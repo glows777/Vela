@@ -137,6 +137,22 @@ export function removeProjectSnapshotState(
   }
 }
 
+/** Clears transient Lark coordinator state after `session_reset` without wiping the group timeline. */
+export function applyLarkSessionResetState(
+  snapshot: Snapshot,
+  sessionId: string,
+): Partial<Snapshot> {
+  const shown = snapshot.failures[sessionId]
+  return {
+    failures: withoutKey(snapshot.failures, sessionId),
+    statuses: withoutKey(snapshot.statuses, sessionId),
+    streams: withoutKey(snapshot.streams, sessionId),
+    hidden: shown?.replyId
+      ? withoutKey(snapshot.hidden, shown.replyId)
+      : snapshot.hidden,
+  }
+}
+
 export function deleteSessionSnapshotState(
   snapshot: Snapshot,
   sessionId: string,

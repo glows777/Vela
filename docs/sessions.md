@@ -44,6 +44,18 @@ In the SDK, `await runtime.sessions.create({ name })` starts a new persisted ses
 
 The picker lists sessions newest first by name (or first message), id, message count and time. Sessions with no messages are not listed. Archived sessions are left out (`sessions.listSummaries({ includeArchived: true })`).
 
+### Starting a new Main conversation
+
+Each project has one Main coordinator session (its Hub). When you want a clean Main context—for example, after finishing a phase of work or recovering from repeated model rejections—choose between these three actions:
+
+| Action | Keeps project, Hub ID, threads/topics, memory, routines & subscriptions | Previous Main turns | Active work & queued messages |
+|---|---|---|---|
+| **New Main session…** (Desktop header, Project Settings → General → Coordinator, or `⌘K` / `Ctrl+K`) | Yes (reuses the single Hub; no model call, no daemon restart) | Retained under the old tree root and browsable read-only under **Previous Main conversations (N)** (not sent to the model; Lark group timeline stays unchanged) | Shows live preflight counts and requires confirmation; cancels follow-up timers (routines keep running); drops only the confirmed queued set and holds messages arriving after confirmation for the new Main |
+| **New thread / topic** | Yes (adds a separate child session, with its own worktree in Git repos) | Main conversation stays active and unchanged | Does not interrupt Main |
+| **`!restart`** (chat command) or raw `sessions.reset` | Yes (resets that session in place) | Retained under the old tree root (replaced tip is recorded atomically when non-null) | Immediate reset with no confirmation dialog or post-confirmation hold gate; drops all currently pending/processing inbox rows |
+
+Use Desktop's **New Main session…** rather than generic `sessions.reset` whenever you want Main-hub validation, live impact review, and post-confirmation input protection. Earlier conversations stored before reset tips were recorded list all of their branch tips equally in read-only history with a notice that the previously active tip was not recorded.
+
 ## Inspect and list saved sessions
 
 `runtime.sessions.listSummaries()` returns saved sessions with summary metadata from SQLite. Pass `projectId: null` to select standalone conversations, optionally with `cwd` for a specific folder. A Project ID selects its threads. `includeArchived` includes archived sessions and `excludeChannels` filters out channel conversations.

@@ -536,3 +536,35 @@ export async function tryHandleLocalRequest(
       return { handled: false }
   }
 }
+
+export async function listAvailableChannels(
+  rt: VelaRuntime,
+  isLarkEnabled: () => Promise<boolean>,
+) {
+  const state = await rt.settings.get().catch(() => undefined)
+  const larkAvailable = state
+    ? state.lark.enabled && !state.lark.startupError
+    : await isLarkEnabled()
+  return [
+    { name: 'local', description: 'Work on this computer' },
+    ...(larkAvailable ? [{ name: 'lark', description: 'Lark' }] : []),
+  ]
+}
+
+export async function openEnabledLarkChat(
+  rt: VelaRuntime,
+  chatId: string,
+  isLarkEnabled: () => Promise<boolean>,
+  openExternal: (url: string) => Promise<void>,
+): Promise<void> {
+  if (!(await isLarkEnabled())) {
+    throw new Error('Lark is not available in this app')
+  }
+  const chats = await rt.channels.chats('lark').catch(() => [])
+  if (!chats.some((chat) => chat.chatId === chatId)) {
+    throw new Error('Open a Lark group that is enabled in this app')
+  }
+  await openExternal(
+    `https://applink.feishu.cn/client/chat/open?openChatId=${encodeURIComponent(chatId)}`,
+  )
+}

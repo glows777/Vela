@@ -101,7 +101,16 @@ export function installUpdates() {
       return state
     },
   }
-  window.vela = { ...updates, ...window.vela }
+  window.vela = {
+    listPreviousMainConversations: async (sessionId) => ({
+      sessionId,
+      isActiveEmpty: false,
+      latestResetAt: null,
+      conversations: [],
+    }),
+    ...updates,
+    ...window.vela,
+  }
 }
 
 function installUpdateSettings(settings: SettingsState) {
