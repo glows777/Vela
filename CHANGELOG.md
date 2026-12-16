@@ -6,6 +6,7 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ### Added
 
+- Page backward through persisted active-branch messages with `sessions.messages({ sessionId, before, limit })` using the returned `prevCursor` (also populated when `recent: true` has older rows), and filter or reverse durable events server-side with `events.list({ types, order })`. Upgrade clients and the daemon together for protocol v13. SQLite remains at schema 4. [#940](https://github.com/glows777/Vela/issues/940)
 - Built-in Vela sessions can reuse stored inbound images with `runtime.steer` and correlate the saved message with a `clientMessageId`. Existing byte-only calls still work. See [Image input](docs/sdk.md#image-input). [#896](https://github.com/glows777/Vela/issues/896)
 
 ### Changed

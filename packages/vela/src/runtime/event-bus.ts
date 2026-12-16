@@ -15,6 +15,15 @@ export type RuntimeEventListener = (event: RuntimeEvent) => void
 export type StreamDeltaListener = (delta: StreamDeltaEvent) => void
 export type ChannelRuntimeEventListener = (event: ChannelRuntimeEvent) => void
 
+export interface ListEventsOptions {
+  sessionId?: string
+  projectId?: string
+  afterSeq?: number
+  limit?: number
+  types?: readonly RuntimeEvent['type'][]
+  order?: 'asc' | 'desc'
+}
+
 interface EventRow {
   seq: number
   session_id: string
@@ -173,14 +182,41 @@ export class RuntimeEventBus {
     })
   }
 
-  list(
-    options: {
-      sessionId?: string
-      projectId?: string
-      afterSeq?: number
-      limit?: number
-    } = {},
-  ): RuntimeEvent[] {
+  list(options: ListEventsOptions = {}): RuntimeEvent[] {
+    const order = options.order === undefined ? 'asc' : options.order
+    if (order !== 'asc' && order !== 'desc') {
+      throw new Error(
+        `Invalid events order: "${String(options.order)}" (expected "asc" or "desc")`,
+      )
+    }
+    let uniqueTypes: string[] | undefined
+    if (options.types !== undefined) {
+      if (!Array.isArray(options.types)) {
+        throw new Error(
+          'Invalid events types: expected an array of non-empty strings',
+        )
+      }
+      const seen = new Set<string>()
+      for (const type of options.types) {
+        if (typeof type !== 'string' || type.trim().length === 0) {
+          throw new Error(
+            'Invalid events types: every entry must be a non-empty string',
+          )
+        }
+        seen.add(type)
+      }
+      uniqueTypes = [...seen]
+    }
+    let limitClause = ''
+    let limitValue: number | undefined
+    if (options.limit !== undefined) {
+      if (!Number.isFinite(options.limit) || options.limit < 1) {
+        throw new Error(`Invalid events limit: "${options.limit}"`)
+      }
+      limitClause = 'LIMIT ?'
+      limitValue = Math.max(1, Math.trunc(options.limit))
+    }
+    if (uniqueTypes !== undefined && uniqueTypes.length === 0) return []
     const where: string[] = []
     const params: Array<string | number> = []
     if (options.sessionId !== undefined) {
@@ -195,15 +231,15 @@ export class RuntimeEventBus {
       where.push('seq > ?')
       params.push(options.afterSeq)
     }
-    let limitClause = ''
-    if (options.limit !== undefined) {
-      if (!Number.isFinite(options.limit) || options.limit < 1) {
-        throw new Error(`Invalid events limit: "${options.limit}"`)
-      }
-      limitClause = 'LIMIT ?'
-      params.push(Math.max(1, Math.trunc(options.limit)))
+    if (uniqueTypes !== undefined) {
+      where.push(`type IN (${uniqueTypes.map(() => '?').join(', ')})`)
+      params.push(...uniqueTypes)
     }
-    const sql = `SELECT * FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq ASC ${limitClause}`
+    if (limitValue !== undefined) {
+      params.push(limitValue)
+    }
+    const direction = order === 'desc' ? 'DESC' : 'ASC'
+    const sql = `SELECT * FROM events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq ${direction} ${limitClause}`
     const rows = this.db.all<Record<string, unknown>>(
       sql,
       ...params,

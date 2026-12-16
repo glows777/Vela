@@ -590,6 +590,7 @@ export async function listRuntimeOrChannelMessages(
   input: {
     sessionId: string
     cursor?: string
+    before?: string
     limit?: number
     recent?: boolean
     aroundMessageId?: string
@@ -609,7 +610,8 @@ export async function listRuntimeOrChannelMessages(
       ...(page.nextCursor && { nextCursor: windowCursor + page.nextCursor }),
     }
   }
-  if (input.recent === true) return listRuntimeSessionMessages(db, input)
+  if (input.recent === true || input.before !== undefined)
+    return listRuntimeSessionMessages(db, input)
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Session ${input.sessionId} not found`)
   const binding = resolveSessionChannelBinding(db, bindings, session)
