@@ -264,7 +264,11 @@ export function SessionInspector({
 
               {todos !== null && todos.length > 0 ? (
                 <section className={styles.section} aria-label="Session tasks">
-                  <TodoCard items={todos} compact />
+                  <TodoCard
+                    items={todos}
+                    compact
+                    active={session.state === 'running'}
+                  />
                 </section>
               ) : null}
 

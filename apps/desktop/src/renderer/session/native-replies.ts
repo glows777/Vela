@@ -1,6 +1,9 @@
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 
-export type DisplayMessage = Message & { parts?: Message[] }
+export type DisplayMessage = Message & {
+  parts?: Message[]
+  mergedMessageIds?: string[]
+}
 
 type Reply = {
   parts: Map<string, Message>
@@ -40,6 +43,28 @@ function blocksOfMessage(
     out.push({ type: 'text', text: msg.text })
   }
   return out
+}
+
+function mergeSpanDuration(
+  span: readonly Message[],
+  spanDuration: number | undefined,
+): number | undefined {
+  let sum = 0
+  let count = 0
+  for (const m of span) {
+    if (
+      m.durationMs !== undefined &&
+      Number.isFinite(m.durationMs) &&
+      m.durationMs >= 0
+    ) {
+      sum += m.durationMs
+      count++
+    }
+  }
+  if (count === span.length) return sum
+  if (count > 0 && spanDuration !== undefined)
+    return Math.max(sum, spanDuration)
+  return count > 0 ? sum : spanDuration
 }
 
 function mergeConsecutiveRunSteps(
@@ -105,16 +130,14 @@ function mergeConsecutiveRunSteps(
       Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
         ? endMs - startMs
         : undefined
+    const durationMs = mergeSpanDuration(span, spanDuration)
     result.push({
       ...last,
+      mergedMessageIds: span.map((m) => m.id),
       blocks,
       ...(thinking ? { thinking } : {}),
       ...(tools.length ? { tools } : {}),
-      ...(last.durationMs !== undefined
-        ? { durationMs: last.durationMs }
-        : spanDuration !== undefined
-          ? { durationMs: spanDuration }
-          : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     })
     i = j
   }

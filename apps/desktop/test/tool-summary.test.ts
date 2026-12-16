@@ -400,4 +400,239 @@ describe('split native receipts & live commentary preservation', () => {
     expect(openedHtml).toContain('data-message-id="ext-2"')
     expect(openedHtml).toContain('data-action-for="ext-2"')
   })
+
+  test('does not drop tool calls from [non-commentary text, tool] parts and merges them into following rollup', () => {
+    const toolCall: MessageToolCall = {
+      id: 't-mid',
+      name: 'commandExecution',
+      input: 'pwd',
+      status: 'done',
+    }
+    const part1: Message = {
+      id: 'p1',
+      sessionId: 's1',
+      runId: 'r-mid',
+      role: 'assistant',
+      text: '',
+      createdAt: '2026-12-16T00:00:01.000Z',
+      nativePart: { runId: 'r-mid', final: false },
+      blocks: [
+        { type: 'text', text: 'Starting check.', index: 0, commentary: true },
+      ],
+    }
+    const part2: Message = {
+      id: 'p2',
+      sessionId: 's1',
+      runId: 'r-mid',
+      role: 'assistant',
+      text: 'Let me inspect the directory.',
+      createdAt: '2026-12-16T00:00:02.000Z',
+      nativePart: { runId: 'r-mid', final: true },
+      tools: [toolCall],
+      blocks: [
+        { type: 'text', text: 'Let me inspect the directory.', index: 0 },
+        { type: 'tool', id: 't-mid' },
+      ],
+    }
+    const tailSegments = groupCompletedParts([part1, part2])
+    expect(tailSegments.map((s) => s.kind)).toEqual(['plain', 'plain'])
+    const tailHtml = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: { ...part2, parts: [part1, part2] },
+      }),
+    )
+    expect(tailHtml).toContain('data-tool-name="commandExecution"')
+
+    const part3: Message = {
+      id: 'p3',
+      sessionId: 's1',
+      runId: 'r-mid',
+      role: 'assistant',
+      text: 'Final answer.',
+      createdAt: '2026-12-16T00:00:03.000Z',
+      nativePart: { runId: 'r-mid', final: true },
+    }
+    const mergedParts = [
+      part1,
+      { ...part2, nativePart: { runId: 'r-mid', final: false } },
+      part3,
+    ]
+    const mergedSegments = groupCompletedParts(mergedParts)
+    expect(mergedSegments).toHaveLength(1)
+    const seg = mergedSegments[0]!
+    expect(seg.kind).toBe('rollup')
+    if (seg.kind === 'rollup') {
+      expect(seg.processParts.map((p) => p.id)).toEqual(['p1', 'p2'])
+      expect(seg.answerPart.id).toBe('p3')
+      expect(seg.toolCount).toBe(1)
+    }
+    const openedHtml = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: { ...part3, parts: mergedParts },
+        partAnchor: { id: 'p2', ref: null },
+      }),
+    )
+    expect(
+      openedHtml.match(/data-tool-name="commandExecution"/g) ?? [],
+    ).toHaveLength(1)
+  })
+
+  test('aggregates part durations without double-counting answer tools or dropping missing-part tool durations', () => {
+    const singleAnswerWithTool: Message = {
+      id: 'a-single',
+      sessionId: 's1',
+      runId: 'r-dur-1',
+      role: 'assistant',
+      text: 'Done.',
+      createdAt: '2026-12-16T00:00:01.000Z',
+      nativePart: { runId: 'r-dur-1', final: true },
+      durationMs: 1800,
+      tools: [{ id: 't1', name: 'read', status: 'done', durationMs: 1200 }],
+      blocks: [
+        { type: 'tool', id: 't1' },
+        { type: 'text', text: 'Done.', index: 0 },
+      ],
+    }
+    const [singleSeg] = groupCompletedParts([singleAnswerWithTool])
+    expect(
+      singleSeg?.kind === 'rollup' ? singleSeg.durationMs : undefined,
+    ).toBe(1800)
+
+    const mixed = groupCompletedParts([
+      {
+        id: 'm1',
+        sessionId: 's1',
+        runId: 'r-dur-2',
+        role: 'assistant',
+        text: '',
+        createdAt: '2026-12-16T00:00:01.000Z',
+        nativePart: { runId: 'r-dur-2', final: false },
+        durationMs: 3000,
+        tools: [{ id: 'tm1', name: 'read', status: 'done', durationMs: 50 }],
+      },
+      {
+        id: 'm2',
+        sessionId: 's1',
+        runId: 'r-dur-2',
+        role: 'assistant',
+        text: '',
+        createdAt: '2026-12-16T00:00:02.000Z',
+        nativePart: { runId: 'r-dur-2', final: false },
+        tools: [{ id: 'tm2', name: 'read', status: 'done', durationMs: 2000 }],
+      },
+      {
+        id: 'm3',
+        sessionId: 's1',
+        runId: 'r-dur-2',
+        role: 'assistant',
+        text: 'All set.',
+        createdAt: '2026-12-16T00:00:03.000Z',
+        nativePart: { runId: 'r-dur-2', final: true },
+        durationMs: 1000,
+      },
+    ])
+    expect(mixed[0]?.kind === 'rollup' ? mixed[0].durationMs : undefined).toBe(
+      6000,
+    )
+
+    const reversed = groupCompletedParts([
+      {
+        id: 'rev1',
+        sessionId: 's1',
+        runId: 'r-dur-3',
+        role: 'assistant',
+        text: '',
+        createdAt: '2026-12-16T00:00:01.000Z',
+        nativePart: { runId: 'r-dur-3', final: false },
+        tools: [{ id: 'tr1', name: 'read', status: 'done', durationMs: 500 }],
+      },
+      {
+        id: 'rev2',
+        sessionId: 's1',
+        runId: 'r-dur-3',
+        role: 'assistant',
+        text: 'Done.',
+        createdAt: '2026-12-16T00:00:02.000Z',
+        nativePart: { runId: 'r-dur-3', final: true },
+        durationMs: 1800,
+        tools: [{ id: 'tr2', name: 'read', status: 'done', durationMs: 1200 }],
+        blocks: [
+          { type: 'tool', id: 'tr2' },
+          { type: 'text', text: 'Done.', index: 0 },
+        ],
+      },
+    ])
+    expect(
+      reversed[0]?.kind === 'rollup' ? reversed[0].durationMs : undefined,
+    ).toBe(2300)
+  })
+
+  test('does not roll up a non-parts committed message while a tool is running or pending', () => {
+    for (const status of ['running', 'pending'] as const) {
+      const html = renderToStaticMarkup(
+        createElement(MessageView, {
+          message: {
+            id: `active-${status}`,
+            sessionId: 's1',
+            role: 'assistant',
+            text: 'Partial answer.',
+            createdAt: '2026-12-16T00:00:01.000Z',
+            tools: [{ id: 't1', name: 'bash', input: 'ls', status }],
+            blocks: [
+              { type: 'tool', id: 't1' },
+              { type: 'text', text: 'Partial answer.', index: 0 },
+            ],
+          },
+        }),
+      )
+      expect(html).not.toContain('data-turn-rollup="true"')
+      expect(html).toContain(`data-tool-status="${status}"`)
+    }
+  })
+
+  test('preserves mergedMessageIds, actions, rollup anchor expansion, and step durations for consecutive non-native steps', () => {
+    const a1: Message = {
+      id: 'a1',
+      sessionId: 's1',
+      runId: 'r-merge',
+      role: 'assistant',
+      text: 'Let me check.',
+      durationMs: 3000,
+      tools: [{ id: 't1', name: 'read', status: 'done', durationMs: 40 }],
+      createdAt: '2026-12-16T00:00:01.000Z',
+    }
+    const a2: Message = {
+      id: 'a2',
+      sessionId: 's1',
+      runId: 'r-merge',
+      role: 'assistant',
+      text: 'Final answer.',
+      durationMs: 2000,
+      createdAt: '2026-12-16T00:00:05.000Z',
+    }
+    const [merged] = groupNativeReplies([a1, a2])
+    expect(merged?.id).toBe('a2')
+    expect(merged?.mergedMessageIds).toEqual(['a1', 'a2'])
+    expect(merged?.durationMs).toBe(5000)
+
+    const [partial] = groupNativeReplies([
+      { ...a1, durationMs: undefined },
+      { ...a2, durationMs: 1200 },
+    ])
+    expect(partial?.durationMs).toBe(4000)
+
+    const html = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: merged!,
+        partAnchor: { id: 'a1', ref: null },
+        actionsForPart: (id) =>
+          id === 'a1'
+            ? createElement('span', { 'data-action-for': id }, 'branch-a1')
+            : null,
+      }),
+    )
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('Let me check.')
+    expect(html).toContain('data-action-for="a1"')
+  })
 })

@@ -6,9 +6,11 @@ import type { TodoItem } from './todo-model.ts'
 export function TodoCard({
   items,
   compact = false,
+  active = false,
 }: {
   items: readonly TodoItem[]
   compact?: boolean
+  active?: boolean
 }) {
   const doneCount = items.filter((item) => item.status === 'done').length
   const totalCount = items.length
@@ -27,6 +29,7 @@ export function TodoCard({
         .filter(Boolean)
         .join(' ')}
       data-tool-name="todo"
+      data-active={active ? 'true' : undefined}
       aria-label="Task progress"
     >
       <div className={styles.header}>

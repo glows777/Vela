@@ -162,9 +162,11 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
 export function ToolCard({
   tool,
   sessionId,
+  active = false,
 }: {
   tool: ToolData
   sessionId: string
+  active?: boolean
 }) {
   const [open, setOpen] = useState(false)
 
@@ -175,7 +177,12 @@ export function ToolCard({
   if (tool.name === 'todo' && !tool.isError && tool.status !== 'error') {
     const todoItems = parseTodoItems(tool.input)
     if (todoItems !== null) {
-      return <TodoCard items={todoItems} />
+      return (
+        <TodoCard
+          items={todoItems}
+          active={active || tool.status === 'running'}
+        />
+      )
     }
   }
 

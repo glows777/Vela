@@ -436,7 +436,6 @@
 .larkRow[data-connected="true"] .connectionDot {
   background: var(--vela-live-dot);
   box-shadow: 0 0 0 2px var(--vela-live-soft);
-  animation: vela-live-pulse 2.2s ease-in-out infinite;
 }
 
 .larkText {

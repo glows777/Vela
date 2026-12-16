@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -1009,6 +1009,39 @@ test('one Hub completion note contains the ordered parts and ignores stale frame
   expect(notes).toHaveLength(1)
   expect(notes[0]?.body).toContain('first body last body')
   expect(f.db.all('SELECT id FROM usage_records')).toHaveLength(2)
+})
+
+test('external turn preserves per-part durationMs across intermediate and final projections', async () => {
+  let now = 1_700_000_001_000
+  const clock = spyOn(Date, 'now').mockImplementation(() => now)
+  const started = Promise.withResolvers<NativeEvents>()
+  const finish = Promise.withResolvers<NativeResult>()
+  try {
+    await using f = await fixture(() => ({
+      async prompt(_input, _delta, _tool, events) {
+        started.resolve(events!)
+        return finish.promise
+      },
+    }))
+    await f.rt.prompt(f.id, { text: 'start' })
+    const events = await started.promise
+    await f.rt.steer(f.id, 'continue')
+    now += 1200
+    events.result(answer(f.sends, 'first part'))
+    now += 2500
+    finish.resolve(answer(f.steers, 'second part'))
+    await f.rt.waitForIdle(f.id)
+    const assistant = (await f.messages()).filter((m) => m.role === 'assistant')
+    expect(assistant).toHaveLength(2)
+    expect((assistant[0]?.details as { durationMs?: number })?.durationMs).toBe(
+      1200,
+    )
+    expect((assistant[1]?.details as { durationMs?: number })?.durationMs).toBe(
+      2500,
+    )
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 test('a steer hint cannot start a Vela session or an unregistered driver', async () => {
