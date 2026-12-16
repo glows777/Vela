@@ -1,5 +1,6 @@
 import {
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -17,6 +18,7 @@ import {
   ComposerControls,
   type ComposerWorkspaceSelector,
 } from '../components/composer-controls.tsx'
+import { takeSessionFocus } from '../components/composer-drafts.ts'
 import { Conversation } from '../components/conversation.tsx'
 import { LiveStreamTurn } from '../components/live-turn.tsx'
 import { MessageView } from '../components/message.tsx'
@@ -30,6 +32,7 @@ import {
   visibleMessages,
 } from '../format.ts'
 import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
+import { FIND_IN_SESSION_EVENT } from '../frame/use-app-shortcuts.ts'
 import { inspectDesktopSession, resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
 import {
@@ -57,6 +60,7 @@ import {
 } from './rename-draft.ts'
 import { useSessionBranchActions } from './session-branch-actions.tsx'
 import { SessionErrorCard } from './session-error-card.tsx'
+import { SessionFindBar } from './session-find.tsx'
 import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
@@ -147,12 +151,16 @@ export function SessionView({
   )
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
   const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
+  const [findOpen, setFindOpen] = useState(false)
+  const [findFocusSeq, setFindFocusSeq] = useState(0)
+  const [autoFocusSeq, setAutoFocusSeq] = useState(0)
   const [, bumpDismissed] = useState(0)
   const [inspection, setInspection] = useState<
     SessionInspectionSummary | undefined
   >()
   const [inspectionError, setInspectionError] = useState('')
   const [localConfigSeq, setLocalConfigSeq] = useState(0)
+  const wrapRef = useRef<HTMLDivElement>(null)
   const transcript = useRef<Conversation>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
@@ -170,6 +178,23 @@ export function SessionView({
     if (renameDraftFor(session.sessionId)) return
     setDraftName(session.task)
   }, [session.task, session.sessionId])
+
+  useEffect(() => {
+    if (takeSessionFocus(session.sessionId)) {
+      setAutoFocusSeq((value) => value + 1)
+    }
+  }, [session.sessionId])
+
+  useEffect(() => {
+    const node = wrapRef.current
+    if (!node) return
+    const openFind = () => {
+      setFindOpen(true)
+      setFindFocusSeq((value) => value + 1)
+    }
+    node.addEventListener(FIND_IN_SESSION_EVENT, openFind)
+    return () => node.removeEventListener(FIND_IN_SESSION_EVENT, openFind)
+  }, [])
 
   useEffect(() => {
     return loadSession(place, session.sessionId, setNotice)
@@ -275,6 +300,7 @@ export function SessionView({
       ),
     [history, hidden, sessionId, task, failedReply],
   )
+  const activeRunId = snapshot.streams[session.sessionId]?.runId
   const stream = visibleStream(
     snapshot.streams,
     session.sessionId,
@@ -367,8 +393,53 @@ export function SessionView({
     else setConfirmDelete(trigger)
   }
 
+  const retryPrompt = useCallback(
+    (prompt: string, runKey: string, holdUntilRun = false) => {
+      if (retryingRunId === runKey) return
+      setRetryingRunId(runKey)
+      setNotice('')
+      transcript.current?.jumpToBottom()
+      void sendInSession(project, session, prompt, setNotice)
+        .then((ok) => {
+          if (!ok || !holdUntilRun) {
+            setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
+          }
+        })
+        .catch(() => {
+          setRetryingRunId((cur) => (cur === runKey ? undefined : cur))
+        })
+    },
+    [project, retryingRunId, session],
+  )
+
+  const canRetryMessages =
+    !running && !lark && !session.archived && !edit && !retryingRunId
+  const retryPrompts = useMemo(() => {
+    if (!canRetryMessages) return undefined
+    const map = new Map<string, string>()
+    let lastUserPrompt: string | undefined
+    for (const message of messages) {
+      if (message.role === 'user') {
+        const trimmed = message.text.trim()
+        if (trimmed) {
+          lastUserPrompt = trimmed
+          map.set(message.id, trimmed)
+        }
+      } else if (message.role === 'assistant' && lastUserPrompt) {
+        map.set(message.id, lastUserPrompt)
+      }
+    }
+    return map
+  }, [canRetryMessages, messages])
+  const findVersion = `${messages.length}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
+
   return (
-    <div className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap}>
+    <div
+      ref={wrapRef}
+      data-session-view="true"
+      data-has-topbar={!hideTopbar || threadChrome ? 'true' : undefined}
+      className={compact ? `${styles.wrap} ${styles.compact}` : styles.wrap}
+    >
       <SessionTopbar
         renameInputRef={renameInputRef}
         draftName={draftName}
@@ -404,6 +475,14 @@ export function SessionView({
         }
       />
       {status ? <p className={styles.subtle}>{status}</p> : null}
+      {findOpen ? (
+        <SessionFindBar
+          containerRef={wrapRef}
+          contentVersion={findVersion}
+          focusSeq={findFocusSeq}
+          onClose={() => setFindOpen(false)}
+        />
+      ) : null}
       <Conversation
         ref={transcript}
         label="Session messages"
@@ -429,6 +508,14 @@ export function SessionView({
               message={message}
               group={lark}
               actionsForPart={branching.row}
+              retryPrompt={retryPrompts?.get(message.id)}
+              onRetry={canRetryMessages ? retryPrompt : undefined}
+              hideActions={Boolean(
+                activeRunId &&
+                  message.role === 'assistant' &&
+                  message.nativePart?.runId === activeRunId &&
+                  !message.nativePart.final,
+              )}
             />
           ))
         )}
@@ -463,26 +550,7 @@ export function SessionView({
             }
             onRetry={
               !running && !lark && retryText
-                ? () => {
-                    if (retrying) return
-                    const currentRunKey = retryRunKey
-                    setRetryingRunId(currentRunKey)
-                    setNotice('')
-                    transcript.current?.jumpToBottom()
-                    void sendInSession(project, session, retryText, setNotice)
-                      .then((ok) => {
-                        if (!ok) {
-                          setRetryingRunId((cur) =>
-                            cur === currentRunKey ? undefined : cur,
-                          )
-                        }
-                      })
-                      .catch(() => {
-                        setRetryingRunId((cur) =>
-                          cur === currentRunKey ? undefined : cur,
-                        )
-                      })
-                  }
+                ? () => retryPrompt(retryText, retryRunKey, true)
                 : undefined
             }
           />
@@ -542,7 +610,7 @@ export function SessionView({
                   : 'Message Vela')
             }
             draftKey={`session:${session.sessionId}`}
-            focusSignal={focusSignal}
+            focusSignal={(focusSignal ?? 0) + autoFocusSeq}
             running={running}
             hint={lark ? larkTopicComposer : hint}
             slashCommands={slashCommands}

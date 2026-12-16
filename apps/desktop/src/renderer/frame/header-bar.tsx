@@ -29,6 +29,7 @@ export function HeaderBar({
   project,
   homeDir,
   title,
+  subtitle,
   fullViewTitle,
   sidebarCollapsed = false,
   isMac = false,
@@ -47,6 +48,8 @@ export function HeaderBar({
   homeDir?: string
   /** The page name when no project is open; Home otherwise. */
   title?: string
+  /** Optional quiet subtitle for non-project views without a workspace path (e.g. Quick chat). */
+  subtitle?: string
   /** Active thread title when a Local project thread is open in Full view. */
   fullViewTitle?: string
   sidebarCollapsed?: boolean
@@ -139,7 +142,10 @@ export function HeaderBar({
             />
           </div>
         ) : (
-          <h2 className={styles.title} title={fullDetail}>
+          <h2
+            className={styles.title}
+            title={fullDetail ?? (subtitle ? heading : undefined)}
+          >
             {heading}
           </h2>
         )}
@@ -162,6 +168,10 @@ export function HeaderBar({
             <span className={styles.path} title={fullDetail}>
               {detail}
             </span>
+          </div>
+        ) : subtitle ? (
+          <div className={styles.subtitle}>
+            <span className={styles.breadcrumb}>{subtitle}</span>
           </div>
         ) : null}
       </div>

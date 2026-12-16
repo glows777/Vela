@@ -1,4 +1,5 @@
 .wrap {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -356,4 +357,88 @@
   border-color: var(--vela-paper-edge);
   background: var(--vela-white);
   color: var(--vela-ink);
+}
+
+.findBar {
+  position: absolute;
+  top: 8px;
+  right: 20px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(320px, calc(100% - 32px));
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--vela-paper-edge);
+  border-radius: var(--vela-radius-inner);
+  background: var(--vela-popover-bg);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--vela-popover-shadow);
+}
+
+.wrap[data-has-topbar="true"] .findBar {
+  top: 56px;
+}
+
+.compact .findBar {
+  right: 12px;
+}
+
+.findInput {
+  flex: 1 1 140px;
+  min-width: 80px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--vela-ink);
+  font: inherit;
+  font-size: var(--vela-text-xs);
+  outline: none;
+}
+
+.findInput::placeholder {
+  color: var(--vela-subtle);
+}
+
+.findCount {
+  flex: none;
+  padding-inline: 4px;
+  color: var(--vela-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.findBtn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--vela-radius-sm);
+  background: transparent;
+  color: var(--vela-muted);
+  cursor: default;
+}
+
+.findBtn:hover:not(:disabled) {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
+
+.findBtn:disabled {
+  opacity: 0.4;
+}
+
+:global(::highlight(vela-find)) {
+  background-color: color-mix(in srgb, var(--vela-teal) 26%, transparent);
+  color: var(--vela-ink);
+}
+
+:global(::highlight(vela-find-current)) {
+  background-color: var(--vela-mint);
+  color: var(--vela-on-mint);
 }

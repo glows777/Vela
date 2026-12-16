@@ -606,18 +606,32 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   await dialog.getByRole('button', { name: 'Close dialog' }).click()
   await dialog.waitFor({ state: 'hidden' })
   await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
+  const threadsDrawer = page.getByRole('complementary', { name: 'Threads' })
   const shortcutComposer = page.getByRole('textbox', {
     name: 'Message Vela',
     exact: true,
   })
   const focus = () => shortcutComposer.and(page.locator(':focus')).waitFor()
   await page.keyboard.press(shortcut)
+  await threadsDrawer.waitFor()
   await focus()
-  await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
+  await page.getByRole('heading', { name: 'Alpha', exact: true }).waitFor()
+  await setNextContextMenuChoice('Delete session')
+  await threadsDrawer
+    .getByRole('button', { name: 'Thread actions', exact: true })
+    .click()
+  await clickThatCloses(
+    page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Delete session', exact: true }),
+    'Delete session',
+  )
+  await setNextContextMenuChoice(null)
+  await sidebar.getByRole('button', { name: 'Home', exact: true }).click()
   await sidebar.getByRole('button', { name: 'New session' }).click()
   await focus()
   checks.push(
-    'The shortcut and sidebar focus the Home composer, without leaving an open modal.',
+    'The shortcut creates a focused thread inside a Local project and New session focuses the Home composer from Home, without leaving an open modal.',
   )
   await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
 
@@ -5562,7 +5576,7 @@ async function larkOffJourney() {
     const { page } = app
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(new URL('index.html', page.url()).href)
-    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await page.getByText('Lark · off', { exact: true }).waitFor()
     // With no connection the group has no readable name, so it shows a short label from its chat id.
     const group = page
@@ -5667,7 +5681,7 @@ async function restartJourney() {
     await page.setViewportSize({ width: 1280, height: 800 })
     // The development window opens the specimen first; the product entry is index.html.
     await page.goto(new URL('index.html', page.url()).href)
-    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     const sidebar = page.getByLabel('Sidebar')
     const panel = page.getByRole('complementary', { name: 'Threads' })
     for (const name of ['Alpha', 'Beta'])
@@ -5702,7 +5716,7 @@ async function restartJourney() {
       }),
     )
     await page.reload()
-    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'Pages' }).waitFor()
     await sidebar
       .getByRole('button', { name: 'Quick chat', exact: true })
       .click()

@@ -5,6 +5,7 @@ import { Composer } from '../components/composer.tsx'
 import { MessageView } from '../components/message.tsx'
 import { errorMessage } from '../errors.ts'
 import { sendInSession } from '../store.ts'
+import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
 import styles from './message-search-session.module.css'
 import { groupNativeReplies } from './native-replies.ts'
@@ -56,16 +57,37 @@ export function MessageSearchSession({
   }, [page])
   const session = page?.session
   const project = projects.find((p) => p.id === target.projectId)
+  const canOpenFull = Boolean(
+    session &&
+      !session.archived &&
+      !(session.channel === 'lark' && project?.channel !== 'lark'),
+  )
   return (
     <main className={styles.page} aria-label="Session history">
-      <header>
-        <h1>
-          {currentTitle ||
-            session?.task ||
-            target.sessionTitle ||
-            (session?.isHub ? 'Main session' : 'Session history')}
-        </h1>
-        {session?.archived && <span>Resolved · Read only</span>}
+      <header className={styles.header}>
+        <div className={styles.heading}>
+          <h1>
+            {currentTitle ||
+              session?.task ||
+              target.sessionTitle ||
+              (session?.isHub ? 'Main session' : 'Session history')}
+          </h1>
+          {session?.archived && (
+            <span className={styles.badge}>Resolved · Read only</span>
+          )}
+        </div>
+        {canOpenFull && session ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              onContinue(target.projectId, session.sessionId, session)
+            }
+          >
+            Open full session
+          </Button>
+        ) : null}
       </header>
       {error && <p role="alert">{error}</p>}
       <section

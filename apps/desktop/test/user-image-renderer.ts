@@ -177,7 +177,7 @@ export async function verifyImageHistory(
       expect(await bytes(`[data-reading-id="sent-${index}"] img`)).toBe(data)
       await frame()
       expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2)
-      expect(await row.innerText()).toBe(text)
+      expect(await row.locator('p').innerText()).toBe(text)
       saved.push({
         id: `sent-${index}`,
         sessionId: 'Alpha',

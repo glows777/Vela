@@ -32,6 +32,7 @@ export function ComposerControls({
   attachDisabled = false,
   slashOpen = false,
   onToggleSlash,
+  targetControl,
   workspaceSelector,
   worktreeControl,
   engine,
@@ -46,6 +47,8 @@ export function ComposerControls({
   attachDisabled?: boolean
   slashOpen?: boolean
   onToggleSlash?: () => void
+  /** Optional destination selector (e.g. Home's project/workspace picker), placed before EnginePicker. */
+  targetControl?: ReactNode
   workspaceSelector?: ComposerWorkspaceSelector
   worktreeControl?: ReactNode
   engine?: EngineChoice
@@ -90,6 +93,9 @@ export function ComposerControls({
         >
           /
         </button>
+      ) : null}
+      {targetControl ? (
+        <div className={styles.picker}>{targetControl}</div>
       ) : null}
       {workspaceSelector ? (
         <div

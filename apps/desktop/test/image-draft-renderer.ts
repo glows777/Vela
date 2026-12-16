@@ -263,7 +263,7 @@ export async function verifyImageDraft(
       remaining: 0,
     })
     const bubble = page.locator('[data-role="user"]')
-    expect(await bubble.innerText()).toBe(text)
+    expect(await bubble.locator('p').innerText()).toBe(text)
     expect(
       await bubble.locator('img').evaluate(async (img) => {
         await img.decode()

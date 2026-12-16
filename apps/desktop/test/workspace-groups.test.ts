@@ -148,10 +148,11 @@ test('resolveStandaloneTargetCwd routes Quick chat to pinned home workspace when
   expect(groupedWithHomePinned.quickChats).toEqual([])
 })
 
-test('isQuickChatNavCurrent only marks Quick chat current when no workspace folder is open (#699)', () => {
+test('isQuickChatNavCurrent only marks Quick chat current when no workspace folder or session is open (#699, #921)', () => {
   expect(isQuickChatNavCurrent('quick', undefined)).toBe(true)
   expect(isQuickChatNavCurrent('quick', '')).toBe(true)
-  expect(isQuickChatNavCurrent('quick', '/Users/liam/code/alpha')).toBe(false)
+  expect(isQuickChatNavCurrent('quick', undefined, 's-1')).toBe(false)
+  expect(isQuickChatNavCurrent('quick', '/Users/dev/code/alpha')).toBe(false)
   expect(isQuickChatNavCurrent('home', undefined)).toBe(false)
 })
 

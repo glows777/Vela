@@ -1,0 +1,293 @@
+import { ChevronDown, ChevronUp, X } from 'lucide-react'
+import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import styles from './session-view.module.css'
+
+const HIGHLIGHT_ALL = 'vela-find'
+const HIGHLIGHT_CURRENT = 'vela-find-current'
+const MAX_MATCHES = 2000
+
+/** Returns every non-overlapping case-insensitive start offset of `needle` inside `haystack`. */
+export function findTextMatches(haystack: string, needle: string): number[] {
+  if (!needle) return []
+  const lower = haystack.toLowerCase()
+  const target = needle.toLowerCase()
+  const offsets: number[] = []
+  let from = 0
+  while (from <= lower.length - target.length) {
+    const at = lower.indexOf(target, from)
+    if (at < 0) break
+    offsets.push(at)
+    from = at + target.length
+    if (offsets.length >= MAX_MATCHES) break
+  }
+  return offsets
+}
+
+function clearHighlights(root: HTMLElement | null) {
+  if (typeof CSS !== 'undefined' && CSS.highlights) {
+    CSS.highlights.delete(HIGHLIGHT_ALL)
+    CSS.highlights.delete(HIGHLIGHT_CURRENT)
+  }
+  if (!root) return
+  for (const el of root.querySelectorAll(
+    '[data-find-match],[data-find-current]',
+  )) {
+    el.removeAttribute('data-find-match')
+    el.removeAttribute('data-find-current')
+  }
+}
+
+function collectRanges(container: HTMLElement, query: string): Range[] {
+  if (!query) return []
+  const ranges: Range[] = []
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement
+      if (!parent) return NodeFilter.FILTER_REJECT
+      if (
+        parent.closest(
+          '[data-message-actions],[data-turn-header],script,style,noscript',
+        )
+      ) {
+        return NodeFilter.FILTER_REJECT
+      }
+      return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+    },
+  })
+  let current = walker.nextNode()
+  while (current && ranges.length < MAX_MATCHES) {
+    const text = current.nodeValue ?? ''
+    for (const offset of findTextMatches(text, query)) {
+      const range = document.createRange()
+      range.setStart(current, offset)
+      range.setEnd(current, offset + query.length)
+      ranges.push(range)
+      if (ranges.length >= MAX_MATCHES) break
+    }
+    current = walker.nextNode()
+  }
+  return ranges
+}
+
+function scrollRangeIntoView(container: HTMLElement, range: Range) {
+  const boxRect = container.getBoundingClientRect()
+  const rangeRect = range.getBoundingClientRect()
+  if (rangeRect.height > 0 || rangeRect.width > 0) {
+    if (
+      rangeRect.top < boxRect.top + 48 ||
+      rangeRect.bottom > boxRect.bottom - 24
+    ) {
+      const delta =
+        rangeRect.top - boxRect.top - (boxRect.height - rangeRect.height) / 2
+      container.scrollTop += delta
+    }
+    return
+  }
+  const el =
+    range.startContainer instanceof Element
+      ? range.startContainer
+      : range.startContainer.parentElement
+  el?.scrollIntoView({ block: 'center' })
+}
+
+/**
+ * Floating in-session find bar backed by the CSS Custom Highlight API so matches never
+ * mutate the transcript DOM or interfere with Conversation scroll anchoring.
+ */
+export function SessionFindBar({
+  containerRef,
+  contentVersion,
+  focusSeq,
+  onClose,
+}: {
+  containerRef: RefObject<HTMLElement | null>
+  contentVersion: string | number
+  focusSeq: number
+  onClose: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [matchCount, setMatchCount] = useState(0)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const rangesRef = useRef<Range[]>([])
+  const activeIndexRef = useRef(0)
+  const lastTermRef = useRef('')
+  const term = query.trim()
+
+  const applyActive = useCallback(
+    (ranges: Range[], index: number, scroll: boolean) => {
+      const root = containerRef.current
+      const box = root?.querySelector<HTMLElement>(
+        'section[aria-label="Session messages"]',
+      )
+      if (!box) return
+      for (const el of box.querySelectorAll('[data-find-current]')) {
+        el.removeAttribute('data-find-current')
+      }
+      const active = ranges[index]
+      if (
+        typeof CSS !== 'undefined' &&
+        CSS.highlights &&
+        typeof Highlight !== 'undefined'
+      ) {
+        if (active) CSS.highlights.set(HIGHLIGHT_CURRENT, new Highlight(active))
+        else CSS.highlights.delete(HIGHLIGHT_CURRENT)
+      }
+      if (active) {
+        const host =
+          (active.startContainer instanceof Element
+            ? active.startContainer
+            : active.startContainer.parentElement
+          )?.closest('[data-reading-id]') ?? null
+        host?.setAttribute('data-find-current', 'true')
+        if (scroll) scrollRangeIntoView(box, active)
+      }
+    },
+    [containerRef],
+  )
+
+  useEffect(() => {
+    void focusSeq
+    const input = inputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.select()
+  }, [focusSeq])
+
+  useEffect(() => {
+    void contentVersion
+    const root = containerRef.current
+    const box =
+      root?.querySelector<HTMLElement>(
+        'section[aria-label="Session messages"]',
+      ) ?? null
+    clearHighlights(box)
+    if (!box || !term) {
+      rangesRef.current = []
+      setMatchCount(0)
+      setActiveIndex(0)
+      return
+    }
+    const ranges = collectRanges(box, term)
+    rangesRef.current = ranges
+    for (const range of ranges) {
+      const host =
+        (range.startContainer instanceof Element
+          ? range.startContainer
+          : range.startContainer.parentElement
+        )?.closest('[data-reading-id]') ?? null
+      host?.setAttribute('data-find-match', 'true')
+    }
+    if (
+      typeof CSS !== 'undefined' &&
+      CSS.highlights &&
+      typeof Highlight !== 'undefined' &&
+      ranges.length > 0
+    ) {
+      CSS.highlights.set(HIGHLIGHT_ALL, new Highlight(...ranges))
+    }
+    setMatchCount(ranges.length)
+    const termChanged = lastTermRef.current !== term
+    lastTermRef.current = term
+    const next =
+      ranges.length === 0
+        ? 0
+        : termChanged
+          ? 0
+          : Math.min(activeIndexRef.current, ranges.length - 1)
+    activeIndexRef.current = next
+    setActiveIndex(next)
+    applyActive(ranges, next, ranges.length > 0 && termChanged)
+  }, [applyActive, containerRef, contentVersion, term])
+
+  useEffect(() => {
+    const root = containerRef.current
+    return () => {
+      const box =
+        root?.querySelector<HTMLElement>(
+          'section[aria-label="Session messages"]',
+        ) ?? null
+      clearHighlights(box)
+    }
+  }, [containerRef])
+
+  const step = (delta: -1 | 1) => {
+    const ranges = rangesRef.current
+    if (ranges.length === 0) return
+    const next =
+      (activeIndexRef.current + delta + ranges.length) % ranges.length
+    activeIndexRef.current = next
+    setActiveIndex(next)
+    applyActive(ranges, next, true)
+  }
+
+  const counter = term
+    ? matchCount > 0
+      ? `${activeIndex + 1} of ${matchCount}`
+      : '0 of 0'
+    : ''
+
+  return (
+    <search className={styles.findBar} aria-label="Find in session">
+      <input
+        ref={inputRef}
+        type="text"
+        className={styles.findInput}
+        aria-label="Find in session"
+        placeholder="Find in session…"
+        value={query}
+        onChange={(event) => {
+          setActiveIndex(0)
+          setQuery(event.target.value)
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.key === 'Process') return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+            return
+          }
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            step(event.shiftKey ? -1 : 1)
+          }
+        }}
+      />
+      {counter ? (
+        <span className={styles.findCount} role="status" aria-live="polite">
+          {counter}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        className={styles.findBtn}
+        aria-label="Previous match"
+        title="Previous match (Shift+Enter)"
+        disabled={matchCount === 0}
+        onClick={() => step(-1)}
+      >
+        <ChevronUp size={14} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className={styles.findBtn}
+        aria-label="Next match"
+        title="Next match (Enter)"
+        disabled={matchCount === 0}
+        onClick={() => step(1)}
+      >
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className={styles.findBtn}
+        aria-label="Close find"
+        title="Close (Esc)"
+        onClick={onClose}
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
+    </search>
+  )
+}

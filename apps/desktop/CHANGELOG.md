@@ -4,6 +4,9 @@
 
 ### Added
 
+- Added pagination (`Show more` from 5 to 20 and `View all`), a `+` quick-create button, subtle vertical tree guide lines (`--vela-tree-guide`), and persisted per-group collapse state for sidebar `Quick chats` and workspace groups. [#921](https://github.com/glows777/Vela/issues/921)
+- Added quiet hover/focus-visible `Copy` and `Retry` message actions (hiding `Retry` when no retryable user prompt exists) plus accessible timestamps on Local messages with zero layout shift, an `Open full session` action in message-search previews, `⌘F` / `Ctrl+F` in-session find (CSS Custom Highlight API, `Enter`/`Shift+Enter`, `Esc`, match counter), `⌘[` / `⌘]` (`Ctrl+[` / `Ctrl+]` and `Alt+Left` / `Alt+Right` on non-Mac) back/forward view history, and `localStorage` persistence for unsent text drafts and the last active view with deleted-session fallback. [#921](https://github.com/glows777/Vela/issues/921)
+
 - Open images from drafts, replies, and tool results in the same viewer. An image opened during a reply stays open when the reply finishes. Desktop loads external images only after you choose to load them from the displayed host. [#896](https://github.com/glows777/Vela/issues/896)
 
 - See images in sent messages and when you reopen a conversation. Older messages label retained copies. If an original is unavailable, you can retry loading it. [#896](https://github.com/glows777/Vela/issues/896)
@@ -13,6 +16,7 @@
 
 ### Changed
 
+- Capped Home **Recent sessions** initially at 8 items with a `Show more` / `Show less` toggle, aligned Home's Composer control order with Session views (target selector before model and thinking pickers), added a chevron and muted level indicator on the default `Thinking` trigger, made empty-state sidebar section `+` buttons visibly discoverable without hovering, made `⌘N` / `Ctrl+N` create a new chat or thread in the active workspace, Quick chat, or Local project, and synced `DEFAULT_SIDEBAR_WIDTH` in `panel-width.ts` from `232` to `236`. [#921](https://github.com/glows777/Vela/issues/921)
 - Replaced the translucent macOS floating sidebar with a full-height recessed sidebar pane on a solid theme canvas across Light, Dark, and High-Contrast themes (keeping `nativeTheme.themeSource` and `setBackgroundColor` synchronized on theme changes), removing dark-mode charcoal-black vibrancy mismatch. [#920](https://github.com/glows777/Vela/issues/920)
 - Widened the chat/composer column to fluid `clamp(680px, 68%, 920px)` and Home to `clamp(560px, 48%, 680px)`, defaulted the `Threads` drawer to collapsed on `0`-thread projects with a count badge on the collapsed toggle when threads exist, and sized the drawer to `416px` (`456px` on `>= 1680px` viewports). [#920](https://github.com/glows777/Vela/issues/920)
 - Consolidated redundant same-screen waiting alerts down to the sidebar indicator and approval card with consistent `Needs you` copy, unified the borderless `52px` header baseline across the main bar and `Threads` drawer, applied mint selection highlights in Project Settings, and moved **Remove project** into a dedicated **Danger zone** section. [#920](https://github.com/glows777/Vela/issues/920)
@@ -23,6 +27,7 @@
 
 ### Fixed
 
+- Fixed horizontal misalignment between workspace and `Quick chats` session counts in the sidebar, removed the duplicate mint highlight when a Quick chat is selected, displayed the active Quick chat title (`session.task`) in the header bar, and preserved typed drafts and unsent attachments when switching Home's target project or workspace. [#921](https://github.com/glows777/Vela/issues/921)
 - Fixed sidebar right-edge clipping and multi-line `Settings` tab wrapping at `800×600`, improved selected sidebar shortcut hint contrast (`--vela-on-nav-selected-hint`, `>= 4.5:1` across all themes), aligned full-width inline thread cards below active error cards, and removed repeated workspace paths on empty local project pages. [#920](https://github.com/glows777/Vela/issues/920)
 - Idle conversations no longer keep pulsing the connected Lark dot, historical task cards, or stale running bash timers after a run finishes. [#910](https://github.com/glows777/Vela/issues/910)
 - Long conversations scroll and anchor faster, stay pinned to the bottom across subpixel rounding, and look up message branches in constant time. [#910](https://github.com/glows777/Vela/issues/910)

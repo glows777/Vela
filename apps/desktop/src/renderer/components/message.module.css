@@ -338,3 +338,58 @@
   font-size: var(--vela-text-xs);
   font-weight: 700;
 }
+
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  margin-block: 4px 12px;
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
+  opacity: 0;
+  transition: opacity 140ms var(--vela-ease-standard);
+}
+
+.user:hover > .actionRow,
+.user:focus-within > .actionRow,
+.assistant:hover > .actionRow,
+.assistant:focus-within > .actionRow,
+.actionRow[data-copied="true"],
+.actionRow:has([data-branches="true"]) {
+  opacity: 1;
+}
+
+.assistant > .actionRow {
+  margin-block: -2px 0;
+}
+
+.actionRow > :global(div) {
+  margin-block: 0;
+  opacity: 1;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--vela-radius-sm);
+  background: transparent;
+  color: var(--vela-subtle);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: default;
+  transition:
+    background-color 120ms var(--vela-ease-standard),
+    color 120ms var(--vela-ease-standard);
+}
+
+.actionBtn:hover {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}

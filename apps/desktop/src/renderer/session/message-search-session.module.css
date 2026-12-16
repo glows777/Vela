@@ -6,11 +6,33 @@
   min-width: 0;
   background: var(--vela-white);
 }
-.page header,
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  width: 100%;
+  max-width: var(--vela-chat-max);
+  margin: 0 auto;
+  padding: 12px 24px;
+}
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.badge {
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
+}
 .dock {
   padding: 12px 24px;
 }
 .page h1 {
+  margin: 0;
   font-size: var(--vela-text-lg);
 }
 .history {

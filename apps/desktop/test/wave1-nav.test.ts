@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import {
+  composerDraft,
+  discardComposerDraft,
+  drafts,
+  prunePersistedDrafts,
+  seedComposerDraft,
+  transferComposerDraft,
+} from '../src/renderer/components/composer-drafts.ts'
+import {
+  COMPOSER_DRAFTS_STORAGE_KEY,
+  LAST_VIEW_STORAGE_KEY,
+  loadCollapsedGroups,
+  loadLastView,
+  loadPersistedDrafts,
+  SIDEBAR_GROUPS_STORAGE_KEY,
+  saveCollapsedGroups,
+  saveLastView,
+  savePersistedDrafts,
+} from '../src/renderer/frame/ui-persistence.ts'
+import {
+  createViewHistory,
+  MAX_VIEW_HISTORY,
+  pushViewHistory,
+  replaceViewHistory,
+  stepViewHistory,
+  type View,
+} from '../src/renderer/frame/view-history.ts'
+import { findTextMatches } from '../src/renderer/session/session-find.tsx'
+
+const originalLocalStorage = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'localStorage',
+)
+
+let store: Map<string, string>
+
+function installMemoryStorage() {
+  store = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+      removeItem: (key: string) => {
+        store.delete(key)
+      },
+    },
+  })
+}
+
+beforeEach(() => {
+  installMemoryStorage()
+  drafts.clear()
+})
+
+afterEach(() => {
+  drafts.clear()
+  if (originalLocalStorage) {
+    Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
+  } else {
+    Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('view history deduplicates, truncates forward stack, skips invalid entries, and caps size', () => {
+  let history = createViewHistory({ view: { name: 'home' } })
+  history = pushViewHistory(history, { view: { name: 'home' } })
+  expect(history.entries).toHaveLength(1)
+
+  history = pushViewHistory(history, {
+    view: { name: 'quick' },
+    panelSessionId: 'q-1',
+  })
+  history = replaceViewHistory(history, {
+    view: { name: 'quick' },
+    panelSessionId: 'q-1',
+  })
+  history = pushViewHistory(history, {
+    view: { name: 'project', projectId: 'p-1' },
+  })
+  history = pushViewHistory(history, { view: { name: 'settings' } })
+  expect(history.index).toBe(3)
+
+  // Skip deleted project p-1 when stepping back from settings.
+  const back = stepViewHistory(history, -1, (entry) =>
+    entry.view.name === 'project' ? entry.view.projectId !== 'p-1' : true,
+  )
+  expect(back?.entry).toEqual({
+    view: { name: 'quick' },
+    panelSessionId: 'q-1',
+  })
+  history = back!.history
+
+  // Pushing a new destination truncates forward entries.
+  history = pushViewHistory(history, { view: { name: 'memory' } })
+  expect(history.entries.map((entry) => entry.view.name)).toEqual([
+    'home',
+    'quick',
+    'memory',
+  ])
+  expect(stepViewHistory(history, 1)).toBeUndefined()
+
+  // Enforce MAX_VIEW_HISTORY cap.
+  for (let i = 0; i < MAX_VIEW_HISTORY + 15; i++) {
+    history = pushViewHistory(history, {
+      view: { name: 'project', projectId: `p-${i}` },
+    })
+  }
+  expect(history.entries).toHaveLength(MAX_VIEW_HISTORY)
+  expect(history.index).toBe(MAX_VIEW_HISTORY - 1)
+})
+
+test('sidebar collapse persistence stores only collapsed entries and discards corrupt payloads', () => {
+  saveCollapsedGroups({ '/fixture/a': true, '/fixture/b': false })
+  expect(loadCollapsedGroups()).toEqual({ '/fixture/a': true })
+
+  saveCollapsedGroups({ '/fixture/a': false })
+  expect(store.has(SIDEBAR_GROUPS_STORAGE_KEY)).toBe(false)
+
+  store.set(SIDEBAR_GROUPS_STORAGE_KEY, '{not-json')
+  expect(loadCollapsedGroups()).toEqual({})
+  expect(store.has(SIDEBAR_GROUPS_STORAGE_KEY)).toBe(false)
+
+  store.set(SIDEBAR_GROUPS_STORAGE_KEY, '["array"]')
+  expect(loadCollapsedGroups()).toEqual({})
+  expect(store.has(SIDEBAR_GROUPS_STORAGE_KEY)).toBe(false)
+})
+
+test('last-view persistence validates payloads, ignores history view, and handles storage failures', () => {
+  saveLastView({ name: 'quick' }, 'q-42', '/fixture/data')
+  expect(loadLastView()).toEqual({
+    view: { name: 'quick' },
+    panelSessionId: 'q-42',
+    folder: '/fixture/data',
+  })
+
+  // History view leaves the saved last-view untouched.
+  saveLastView({
+    name: 'history',
+    target: { sessionId: 'q-99', messageId: 'm-1', projectId: null },
+  })
+  expect(loadLastView()?.panelSessionId).toBe('q-42')
+
+  // Returning Home clears the stored record.
+  saveLastView({ name: 'home' })
+  expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
+  expect(loadLastView()).toBeUndefined()
+
+  // Invalid shapes are discarded cleanly.
+  store.set(
+    LAST_VIEW_STORAGE_KEY,
+    JSON.stringify({ view: { name: 'project' } }),
+  )
+  expect(loadLastView()).toBeUndefined()
+  expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
+
+  store.set(LAST_VIEW_STORAGE_KEY, '{broken')
+  expect(loadLastView()).toBeUndefined()
+  expect(store.has(LAST_VIEW_STORAGE_KEY)).toBe(false)
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: () => {
+        throw new DOMException('Blocked', 'SecurityError')
+      },
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      },
+      removeItem: () => {
+        throw new DOMException('Blocked', 'SecurityError')
+      },
+    },
+  })
+  expect(() =>
+    saveLastView({ name: 'settings' } satisfies View, undefined, '/fixture'),
+  ).not.toThrow()
+  expect(loadLastView()).toBeUndefined()
+})
+
+test('draft persistence skips transient edit keys, caps size, transfers across targets, and prunes deleted records', () => {
+  const many = new Map<string, string>()
+  many.set('edit:s-1:abc', 'must not persist')
+  many.set('session:empty', '   ')
+  many.set('session:huge', 'x'.repeat(40_000))
+  for (let i = 0; i < 60; i++) {
+    many.set(`session:s-${i}`, `draft ${i}`)
+  }
+  savePersistedDrafts(many)
+  const loaded = loadPersistedDrafts()
+  expect(loaded.size).toBe(50)
+  expect(loaded.has('edit:s-1:abc')).toBe(false)
+  expect(loaded.has('session:empty')).toBe(false)
+  expect(loaded.has('session:huge')).toBe(false)
+  expect(loaded.has('session:s-0')).toBe(false)
+  expect(loaded.get('session:s-59')).toBe('draft 59')
+
+  // Round-trip transfer across Home targets preserves text without duplication.
+  const homeQuick = composerDraft('home:__quick__')
+  homeQuick.write('Switch target safely')
+  transferComposerDraft('home:__quick__', 'home:proj-1')
+  expect(drafts.get('home:proj-1')).toBe('Switch target safely')
+  expect(drafts.get('home:__quick__')).toBe('')
+  transferComposerDraft('home:proj-1', 'home:__quick__')
+  expect(drafts.get('home:__quick__')).toBe('Switch target safely')
+
+  // Prune removes deleted session/project drafts while keeping quick/workspace home drafts.
+  seedComposerDraft('session:alive', 'keep')
+  seedComposerDraft('session:gone', 'drop')
+  seedComposerDraft('project:gone-proj', 'drop')
+  seedComposerDraft('home:ws:/fixture/ws', 'keep ws')
+  prunePersistedDrafts(new Set(['alive']), new Set(['alive-proj']))
+  expect(drafts.has('session:alive')).toBe(true)
+  expect(drafts.has('session:gone')).toBe(false)
+  expect(drafts.has('project:gone-proj')).toBe(false)
+  expect(drafts.has('home:ws:/fixture/ws')).toBe(true)
+  expect(drafts.get('home:__quick__')).toBe('Switch target safely')
+
+  discardComposerDraft('home:__quick__')
+  discardComposerDraft('home:proj-1')
+  discardComposerDraft('session:alive')
+  discardComposerDraft('home:ws:/fixture/ws')
+  expect(store.has(COMPOSER_DRAFTS_STORAGE_KEY)).toBe(false)
+})
+
+test('findTextMatches returns case-insensitive non-overlapping offsets', () => {
+  expect(findTextMatches('Alpha beta ALPHA alpha', 'alpha')).toEqual([
+    0, 11, 17,
+  ])
+  expect(findTextMatches('aaaa', 'aa')).toEqual([0, 2])
+  expect(findTextMatches('hello', '')).toEqual([])
+})

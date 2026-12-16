@@ -5,6 +5,7 @@ import type { Session, WorkspacePreference } from '../../shared/bridge.ts'
 import { workerChoice } from '../../shared/engine.ts'
 import { Composer } from '../components/composer.tsx'
 import { ComposerControls } from '../components/composer-controls.tsx'
+import { transferComposerDraft } from '../components/composer-drafts.ts'
 import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
@@ -88,6 +89,7 @@ const PORTRAIT_CROP = { x: 0.24, y: 0.33, width: 0.52, height: 0.31 }
 
 const WORKSPACE_PREFIX = 'ws:'
 const CHOOSE_FOLDER_PICK = '__choose_folder__'
+const RECENT_INITIAL_LIMIT = 8
 
 /** Desktop workbench: display summary, attention & recent sessions above, composer dock below. */
 export function Home({
@@ -115,6 +117,10 @@ export function Home({
 }) {
   const needs = needsYou(snapshot)
   const recent = recentSessions(snapshot)
+  const [showAllRecent, setShowAllRecent] = useState(false)
+  const visibleRecent = showAllRecent
+    ? recent
+    : recent.slice(0, RECENT_INITIAL_LIMIT)
   const { workspaces } = useMemo(
     () =>
       groupStandaloneSessions(
@@ -170,6 +176,8 @@ export function Home({
     : pickedWorkspaceCwd
       ? `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`
       : QUICK_PICK
+  const activePickRef = useRef(activePick)
+  activePickRef.current = activePick
   const isLarkTarget = project?.channel === 'lark'
   const slashCommands = useMemo(
     () =>
@@ -227,7 +235,6 @@ export function Home({
                 Start a session
               </h2>
               <Composer
-                key={activePick}
                 label="Message Vela"
                 draftKey={`home:${activePick}`}
                 focusSignal={focusSignal}
@@ -255,6 +262,63 @@ export function Home({
                     onAttachFiles={pickFiles}
                     slashOpen={slashOpen}
                     onToggleSlash={toggleSlash}
+                    targetControl={
+                      <Select
+                        compact
+                        label="Project"
+                        value={activePick}
+                        options={[
+                          { value: QUICK_PICK, label: 'Quick chat' },
+                          ...snapshot.projects.map((item) => ({
+                            value: item.id,
+                            label: `${projectName(item)} · ${projectTag(item)}`,
+                          })),
+                          ...workspaces.map((ws) => ({
+                            value: `${WORKSPACE_PREFIX}${ws.cwd}`,
+                            label: `${ws.name} · Workspace`,
+                          })),
+                          ...(pickedWorkspaceCwd && !pickedWorkspace
+                            ? [
+                                {
+                                  value: `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`,
+                                  label: `${workspaceDisplayName(pickedWorkspaceCwd, snapshot.settings?.workspacePreferences)} · Workspace`,
+                                },
+                              ]
+                            : []),
+                          {
+                            value: CHOOSE_FOLDER_PICK,
+                            label: 'Choose folder…',
+                          },
+                        ]}
+                        triggerRef={picker}
+                        onChange={(next) => {
+                          if (next === CHOOSE_FOLDER_PICK) {
+                            void vela
+                              .chooseFolder()
+                              .then(async (folder) => {
+                                if (!folder) return
+                                const canonical = await pinWorkspace(folder)
+                                const nextKey = `${WORKSPACE_PREFIX}${canonical}`
+                                transferComposerDraft(
+                                  `home:${activePickRef.current}`,
+                                  `home:${nextKey}`,
+                                )
+                                focusPicker.current = nextKey
+                                setPicked(nextKey)
+                              })
+                              .catch((cause) => reportPageError('home', cause))
+                            return
+                          }
+                          if (next === activePick) return
+                          transferComposerDraft(
+                            `home:${activePickRef.current}`,
+                            `home:${next}`,
+                          )
+                          focusPicker.current = next
+                          setPicked(next)
+                        }}
+                      />
+                    }
                     engine={draft.value}
                     sessionId={
                       project?.channel === 'lark'
@@ -288,52 +352,7 @@ export function Home({
                     },
                   )
                 }}
-              >
-                <Select
-                  compact
-                  label="Project"
-                  value={activePick}
-                  options={[
-                    { value: QUICK_PICK, label: 'Quick chat' },
-                    ...snapshot.projects.map((item) => ({
-                      value: item.id,
-                      label: `${projectName(item)} · ${projectTag(item)}`,
-                    })),
-                    ...workspaces.map((ws) => ({
-                      value: `${WORKSPACE_PREFIX}${ws.cwd}`,
-                      label: `${ws.name} · Workspace`,
-                    })),
-                    ...(pickedWorkspaceCwd && !pickedWorkspace
-                      ? [
-                          {
-                            value: `${WORKSPACE_PREFIX}${pickedWorkspaceCwd}`,
-                            label: `${workspaceDisplayName(pickedWorkspaceCwd, snapshot.settings?.workspacePreferences)} · Workspace`,
-                          },
-                        ]
-                      : []),
-                    { value: CHOOSE_FOLDER_PICK, label: 'Choose folder…' },
-                  ]}
-                  triggerRef={picker}
-                  onChange={(next) => {
-                    if (next === CHOOSE_FOLDER_PICK) {
-                      void vela
-                        .chooseFolder()
-                        .then(async (folder) => {
-                          if (!folder) return
-                          const canonical = await pinWorkspace(folder)
-                          const nextKey = `${WORKSPACE_PREFIX}${canonical}`
-                          focusPicker.current = nextKey
-                          setPicked(nextKey)
-                        })
-                        .catch((cause) => reportPageError('home', cause))
-                      return
-                    }
-                    if (next === activePick) return
-                    focusPicker.current = next
-                    setPicked(next)
-                  }}
-                />
-              </Composer>
+              />
               {snapshot.error ? (
                 <PageError message={snapshot.error} className={styles.error} />
               ) : null}
@@ -427,14 +446,29 @@ export function Home({
           </section>
 
           <section className={styles.section} aria-labelledby="recent">
-            <h2 id="recent" className={styles.label}>
-              Recent sessions
-            </h2>
+            <div className={styles.sectionBar}>
+              <h2 id="recent" className={styles.label}>
+                Recent sessions
+              </h2>
+              {recent.length > RECENT_INITIAL_LIMIT ? (
+                <>
+                  <span className={styles.recentCount}>{recent.length}</span>
+                  <button
+                    type="button"
+                    className={styles.sectionToggle}
+                    aria-expanded={showAllRecent}
+                    onClick={() => setShowAllRecent((value) => !value)}
+                  >
+                    {showAllRecent ? 'Show less' : 'Show more'}
+                  </button>
+                </>
+              ) : null}
+            </div>
             {recent.length === 0 ? (
               <p className={styles.emptyLine}>No sessions yet.</p>
             ) : (
               <ul className={styles.group}>
-                {recent.map((session) => {
+                {visibleRecent.map((session) => {
                   const owner = projectOf(snapshot, session)
                   const when = formatShortTime(session.updatedAt)
                   return (

@@ -1,3 +1,4 @@
+import { ChevronDown } from 'lucide-react'
 import { type Ref, useEffect, useId, useRef, useState } from 'react'
 import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
@@ -111,10 +112,12 @@ export function ThinkingPicker({
         ref={triggerRef}
         aria-label="Thinking level"
         aria-description={shown ? levelName(shown) : 'Default'}
+        title={shown ? `Thinking: ${levelName(shown)}` : 'Thinking: Default'}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={id}
         popoverTarget={id}
+        data-default={shown ? undefined : 'true'}
         className={styles.thinkingTrigger}
         disabled={disabled || saving}
         onClick={(e) => {
@@ -157,20 +160,19 @@ export function ThinkingPicker({
           await save(rows[next], !start.wasOpen)
         }}
       >
-        {shown && (
-          <span aria-hidden="true" className={styles.meter}>
-            {meter.map((item, i, all) => (
-              <i
-                key={item}
-                style={{
-                  height: 3 + (8 * i) / Math.max(1, all.length - 1),
-                  opacity: shown !== 'off' && i <= index ? 1 : 0.22,
-                }}
-              />
-            ))}
-          </span>
-        )}
+        <span aria-hidden="true" className={styles.meter}>
+          {meter.map((item, i, all) => (
+            <i
+              key={item}
+              style={{
+                height: 3 + (8 * i) / Math.max(1, all.length - 1),
+                opacity: shown && shown !== 'off' && i <= index ? 1 : 0.28,
+              }}
+            />
+          ))}
+        </span>
         {shown ? levelName(shown) : 'Thinking'}
+        <ChevronDown size={12} aria-hidden="true" />
       </button>
       <dialog
         popover="auto"

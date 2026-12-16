@@ -21,6 +21,8 @@ import {
 import type { Panel } from '../panel.ts'
 import type { Snapshot } from '../store-state.ts'
 
+export const QUICK_CHATS_HISTORY_KEY = '__quick__'
+
 export type WorkspaceGroup = {
   cwd: string
   name: string
@@ -51,8 +53,13 @@ export function workspaceDisplayName(
 export function isQuickChatNavCurrent(
   current: string,
   activeWorkspaceCwd?: string,
+  activeSessionId?: string,
 ): boolean {
-  return current === 'quick' && !activeWorkspaceCwd?.trim()
+  return (
+    current === 'quick' &&
+    !activeWorkspaceCwd?.trim() &&
+    !activeSessionId?.trim()
+  )
 }
 
 export function resolveActiveStandaloneSession(params: {

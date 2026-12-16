@@ -1,13 +1,59 @@
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
 import { errorMessage } from '../errors.ts'
+import {
+  isPersistableDraftKey,
+  loadPersistedDrafts,
+  savePersistedDrafts,
+} from '../frame/ui-persistence.ts'
 import { type DraftFile, readyFile } from './draft-files.ts'
 
 /** Only settled files can be saved in the encrypted restart snapshot. */
-export const drafts = new Map<string, string>()
+export const drafts = loadPersistedDrafts()
 export const attachmentDrafts = new Map<string, ComposerAttachment[]>()
 const composers = new Map<string, ComposerDraft>()
 let nextOrder = 0
+let persistTimer: ReturnType<typeof setTimeout> | undefined
+let pendingFocusSessionId: string | undefined
+
+const PERSIST_DEBOUNCE_MS = 120
+
+function flushPersistedDrafts() {
+  if (persistTimer !== undefined) {
+    clearTimeout(persistTimer)
+    persistTimer = undefined
+  }
+  savePersistedDrafts(drafts)
+}
+
+function schedulePersist(key: string, immediate: boolean) {
+  if (!isPersistableDraftKey(key)) return
+  if (immediate || typeof window === 'undefined') {
+    flushPersistedDrafts()
+    return
+  }
+  if (persistTimer !== undefined) clearTimeout(persistTimer)
+  persistTimer = setTimeout(flushPersistedDrafts, PERSIST_DEBOUNCE_MS)
+}
+
+function setDraftText(key: string, text: string, immediate = false) {
+  drafts.delete(key)
+  drafts.set(key, text)
+  schedulePersist(key, immediate || !text.trim())
+}
+
+if (typeof window !== 'undefined') {
+  const flushIfPending = () => {
+    if (persistTimer !== undefined) flushPersistedDrafts()
+  }
+  window.addEventListener('pagehide', flushIfPending)
+  window.addEventListener('beforeunload', flushIfPending)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushIfPending()
+    })
+  }
+}
 
 type Submission = {
   order: number
@@ -64,7 +110,7 @@ class ComposerDraft {
   write(text: string) {
     if (this.disposed) return
     this.rejected = false
-    drafts.set(this.key, text)
+    setDraftText(this.key, text)
     this.publish()
   }
   private changed() {
@@ -149,11 +195,12 @@ class ComposerDraft {
         prefix && (current === prefix || current.startsWith(`${prefix}\n`))
           ? prefix.length
           : 0
-      drafts.set(
+      setDraftText(
         this.key,
         offset
           ? `${prefix}\n${body}${current.slice(offset)}`
           : restoreDraft(body, current),
+        true,
       )
     }
     if (this.pending)
@@ -174,13 +221,15 @@ class ComposerDraft {
   // Quick chat's empty composer disappears when its first session is created.
   // Keep the same object for in-flight reads, receipts and future input.
   rename(key: string) {
+    const previousKey = this.key
     const text = this.text
-    composers.delete(this.key)
-    drafts.delete(this.key)
-    attachmentDrafts.delete(this.key)
+    composers.delete(previousKey)
+    drafts.delete(previousKey)
+    attachmentDrafts.delete(previousKey)
     this.key = key
     composers.set(key, this)
-    drafts.set(key, text)
+    setDraftText(key, text, true)
+    schedulePersist(previousKey, true)
     this.changed()
   }
   get hasInput() {
@@ -223,7 +272,7 @@ class ComposerDraft {
     }
     this.waiting = batch
     this.files = []
-    if (clear) drafts.set(this.key, '')
+    if (clear) setDraftText(this.key, '', true)
     if (command) {
       void command().then(
         (handled) => {
@@ -319,4 +368,68 @@ export function discardComposerDraft(key: string) {
   attachmentDrafts.delete(key)
   composers.get(key)?.dispose()
   composers.delete(key)
+  schedulePersist(key, true)
+}
+
+/** Moves unsent text and attachments when switching Home targets, without touching in-flight sends. */
+export function transferComposerDraft(fromKey: string, toKey: string) {
+  if (fromKey === toKey) return
+  const from = composers.get(fromKey)
+  if (from) {
+    if (!from.text && from.files.length === 0) return
+    from.moveInputTo(toKey)
+    drafts.delete(fromKey)
+    from.files = []
+    attachmentDrafts.delete(fromKey)
+    from.write('')
+    schedulePersist(toKey, true)
+    return
+  }
+  const text = drafts.get(fromKey)
+  const files = attachmentDrafts.get(fromKey)
+  if (!text && !files?.length) return
+  const target = composerDraft(toKey)
+  if (text) target.write(target.text ? restoreDraft(target.text, text) : text)
+  if (files?.length) target.add(files.map(readyFile))
+  drafts.delete(fromKey)
+  attachmentDrafts.delete(fromKey)
+  schedulePersist(fromKey, true)
+  schedulePersist(toKey, true)
+}
+
+/** Drops stale persisted drafts for sessions or projects that no longer exist. */
+export function prunePersistedDrafts(
+  sessionIds: ReadonlySet<string>,
+  projectIds: ReadonlySet<string>,
+) {
+  let removed = false
+  for (const key of Array.from(drafts.keys())) {
+    if (composers.get(key)?.transient) continue
+    let stale = false
+    if (key.startsWith('session:')) {
+      stale = !sessionIds.has(key.slice('session:'.length))
+    } else if (key.startsWith('project:')) {
+      stale = !projectIds.has(key.slice('project:'.length))
+    } else if (
+      key.startsWith('home:') &&
+      key !== 'home:__quick__' &&
+      !key.startsWith('home:ws:')
+    ) {
+      stale = !projectIds.has(key.slice('home:'.length))
+    }
+    if (!stale) continue
+    drafts.delete(key)
+    removed = true
+  }
+  if (removed) flushPersistedDrafts()
+}
+
+export function requestSessionFocus(sessionId: string) {
+  pendingFocusSessionId = sessionId
+}
+
+export function takeSessionFocus(sessionId: string): boolean {
+  if (pendingFocusSessionId !== sessionId) return false
+  pendingFocusSessionId = undefined
+  return true
 }

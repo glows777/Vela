@@ -217,6 +217,10 @@
     background-color 120ms var(--vela-ease-standard);
 }
 
+.sectionHead[data-empty="true"] .add {
+  opacity: 0.78;
+}
+
 .sectionHead:hover .add,
 .add:focus-visible {
   opacity: 1;
@@ -486,7 +490,13 @@
 
 .workspaceGroup:not(:has(.treeRow[aria-current="page"]))
   .workspaceRow[data-current="true"]
-  :is(.workspaceOpen, .workspaceIcon, .chevronBtn, .workspaceCount) {
+  :is(
+    .workspaceOpen,
+    .workspaceIcon,
+    .chevronBtn,
+    .workspaceCount,
+    .workspaceAdd
+  ) {
   color: var(--vela-on-nav-selected);
 }
 
@@ -575,8 +585,9 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 1px 0 4px 0;
-  padding: 0;
+  margin: 1px 0 4px 12px;
+  padding: 0 0 0 8px;
+  border-left: 1px solid var(--vela-tree-guide);
   list-style: none;
 }
 
@@ -586,7 +597,7 @@
   gap: 7px;
   width: 100%;
   min-height: 28px;
-  padding: 0 8px 0 30px;
+  padding: 0 8px 0 10px;
   border: 0;
   border-radius: var(--vela-radius-control);
   background: transparent;
@@ -621,17 +632,19 @@
 }
 
 button.workspaceCount {
+  min-width: 26px;
   padding: 4px 5px;
   border: 0;
   border-radius: var(--vela-radius-sm);
   background: transparent;
+  text-align: right;
   cursor: default;
 }
 
 .moreBar {
   display: flex;
   align-items: center;
-  margin: 0 1px 4px 24px;
+  margin: 0 1px 4px 20px;
   scroll-margin-bottom: 5px;
 }
 
