@@ -579,38 +579,37 @@ export async function startDaemonServer(
     if (closing) return closing
     isClosing = true
     closing = (async () => {
-      try {
-        unsubEvents()
-        unsubDeltas()
-        unsubChannels()
-        await withShutdownDeadline(
-          (async () => {
-            await stopQuietly(() =>
-              closeIpcServer(server, clients, sessionOverrideOwners),
-            )
-            await Promise.all([
-              stopQuietly(() => larkHost?.stop()),
-              stopQuietly(() => webhooksHost?.stop()),
-            ])
-            await stopQuietly(() => runtime.dispose())
-          })(),
-          shutdownDeadlineMs,
-          () => {
-            logger.warn(
-              `[daemon] Failed-startup cleanup exceeded ${shutdownDeadlineMs}ms deadline while teardown continues`,
-            )
-            return undefined
-          },
-        )
-      } finally {
+      const teardown = (async () => {
         try {
-          finalizeOwnership()
-        } catch (cleanupError) {
-          logger.warn(
-            `[daemon] Failed releasing daemon ownership after startup failure: ${errorMessage(cleanupError)}`,
+          unsubEvents()
+          unsubDeltas()
+          unsubChannels()
+          await stopQuietly(() =>
+            closeIpcServer(server, clients, sessionOverrideOwners),
           )
+          await Promise.all([
+            stopQuietly(() => larkHost?.stop()),
+            stopQuietly(() => webhooksHost?.stop()),
+          ])
+          await stopQuietly(() => runtime.dispose())
+        } finally {
+          // Match close(): keep ownership until runtime.dispose() finishes so a surviving
+          // in-process caller cannot open a second RW DB; dead-PID locks reclaim after exit.
+          try {
+            finalizeOwnership()
+          } catch (cleanupError) {
+            logger.warn(
+              `[daemon] Failed releasing daemon ownership after startup failure: ${errorMessage(cleanupError)}`,
+            )
+          }
         }
-      }
+      })()
+      await withShutdownDeadline(teardown, shutdownDeadlineMs, () => {
+        logger.warn(
+          `[daemon] Failed-startup cleanup exceeded ${shutdownDeadlineMs}ms deadline while teardown continues`,
+        )
+        return undefined
+      })
     })()
     return closing
   }

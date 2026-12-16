@@ -91,6 +91,7 @@ export async function withShutdownDeadline(
       work,
       new Promise<void>((resolve, reject) => {
         timer = setTimeout(() => {
+          void work.catch(() => {})
           const error = onTimeout()
           if (error) reject(error)
           else resolve()

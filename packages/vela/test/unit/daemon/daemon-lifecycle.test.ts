@@ -24,6 +24,7 @@ import {
 } from '../../../src/daemon/paths.ts'
 import { encodeWireLine } from '../../../src/daemon/protocol.ts'
 import {
+  DaemonAlreadyRunningError,
   type DaemonServerHandle,
   startDaemonServer,
 } from '../../../src/daemon/server.ts'
@@ -570,7 +571,6 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
     },
   )
   cleanupTasks.push(() => {
-    larkGate.resolve()
     larkSyncSpy.mockRestore()
     larkStopSpy.mockRestore()
     webhookSyncSpy.mockRestore()
@@ -586,6 +586,7 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
   // Prevent unhandled rejection if an assertion throws before startPromise is awaited.
   startPromise.catch(() => {})
   cleanupTasks.push(() => {
+    larkGate.resolve()
     idleClient?.destroy()
     rpcSocket?.destroy()
     return startPromise.then(
@@ -607,6 +608,7 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
     order.push('runtime:dispose')
     disposeEntered.resolve()
     await origDispose()
+    await withTimeout(rpcClosed.promise, 1000, 'rpc client close at dispose')
     if (!sentAfterDispose && rpcSocket && !rpcSocket.destroyed) {
       sentAfterDispose = true
       rpcSocket.write(
@@ -708,6 +710,7 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
   expect(rpcSocket.destroyed).toBe(true)
   expect(logoutAborted).toBe(true)
   expect(sentDuringServerClose).toBe(true)
+  expect(sentAfterDispose).toBe(false)
   expect(modelsCalls).toEqual([])
   expect(disposeCalled).toBe(true)
   expect(db.open).toBe(false)
@@ -720,30 +723,37 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
   expect(existsSync(ownerPath)).toBe(false)
 })
 
-test('failed startup bounds hung host stop and still releases ownership with original error', async () => {
+test('failed startup bounds hung host stop, preserves single-writer ownership until dispose, and rethrows original error', async () => {
+  const { connect } = await import('node:net')
   const agentDir = makeShortTempDir('vd-fail-hang-')
   const paths = resolveDaemonPaths(agentDir)
   const ownerPath = join(agentDir, 'daemon.owner')
   const startupError = new Error('Simulated registration failure')
 
+  const larkEntered = deferred()
+  const larkGate = deferred()
   const larkStopEntered = deferred()
   const releaseHungStop = deferred()
   const disposeDone = deferred()
+  let capturedRuntime: LocalVelaRuntime | undefined
   let webhooksStopCalled = false
+  let client: ReturnType<typeof connect> | undefined
 
   const larkSyncSpy = spyOn(
     DaemonLarkHost.prototype,
     'sync',
   ).mockImplementation(async function (this: DaemonLarkHost) {
-    const runtime = (this as unknown as { runtime: LocalVelaRuntime }).runtime
-    const origDispose = runtime.dispose.bind(runtime)
-    runtime.dispose = async () => {
+    capturedRuntime = (this as unknown as { runtime: LocalVelaRuntime }).runtime
+    const origDispose = capturedRuntime.dispose.bind(capturedRuntime)
+    capturedRuntime.dispose = async () => {
       try {
         await origDispose()
       } finally {
         disposeDone.resolve()
       }
     }
+    larkEntered.resolve()
+    await larkGate.promise
   })
   const larkStopSpy = spyOn(
     DaemonLarkHost.prototype,
@@ -764,6 +774,12 @@ test('failed startup bounds hung host stop and still releases ownership with ori
   ).mockImplementation(async () => {
     webhooksStopCalled = true
   })
+  const restoreSpies = () => {
+    larkSyncSpy.mockRestore()
+    larkStopSpy.mockRestore()
+    webhookSyncSpy.mockRestore()
+    webhookStopSpy.mockRestore()
+  }
   const startPromise = startDaemonServer({
     agentDir,
     hostEnv: {},
@@ -772,18 +788,37 @@ test('failed startup bounds hung host stop and still releases ownership with ori
   })
   startPromise.catch(() => {})
   cleanupTasks.push(async () => {
-    larkSyncSpy.mockRestore()
-    larkStopSpy.mockRestore()
-    webhookSyncSpy.mockRestore()
-    webhookStopSpy.mockRestore()
+    restoreSpies()
+    larkGate.resolve()
     releaseHungStop.resolve()
-    await withTimeout(disposeDone.promise, 3000, 'deferred runtime dispose')
+    client?.destroy()
     await startPromise.then(
       (h) => h.close('test-cleanup').catch(() => {}),
       () => {},
     )
+    if (capturedRuntime) {
+      await withTimeout(disposeDone.promise, 3000, 'deferred runtime dispose')
+    }
   })
 
+  await withTimeout(larkEntered.promise, 3000, 'hung-stop lark sync entry')
+  const db = updateControls.get(capturedRuntime!)!.db
+  expect(db.open).toBe(true)
+
+  client = connect(paths.socketPath)
+  const clientClosed = deferred()
+  client.on('error', () => {})
+  client.once('close', () => clientClosed.resolve())
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      client!.once('connect', resolve)
+      client!.once('error', reject)
+    }),
+    2000,
+    'hung-stop client connect',
+  )
+
+  larkGate.resolve()
   let caught: unknown
   try {
     await withTimeout(startPromise, 2000, 'bounded failed startup rejection')
@@ -791,11 +826,53 @@ test('failed startup bounds hung host stop and still releases ownership with ori
     caught = error
   }
   await withTimeout(larkStopEntered.promise, 1000, 'lark stop entry')
+  await withTimeout(clientClosed.promise, 2000, 'hung-stop client close')
+
+  // (a) Original error rejects promptly at the deadline; sibling host stop ran.
   expect(caught).toBe(startupError)
   expect(webhooksStopCalled).toBe(true)
+  expect(client.destroyed).toBe(true)
+
+  // (b) Ownership stays held while runtime.dispose() is still blocked.
+  expect(db.open).toBe(true)
+  expect(existsSync(ownerPath)).toBe(true)
+  await expect(
+    startDaemonServer({
+      agentDir,
+      hostEnv: {},
+      enableLark: false,
+      enableWebhooks: false,
+      registerSignalHandlers: false,
+    }),
+  ).rejects.toBeInstanceOf(DaemonAlreadyRunningError)
+
+  // (c) Once the hung stop resolves, dispose + finalizeOwnership complete and a new start succeeds.
+  restoreSpies()
+  releaseHungStop.resolve()
+  await withTimeout(disposeDone.promise, 3000, 'deferred runtime dispose')
+  const deadline = Date.now() + 2000
+  while (
+    Date.now() < deadline &&
+    (existsSync(ownerPath) ||
+      existsSync(paths.pidPath) ||
+      existsSync(paths.socketPath))
+  ) {
+    await Bun.sleep(10)
+  }
+  expect(db.open).toBe(false)
   expect(existsSync(paths.socketPath)).toBe(false)
   expect(existsSync(paths.pidPath)).toBe(false)
   expect(existsSync(ownerPath)).toBe(false)
+
+  const replacement = await startDaemonServer({
+    agentDir,
+    hostEnv: {},
+    enableLark: false,
+    enableWebhooks: false,
+    registerSignalHandlers: false,
+  })
+  cleanupTasks.push(() => replacement.close('test-cleanup').catch(() => {}))
+  expect(existsSync(replacement.socketPath)).toBe(true)
 })
 
 test('close preserves update exemption from job reaping and shutdown deadline', async () => {
