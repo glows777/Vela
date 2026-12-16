@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { mapStreamDeltaEvent } from '../src/main/runtime-stream.ts'
+import { MessageView } from '../src/renderer/components/message.tsx'
 import {
   formatRollupLabel,
   groupCompletedParts,
@@ -288,12 +291,11 @@ describe('split native receipts & live commentary preservation', () => {
   test('preserves live commentary marker through mapStreamDeltaEvent and updateBlocks even without a final reply', () => {
     const mapped = mapStreamDeltaEvent(
       {
-        type: 'text_delta',
+        type: 'commentary_delta',
         sessionId: 's1',
         runId: 'r3',
         contentIndex: 0,
         delta: 'Inspecting logs…',
-        commentary: true,
         seq: 1,
       },
       'local',
@@ -319,5 +321,83 @@ describe('split native receipts & live commentary preservation', () => {
       },
     ])
     expect(splitCompletedBlocks(blocks).shouldRollup).toBe(false)
+  })
+
+  test('renders split native reply with terminal-receipt tool hidden when closed and present once when opened', () => {
+    const part1: Message = {
+      id: 'ext-1',
+      sessionId: 's1',
+      runId: 'r4',
+      role: 'assistant',
+      text: '',
+      createdAt: '2026-12-16T00:00:01.000Z',
+      nativePart: { runId: 'r4', final: false },
+      blocks: [
+        {
+          type: 'text',
+          text: 'Checking terminal state.',
+          index: 0,
+          commentary: true,
+        },
+      ],
+    }
+    const part2: Message = {
+      id: 'ext-2',
+      sessionId: 's1',
+      runId: 'r4',
+      role: 'assistant',
+      text: 'Final answer after terminal tool.',
+      createdAt: '2026-12-16T00:00:02.000Z',
+      nativePart: { runId: 'r4', final: true },
+      tools: [
+        {
+          id: 'term-tool-1',
+          name: 'commandExecution',
+          input: 'git status',
+          status: 'done',
+        },
+      ],
+      blocks: [
+        { type: 'tool', id: 'term-tool-1' },
+        { type: 'text', text: 'Final answer after terminal tool.', index: 1 },
+      ],
+    }
+    const [combined] = groupNativeReplies([part1, part2])
+    expect(combined).toBeDefined()
+
+    const actionsForPart = (id: string) =>
+      createElement('span', { 'data-action-for': id }, `act-${id}`)
+
+    const closedHtml = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: combined!,
+        actionsForPart,
+      }),
+    )
+    expect(closedHtml).toContain('data-turn-rollup="true"')
+    expect(closedHtml).toContain('Worked · 1 step')
+    expect(closedHtml).toContain('Final answer after terminal tool.')
+    expect(closedHtml).not.toContain('data-tool-name=')
+    expect(closedHtml).toContain('data-message-id="ext-2"')
+    expect(closedHtml).toContain('data-reading-id="ext-2"')
+    expect(closedHtml).toContain('data-action-for="ext-2"')
+
+    const openedHtml = renderToStaticMarkup(
+      createElement(MessageView, {
+        message: combined!,
+        actionsForPart,
+        partAnchor: { id: 'ext-1', ref: null },
+      }),
+    )
+    const toolMatches =
+      openedHtml.match(/data-tool-name="commandExecution"/g) ?? []
+    expect(toolMatches).toHaveLength(1)
+    expect(openedHtml).toContain('Checking terminal state.')
+    expect(openedHtml).toContain('Final answer after terminal tool.')
+    expect(openedHtml).toContain('data-message-id="ext-1"')
+    expect(openedHtml).toContain('data-reading-id="ext-1"')
+    expect(openedHtml).toContain('data-action-for="ext-1"')
+    expect(openedHtml).toContain('data-message-id="ext-2"')
+    expect(openedHtml).toContain('data-action-for="ext-2"')
   })
 })

@@ -253,7 +253,11 @@ export const MessageView = memo(function MessageView({
                 }
               >
                 <AssistantBody
-                  message={{ ...answerPart, blocks: segment.answerBlocks }}
+                  message={{
+                    ...answerPart,
+                    blocks: segment.answerBlocks,
+                    tools: undefined,
+                  }}
                   suppressRollup
                 />
                 {answerPart.id === message.id

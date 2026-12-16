@@ -270,12 +270,10 @@ export function externalTurn(
               commentary,
             )
             owner.onDelta({
-              type,
+              type:
+                type === 'text_delta' && commentary ? 'commentary_delta' : type,
               delta,
               contentIndex,
-              ...(type === 'text_delta' && commentary
-                ? { commentary: true as const }
-                : {}),
               sessionId: owner.sessionId,
               runId: owner.runId,
             })

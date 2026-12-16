@@ -863,11 +863,11 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
   }
   for (const fn of pmDeltas) {
     fn({
-      type: 'text_delta',
+      type: 'commentary_delta',
       sessionId: proj.hubSessionId!,
       runId: 'run_commentary',
+      contentIndex: 0,
       delta: 'Checking internally…',
-      commentary: true,
     })
   }
   for (const fn of pmEvents) {

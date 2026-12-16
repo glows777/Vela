@@ -580,7 +580,7 @@ export class LarkRuntimeProgressManager {
   }
 
   private onStreamDelta(delta: StreamDeltaEvent): void {
-    if (this.stopped || delta.type !== 'text_delta' || delta.commentary) return
+    if (this.stopped || delta.type !== 'text_delta') return
     const active = this.activeRuns.get(delta.sessionId)
     if (!active || active.runId !== delta.runId) return
     if (delta.delta) {

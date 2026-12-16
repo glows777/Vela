@@ -186,7 +186,13 @@ export type StreamDeltaFrame =
       runId: string
       contentIndex: number
       delta: string
-      commentary?: true
+    }
+  | {
+      type: 'commentary_delta'
+      sessionId: string
+      runId: string
+      contentIndex: number
+      delta: string
     }
   | {
       type: 'thinking_delta'
