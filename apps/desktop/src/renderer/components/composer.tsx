@@ -70,7 +70,7 @@ export function Composer({
     attachments: ComposerAttachment[] | undefined,
     isCurrent: () => boolean,
   ) => Promise<boolean>
-  /** When running or waiting and empty, turns the 44px primary action into a filled Stop square. */
+  /** When running, queued, or waiting, shows a Stop square (beside Send while a draft or attachment is present). */
   onStop?: () => void
   renderToolbar?: (ctx: ComposerToolbarContext) => ReactNode
   children?: ReactNode
@@ -81,15 +81,20 @@ export function Composer({
   const attachments = waiting ? [...waiting.files, ...files] : files
   const [dragOver, setDragOver] = useState(false)
   const [slashForcedOpen, setSlashForcedOpen] = useState(false)
+  const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(
+    null,
+  )
   const [slashIndex, setSlashIndex] = useState(0)
   const [commandBanner, setCommandBanner] = useState<{
     text: string
     isError?: boolean
   } | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
+  const composingRef = useRef(false)
 
   const write = (next: string) => {
     draft.write(next)
+    setDismissedSlashText(null)
     if (!next.startsWith('/')) setSlashForcedOpen(false)
   }
 
@@ -98,8 +103,11 @@ export function Composer({
   }, [focusSignal])
 
   const activeQuery = getActiveSlashQuery(text)
+  const slashDismissed =
+    dismissedSlashText !== null && dismissedSlashText === text
   const slashOpen = Boolean(
-    slashCommands?.length && (slashForcedOpen || activeQuery !== null),
+    slashCommands?.length &&
+      (slashForcedOpen || (activeQuery !== null && !slashDismissed)),
   )
   const filteredCommands = useMemo(() => {
     if (!slashOpen || !slashCommands?.length) return []
@@ -115,9 +123,11 @@ export function Composer({
 
   const runTextOrCommand = (rawBody = draft.text, clear = true) => {
     const body = rawBody.trim()
+    const skipSlash = slashDismissed && rawBody === text
     setSlashForcedOpen(false)
+    setDismissedSlashText(null)
     const command =
-      body.startsWith('/') && onSlashCommand
+      body.startsWith('/') && onSlashCommand && !skipSlash
         ? async () => {
             try {
               const res = await onSlashCommand(body)
@@ -139,6 +149,7 @@ export function Composer({
 
   const selectSlashItem = (item: SlashCommandItem) => {
     setSlashForcedOpen(false)
+    setDismissedSlashText(null)
     if (item.submitAsPrompt || item.takesArgs || !onSlashCommand) {
       write(`/${item.name} `)
       requestAnimationFrame(() => field.current?.focus())
@@ -199,11 +210,14 @@ export function Composer({
 
   const toggleSlash = () => {
     if (!slashCommands?.length) return
-    setSlashForcedOpen((open) => {
-      const next = !open
-      requestAnimationFrame(() => field.current?.focus())
-      return next
-    })
+    if (slashOpen) {
+      setSlashForcedOpen(false)
+      if (activeQuery !== null) setDismissedSlashText(text)
+    } else {
+      setDismissedSlashText(null)
+      setSlashForcedOpen(true)
+    }
+    requestAnimationFrame(() => field.current?.focus())
   }
 
   const canSend = text.trim() !== '' || attachments.length > 0
@@ -320,9 +334,21 @@ export function Composer({
           rows={2}
           value={text}
           onPaste={handlePaste}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={() => {
+            composingRef.current = false
+          }}
           onChange={(event) => write(event.target.value)}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return
+            if (
+              composingRef.current ||
+              event.nativeEvent.isComposing ||
+              event.key === 'Process'
+            ) {
+              return
+            }
             if (slashOpen && filteredCommands.length > 0) {
               if (event.key === 'ArrowDown') {
                 event.preventDefault()
@@ -352,8 +378,10 @@ export function Composer({
               }
               if (event.key === 'Escape') {
                 event.preventDefault()
+                event.stopPropagation()
                 setSlashForcedOpen(false)
                 if (text === '/') write('')
+                else if (activeQuery !== null) setDismissedSlashText(text)
                 return
               }
               if (event.key === 'Enter' && !event.shiftKey) {
@@ -367,7 +395,9 @@ export function Composer({
               }
             } else if (slashForcedOpen && event.key === 'Escape') {
               event.preventDefault()
+              event.stopPropagation()
               setSlashForcedOpen(false)
+              if (activeQuery !== null) setDismissedSlashText(text)
               return
             }
             if (event.key === 'Enter' && !event.shiftKey) {
@@ -394,33 +424,42 @@ export function Composer({
               {draft.creating ? 'Creating session…' : 'Resending…'}
             </span>
           )}
-          {!canSend && onStop ? (
-            <button
-              type="button"
-              className={styles.send}
-              data-composer-stop="true"
-              aria-label="Stop"
-              onClick={onStop}
-            >
-              <Square size={11} fill="currentColor" aria-hidden="true" />
-            </button>
-          ) : (
-            <button
-              type="submit"
-              className={styles.send}
-              aria-label="Send"
-              disabled={
-                !canSend ||
-                draft.sendingEdit ||
-                draft.creating ||
-                !!waiting ||
-                (files.some((file) => file.error) &&
-                  !text.trim().startsWith('/'))
-              }
-            >
-              <ArrowUp size={16} strokeWidth={2.5} aria-hidden="true" />
-            </button>
-          )}
+          <div className={styles.actions}>
+            {onStop ? (
+              <button
+                key="stop"
+                type="button"
+                className={
+                  canSend
+                    ? `${styles.send} ${styles.stopSecondary}`
+                    : styles.send
+                }
+                data-composer-stop="true"
+                aria-label="Stop"
+                onClick={onStop}
+              >
+                <Square size={11} fill="currentColor" aria-hidden="true" />
+              </button>
+            ) : null}
+            {canSend || !onStop ? (
+              <button
+                key="send"
+                type="submit"
+                className={styles.send}
+                aria-label="Send"
+                disabled={
+                  !canSend ||
+                  draft.sendingEdit ||
+                  draft.creating ||
+                  !!waiting ||
+                  (files.some((file) => file.error) &&
+                    !text.trim().startsWith('/'))
+                }
+              >
+                <ArrowUp size={16} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
         </div>
       </form>
       {hint ? <p className={styles.hint}>{hint}</p> : null}

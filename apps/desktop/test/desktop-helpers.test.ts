@@ -5,11 +5,14 @@ import { join } from 'node:path'
 import { isDisconnectError } from '../src/main/disconnect-error.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import {
+  formatApprovalAge,
   formatClock,
   formatShortTime,
   isKeyError,
+  isSessionRunning,
   needsYou,
   shortHomePath,
+  stoppableRunId,
 } from '../src/renderer/format.ts'
 import {
   clearLarkCursors,
@@ -682,4 +685,26 @@ test('applyChannelEventState reloads every visible local session after channel_s
     { place: 'project:proj-1', sessionId: 'hub' },
     { place: 'project:proj-1', sessionId: 'thread' },
   ])
+})
+
+test('formatApprovalAge renders clock, Yesterday, and relative days for stale requests (#912)', () => {
+  const now = new Date(2026, 11, 12, 15, 0, 0).getTime()
+  const today = new Date(2026, 11, 12, 11, 34, 0).toISOString()
+  const yesterday = new Date(2026, 11, 11, 9, 0, 0).toISOString()
+  const fiveDaysAgo = new Date(2026, 11, 7, 10, 0, 0).toISOString()
+  expect(formatApprovalAge(today, now)).toBe(formatClock(today))
+  expect(formatApprovalAge(yesterday, now)).toBe('Yesterday')
+  expect(formatApprovalAge(fiveDaysAgo, now)).toBe('Dec 7 · 5d ago')
+  expect(formatApprovalAge('not-a-date', now)).toBe('')
+})
+
+test('isSessionRunning and stoppableRunId cover running, queued, and waiting runs (#912)', () => {
+  expect(isSessionRunning({ state: 'running' })).toBe(true)
+  expect(isSessionRunning({ state: 'queued' })).toBe(true)
+  expect(isSessionRunning({ state: 'waiting' })).toBe(false)
+  expect(stoppableRunId({ state: 'running', runId: 'r1' })).toBe('r1')
+  expect(stoppableRunId({ state: 'queued', runId: 'rq' })).toBe('rq')
+  expect(stoppableRunId({ state: 'queued' })).toBeUndefined()
+  expect(stoppableRunId({ state: 'waiting', waitingRunId: 'rw' })).toBe('rw')
+  expect(stoppableRunId({ state: 'done', runId: 'stale' })).toBeUndefined()
 })

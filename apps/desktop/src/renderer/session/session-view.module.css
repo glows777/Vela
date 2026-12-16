@@ -287,6 +287,16 @@
   line-height: 1.25;
 }
 
+.errorMessage {
+  margin: 0;
+  color: var(--vela-ink);
+  font-size: var(--vela-text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .errorText {
   margin: 0;
   color: var(--vela-muted);
@@ -306,11 +316,18 @@
   font-family: var(--vela-family-mono);
   font-size: var(--vela-text-xs);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .errorActions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--vela-space-2);
   padding-top: 2px;
+}
+
+.errorDismiss {
+  margin-left: auto;
 }

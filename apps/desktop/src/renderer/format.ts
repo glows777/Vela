@@ -23,6 +23,18 @@ export function displayState(session: Session) {
     : session.state
 }
 
+export const isSessionRunning = (session?: Pick<Session, 'state'>): boolean =>
+  session?.state === 'running' || session?.state === 'queued'
+
+export function stoppableRunId(
+  session?: Pick<Session, 'state' | 'runId' | 'waitingRunId'>,
+): string | undefined {
+  if (!session) return undefined
+  if (isSessionRunning(session)) return session.runId
+  if (session.state === 'waiting') return session.waitingRunId
+  return undefined
+}
+
 export const providerOf = (ref?: string) =>
   ref?.includes('/') ? ref.slice(0, ref.indexOf('/')) : ''
 
@@ -89,6 +101,33 @@ export function formatShortTime(iso: string, now = Date.now()): string {
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
+  }).format(ts)
+}
+
+export function formatApprovalAge(iso: string, now = Date.now()): string {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return ''
+  const d = new Date(ts)
+  const ref = new Date(now)
+  const startOf = (date: Date) =>
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+  const dayDiff = Math.round((startOf(ref) - startOf(d)) / 86_400_000)
+  if (dayDiff === 0) return formatClock(iso)
+  if (dayDiff === 1) return 'Yesterday'
+  if (dayDiff > 1) return `${formatShortTime(iso, now)} · ${dayDiff}d ago`
+  return formatShortTime(iso, now)
+}
+
+export function formatFullTime(iso: string): string | undefined {
+  const ts = Date.parse(iso)
+  if (!Number.isFinite(ts)) return undefined
+  return new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
   }).format(ts)
 }
 

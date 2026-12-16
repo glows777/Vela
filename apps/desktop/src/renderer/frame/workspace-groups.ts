@@ -4,8 +4,10 @@ import type {
   Session,
   WorkspacePreference,
 } from '../../shared/bridge.ts'
+import { hasComposerDraft } from '../components/composer-drafts.ts'
 import {
   fileName,
+  isSessionRunning,
   projectSessions,
   sessionProjectId,
   visibleSession,
@@ -44,6 +46,118 @@ export function isQuickChatNavCurrent(
   activeWorkspaceCwd?: string,
 ): boolean {
   return current === 'quick' && !activeWorkspaceCwd?.trim()
+}
+
+export function resolveActiveStandaloneSession(params: {
+  workspaceCwd?: string
+  workspaces: readonly WorkspaceGroup[]
+  quickChats: readonly Session[]
+  panelSessionId?: string
+}): Session | undefined {
+  const { workspaceCwd, workspaces, quickChats, panelSessionId } = params
+  const normalized = workspaceCwd
+    ? normalizeWorkspacePath(workspaceCwd)
+    : undefined
+  const list = normalized
+    ? (workspaces.find((ws) => normalizeWorkspacePath(ws.cwd) === normalized)
+        ?.sessions ?? [])
+    : quickChats
+  if (panelSessionId) return list.find((s) => s.sessionId === panelSessionId)
+  const draftKey = normalized ? `quick:ws:${normalized}` : 'quick:empty'
+  return hasComposerDraft(draftKey) ? undefined : list[0]
+}
+
+/** Scopes the HeaderBar `Waiting for you` badge to the project or the active standalone session. */
+export function isHeaderWaiting(
+  allNeeds: readonly Session[],
+  viewName: string,
+  project?: Project,
+  activeStandalone?: Session,
+): boolean {
+  if (project) {
+    return allNeeds.some(
+      (s) =>
+        sessionProjectId(s) === project.id && s.channel === project.channel,
+    )
+  }
+  return (
+    viewName === 'quick' &&
+    Boolean(activeStandalone) &&
+    allNeeds.some((s) => s.sessionId === activeStandalone?.sessionId)
+  )
+}
+
+/** Picks the active running/queued session with a stoppable runId for ⌘./Ctrl+. */
+export function resolveActiveStopSession(params: {
+  snapshot: Snapshot
+  viewName: string
+  project?: Project
+  activeStandalone?: Session
+  panelOpen: boolean
+  panelSessionId?: string
+  fullViewSessionId?: string
+  inspectorOpen: boolean
+}): Session | undefined {
+  const {
+    snapshot,
+    viewName,
+    project,
+    activeStandalone,
+    panelOpen,
+    panelSessionId,
+    fullViewSessionId,
+    inspectorOpen,
+  } = params
+  const stoppable = (session?: Session) =>
+    session && isSessionRunning(session) && session.runId ? session : undefined
+  if (viewName === 'quick') return stoppable(activeStandalone)
+  if (!project) return undefined
+  if (fullViewSessionId && panelSessionId === fullViewSessionId) {
+    return stoppable(snapshot.sessions[fullViewSessionId])
+  }
+  const candidate =
+    panelOpen && !inspectorOpen && panelSessionId
+      ? snapshot.sessions[panelSessionId]
+      : undefined
+  const drawerSession =
+    candidate &&
+    candidate.channel === project.channel &&
+    sessionProjectId(candidate) === project.id
+      ? candidate
+      : undefined
+  const hubSession =
+    project.channel === 'local'
+      ? projectSessions(snapshot, project).find(
+          (s) => s.sessionId === project.hubSessionId || s.isHub,
+        )
+      : snapshot.sessions[project.sessionId]
+  const runningDrawer = stoppable(drawerSession)
+  const runningHub = stoppable(hubSession)
+  if (runningDrawer && runningHub && typeof document !== 'undefined') {
+    const inDrawer = Boolean(
+      document.activeElement?.closest?.('aside[aria-label="Threads"]'),
+    )
+    return inDrawer ? runningDrawer : runningHub
+  }
+  return runningDrawer ?? runningHub
+}
+
+export function standaloneWorkspaceFor(
+  session: Session,
+  homeDir: string | undefined,
+  pinnedWorkspaces: readonly string[],
+): { workspaceCwd?: string; preserveNoWorkspace: boolean } {
+  const rawCwd = (session.workspaceCwd ?? session.location?.cwd)?.trim()
+  if (!rawCwd) return { preserveNoWorkspace: true }
+  const norm = normalizeWorkspacePath(rawCwd)
+  const normHome = homeDir ? normalizeWorkspacePath(homeDir) : ''
+  const pinned = pinnedWorkspaces.some(
+    (item) => normalizeWorkspacePath(item) === norm,
+  )
+  if (!pinned && normHome && norm === normHome) {
+    return { preserveNoWorkspace: true }
+  }
+  return { workspaceCwd: rawCwd, preserveNoWorkspace: false }
 }
 
 /** Resolves the session inspected in Quick Chat or a Local Project (Full View thread or Main hub). */

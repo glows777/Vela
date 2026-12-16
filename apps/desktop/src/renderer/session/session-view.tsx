@@ -23,7 +23,12 @@ import { MessageView } from '../components/message.tsx'
 import { PageError } from '../components/page-error.tsx'
 import { buildDesktopSlashCommands } from '../components/slash-commands.ts'
 import { executeDesktopSlashCommand } from '../components/use-slash-executor.ts'
-import { larkTopicComposer, visibleMessages } from '../format.ts'
+import {
+  isSessionRunning,
+  larkTopicComposer,
+  stoppableRunId,
+  visibleMessages,
+} from '../format.ts'
 import { RenameSessionDialog } from '../frame/rename-session-dialog.tsx'
 import { inspectDesktopSession, resolveDesktopApproval } from '../owner-api.ts'
 import type { Snapshot } from '../store.ts'
@@ -56,6 +61,8 @@ import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
 import styles from './session-view.module.css'
 import { visibleStream } from './stream-state.ts'
 import type { SessionBranches } from './use-session-branches.ts'
+
+const dismissedFailures = new Map<string, string>()
 
 const noBranches: SessionBranches = {
   blocked: true,
@@ -140,6 +147,7 @@ export function SessionView({
   )
   const [confirmDelete, setConfirmDelete] = useState<HTMLButtonElement>()
   const [retryingRunId, setRetryingRunId] = useState<string | undefined>()
+  const [, bumpDismissed] = useState(0)
   const [inspection, setInspection] = useState<
     SessionInspectionSummary | undefined
   >()
@@ -221,12 +229,8 @@ export function SessionView({
     [inspection, lark],
   )
 
-  const running = session.state === 'running'
-  const stopRunId = running
-    ? session.runId
-    : session.state === 'waiting'
-      ? session.waitingRunId
-      : undefined
+  const running = isSessionRunning(session)
+  const stopRunId = stoppableRunId(session)
   const stage = running
     ? currentStage(snapshot.progress[session.sessionId])
     : undefined
@@ -242,12 +246,23 @@ export function SessionView({
       ? { ...session.lastFailure, ...liveFailure }
       : (session.lastFailure ?? liveFailure)
   const retryRunKey = activeFailure?.runId ?? 'live'
+  const failureDismissKey = activeFailure
+    ? (activeFailure.runId ?? `live:${activeFailure.message}`)
+    : undefined
+  const dismissedFailureKey = dismissedFailures.get(session.sessionId)
+  const visibleFailure =
+    activeFailure && failureDismissKey !== dismissedFailureKey
+      ? activeFailure
+      : undefined
   const retrying = retryingRunId === retryRunKey
   useEffect(() => {
     if (!activeFailure || running) {
       setRetryingRunId(undefined)
+      if (running && dismissedFailures.delete(session.sessionId)) {
+        bumpDismissed((n) => n + 1)
+      }
     }
-  }, [activeFailure, running])
+  }, [activeFailure, running, session.sessionId])
   const { messages: history, hidden } = snapshot
   const { sessionId, task } = session
   const failedReply = activeFailure?.replyId
@@ -319,7 +334,7 @@ export function SessionView({
     state: session.state,
     hasActivity: session.hasActivity,
     hasMessages: messages.length > 0,
-    hasActiveFailure: Boolean(activeFailure),
+    hasActiveFailure: Boolean(visibleFailure),
     hasStream: Boolean(stream),
     hasAfterMessages: Boolean(afterMessages),
     hasEmptyState: Boolean(emptyState),
@@ -365,7 +380,7 @@ export function SessionView({
         hideTopbar={hideTopbar}
         backLabel={backLabel}
         showStatusChip={showStatusChip}
-        activeFailure={Boolean(activeFailure)}
+        activeFailure={Boolean(visibleFailure)}
         stage={stage}
         stopRunId={stopRunId}
         threadChrome={threadChrome}
@@ -396,7 +411,7 @@ export function SessionView({
         centered
       >
         {messages.length === 0 &&
-        !activeFailure &&
+        !visibleFailure &&
         !stream &&
         !afterMessages ? (
           emptyState ? (
@@ -432,13 +447,21 @@ export function SessionView({
             onResolve={resolveDesktopApproval}
           />
         ) : null}
-        {activeFailure ? (
+        {visibleFailure ? (
           <SessionErrorCard
-            message={activeFailure.message}
-            hint={activeFailure.errorHint}
-            errorKind={activeFailure.errorKind}
+            message={visibleFailure.message}
+            hint={visibleFailure.errorHint}
+            errorKind={visibleFailure.errorKind}
             retrying={retrying}
             onUpdateKey={onUpdateKey}
+            onDismiss={
+              failureDismissKey
+                ? () => {
+                    dismissedFailures.set(session.sessionId, failureDismissKey)
+                    bumpDismissed((n) => n + 1)
+                  }
+                : undefined
+            }
             onRetry={
               !running && !lark && retryText
                 ? () => {

@@ -1,0 +1,804 @@
+import { expect } from 'bun:test'
+import type { Page } from 'playwright'
+import type {
+  DesktopBridge,
+  Event,
+  Project,
+  ResolveApprovalInput,
+  Session,
+  SettingsState,
+} from '../src/shared/bridge.ts'
+
+export type UxDeadendScenario =
+  | 'stop-draft-and-queued'
+  | 'slash-esc-and-ime'
+  | 'lark-thread-menu'
+  | 'error-card-copy-dismiss'
+  | 'approval-age-cancel-refresh'
+  | 'quick-waiting-and-unpin-error'
+  | 'escape-and-ime-guardrails'
+
+type Recorder = {
+  stops: Array<{ channel: string; sessionId?: string; runId: string }>
+  submits: string[]
+  copied: string[]
+  openedLark: string[]
+  resolved: ResolveApprovalInput[]
+  updatedProjects: Array<{ id: string; name?: string }>
+  sessionReads: number
+  emit: (event: Event) => void
+  setSessions: (next: Session[]) => void
+  setNextMenuChoice: (choice: string | null) => void
+  setResolveResult: (value: boolean) => void
+  setFailSavePreferences: (message: string | null) => void
+}
+
+declare global {
+  interface Window {
+    __uxDeadend?: Recorder
+  }
+}
+
+const FIVE_DAYS_MS = 5 * 86_400_000
+
+async function waitUntil(
+  page: Page,
+  predicate: () => boolean,
+  label: string,
+  timeout = 2_000,
+) {
+  try {
+    await page.waitForFunction(predicate, undefined, { timeout })
+  } catch {
+    throw new Error(`Timed out waiting for: ${label}`)
+  }
+}
+
+async function installFixture(
+  page: Page,
+  initialSettings: SettingsState,
+  config: {
+    projects?: Project[]
+    sessions: Session[]
+    pinnedWorkspaces?: string[]
+    channels?: Array<{ name: string; description: string }>
+    nextMenuChoice?: string | null
+    resolveResult?: boolean
+    failSavePreferences?: string | null
+  },
+) {
+  return page.addInitScript(
+    ({ initialSettings, config }) => {
+      const settings: SettingsState = {
+        ...initialSettings,
+        pinnedWorkspaces: config.pinnedWorkspaces ?? [],
+      }
+      let currentSessions: Session[] = [...config.sessions]
+      let nextMenuChoice = config.nextMenuChoice ?? null
+      let resolveResult = config.resolveResult ?? true
+      let failSavePreferences = config.failSavePreferences ?? null
+      const listeners = new Set<(event: Event) => void>()
+
+      const recorder: Recorder = {
+        stops: [],
+        submits: [],
+        copied: [],
+        openedLark: [],
+        resolved: [],
+        updatedProjects: [],
+        sessionReads: 0,
+        emit: (event) => {
+          for (const listener of listeners) listener(event)
+        },
+        setSessions: (next) => {
+          currentSessions = [...next]
+        },
+        setNextMenuChoice: (choice) => {
+          nextMenuChoice = choice
+        },
+        setResolveResult: (value) => {
+          resolveResult = value
+        },
+        setFailSavePreferences: (message) => {
+          failSavePreferences = message
+        },
+      }
+      window.__uxDeadend = recorder
+
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => ({ ...settings }),
+        savePreferences: async (patch) => {
+          if (failSavePreferences) throw new Error(failSavePreferences)
+          Object.assign(settings, patch)
+          return { ...settings }
+        },
+        channels: async () =>
+          config.channels ?? [{ name: 'local', description: 'Local' }],
+        connection: async () => ({ connected: true }),
+        projects: async () => config.projects ?? [],
+        sessions: async (channel, projectId) => {
+          recorder.sessionReads += 1
+          return currentSessions.filter((item) => {
+            if (item.channel !== channel) return false
+            if (!projectId) return true
+            if (projectId === 'quick') return item.projectId === null
+            return item.projectId === projectId || item.chatId === projectId
+          })
+        },
+        messages: async () => ({ messages: [] }),
+        branchInfo: async () => ({
+          native: false,
+          busy: false,
+          leafId: null,
+          canClone: false,
+          entries: [],
+        }),
+        previewWorktree: async () => ({
+          id: 'wt-1',
+          branch: 'feat/alert',
+          baseRef: 'main',
+          head: 'abc1234',
+          linkedPrUrl: null,
+          status: 'active',
+          mergeState: 'unknown',
+          changedPaths: [],
+          atRiskLocalFiles: [],
+        }),
+        inspectSession: async (sessionId) => ({
+          sessionId,
+          cwd: '/fixture',
+          modelLabel: 'test-provider/original',
+          thinkingLevel: 'medium',
+          availableThinkingLevels: ['off', 'low', 'medium', 'high'],
+          usage: { tokens: 0, contextWindow: 1000, percent: 0, costTotal: 0 },
+          activeTools: [],
+          skills: [],
+          promptTemplates: [],
+          commands: [],
+          extensions: [],
+          hooks: { pre: [], post: [] },
+          runningJobs: [],
+          trusted: true,
+        }),
+        runSessionCommand: async () => ({ handled: false, notices: [] }),
+        listDrivers: async () => [{ id: 'vela', available: true }],
+        driverModels: async () => ({
+          models: [{ id: 'test-provider/original', name: 'Original' }],
+          thinkingLevels: ['off', 'low', 'medium', 'high'],
+        }),
+        listApprovals: async () =>
+          currentSessions
+            .map((item) => item.pendingApproval)
+            .filter((item): item is NonNullable<typeof item> => Boolean(item)),
+        resolveApproval: async (input) => {
+          recorder.resolved.push(input)
+          return resolveResult
+        },
+        stop: async (channel, target, runId) => {
+          recorder.stops.push({ channel, sessionId: target.sessionId, runId })
+          return true
+        },
+        submit: async (_channel, message) => {
+          recorder.submits.push(message.text)
+          return { outcome: 'posted', sessionId: 's-sub' }
+        },
+        copyMessageCode: async (text) => {
+          recorder.copied.push(text)
+        },
+        showContextMenu: async () => nextMenuChoice,
+        openLarkChat: async (chatId) => {
+          recorder.openedLark.push(chatId)
+        },
+        updateProject: async (projectId, patch) => {
+          recorder.updatedProjects.push({ id: projectId, name: patch.name })
+          const base = (config.projects ?? []).find((p) => p.id === projectId)
+          return {
+            ...(base ?? {
+              id: projectId,
+              channel: 'local' as const,
+              cwd: '/fixture/proj',
+              name: 'Alpha',
+            }),
+            ...(patch.name ? { name: patch.name } : {}),
+          }
+        },
+        getProjectInstructions: async () => ({
+          path: '/fixture/proj/AGENTS.md',
+          content: '',
+          exists: false,
+          trusted: true,
+          environment: 'local',
+        }),
+        getProjectUsage: async () => ({
+          runs: 0,
+          records: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostUsd: 0,
+          unknownCostRecords: 0,
+        }),
+        listEnvironments: async () => [],
+        onEvent: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      }
+      window.vela = { ...window.vela, ...bridge }
+    },
+    { initialSettings, config },
+  )
+}
+
+function makeSession(
+  sessionId: string,
+  overrides: Partial<Session> = {},
+): Session {
+  return {
+    channel: 'local',
+    sessionId,
+    chatId: null,
+    chatKind: 'quick',
+    projectId: null,
+    task: sessionId,
+    state: 'done',
+    requester: { id: 'owner', name: 'You' },
+    updatedAt: '2026-12-16T03:00:00.000Z',
+    ...overrides,
+  }
+}
+
+export async function verifyUxDeadends(
+  page: Page,
+  initialSettings: SettingsState,
+  openRenderer: () => Promise<void>,
+  scenario: UxDeadendScenario,
+) {
+  const sidebar = page.getByLabel('Sidebar')
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+
+  if (scenario === 'stop-draft-and-queued') {
+    const running = makeSession('qc-run', {
+      task: 'Running chat',
+      state: 'running',
+      runId: 'run-1',
+    })
+    const queued = makeSession('qc-queued', {
+      task: 'Queued chat',
+      state: 'queued',
+      runId: 'run-q',
+      updatedAt: '2026-12-16T02:00:00.000Z',
+    })
+    const script = await installFixture(page, initialSettings, {
+      sessions: [running, queued],
+    })
+    try {
+      await openRenderer()
+      await sidebar.getByRole('button', { name: 'Running chat' }).click()
+      const composer = page.getByLabel('Message Vela')
+      const stopBtn = page.locator('[data-composer-stop="true"]')
+      const sendBtn = page.getByRole('button', { name: 'Send', exact: true })
+      await stopBtn.waitFor()
+      await composer.fill('Draft steer while running')
+      await sendBtn.waitFor()
+      expect(await stopBtn.count()).toBe(1)
+      expect(await stopBtn.isVisible()).toBe(true)
+      await stopBtn.click()
+      await waitUntil(
+        page,
+        () => (window.__uxDeadend?.stops.length ?? 0) === 1,
+        'stop call while typing draft',
+      )
+
+      await sidebar.getByRole('button', { name: 'Queued chat' }).click()
+      await stopBtn.waitFor()
+      await composer.fill('Wait for queue')
+      await composer.dispatchEvent('keydown', {
+        key: '.',
+        metaKey: process.platform === 'darwin',
+        ctrlKey: process.platform !== 'darwin',
+        isComposing: true,
+        bubbles: true,
+      })
+      await page.keyboard.press(`${mod}+k`)
+      await page.getByRole('dialog').waitFor()
+      await page.keyboard.press(`${mod}+.`)
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({ state: 'hidden' })
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.stops.length ?? 0),
+      ).toBe(1)
+
+      await composer.focus()
+      await page.keyboard.press(`${mod}+.`)
+      await waitUntil(
+        page,
+        () => window.__uxDeadend?.stops.at(-1)?.runId === 'run-q',
+        'shortcut stop call on queued run',
+      )
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'slash-esc-and-ime') {
+    const script = await installFixture(page, initialSettings, {
+      sessions: [makeSession('qc-slash', { task: 'Slash chat' })],
+    })
+    try {
+      await openRenderer()
+      await sidebar.getByRole('button', { name: 'Slash chat' }).click()
+      const composer = page.getByLabel('Message Vela')
+      const menu = page.getByRole('listbox', { name: 'Slash commands' })
+
+      await composer.fill('/mod')
+      await menu.waitFor()
+      await composer.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      expect(await composer.inputValue()).toBe('/mod')
+
+      await composer.press('Enter')
+      await waitUntil(
+        page,
+        () => window.__uxDeadend?.submits.at(-1) === '/mod',
+        'submit /mod after dismissing slash menu',
+      )
+      expect(await page.evaluate(() => window.__uxDeadend?.submits)).toEqual([
+        '/mod',
+      ])
+
+      await composer.fill('/mod')
+      await menu.waitFor()
+      await composer.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      await page
+        .getByRole('button', { name: 'Slash commands', exact: true })
+        .click()
+      await menu.waitFor()
+
+      await composer.fill('/')
+      await menu.waitFor()
+      await composer.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+      expect(await composer.inputValue()).toBe('')
+
+      await composer.fill('hello ime')
+      await composer.dispatchEvent('keydown', {
+        key: 'Enter',
+        isComposing: true,
+        bubbles: true,
+      })
+      await composer.dispatchEvent('keydown', {
+        key: 'Process',
+        bubbles: true,
+      })
+      expect(await composer.inputValue()).toBe('hello ime')
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.submits.length ?? 0),
+      ).toBe(1)
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'lark-thread-menu') {
+    const larkProject: Project = {
+      id: 'oc_group_1',
+      channel: 'lark',
+      name: 'Team Lark',
+      sessionId: 'lark-root',
+    }
+    const topic = makeSession('lark-topic-1', {
+      channel: 'lark',
+      chatId: 'oc_group_1',
+      chatKind: 'group',
+      projectId: 'oc_group_1',
+      topic: { rootId: 'msg-root', threadId: 'omt_1' },
+      worktreeId: 'wt-1',
+      task: 'Investigate alert',
+    })
+    const script = await installFixture(page, initialSettings, {
+      channels: [
+        { name: 'local', description: 'Local' },
+        { name: 'lark', description: 'Lark' },
+      ],
+      projects: [larkProject],
+      sessions: [topic],
+      nextMenuChoice: 'lark',
+    })
+    try {
+      await openRenderer()
+      await sidebar.getByRole('button', { name: 'Team Lark Lark' }).click()
+      const drawer = page.getByRole('complementary', { name: 'Threads' })
+      await drawer
+        .getByRole('button', { name: 'Investigate alert', exact: true })
+        .click()
+      await drawer.getByRole('button', { name: 'Thread actions' }).click()
+      await waitUntil(
+        page,
+        () => (window.__uxDeadend?.openedLark.length ?? 0) === 1,
+        'openLarkChat from thread actions menu',
+      )
+      expect(await page.evaluate(() => window.__uxDeadend?.openedLark)).toEqual(
+        ['oc_group_1'],
+      )
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'error-card-copy-dismiss') {
+    const failed = makeSession('qc-err', {
+      task: 'Broken chat',
+      state: 'stopped',
+      lastFailure: {
+        runId: 'run-err-1',
+        message: 'Upstream timeout after 30s',
+        errorKind: 'unknown',
+        errorHint:
+          'Check the error above and retry; if it persists, report it.',
+        retryText: 'retry me',
+      },
+    })
+    const other = makeSession('qc-other', {
+      task: 'Other chat',
+      updatedAt: '2026-12-16T01:00:00.000Z',
+    })
+    const script = await installFixture(page, initialSettings, {
+      sessions: [failed, other],
+    })
+    try {
+      await openRenderer()
+      await sidebar.getByRole('button', { name: 'Broken chat' }).click()
+      const alert = page.getByRole('alert')
+      await alert
+        .getByText('Vela stopped on an error.', { exact: true })
+        .waitFor()
+      await alert.getByText('Upstream timeout after 30s').waitFor()
+      expect(await alert.locator('details').count()).toBe(0)
+      expect(await alert.textContent()).not.toContain('Check the error above')
+
+      await alert.getByRole('button', { name: 'Copy', exact: true }).click()
+      await alert.getByRole('button', { name: 'Copied', exact: true }).waitFor()
+      expect(await page.evaluate(() => window.__uxDeadend?.copied)).toEqual([
+        'Upstream timeout after 30s',
+      ])
+
+      await alert.getByRole('button', { name: 'Dismiss', exact: true }).click()
+      await alert.waitFor({ state: 'detached' })
+
+      await sidebar.getByRole('button', { name: 'Other chat' }).click()
+      await sidebar.getByRole('button', { name: 'Broken chat' }).click()
+      await page.getByLabel('Message Vela').waitFor()
+      expect(await alert.count()).toBe(0)
+
+      const longMessage = [
+        'Line 1: outer failure',
+        'Line 2: provider rejected request',
+        'Line 3: at send (/app/client.ts:12)',
+        'Line 4: at run (/app/worker.ts:88)',
+        'Line 5: stack tail',
+      ].join('\n')
+      await page.evaluate(
+        ({ msg, base }) => {
+          window.__uxDeadend?.emit({
+            type: 'local',
+            value: {
+              version: 1,
+              id: 'ev-err-2',
+              time: '2026-12-16T03:05:00.000Z',
+              sessionId: 'qc-err',
+              runId: 'run-err-2',
+              type: 'session',
+              data: {
+                ...base,
+                state: 'stopped',
+                updatedAt: '2026-12-16T03:05:00.000Z',
+                lastFailure: {
+                  runId: 'run-err-2',
+                  message: msg,
+                  errorKind: 'provider',
+                },
+              },
+            },
+          })
+        },
+        { msg: longMessage, base: failed },
+      )
+      await alert.waitFor()
+      expect(await alert.locator('details').count()).toBe(1)
+      await alert.getByRole('button', { name: 'Copy', exact: true }).click()
+      await alert.getByRole('button', { name: 'Copied', exact: true }).waitFor()
+      expect(await page.evaluate(() => window.__uxDeadend?.copied.at(-1))).toBe(
+        longMessage,
+      )
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'approval-age-cancel-refresh') {
+    const staleCreatedAt = new Date(Date.now() - FIVE_DAYS_MS).toISOString()
+    const toolSession = makeSession('qc-tool', {
+      task: 'Deploy task',
+      state: 'waiting',
+      waitingRunId: 'run-tool',
+      pendingApproval: {
+        id: 'apr-tool',
+        sessionId: 'qc-tool',
+        runId: 'run-tool',
+        toolName: 'bash',
+        kind: 'tool_approval',
+        summary: 'Run deploy script',
+        input: { command: './deploy.sh' },
+        createdAt: staleCreatedAt,
+      },
+    })
+    const questionSession = makeSession('qc-q', {
+      task: 'Question task',
+      state: 'waiting',
+      waitingRunId: 'run-question',
+      updatedAt: '2026-12-16T02:00:00.000Z',
+      pendingApproval: {
+        id: 'apr-q',
+        sessionId: 'qc-q',
+        runId: 'run-question',
+        toolName: 'wait_for_input',
+        kind: 'question',
+        summary: 'Pick a target',
+        question: 'Which environment?',
+        createdAt: staleCreatedAt,
+      },
+    })
+    const toolCancelSession = makeSession('qc-tool-cancel', {
+      task: 'Cancel deploy',
+      state: 'waiting',
+      waitingRunId: 'run-tool-cancel',
+      updatedAt: '2026-12-16T01:00:00.000Z',
+      pendingApproval: {
+        id: 'apr-tool-cancel',
+        sessionId: 'qc-tool-cancel',
+        runId: 'run-tool-cancel',
+        toolName: 'bash',
+        kind: 'tool_approval',
+        summary: 'Run cleanup script',
+        createdAt: staleCreatedAt,
+      },
+    })
+    const script = await installFixture(page, initialSettings, {
+      sessions: [toolSession, questionSession, toolCancelSession],
+    })
+    try {
+      await openRenderer()
+      const needsSection = page.getByRole('region', { name: 'Needs you' })
+      await needsSection
+        .getByText(/5d ago/)
+        .first()
+        .waitFor()
+
+      await sidebar.getByRole('button', { name: 'Question task' }).click()
+      const qCard = page.getByRole('region', { name: 'Question from Vela' })
+      await qCard.getByText(/5d ago/).waitFor()
+      await qCard.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await waitUntil(
+        page,
+        () => window.__uxDeadend?.resolved.at(-1)?.approvalId === 'apr-q',
+        'cancel question approval',
+      )
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.resolved.at(-1)),
+      ).toEqual({ approvalId: 'apr-q', decision: 'cancelled' })
+
+      await sidebar.getByRole('button', { name: 'Cancel deploy' }).click()
+      const cancelCard = page.getByRole('region', {
+        name: 'Tool approval request',
+      })
+      await cancelCard
+        .getByRole('button', { name: 'Cancel', exact: true })
+        .click()
+      await waitUntil(
+        page,
+        () =>
+          window.__uxDeadend?.resolved.at(-1)?.approvalId === 'apr-tool-cancel',
+        'cancel tool approval',
+      )
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.resolved.at(-1)),
+      ).toEqual({ approvalId: 'apr-tool-cancel', decision: 'cancelled' })
+
+      await sidebar.getByRole('button', { name: 'Deploy task' }).click()
+      const tCard = page.getByRole('region', { name: 'Tool approval request' })
+      await tCard.getByText(/5d ago/).waitFor()
+      const note = tCard.getByLabel('Optional note')
+      await note.fill('Looks good')
+      await note.press('Enter')
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.resolved.length ?? 0),
+      ).toBe(2)
+
+      await page.evaluate(
+        (doneSession) => {
+          window.__uxDeadend?.setResolveResult(false)
+          window.__uxDeadend?.setSessions([doneSession])
+        },
+        makeSession('qc-tool', { task: 'Deploy task', state: 'done' }),
+      )
+      const readsBefore = await page.evaluate(
+        () => window.__uxDeadend?.sessionReads ?? 0,
+      )
+      await note.press(`${mod}+Enter`)
+      await waitUntil(
+        page,
+        () => window.__uxDeadend?.resolved.at(-1)?.approvalId === 'apr-tool',
+        'Cmd/Ctrl+Enter approve tool approval',
+      )
+      expect(
+        await page.evaluate(() => window.__uxDeadend?.resolved.at(-1)),
+      ).toEqual({
+        approvalId: 'apr-tool',
+        decision: 'approved',
+        reason: 'Looks good',
+      })
+      await page.waitForFunction(
+        (before) => (window.__uxDeadend?.sessionReads ?? 0) > before,
+        readsBefore,
+        { timeout: 2_000 },
+      )
+      await tCard.waitFor({ state: 'detached' })
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'quick-waiting-and-unpin-error') {
+    const project: Project = {
+      id: 'proj-alpha',
+      channel: 'local',
+      name: 'Alpha',
+      cwd: '/fixture/alpha',
+      hubSessionId: 'hub-alpha',
+    }
+    const hub = makeSession('hub-alpha', {
+      chatId: 'proj-alpha',
+      chatKind: 'direct',
+      projectId: 'proj-alpha',
+      isHub: true,
+      task: 'Main',
+    })
+    const qcWaiting = makeSession('qc-wait', {
+      task: 'Waiting quick',
+      state: 'waiting',
+      waitingReason: 'Need input',
+    })
+    const qcIdle = makeSession('qc-idle', {
+      task: 'Idle quick',
+      state: 'done',
+      updatedAt: '2026-12-16T01:00:00.000Z',
+    })
+    const script = await installFixture(page, initialSettings, {
+      projects: [project],
+      pinnedWorkspaces: ['/fixture/ws'],
+      sessions: [hub, qcWaiting, qcIdle],
+      nextMenuChoice: 'unpin',
+      failSavePreferences: 'Disk full while saving',
+    })
+    try {
+      await openRenderer()
+      await sidebar
+        .getByRole('button', { name: 'ws', exact: true })
+        .click({ button: 'right' })
+      await page
+        .getByRole('alert')
+        .getByText('Disk full while saving')
+        .waitFor()
+
+      await sidebar.getByRole('button', { name: 'Alpha Local' }).click()
+      await sidebar
+        .getByRole('button', { name: 'ws', exact: true })
+        .click({ button: 'right' })
+      await page
+        .getByRole('alert')
+        .getByText('Disk full while saving')
+        .waitFor()
+
+      await sidebar.getByRole('button', { name: 'Waiting quick' }).click()
+      const banner = page.getByRole('banner')
+      await banner.getByText('Waiting for you', { exact: true }).waitFor()
+
+      await sidebar.getByRole('button', { name: 'Idle quick' }).click()
+      await page.getByLabel('Message Vela').waitFor()
+      expect(
+        await banner.getByText('Waiting for you', { exact: true }).count(),
+      ).toBe(0)
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  const project: Project = {
+    id: 'proj-esc',
+    channel: 'local',
+    name: 'EscProj',
+    cwd: '/fixture/esc',
+    hubSessionId: 'hub-esc',
+  }
+  const hub = makeSession('hub-esc', {
+    chatId: 'proj-esc',
+    chatKind: 'direct',
+    projectId: 'proj-esc',
+    isHub: true,
+    task: 'Main',
+  })
+  const thread = makeSession('thread-esc', {
+    chatId: 'proj-esc',
+    chatKind: 'direct',
+    projectId: 'proj-esc',
+    task: 'Worker thread',
+  })
+  const script = await installFixture(page, initialSettings, {
+    projects: [project],
+    sessions: [hub, thread],
+    nextMenuChoice: 'rename',
+  })
+  try {
+    await openRenderer()
+    await sidebar.getByRole('button', { name: 'EscProj Local' }).click()
+    const drawer = page.getByRole('complementary', { name: 'Threads' })
+    await drawer.getByRole('button', { name: /Worker thread/ }).click()
+    const drawerComposer = drawer.getByLabel('Message Vela')
+    await drawerComposer.click()
+    await drawerComposer.press('Escape')
+    expect(
+      await drawer.getByRole('button', { name: 'Back to threads' }).isVisible(),
+    ).toBe(true)
+
+    await drawer.getByRole('button', { name: 'Thread actions' }).click()
+    const renameInput = drawer.getByLabel('Session name')
+    await renameInput.waitFor()
+    await renameInput.dispatchEvent('keydown', {
+      key: 'Escape',
+      isComposing: true,
+      bubbles: true,
+    })
+    expect(await renameInput.isVisible()).toBe(true)
+    await renameInput.press('Escape')
+    await renameInput.waitFor({ state: 'detached' })
+    expect(
+      await drawer.getByRole('button', { name: 'Back to threads' }).isVisible(),
+    ).toBe(true)
+
+    await page.getByRole('button', { name: 'Project Settings' }).click()
+    const nameInput = page.getByLabel('Name', { exact: true })
+    await nameInput.fill('Renamed')
+    await nameInput.dispatchEvent('keydown', {
+      key: 'Enter',
+      isComposing: true,
+      bubbles: true,
+    })
+    expect(
+      await page.evaluate(
+        () => window.__uxDeadend?.updatedProjects.length ?? 0,
+      ),
+    ).toBe(0)
+    await page.getByRole('button', { name: 'Close dialog' }).click()
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+
+    // Outside inputs, Escape still pops back to the thread list and then closes the drawer.
+    await drawer.getByRole('button', { name: 'Back to threads' }).focus()
+    await page.keyboard.press('Escape')
+    await drawer
+      .getByRole('heading', { name: 'Threads', exact: true })
+      .waitFor()
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'detached' })
+  } finally {
+    await script.dispose()
+  }
+}

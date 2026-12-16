@@ -102,7 +102,12 @@ export function SessionTopbar({
         value={draftName}
         onChange={(event) => onDraftNameChange(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') onCancelRename()
+          if (event.nativeEvent.isComposing || event.key === 'Process') return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onCancelRename()
+          }
         }}
       />
       <Button type="submit" size="sm" variant="secondary">
@@ -132,7 +137,8 @@ export function SessionTopbar({
       items.push({ id: 'delete', label: 'Delete session' })
     }
     const choice = await vela.showContextMenu(items)
-    if (choice === 'rename') onStartRename()
+    if (choice === 'lark') onOpenLarkChat()
+    else if (choice === 'rename') onStartRename()
     else if (choice === 'archive')
       threadChrome.onToggleArchive?.(!session.archived)
     else if (choice === 'changes') navigation?.openChanges(session.sessionId)

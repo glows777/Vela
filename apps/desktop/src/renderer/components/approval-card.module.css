@@ -28,6 +28,18 @@
   font-weight: 600;
 }
 
+.headerMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vela-space-2);
+}
+
+.time {
+  color: var(--vela-subtle);
+  font-size: var(--vela-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .toolChip {
   display: inline-flex;
   align-items: center;

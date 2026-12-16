@@ -26,6 +26,9 @@ export type View =
   | { name: 'project'; projectId: string }
   | { name: 'history'; target: MessageTarget }
 
+export const errorViewFor = (view: View): string =>
+  view.name === 'project' ? `project:${view.projectId}` : view.name
+
 const historyKey = 'vela.search.message'
 function initialView(): View {
   const saved = sessionStorage.getItem(historyKey)
@@ -67,9 +70,7 @@ export function useAppNavigation(
         if (next.name === 'history')
           sessionStorage.setItem(historyKey, JSON.stringify(next.target))
         else sessionStorage.removeItem(historyKey)
-        setErrorView(
-          next.name === 'project' ? `project:${next.projectId}` : next.name,
-        )
+        setErrorView(errorViewFor(next))
         setInspectorOpen(false)
         destination.current = next
         setView(next)

@@ -3,6 +3,7 @@ import type {
   PendingApproval,
   ResolveApprovalInput,
 } from '../../shared/bridge.ts'
+import { formatApprovalAge, formatFullTime } from '../format.ts'
 import { Button } from '../ui/button.tsx'
 import styles from './approval-card.module.css'
 import { approvalDrafts } from './approval-drafts.ts'
@@ -40,11 +41,15 @@ export function ApprovalCard({
     else approvalDrafts.delete(approval.id)
   }
   const [submittingAction, setSubmittingAction] = useState<
-    'approved' | 'denied' | null
+    ResolveApprovalInput['decision'] | null
   >(null)
   const [error, setError] = useState('')
 
+  const isMac =
+    typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
   const isQuestion = approval.kind === 'question'
+  const createdLabel = formatApprovalAge(approval.createdAt)
+  const createdTitle = formatFullTime(approval.createdAt)
   const rawTitle =
     approval.question || approval.summary || 'Vela needs your input'
   const title =
@@ -63,7 +68,7 @@ export function ApprovalCard({
 
   const submitResolution = async (input: ResolveApprovalInput) => {
     if (busy) return
-    setSubmittingAction(input.decision === 'denied' ? 'denied' : 'approved')
+    setSubmittingAction(input.decision)
     setError('')
     try {
       const resolved = await onResolve(input)
@@ -91,8 +96,21 @@ export function ApprovalCard({
             ? 'Waiting on you · Question'
             : 'Waiting on you · Tool approval'}
         </p>
-        {!isQuestion ? (
-          <span className={styles.toolChip}>{approval.toolName}</span>
+        {createdLabel || !isQuestion ? (
+          <div className={styles.headerMeta}>
+            {createdLabel ? (
+              <time
+                className={styles.time}
+                dateTime={approval.createdAt}
+                title={createdTitle}
+              >
+                {createdLabel}
+              </time>
+            ) : null}
+            {!isQuestion ? (
+              <span className={styles.toolChip}>{approval.toolName}</span>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -134,11 +152,28 @@ export function ApprovalCard({
           ) : null}
 
           {approval.replyMode === 'choice' ? (
-            approval.options?.length ? null : (
-              <p role="alert">
-                No permission options available. Stop this run and try again.
-              </p>
-            )
+            <>
+              {approval.options?.length ? null : (
+                <p role="alert">
+                  No permission options available. Stop this run and try again.
+                </p>
+              )}
+              <div className={styles.actions}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    void submitResolution({
+                      approvalId: approval.id,
+                      decision: 'cancelled',
+                    })
+                  }
+                >
+                  {submittingAction === 'cancelled' ? 'Cancelling…' : 'Cancel'}
+                </Button>
+              </div>
+            </>
           ) : (
             <form
               className={styles.formRow}
@@ -173,20 +208,24 @@ export function ApprovalCard({
               >
                 {submittingAction === 'approved' ? 'Sending…' : 'Send reply'}
               </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() =>
+                  void submitResolution({
+                    approvalId: approval.id,
+                    decision: 'cancelled',
+                  })
+                }
+              >
+                {submittingAction === 'cancelled' ? 'Cancelling…' : 'Cancel'}
+              </Button>
             </form>
           )}
         </>
       ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            void submitResolution({
-              approvalId: approval.id,
-              decision: 'approved',
-              ...(draft.trim() ? { reason: draft.trim() } : {}),
-            })
-          }}
-        >
+        <form onSubmit={(event) => event.preventDefault()}>
           {payloadPreview ? (
             <pre className={styles.payload}>{payloadPreview}</pre>
           ) : null}
@@ -194,13 +233,45 @@ export function ApprovalCard({
             type="text"
             className={styles.textInput}
             aria-label="Optional note"
-            placeholder="Optional note for Vela… (Enter to approve)"
+            placeholder={`Optional note for Vela… (${isMac ? '⌘' : 'Ctrl+'}Enter to approve)`}
             value={draft}
             disabled={busy}
             onChange={(event) => updateDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.nativeEvent.isComposing ||
+                event.key === 'Process' ||
+                event.key !== 'Enter'
+              ) {
+                return
+              }
+              event.preventDefault()
+              if (
+                (event.metaKey || event.ctrlKey) &&
+                !event.altKey &&
+                !event.shiftKey
+              ) {
+                void submitResolution({
+                  approvalId: approval.id,
+                  decision: 'approved',
+                  ...(draft.trim() ? { reason: draft.trim() } : {}),
+                })
+              }
+            }}
           />
           <div className={styles.actions}>
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={busy}
+              onClick={() =>
+                void submitResolution({
+                  approvalId: approval.id,
+                  decision: 'approved',
+                  ...(draft.trim() ? { reason: draft.trim() } : {}),
+                })
+              }
+            >
               {submittingAction === 'approved' ? 'Approving…' : 'Approve'}
             </Button>
             <Button
@@ -216,6 +287,19 @@ export function ApprovalCard({
               }
             >
               {submittingAction === 'denied' ? 'Denying…' : 'Deny'}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={() =>
+                void submitResolution({
+                  approvalId: approval.id,
+                  decision: 'cancelled',
+                })
+              }
+            >
+              {submittingAction === 'cancelled' ? 'Cancelling…' : 'Cancel'}
             </Button>
           </div>
         </form>
