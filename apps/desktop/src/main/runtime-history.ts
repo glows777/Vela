@@ -204,6 +204,44 @@ function nativeTools(details: unknown, tools: MessageToolCall[]) {
   }
 }
 
+function nativeBlocks(details: unknown): ReplyBlock[] | undefined {
+  if (!details || typeof details !== 'object') return
+  const raw = (details as { blocks?: unknown }).blocks
+  if (!Array.isArray(raw)) return
+  const blocks: ReplyBlock[] = []
+  for (const part of raw) {
+    if (!part || typeof part !== 'object') continue
+    const rec = part as Record<string, unknown>
+    const index = typeof rec.index === 'number' ? rec.index : undefined
+    if (
+      (rec.type === 'text' || rec.type === 'thinking') &&
+      typeof rec.text === 'string'
+    ) {
+      blocks.push({
+        type: rec.type,
+        text: rec.text,
+        ...(index !== undefined ? { index } : {}),
+        ...(rec.commentary === true ? { commentary: true } : {}),
+      })
+    } else if (rec.type === 'tool' && typeof rec.id === 'string') {
+      blocks.push({
+        type: 'tool',
+        id: rec.id,
+        ...(index !== undefined ? { index } : {}),
+      })
+    }
+  }
+  return blocks.length > 0 ? blocks : undefined
+}
+
+function nativeDurationMs(details: unknown): number | undefined {
+  if (!details || typeof details !== 'object') return
+  const value = (details as { durationMs?: unknown }).durationMs
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined
+}
+
 function assistantBlocks(content: unknown): ReplyBlock[] | undefined {
   if (!Array.isArray(content)) return
   const blocks: ReplyBlock[] = []
@@ -243,9 +281,13 @@ export function toDesktopMessage(
     msg.role === 'assistant' ? nativePartOf(msg.details, msg.runId) : undefined
   if (nativePart) nativeTools(msg.details, tools)
   const blocks =
-    msg.role === 'assistant' && !nativePart
-      ? assistantBlocks(msg.content)
+    msg.role === 'assistant'
+      ? nativePart
+        ? nativeBlocks(msg.details)
+        : assistantBlocks(msg.content)
       : undefined
+  const durationMs =
+    msg.role === 'assistant' ? nativeDurationMs(msg.details) : undefined
   if (
     !nativePart &&
     !text &&
@@ -278,6 +320,7 @@ export function toDesktopMessage(
     ...(blocks ? { blocks } : {}),
     ...(thinking ? { thinking } : {}),
     ...(tools.length > 0 ? { tools } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
     ...(msg.delivery?.messageId
       ? {
           sourceMessageId: msg.delivery.messageId,

@@ -17,6 +17,12 @@ import styles from './message.module.css'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
+import { RunningToolRow, ToolGroupRow, TurnRollup } from './tool-group.tsx'
+import {
+  groupCompletedParts,
+  resolveMessageBlocks,
+  splitCompletedBlocks,
+} from './tool-summary.ts'
 import { UserImages } from './user-images.tsx'
 
 function CodeBlock({
@@ -180,19 +186,87 @@ export const MessageView = memo(function MessageView({
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
       {message.parts ? (
-        message.parts.map((part) => (
-          <div
-            key={part.id}
-            data-message-id={part.id}
-            data-reading-id={part.id}
-            data-run={part.runId}
-            className={styles.assistant}
-            ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
-          >
-            <AssistantBody message={part} />
-            {part.id === message.id ? actions : actionsForPart?.(part.id)}
-          </div>
-        ))
+        groupCompletedParts(message.parts).map((segment) => {
+          if (segment.kind === 'plain') {
+            const { part } = segment
+            return (
+              <div
+                key={part.id}
+                data-message-id={part.id}
+                data-reading-id={part.id}
+                data-run={part.runId}
+                className={styles.assistant}
+                ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
+              >
+                <AssistantBody message={part} suppressRollup />
+                {part.id === message.id ? actions : actionsForPart?.(part.id)}
+              </div>
+            )
+          }
+          const { answerPart, processParts } = segment
+          const anchorInRollup = processParts.some(
+            (p) => partAnchor?.id === p.id,
+          )
+          return (
+            <div key={answerPart.id} className={styles.assistant}>
+              <TurnRollup
+                durationMs={segment.durationMs}
+                toolCount={segment.toolCount}
+                failedCount={segment.failedCount}
+                hasCommentary={segment.hasCommentary}
+                defaultOpen={anchorInRollup}
+              >
+                {processParts.map((part) => (
+                  <div
+                    key={part.id}
+                    data-message-id={part.id}
+                    data-reading-id={part.id}
+                    data-run={part.runId}
+                    className={styles.assistant}
+                    ref={
+                      partAnchor?.id === part.id ? partAnchor.ref : undefined
+                    }
+                  >
+                    <AssistantBody message={part} suppressRollup />
+                    {part.id === message.id
+                      ? actions
+                      : actionsForPart?.(part.id)}
+                  </div>
+                ))}
+                {segment.answerProcessBlocks.length > 0 ? (
+                  <AssistantBody
+                    message={{
+                      ...answerPart,
+                      blocks: segment.answerProcessBlocks,
+                    }}
+                    suppressRollup
+                  />
+                ) : null}
+              </TurnRollup>
+              <div
+                data-message-id={answerPart.id}
+                data-reading-id={answerPart.id}
+                data-run={answerPart.runId}
+                className={styles.assistant}
+                ref={
+                  partAnchor?.id === answerPart.id ? partAnchor.ref : undefined
+                }
+              >
+                <AssistantBody
+                  message={{
+                    ...answerPart,
+                    blocks: segment.answerBlocks,
+                    tools: undefined,
+                  }}
+                  suppressRollup
+                />
+                {answerPart.id === message.id
+                  ? actions
+                  : actionsForPart?.(answerPart.id)}
+              </div>
+            </div>
+          )
+        })
       ) : (
         <>
           <AssistantBody message={message} />
@@ -272,65 +346,155 @@ const ReplyText = memo(function ReplyText({
 export const AssistantBody = memo(function AssistantBody({
   message,
   active = false,
+  live = false,
+  suppressRollup = false,
 }: {
   message: Pick<
     Message,
-    'sessionId' | 'text' | 'thinking' | 'tools' | 'blocks'
+    'sessionId' | 'text' | 'thinking' | 'tools' | 'blocks' | 'durationMs'
   > & { id?: string }
   active?: boolean
+  live?: boolean
+  suppressRollup?: boolean
 }) {
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
-  const blocks: ReplyBlock[] = message.blocks?.length ? [...message.blocks] : []
-  if (!blocks.length) {
-    if (message.thinking)
-      blocks.push({ type: 'thinking', text: message.thinking })
-    if (message.text) blocks.push({ type: 'text', text: message.text })
-  }
-  const placed = new Set(
-    blocks.flatMap((b) => (b.type === 'tool' ? [b.id] : [])),
-  )
-  const remaining = [...tools.keys()].filter((id) => !placed.has(id))
-  const answer = blocks.findIndex((b) => b.type === 'text')
-  blocks.splice(
-    answer < 0 ? blocks.length : answer,
-    0,
-    ...remaining.map((id) => ({ type: 'tool' as const, id })),
-  )
-  const lastThinking = blocks.findLastIndex((b) => b.type === 'thinking')
-  let previousCall = ''
-  const keys = new Set<string>()
-  return blocks.map((block, i) => {
-    if (block.type === 'tool') {
-      previousCall = block.id
+  const blocks = resolveMessageBlocks(message)
+
+  const renderBlocks = (
+    list: readonly ReplyBlock[],
+    opts: { isLiveTurn: boolean; lastBlockIsTyping: boolean },
+  ): ReactNode[] => {
+    const lastThinking = list.findLastIndex((b) => b.type === 'thinking')
+    let previousCall = ''
+    const keys = new Set<string>()
+    const nodes: ReactNode[] = []
+
+    const isGroupableTool = (block: ReplyBlock | undefined) => {
+      if (block?.type !== 'tool') return false
       const tool = tools.get(block.id)
-      return tool ? <ToolCard key={`call-${block.id}`} tool={tool} /> : null
+      if (!tool) return false
+      if (tool.status === 'running' || tool.status === 'pending') return false
+      if (tool.name === 'todo' && !tool.isError && tool.status !== 'error')
+        return false
+      return true
     }
-    if (!block.text.trim()) return null
-    const source = JSON.stringify([previousCall, block.type, block.index])
-    const key = keys.has(source) ? `${source}-${i}` : source
-    keys.add(source)
-    if (block.type === 'thinking')
-      return (
-        <ThinkingBlock
+
+    for (let i = 0; i < list.length; i++) {
+      const block = list[i]!
+      if (block.type === 'tool') {
+        if (isGroupableTool(block)) {
+          const wave = [tools.get(block.id)!]
+          let j = i + 1
+          while (j < list.length && isGroupableTool(list[j])) {
+            wave.push(tools.get((list[j] as { type: 'tool'; id: string }).id)!)
+            j++
+          }
+          previousCall = wave.at(-1)!.id
+          if (wave.length >= 2) {
+            nodes.push(
+              <ToolGroupRow key={`group-${wave[0]!.id}`} tools={wave} />,
+            )
+          } else {
+            nodes.push(<ToolCard key={`call-${wave[0]!.id}`} tool={wave[0]!} />)
+          }
+          i = j - 1
+          continue
+        }
+        previousCall = block.id
+        const tool = tools.get(block.id)
+        if (!tool) continue
+        if (tool.status === 'running' && tool.name !== 'bash') {
+          nodes.push(<RunningToolRow key={`call-${block.id}`} tool={tool} />)
+        } else {
+          nodes.push(<ToolCard key={`call-${block.id}`} tool={tool} />)
+        }
+        continue
+      }
+      if (!block.text.trim()) continue
+      const source = JSON.stringify([previousCall, block.type, block.index])
+      const key = keys.has(source) ? `${source}-${i}` : source
+      keys.add(source)
+      if (block.type === 'thinking') {
+        nodes.push(
+          <ThinkingBlock
+            key={key}
+            text={block.text}
+            active={active && opts.isLiveTurn && i === lastThinking}
+            sessionId={message.sessionId}
+            blockId={
+              i === lastThinking
+                ? (message.id ?? LIVE_THINKING_BLOCK)
+                : `${message.id ?? 'live'}:${i}`
+            }
+          />,
+        )
+        continue
+      }
+      nodes.push(
+        <ReplyText
           key={key}
           text={block.text}
-          active={active && i === lastThinking}
-          sessionId={message.sessionId}
-          blockId={
-            i === lastThinking
-              ? (message.id ?? LIVE_THINKING_BLOCK)
-              : `${message.id ?? 'live'}:${i}`
-          }
-        />
+          index={block.index}
+          starts={committedTextStarts.get(message)}
+          live={opts.lastBlockIsTyping && i === list.length - 1}
+        />,
       )
-    return (
-      <ReplyText
-        key={key}
-        text={block.text}
-        index={block.index}
-        starts={committedTextStarts.get(message)}
-        live={!message.id && i === blocks.length - 1}
-      />
-    )
+    }
+    return nodes
+  }
+
+  if (!live && !active && !suppressRollup) {
+    const split = splitCompletedBlocks(blocks)
+    if (split.shouldRollup) {
+      let toolCount = 0
+      let failedCount = 0
+      let summedDuration = 0
+      let hasToolDuration = false
+      let hasCommentary = false
+      for (const block of split.processBlocks) {
+        if (block.type === 'tool') {
+          const tool = tools.get(block.id)
+          if (tool) {
+            toolCount++
+            if (tool.status === 'error' || tool.isError) failedCount++
+            if (
+              tool.durationMs !== undefined &&
+              Number.isFinite(tool.durationMs)
+            ) {
+              summedDuration += tool.durationMs
+              hasToolDuration = true
+            }
+          }
+        } else if (block.type === 'text' && block.text.trim()) {
+          hasCommentary = true
+        }
+      }
+      const durationMs =
+        message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
+      return (
+        <>
+          <TurnRollup
+            durationMs={durationMs}
+            toolCount={toolCount}
+            failedCount={failedCount}
+            hasCommentary={hasCommentary}
+          >
+            {renderBlocks(split.processBlocks, {
+              isLiveTurn: false,
+              lastBlockIsTyping: false,
+            })}
+          </TurnRollup>
+          {renderBlocks(split.answerBlocks, {
+            isLiveTurn: false,
+            lastBlockIsTyping: false,
+          })}
+        </>
+      )
+    }
+  }
+
+  return renderBlocks(blocks, {
+    isLiveTurn: live || active,
+    lastBlockIsTyping: !message.id,
   })
 })

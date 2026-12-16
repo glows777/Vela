@@ -63,6 +63,15 @@ function combinedReply(db: VelaDatabase, run: DriverTurnRequest) {
     .join('\n\n')
 }
 
+export type ExternalReplyBlock =
+  | {
+      type: 'text' | 'thinking'
+      text: string
+      index?: number
+      commentary?: boolean
+    }
+  | { type: 'tool'; id: string }
+
 export function projectResult(
   db: VelaDatabase,
   run: DriverTurnRequest,
@@ -72,6 +81,7 @@ export function projectResult(
   thinking: string,
   tools: NativeToolUpdate[],
   native?: { final: boolean; beforeId?: string },
+  meta?: { blocks?: ExternalReplyBlock[]; durationMs?: number },
 ): DriverTurnResult {
   const completed = result.status === 'completed'
   const silent =
@@ -212,6 +222,10 @@ export function projectResult(
         },
         {
           ...(tools.length && { tools }),
+          ...(meta?.blocks?.length && { blocks: meta.blocks }),
+          ...(meta?.durationMs !== undefined && {
+            durationMs: meta.durationMs,
+          }),
           ...(native && { nativePart: { final: native.final } }),
           ...(native &&
             result.after && { nativeFork: { nativeId, point: result.after } }),

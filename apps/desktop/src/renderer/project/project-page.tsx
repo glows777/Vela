@@ -291,7 +291,7 @@ export function ProjectPage({
                   onPanel({ open: true, sessionId })
                 }}
                 composerLabel="Message Vela in this project"
-                hideTitle
+                hideTopbar
                 emptyState={activeThreads.length === 0 ? readyCard : undefined}
                 afterMessages={inlineThreadCards}
                 onUpdateKey={onUpdateKey}

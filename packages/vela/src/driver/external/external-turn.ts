@@ -7,7 +7,11 @@ import {
 import type { ExternalDriverId } from '../../shared/external-drivers.ts'
 import { authenticationError } from './driver-helpers.ts'
 import { nativeBinding, saveBinding } from './native-session.ts'
-import { projectInput, projectResult } from './projection.ts'
+import {
+  type ExternalReplyBlock,
+  projectInput,
+  projectResult,
+} from './projection.ts'
 import type {
   ExternalPeer,
   ExternalPrompt,
@@ -68,10 +72,38 @@ export function externalTurn(
   }
   const pending = new Set<Promise<boolean>>()
   const tools = new Map<string, NativeToolUpdate>()
+  let blocks: ExternalReplyBlock[] = []
+  let turnStartedAt: number | undefined
   let thinking = ''
   let reasoning = false
   let accepting = false
   let uncertain = false
+  function appendBlock(
+    type: 'text' | 'thinking',
+    text: string,
+    index: number,
+    commentary?: boolean,
+  ) {
+    const existing = blocks.findIndex(
+      (b) =>
+        b.type === type &&
+        b.index === index &&
+        Boolean(b.commentary) === Boolean(commentary),
+    )
+    if (existing >= 0) {
+      const prev = blocks[existing]!
+      if (prev.type !== 'tool') {
+        blocks[existing] = { ...prev, text: prev.text + text }
+      }
+      return
+    }
+    blocks.push({
+      type,
+      text,
+      index,
+      ...(commentary ? { commentary: true } : {}),
+    })
+  }
   function current() {
     const run = active()
     if (!run || !ownsTurn(db, run, peer.id)) return
@@ -140,6 +172,10 @@ export function externalTurn(
       seen.add(resultId)
     }
     const missing = native && final && completed && outstanding.size > 0
+    const durationMs =
+      turnStartedAt !== undefined
+        ? Math.max(0, Date.now() - turnStartedAt)
+        : undefined
     const outcome = projectResult(
       db,
       run,
@@ -149,8 +185,13 @@ export function externalTurn(
       thinking,
       [...tools.values()],
       native ? { final: final && !missing, beforeId } : undefined,
+      blocks.length || durationMs !== undefined
+        ? { blocks, durationMs }
+        : undefined,
     )
     tools.clear()
+    blocks = []
+    turnStartedAt = undefined
     thinking = ''
     if (missing)
       return {
@@ -173,7 +214,8 @@ export function externalTurn(
       name: update.name || previous?.name || 'Tool',
     }
     tools.set(update.id, item)
-    if (!previous)
+    if (!previous) {
+      blocks.push({ type: 'tool', id: item.id })
       run.onEvent({
         type: 'tool_started',
         runId: run.runId,
@@ -181,6 +223,7 @@ export function externalTurn(
         toolName: item.name,
         input: item.input ?? {},
       })
+    }
     if (update.status === 'completed' || update.status === 'failed')
       run.onEvent({
         type: 'tool_finished',
@@ -210,17 +253,25 @@ export function externalTurn(
         mark(run, input)
       })
       accepting = true
+      turnStartedAt ??= Date.now()
       try {
         return await peer.prompt(
           input,
-          (type, delta, contentIndex) => {
+          (type, delta, contentIndex, commentary) => {
             // Streaming checks the in-memory turn and lifetime. The send and
             // result transactions verify durable ownership separately.
             const owner = active()
             if (!owner || owner.abortSignal.aborted || !accepting) return
             if (type === 'thinking_delta') thinking += delta
+            appendBlock(
+              type === 'thinking_delta' ? 'thinking' : 'text',
+              delta,
+              contentIndex,
+              commentary,
+            )
             owner.onDelta({
-              type,
+              type:
+                type === 'text_delta' && commentary ? 'commentary_delta' : type,
               delta,
               contentIndex,
               sessionId: owner.sessionId,

@@ -85,9 +85,11 @@ export function items(
       const block = existing ?? {
         index: blocks.size,
         type:
-          i.phase === 'commentary' || i.delivery === 'async'
-            ? 'commentary'
-            : i.type,
+          i.delivery === 'async'
+            ? 'async'
+            : i.phase === 'commentary'
+              ? 'commentary'
+              : i.type,
         text: '',
         done: false,
         name: i.tool ?? i.type,
@@ -106,16 +108,18 @@ export function items(
           if (!block.text && i.summary?.length)
             delta('thinking_delta', i.summary.join('\n'), block.index)
         }
-      } else if (
-        i.type === 'agentMessage' &&
-        done &&
-        i.phase !== 'commentary' &&
-        i.delivery !== 'async'
-      ) {
+      } else if (i.type === 'agentMessage' && done && i.delivery !== 'async') {
         const answer = i.text ?? block.text
-        if (answer.trim()) answers.push(answer)
-        answered = observed.size
-        if (!block.text && answer) delta('text_delta', answer, block.index)
+        if (i.phase === 'commentary') {
+          if (!block.text && answer) {
+            block.text = answer
+            delta('text_delta', answer, block.index, true)
+          }
+        } else {
+          if (answer.trim()) answers.push(answer)
+          answered = observed.size
+          if (!block.text && answer) delta('text_delta', answer, block.index)
+        }
       } else if (tools.has(i.type)) {
         tool?.({
           id: i.id,
@@ -143,15 +147,17 @@ export function items(
       })
     } else if (
       typeof p.delta === 'string' &&
-      ((method === 'item/agentMessage/delta' && b.type === 'agentMessage') ||
+      ((method === 'item/agentMessage/delta' &&
+        (b.type === 'agentMessage' || b.type === 'commentary')) ||
         (method === 'item/reasoning/summaryTextDelta' &&
           b.type === 'reasoning'))
     ) {
       b.text += p.delta
       delta(
-        b.type === 'agentMessage' ? 'text_delta' : 'thinking_delta',
+        b.type === 'reasoning' ? 'thinking_delta' : 'text_delta',
         p.delta,
         b.index,
+        b.type === 'commentary' ? true : undefined,
       )
     }
   }
