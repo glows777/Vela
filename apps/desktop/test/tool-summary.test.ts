@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'bun:test'
+import { mapStreamDeltaEvent } from '../src/main/runtime-stream.ts'
 import {
   formatRollupLabel,
+  groupCompletedParts,
   normalizeToolDisplay,
   splitCompletedBlocks,
   stripShellWrapper,
   summarizeToolGroup,
 } from '../src/renderer/components/tool-summary.ts'
 import { groupNativeReplies } from '../src/renderer/session/native-replies.ts'
+import { updateBlocks } from '../src/renderer/session/reply-blocks.ts'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 
 describe('tool-summary', () => {
@@ -191,5 +194,130 @@ describe('groupNativeReplies multi-step turn merging', () => {
       { type: 'tool', id: 't1' },
       { type: 'text', text: 'Here is the final answer.' },
     ])
+  })
+})
+
+describe('split native receipts & live commentary preservation', () => {
+  test('folds intermediate commentary + tool receipt into one rollup above terminal answer (including intervening steer)', () => {
+    const part1: Message = {
+      id: 'ext-1',
+      sessionId: 's1',
+      runId: 'r1',
+      role: 'assistant',
+      text: '',
+      createdAt: '2026-12-16T00:00:01.000Z',
+      nativePart: { runId: 'r1', final: false },
+      durationMs: 3200,
+      tools: [
+        {
+          id: 't1',
+          name: 'commandExecution',
+          input: 'ls',
+          status: 'done',
+          durationMs: 50,
+        },
+      ],
+      blocks: [
+        {
+          type: 'text',
+          text: 'Checking files first.',
+          index: 0,
+          commentary: true,
+        },
+        { type: 'tool', id: 't1' },
+      ],
+    }
+    const steer: Message = {
+      id: 'u-steer',
+      sessionId: 's1',
+      role: 'user',
+      text: 'Also check tests',
+      createdAt: '2026-12-16T00:00:02.000Z',
+    }
+    const part2: Message = {
+      id: 'ext-2',
+      sessionId: 's1',
+      runId: 'r1',
+      role: 'assistant',
+      text: 'Terminal final answer.',
+      createdAt: '2026-12-16T00:00:05.000Z',
+      nativePart: { runId: 'r1', final: true },
+      durationMs: 1800,
+    }
+    const grouped = groupNativeReplies([part1, steer, part2])
+    expect(grouped).toHaveLength(2)
+    expect(grouped[0]!.id).toBe('u-steer')
+    const combined = grouped[1]!
+    expect(combined.parts?.map((p) => p.id)).toEqual(['ext-1', 'ext-2'])
+
+    const segments = groupCompletedParts(combined.parts!)
+    expect(segments).toHaveLength(1)
+    const seg = segments[0]!
+    expect(seg.kind).toBe('rollup')
+    if (seg.kind === 'rollup') {
+      expect(seg.processParts.map((p) => p.id)).toEqual(['ext-1'])
+      expect(seg.answerPart.id).toBe('ext-2')
+      expect(seg.toolCount).toBe(1)
+      expect(seg.hasCommentary).toBe(true)
+      expect(seg.durationMs).toBe(5000)
+    }
+  })
+
+  test('keeps incomplete or answerless commentary-only receipts inspectable without rolling up', () => {
+    const commentaryOnly: Message = {
+      id: 'ext-only',
+      sessionId: 's1',
+      runId: 'r2',
+      role: 'assistant',
+      text: '',
+      createdAt: '2026-12-16T00:00:01.000Z',
+      nativePart: { runId: 'r2', final: true },
+      blocks: [
+        {
+          type: 'text',
+          text: 'Checking before abort.',
+          index: 0,
+          commentary: true,
+        },
+      ],
+    }
+    const segments = groupCompletedParts([commentaryOnly])
+    expect(segments).toEqual([{ kind: 'plain', part: commentaryOnly }])
+  })
+
+  test('preserves live commentary marker through mapStreamDeltaEvent and updateBlocks even without a final reply', () => {
+    const mapped = mapStreamDeltaEvent(
+      {
+        type: 'text_delta',
+        sessionId: 's1',
+        runId: 'r3',
+        contentIndex: 0,
+        delta: 'Inspecting logs…',
+        commentary: true,
+        seq: 1,
+      },
+      'local',
+    )
+    expect(mapped?.value).toMatchObject({
+      type: 'text_delta',
+      delta: 'Inspecting logs…',
+      commentary: true,
+    })
+    const blocks = updateBlocks(
+      [],
+      mapped!.value as Extract<
+        typeof mapped extends { value: infer V } ? V : never,
+        { type: 'text_delta' }
+      >,
+    )
+    expect(blocks).toEqual([
+      {
+        type: 'text',
+        text: 'Inspecting logs…',
+        index: 0,
+        commentary: true,
+      },
+    ])
+    expect(splitCompletedBlocks(blocks).shouldRollup).toBe(false)
   })
 })

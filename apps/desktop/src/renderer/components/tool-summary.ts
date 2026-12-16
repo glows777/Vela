@@ -1,4 +1,8 @@
-import type { MessageToolCall, ReplyBlock } from '../../shared/bridge.ts'
+import type {
+  Message,
+  MessageToolCall,
+  ReplyBlock,
+} from '../../shared/bridge.ts'
 
 type ToolCategory =
   | 'command'
@@ -277,4 +281,173 @@ export function splitCompletedBlocks(
   }
 
   return { shouldRollup: true, processBlocks, answerBlocks }
+}
+
+/** Builds chronological ReplyBlocks for a message, placing any unplaced tools before the answer. */
+export function resolveMessageBlocks(
+  message: Pick<Message, 'text' | 'thinking' | 'tools' | 'blocks'>,
+): ReplyBlock[] {
+  const tools = new Map(message.tools?.map((t) => [t.id, t]))
+  const blocks: ReplyBlock[] = message.blocks?.length ? [...message.blocks] : []
+  if (!blocks.length) {
+    if (message.thinking)
+      blocks.push({ type: 'thinking', text: message.thinking })
+    if (message.text) blocks.push({ type: 'text', text: message.text })
+  }
+  const placed = new Set(
+    blocks.flatMap((b) => (b.type === 'tool' ? [b.id] : [])),
+  )
+  const remaining = [...tools.keys()].filter((id) => !placed.has(id))
+  const answer = blocks.findIndex((b) => b.type === 'text' && !b.commentary)
+  blocks.splice(
+    answer < 0 ? blocks.length : answer,
+    0,
+    ...remaining.map((id) => ({ type: 'tool' as const, id })),
+  )
+  return blocks
+}
+
+export type PartSegment =
+  | {
+      kind: 'rollup'
+      processParts: Message[]
+      answerPart: Message
+      answerProcessBlocks: ReplyBlock[]
+      answerBlocks: ReplyBlock[]
+      durationMs?: number
+      toolCount: number
+      failedCount: number
+      hasCommentary: boolean
+    }
+  | {
+      kind: 'plain'
+      part: Message
+    }
+
+function summarizeProcessMetrics(
+  parts: readonly Message[],
+  extraBlocks: readonly ReplyBlock[],
+  extraTools: ReadonlyMap<string, MessageToolCall>,
+) {
+  let toolCount = 0
+  let failedCount = 0
+  let durationSum = 0
+  let hasDuration = false
+  let hasCommentary = false
+
+  const visit = (
+    blocks: readonly ReplyBlock[],
+    tools: ReadonlyMap<string, MessageToolCall>,
+  ) => {
+    for (const block of blocks) {
+      if (block.type === 'tool') {
+        const tool = tools.get(block.id)
+        if (tool) {
+          toolCount++
+          if (tool.status === 'error' || tool.isError) failedCount++
+          if (
+            tool.durationMs !== undefined &&
+            Number.isFinite(tool.durationMs)
+          ) {
+            durationSum += tool.durationMs
+            hasDuration = true
+          }
+        }
+      } else if (block.type === 'text' && block.text.trim()) {
+        hasCommentary = true
+      }
+    }
+  }
+
+  let explicitDuration = 0
+  let hasExplicitDuration = false
+  for (const part of parts) {
+    visit(
+      resolveMessageBlocks(part),
+      new Map(part.tools?.map((t) => [t.id, t])),
+    )
+    if (part.durationMs !== undefined && Number.isFinite(part.durationMs)) {
+      explicitDuration += part.durationMs
+      hasExplicitDuration = true
+    }
+  }
+  visit(extraBlocks, extraTools)
+
+  return {
+    toolCount,
+    failedCount,
+    hasCommentary,
+    durationMs: hasExplicitDuration
+      ? explicitDuration
+      : hasDuration
+        ? durationSum
+        : undefined,
+  }
+}
+
+/**
+ * Groups split native-reply parts so intermediate process receipts (commentary,
+ * thinking, tools) fold once at the completed answer boundary while preserving
+ * each part's identity and keeping incomplete or answerless tails inspectable.
+ */
+export function groupCompletedParts(parts: readonly Message[]): PartSegment[] {
+  const hasActiveTool = parts.some((p) =>
+    p.tools?.some((t) => t.status === 'running' || t.status === 'pending'),
+  )
+  const hasNative = parts.some((p) => p.nativePart)
+  const isIncomplete = hasNative && !parts.at(-1)?.nativePart?.final
+  if (hasActiveTool || isIncomplete) {
+    return parts.map((part) => ({ kind: 'plain', part }))
+  }
+
+  const segments: PartSegment[] = []
+  let pending: Message[] = []
+
+  for (const part of parts) {
+    const blocks = resolveMessageBlocks(part)
+    const split = splitCompletedBlocks(blocks)
+    const hasTrailingAnswer = blocks.some(
+      (b) => b.type === 'text' && !b.commentary && b.text.trim().length > 0,
+    )
+
+    if (!hasTrailingAnswer) {
+      pending.push(part)
+      continue
+    }
+
+    if (pending.length > 0 || split.shouldRollup) {
+      const answerProcessBlocks = split.shouldRollup ? split.processBlocks : []
+      const answerBlocks = split.shouldRollup ? split.answerBlocks : blocks
+      const metrics = summarizeProcessMetrics(
+        pending,
+        answerProcessBlocks,
+        new Map(part.tools?.map((t) => [t.id, t])),
+      )
+      const partDuration =
+        part.durationMs !== undefined && Number.isFinite(part.durationMs)
+          ? (metrics.durationMs ?? 0) + part.durationMs
+          : metrics.durationMs
+      segments.push({
+        kind: 'rollup',
+        processParts: pending,
+        answerPart: part,
+        answerProcessBlocks,
+        answerBlocks,
+        durationMs: partDuration,
+        toolCount: metrics.toolCount,
+        failedCount: metrics.failedCount,
+        hasCommentary: metrics.hasCommentary,
+      })
+      pending = []
+      continue
+    }
+
+    segments.push({ kind: 'plain', part })
+  }
+
+  for (const leftover of pending) {
+    segments.push({ kind: 'plain', part: leftover })
+  }
+
+  return segments
 }

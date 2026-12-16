@@ -273,6 +273,9 @@ export function externalTurn(
               type,
               delta,
               contentIndex,
+              ...(type === 'text_delta' && commentary
+                ? { commentary: true as const }
+                : {}),
               sessionId: owner.sessionId,
               runId: owner.runId,
             })

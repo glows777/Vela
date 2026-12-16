@@ -18,7 +18,11 @@ import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
 import { RunningToolRow, ToolGroupRow, TurnRollup } from './tool-group.tsx'
-import { splitCompletedBlocks } from './tool-summary.ts'
+import {
+  groupCompletedParts,
+  resolveMessageBlocks,
+  splitCompletedBlocks,
+} from './tool-summary.ts'
 import { UserImages } from './user-images.tsx'
 
 function CodeBlock({
@@ -182,19 +186,83 @@ export const MessageView = memo(function MessageView({
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
       {message.parts ? (
-        message.parts.map((part) => (
-          <div
-            key={part.id}
-            data-message-id={part.id}
-            data-reading-id={part.id}
-            data-run={part.runId}
-            className={styles.assistant}
-            ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
-          >
-            <AssistantBody message={part} />
-            {part.id === message.id ? actions : actionsForPart?.(part.id)}
-          </div>
-        ))
+        groupCompletedParts(message.parts).map((segment) => {
+          if (segment.kind === 'plain') {
+            const { part } = segment
+            return (
+              <div
+                key={part.id}
+                data-message-id={part.id}
+                data-reading-id={part.id}
+                data-run={part.runId}
+                className={styles.assistant}
+                ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
+              >
+                <AssistantBody message={part} suppressRollup />
+                {part.id === message.id ? actions : actionsForPart?.(part.id)}
+              </div>
+            )
+          }
+          const { answerPart, processParts } = segment
+          const anchorInRollup = processParts.some(
+            (p) => partAnchor?.id === p.id,
+          )
+          return (
+            <div key={answerPart.id} className={styles.assistant}>
+              <TurnRollup
+                durationMs={segment.durationMs}
+                toolCount={segment.toolCount}
+                failedCount={segment.failedCount}
+                hasCommentary={segment.hasCommentary}
+                defaultOpen={anchorInRollup}
+              >
+                {processParts.map((part) => (
+                  <div
+                    key={part.id}
+                    data-message-id={part.id}
+                    data-reading-id={part.id}
+                    data-run={part.runId}
+                    className={styles.assistant}
+                    ref={
+                      partAnchor?.id === part.id ? partAnchor.ref : undefined
+                    }
+                  >
+                    <AssistantBody message={part} suppressRollup />
+                    {part.id === message.id
+                      ? actions
+                      : actionsForPart?.(part.id)}
+                  </div>
+                ))}
+                {segment.answerProcessBlocks.length > 0 ? (
+                  <AssistantBody
+                    message={{
+                      ...answerPart,
+                      blocks: segment.answerProcessBlocks,
+                    }}
+                    suppressRollup
+                  />
+                ) : null}
+              </TurnRollup>
+              <div
+                data-message-id={answerPart.id}
+                data-reading-id={answerPart.id}
+                data-run={answerPart.runId}
+                className={styles.assistant}
+                ref={
+                  partAnchor?.id === answerPart.id ? partAnchor.ref : undefined
+                }
+              >
+                <AssistantBody
+                  message={{ ...answerPart, blocks: segment.answerBlocks }}
+                  suppressRollup
+                />
+                {answerPart.id === message.id
+                  ? actions
+                  : actionsForPart?.(answerPart.id)}
+              </div>
+            </div>
+          )
+        })
       ) : (
         <>
           <AssistantBody message={message} />
@@ -275,6 +343,7 @@ export const AssistantBody = memo(function AssistantBody({
   message,
   active = false,
   live = false,
+  suppressRollup = false,
 }: {
   message: Pick<
     Message,
@@ -282,24 +351,10 @@ export const AssistantBody = memo(function AssistantBody({
   > & { id?: string }
   active?: boolean
   live?: boolean
+  suppressRollup?: boolean
 }) {
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
-  const blocks: ReplyBlock[] = message.blocks?.length ? [...message.blocks] : []
-  if (!blocks.length) {
-    if (message.thinking)
-      blocks.push({ type: 'thinking', text: message.thinking })
-    if (message.text) blocks.push({ type: 'text', text: message.text })
-  }
-  const placed = new Set(
-    blocks.flatMap((b) => (b.type === 'tool' ? [b.id] : [])),
-  )
-  const remaining = [...tools.keys()].filter((id) => !placed.has(id))
-  const answer = blocks.findIndex((b) => b.type === 'text' && !b.commentary)
-  blocks.splice(
-    answer < 0 ? blocks.length : answer,
-    0,
-    ...remaining.map((id) => ({ type: 'tool' as const, id })),
-  )
+  const blocks = resolveMessageBlocks(message)
 
   const renderBlocks = (
     list: readonly ReplyBlock[],
@@ -384,7 +439,7 @@ export const AssistantBody = memo(function AssistantBody({
     return nodes
   }
 
-  if (!live && !active) {
+  if (!live && !active && !suppressRollup) {
     const split = splitCompletedBlocks(blocks)
     if (split.shouldRollup) {
       let toolCount = 0

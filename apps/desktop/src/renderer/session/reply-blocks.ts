@@ -56,20 +56,36 @@ export function updateBlocks(
     block = { type: 'tool', id: event.toolCallId, index }
   } else {
     const type = event.type === 'text_delta' ? 'text' : 'thinking'
+    const commentary =
+      event.type === 'text_delta' && event.commentary ? true : undefined
     const match =
       index === undefined
         ? blocks.length - 1
         : blocks.findIndex(
-            (b, i) => i >= start && b.type === type && b.index === index,
+            (b, i) =>
+              i >= start &&
+              b.type === type &&
+              b.index === index &&
+              (type !== 'text' ||
+                Boolean(b.commentary) === Boolean(commentary)),
           )
     const previous = blocks[match]
-    if (previous?.type === type && previous.index === index) {
+    if (
+      previous?.type === type &&
+      previous.index === index &&
+      (type !== 'text' || Boolean(previous.commentary) === Boolean(commentary))
+    ) {
       return blocks.with(match, {
         ...previous,
         text: previous.text + event.delta,
       })
     }
-    block = { type, text: event.delta, index }
+    block = {
+      type,
+      text: event.delta,
+      index,
+      ...(commentary ? { commentary: true } : {}),
+    }
   }
   const before =
     index === undefined

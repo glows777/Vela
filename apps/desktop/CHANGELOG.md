@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Main Chat now groups consecutive completed tool calls into one semantic summary row while running, normalizes external tool labels, drops the redundant top `Working / Stop` bar on Project Main Sessions, restores Codex intermediate commentary, and automatically rolls up completed turns into a single `Worked for Xs` disclosure above the final answer. [#894](https://github.com/glows777/Vela/issues/894)
 - Desktop now uses bundled Geist and Geist Mono for Latin text, system font smoothing and more space between lines in conversations. [#897](https://github.com/glows777/Vela/issues/897)
 - Claude Code and Codex sessions without a saved mode now request full host access, including when reopened. They can run commands and edit files outside the workspace without prompting. Explicit SDK choices still apply. [#895](https://github.com/glows777/Vela/issues/895)
 

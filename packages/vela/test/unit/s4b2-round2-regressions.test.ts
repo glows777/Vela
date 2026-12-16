@@ -837,6 +837,52 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
       (r) => r.messageId === 'om_p_new' && r.emoji === 'DONE',
     ),
   ).toBe(true)
+
+  // #894: Commentary text_delta in a passive group with no final reply must not trigger OnIt/DONE reactions
+  pmTransport.reactions.length = 0
+  activeManager.noteAdmittedInbound({
+    inboxEventId: 'inb_commentary',
+    externalChatId: 'oc_chat_a',
+    messageId: 'om_p_commentary',
+    replyToId: 'om_p_commentary',
+    text: 'passive note',
+    isDirect: false,
+    passive: true,
+  })
+  for (const fn of pmEvents) {
+    fn({
+      type: 'run_started',
+      seq: 3,
+      sessionId: proj.hubSessionId!,
+      projectId: proj.id,
+      runId: 'run_commentary',
+      trigger: 'channel',
+      inboxEventIds: ['inb_commentary'],
+      timestamp: new Date().toISOString(),
+    })
+  }
+  for (const fn of pmDeltas) {
+    fn({
+      type: 'text_delta',
+      sessionId: proj.hubSessionId!,
+      runId: 'run_commentary',
+      delta: 'Checking internally…',
+      commentary: true,
+    })
+  }
+  for (const fn of pmEvents) {
+    fn({
+      type: 'run_finished',
+      seq: 4,
+      sessionId: proj.hubSessionId!,
+      projectId: proj.id,
+      runId: 'run_commentary',
+      status: 'completed',
+      timestamp: new Date().toISOString(),
+    })
+  }
+  await Bun.sleep(20)
+  expect(pmTransport.reactions).toEqual([])
   await activeManager.stop()
 
   // #7: stop() completes quickly even when listMessages() hangs indefinitely

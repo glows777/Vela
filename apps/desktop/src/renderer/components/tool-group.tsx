@@ -107,15 +107,17 @@ export function TurnRollup({
   toolCount,
   failedCount,
   hasCommentary,
+  defaultOpen = false,
   children,
 }: {
   durationMs?: number
   toolCount: number
   failedCount: number
   hasCommentary: boolean
+  defaultOpen?: boolean
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const label = formatRollupLabel({ durationMs, toolCount, hasCommentary })
 
   return (

@@ -12,6 +12,7 @@ export type StreamEvent =
       sessionId: string
       runId: string
       delta: string
+      commentary?: true
       /** Per-session stream cursor of this frame. */
       seq?: number
       /** Available when this step committed while the frame was queued. */

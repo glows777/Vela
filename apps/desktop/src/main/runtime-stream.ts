@@ -250,6 +250,7 @@ export function mapStreamDeltaEvent(
         value: {
           type: 'text_delta',
           contentIndex: delta.contentIndex,
+          ...(delta.commentary ? { commentary: true } : {}),
           ...(sourceMessageId ? { sourceMessageId } : {}),
           sessionId: delta.sessionId,
           runId: delta.runId,
