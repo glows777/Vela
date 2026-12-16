@@ -24,8 +24,11 @@ export function SessionCard({
   const when = formatShortTime(session.updatedAt)
   const fallbackTitle = kind === 'thread' ? 'New thread' : 'New session'
   const noun = kind === 'thread' ? 'Thread' : 'Session'
-  const actionLabel =
-    kind === 'thread'
+  const actionLabel = active
+    ? kind === 'thread'
+      ? 'Viewing in thread'
+      : 'Viewing in topic'
+    : kind === 'thread'
       ? waiting
         ? 'Answer in thread'
         : 'Open thread'
@@ -43,11 +46,7 @@ export function SessionCard({
   return (
     <button
       type="button"
-      className={[
-        styles.card,
-        waiting ? styles.waiting : '',
-        active ? styles.active : '',
-      ]
+      className={[styles.card, active ? styles.active : '']
         .filter(Boolean)
         .join(' ')}
       aria-current={active ? 'true' : undefined}
@@ -55,7 +54,7 @@ export function SessionCard({
       onClick={onOpen}
     >
       <span className={styles.head}>
-        <StateMark state={state} />
+        <StateMark state={state} quiet={state === 'waiting'} />
         <span className={styles.title}>{session.task || fallbackTitle}</span>
         <span className={styles.pill} data-state={state}>
           {stateWord[state]}

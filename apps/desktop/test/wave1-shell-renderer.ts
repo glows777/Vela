@@ -1,0 +1,564 @@
+import { expect } from 'bun:test'
+import type { Page } from 'playwright'
+import tokens from '../design/tokens.json'
+import type {
+  DesktopBridge,
+  Message,
+  Project,
+  Session,
+  SettingsState,
+} from '../src/shared/bridge.ts'
+
+async function resolveCssColor(page: Page, value: string): Promise<string> {
+  return page.evaluate((raw) => {
+    const probe = document.createElement('span')
+    probe.style.color = raw
+    document.body.appendChild(probe)
+    const computed = getComputedStyle(probe).color
+    probe.remove()
+    return computed
+  }, value)
+}
+
+export async function verifyWave1ShellLayout(
+  page: Page,
+  initialSettings: SettingsState,
+  openRenderer: () => Promise<void>,
+) {
+  const emptyProject: Project = {
+    id: 'proj-empty',
+    channel: 'local',
+    name: 'EmptyProj',
+    cwd: '/Users/tester/code/empty-proj',
+    hubSessionId: 'hub-empty',
+    checks: { folderExists: true, hasGit: true, hasAgentsMd: true },
+  }
+  const activeProject: Project = {
+    id: 'proj-active',
+    channel: 'local',
+    name: 'Vela-Local',
+    cwd: '/Users/tester/code/vela-local',
+    hubSessionId: 'hub-active',
+  }
+  const sessions: Session[] = [
+    {
+      channel: 'local',
+      sessionId: 'hub-empty',
+      chatId: 'proj-empty',
+      chatKind: 'direct',
+      projectId: 'proj-empty',
+      isHub: true,
+      task: '',
+      state: 'done',
+      blank: true,
+      requester: { id: 'local-user', name: 'You' },
+      updatedAt: '2026-12-16T09:00:00.000Z',
+    },
+    {
+      channel: 'local',
+      sessionId: 'hub-active',
+      chatId: 'proj-active',
+      chatKind: 'direct',
+      projectId: 'proj-active',
+      isHub: true,
+      task: '',
+      state: 'stopped',
+      hasActivity: true,
+      lastFailure: {
+        runId: 'run-fail-1',
+        message: 'Thread writer lock is held by another process.',
+        retryText: 'Continue last run',
+      },
+      requester: { id: 'local-user', name: 'You' },
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    },
+    {
+      channel: 'local',
+      sessionId: 'thread-wait',
+      chatId: 'proj-active',
+      chatKind: 'direct',
+      projectId: 'proj-active',
+      task: 'Confirm Wave 1 priority',
+      state: 'waiting',
+      waitingReason: 'Which slice ships first?',
+      pendingApproval: {
+        id: 'appr-1',
+        sessionId: 'thread-wait',
+        kind: 'question',
+        question: 'Which slice ships first?',
+        createdAt: '2026-12-16T10:01:00.000Z',
+        options: [
+          {
+            id: 'opt-1',
+            label: 'Recessed shell first',
+            description: 'Land A3 B1 C1 before reading polish.',
+            recommended: true,
+          },
+          {
+            id: 'opt-2',
+            label: 'Reading polish first',
+            description: 'Land D1 syntax highlighting first.',
+          },
+        ],
+      },
+      requester: { id: 'local-user', name: 'You' },
+      updatedAt: '2026-12-16T10:02:00.000Z',
+    },
+    {
+      channel: 'local',
+      sessionId: 'thread-done',
+      chatId: 'proj-active',
+      chatKind: 'direct',
+      projectId: 'proj-active',
+      task: 'Run diagnostics script',
+      state: 'done',
+      requester: { id: 'local-user', name: 'You' },
+      updatedAt: '2026-12-16T09:50:00.000Z',
+    },
+  ]
+  const messagesBySession: Record<string, Message[]> = {
+    'hub-active': [
+      {
+        id: 'm-user-1',
+        sessionId: 'hub-active',
+        role: 'user',
+        text: 'Continue last run',
+        createdAt: '2026-12-16T09:59:00.000Z',
+      },
+    ],
+    'thread-wait': [
+      {
+        id: 'm-tw-1',
+        sessionId: 'thread-wait',
+        role: 'user',
+        text: 'Give me the priority options.',
+        createdAt: '2026-12-16T10:00:30.000Z',
+      },
+    ],
+  }
+
+  const script = await page.addInitScript(
+    ({ baseSettings, projects, sessionList, msgMap }) => {
+      const settings: SettingsState = {
+        ...baseSettings,
+        homeDir: '/Users/tester',
+      }
+      const bridge: Partial<DesktopBridge> = {
+        settings: async () => settings,
+        channels: async () => [{ name: 'local', description: 'Local' }],
+        connection: async () => ({ connected: true }),
+        projects: async () => projects,
+        sessions: async (channel, projectId) =>
+          sessionList.filter((s: Session) => {
+            if (s.channel !== channel) return false
+            if (!projectId) return true
+            if (projectId === 'quick') return s.projectId === null
+            return s.projectId === projectId || s.chatId === projectId
+          }),
+        messages: async (input) => ({
+          messages: msgMap[input.sessionId] ?? [],
+        }),
+        branchInfo: async () => ({
+          native: false,
+          busy: false,
+          leafId: null,
+          canClone: false,
+          entries: [],
+        }),
+        inspectSession: async (sessionId) => ({
+          sessionId,
+          cwd: '/Users/tester',
+          modelLabel: 'test-provider/original',
+          thinkingLevel: 'off',
+          availableThinkingLevels: ['off', 'low', 'medium', 'high'],
+          usage: { tokens: 0, contextWindow: 1000, percent: 0, costTotal: 0 },
+          activeTools: [],
+          skills: [],
+          promptTemplates: [],
+          commands: [],
+          extensions: [],
+          hooks: { pre: [], post: [] },
+          runningJobs: [],
+          trusted: true,
+        }),
+        listDrivers: async () => [{ id: 'vela', available: true }],
+        driverModels: async () => ({
+          models: [{ id: 'test-provider/original', name: 'Original' }],
+          thinkingLevels: ['off', 'low', 'medium', 'high'],
+        }),
+        listApprovals: async () =>
+          sessionList
+            .map((s: Session) => s.pendingApproval)
+            .filter((item): item is NonNullable<typeof item> => Boolean(item)),
+        getProjectUsage: async () => ({
+          runs: 0,
+          records: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostUsd: 0,
+          unknownCostRecords: 0,
+        }),
+        listEnvironments: async () => [],
+        savePreferences: async (patch) => {
+          Object.assign(settings, patch)
+          return settings
+        },
+        onEvent: () => () => {},
+        onNavigateSession: () => () => {},
+        onOpenSettings: () => () => {},
+      }
+      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+      localStorage.removeItem('vela:rail-width')
+      localStorage.removeItem('vela:theme')
+    },
+    {
+      baseSettings: initialSettings,
+      projects: [emptyProject, activeProject],
+      sessionList: sessions,
+      msgMap: messagesBySession,
+    },
+  )
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await openRenderer()
+
+    const sidebar = page.getByLabel('Sidebar')
+    const settingsBtn = sidebar.getByRole('button', { name: 'Settings' })
+
+    // A3 recessed sidebar pane + selected Settings shortcut hint across all 3 themes.
+    await settingsBtn.click()
+    await page.getByRole('navigation', { name: 'Settings sections' }).waitFor()
+    const themeLabels: Record<(typeof tokens.themes)[number], string> = {
+      light: 'Light',
+      dark: 'Dark',
+      'high-contrast': 'High contrast',
+    }
+    const themeSelect = page.getByRole('combobox', { name: 'Theme' })
+    const selectTheme = async (next: (typeof tokens.themes)[number]) => {
+      await themeSelect.click()
+      await page
+        .getByRole('option', { name: themeLabels[next], exact: true })
+        .click()
+      const expectedBg = await resolveCssColor(
+        page,
+        tokens.tokens['vela-sidebar'][next],
+      )
+      const expectedHint = await resolveCssColor(
+        page,
+        tokens.tokens['vela-on-nav-selected-hint'][next],
+      )
+      try {
+        // Match verify.ts / verify-controls.ts: wait for Blink to flush the
+        // inherited custom-property update on the hidden macOS BrowserWindow.
+        await page.waitForFunction(
+          ({ theme, bg, hintColor }) => {
+            const aside = document.querySelector('aside[aria-label="Sidebar"]')
+            const panel = aside?.firstElementChild as HTMLElement | null
+            const settings = aside?.querySelector('button[aria-current="page"]')
+            const hint = settings?.querySelector(
+              'span[aria-hidden="true"]:last-child',
+            )
+            return (
+              document.documentElement.dataset.theme === theme &&
+              panel !== null &&
+              hint !== null &&
+              getComputedStyle(panel).backgroundColor === bg &&
+              getComputedStyle(hint).color === hintColor
+            )
+          },
+          { theme: next, bg: expectedBg, hintColor: expectedHint },
+        )
+      } catch {
+        // Fall through so assertions below print the exact computed styles.
+      }
+      return { expectedSidebarBg: expectedBg, expectedHintColor: expectedHint }
+    }
+    for (const theme of tokens.themes) {
+      const { expectedSidebarBg, expectedHintColor } = await selectTheme(theme)
+      const sidebarCheck = await page.evaluate(() => {
+        const aside = document.querySelector('aside[aria-label="Sidebar"]')!
+        const panel = aside.firstElementChild as HTMLElement
+        const csAside = getComputedStyle(aside)
+        const csPanel = getComputedStyle(panel)
+        const settings = aside.querySelector('button[aria-current="page"]')!
+        const hint = settings.querySelector(
+          'span[aria-hidden="true"]:last-child',
+        )!
+        const drag = panel.firstElementChild as HTMLElement
+        const hintColor = getComputedStyle(hint).color
+        void document.documentElement.offsetHeight
+        return {
+          asidePadding: csAside.padding,
+          asideWidth: aside.getBoundingClientRect().width,
+          radius: csPanel.borderRadius,
+          borderRightWidth: csPanel.borderRightWidth,
+          bg: csPanel.backgroundColor,
+          hintColor,
+          hintAfterReflow: getComputedStyle(hint).color,
+          datasetTheme: document.documentElement.dataset.theme ?? null,
+          rootHintVar: getComputedStyle(document.documentElement)
+            .getPropertyValue('--vela-on-nav-selected-hint')
+            .trim(),
+          hintVar: getComputedStyle(hint)
+            .getPropertyValue('--vela-on-nav-selected-hint')
+            .trim(),
+          dragHeight: drag.getBoundingClientRect().height,
+        }
+      })
+      const detail = JSON.stringify({ theme, ...sidebarCheck })
+      expect(sidebarCheck.asidePadding, detail).toBe('0px')
+      expect(Math.round(sidebarCheck.asideWidth), detail).toBe(236)
+      expect(sidebarCheck.radius, detail).toBe('0px')
+      expect(sidebarCheck.borderRightWidth, detail).toBe('1px')
+      expect(sidebarCheck.bg, detail).toBe(expectedSidebarBg)
+      expect(sidebarCheck.hintColor, detail).toBe(expectedHintColor)
+      expect(Math.round(sidebarCheck.dragHeight), detail).toBe(52)
+    }
+
+    await selectTheme('dark')
+
+    // 800x600: zero sidebar horizontal clipping & single-line Settings tabs.
+    await page.setViewportSize({ width: 800, height: 600 })
+    await page.waitForFunction(
+      () =>
+        Math.round(
+          document
+            .querySelector('aside[aria-label="Sidebar"]')
+            ?.getBoundingClientRect().width ?? 0,
+        ) === 220,
+    )
+    const narrowCheck = await page.evaluate(() => {
+      const aside = document.querySelector('aside[aria-label="Sidebar"]')!
+      const panel = aside.firstElementChild as HTMLElement
+      const tabs = [
+        ...document.querySelectorAll(
+          'nav[aria-label="Settings sections"] button',
+        ),
+      ]
+      return {
+        sidebarClipped: panel.scrollWidth > aside.clientWidth + 0.5,
+        pageOverflow:
+          document.documentElement.scrollWidth > window.innerWidth + 0.5,
+        tabHeights: tabs.map((t) =>
+          Math.round(t.getBoundingClientRect().height),
+        ),
+        tabCount: tabs.length,
+      }
+    })
+    expect(narrowCheck.sidebarClipped).toBe(false)
+    expect(narrowCheck.pageOverflow).toBe(false)
+    expect(narrowCheck.tabCount).toBe(6)
+    expect(Math.max(...narrowCheck.tabHeights)).toBeLessThanOrEqual(36)
+
+    // B1 0-thread ThreadsDrawer default collapsed + toggle + workspace path deduplication at 1280x800.
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.waitForFunction(
+      () =>
+        Math.round(
+          document
+            .querySelector('aside[aria-label="Sidebar"]')
+            ?.getBoundingClientRect().width ?? 0,
+        ) === 236,
+    )
+    await sidebar.getByRole('button', { name: 'EmptyProj Local' }).click()
+    await page.getByText('EmptyProj is ready.', { exact: true }).waitFor()
+    const drawer = page.getByRole('complementary', { name: 'Threads' })
+    expect(await drawer.count()).toBe(0)
+    const showThreads = page.getByRole('button', { name: 'Show threads' })
+    expect((await showThreads.textContent())?.trim()).toBe('')
+    expect(await showThreads.getAttribute('aria-pressed')).toBe('false')
+
+    const pathOccurrences = await page.evaluate(() => {
+      const text = document.body.innerText
+      return text.split('~/code/empty-proj').length - 1
+    })
+    expect(pathOccurrences).toBe(1)
+
+    await showThreads.click()
+    await drawer.getByText('No threads yet', { exact: true }).waitFor()
+    expect(Math.round((await drawer.boundingBox())!.width)).toBe(416)
+    const emptyHeaderBorder = await drawer
+      .locator('header')
+      .evaluate((el) => getComputedStyle(el).borderBottomWidth)
+    expect(emptyHeaderBorder).toBe('0px')
+    await drawer.getByRole('button', { name: 'Close threads' }).click()
+    await drawer.waitFor({ state: 'detached' })
+
+    // B1 non-empty project opens drawer (416px at 1280, count badge when closed), C1 ordering/width/alerts.
+    await sidebar.getByRole('button', { name: 'Vela-Local Local' }).click()
+    await drawer.getByRole('region', { name: 'Needs you' }).waitFor()
+    await page
+      .locator('main')
+      .getByText('Continue last run', { exact: true })
+      .waitFor()
+    expect(Math.round((await drawer.boundingBox())!.width)).toBe(416)
+    await drawer
+      .getByRole('button', { name: /Confirm Wave 1 priority/ })
+      .click()
+    const approvalCard = drawer.getByRole('region', {
+      name: 'Question from Vela',
+    })
+    await approvalCard
+      .getByText('Needs you · Question', { exact: true })
+      .waitFor()
+
+    const c1Check = await page.evaluate(
+      ({ accentDark, accentInkDark }) => {
+        const probe = document.createElement('span')
+        document.body.appendChild(probe)
+        const norm = (v: string) => {
+          probe.style.color = v
+          return getComputedStyle(probe).color
+        }
+        const reds = new Set([norm(accentDark), norm(accentInkDark)])
+        probe.remove()
+
+        const banner = document.querySelector('header')!
+        const drawerHeader = document.querySelector(
+          'aside[aria-label="Threads"] header',
+        )!
+        const userMsg = document
+          .querySelector('main')!
+          .querySelector('[data-role="user"]')!
+        const errorCard = document
+          .querySelector('main')!
+          .querySelector('[role="alert"]')!
+        const threadCard = document.querySelector(
+          'main section[aria-label="Project threads"] button',
+        )!
+        const approval = document.querySelector(
+          'section[aria-label="Question from Vela"]',
+        )!
+        const sidebarEl = document.querySelector('aside[aria-label="Sidebar"]')!
+
+        const hasRed = (root: Element) => {
+          for (const el of [root, ...root.querySelectorAll('*')]) {
+            if (el.closest('[role="alert"]')) continue
+            const cs = getComputedStyle(el)
+            if (
+              reds.has(cs.color) ||
+              reds.has(cs.backgroundColor) ||
+              reds.has(cs.borderTopColor) ||
+              reds.has(cs.borderColor)
+            ) {
+              return true
+            }
+          }
+          return false
+        }
+
+        const redSidebarRows = [...sidebarEl.querySelectorAll('button')].filter(
+          (btn) => hasRed(btn),
+        ).length
+        const userRect = userMsg.getBoundingClientRect()
+        const errRect = errorCard.getBoundingClientRect()
+        const cardRect = threadCard.getBoundingClientRect()
+        const bodyText = document.body.innerText
+        return {
+          bannerBorder: getComputedStyle(banner).borderBottomWidth,
+          drawerHeaderBorder: getComputedStyle(drawerHeader).borderBottomWidth,
+          hasWaitingOnYou: bodyText.includes('Waiting on you'),
+          hasWaitingForYou: bodyText.includes('Waiting for you'),
+          widthDelta: Math.abs(errRect.width - cardRect.width),
+          userAboveError: userRect.bottom <= errRect.top + 1,
+          errorAboveCard: errRect.bottom <= cardRect.top + 1,
+          redSidebarRows,
+          redBanner: hasRed(banner),
+          redThreadCard: hasRed(threadCard),
+          redDrawerHeader: hasRed(drawerHeader),
+          redApproval: hasRed(approval),
+        }
+      },
+      {
+        accentDark: tokens.tokens['vela-accent'].dark,
+        accentInkDark: tokens.tokens['vela-accent-ink'].dark,
+      },
+    )
+    expect(c1Check.bannerBorder).toBe('0px')
+    expect(c1Check.drawerHeaderBorder).toBe('0px')
+    expect(c1Check.hasWaitingOnYou).toBe(false)
+    expect(c1Check.hasWaitingForYou).toBe(false)
+    expect(c1Check.widthDelta).toBeLessThanOrEqual(1)
+    expect(c1Check.userAboveError).toBe(true)
+    expect(c1Check.errorAboveCard).toBe(true)
+    expect(c1Check.redBanner).toBe(false)
+    expect(c1Check.redThreadCard).toBe(false)
+    expect(c1Check.redDrawerHeader).toBe(false)
+    expect(c1Check.redApproval).toBe(true)
+    expect(c1Check.redSidebarRows).toBe(1)
+
+    // Collapsed toggle shows active thread count (2).
+    await drawer.getByRole('button', { name: 'Close threads' }).click()
+    await drawer.waitFor({ state: 'detached' })
+    expect((await showThreads.textContent())?.trim()).toBe('2')
+
+    // Project Settings: mint selected nav + Danger zone for Remove project.
+    await page.getByRole('button', { name: 'Project Settings' }).click()
+    const projDlg = page.getByRole('dialog')
+    await projDlg.waitFor()
+    const expectedMint = await resolveCssColor(
+      page,
+      tokens.tokens['vela-nav-selected'].dark,
+    )
+    const generalBg = await projDlg
+      .locator('nav button[aria-current="page"]')
+      .evaluate((el) => getComputedStyle(el).backgroundColor)
+    expect(generalBg).toBe(expectedMint)
+    const dangerSection = projDlg.getByRole('region', { name: 'Danger zone' })
+    await dangerSection
+      .getByRole('button', { name: 'Remove project' })
+      .waitFor()
+    await projDlg.getByRole('button', { name: 'Close dialog' }).click()
+    await projDlg.waitFor({ state: 'hidden' })
+
+    // B1 widescreen 1920x1050 (when host display/window supports it): 920px chat/composer, 456px drawer, 680px Home.
+    await page.setViewportSize({ width: 1920, height: 1050 })
+    const innerWidth = await page.evaluate(() => window.innerWidth)
+    expect(innerWidth).toBeGreaterThanOrEqual(1900)
+    await showThreads.click()
+    await drawer.waitFor()
+    expect(Math.round((await drawer.boundingBox())!.width)).toBe(456)
+    await drawer.getByRole('button', { name: 'Close threads' }).click()
+    await drawer.waitFor({ state: 'detached' })
+
+    const chatWidths = await page.evaluate(() => {
+      const log = document.querySelector(
+        'main [aria-label="Session messages"]',
+      ) as HTMLElement
+      const cs = getComputedStyle(log)
+      const logInner =
+        log.clientWidth -
+        Number.parseFloat(cs.paddingLeft) -
+        Number.parseFloat(cs.paddingRight)
+      const composer = document
+        .querySelector('main textarea')!
+        .closest('form, [class*="composer"]') as HTMLElement
+      return {
+        logInner: Math.round(logInner),
+        composerWidth: Math.round(composer.getBoundingClientRect().width),
+      }
+    })
+    expect(chatWidths.logInner).toBe(920)
+    expect(chatWidths.composerWidth).toBe(920)
+
+    await sidebar.getByRole('button', { name: 'Home' }).click()
+    await page.getByRole('heading', { name: 'Home', exact: true }).waitFor()
+    const homeWidth = await page.evaluate(() => {
+      const needs = document.getElementById('needs-you')!
+      return Math.round(needs.closest('section')!.getBoundingClientRect().width)
+    })
+    expect(homeWidth).toBe(680)
+  } finally {
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.theme
+      document.documentElement.classList.remove('theme-switching')
+      localStorage.removeItem('vela:rail-width')
+      localStorage.removeItem('vela:theme')
+    })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await script.dispose()
+  }
+}

@@ -11,7 +11,7 @@
 }
 
 .centered {
-  padding: 20px max(24px, calc((100% - 720px) / 2));
+  padding: 20px max(24px, calc((100% - var(--vela-chat-max)) / 2));
 }
 
 /* A turn made of several assistant steps reads as one reply: label it once. */

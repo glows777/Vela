@@ -62,7 +62,6 @@
   gap: var(--vela-space-2);
   height: var(--vela-header-height);
   padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--vela-line);
   -webkit-app-region: drag;
 }
 

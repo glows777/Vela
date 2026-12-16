@@ -90,7 +90,7 @@ test('groupThreads orders active groups Waiting -> Working -> Ready and separate
   const grouped = groupThreads(threads)
   expect(grouped.activeCount).toBe(3)
   expect(grouped.activeGroups.map((group) => group.label)).toEqual([
-    'Waiting on you',
+    'Needs you',
     'Working',
     'Ready for review',
   ])

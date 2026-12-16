@@ -432,7 +432,6 @@ export function SessionView({
             />
           ))
         )}
-        {afterMessages}
         <LiveStreamTurn
           stream={stream}
           sessionId={session.sessionId}
@@ -488,6 +487,7 @@ export function SessionView({
             }
           />
         ) : null}
+        {afterMessages}
       </Conversation>
       {branching.dialog}
       <div className={styles.composerDock}>

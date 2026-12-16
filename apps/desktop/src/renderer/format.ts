@@ -205,7 +205,7 @@ export function groupThreads(threads: readonly Session[]) {
     .sort(newestFirst)
   const activeGroups = [
     {
-      label: 'Waiting on you',
+      label: 'Needs you',
       sessions: active.filter((session) => session.state === 'waiting'),
     },
     {

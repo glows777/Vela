@@ -708,14 +708,17 @@ export async function verifyUxDeadends(
         .waitFor()
 
       await sidebar.getByRole('button', { name: 'Waiting quick' }).click()
+      await page.getByLabel('Message Vela').waitFor()
       const banner = page.getByRole('banner')
-      await banner.getByText('Waiting for you', { exact: true }).waitFor()
+      expect(await banner.getByText(/Waiting for you|Needs you/).count()).toBe(
+        0,
+      )
 
       await sidebar.getByRole('button', { name: 'Idle quick' }).click()
       await page.getByLabel('Message Vela').waitFor()
-      expect(
-        await banner.getByText('Waiting for you', { exact: true }).count(),
-      ).toBe(0)
+      expect(await banner.getByText(/Waiting for you|Needs you/).count()).toBe(
+        0,
+      )
     } finally {
       await script.dispose()
     }

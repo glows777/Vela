@@ -1,6 +1,6 @@
 import { AlertCircle, ArrowRight, Check } from 'lucide-react'
 import type { Project } from '../../shared/bridge.ts'
-import { projectName, shortHomePath } from '../format.ts'
+import { projectName } from '../format.ts'
 import styles from './project-page.module.css'
 
 const STARTER_ASKS = [
@@ -21,22 +21,15 @@ const STARTER_ASKS = [
 /** Empty-project readiness summary and starter prompts shown inside a local project's Main session. */
 export function ProjectReadyCard({
   project,
-  cwd,
-  homeDir,
   onPickStarter,
 }: {
   project: Extract<Project, { channel: 'local' }>
-  cwd: string
-  homeDir?: string
   onPickStarter: (prompt: string) => void
 }) {
   return (
     <section className={styles.readyCard}>
       <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
-      <p className={styles.empty}>
-        Start in <code>{shortHomePath(cwd, homeDir)}</code>. Ask a short
-        question or try one below.
-      </p>
+      <p className={styles.empty}>Ask a short question or try one below.</p>
       {project.checks ? (
         <ul className={styles.checks} aria-label="Folder checklist">
           {[

@@ -105,14 +105,14 @@
     color var(--vela-duration-fast) var(--vela-ease-out);
 }
 
-.navBtn:hover {
+.navBtn:hover:not([aria-current="page"]) {
   background: var(--vela-menu-hover);
   color: var(--vela-ink);
 }
 
 .navBtn[aria-current="page"] {
-  background: var(--vela-surface-active);
-  color: var(--vela-ink);
+  background: var(--vela-nav-selected);
+  color: var(--vela-on-nav-selected);
   font-weight: 600;
 }
 
@@ -188,10 +188,15 @@
 }
 
 .groupLabel {
+  margin: 0;
   padding: 0 2px 6px;
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
   font-weight: 600;
+}
+
+.dangerLabel {
+  color: var(--vela-accent-ink);
 }
 
 .groupHeadRow .groupLabel {
@@ -213,6 +218,14 @@
   border: 1px solid var(--vela-paper-edge);
   border-radius: var(--vela-radius-paper);
   background: var(--vela-white);
+}
+
+.dangerCard {
+  border-color: color-mix(in srgb, var(--vela-accent) 42%, transparent);
+}
+
+:global(:root[data-theme="high-contrast"]) .dangerCard {
+  border-color: var(--vela-accent);
 }
 
 .row {
@@ -267,7 +280,6 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 12px;
   gap: 12px;
-  border-bottom: 0.5px solid var(--vela-hairline);
 }
 .engineSlots > div {
   display: grid;

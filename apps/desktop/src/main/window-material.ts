@@ -6,8 +6,6 @@ const canvas = tokens.tokens['vela-white']
 
 export type ResolvedTheme = keyof typeof canvas
 
-const isMac = process.platform === 'darwin'
-
 export function resolveTheme(
   preferredTheme: ThemePreference = 'system',
 ): ResolvedTheme {
@@ -17,30 +15,23 @@ export function resolveTheme(
 }
 
 /**
- * macOS draws the window material (sidebar vibrancy) behind a transparent page, so the
- * page paints its own opaque content surfaces. Elsewhere the window keeps a solid canvas.
+ * Every platform uses a solid canvas background so the recessed sidebar stays on the
+ * same evergreen palette without macOS dark vibrancy washing it into neutral charcoal.
  */
 export function windowMaterialOptions(theme: ResolvedTheme) {
-  return isMac
-    ? {
-        vibrancy: 'sidebar' as const,
-        visualEffectState: 'followWindow' as const,
-        backgroundColor: '#00000000',
-      }
-    : { backgroundColor: canvas[theme] }
+  return { backgroundColor: canvas[theme] }
 }
 
 /**
- * The vibrancy material follows the app appearance, so an explicit Light/Dark choice must
- * also drive `nativeTheme.themeSource`; otherwise a dark system would tint a light page.
+ * Keep macOS native chrome (menus, scrollbars, traffic lights) synced with the chosen
+ * theme via `nativeTheme.themeSource`, and update each live window's solid canvas color.
  */
 export function applyWindowTheme(
   windows: readonly BrowserWindow[],
   preferred: ThemePreference,
   { syncThemeSource = true }: { syncThemeSource?: boolean } = {},
 ): void {
-  if (isMac) {
-    if (!syncThemeSource) return
+  if (process.platform === 'darwin' && syncThemeSource) {
     const source =
       preferred === 'dark'
         ? 'dark'
@@ -48,7 +39,6 @@ export function applyWindowTheme(
           ? 'system'
           : 'light'
     if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source
-    return
   }
   const bg = canvas[resolveTheme(preferred)]
   for (const window of windows) {

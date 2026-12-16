@@ -1,4 +1,10 @@
-import { useMemo } from 'react'
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useMemo,
+  useState,
+} from 'react'
 import type {
   Project,
   Session,
@@ -12,6 +18,7 @@ import {
   sessionProjectId,
   visibleSession,
 } from '../format.ts'
+import type { Panel } from '../panel.ts'
 import type { Snapshot } from '../store-state.ts'
 
 export type WorkspaceGroup = {
@@ -67,24 +74,74 @@ export function resolveActiveStandaloneSession(params: {
   return hasComposerDraft(draftKey) ? undefined : list[0]
 }
 
-/** Scopes the HeaderBar `Waiting for you` badge to the project or the active standalone session. */
-export function isHeaderWaiting(
-  allNeeds: readonly Session[],
-  viewName: string,
+type PanelChoice = { projectId: string; open: boolean }
+
+/** Counts total and active (non-archived) threads/topics for a project, excluding a Local hub. */
+export function projectThreadCounts(
+  snapshot: Snapshot,
   project?: Project,
-  activeStandalone?: Session,
-): boolean {
-  if (project) {
-    return allNeeds.some(
-      (s) =>
-        sessionProjectId(s) === project.id && s.channel === project.channel,
-    )
-  }
-  return (
-    viewName === 'quick' &&
-    Boolean(activeStandalone) &&
-    allNeeds.some((s) => s.sessionId === activeStandalone?.sessionId)
+): { total: number; active: number } {
+  if (!project) return { total: 0, active: 0 }
+  const list = projectSessions(snapshot, project).filter((session) =>
+    project.channel === 'local'
+      ? session.sessionId !== project.hubSessionId && !session.isHub
+      : true,
   )
+  return {
+    total: list.length,
+    active: list.filter((session) => !session.archived).length,
+  }
+}
+
+/** Defaults the Threads drawer to collapsed on 0-thread projects until toggled or a thread exists. */
+export function resolveProjectPanelOpen(
+  projectId: string | undefined,
+  panel: { open: boolean; sessionId?: string },
+  choice: PanelChoice | undefined,
+  threadCount: number,
+): boolean {
+  if (!projectId) return panel.open
+  if (choice?.projectId === projectId) return choice.open
+  return Boolean(panel.sessionId) || threadCount > 0
+}
+
+export function useProjectPanel(
+  snapshot: Snapshot,
+  project: Project | undefined,
+  panel: Panel,
+  setPanel: Dispatch<SetStateAction<Panel>>,
+  resume?: { view?: { name: string; projectId?: string }; panel?: Panel },
+) {
+  const [panelChoice, setPanelChoice] = useState<PanelChoice | undefined>(() =>
+    resume?.panel && resume.view?.name === 'project' && resume.view.projectId
+      ? { projectId: resume.view.projectId, open: resume.panel.open }
+      : undefined,
+  )
+  const threadCounts = projectThreadCounts(snapshot, project)
+  const threadsOpen = resolveProjectPanelOpen(
+    project?.id,
+    panel,
+    panelChoice,
+    threadCounts.total,
+  )
+  const projectPanel = useMemo(
+    () => ({ ...panel, open: threadsOpen }),
+    [panel, threadsOpen],
+  )
+  const updateProjectPanel = useCallback(
+    (next: Panel) => {
+      setPanel(next)
+      if (project) setPanelChoice({ projectId: project.id, open: next.open })
+    },
+    [project, setPanel],
+  )
+  return {
+    threadCounts,
+    threadsOpen,
+    projectPanel,
+    updateProjectPanel,
+    setPanelChoice,
+  }
 }
 
 /** Picks the active running/queued session with a stoppable runId for ⌘./Ctrl+. */

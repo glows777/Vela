@@ -595,7 +595,7 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   )
 
   await sidebar.getByRole('button', { name: 'Alpha Local' }).waitFor()
-  await page.getByText(/Start in/).waitFor()
+  await page.getByText('Alpha is ready.', { exact: true }).waitFor()
   checks.push('The project appears in the sidebar and opens into a session.')
 
   const shortcut = process.platform === 'darwin' ? 'Meta+n' : 'Control+n'
@@ -808,19 +808,19 @@ const journeyOne = async (page: Page, app?: ElectronApplication) => {
   checks.push('A transient error can be dismissed and is gone on navigation.')
   await projectComposer.fill('')
 
-  const hint = page
-    .locator('main')
-    .getByText(/on this computer/)
-    .first()
-  await hint.waitFor()
-  assert(
-    (await hint.textContent())?.includes(alpha),
-    'The composer names the folder where Vela runs',
+  await page.getByRole('banner').getByText(alpha, { exact: true }).waitFor()
+  assert.equal(
+    await page
+      .locator('main')
+      .getByText(/on this computer/)
+      .count(),
+    0,
+    'The header names the default project folder without repeating a local composer hint',
   )
   await noOverflow(page)
   await themes(page, 'journey-1')
   checks.push(
-    'The composer names the folder where Vela runs, in light and dark, with no horizontal overflow.',
+    'The header names the default project folder without duplicating it under the composer, in light and dark, with no horizontal overflow.',
   )
   await longPathHeader(page)
   await longNameHeader(page)
@@ -1688,20 +1688,24 @@ const journeyThree = async (page: Page) => {
     await panel.getByLabel('Custom reply').inputValue(),
     'Blue or green',
   )
-  await page
-    .getByRole('banner')
-    .getByText('Waiting for you', { exact: true })
-    .waitFor()
+  await panel.getByText('Needs you · Question', { exact: true }).waitFor()
+  assert.equal(
+    await page
+      .getByRole('banner')
+      .getByText(/Waiting for you|Needs you/)
+      .count(),
+    0,
+  )
   checks.push(
-    'A thread that needs an answer shows Needs you, its question and the header label.',
+    'A thread that needs an answer shows Needs you on the approval card without duplicating a red header badge.',
   )
 
   await panel.getByRole('button', { name: 'Back to threads' }).click()
   await panel
-    .getByRole('region', { name: 'Waiting on you' })
+    .getByRole('region', { name: 'Needs you' })
     .getByRole('button', { name: /Fix the retry backoff/ })
     .waitFor()
-  checks.push('The Threads drawer groups it under Waiting on you.')
+  checks.push('The Threads drawer groups it under Needs you.')
 
   // A question from Home opens Main session in center and drills the Threads drawer to the thread.
   await panel.getByRole('button', { name: 'Close threads' }).click()
@@ -1809,6 +1813,8 @@ const journeyFour = async (page: Page) => {
 
   const betaProject = await projectNamed(page, 'Beta')
   await waitForIdle(page, await latestSessionId(page, betaProject.id))
+  const showBetaThreads = page.getByRole('button', { name: 'Show threads' })
+  if ((await showBetaThreads.count()) > 0) await showBetaThreads.click()
   await panel.getByRole('button', { name: 'New thread' }).click()
   await panel.getByRole('button', { name: 'Expand thread' }).click()
   await focus
@@ -5135,10 +5141,10 @@ async function larkJourneys() {
       'lark',
     )
     await panel
-      .getByRole('region', { name: 'Waiting on you' })
+      .getByRole('region', { name: 'Needs you' })
       .getByRole('button', { name: /Ask me which colour to use/ })
       .waitFor()
-    checks.push('The panel lists the waiting Lark topic under Waiting on you.')
+    checks.push('The panel lists the waiting Lark topic under Needs you.')
     await page.getByRole('button', { name: 'Home', exact: true }).click()
     const need = page.getByRole('button', {
       name: /Which colour should I use\?/,

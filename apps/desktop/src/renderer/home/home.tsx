@@ -381,7 +381,7 @@ export function Home({
                             {session.pendingApproval?.question ||
                               session.pendingApproval?.summary ||
                               session.waitingReason ||
-                              'Vela is waiting for you'}
+                              'Vela needs your input'}
                           </span>
                           <span className={styles.attentionMeta}>
                             {[
@@ -400,7 +400,7 @@ export function Home({
                                 ? `Approval for ${session.pendingApproval.toolName}`
                                 : session.pendingApproval?.kind === 'question'
                                   ? 'Question for you'
-                                  : 'Waiting for you',
+                                  : 'Needs you',
                             ].join(' · ')}
                           </span>
                         </span>

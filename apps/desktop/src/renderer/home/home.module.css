@@ -18,7 +18,7 @@
   flex-direction: column;
   gap: 28px;
   width: 100%;
-  max-width: 540px;
+  max-width: clamp(560px, 48%, 680px);
   margin: 0 auto;
 }
 

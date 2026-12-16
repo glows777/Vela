@@ -639,30 +639,6 @@ export function ProjectSettingsDialog({
                                     />
                                   </div>
                                 </div>
-                                {localProject && (
-                                  <div className={styles.row}>
-                                    <div className={styles.rowText}>
-                                      <span className={styles.rowTitle}>
-                                        Remove project
-                                      </span>
-                                      <span className={styles.rowSub}>
-                                        Remove from Vela and delete its Vela
-                                        chat history (files on disk stay
-                                        untouched)
-                                      </span>
-                                    </div>
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      size="sm"
-                                      onClick={(event) =>
-                                        setConfirmRemove(event.currentTarget)
-                                      }
-                                    >
-                                      Remove project
-                                    </Button>
-                                  </div>
-                                )}
                               </div>
                             </div>
                           }
@@ -672,6 +648,42 @@ export function ProjectSettingsDialog({
                             error={usageError}
                             onRetry={() => setUsageReloadSeq((cur) => cur + 1)}
                           />
+
+                          {localProject ? (
+                            <section aria-labelledby="proj-settings-danger">
+                              <h3
+                                id="proj-settings-danger"
+                                className={`${styles.groupLabel} ${styles.dangerLabel}`}
+                              >
+                                Danger zone
+                              </h3>
+                              <div
+                                className={`${styles.card} ${styles.dangerCard}`}
+                              >
+                                <div className={styles.row}>
+                                  <div className={styles.rowText}>
+                                    <span className={styles.rowTitle}>
+                                      Remove project
+                                    </span>
+                                    <span className={styles.rowSub}>
+                                      Remove from Vela and delete its Vela chat
+                                      history (files on disk stay untouched)
+                                    </span>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    variant="danger"
+                                    size="sm"
+                                    onClick={(event) =>
+                                      setConfirmRemove(event.currentTarget)
+                                    }
+                                  >
+                                    Remove project
+                                  </Button>
+                                </div>
+                              </div>
+                            </section>
+                          ) : null}
                         </div>
                       ) : tab === 'instructions' ? (
                         <ProjectSettingsInstructions

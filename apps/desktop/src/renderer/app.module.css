@@ -9,17 +9,13 @@
   transition: grid-template-columns 280ms var(--vela-ease-standard);
 }
 
-:global(:root[data-platform="mac"]) .app {
-  background: transparent;
-}
-
 .app[data-sidebar-collapsed="true"] {
   grid-template-columns: 0 minmax(0, 1fr);
 }
 
 @media (max-width: 900px) {
-  .app:not([data-sidebar-collapsed="true"]) {
-    grid-template-columns: 220px minmax(0, 1fr);
+  .app {
+    --vela-sidebar-width: 220px;
   }
 }
 

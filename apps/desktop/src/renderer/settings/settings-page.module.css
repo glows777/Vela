@@ -138,6 +138,10 @@
 }
 
 @media (max-width: 900px) {
+  .page {
+    padding-inline: 20px;
+  }
+
   .body {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--vela-space-4);
@@ -145,6 +149,21 @@
 
   .nav {
     flex-direction: row;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .navRow {
+    flex: none;
+    gap: 6px;
+    padding: 0 8px;
+    font-size: var(--vela-text-xs);
+    white-space: nowrap;
   }
 }
 
