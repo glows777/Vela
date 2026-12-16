@@ -22,6 +22,10 @@
   }
 }
 
+/* Desktop app: preserve plain :hover semantics without Tailwind v4's @media (hover: hover) gate
+ * so hover interactions match prior CSS Modules on headless Linux, VMs, and remote/Wayland sessions. */
+@custom-variant hover (&:hover);
+
 @custom-variant hc {
   &:where([data-theme="high-contrast"], [data-theme="high-contrast"] *) {
     @slot;
@@ -81,7 +85,7 @@
     color: var(--vela-ink);
     background: var(--vela-white);
     /* Override Tailwind Preflight's 1.5 so 11.5px/13px/15px text keeps browser-native line heights
-       and avoids fractional-pixel scroll drift across unmigrated CSS Modules. */
+       and avoids fractional-pixel scroll drift. */
     line-height: normal;
     cursor: default;
     user-select: none;
@@ -124,11 +128,6 @@
     outline-offset: 0;
   }
 
-  :root[data-theme="high-contrast"] :focus-visible {
-    outline: 2px solid var(--vela-accent);
-    outline-offset: 2px;
-  }
-
   ::selection {
     color: var(--vela-on-mint);
     background: var(--vela-mint);
@@ -168,6 +167,12 @@
 
 :root[data-chat-size="xl"] {
   --vela-chat-text-size: var(--vela-chat-text-xl);
+}
+
+/* Keep unlayered so high-contrast focus outlines beat focus-visible:outline-none utilities. */
+:root[data-theme="high-contrast"] :focus-visible {
+  outline: 2px solid var(--vela-accent);
+  outline-offset: 2px;
 }
 
 /* Keep unlayered so atomic theme switches beat @layer utilities transitions and animations. */
