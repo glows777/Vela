@@ -124,12 +124,73 @@
 }
 .popover p,
 .heading {
-  margin: 9px 0 4px;
+  margin: 6px 0 3px;
   color: var(--vela-muted);
   font-size: var(--vela-text-xs);
 }
 .issues {
+  min-height: 0;
   overflow: auto;
+}
+.searchWrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin: 0 0 4px;
+  padding: 0 7px;
+  border: 0.5px solid var(--vela-border-strong);
+  border-radius: 6px;
+  background: var(--vela-white);
+  color: var(--vela-ink);
+}
+.searchWrap:focus-within {
+  box-shadow: 0 0 0 1px var(--vela-teal);
+}
+.searchIcon {
+  flex: none;
+  color: var(--vela-muted);
+}
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--vela-text-xs);
+}
+.searchInput:focus {
+  outline: none;
+}
+.searchInput::placeholder {
+  color: var(--vela-subtle);
+}
+.searchInput::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+.searchClear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vela-muted);
+}
+.searchClear:hover {
+  background: var(--vela-menu-hover);
+  color: var(--vela-ink);
+}
+.empty {
+  padding: 8px 7px;
+  color: var(--vela-muted);
+  font-size: var(--vela-text-xs);
 }
 .list {
   min-height: 28px;
@@ -163,7 +224,7 @@
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 @media (prefers-reduced-motion: reduce) {
   .popover {

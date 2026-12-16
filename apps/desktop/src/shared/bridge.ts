@@ -4,6 +4,7 @@ import type {
   EngineCatalogBridge,
   EngineCatalogRequest,
   EngineChoice,
+  EngineId,
 } from './engine.ts'
 import type { LocalSubmit } from './local-submit.ts'
 import type * as MessageSearch from './message-search.ts'
@@ -11,6 +12,8 @@ import type {
   AppInfo,
   ComposerAttachment,
   HostAssetCatalog,
+  MaintenanceBridge,
+  MaintenanceRequest,
   MemoryLintReport,
   MemoryNote,
   MemoryNoteInput,
@@ -255,6 +258,8 @@ export type WindowBounds = {
 
 export type DesktopPreferences = {
   automaticUpdates?: boolean
+  notificationsMuted?: boolean
+  defaultDriver?: EngineId
   stopDaemonOnQuit: boolean
   theme: ThemePreference
   chatTextSize: ChatTextSize
@@ -281,6 +286,8 @@ export type SettingsState = {
   }
   /** The saved default model, `provider/id`. */
   model?: string
+  defaultDriver?: EngineId
+  notificationsMuted?: boolean
   thinkingLevel?: ThinkingLevel | 'max'
   stopDaemonOnQuit: boolean
   theme: ThemePreference
@@ -359,6 +366,7 @@ export type Routine = {
   scheduleText: string
   /** `Group channel`, `Topic: <task>` or `Direct chat`, in the host's words. */
   target: string
+  rootId?: string
   /** Local wall clock of the next run; null when the host finds none. */
   nextRun: string | null
 }
@@ -455,6 +463,7 @@ export type ContextMenuItem =
 export interface DesktopBridge
   extends BranchBridge,
     EngineCatalogBridge,
+    MaintenanceBridge,
     UpdateBridge {
   workspaceActivity(
     input: MessageSearch.WorkspaceActivityInput,
@@ -632,6 +641,7 @@ export const EVENT = 'vela:event'
 export type Request =
   | BranchRequest
   | EngineCatalogRequest
+  | MaintenanceRequest
   | { method: 'channels' }
   | { method: 'settings' }
   | { method: 'terminal'; action: TerminalAction }

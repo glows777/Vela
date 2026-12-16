@@ -17,6 +17,7 @@ import {
   type WindowBounds,
   type WorkspacePreference,
 } from '../shared/bridge.ts'
+import { type EngineId, isEngine } from '../shared/engine.ts'
 import { isValidWindowBounds } from './window-bounds.ts'
 
 export type { DesktopPreferences }
@@ -128,6 +129,8 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
   try {
     const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
       automaticUpdates?: unknown
+      notificationsMuted?: unknown
+      defaultDriver?: unknown
       stopDaemonOnQuit?: unknown
       theme?: unknown
       chatTextSize?: unknown
@@ -141,10 +144,18 @@ export function loadPreferences(userDataDir?: string): DesktopPreferences {
     const workspacePreferences = normalizeWorkspacePreferences(
       parsed?.workspacePreferences,
     )
+    const defaultDriver: EngineId | undefined =
+      isEngine(parsed?.defaultDriver) && parsed.defaultDriver !== 'vela'
+        ? parsed.defaultDriver
+        : undefined
     return {
       ...(parsed?.automaticUpdates === false
         ? { automaticUpdates: false }
         : {}),
+      ...(parsed?.notificationsMuted === true
+        ? { notificationsMuted: true }
+        : {}),
+      ...(defaultDriver ? { defaultDriver } : {}),
       stopDaemonOnQuit: parsed?.stopDaemonOnQuit === true,
       theme: isThemePreference(parsed?.theme)
         ? parsed.theme
@@ -187,10 +198,22 @@ export function savePreferences(
     typeof patch.sidebarCollapsed === 'boolean'
       ? patch.sidebarCollapsed
       : current.sidebarCollapsed
+  const notificationsMuted =
+    typeof patch.notificationsMuted === 'boolean'
+      ? patch.notificationsMuted
+      : current.notificationsMuted
+  const defaultDriver: EngineId | undefined =
+    patch.defaultDriver !== undefined
+      ? isEngine(patch.defaultDriver) && patch.defaultDriver !== 'vela'
+        ? patch.defaultDriver
+        : undefined
+      : current.defaultDriver
   const next: DesktopPreferences = {
     ...((patch.automaticUpdates ?? current.automaticUpdates) === false
       ? { automaticUpdates: false }
       : {}),
+    ...(notificationsMuted === true ? { notificationsMuted: true } : {}),
+    ...(defaultDriver ? { defaultDriver } : {}),
     stopDaemonOnQuit:
       typeof patch.stopDaemonOnQuit === 'boolean'
         ? patch.stopDaemonOnQuit

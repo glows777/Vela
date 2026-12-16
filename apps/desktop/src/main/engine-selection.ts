@@ -4,12 +4,45 @@ import type {
   ThinkingLevel,
   VelaRuntime,
 } from '@glows777/vela'
-import { type EngineChoice, isEngine } from '../shared/engine.ts'
+import {
+  type EngineChoice,
+  type EngineId,
+  engineLabel,
+  isEngine,
+} from '../shared/engine.ts'
+import { loadPreferences } from './preferences.ts'
 import {
   getLarkProjectIds,
   isBlankSession,
   resolveSessionOwnership,
 } from './runtime-session-scope.ts'
+
+export async function resolveGlobalDefaultDriver(
+  rt: VelaRuntime,
+  userDataDir: string,
+): Promise<EngineId | undefined> {
+  const preferred = loadPreferences(userDataDir).defaultDriver
+  if (!preferred || preferred === 'vela') return undefined
+  const drivers = await rt.drivers.list().catch(() => [])
+  return drivers.some((entry) => entry.id === preferred && entry.available)
+    ? preferred
+    : undefined
+}
+
+export async function validateDefaultDriver(
+  rt: VelaRuntime,
+  driver: unknown,
+): Promise<EngineId> {
+  if (!isEngine(driver)) throw new Error('Choose a supported engine')
+  if (driver === 'vela') return 'vela'
+  const drivers = await rt.drivers.list()
+  if (!drivers.some((entry) => entry.id === driver && entry.available)) {
+    throw new Error(
+      `${engineLabel(driver)} is unavailable on this computer. Check its installation or choose another engine.`,
+    )
+  }
+  return driver
+}
 
 export function projectEngines(project: ProjectRecord) {
   const read = (key: string) => {

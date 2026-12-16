@@ -1,10 +1,13 @@
-import { Check, ChevronsUpDown } from 'lucide-react'
+import { Check, ChevronsUpDown, Search, X } from 'lucide-react'
 import { type Ref, useEffect, useId, useRef, useState } from 'react'
 import {
   type EngineAvailability,
   type EngineChoice,
   type EngineModels,
+  engineLabel,
   engines,
+  filterEngineModels,
+  preserveCompatibleThinking,
 } from '../../shared/engine.ts'
 import { errorMessage } from '../errors.ts'
 import { useStore } from '../store.ts'
@@ -43,9 +46,11 @@ export function EnginePicker({
   thinkingRef?: Ref<HTMLButtonElement>
 }) {
   const popover = useRef<HTMLDialogElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const id = useId()
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
+  const [query, setQuery] = useState('')
   const drafts = useRef(new Map<string, EngineChoice>())
   const refreshDriver = useRef<string | undefined>(undefined)
   const [catalog, setCatalog] = useState<EngineAvailability[]>()
@@ -68,18 +73,16 @@ export function EnginePicker({
   const selected = catalog?.find((entry) => entry.id === driver)
   const restricted = docker && driver !== 'vela'
   const available = selected?.available && !restricted
-  const nameOf = (id: string) =>
-    engines.find((e) => e.value === id)?.label ?? id
   const issues: string[] = []
   if (catalog && !available) {
     if (restricted)
       issues.push(
-        `${nameOf(driver)} requires a local workspace. Choose Vela for Docker.`,
+        `${engineLabel(driver)} requires a local workspace. Choose Vela for Docker.`,
       )
     else
       issues.push(
         selected?.reason ??
-          `${nameOf(driver)} is unavailable on the daemon host. Check its installation or choose another engine.`,
+          `${engineLabel(driver)} is unavailable on the daemon host. Check its installation or choose another engine.`,
       )
   } else if (!docker && driver === 'vela') {
     for (const entry of catalog ?? []) {
@@ -93,7 +96,7 @@ export function EnginePicker({
   )
   if (missingModel)
     issues.push(
-      `${draft.model} is no longer listed by ${nameOf(driver)}. Choose a model or retry.`,
+      `${draft.model} is no longer listed by ${engineLabel(driver)}. Choose a model or retry.`,
     )
   const reload = (refresh = false) => {
     refreshDriver.current = refresh ? driver : undefined
@@ -140,6 +143,7 @@ export function EnginePicker({
   const choose = async (next: EngineChoice) => {
     if (saving) return
     setSaving(true)
+    setError('')
     try {
       await onChange(next)
       popover.current?.hidePopover()
@@ -149,12 +153,61 @@ export function EnginePicker({
       setSaving(false)
     }
   }
-  const name = nameOf(current)
+  const name = engineLabel(current)
   const settings = useStore().settings
   const model = (choice: EngineChoice, engine: string) =>
     choice.model ?? (engine === 'vela' ? settings?.model : undefined)
   const levels = choices ? levelsFor(choices, driver, model(draft, driver)) : []
   const handoff = driver !== current ? handoffLabel : undefined
+  const instantApply = Boolean(compact && !handoff)
+  const trimmedQuery = query.trim().toLowerCase()
+  const showDefaultOption =
+    (!handoffLabel || Boolean(handoff)) &&
+    (!trimmedQuery || 'engine default'.includes(trimmedQuery))
+  const filteredModels = choices
+    ? filterEngineModels(choices.models, query)
+    : []
+  const modelRows = [
+    ...(showDefaultOption ? [{ id: '', name: 'Engine default' }] : []),
+    ...filteredModels,
+  ]
+  const matchingOtherEngines = trimmedQuery
+    ? visible.filter(
+        (engine) =>
+          engine.value !== driver &&
+          installed(engine.value) &&
+          !(docker && engine.value !== 'vela') &&
+          (engine.label.toLowerCase().includes(trimmedQuery) ||
+            engine.value.toLowerCase().includes(trimmedQuery)),
+      )
+    : []
+  const switchDriver = (next: string) => {
+    drafts.current.set(driver, draft)
+    setDraft(drafts.current.get(next) ?? { driver: next })
+    setQuery('')
+    setChoices(undefined)
+    setError('')
+  }
+  const selectModel = (modelId: string) => {
+    if (!choices) return
+    const nextModel = modelId || undefined
+    const nextLevels = levelsFor(
+      choices,
+      driver,
+      nextModel ?? (driver === 'vela' ? settings?.model : undefined),
+    )
+    const nextChoice: EngineChoice = {
+      ...draft,
+      driver,
+      model: nextModel,
+      thinkingLevel: preserveCompatibleThinking(
+        draft.thinkingLevel,
+        nextLevels,
+      ),
+    }
+    setDraft(nextChoice)
+    if (instantApply) void choose(nextChoice)
+  }
   return (
     <span className={styles.triggerGroup}>
       <button
@@ -203,6 +256,7 @@ export function EnginePicker({
           if (shown) {
             drafts.current.clear()
             setDraft(value)
+            setQuery('')
             reload()
           }
         }}
@@ -216,12 +270,7 @@ export function EnginePicker({
               disabled:
                 !installed(e.value) || Boolean(docker && e.value !== 'vela'),
             }))}
-            onChange={(next) => {
-              drafts.current.set(driver, draft)
-              setDraft(drafts.current.get(next) ?? { driver: next })
-              setChoices(undefined)
-              setError('')
-            }}
+            onChange={switchDriver}
             disabled={saving}
           />
         )}
@@ -252,33 +301,88 @@ export function EnginePicker({
         {choices && (
           <>
             <div className={styles.heading}>Model</div>
+            {choices.models.length > 0 && (
+              <div className={styles.searchWrap}>
+                <Search
+                  size={12}
+                  className={styles.searchIcon}
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchRef}
+                  type="search"
+                  className={styles.searchInput}
+                  aria-label="Filter models"
+                  placeholder="Filter engines or models…"
+                  value={query}
+                  disabled={saving}
+                  onChange={(event) => setQuery(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.nativeEvent.isComposing ||
+                      event.key === 'Process'
+                    ) {
+                      return
+                    }
+                    if (event.key === 'Escape' && query) {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      setQuery('')
+                    } else if (event.key === 'Enter' && modelRows.length > 0) {
+                      event.preventDefault()
+                      selectModel(modelRows[0]!.id)
+                    }
+                  }}
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    className={styles.searchClear}
+                    aria-label="Clear filter"
+                    onClick={() => {
+                      setQuery('')
+                      searchRef.current?.focus()
+                    }}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            )}
             {/* biome-ignore lint/a11y/useSemanticElements: Electron clips the last model when a fieldset shrinks in a flex column. */}
             <div className={styles.list} role="group" aria-label="Model">
-              {[
-                ...(!handoffLabel || handoff
-                  ? [{ id: '', name: 'Engine default' }]
-                  : []),
-                ...choices.models,
-              ].map((m) => (
-                <button
-                  type="button"
-                  key={m.id}
-                  className={styles.option}
-                  disabled={saving}
-                  aria-pressed={(draft.model ?? '') === m.id}
-                  onClick={() =>
-                    setDraft({
-                      ...draft,
-                      driver,
-                      model: m.id || undefined,
-                      thinkingLevel: undefined,
-                    })
-                  }
-                >
-                  {m.name}
-                  {(draft.model ?? '') === m.id && <Check size={13} />}
-                </button>
-              ))}
+              {modelRows.length > 0 ? (
+                modelRows.map((m) => (
+                  <button
+                    type="button"
+                    key={m.id}
+                    className={styles.option}
+                    disabled={saving}
+                    aria-pressed={(draft.model ?? '') === m.id}
+                    onClick={() => selectModel(m.id)}
+                  >
+                    {m.name}
+                    {(draft.model ?? '') === m.id && <Check size={13} />}
+                  </button>
+                ))
+              ) : (
+                <>
+                  <div className={styles.empty} role="status">
+                    No models match “{query.trim()}”.
+                  </div>
+                  {matchingOtherEngines.map((engine) => (
+                    <button
+                      key={engine.value}
+                      type="button"
+                      className={styles.option}
+                      disabled={saving}
+                      onClick={() => switchDriver(engine.value)}
+                    >
+                      Switch to {engine.label}
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
             <ThinkingSlider
               key={JSON.stringify([driver, draft.model])}

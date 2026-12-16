@@ -1,4 +1,3 @@
-import { homedir } from 'node:os'
 import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import {
   BrowserWindow,
@@ -17,6 +16,13 @@ import {
 } from '../shared/bridge.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
+import {
+  applyDesktopPreferences,
+  readConnectionState,
+  resolveSubmitDefaultDriver,
+  saveValidatedPreferences,
+} from './desktop-maintenance.ts'
+import { resolveGlobalDefaultDriver } from './engine-selection.ts'
 import { loadExternalImage } from './external-images.ts'
 import {
   createHydratedSenderTracker,
@@ -25,11 +31,7 @@ import {
 import { readImage } from './image-thumbnails.ts'
 import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
-import {
-  loadPreferences,
-  pinWorkspacePreference,
-  savePreferences,
-} from './preferences.ts'
+import { loadPreferences, pinWorkspacePreference } from './preferences.ts'
 import { pickAttachments } from './runtime-attachments.ts'
 import {
   createDesktopSession,
@@ -67,7 +69,7 @@ import {
   handleDesktopOwnerRequest,
   isOwnerRequestMethod,
   type OwnerRequest,
-  resolveWorkspaceSessionDefaults,
+  resolveSessionEngineDefaults,
 } from './runtime-owner.ts'
 import { createDesktopReveal } from './runtime-reveal.ts'
 import { handleDesktopRoutineRequest } from './runtime-routines.ts'
@@ -136,10 +138,12 @@ export async function startHost(options?: {
     ...(options ? { options } : {}),
   })
 
+  let notificationsMuted = false
   const notificationsController = createDesktopNotificationController({
     onNavigateSession: (sessionId, channel) => {
       revealAndNavigate(sessionId, channel)
     },
+    isMuted: () => notificationsMuted,
   })
 
   const clearTimersAndCache = () => {
@@ -171,22 +175,11 @@ export async function startHost(options?: {
     () => markTrayDisconnected(),
   )
   const userDataDir = safeUserDataDir(conn.agentDir)
-  let pinnedWorkspaces = loadPreferences(userDataDir).pinnedWorkspaces ?? []
-
-  const withPreferences = (state: RuntimeSettingsState): SettingsState => {
-    const prefs = loadPreferences(userDataDir)
-    return {
-      ...state,
-      stopDaemonOnQuit: prefs.stopDaemonOnQuit,
-      theme: prefs.theme,
-      chatTextSize: prefs.chatTextSize,
-      sidebarCollapsed: prefs.sidebarCollapsed === true,
-      pinnedWorkspaces: prefs.pinnedWorkspaces ?? [],
-      workspacePreferences: prefs.workspacePreferences ?? {},
-      homeDir: process.env.VELA_DESKTOP_HOME || homedir(),
-      appInfo: getAppInfo(),
-    }
-  }
+  const initialPrefs = loadPreferences(userDataDir)
+  let pinnedWorkspaces = initialPrefs.pinnedWorkspaces ?? []
+  notificationsMuted = initialPrefs.notificationsMuted === true
+  const withPreferences = (state: RuntimeSettingsState): SettingsState =>
+    applyDesktopPreferences(state, userDataDir, getAppInfo())
 
   hydrateRunningStreams = async (
     rt: VelaRuntime,
@@ -475,32 +468,6 @@ export async function startHost(options?: {
 
     conn.setSubscriptionBinder(bindSubscriptions)
 
-    const connectionState = async (rt: VelaRuntime, channel: string) => {
-      if (channel === 'local') {
-        return conn.disconnected
-          ? {
-              connected: false,
-              error: 'Background service disconnected. Reconnecting…',
-            }
-          : { connected: true }
-      }
-      if (channel === 'lark') {
-        const statuses = await rt.channels.list().catch(() => [])
-        const larkStatus = statuses.find((s) => s.name === 'lark')
-        const state = await rt.settings.get().catch(() => undefined)
-        const enabled = state
-          ? state.lark.enabled
-          : larkStatus?.enabled !== false
-        if (!enabled) return { connected: false }
-        const error = state?.lark.startupError ?? larkStatus?.error
-        return {
-          connected: larkStatus?.connected ?? false,
-          ...(error ? { error } : {}),
-        }
-      }
-      throw new Error(`Unknown channel: ${channel}`)
-    }
-
     trayHost = await startDesktopTrayHost({
       getRuntime: () => conn.runtime(),
       getPinnedWorkspaces: () => pinnedWorkspaces,
@@ -552,8 +519,13 @@ export async function startHost(options?: {
           return withPreferences(await rt.settings.saveLark(request.input))
         }
         case 'savePreferences': {
-          const saved = savePreferences(request.input, userDataDir)
+          const saved = await saveValidatedPreferences(
+            rt,
+            userDataDir,
+            request.input,
+          )
           pinnedWorkspaces = saved.pinnedWorkspaces ?? []
+          notificationsMuted = saved.notificationsMuted === true
           applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
           return withPreferences(await rt.settings.get())
         }
@@ -590,10 +562,14 @@ export async function startHost(options?: {
             pinnedWorkspaces,
           )
         case 'createSession': {
-          const wsDefaults =
-            !request.input.projectId && request.input.cwd
-              ? resolveWorkspaceSessionDefaults(userDataDir, request.input.cwd)
-              : {}
+          const wsDefaults = request.input.projectId
+            ? {}
+            : await resolveSessionEngineDefaults(
+                rt,
+                userDataDir,
+                request.input.cwd,
+                request.input.environment,
+              )
           return createDesktopSession(rt, request.input, wsDefaults)
         }
         case 'renameSession':
@@ -617,20 +593,27 @@ export async function startHost(options?: {
           return deleted
         }
         case 'connection':
-          return connectionState(rt, request.channel)
+          return readConnectionState(rt, request.channel, conn.disconnected)
         case 'submit':
           return submitDesktopMessage(
             rt,
             await isLarkEnabled(rt),
             clientIdTracker,
             request,
+            await resolveSubmitDefaultDriver(rt, userDataDir, request),
           )
         case 'stop':
           return stopDesktopTarget(rt, request)
         case 'projects':
           return listDesktopProjects(rt)
         case 'openProject':
-          return openLocalDesktopProject(rt, request.input)
+          return openLocalDesktopProject(
+            rt,
+            request.input,
+            !request.input.environment || request.input.environment === 'local'
+              ? await resolveGlobalDefaultDriver(rt, userDataDir)
+              : undefined,
+          )
         case 'removeProject': {
           const removed = await removeDesktopProject(rt, request.input)
           if (removed) {
@@ -728,6 +711,8 @@ export async function startHost(options?: {
       if (request.method === 'showContextMenu') {
         return showNativeContextMenu(sender, request.items)
       }
+      if (request.method === 'restartDaemon')
+        return conn.restart().then(() => {})
       const mutating = MUTATING_REQUEST_METHODS.has(request.method)
       if (conn.disconnected) {
         if (mutating) {

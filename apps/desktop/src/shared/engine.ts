@@ -8,6 +8,27 @@ export type EngineId = (typeof engines)[number]['value']
 export function isEngine(value: unknown): value is EngineId {
   return engines.some((engine) => engine.value === value)
 }
+export function engineLabel(id: string): string {
+  return engines.find((engine) => engine.value === id)?.label ?? id
+}
+export function preserveCompatibleThinking(
+  currentLevel: string | undefined,
+  supportedLevels: readonly string[],
+): string | undefined {
+  if (!currentLevel) return undefined
+  return supportedLevels.includes(currentLevel) ? currentLevel : undefined
+}
+export function filterEngineModels<T extends { id: string; name: string }>(
+  models: readonly T[],
+  query: string,
+): T[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return [...models]
+  return models.filter((model) => {
+    const haystack = `${model.name} ${model.id}`.toLowerCase()
+    return tokens.every((token) => haystack.includes(token))
+  })
+}
 export function usesNativeReceipts(driver?: string): boolean {
   return driver === 'codex' || driver === 'claude-code'
 }

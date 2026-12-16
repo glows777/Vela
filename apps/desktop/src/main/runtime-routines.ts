@@ -40,12 +40,21 @@ function toDesktopRoutine(
   channel: string,
   timer: TimerRecord,
   sessionsById: ReadonlyMap<string, SessionRecord>,
+  larkTopicRootBySession?: ReadonlyMap<string, string>,
 ): Routine {
   const zone = routineTimezone(timer.timezone)
   const session = timer.sessionId
     ? sessionsById.get(timer.sessionId)
     : undefined
   const target = formatRoutineTarget(channel, timer, session)
+  const isLark = channel === 'lark' || timer.channel === 'lark'
+  const rootId = isLark
+    ? timer.sessionId
+      ? larkTopicRootBySession?.get(timer.sessionId)
+      : undefined
+    : timer.sessionId && session?.kind !== 'hub'
+      ? timer.sessionId
+      : undefined
   let nextRun: string | null = null
   if (timer.nextFireAt) {
     const ms = Date.parse(timer.nextFireAt)
@@ -65,8 +74,35 @@ function toDesktopRoutine(
     timezone: zone,
     scheduleText: formatRoutineScheduleText(timer),
     target,
+    ...(rootId ? { rootId } : {}),
     nextRun,
   }
+}
+
+async function buildLarkTopicRootMap(
+  runtime: VelaRuntime,
+  channel: string,
+  chatId: string,
+): Promise<Map<string, string> | undefined> {
+  if (channel !== 'lark') return undefined
+  const bindings = await runtime.bindings.list({ channel: 'lark' })
+  const roots = new Map<string, string>()
+  for (const binding of bindings) {
+    if (
+      binding.externalId !== chatId ||
+      !binding.enabled ||
+      !binding.threadId ||
+      !binding.sessionId
+    ) {
+      continue
+    }
+    const configured =
+      typeof binding.config?.rootId === 'string' && binding.config.rootId
+        ? binding.config.rootId
+        : undefined
+    roots.set(binding.sessionId, configured ?? binding.threadId)
+  }
+  return roots
 }
 
 async function resolveRoutineScope(
@@ -185,13 +221,16 @@ export async function handleDesktopRoutineRequest(
         refreshedScope.effectiveLarkTimezone,
         larkSettings,
       )
-      const sessionList = await runtime.sessions.list({
-        projectId: refreshedScope.projectId,
-      })
+      const [sessionList, larkRoots] = await Promise.all([
+        runtime.sessions.list({ projectId: refreshedScope.projectId }),
+        buildLarkTopicRootMap(runtime, request.channel, request.chatId),
+      ])
       const byId = new Map(sessionList.map((s) => [s.id, s]))
       return {
         timezone,
-        routines: timers.map((t) => toDesktopRoutine(request.channel, t, byId)),
+        routines: timers.map((t) =>
+          toDesktopRoutine(request.channel, t, byId, larkRoots),
+        ),
       }
     }
     case 'createRoutine': {
@@ -278,11 +317,15 @@ export async function handleDesktopRoutineRequest(
         schedule,
         timezone: zone,
       })
-      const sessionList = await runtime.sessions.list({ projectId })
+      const [sessionList, larkRoots] = await Promise.all([
+        runtime.sessions.list({ projectId }),
+        buildLarkTopicRootMap(runtime, request.channel, request.target.chatId),
+      ])
       return toDesktopRoutine(
         request.channel,
         timer,
         new Map(sessionList.map((s) => [s.id, s])),
+        larkRoots,
       )
     }
     case 'editRoutine': {
@@ -307,11 +350,15 @@ export async function handleDesktopRoutineRequest(
         ...(schedule ? { schedule } : {}),
       })
       if (!updated) return undefined
-      const sessionList = await runtime.sessions.list({ projectId })
+      const [sessionList, larkRoots] = await Promise.all([
+        runtime.sessions.list({ projectId }),
+        buildLarkTopicRootMap(runtime, request.channel, request.chatId),
+      ])
       return toDesktopRoutine(
         request.channel,
         updated,
         new Map(sessionList.map((s) => [s.id, s])),
+        larkRoots,
       )
     }
     case 'cancelRoutine': {

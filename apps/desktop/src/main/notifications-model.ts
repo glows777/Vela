@@ -14,6 +14,17 @@ export function shouldSuppressNotifications(
   return env.VELA_DESKTOP_DISABLE_NOTIFICATIONS === '1'
 }
 
+export function buildNotificationOptions(
+  payload: DesktopNotificationPayload,
+  muted = false,
+): { title: string; body: string; silent: boolean } {
+  return {
+    title: payload.title,
+    body: payload.body,
+    silent: muted === true,
+  }
+}
+
 /** Pure resolver deciding whether an incoming runtime event merits a background notification. */
 export function resolveNotificationPayload(input: {
   event: RuntimeEvent

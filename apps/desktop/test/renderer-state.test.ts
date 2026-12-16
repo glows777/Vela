@@ -351,10 +351,19 @@ test('thinking levels follow the draft model and stay staged until Apply', async
   expect(await slider.getAttribute('aria-valuetext')).toBe('Default')
   expect(await slider.getAttribute('max')).toBe('4')
   await picker.getByRole('button', { name: 'Fixed', exact: true }).click()
+  await picker.waitFor({ state: 'hidden' })
+  await engine.click()
+  await picker.getByRole('group', { name: 'Model' }).waitFor()
   expect(await slider.count()).toBe(0)
   await picker.getByRole('button', { name: 'All', exact: true }).click()
+  await picker.waitFor({ state: 'hidden' })
+  await engine.click()
+  await slider.waitFor()
   expect(await slider.getAttribute('max')).toBe('6')
   await picker.getByRole('button', { name: 'Replacement', exact: true }).click()
+  await picker.waitFor({ state: 'hidden' })
+  await engine.click()
+  await slider.waitFor()
   expect(await slider.getAttribute('max')).toBe('2')
   await picker.getByText('Max', { exact: true }).click()
   expect(await trigger.textContent()).toBe('Thinking')
@@ -1332,5 +1341,16 @@ for (const scenario of [
   test(`Wave 1-3 reading regression (#922): ${scenario}`, async () => {
     const { verifyWave1Reading } = await import('./wave1-reading-renderer.ts')
     await verifyWave1Reading(page, initialSettings, openRenderer, scenario)
+  }, 20_000)
+}
+
+for (const scenario of [
+  'command-card-and-picker',
+  'settings-and-logs',
+  'open-in-app-and-routines-undo',
+] as const) {
+  test(`Wave 1-4 parity regression (#923): ${scenario}`, async () => {
+    const { verifyWave1Parity } = await import('./wave1-parity-renderer.ts')
+    await verifyWave1Parity(page, initialSettings, openRenderer, scenario)
   }, 20_000)
 }

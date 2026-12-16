@@ -30,7 +30,10 @@ export function General({ settings }: { settings: SettingsState }) {
   const [error, setError] = useState('')
   const updatePref = (
     patch: Partial<
-      Pick<SettingsState, 'theme' | 'chatTextSize' | 'stopDaemonOnQuit'>
+      Pick<
+        SettingsState,
+        'theme' | 'chatTextSize' | 'stopDaemonOnQuit' | 'notificationsMuted'
+      >
     >,
   ) => {
     setError('')
@@ -99,6 +102,25 @@ export function General({ settings }: { settings: SettingsState }) {
         </div>
       </div>
       <Terminal />
+      <p className={styles.groupLabel}>Notifications</p>
+      <div className={styles.card}>
+        <div className={styles.cardRow}>
+          <div className={styles.cardMain}>
+            <Switch
+              className={styles.rowSwitch}
+              label="Mute notification sounds"
+              checked={settings.notificationsMuted === true}
+              onCheckedChange={(notificationsMuted) =>
+                updatePref({ notificationsMuted })
+              }
+            />
+            <span className={styles.cardSub}>
+              Background notifications still appear when a run finishes or needs
+              you, without playing a sound.
+            </span>
+          </div>
+        </div>
+      </div>
       <p className={styles.groupLabel}>Lifecycle</p>
       <div className={styles.card}>
         <div className={styles.cardRow}>

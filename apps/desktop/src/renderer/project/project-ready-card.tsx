@@ -1,6 +1,7 @@
-import { AlertCircle, ArrowRight, Check } from 'lucide-react'
-import type { Project } from '../../shared/bridge.ts'
+import { AlertCircle, ArrowRight, Check, Code2, Terminal } from 'lucide-react'
+import type { ExternalAppTarget, Project } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
+import { Button } from '../ui/button.tsx'
 import styles from './project-page.module.css'
 
 const STARTER_ASKS = [
@@ -22,14 +23,39 @@ const STARTER_ASKS = [
 export function ProjectReadyCard({
   project,
   onPickStarter,
+  onOpenFolder,
 }: {
   project: Extract<Project, { channel: 'local' }>
   onPickStarter: (prompt: string) => void
+  onOpenFolder?: (target: ExternalAppTarget) => void
 }) {
+  const isLocalHost = (project.location?.environment ?? 'local') === 'local'
   return (
     <section className={styles.readyCard}>
       <p className={styles.readyTitle}>{projectName(project)} is ready.</p>
       <p className={styles.empty}>Ask a short question or try one below.</p>
+      {isLocalHost && project.cwd && onOpenFolder ? (
+        <div className={styles.readyActions}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpenFolder('editor')}
+          >
+            <Code2 size={13} aria-hidden="true" />
+            Open in Editor
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpenFolder('terminal')}
+          >
+            <Terminal size={13} aria-hidden="true" />
+            Open in Terminal
+          </Button>
+        </div>
+      ) : null}
       {project.checks ? (
         <ul className={styles.checks} aria-label="Folder checklist">
           {[

@@ -1,5 +1,7 @@
 import type {
   ComposerAttachment,
+  DatabaseStorageInfo,
+  ExternalAppTarget,
   HostAssetCatalog,
   MemoryLintReport,
   MemoryNote,
@@ -72,6 +74,21 @@ export function fetchHostAssetCatalog(): Promise<HostAssetCatalog> {
 
 export function revealDesktopPath(path: string): Promise<void> {
   return vela.revealPath(path)
+}
+
+export function getDatabaseSize(): Promise<DatabaseStorageInfo> {
+  return vela.databaseSize()
+}
+
+export function restartDesktopDaemon(): Promise<void> {
+  return vela.restartDaemon()
+}
+
+export function openDesktopFolder(
+  path: string,
+  target: ExternalAppTarget,
+): Promise<void> {
+  return vela.openFolderInApp(path, target)
 }
 
 export function getProjectInstructions(

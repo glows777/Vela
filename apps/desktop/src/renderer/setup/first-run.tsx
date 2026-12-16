@@ -34,12 +34,13 @@ export function useFirstRun({ settings, sessions }: Snapshot) {
       (!setup.required ||
         continued === setup.reason ||
         (setup.reason === 'no-model' &&
-          Object.values(sessions).some(
-            (session) =>
-              session.channel === 'local' &&
-              session.chatKind === 'quick' &&
-              external(session.engine?.driver),
-          ))),
+          (external(settings.defaultDriver) ||
+            Object.values(sessions).some(
+              (session) =>
+                session.channel === 'local' &&
+                session.chatKind === 'quick' &&
+                external(session.engine?.driver),
+            )))),
   )
   return { ready, onContinue: () => setContinued(setup?.reason) }
 }
