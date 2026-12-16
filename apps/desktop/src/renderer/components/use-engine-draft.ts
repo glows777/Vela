@@ -3,7 +3,7 @@ import type { Project, SettingsState } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
 import { QUICK_PICK } from '../format.ts'
 import { normalizeWorkspacePath } from '../frame/workspace-groups.ts'
-import { useStore } from '../store.ts'
+import { shallowEqual, useStoreSelector } from '../store.ts'
 
 const HOME_WORKSPACE_PREFIX = 'ws:'
 
@@ -36,7 +36,10 @@ export function resolveDraftDefaults(
 
 /** Draft choices belong to the selected destination until its first session is created. */
 export function useEngineDraft(scope: string, defaults: EngineChoice) {
-  const { settings, projects } = useStore()
+  const { settings, projects } = useStoreSelector(
+    (state) => ({ settings: state.settings, projects: state.projects }),
+    shallowEqual,
+  )
   const [saved, setSaved] = useState<{ scope: string; choice: EngineChoice }>()
   const choice = saved?.scope === scope ? saved.choice : undefined
   const value =

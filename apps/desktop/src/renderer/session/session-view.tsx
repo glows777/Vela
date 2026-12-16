@@ -40,11 +40,13 @@ import {
   deleteSession,
   dismissPageError,
   errorMessage,
+  loadEarlierLocal,
   loadSession,
   openLarkChat,
   renameSession,
   sendInSession,
   stop,
+  useSessionSlice,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
@@ -63,7 +65,6 @@ import { SessionErrorCard } from './session-error-card.tsx'
 import { SessionFindBar } from './session-find.tsx'
 import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
 import styles from './session-view.module.css'
-import { visibleStream } from './stream-state.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
 const dismissedFailures = new Map<string, string>()
@@ -154,6 +155,7 @@ export function SessionView({
   const [findOpen, setFindOpen] = useState(false)
   const [findFocusSeq, setFindFocusSeq] = useState(0)
   const [autoFocusSeq, setAutoFocusSeq] = useState(0)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [, bumpDismissed] = useState(0)
   const [inspection, setInspection] = useState<
     SessionInspectionSummary | undefined
@@ -166,6 +168,8 @@ export function SessionView({
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkingTriggerRef = useRef<HTMLButtonElement>(null)
   const inspectSeqRef = useRef(0)
+  const activeSessionRef = useRef(session.sessionId)
+  activeSessionRef.current = session.sessionId
   const navigation = useContext(InspectorNavigation)
 
   useEffect(() => {
@@ -195,6 +199,14 @@ export function SessionView({
     node.addEventListener(FIND_IN_SESSION_EVENT, openFind)
     return () => node.removeEventListener(FIND_IN_SESSION_EVENT, openFind)
   }, [])
+
+  useEffect(() => {
+    activeSessionRef.current = session.sessionId
+    setLoadingEarlier(false)
+    return () => {
+      activeSessionRef.current = ''
+    }
+  }, [session.sessionId])
 
   useEffect(() => {
     return loadSession(place, session.sessionId, setNotice)
@@ -254,12 +266,12 @@ export function SessionView({
     [inspection, lark],
   )
 
+  const { sessionId, task } = session
+  const live = useSessionSlice(sessionId)
   const running = isSessionRunning(session)
   const stopRunId = stoppableRunId(session)
-  const stage = running
-    ? currentStage(snapshot.progress[session.sessionId])
-    : undefined
-  const liveFailure = snapshot.failures[session.sessionId]
+  const stage = running ? currentStage(live.progress) : undefined
+  const liveFailure = live.failure
   const matchingLive =
     liveFailure &&
     (!session.lastFailure ||
@@ -288,24 +300,26 @@ export function SessionView({
       }
     }
   }, [activeFailure, running, session.sessionId])
-  const { messages: history, hidden } = snapshot
-  const { sessionId, task } = session
+  const { messages: sessionMessages, hidden } = live
   const failedReply = activeFailure?.replyId
   const messages = useMemo(
     () =>
-      visibleMessages({ messages: history, hidden }, sessionId).filter(
+      (sessionMessages
+        ? visibleMessages(
+            { messages: { [sessionId]: sessionMessages }, hidden },
+            sessionId,
+          )
+        : []
+      ).filter(
         (message) =>
           !(message.role === 'system' && message.text === task) &&
           !(failedReply && message.id === failedReply),
       ),
-    [history, hidden, sessionId, task, failedReply],
+    [sessionMessages, hidden, sessionId, task, failedReply],
   )
-  const activeRunId = snapshot.streams[session.sessionId]?.runId
-  const stream = visibleStream(
-    snapshot.streams,
-    session.sessionId,
-    snapshot.messages[session.sessionId] ?? [],
-  )
+  const stream = live.stream
+  const activeRunId = stream?.runId
+  const earlier = !lark && live.earlier
   const waitingReason =
     session.state === 'waiting' &&
     !session.pendingApproval &&
@@ -333,7 +347,7 @@ export function SessionView({
         (m) => m.role === 'assistant' && m.text.trim() === approvalPrompt,
       ),
   )
-  const status = snapshot.statuses[session.sessionId] || waitingReason
+  const status = live.status || waitingReason
   const rawRetryText =
     activeFailure &&
     'retryText' in activeFailure &&
@@ -431,7 +445,17 @@ export function SessionView({
     }
     return map
   }, [canRetryMessages, messages])
-  const findVersion = `${messages.length}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
+  const findVersion = `${messages.length}:${messages[0]?.id ?? ''}:${messages.at(-1)?.id ?? ''}:${stream ? '1' : '0'}`
+  const handleLoadEarlier = async () => {
+    if (loadingEarlier || lark) return
+    const targetId = sessionId
+    setLoadingEarlier(true)
+    try {
+      await loadEarlierLocal(place, targetId)
+    } finally {
+      if (activeSessionRef.current === targetId) setLoadingEarlier(false)
+    }
+  }
 
   return (
     <div
@@ -480,6 +504,7 @@ export function SessionView({
           containerRef={wrapRef}
           contentVersion={findVersion}
           focusSeq={findFocusSeq}
+          hasEarlier={earlier}
           onClose={() => setFindOpen(false)}
         />
       ) : null}
@@ -489,7 +514,20 @@ export function SessionView({
         place={`session:${session.sessionId}`}
         centered
       >
+        {earlier ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            loading={loadingEarlier}
+            data-history-control="true"
+            onClick={() => void handleLoadEarlier()}
+          >
+            Show earlier messages
+          </Button>
+        ) : null}
         {messages.length === 0 &&
+        !earlier &&
         !visibleFailure &&
         !stream &&
         !afterMessages ? (

@@ -6,7 +6,7 @@ import {
   confirmLarkGroup,
   errorMessage,
   openProject,
-  useStore,
+  useStoreSelector,
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
@@ -24,7 +24,7 @@ export function NewProjectDialog({
   onOpenChange: (open: boolean) => void
   onCreated: (project: Project) => void
 }) {
-  const { projects } = useStore()
+  const projects = useStoreSelector((state) => state.projects)
   const [source, setSource] = useState('local')
   const [step, setStep] = useState<
     'list' | 'mention' | 'confirm' | 'saving' | 'cancelling'

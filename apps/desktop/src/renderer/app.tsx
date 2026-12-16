@@ -52,15 +52,17 @@ import {
   savePreferences,
   start,
   stop,
-  useStore,
+  useFrameSnapshot,
+  useInspectorSnapshot,
 } from './store.ts'
 import { type Resume, useUpdateLifecycle } from './update-drafts.ts'
 
 const isMac = navigator.platform.startsWith('Mac')
+const EMPTY_PALETTE_ITEMS: ReturnType<typeof buildAppPaletteItems> = []
 
 /** The frame: a fixed sidebar, command palette, and header bar around Home, Quick chat, or one project. */
 export function App({ resume }: { resume?: Resume }) {
-  const snapshot = useStore()
+  const snapshot = useFrameSnapshot()
   const [creating, setCreating] = useState(false)
   const [addingWorkspace, setAddingWorkspace] = useState(false)
   const [editingWorkspaceCwd, setEditingWorkspaceCwd] = useState<
@@ -344,6 +346,10 @@ export function App({ resume }: { resume?: Resume }) {
     inspectorOpen,
   }
   const inspectableSession = resolveInspectableSession(frameCtx)
+  const pageSnapshot = useInspectorSnapshot(
+    snapshot,
+    inspectorOpen ? inspectableSession?.sessionId : undefined,
+  )
 
   const fullViewCandidate =
     project && fullViewSessionId && panel.sessionId === fullViewSessionId
@@ -423,6 +429,7 @@ export function App({ resume }: { resume?: Resume }) {
   )
 
   const paletteItems = useMemo(() => {
+    if (!paletteOpen) return EMPTY_PALETTE_ITEMS
     const mod = isMac ? '⌘' : 'Ctrl+'
     const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+'
     return buildAppPaletteItems({
@@ -466,6 +473,7 @@ export function App({ resume }: { resume?: Resume }) {
       },
     })
   }, [
+    paletteOpen,
     snapshot.projects,
     snapshot.sessions,
     workspaces,
@@ -636,7 +644,7 @@ export function App({ resume }: { resume?: Resume }) {
           </div>
         ) : view.name === 'quick' ? (
           <QuickChatPage
-            snapshot={snapshot}
+            snapshot={pageSnapshot}
             focusSessionId={focusSessionId}
             emptyFocusSignal={emptyQuickFocusSeq}
             onComposerFocused={consumeComposerFocus}
@@ -657,7 +665,7 @@ export function App({ resume }: { resume?: Resume }) {
           />
         ) : project ? (
           <ProjectPage
-            snapshot={snapshot}
+            snapshot={pageSnapshot}
             project={project}
             panel={projectPanel}
             fullViewSessionId={fullViewSessionId}

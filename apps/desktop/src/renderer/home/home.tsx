@@ -38,7 +38,12 @@ import {
   workspaceDisplayName,
 } from '../frame/workspace-groups.ts'
 import type { Snapshot } from '../store.ts'
-import { pinWorkspace, reportPageError, startSession } from '../store.ts'
+import {
+  pinWorkspace,
+  reportPageError,
+  startSession,
+  useStoreSelector,
+} from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
 import styles from './home.module.css'
@@ -116,7 +121,24 @@ export function Home({
   onOpenLarkSettings?: () => void
 }) {
   const needs = needsYou(snapshot)
-  const recent = recentSessions(snapshot)
+  const hubMessages = useStoreSelector(
+    (state) => {
+      let key = ''
+      for (const session of Object.values(state.sessions)) {
+        if (
+          session.isHub &&
+          !session.task &&
+          !session.hasActivity &&
+          (state.messages[session.sessionId]?.length ?? 0) > 0
+        ) {
+          key += `${session.sessionId}\0`
+        }
+      }
+      return { key, messages: state.messages }
+    },
+    (a, b) => a.key === b.key,
+  )
+  const recent = recentSessions({ ...snapshot, messages: hubMessages.messages })
   const [showAllRecent, setShowAllRecent] = useState(false)
   const visibleRecent = showAllRecent
     ? recent

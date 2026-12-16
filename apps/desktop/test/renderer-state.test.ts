@@ -1385,3 +1385,10 @@ for (const scenario of [
     await verifyWave1Parity(page, initialSettings, openRenderer, scenario)
   }, 20_000)
 }
+
+test('Wave 2-3 renderer scaling: tail paging, scroll anchor, find hint, LRU, and selector isolation (#944)', async () => {
+  const { verifyRendererScaling } = await import(
+    './renderer-scaling-renderer.ts'
+  )
+  await verifyRendererScaling(page, initialSettings, scratch)
+}, 40_000)

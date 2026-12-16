@@ -5,7 +5,7 @@ import '../src/styles/base.css'
 import { Conversation } from '../src/renderer/components/conversation.tsx'
 import { LiveStreamTurn } from '../src/renderer/components/live-turn.tsx'
 import { MessageView } from '../src/renderer/components/message.tsx'
-import { start, useStore } from '../src/renderer/store.ts'
+import { start, useStoreSelector } from '../src/renderer/store.ts'
 import type { Message } from '../src/shared/bridge.ts'
 
 const frame = () =>
@@ -93,7 +93,7 @@ function Demo({
   commit?: Message
   place: string
 }) {
-  const stream = useStore().streams[sessionId]
+  const stream = useStoreSelector((state) => state.streams[sessionId])
   latest = stream?.text ?? ''
   return (
     <Conversation label="fixture" centered place={place}>

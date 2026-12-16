@@ -6,10 +6,16 @@ import { historyOwner } from './message-search.ts'
 import { MAX_ATTACHMENT_BYTES } from './runtime-attachments.ts'
 import { userMedia, withUserMessage } from './user-image-slots.ts'
 
+type AuthorizedImageResolver = (
+  identity: string,
+  load: () => Promise<string | undefined>,
+) => Promise<string | undefined>
+
 export async function readUserImage(
   rt: VelaRuntime,
   { sessionId, messageId, index }: UserImageRequest,
   pinned: readonly string[],
+  resolve?: AuthorizedImageResolver,
 ) {
   if (
     typeof sessionId !== 'string' ||
@@ -34,7 +40,6 @@ export async function readUserImage(
     )
       return
     const { blobId, mimeType } = slot
-    let bytes: Buffer
     if (slot.image.source === 'original') {
       if (typeof blobId !== 'string' || !blobId) return
       const blob = await rt.blobs.get(blobId)
@@ -49,22 +54,57 @@ export async function readUserImage(
         blob.sizeBytes > MAX_ATTACHMENT_BYTES
       )
         return
-      bytes = Buffer.from(await rt.blobs.read(blobId))
-      if (
-        bytes.length !== blob.sizeBytes ||
-        createHash('sha256').update(bytes).digest('hex') !== blob.sha256
-      )
-        return
-    } else {
-      if (
-        typeof slot.data !== 'string' ||
-        slot.data.length > 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)
-      )
-        return
-      bytes = Buffer.from(slot.data, 'base64')
-      if (bytes.toString('base64') !== slot.data) return
+      const load = async () => {
+        const bytes = Buffer.from(await rt.blobs.read(blobId))
+        if (
+          !current() ||
+          !bytes.length ||
+          bytes.length > MAX_ATTACHMENT_BYTES ||
+          bytes.length !== blob.sizeBytes ||
+          createHash('sha256').update(bytes).digest('hex') !== blob.sha256
+        )
+          return
+        return `data:${mimeType};base64,${bytes.toString('base64')}`
+      }
+      if (!resolve) return load()
+      const identity = JSON.stringify([
+        'user-blob',
+        sessionId,
+        messageId,
+        index,
+        blobId,
+        blob.sha256,
+        blob.sizeBytes,
+        mimeType.toLowerCase(),
+      ])
+      return resolve(identity, load)
     }
-    if (!bytes.length || bytes.length > MAX_ATTACHMENT_BYTES) return
-    return `data:${mimeType};base64,${bytes.toString('base64')}`
+    if (
+      typeof slot.data !== 'string' ||
+      slot.data.length > 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)
+    )
+      return
+    const raw = slot.data
+    const load = async () => {
+      const bytes = Buffer.from(raw, 'base64')
+      if (
+        !bytes.length ||
+        bytes.length > MAX_ATTACHMENT_BYTES ||
+        bytes.toString('base64') !== raw
+      )
+        return
+      return `data:${mimeType};base64,${bytes.toString('base64')}`
+    }
+    if (!resolve) return load()
+    const sha = createHash('sha256').update(raw).digest('hex')
+    const identity = JSON.stringify([
+      'user-inline',
+      sessionId,
+      messageId,
+      index,
+      sha,
+      mimeType.toLowerCase(),
+    ])
+    return resolve(identity, load)
   })
 }

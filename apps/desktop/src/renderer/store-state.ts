@@ -93,7 +93,10 @@ export const initialSnapshot: Snapshot = {
   error: '',
 }
 
-const withoutKey = <Value>(record: Record<string, Value>, key?: string) => {
+export const withoutKey = <Value>(
+  record: Record<string, Value>,
+  key?: string,
+) => {
   if (key === undefined || record[key] === undefined) return record
   const next = { ...record }
   delete next[key]
@@ -112,12 +115,14 @@ export function removeProjectSnapshotState(
   const messages = { ...snapshot.messages }
   const streams = { ...snapshot.streams }
   const finishedRuns = { ...snapshot.finishedRuns }
+  let earlier = snapshot.earlier
   for (const [sid, session] of Object.entries(sessions)) {
     if (session.projectId === projectId) {
       delete sessions[sid]
       delete messages[sid]
       delete streams[sid]
       delete finishedRuns[sid]
+      earlier = withoutKey(earlier, sid)
       onClearSession(sid)
     }
   }
@@ -127,6 +132,7 @@ export function removeProjectSnapshotState(
     messages,
     streams,
     finishedRuns,
+    ...(earlier !== snapshot.earlier ? { earlier } : {}),
     error: '',
   }
 }
@@ -142,6 +148,7 @@ export function deleteSessionSnapshotState(
     progress: withoutKey(snapshot.progress, sessionId),
     streams: withoutKey(snapshot.streams, sessionId),
     finishedRuns: withoutKey(snapshot.finishedRuns, sessionId),
+    earlier: withoutKey(snapshot.earlier, sessionId),
   }
 }
 
@@ -430,6 +437,7 @@ export function applyLocalEventState(params: {
       failures: withoutKey(snapshot.failures, sessionId),
       progress: withoutKey(snapshot.progress, sessionId),
       streams: withoutKey(snapshot.streams, sessionId),
+      earlier: withoutKey(snapshot.earlier, sessionId),
       hidden: shown?.replyId
         ? withoutKey(snapshot.hidden, shown.replyId)
         : snapshot.hidden,

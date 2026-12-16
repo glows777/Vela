@@ -7,6 +7,7 @@ import type {
   Request,
 } from '../shared/bridge.ts'
 import { assistantBlocks, outputBlocks } from './output-image-parts.ts'
+import { fetchLocalTailMessages } from './runtime-history-tail.ts'
 import {
   compareMessagesChronological,
   extractMessageText,
@@ -14,6 +15,7 @@ import {
 } from './runtime-session-history.ts'
 import { resolveMessageSource } from './runtime-session-scope.ts'
 import {
+  clipToolInput,
   extractThinkingText,
   extractToolCalls,
   foldToolResults,
@@ -34,47 +36,41 @@ export function hasBackgroundNotePrefix(text: string): boolean {
 }
 
 /**
- * Resolves persisted message metadata (`details`, `clientMessageIds`) across full session history
+ * Resolves persisted message metadata (`details`, `clientMessageIds`) via `aroundMessageId`
  * so live `message_committed` events can use authoritative `details.dreamHumanText` provenance.
- * Propagates storage/transport failures with actionable context instead of returning stale misses.
+ * Returns `undefined` when off the active branch; wraps other failures with actionable context.
  */
 export async function lookupPersistedMessageMeta(
   runtime: Pick<VelaRuntime, 'sessions'>,
   sessionId: string,
   messageId: string,
 ): Promise<{ details?: unknown; clientMessageIds?: string[] } | undefined> {
-  const seenCursors = new Set<string>()
-  let cursor: string | undefined
   try {
-    while (true) {
-      const page = await runtime.sessions.messages({
-        sessionId,
-        ...(cursor ? { cursor } : {}),
-        limit: 100,
-      })
-      const match = (page.messages as RuntimeMessageRecord[]).find(
-        (row) => row.id === messageId,
-      )
-      if (match) {
-        return {
-          ...(match.details !== undefined ? { details: match.details } : {}),
-          ...(match.clientMessageIds?.length
-            ? { clientMessageIds: match.clientMessageIds }
-            : {}),
-        }
-      }
-      if (!page.nextCursor || seenCursors.has(page.nextCursor)) break
-      seenCursors.add(page.nextCursor)
-      cursor = page.nextCursor
+    const page = await runtime.sessions.messages({
+      sessionId,
+      aroundMessageId: messageId,
+      limit: 1,
+    })
+    const match = (page.messages as RuntimeMessageRecord[]).find(
+      (row) => row.id === messageId,
+    )
+    if (!match) return undefined
+    return {
+      ...(match.details !== undefined ? { details: match.details } : {}),
+      ...(match.clientMessageIds?.length
+        ? { clientMessageIds: match.clientMessageIds }
+        : {}),
     }
   } catch (cause) {
     const detail = cause instanceof Error ? cause.message : String(cause)
+    if (detail.includes('no longer on the active session branch')) {
+      return undefined
+    }
     throw new Error(
       `Failed to read persisted message metadata for ${sessionId} (${messageId}): ${detail}`,
       { cause },
     )
   }
-  return undefined
 }
 
 type RuntimeMessageRecord = Awaited<
@@ -226,7 +222,7 @@ function nativeTools(msg: BridgedMessage, tools: MessageToolCall[]) {
     tools.push({
       id: item.id,
       name: item.name,
-      input: item.input,
+      input: clipToolInput(item.input),
       status:
         item.status === 'failed'
           ? 'error'
@@ -592,7 +588,7 @@ export async function fetchDesktopMessages(
   clientIdsByMessage:
     | ReadonlyMap<string, string>
     | Pick<DesktopClientIdTracker, 'getForMessage'>,
-): Promise<{ messages: Message[]; nextCursor?: string }> {
+): Promise<{ messages: Message[]; nextCursor?: string; prevCursor?: string }> {
   const { source, createdAt: sessionCreatedAt } = await resolveMessageSource(
     runtime,
     input.sessionId,
@@ -664,6 +660,22 @@ export async function fetchDesktopMessages(
       : 'getForMessage' in clientIdsByMessage
         ? clientIdsByMessage.getForMessage(messageId)
         : (clientIdsByMessage as ReadonlyMap<string, string>).get(messageId)
+
+  if (input.before !== undefined || input.recent === true) {
+    return fetchLocalTailMessages({
+      runtime,
+      sessionId: input.sessionId,
+      sessionCreatedAt,
+      after: input.after,
+      cursor: input.cursor,
+      before: input.before,
+      recent: input.recent,
+      limit: input.limit,
+      getClientId,
+      toDesktopMessage,
+      foldToolResultsAcrossPages,
+    })
+  }
 
   const decoded = decodeLocalHistoryCursor(input.after ?? input.cursor)
   const want = Math.max(1, input.limit ?? 100)

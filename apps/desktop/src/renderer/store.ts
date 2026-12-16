@@ -20,23 +20,23 @@ import {
 } from './session/branch-drafts.ts'
 import { confirmCheckout } from './session/checkout-confirmation.ts'
 import { applyStreamEvent } from './session/stream-state.ts'
+import { createSnapshotMessageCache } from './store-cache.ts'
 import {
   clearLarkCursors,
+  clearLarkSession,
   createLocalHistoryController,
   readLarkGroupHistory,
   readLarkTopicHistory,
 } from './store-history.ts'
-import { publish, snapshot } from './store-snapshot.ts'
+import { publish as rawPublish, snapshot } from './store-snapshot.ts'
 import {
   applyChannelEventState,
   applyLocalEventState,
   deleteSessionSnapshotState,
   type LiveFailure,
-  mergeSessionMessages,
   readDesktopFrame,
   reconcileFailures,
   reconcileLarkMessagesSnapshot,
-  reconcileLocalMessages,
   removeProjectSnapshotState,
   type Snapshot,
   sessionMap,
@@ -45,7 +45,13 @@ import {
 import { createSubmitActions } from './store-submit.ts'
 import { vela } from './vela.ts'
 
-export { useStore } from './store-snapshot.ts'
+export {
+  shallowEqual,
+  useFrameSnapshot,
+  useInspectorSnapshot,
+  useSessionSlice,
+  useStoreSelector,
+} from './store-snapshot.ts'
 export type { Snapshot }
 
 const navigationListeners = new Set<
@@ -91,47 +97,28 @@ export function setErrorView(view: string) {
 
 export { errorMessage } from './errors.ts'
 
+const messageCache = createSnapshotMessageCache({
+  getSnapshot: () => snapshot,
+  rawPublish,
+  isVisible: (sid) =>
+    visibleLarkGroup?.sessionId === sid ||
+    visibleLarkTopic?.session.sessionId === sid ||
+    [...visibleLocalSessions].some((item) => item.sessionId === sid),
+  hasInFlight: (sid) => localHistory.hasInFlight(sid),
+  onEvict: (sid) => {
+    localHistory.clearSession(sid)
+    clearLarkSession(sid)
+  },
+})
+const publish = messageCache.publish
+
 function mergeMessages(
   sessionId: string,
   incoming: Message[],
   handedOver?: Snapshot['streams'],
 ) {
   localHistory.noteLive(sessionId, incoming)
-  const existingList = snapshot.messages[sessionId] ?? []
-  if (incoming.length === 0) {
-    if (snapshot.messages[sessionId] === undefined) {
-      publish({
-        messages: { ...snapshot.messages, [sessionId]: [] },
-      })
-    }
-    return
-  }
-  // One publish, so the committed message and the live turn it replaced land in the same render.
-  publish({
-    ...(handedOver ? { streams: handedOver } : {}),
-    messages: {
-      ...snapshot.messages,
-      [sessionId]: mergeSessionMessages(existingList, incoming),
-    },
-  })
-}
-
-function replaceMessages(
-  sessionId: string,
-  incoming: Message[],
-  liveSinceReadStart?: ReadonlySet<string>,
-) {
-  publish({
-    messages: {
-      ...snapshot.messages,
-      [sessionId]: reconcileLocalMessages(
-        snapshot.messages[sessionId] ?? [],
-        incoming,
-        liveSinceReadStart,
-        snapshot.sessions[sessionId]?.engine?.driver,
-      ),
-    },
-  })
+  messageCache.merge(sessionId, incoming, handedOver)
 }
 
 function mergeSessions(sessions: Session[], optimistic = false) {
@@ -158,26 +145,25 @@ function mergeSessions(sessions: Session[], optimistic = false) {
 const localHistory = createLocalHistoryController({
   hasMessages: (sessionId) => (snapshot.messages[sessionId] ?? []).length > 0,
   onMerge: (sessionId, incoming) => mergeMessages(sessionId, incoming),
-  onReplace: replaceMessages,
+  onPrepend: messageCache.prepend,
+  onReplace: messageCache.replace,
   report: (place, message) => pageError(place)(message),
 })
 
-const clearLocalSessionState = (sessionId: string) => {
-  localHistory.clearSession(sessionId)
-}
+const clearLocalSessionState = (id: string) => localHistory.clearSession(id)
 
 const invalidateAllLocalHistory = () => {
-  localHistory.invalidateAll([
+  const ids = [
     ...Object.keys(snapshot.messages),
     ...[...visibleLocalSessions].map((item) => item.sessionId),
-  ])
+  ]
+  localHistory.invalidateAll(ids)
+  messageCache.clearEarlierFor(ids)
 }
 
-const loadLocalMessages = (
-  place: string,
-  sessionId: string,
-  firstOnly = false,
-) => localHistory.load(place, sessionId, firstOnly)
+const loadLocalMessages = localHistory.load
+
+export const loadEarlierLocal = localHistory.loadOlder
 
 const reconcileLark = (
   sessionId: string,
@@ -218,12 +204,16 @@ let visibleLarkTopic:
 export function watchLarkProject(project: Project) {
   if (project.channel !== 'lark') return
   visibleLarkGroup = project
+  messageCache.activate(project.sessionId)
   return () => {
-    if (visibleLarkGroup === project) visibleLarkGroup = undefined
+    if (visibleLarkGroup === project) {
+      visibleLarkGroup = undefined
+      messageCache.schedulePrune()
+    }
   }
 }
 
-/** Reads one session's whole history; full-width SessionView and Lark Topics use it. */
+/** Reads a session's history (latest local tail page or Lark topic); SessionView uses it. */
 export function loadSession(
   place: string,
   sessionId: string,
@@ -233,19 +223,25 @@ export function loadSession(
   if (session?.channel !== 'lark') {
     const localTarget = { place, sessionId }
     visibleLocalSessions.add(localTarget)
+    messageCache.activate(sessionId)
     void loadLocalMessages(place, sessionId)
     return () => {
       visibleLocalSessions.delete(localTarget)
+      messageCache.schedulePrune()
     }
   }
   const projectId = sessionProjectId(session) ?? place.replace(/^project:/, '')
   const topic = { projectId, session, report }
   visibleLarkTopic = topic
+  messageCache.activate(sessionId)
   void loadLarkTopicMessages(sessionId).then((error) => {
     if (error && visibleLarkTopic === topic) report(error)
   })
   return () => {
-    if (visibleLarkTopic === topic) visibleLarkTopic = undefined
+    if (visibleLarkTopic === topic) {
+      visibleLarkTopic = undefined
+      messageCache.schedulePrune()
+    }
   }
 }
 
@@ -296,9 +292,6 @@ export async function loadProject(projectId: string) {
     const hubId =
       project.hubSessionId ?? sessions.find((s) => s.isHub)?.sessionId
     if (hubId) await loadLocalMessages(`project:${projectId}`, hubId)
-    const latest = sessions.find((s) => !s.isHub && !s.archived)
-    if (latest)
-      await loadLocalMessages(`project:${projectId}`, latest.sessionId)
   } catch (cause) {
     report(errorMessage(cause))
   }
