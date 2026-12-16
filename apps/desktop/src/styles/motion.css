@@ -163,12 +163,12 @@
 @keyframes vela-live-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 2px var(--vela-live-soft);
     opacity: 1;
+    transform: scale(1);
   }
   50% {
-    box-shadow: 0 0 0 4.5px transparent;
-    opacity: 0.78;
+    opacity: 0.45;
+    transform: scale(0.82);
   }
 }
 
