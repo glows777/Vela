@@ -40,7 +40,9 @@ export async function verifyQuickChatSearch(
     mcp: false,
     defaultModel: createFauxModel({
       responses: Array.from({ length: 80 }, (_, i) =>
-        fauxText(i === 0 ? 'Found the needle.' : 'Noted.'),
+        fauxText(
+          i === 0 ? 'Found the needle. Die ÄPFEL sind im Korb.' : 'Noted.',
+        ),
       ),
     }),
   })
@@ -58,7 +60,7 @@ export async function verifyQuickChatSearch(
     for (let i = 0; i < 31; i++) {
       const session = await createDesktopSession(rt, { cwd: workspace })
       await rt.prompt(session.sessionId, {
-        text: `Newer workspace needle ${i}`,
+        text: `Newer workspace needle äpfel ${i}`,
       })
       await rt.waitForIdle(session.sessionId)
     }
@@ -137,13 +139,21 @@ export async function verifyQuickChatSearch(
       expect(activityCalls).toEqual([])
       expect(searchCalls).toEqual([])
 
-      await history.getByLabel('Search titles and messages').fill('needle')
+      const search = history.getByLabel('Search titles and messages')
+      await search.fill('needle')
       await history
         .getByRole('option', { name: /Found the needle/ })
         .waitFor({ timeout: 10_000 })
       expect(await history.getByRole('option').count()).toBe(1)
+      // Non-ASCII case folding keeps matching the saved Quick chat reply.
+      await search.fill('äpfel')
+      await history
+        .getByRole('option', { name: /Die ÄPFEL sind im Korb/ })
+        .waitFor({ timeout: 10_000 })
+      expect(await history.getByRole('option').count()).toBe(1)
       expect(activityCalls).toEqual([
         { cwd: '', query: 'needle', titleMatches: [], quick: true },
+        { cwd: '', query: 'äpfel', titleMatches: [], quick: true },
       ])
       expect(searchCalls).toEqual([])
     } finally {

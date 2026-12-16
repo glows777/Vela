@@ -131,3 +131,52 @@ test('Quick chats history search is scoped to Quick chats before any result cap 
     ),
   ).rejects.toThrow('Choose a workspace and enter a valid history search.')
 }, 30_000)
+
+test('Quick chats history search keeps non-ASCII case folding before the result cap (#938)', async () => {
+  const dir = tempDir('vela-quick-search-unicode-')
+  const agentDir = join(dir, 'agent')
+  const workspace = join(dir, 'workspace')
+  mkdirSync(agentDir, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+  const rt = await createRuntime({
+    agentDir,
+    mcp: false,
+    defaultModel: createFauxModel({
+      responses: Array.from({ length: 60 }, (_, i) =>
+        fauxText(i === 0 ? 'Die ÄPFEL sind im Korb.' : 'Noted.'),
+      ),
+    }),
+  })
+  cleanups.push(() => rt.dispose())
+  await rt.ready()
+  await rt.trust.approve({ environment: 'local', cwd: workspace }, true)
+
+  const quick = await createDesktopSession(rt, {})
+  await rt.prompt(quick.sessionId, { text: 'Explain the fruit basket' })
+  await rt.waitForIdle(quick.sessionId)
+  await Bun.sleep(20)
+  for (let i = 0; i < 31; i++) {
+    const session = await createDesktopSession(rt, { cwd: workspace })
+    await rt.prompt(session.sessionId, { text: `Newer äpfel note ${i}` })
+    await rt.waitForIdle(session.sessionId)
+  }
+
+  // Unscoped search keeps its old truncation behavior: the 30 newest hits win.
+  const unscoped = await desktopMessageSearch(
+    rt,
+    { method: 'searchMessages', input: { query: 'äpfel' } },
+    [workspace],
+  )
+  expect(unscoped).toHaveLength(30)
+  expect(unscoped.some((hit) => hit.sessionId === quick.sessionId)).toBe(false)
+
+  for (const query of ['äpfel', 'ÄPFEL', 'korb']) {
+    const hits = await workspaceActivity(
+      rt,
+      { cwd: '', query, titleMatches: [], quick: true },
+      [workspace],
+    )
+    expect(hits.map((hit) => hit.sessionId)).toEqual([quick.sessionId])
+    expect(hits[0]?.preview).toContain('ÄPFEL')
+  }
+}, 30_000)

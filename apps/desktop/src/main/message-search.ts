@@ -166,7 +166,8 @@ export async function workspaceActivity(
   )
   const named = new Set(titleMatches)
   const full: string[] = [],
-    matching: string[] = []
+    matching: string[] = [],
+    quickSessions: string[] = []
   await Promise.all(
     records.map(async (record) => {
       const folder = await standaloneWorkspace(rt, record)
@@ -192,7 +193,7 @@ export async function workspaceActivity(
           if (pinnedKeys.has(key) || key !== homeKey) return
         }
         if (!query || named.has(record.id)) full.push(record.id)
-        else matching.push(record.id)
+        else quickSessions.push(record.id)
         return
       }
       const path = raw?.trim().replace(/[/\\]+$/, '') || '/'
@@ -201,11 +202,25 @@ export async function workspaceActivity(
       else matching.push(record.id)
     }),
   )
-  const rows = await Promise.all([
+  const [fullRows, matchingRows, quickHits] = await Promise.all([
     full.length ? rt.sessions.activity({ sessionIds: full }) : [],
     matching.length
       ? rt.sessions.activity({ sessionIds: matching, query })
       : [],
+    // Keep the FTS matching semantics (including non-ASCII case folding) while
+    // applying the result cap only inside the Quick chats scope.
+    quickSessions.length
+      ? rt.sessions.searchMessages({ query, sessionIds: quickSessions })
+      : [],
   ])
-  return rows.flat()
+  return [
+    ...fullRows,
+    ...matchingRows,
+    ...quickHits.map(({ sessionId, messageId, createdAt, snippet }) => ({
+      sessionId,
+      messageId,
+      createdAt,
+      preview: snippet,
+    })),
+  ]
 }
