@@ -47,6 +47,8 @@ export interface RuntimeMessageRecord {
 export interface RuntimeMessagePage {
   messages: RuntimeMessageRecord[]
   nextCursor?: string
+  /** Numeric sequence cursor for reading older active-branch rows with `before`. */
+  prevCursor?: string
 }
 
 type RawMessageRow = {
@@ -173,6 +175,17 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
   }
 }
 
+function parseSeqCursor(value: unknown, label: 'cursor' | 'before'): number {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    throw new Error(`Invalid messages ${label}: "${String(value)}"`)
+  }
+  const seq = Number(value)
+  if (!Number.isSafeInteger(seq)) {
+    throw new Error(`Invalid messages ${label}: "${value}"`)
+  }
+  return seq
+}
+
 /**
  * Reads paginated persisted active-branch messages for a session from `vela_messages`
  * in chronological order (returning empty after reset or while `leaf_message_id` is null).
@@ -182,6 +195,7 @@ export function listRuntimeSessionMessages(
   input: {
     sessionId: string
     cursor?: string
+    before?: string
     limit?: number
     recent?: boolean
     aroundMessageId?: string
@@ -198,14 +212,24 @@ export function listRuntimeSessionMessages(
     throw new Error(`Invalid messages limit: "${input.limit}"`)
   }
   const limit = Math.max(1, Math.min(500, Math.trunc(rawLimit)))
+  let beforeSeq: number | undefined
+  if (input.before !== undefined) {
+    if (
+      input.cursor !== undefined ||
+      input.recent !== undefined ||
+      input.aroundMessageId !== undefined
+    ) {
+      throw new Error(
+        'before cannot be combined with cursor, recent, or aroundMessageId',
+      )
+    }
+    beforeSeq = parseSeqCursor(input.before, 'before')
+  }
   let afterSeq = -1
   if (input.cursor !== undefined) {
     if (input.recent)
       throw Error('Recent messages cannot be combined with a pagination cursor')
-    if (!/^\d+$/.test(input.cursor)) {
-      throw new Error(`Invalid messages cursor: "${input.cursor}"`)
-    }
-    afterSeq = Number(input.cursor)
+    afterSeq = parseSeqCursor(input.cursor, 'cursor')
   }
 
   const branchRows = `${activeBranch('?')}, visible AS (
@@ -244,19 +268,28 @@ export function listRuntimeSessionMessages(
     }
   }
   if (session.leaf_message_id === null) return { messages: [] }
+  const backward = beforeSeq !== undefined || input.recent === true
   const rows = db.all<RawMessageRow>(
-    `${branchRows} SELECT * FROM visible WHERE seq>? ORDER BY seq ${input.recent ? 'DESC' : 'ASC'} LIMIT ?`,
+    `${branchRows} SELECT * FROM visible WHERE seq ${beforeSeq !== undefined ? '<' : '>'} ? ORDER BY seq ${backward ? 'DESC' : 'ASC'} LIMIT ?`,
     input.sessionId,
     input.sessionId,
     input.sessionId,
-    afterSeq,
+    beforeSeq ?? afterSeq,
     limit + 1,
   )
 
   const hasMore = rows.length > limit
   const pageRows = hasMore ? rows.slice(0, limit) : rows
   const messages = pageRows.map(rowToRuntimeMessage)
-  if (input.recent) return { messages: messages.reverse() }
+  if (backward) {
+    messages.reverse()
+    return {
+      messages,
+      ...(hasMore && messages.length > 0
+        ? { prevCursor: String(messages[0]!.seq) }
+        : {}),
+    }
+  }
   return {
     messages,
     ...(hasMore && messages.length > 0

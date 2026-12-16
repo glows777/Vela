@@ -296,6 +296,8 @@ export interface VelaRuntime {
     searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>
     messages(input: {
       aroundMessageId?: string
+      /** Read persisted active-branch rows strictly before this numeric sequence cursor in chronological order, without paging the channel. */
+      before?: string
       /** Read the latest persisted branch rows in chronological order, without paging the channel. */
       recent?: boolean
       sessionId: string
@@ -534,6 +536,10 @@ export interface VelaRuntime {
       projectId?: string
       afterSeq?: number
       limit?: number
+      /** Restrict results to matching event types before deserializing payloads; an empty array returns `[]`. */
+      types?: readonly RuntimeEvent['type'][]
+      /** Sequence ordering for returned events (default `'asc'`). */
+      order?: 'asc' | 'desc'
     }): Promise<RuntimeEvent[]>
     bufferedDeltas(
       sessionId: string,

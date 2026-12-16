@@ -56,6 +56,7 @@ import {
 import { EnvironmentRegistry } from './environments.ts'
 import {
   type ChannelRuntimeEventListener,
+  type ListEventsOptions,
   RuntimeEventBus,
   type RuntimeEventListener,
   type StreamDeltaListener,
@@ -467,14 +468,7 @@ export class VelaRuntimeEngine {
     )
   }
 
-  listEvents(
-    options: {
-      sessionId?: string
-      projectId?: string
-      afterSeq?: number
-      limit?: number
-    } = {},
-  ): RuntimeEvent[] {
+  listEvents(options: ListEventsOptions = {}): RuntimeEvent[] {
     return this.eventBus.list(options)
   }
 
