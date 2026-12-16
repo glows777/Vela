@@ -1,6 +1,15 @@
 import { useEffect, useRef } from 'react'
 import type { SlashCommandItem } from './slash-commands.ts'
-import styles from './slash-menu.module.css'
+
+const styles = {
+  menu: 'absolute right-0 bottom-[calc(100%+8px)] left-0 z-20 flex flex-col max-h-64 p-[5px] overflow-y-auto border border-line rounded-[11px] bg-popover backdrop-blur-[20px] backdrop-saturate-[1.3] text-ink shadow-popover overscroll-contain animate-[vela-popover-in_var(--vela-duration-micro)_var(--vela-ease-out)]',
+  item: 'flex items-baseline justify-between gap-2.5 w-full min-h-[29px] py-[5px] px-[9px] border-0 rounded-[7px] bg-transparent text-inherit text-left cursor-default transition-[background-color] duration-[90ms] ease-vela-out data-[active]:not-active:bg-menu-hover active:bg-surface-active',
+  left: 'flex flex-1 items-baseline gap-2 min-w-0',
+  name: 'flex-none text-teal font-mono text-[12px] font-semibold',
+  hint: 'flex-none text-subtle font-mono text-[11px]',
+  desc: 'flex-1 min-w-0 overflow-hidden text-muted text-[12px] text-ellipsis whitespace-nowrap',
+  cat: 'flex-none text-subtle text-[10.5px] font-medium capitalize',
+} as const
 
 /** Floating `/` autocomplete menu anchored above the composer. */
 export function SlashMenu({

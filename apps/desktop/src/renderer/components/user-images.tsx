@@ -5,7 +5,7 @@ import type {
 } from '../../shared/bridge.ts'
 import { vela } from '../vela.ts'
 import { ImagePreview } from './image-preview.tsx'
-import styles from './message.module.css'
+import { styles } from './message-styles.ts'
 
 function Preview({
   image,

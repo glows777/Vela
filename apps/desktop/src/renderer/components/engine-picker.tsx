@@ -9,12 +9,13 @@ import {
   filterEngineModels,
   preserveCompatibleThinking,
 } from '../../shared/engine.ts'
+import '../../styles/primitives-comp.css'
 import { errorMessage } from '../errors.ts'
 import { useStoreSelector } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { vela } from '../vela.ts'
-import styles from './engine-picker.module.css'
+import { styles } from './engine-picker-styles.ts'
 import { ThinkingPicker } from './thinking-picker.tsx'
 import { levelsFor, ThinkingSlider } from './thinking-slider.tsx'
 

@@ -1,6 +1,8 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import styles from './thinking-block.module.css'
+import '../../styles/primitives-comp.css'
+import { cn } from '../ui/cn.ts'
+import { styles } from './thinking-block-styles.ts'
 import {
   claimThinkingFocus,
   clearThinkingHandoff,
@@ -145,9 +147,7 @@ export function ThinkingBlock({
         <ChevronRight
           size={13}
           aria-hidden="true"
-          className={[styles.chevron, open ? styles.chevronOpen : '']
-            .filter(Boolean)
-            .join(' ')}
+          className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
       {open && trimmed ? <pre className={styles.body}>{trimmed}</pre> : null}

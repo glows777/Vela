@@ -14,7 +14,7 @@ import {
   DialogTrigger,
 } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
-import styles from './image-preview.module.css'
+import { styles } from './image-preview-styles.ts'
 
 export type LoadImage = () => Promise<string | undefined>
 

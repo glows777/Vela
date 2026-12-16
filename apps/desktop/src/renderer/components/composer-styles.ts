@@ -1,0 +1,35 @@
+/** Tailwind class map for `composer.tsx`. */
+export const styles = {
+  wrap: 'vela-composer relative flex flex-col gap-2',
+  commandBanner:
+    'flex items-start justify-between gap-2.5 py-[9px] px-3 border border-paper-edge rounded-[var(--vela-radius-md)] bg-paper text-ink shadow-paper data-[error=true]:border-accent data-[error=true]:text-accent-ink',
+  commandBannerText:
+    'flex-1 min-w-0 m-0 overflow-x-auto font-mono text-[11.5px] leading-[1.5] whitespace-pre-wrap select-text',
+  commandBannerClose:
+    'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-[5px] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+  composer:
+    'vela-composer-anchor relative flex flex-none flex-col border-0 rounded-[18px] bg-paper shadow-[0_0_0_1px_var(--vela-glass-edge),0_10px_28px_-18px_rgba(10,34,36,0.28)] transition-shadow duration-[180ms] ease-standard has-[:focus-visible]:shadow-[0_0_0_0.5px_var(--vela-border-strong),0_1px_2px_rgba(0,0,0,0.05),0_10px_28px_-12px_rgba(10,34,36,0.26)] hc:has-[:focus-visible]:outline-2 hc:has-[:focus-visible]:outline-solid hc:has-[:focus-visible]:outline-accent hc:has-[:focus-visible]:outline-offset-2 hc:has-[:focus-visible]:shadow-none',
+  running:
+    'shadow-[0_0_0_0.5px_var(--vela-border-strong),0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(10,34,36,0.2)]',
+  dragOver:
+    'shadow-[0_0_0_2.5px_var(--vela-focus-ring),0_8px_24px_-12px_rgba(10,34,36,0.2)]',
+  attachStrip:
+    'flex flex-wrap gap-1.5 m-0 pt-2.5 px-3.5 pb-0 max-h-[140px] overflow-y-auto list-none',
+  attachChip:
+    'inline-flex items-center gap-[5px] max-w-[240px] h-6 pr-1.5 pl-2 border border-line rounded-[var(--vela-radius-pill)] bg-canvas text-ink text-[11.5px] data-[image]:h-[54px] data-[image]:pl-1 data-[image]:rounded-[var(--vela-radius-md)] [&>svg]:flex-none [&>svg]:text-teal',
+  thumbnailButton: 'p-0 border-0 bg-transparent flex',
+  thumbnail: 'flex-none size-11 rounded-[6px] object-contain bg-paper',
+  attachName: 'min-w-0 overflow-hidden text-ellipsis whitespace-nowrap',
+  attachSize:
+    'flex-none text-subtle font-mono text-[10.5px] [&[role=alert]]:text-accent-ink',
+  attachRemove:
+    'grid flex-none place-items-center size-4 p-0 border-0 rounded-[var(--vela-radius-round)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
+  text: 'field-sizing-content w-full min-h-[40px] max-h-48 pt-[13px] px-4 pb-0.5 border-0 bg-transparent text-ink text-[length:var(--vela-chat-text-size)] leading-[1.5] overflow-y-auto resize-none outline-none placeholder:text-subtle',
+  tools: 'flex flex-wrap items-center gap-1.5 pt-1 pr-[9px] pb-[9px] pl-[9px]',
+  hint: 'min-w-0 -mt-0.5 mx-0 mb-0 px-4 overflow-hidden text-subtle text-[11px] text-center text-ellipsis whitespace-nowrap [&_code]:font-mono [&_code]:text-[11px]',
+  spacer: 'flex-auto',
+  actions: 'inline-flex flex-none items-center gap-1.5 ml-auto',
+  send: 'grid flex-none place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-round)] bg-button text-on-button animate-[vela-pop-in_180ms_var(--vela-ease-standard)] transition-[background-color,color,transform] duration-fast ease-standard active:not-disabled:bg-button-active active:not-disabled:[transform:scale(0.94)] disabled:bg-sidebar-selected disabled:text-canvas',
+  stopSecondary:
+    'bg-fill-quiet text-ink hover:not-disabled:bg-sidebar-selected active:not-disabled:bg-surface-active',
+} as const

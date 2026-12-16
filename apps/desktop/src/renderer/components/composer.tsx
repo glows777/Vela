@@ -10,10 +10,12 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
+import '../../styles/primitives-comp.css'
 import { errorMessage } from '../errors.ts'
 import { chooseDesktopFiles } from '../owner-api.ts'
-import styles from './composer.module.css'
+import { cn } from '../ui/cn.ts'
 import { composerDraft } from './composer-drafts.ts'
+import { styles } from './composer-styles.ts'
 import { localFile } from './draft-files.ts'
 import { ImageViewer } from './image-preview.tsx'
 import {
@@ -248,13 +250,11 @@ export function Composer({
         </div>
       ) : null}
       <form
-        className={[
+        className={cn(
           styles.composer,
-          running ? styles.running : '',
-          dragOver ? styles.dragOver : '',
-        ]
-          .filter(Boolean)
-          .join(' ')}
+          running && styles.running,
+          dragOver && styles.dragOver,
+        )}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
@@ -439,11 +439,7 @@ export function Composer({
               <button
                 key="stop"
                 type="button"
-                className={
-                  canSend
-                    ? `${styles.send} ${styles.stopSecondary}`
-                    : styles.send
-                }
+                className={cn(styles.send, canSend && styles.stopSecondary)}
                 data-composer-stop="true"
                 aria-label="Stop"
                 onClick={onStop}
