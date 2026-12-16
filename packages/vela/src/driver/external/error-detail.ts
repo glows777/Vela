@@ -13,6 +13,10 @@ const REDACTED = '[redacted]'
 const HEADER_VALUE =
   '(?:\\[redacted\\]|\\[(?!redacted\\])|[^\\s,;)\'"}\\[\\]])+'
 const KV_VALUE = '(?:\\[redacted\\]|\\[(?!redacted\\])|[^\\s&;,)\'"}\\[\\]])+'
+// Disjoint escape-aware units (`\x` or trailing `\` at `$` vs non-quote/backslash)
+// keep matching linear and cover escaped quotes plus truncated/unclosed values.
+const QUOTED_VALUE =
+  '\'((?:\\\\(?:[\\s\\S]|$)|[^\'\\\\])+)(\'|$)|"((?:\\\\(?:[\\s\\S]|$)|[^"\\\\])+)("|$)'
 const SECRET_KEYS = [
   'api[_-]?key',
   'access[_-]?key',
@@ -43,7 +47,7 @@ const SAFE_STATUS_WORDS = new Set([
 ])
 
 const AUTH_HEADER_RE = new RegExp(
-  `(["']?\\b(?:proxy-)?authorization["']?\\s*[:=]\\s*["']?(?:(?:bearer|basic|token)\\s+)?)(${HEADER_VALUE})(["']?)`,
+  `(["']?\\b(?:proxy-)?authorization["']?\\s*[:=]\\s*(?:["']?(?:bearer|basic|token)\\s+)?)(?:${QUOTED_VALUE}|(${HEADER_VALUE})(["']?))`,
   'gi',
 )
 const COOKIE_HEADER_RE = new RegExp(
@@ -64,7 +68,7 @@ const KEY_VALUE_RE = new RegExp(
   'gi',
 )
 const QUOTED_KEY_VALUE_RE = new RegExp(
-  `((?<![a-z0-9_-])(?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS})\\s+)(?:'([^']+)'|"([^"]+)")`,
+  `((?<![a-z0-9_-])(?:[a-z0-9_-]*[_-])?(?:${SECRET_KEYS})\\s+)(?:${QUOTED_VALUE})`,
   'gi',
 )
 const QUERY_KEY_RE = new RegExp(`((?:^|[\\s?&,(])key=)(${KV_VALUE})`, 'gi')
@@ -79,6 +83,22 @@ function redactWrapped(
   suffix: string,
 ): string {
   return value === REDACTED ? match : `${prefix}${REDACTED}${suffix}`
+}
+
+function redactQuoted(
+  match: string,
+  prefix: string,
+  single: string | undefined,
+  singleClose: string | undefined,
+  double: string | undefined,
+  doubleClose: string | undefined,
+): string {
+  const isSingle = single !== undefined
+  const value = isSingle ? single : double
+  if (value === REDACTED) return match
+  const quote = isSingle ? "'" : '"'
+  const close = isSingle ? (singleClose ?? '') : (doubleClose ?? '')
+  return `${prefix}${quote}${REDACTED}${close}`
 }
 
 function truncate(text: string, maxLength: number): string {
@@ -104,8 +124,10 @@ export function sanitizeErrorDetail(
   const scanLimit = Math.max(MAX_SCAN_LENGTH, maxLength * 4)
   let text = value.length > scanLimit ? value.slice(0, scanLimit) : value
   if (secrets) {
-    for (const secret of secrets) {
-      if (!secret) continue
+    const ordered = secrets
+      .filter((secret): secret is string => Boolean(secret))
+      .sort((a, b) => b.length - a.length)
+    for (const secret of ordered) {
       const escaped = JSON.stringify(secret).slice(1, -1)
       const doubleEscaped = JSON.stringify(escaped).slice(1, -1)
       if (doubleEscaped !== escaped)
@@ -118,7 +140,29 @@ export function sanitizeErrorDetail(
     .replace(/[\p{Cc}\uFFF9-\uFFFB]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(AUTH_HEADER_RE, redactWrapped)
+    .replace(
+      AUTH_HEADER_RE,
+      (
+        match,
+        prefix: string,
+        single: string | undefined,
+        singleClose: string | undefined,
+        double: string | undefined,
+        doubleClose: string | undefined,
+        bare: string | undefined,
+        bareClose: string | undefined,
+      ) =>
+        single !== undefined || double !== undefined
+          ? redactQuoted(
+              match,
+              prefix,
+              single,
+              singleClose,
+              double,
+              doubleClose,
+            )
+          : redactWrapped(match, prefix, bare ?? '', bareClose ?? ''),
+    )
     .replace(COOKIE_HEADER_RE, redactWrapped)
     .replace(API_KEY_HEADER_RE, redactWrapped)
     .replace(BEARER_RE, (match, scheme: string, value: string) =>
@@ -151,20 +195,7 @@ export function sanitizeErrorDetail(
         return `${keyQuote}${key}${afterKey}${sep}${afterSep}${openQuote}${REDACTED}${closeQuote}`
       },
     )
-    .replace(
-      QUOTED_KEY_VALUE_RE,
-      (
-        match,
-        prefix: string,
-        single: string | undefined,
-        double: string | undefined,
-      ) => {
-        const value = single ?? double
-        if (value === REDACTED) return match
-        const quote = single !== undefined ? "'" : '"'
-        return `${prefix}${quote}${REDACTED}${quote}`
-      },
-    )
+    .replace(QUOTED_KEY_VALUE_RE, redactQuoted)
     .replace(QUERY_KEY_RE, (match, prefix: string, value: string) =>
       value === REDACTED ? match : `${prefix}${REDACTED}`,
     )

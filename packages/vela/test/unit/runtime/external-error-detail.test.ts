@@ -94,6 +94,58 @@ test('sanitizeErrorDetail redacts credential keys, quoted token forms, and doubl
       expected: "token '[redacted]'",
     },
     {
+      name: 'single-quoted token with escaped quote',
+      input: "token 'abc\\'def'",
+      expected: "token '[redacted]'",
+    },
+    {
+      name: 'double-quoted token with escaped quote',
+      input: 'token "abc\\"def"',
+      expected: 'token "[redacted]"',
+    },
+    {
+      name: 'single-quoted token ending with escaped backslash preserves next token',
+      input: "token 'abc\\\\' 'public'",
+      expected: "token '[redacted]' 'public'",
+    },
+    {
+      name: 'double-quoted token ending with escaped backslash preserves next token',
+      input: 'token "abc\\\\" "public"',
+      expected: 'token "[redacted]" "public"',
+    },
+    {
+      name: 'unclosed single-quoted token is redacted to end',
+      input: "token 'SECRET123",
+      expected: "token '[redacted]",
+    },
+    {
+      name: 'unclosed double-quoted token is redacted to end',
+      input: 'token "SECRET123',
+      expected: 'token "[redacted]',
+    },
+    {
+      name: 'unclosed quoted token ending with lone backslash is redacted',
+      input: "token 'SECRET123\\",
+      expected: "token '[redacted]",
+    },
+    {
+      name: 'quoted token truncated across MAX_SCAN_LENGTH is redacted',
+      input: `${' '.repeat(8180)}token 'QQQ888999'`,
+      expected: "token '[redacted]",
+    },
+    {
+      name: 'overlapping known secrets strip longest match first',
+      input: 'err: abcdef and abc',
+      expected: 'err: [redacted] and [redacted]',
+      secrets: ['abc', 'abcdef'],
+    },
+    {
+      name: 'overlapping escaped known secrets strip longest match first',
+      input: `err: ${JSON.stringify({ s: 'abc"def' })}`,
+      expected: 'err: {"s":"[redacted]"}',
+      secrets: ['abc', 'abc"def'],
+    },
+    {
       name: 'combined upstream rejection line',
       input:
         "lock busy; credential=CCC666 aws_secret_access_key=WWW777 token 'QQQ888'",
@@ -224,6 +276,56 @@ test('sanitizeErrorDetail preserves allowlisted status words after token:/secret
       expected: 'Authorization: token [redacted]',
     },
     {
+      name: 'Authorization token with single-quoted value',
+      input: "Authorization: token 'QQQ888'",
+      expected: "Authorization: token '[redacted]'",
+    },
+    {
+      name: 'Authorization token with double-quoted value',
+      input: 'Authorization: token "QQQ888"',
+      expected: 'Authorization: token "[redacted]"',
+    },
+    {
+      name: 'Authorization Bearer with single-quoted value',
+      input: "Authorization: Bearer 'topsecret'",
+      expected: "Authorization: Bearer '[redacted]'",
+    },
+    {
+      name: 'Authorization Basic with double-quoted value',
+      input: 'Authorization: Basic "dXNlcjpwYXNz"',
+      expected: 'Authorization: Basic "[redacted]"',
+    },
+    {
+      name: 'Authorization token with escaped single quote',
+      input: "Authorization: token 'abc\\'def'",
+      expected: "Authorization: token '[redacted]'",
+    },
+    {
+      name: 'Authorization token ending with escaped backslash preserves trailing value',
+      input: "Authorization: token 'abc\\\\' 'public'",
+      expected: "Authorization: token '[redacted]' 'public'",
+    },
+    {
+      name: 'Authorization token with unclosed quote',
+      input: "Authorization: token 'SECRET123",
+      expected: "Authorization: token '[redacted]",
+    },
+    {
+      name: 'Authorization Bearer with already-redacted suffix redacts completely',
+      input: 'Authorization: Bearer [redacted]123',
+      expected: 'Authorization: Bearer [redacted]',
+    },
+    {
+      name: 'Authorization token with already-redacted quoted value stays unchanged',
+      input: "Authorization: token '[redacted]'",
+      expected: "Authorization: token '[redacted]'",
+    },
+    {
+      name: 'Authorization Bearer with already-redacted quoted value stays unchanged',
+      input: "Authorization: Bearer '[redacted]'",
+      expected: "Authorization: Bearer '[redacted]'",
+    },
+    {
       name: 'JSON Authorization Bearer without stray ]',
       input: '{"Authorization":"Bearer topsecret"}',
       expected: '{"Authorization":"Bearer [redacted]"}',
@@ -343,5 +445,9 @@ test('sanitizeErrorDetail keeps existing shapes, plain prose, bounds, and linear
   const start = performance.now()
   sanitizeErrorDetail('a-'.repeat(4096))
   sanitizeErrorDetail(`token=${'[redacted'.repeat(800)}`)
+  sanitizeErrorDetail(`token '${'\\'.repeat(8001)}`)
+  sanitizeErrorDetail(`token '${"\\'".repeat(4000)}`)
+  sanitizeErrorDetail(`token "${'a'.repeat(8000)}`)
+  sanitizeErrorDetail(`Authorization: token '${"\\'".repeat(4000)}`)
   expect(performance.now() - start).toBeLessThan(200)
 })
