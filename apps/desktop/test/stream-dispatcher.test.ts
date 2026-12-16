@@ -921,6 +921,7 @@ test.each([
   ['warm', 'running'],
   ['warm', 'completed'],
   ['warm', 'finishing'],
+  ['warm', 'reserved before attachment'],
   ['fresh', 'running'],
   ['fresh', 'completed'],
   ['fresh', 'finishing'],
@@ -937,11 +938,12 @@ test.each([
     }
     const tool = { toolCallId: 'call', toolName: 'commandExecution' }
     const progress = 'begin\n{"phase":1}\nprogress\n'
+    const finishAlreadyReserved = phase === 'reserved before attachment'
     const finished = {
       ...durable,
       ...tool,
       type: 'tool_finished' as const,
-      seq: phase === 'completed' ? 9 : 11,
+      seq: phase === 'completed' || finishAlreadyReserved ? 9 : 11,
       isError: false,
       result: `${progress}end\n`,
     }
@@ -1011,15 +1013,25 @@ test.each([
       messageId: 'steer',
       message: { role: 'user' as const, content: 'Follow-up' },
     }
+    const deliverFinish = () =>
+      dispatcher.enqueueDurable(sessionId, finished.seq, async () => {
+        publish({
+          type: 'stream',
+          channel: 'local',
+          value: mapStreamRuntimeEvent(finished)!,
+        })
+      })
     try {
       if (connection === 'warm') {
         for (const frame of frames) dispatcher.enqueueDelta(frame)
         await dispatcher.settle(sessionId)
         lifecycle.length = 0
       }
+      if (finishAlreadyReserved)
+        dispatcher.reserveDurable(sessionId, finished.seq)
       const queueLaterAnswer = connection === 'fresh' && phase === 'finishing'
       let firstRead = true
-      await dispatcher.hydrateSession(
+      const hydration = dispatcher.hydrateSession(
         sessionId,
         runId,
         async () => {
@@ -1035,23 +1047,15 @@ test.each([
             })
             if (phase === 'finishing') {
               dispatcher.reserveDurable(sessionId, finished.seq)
-              void dispatcher.enqueueDurable(
-                sessionId,
-                finished.seq,
-                async () => {
-                  publish({
-                    type: 'stream',
-                    channel: 'local',
-                    value: mapStreamRuntimeEvent(finished)!,
-                  })
-                },
-              )
+              void deliverFinish()
               if (queueLaterAnswer) dispatcher.enqueueDelta(frames.at(-1)!)
             }
           }
           const snapshot =
             queueLaterAnswer && first ? frames.slice(0, -1) : frames
-          return phase === 'completed' || (queueLaterAnswer && !first)
+          return phase === 'completed' ||
+            finishAlreadyReserved ||
+            (queueLaterAnswer && !first)
             ? snapshot.filter((frame) => frame.type !== 'tool_output_delta')
             : snapshot
         },
@@ -1061,6 +1065,8 @@ test.each([
             ? new Map()
             : new Map([[tool.toolCallId, finished]]),
       )
+      if (finishAlreadyReserved) void deliverFinish()
+      await hydration
       await dispatcher.settle(sessionId)
       expect(state.streams[sessionId]?.blocks).toMatchObject([
         { type: 'text', text: 'First answer' },
@@ -1075,8 +1081,10 @@ test.each([
         },
       ])
       expect(lifecycle.filter((type) => type === 'tool_finished')).toHaveLength(
-        phase === 'running' ? 0 : 1,
+        finishAlreadyReserved ? 2 : phase === 'running' ? 0 : 1,
       )
+      if (finishAlreadyReserved)
+        expect(lifecycle.slice(0, 2)).toEqual(['tool_finished', 'run_started'])
       if (queueLaterAnswer) {
         expect(lifecycle.slice(-3)).toEqual([
           'replay_end',
@@ -1234,6 +1242,123 @@ test.each([
       }
     } finally {
       authorized.resolve('local')
+      dispatcher.dispose()
+    }
+  },
+)
+
+test.each(['buffered', 'live'] as const)(
+  'a reset already queued before hydration preserves the next run’s first %s text',
+  async (delivery) => {
+    const sessionId = 'native'
+    const runId = 'new-run'
+    const previousRunId = 'old-run'
+    const resetSeq = 10
+    const startSeq = 11
+    const frame: StreamDeltaEvent = {
+      type: 'text_delta',
+      sessionId,
+      runId,
+      seq: 2,
+      contentIndex: 0,
+      delta: 'First answer after restart',
+    }
+    const stale = {
+      ...frame,
+      runId: previousRunId,
+      seq: 1,
+      delta: 'Old answer',
+    }
+    const currentEvents: Event[] = []
+    const staleEvents: Event[] = []
+    const existingEvents: Event[] = []
+    const publish = (event: Event) => {
+      currentEvents.push(event)
+      staleEvents.push(event)
+      existingEvents.push(event)
+    }
+    const dispatcher = createSessionStreamDispatcher({
+      isActive: () => true,
+      resolveChannel: async () => 'local',
+      isLarkAuthorized: async () => false,
+      publish,
+    })
+    try {
+      dispatcher.reserveDurable(sessionId, resetSeq)
+      dispatcher.reserveDurable(sessionId, startSeq)
+      const fetchBuffered = async () => [frame]
+      const previousHydration = dispatcher.hydrateSession(
+        sessionId,
+        previousRunId,
+        fetchBuffered,
+        {
+          target: (event) => staleEvents.push(event),
+          others: (event) => existingEvents.push(event),
+        },
+      )
+      const currentHydration = dispatcher.hydrateSession(
+        sessionId,
+        runId,
+        fetchBuffered,
+        {
+          target: (event) => currentEvents.push(event),
+          others: (event) => {
+            staleEvents.push(event)
+            existingEvents.push(event)
+          },
+        },
+      )
+      if (delivery === 'live') dispatcher.enqueueDelta(frame)
+      await dispatcher.enqueueDurable(sessionId, resetSeq, async () => {
+        dispatcher.invalidateSession(sessionId)
+        publish({
+          type: 'stream',
+          channel: 'local',
+          value: { type: 'run_finished', sessionId, runId: '' },
+        })
+      })
+      const start = dispatcher.enqueueDurable(sessionId, startSeq, async () => {
+        publish({
+          type: 'stream',
+          channel: 'local',
+          value: { type: 'run_started', sessionId, runId },
+        })
+      })
+      await Promise.all([start, previousHydration, currentHydration])
+      await dispatcher.settle(sessionId)
+
+      const frames = (events: Event[]) =>
+        events.flatMap((event) =>
+          event.type === 'stream' ? [event.value] : [],
+        )
+      const text = (events: Event[]) =>
+        frames(events).flatMap((event) =>
+          event.type === 'text_delta' ? [event.delta] : [],
+        )
+      expect(text(currentEvents)).toEqual([frame.delta])
+      expect(frames(currentEvents).map((event) => event.type)).toEqual([
+        'run_finished',
+        'run_started',
+        'run_started',
+        'text_delta',
+        'replay_end',
+      ])
+      expect(
+        frames(staleEvents)
+          .filter((event) => event.type === 'run_started')
+          .map((event) => event.runId),
+      ).toEqual([runId])
+      expect(text(existingEvents)).toEqual(
+        delivery === 'live' ? [frame.delta] : [],
+      )
+      if (delivery === 'live') {
+        dispatcher.enqueueDelta(frame)
+        dispatcher.enqueueDelta(stale)
+        await dispatcher.settle(sessionId)
+        expect(text(currentEvents)).toEqual([frame.delta])
+        expect(text(existingEvents)).toEqual([frame.delta])
+      }
+    } finally {
       dispatcher.dispose()
     }
   },

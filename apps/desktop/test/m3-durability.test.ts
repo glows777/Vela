@@ -182,8 +182,8 @@ test('createSessionStreamDispatcher tracks monotonic StreamDeltaEvent.seq across
     .map((ev) => (ev.value as { seq?: number; delta: string }).seq)
   expect(toolOutputs).toEqual([3])
 
-  // invalidateSession clears watermark so a new run/session reset with low seq is delivered.
-  dispatcher.invalidateSession('s-seq')
+  // Deleting a session clears its watermark so a reused session ID can start at a low cursor.
+  dispatcher.invalidateSession('s-seq', 'deleted')
   const prevCount = emitted.length
   const resetDelta: StreamDeltaEvent = {
     seq: 1,

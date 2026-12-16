@@ -603,8 +603,9 @@ export async function startHost(options?: {
         case 'deleteSession': {
           const deleted = await deleteDesktopSession(rt, request.input)
           if (deleted) {
-            activeDispatcher?.invalidateSession(request.input.sessionId)
-            evictSessionEventHistory(rt, request.input.sessionId)
+            const { sessionId } = request.input
+            activeDispatcher?.invalidateSession(sessionId, 'deleted')
+            evictSessionEventHistory(rt, sessionId)
             publish({
               type: 'channel',
               channel: 'local',
