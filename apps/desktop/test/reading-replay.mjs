@@ -105,20 +105,69 @@ try {
         )
         runs.push(r)
       }
-      const { frames, hash, syncRender, tail } = runs[0]
-      assert.equal(
+      const {
+        frames,
+        frameProgress,
         hash,
-        'b2a90d0d0702b443cfe4987bbac65860847e4e196527b8101887884015f29dcd',
+        answerHash,
+        answerCount,
+        answerControls,
+        syncRender,
+        tail,
+      } = runs[0]
+      assert.equal(
+        answerHash,
+        '8b737ba9961f6774367a66296c96aed02a67f74cb61d714311567f40b798ce14',
       )
+      assert.equal(answerCount, 622)
+      assert.deepEqual(answerControls, {
+        independentOfToolbar: true,
+        changedRejected: true,
+        missingRejected: true,
+        missingCount: 621,
+      })
+      const paints = runs.map((r) => r.paint).toSorted((a, b) => a - b)
+      const late = frames
+        .map((frame, index) => ({
+          frame,
+          progress: frameProgress[index] ?? -1,
+        }))
+        .filter((item) => item.progress >= 2 / 3 && item.progress <= 1)
+      const lateFrames = late
+        .map((item) => item.frame)
+        .toSorted((a, b) => a - b)
       console.log({
         boundary,
         mode,
         paintP95: p95(runs.map((r) => r.paint)),
+        paintP50: paints[Math.floor(paints.length / 2)],
+        paintMin: paints[0],
+        paintMax: paints[paints.length - 1],
         frameP95: p95(frames),
+        lateFrames: lateFrames.length,
+        lateFrameP50: lateFrames.length
+          ? lateFrames[Math.floor(lateFrames.length / 2)]
+          : null,
+        lateFrameP95: lateFrames.length ? p95(lateFrames) : null,
+        lateFrameMax: lateFrames.length ? lateFrames.at(-1) : null,
+        lateIntervals32: late
+          .map((item, index) =>
+            item.frame >= 32
+              ? {
+                  index,
+                  progress: +item.progress.toFixed(3),
+                  ms: +item.frame.toFixed(1),
+                }
+              : null,
+          )
+          .filter(Boolean),
         intervals: frames.length,
         syncRender,
         tail,
         hash,
+        answerHash,
+        answerCount,
+        answerControls,
       })
     }
   }
