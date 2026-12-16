@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
+import { buildAppPaletteItems } from '../src/renderer/frame/app-palette.ts'
 import {
   filterPaletteItems,
   shouldToggleCommandPalette,
 } from '../src/renderer/frame/command-palette-model.ts'
+import type { Session } from '../src/shared/bridge.ts'
 
 test('filterPaletteItems caps empty-query sessions, matches multi-token AND queries, and ranks prefix hits first', () => {
   const sessions = Array.from({ length: 16 }, (_, idx) => ({
@@ -70,4 +72,71 @@ test('shouldToggleCommandPalette toggles closed even while its own dialog is ope
   expect(shouldToggleCommandPalette('k', true, true)).toBe(true)
   expect(shouldToggleCommandPalette('K', true, true)).toBe(true)
   expect(shouldToggleCommandPalette('n', true, true)).toBe(false)
+})
+
+test('buildAppPaletteItems exposes Archive current session only for non-archived standalone sessions (#945)', () => {
+  const noop = () => {}
+  const makeSession = (overrides: Partial<Session> = {}): Session => ({
+    channel: 'local',
+    sessionId: 's-1',
+    chatId: null,
+    chatKind: 'quick',
+    projectId: null,
+    task: 'Scratch pad',
+    state: 'done',
+    requester: { id: 'local-user', name: 'You' },
+    updatedAt: '2026-12-16T10:00:00.000Z',
+    ...overrides,
+  })
+  const build = (activeStandaloneSession?: Session) =>
+    buildAppPaletteItems({
+      projects: [],
+      workspaces: [],
+      sessions: activeStandaloneSession
+        ? { [activeStandaloneSession.sessionId]: activeStandaloneSession }
+        : {},
+      workspacePreferences: {},
+      activeStandaloneSession,
+      hasSessionsRail: false,
+      panelOpen: false,
+      sidebarCollapsed: false,
+      canInspect: false,
+      inspectorOpen: false,
+      mod: '⌘',
+      shiftMod: '⇧⌘',
+      standaloneWorkspaceFor: () => ({ preserveNoWorkspace: true }),
+      openProjectPage: noop,
+      openWorkspace: noop,
+      openSession: noop,
+      newSession: noop,
+      openNewProject: noop,
+      openAddWorkspace: noop,
+      goHome: noop,
+      openQuickChat: noop,
+      goRoutines: noop,
+      goMemory: noop,
+      toggleSidebar: noop,
+      togglePanel: noop,
+      toggleInspector: noop,
+      openProjectSettings: noop,
+      openWorkspaceSettings: noop,
+      onArchiveSession: noop,
+      openGeneralSettings: noop,
+      openSettingsSection: noop,
+      setTheme: noop,
+    })
+
+  const hasArchive = (session?: Session) =>
+    build(session).some((item) => item.id === 'cmd:archive-session')
+
+  expect(hasArchive(makeSession())).toBe(true)
+  expect(hasArchive(undefined)).toBe(false)
+  expect(hasArchive(makeSession({ archived: true }))).toBe(false)
+  expect(hasArchive(makeSession({ isHub: true }))).toBe(false)
+  expect(
+    hasArchive(makeSession({ projectId: 'proj-1', chatKind: 'direct' })),
+  ).toBe(false)
+  expect(hasArchive(makeSession({ channel: 'lark', chatId: 'oc_1' }))).toBe(
+    false,
+  )
 })
