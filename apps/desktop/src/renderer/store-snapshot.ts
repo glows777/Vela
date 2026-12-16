@@ -1,4 +1,4 @@
-import { useMemo, useRef, useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 import { initialSnapshot, type Snapshot } from './store-state.ts'
 import { applyChatTextSize, applyTheme } from './theme.ts'
 
@@ -128,60 +128,5 @@ export function useSessionSlice(sessionId: string) {
       earlier: state.earlier[sessionId] === true,
     }),
     shallowEqual,
-  )
-}
-
-type InspectorSlice = {
-  messages: Snapshot['messages'][string]
-  hidden: Snapshot['hidden']
-  tools: Snapshot['streams'][string] extends infer S
-    ? S extends { tools: infer T }
-      ? T | undefined
-      : undefined
-    : undefined
-  allMessages: Snapshot['messages']
-  allStreams: Snapshot['streams']
-}
-
-const sameInspectorSlice = (
-  a: InspectorSlice | undefined,
-  b: InspectorSlice | undefined,
-) =>
-  a?.messages === b?.messages &&
-  a?.hidden === b?.hidden &&
-  a?.tools === b?.tools
-
-/**
- * Overlays live message/tool state for an open `SessionInspector` without subscribing to
- * streaming `text_delta` updates (which leave `messages`, `hidden`, and `streams[sid].tools` intact).
- */
-export function useInspectorSnapshot(
-  frame: Snapshot,
-  sessionId: string | undefined,
-): Snapshot {
-  const live = useStoreSelector(
-    (state): InspectorSlice | undefined =>
-      sessionId
-        ? {
-            messages: state.messages[sessionId],
-            hidden: state.hidden,
-            tools: state.streams[sessionId]?.tools,
-            allMessages: state.messages,
-            allStreams: state.streams,
-          }
-        : undefined,
-    sameInspectorSlice,
-  )
-  return useMemo(
-    () =>
-      sessionId && live
-        ? {
-            ...frame,
-            messages: live.allMessages,
-            hidden: live.hidden,
-            streams: live.allStreams,
-          }
-        : frame,
-    [frame, sessionId, live],
   )
 }

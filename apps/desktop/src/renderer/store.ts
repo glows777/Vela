@@ -48,7 +48,6 @@ import { vela } from './vela.ts'
 export {
   shallowEqual,
   useFrameSnapshot,
-  useInspectorSnapshot,
   useSessionSlice,
   useStoreSelector,
 } from './store-snapshot.ts'

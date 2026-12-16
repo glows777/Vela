@@ -13,6 +13,7 @@ import {
 const TOOL_OUTPUT_PREVIEW_MAX = 12_000
 const TOOL_INPUT_LEAF_MAX = 12_000
 const TOOL_INPUT_TOTAL_MAX = 24_000
+const TOOL_INPUT_MAX_DEPTH = 64
 const TRUNCATION_SUFFIX = '\n…(truncated)'
 const TRUNCATION_SUFFIX_JSON_LEN = JSON.stringify(TRUNCATION_SUFFIX).length
 const TOOL_INPUT_META_KEYS = new Set([
@@ -55,6 +56,7 @@ function fitsToolInput(
   value: unknown,
   budget: { remaining: number },
   ancestors: Set<object>,
+  depth = 0,
 ): boolean {
   if (value === undefined) return true
   if (
@@ -71,7 +73,13 @@ function fitsToolInput(
     budget.remaining -= JSON.stringify(value).length
     return budget.remaining >= 0
   }
-  if (typeof value !== 'object' || ancestors.has(value)) return false
+  if (
+    typeof value !== 'object' ||
+    ancestors.has(value) ||
+    depth >= TOOL_INPUT_MAX_DEPTH
+  ) {
+    return false
+  }
   ancestors.add(value)
   try {
     budget.remaining -= 2
@@ -81,7 +89,14 @@ function fitsToolInput(
         if (i > 0) budget.remaining -= 1
         if (budget.remaining < 0) return false
         const item = value[i]
-        if (!fitsToolInput(item === undefined ? null : item, budget, ancestors))
+        if (
+          !fitsToolInput(
+            item === undefined ? null : item,
+            budget,
+            ancestors,
+            depth + 1,
+          )
+        )
           return false
       }
       return true
@@ -93,7 +108,7 @@ function fitsToolInput(
       first = false
       budget.remaining -= JSON.stringify(key).length + 1
       if (budget.remaining < 0) return false
-      if (!fitsToolInput(entry, budget, ancestors)) return false
+      if (!fitsToolInput(entry, budget, ancestors, depth + 1)) return false
     }
     return true
   } finally {
@@ -149,6 +164,7 @@ function clipToolInputNode(
   value: unknown,
   budget: { remaining: number },
   ancestors: Set<object>,
+  depth: number,
   maxForNode?: number,
 ): unknown {
   const cap =
@@ -176,6 +192,11 @@ function clipToolInputNode(
     budget.remaining -= JSON.stringify(out).length
     return out
   }
+  if (depth >= TOOL_INPUT_MAX_DEPTH) {
+    const out = clipStringLeaf('[max depth]', Math.max(2, cap))
+    budget.remaining -= JSON.stringify(out).length
+    return out
+  }
   ancestors.add(value)
   try {
     const nodeLimit =
@@ -198,7 +219,7 @@ function clipToolInputNode(
           minSerializedCost(item),
           Math.floor(avail / Math.max(1, value.length - i)),
         )
-        out.push(clipToolInputNode(item, budget, ancestors, share))
+        out.push(clipToolInputNode(item, budget, ancestors, depth + 1, share))
       }
       return out
     }
@@ -237,7 +258,12 @@ function clipToolInputNode(
           : valAvail
       budget.remaining -= sep + keyCost
       first = false
-      out[key] = clipToolInputNode(entry, budget, ancestors, share)
+      Object.defineProperty(out, key, {
+        value: clipToolInputNode(entry, budget, ancestors, depth + 1, share),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      })
     }
     return out
   } finally {
@@ -273,6 +299,7 @@ export function clipToolInput(input: unknown): unknown {
     input,
     { remaining: TOOL_INPUT_TOTAL_MAX },
     new Set<object>(),
+    0,
   )
 }
 

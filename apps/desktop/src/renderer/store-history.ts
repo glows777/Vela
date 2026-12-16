@@ -205,7 +205,10 @@ export function createLocalHistoryController(deps: {
     sessionId: string,
     firstOnly: boolean,
   ) => {
-    const generation = getLocalHistoryGeneration(sessionId)
+    const generation = firstOnly
+      ? getLocalHistoryGeneration(sessionId)
+      : bumpLocalHistoryGeneration(sessionId)
+    if (!firstOnly) loadingOlder.delete(sessionId)
     const readLive = firstOnly ? undefined : new Set<string>()
     if (readLive) activeReadLiveIds.set(sessionId, readLive)
     try {

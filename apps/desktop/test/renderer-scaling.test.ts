@@ -504,6 +504,63 @@ test('createLocalHistoryController loads tail page, deduplicates loadOlder, and 
   expect(await ctrl.loadOlder('quick', 's-1')).toBe(false)
 })
 
+test('createLocalHistoryController supersedes in-flight loadOlder when load runs after deleteComplete', async () => {
+  const beforeCursors: string[] = []
+  const replaced: Array<{ ids: string[]; hasEarlier?: boolean }> = []
+  const prepended: Array<{ ids: string[]; hasEarlier: boolean }> = []
+  const reported: string[] = []
+  const staleOlderGate = Promise.withResolvers<void>()
+  let tailCount = 0
+
+  const ctrl = createLocalHistoryController({
+    hasMessages: () => false,
+    onMerge: () => {},
+    onReplace: (_id, incoming, _live, hasEarlier) => {
+      replaced.push({ ids: incoming.map((m) => m.id), hasEarlier })
+    },
+    onPrepend: (_id, incoming, hasEarlier) => {
+      prepended.push({ ids: incoming.map((m) => m.id), hasEarlier })
+    },
+    report: (_place, message) => {
+      reported.push(message)
+    },
+    fetchMessages: async (input) => {
+      if (input.recent) {
+        tailCount += 1
+        return tailCount === 1
+          ? { messages: [makeMsg('m-141', ts(141))], prevCursor: '141' }
+          : { messages: [makeMsg('m-142', ts(142))], prevCursor: '142' }
+      }
+      beforeCursors.push(input.before ?? '')
+      if (input.before === '141') {
+        await staleOlderGate.promise
+        return { messages: [makeMsg('m-81', ts(81))], prevCursor: '81' }
+      }
+      return { messages: [makeMsg('m-141', ts(141))], prevCursor: '100' }
+    },
+  })
+
+  await ctrl.load('quick', 's-1')
+  const staleOlder = ctrl.loadOlder('quick', 's-1')
+  expect(beforeCursors).toEqual(['141'])
+
+  ctrl.deleteComplete('s-1')
+  await ctrl.load('quick', 's-1')
+  expect(replaced).toEqual([
+    { ids: ['m-141'], hasEarlier: true },
+    { ids: ['m-142'], hasEarlier: true },
+  ])
+
+  staleOlderGate.resolve()
+  expect(await staleOlder).toBe(false)
+  expect(prepended).toEqual([])
+  expect(reported).toEqual([])
+
+  expect(await ctrl.loadOlder('quick', 's-1')).toBe(true)
+  expect(beforeCursors).toEqual(['141', '142'])
+  expect(prepended).toEqual([{ ids: ['m-141'], hasEarlier: true }])
+})
+
 test('message cache caps 12 non-protected sessions, respects all protection pins, and keeps other state intact', () => {
   expect(MESSAGE_CACHE_LIMIT).toBe(12)
   const evicted: string[] = []
@@ -643,6 +700,69 @@ test('clipToolInput preserves metadata, edit hunks, todos, surrogate pairs, immu
     { text: 'Check paging', status: 'done' },
     { text: 'Check cache', status: 'in_progress' },
   ])
+
+  let deepObj: Record<string, unknown> = { leaf: 'ok' }
+  let deepArr: unknown = ['ok']
+  for (let i = 0; i < 100; i++) {
+    deepObj = { next: deepObj }
+    deepArr = [deepArr]
+  }
+  const clippedDeepObj = clipToolInput(deepObj) as Record<string, unknown>
+  const clippedDeepArr = clipToolInput(deepArr) as unknown[]
+  expect(JSON.stringify(clippedDeepObj).length).toBeLessThanOrEqual(24_000)
+  expect(JSON.stringify(clippedDeepArr).length).toBeLessThanOrEqual(24_000)
+  let objCursor: unknown = clippedDeepObj
+  let arrCursor: unknown = clippedDeepArr
+  for (let i = 0; i < 64; i++) {
+    objCursor = (objCursor as { next: unknown }).next
+    arrCursor = (arrCursor as unknown[])[0]
+  }
+  expect(objCursor).toBe('[max depth]')
+  expect(arrCursor).toBe('[max depth]')
+
+  const protoInput = JSON.parse(
+    `{"__proto__":{"polluted":true},"big":"${'x'.repeat(30_000)}"}`,
+  ) as Record<string, unknown>
+  const clippedProto = clipToolInput(protoInput) as Record<string, unknown>
+  expect(Object.getPrototypeOf(clippedProto)).toBe(Object.prototype)
+  expect(Object.hasOwn(clippedProto, '__proto__')).toBe(true)
+  expect(
+    Object.getOwnPropertyDescriptor(clippedProto, '__proto__')?.value,
+  ).toEqual({
+    polluted: true,
+  })
+  expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
+  const protoJson = JSON.stringify(clippedProto)
+  expect(protoJson.length).toBeLessThanOrEqual(24_000)
+  expect(protoJson).toContain('"__proto__":{"polluted":true}')
+
+  const longTodoInput = {
+    items: [
+      { text: `First ${'a'.repeat(15_000)}`, status: 'done' },
+      { text: `Second ${'b'.repeat(15_000)}`, status: 'in_progress' },
+      { text: `Third ${'c'.repeat(15_000)}`, status: 'pending' },
+    ],
+  }
+  const clippedLongTodo = clipToolInput(longTodoInput)
+  expect(JSON.stringify(clippedLongTodo).length).toBeLessThanOrEqual(24_000)
+  const parsedLongTodo = parseTodoItems(clippedLongTodo)
+  expect(parsedLongTodo?.map((item) => item.status)).toEqual([
+    'done',
+    'in_progress',
+    'pending',
+  ])
+  expect(parsedLongTodo?.every((item) => item.text.length > 0)).toBe(true)
+
+  const manyTodoInput = {
+    items: Array.from({ length: 800 }, (_, i) => ({
+      text: `Task item number ${i}`,
+      status: i % 2 === 0 ? 'done' : 'pending',
+    })),
+  }
+  const clippedManyTodo = clipToolInput(manyTodoInput)
+  expect(JSON.stringify(clippedManyTodo).length).toBeLessThanOrEqual(24_000)
+  const parsedManyTodo = parseTodoItems(clippedManyTodo)
+  expect(parsedManyTodo === null || Array.isArray(parsedManyTodo)).toBe(true)
 
   const huge = { path: 'src/huge.ts', content: 'z'.repeat(200_000) }
 

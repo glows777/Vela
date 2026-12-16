@@ -424,6 +424,89 @@ export async function verifyRendererScaling(
     expect(projProbe.visibleBySession['thread-b'] ?? 0).toBe(0)
     expect(projProbe.counts.buildAppPaletteItems ?? 0).toBe(0)
 
+    // Regression: opening Inspector while thread-b is selected in the Threads drawer keeps
+    // SessionInspector todos live (both streaming and committed) without re-rendering the frame.
+    await page.keyboard.press(`${mod}+i`)
+    const inspector = page.getByRole('complementary', { name: 'Inspector' })
+    await inspector.waitFor()
+    await settle()
+    await page.evaluate(() => {
+      window.__scalingProbe!.reset()
+      window.__scalingDeliver!({
+        type: 'stream',
+        channel: 'local',
+        value: { type: 'run_started', sessionId: 'thread-b', runId: 'run-b' },
+      })
+      window.__scalingDeliver!({
+        type: 'stream',
+        channel: 'local',
+        value: {
+          type: 'tool_started',
+          sessionId: 'thread-b',
+          runId: 'run-b',
+          toolCallId: 'tc-todo-live',
+          toolName: 'todo',
+          input: {
+            items: [{ text: 'Drawer thread live todo', status: 'in_progress' }],
+          },
+        },
+      })
+    })
+    await inspector
+      .getByText('Drawer thread live todo', { exact: true })
+      .waitFor()
+    await page.evaluate(() => {
+      window.__scalingDeliver!({
+        type: 'stream',
+        channel: 'local',
+        value: { type: 'run_finished', sessionId: 'thread-b', runId: 'run-b' },
+      })
+      window.__scalingDeliver!({
+        type: 'local',
+        channel: 'local',
+        value: {
+          version: 1,
+          id: 'ev-thread-b-todo',
+          time: '2026-12-16T10:15:00Z',
+          sessionId: 'thread-b',
+          type: 'message',
+          data: {
+            id: 'msg-thread-b-todo',
+            sessionId: 'thread-b',
+            role: 'assistant',
+            text: '',
+            createdAt: '2026-12-16T10:15:00Z',
+            tools: [
+              {
+                id: 'tc-todo-done',
+                name: 'todo',
+                status: 'done',
+                input: {
+                  items: [
+                    { text: 'Drawer thread committed todo', status: 'done' },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      })
+    })
+    await inspector
+      .getByText('Drawer thread committed todo', { exact: true })
+      .waitFor()
+    await settle()
+    const inspectorProbe = await page.evaluate(() => ({
+      counts: { ...window.__scalingProbe!.counts },
+    }))
+    expect(inspectorProbe.counts.App ?? 0).toBe(0)
+    expect(inspectorProbe.counts.Sidebar ?? 0).toBe(0)
+    expect(inspectorProbe.counts.HeaderBar ?? 0).toBe(0)
+    expect(inspectorProbe.counts.ProjectPage ?? 0).toBe(0)
+    await inspector.getByRole('button', { name: 'Close inspector' }).click()
+    await inspector.waitFor({ state: 'detached' })
+    await settle()
+
     // Positive control: a structural `session` update re-renders App & Sidebar, still skipping palette while closed.
     await page.evaluate(() => {
       window.__scalingDeliver!({
