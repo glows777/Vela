@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-16
+
 ### Added
 
 - Page backward through persisted active-branch messages with `sessions.messages({ sessionId, before, limit })` using the returned `prevCursor` (also populated when `recent: true` has older rows), and filter or reverse durable events server-side with `events.list({ types, order })`. Upgrade clients and the daemon together for protocol v13. SQLite remains at schema 4. [#940](https://github.com/glows777/Vela/issues/940)
