@@ -38,9 +38,9 @@ test('resolveRailWidth adapts defaults at 1280px breakpoint and clamps dragged w
   expect(resolveRailWidth(200, 1440)).toBe(RAIL_MIN_WIDTH)
   expect(resolveRailWidth(900, 1440)).toBe(RAIL_MAX_WIDTH)
 
-  // Clamps width so center column keeps >=420px on narrower desktop windows (1040 - 236 - 420 = 384).
-  expect(resolveRailWidth(520, 1040)).toBe(384)
-  expect(resolveRailWidth(null, 1020)).toBe(364)
+  // Clamps width so center column keeps >=420px on narrower desktop windows (1040 - 240 - 420 = 380).
+  expect(resolveRailWidth(520, 1040)).toBe(380)
+  expect(resolveRailWidth(null, 1020)).toBe(360)
 })
 
 test('loadSavedRailWidth and saveRailWidth surface actionable errors on storage failures', () => {
@@ -92,8 +92,8 @@ test('resolveInspectorWidth defaults to 480px, clamps to viewport bounds, and pe
   expect(resolveInspectorWidth(200, 1440)).toBe(INSPECTOR_MIN_WIDTH)
   expect(resolveInspectorWidth(900, 1600)).toBe(INSPECTOR_MAX_WIDTH)
   expect(resolveInspectorWidth(560, 1440)).toBe(560)
-  // Clamps so center keeps >=420px (1040 - 236 - 420 = 384) and falls back to 320px at 800px.
-  expect(resolveInspectorWidth(null, 1040)).toBe(384)
+  // Clamps so center keeps >=420px (1040 - 240 - 420 = 380) and falls back to 320px at 800px.
+  expect(resolveInspectorWidth(null, 1040)).toBe(380)
   expect(resolveInspectorWidth(null, 800)).toBe(INSPECTOR_MIN_WIDTH)
 
   const store = new Map<string, string>()

@@ -18,8 +18,10 @@ for (const platform of ['darwin', 'linux'] as const) {
         backgroundColor: tokens.tokens['vela-white']['high-contrast'],
       },
     })
-    expect('vibrancy' in result.options.dark).toBe(false)
-    expect('visualEffectState' in result.options.dark).toBe(false)
+    for (const theme of tokens.themes) {
+      expect('vibrancy' in result.options[theme]).toBe(false)
+      expect('visualEffectState' in result.options[theme]).toBe(false)
+    }
 
     expect(result.afterDark).toEqual({
       themeSource: platform === 'darwin' ? 'dark' : 'system',
@@ -104,6 +106,14 @@ test('selected sidebar hint token achieves WCAG AA contrast across all themes an
     string | Record<string, string> | undefined
   >
   expect(all['vela-sidebar-glass']).toBeUndefined()
+  expect(tokens.tokens['vela-sidebar']).toEqual({
+    light: '#ebf3ee',
+    dark: '#091e1d',
+    'high-contrast': '#ffffff',
+  })
+  expect(tokens.tokens['vela-sidebar-shadow'].light).not.toBe('none')
+  expect(tokens.tokens['vela-sidebar-shadow'].dark).not.toBe('none')
+  expect(tokens.tokens['vela-sidebar-shadow']['high-contrast']).toBe('none')
   const hint = all['vela-on-nav-selected-hint'] as Record<string, string>
   const bg = tokens.tokens['vela-nav-selected']
   expect(hint).toBeDefined()
