@@ -26,11 +26,21 @@
   display: none;
 }
 
-/* A sent message and a reply that starts streaming arrive with a short rise. The finished
-   reply replaces the live turn in place, so it does not animate a second time. */
-.conversation > :global([data-role="user"]:last-of-type),
-.conversation > :global([data-streaming="true"]) {
+/* Keep incoming reply text legible throughout its entrance. */
+.conversation > :global([data-role="user"]:last-of-type) {
   animation: vela-message-in 240ms var(--vela-ease-standard);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .conversation > :global([data-streaming="true"]) {
+    animation: reply-in 240ms var(--vela-ease-standard);
+  }
+}
+
+@keyframes reply-in {
+  from {
+    transform: translateY(6px);
+  }
 }
 
 .wrap {
