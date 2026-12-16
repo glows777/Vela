@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-16
+
 ### Added
 
 - Added pagination (`Show more` from 5 to 20 and `View all`), a `+` quick-create button, subtle vertical tree guide lines (`--vela-tree-guide`), and persisted per-group collapse state for sidebar `Quick chats` and workspace groups. [#921](https://github.com/glows777/Vela/issues/921)
