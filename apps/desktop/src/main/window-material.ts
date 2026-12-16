@@ -15,7 +15,7 @@ export function resolveTheme(
 }
 
 /**
- * Every platform uses a solid canvas background so the recessed sidebar stays on the
+ * Every platform uses a solid canvas background so the floating sidebar card stays on the
  * same evergreen palette without macOS dark vibrancy washing it into neutral charcoal.
  */
 export function windowMaterialOptions(theme: ResolvedTheme) {

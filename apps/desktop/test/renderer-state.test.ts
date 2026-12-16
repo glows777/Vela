@@ -1323,7 +1323,7 @@ test('idle animations, scroll anchoring, branch indexing, streaming tables, and 
   await verifyPerfRegressions(page, initialSettings, openRenderer)
 }, 20000)
 
-test('recessed shell, fluid widescreen layout, 0-thread drawer default, and alert hierarchy hold (#920)', async () => {
+test('solid floating sidebar card, fluid widescreen layout, 0-thread drawer default, and alert hierarchy hold (#920)', async () => {
   const { verifyWave1ShellLayout } = await import('./wave1-shell-renderer.ts')
   await verifyWave1ShellLayout(page, initialSettings, openRenderer)
 }, 20_000)

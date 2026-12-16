@@ -20,6 +20,17 @@ async function resolveCssColor(page: Page, value: string): Promise<string> {
   }, value)
 }
 
+async function resolveCssBoxShadow(page: Page, value: string): Promise<string> {
+  return page.evaluate((raw) => {
+    const probe = document.createElement('span')
+    probe.style.boxShadow = raw
+    document.body.appendChild(probe)
+    const computed = getComputedStyle(probe).boxShadow
+    probe.remove()
+    return computed
+  }, value)
+}
+
 export async function verifyWave1ShellLayout(
   page: Page,
   initialSettings: SettingsState,
@@ -228,9 +239,14 @@ export async function verifyWave1ShellLayout(
     const sidebar = page.getByLabel('Sidebar')
     const settingsBtn = sidebar.getByRole('button', { name: 'Settings' })
 
-    // A3 recessed sidebar pane + selected Settings shortcut hint across all 3 themes.
+    // A1 solid floating sidebar card + selected Settings shortcut hint across all 3 themes.
     await settingsBtn.click()
     await page.getByRole('navigation', { name: 'Settings sections' }).waitFor()
+    const expectedSidebarHex: Record<(typeof tokens.themes)[number], string> = {
+      light: '#ebf3ee',
+      dark: '#091e1d',
+      'high-contrast': '#ffffff',
+    }
     const themeLabels: Record<(typeof tokens.themes)[number], string> = {
       light: 'Light',
       dark: 'Dark',
@@ -242,9 +258,19 @@ export async function verifyWave1ShellLayout(
       await page
         .getByRole('option', { name: themeLabels[next], exact: true })
         .click()
-      const expectedBg = await resolveCssColor(
+      expect(tokens.tokens['vela-sidebar'][next]).toBe(expectedSidebarHex[next])
+      const expectedCanvasBg = await resolveCssColor(
         page,
-        tokens.tokens['vela-sidebar'][next],
+        tokens.tokens['vela-white'][next],
+      )
+      const expectedBg = await resolveCssColor(page, expectedSidebarHex[next])
+      const expectedEdge = await resolveCssColor(
+        page,
+        tokens.tokens['vela-sidebar-edge'][next],
+      )
+      const expectedShadow = await resolveCssBoxShadow(
+        page,
+        tokens.tokens['vela-sidebar-shadow'][next],
       )
       const expectedHint = await resolveCssColor(
         page,
@@ -254,7 +280,7 @@ export async function verifyWave1ShellLayout(
         // Match verify.ts / verify-controls.ts: wait for Blink to flush the
         // inherited custom-property update on the hidden macOS BrowserWindow.
         await page.waitForFunction(
-          ({ theme, bg, hintColor }) => {
+          ({ theme, bg, shadow, hintColor }) => {
             const aside = document.querySelector('aside[aria-label="Sidebar"]')
             const panel = aside?.firstElementChild as HTMLElement | null
             const settings = aside?.querySelector('button[aria-current="page"]')
@@ -266,18 +292,36 @@ export async function verifyWave1ShellLayout(
               panel !== null &&
               hint !== null &&
               getComputedStyle(panel).backgroundColor === bg &&
+              getComputedStyle(panel).boxShadow === shadow &&
               getComputedStyle(hint).color === hintColor
             )
           },
-          { theme: next, bg: expectedBg, hintColor: expectedHint },
+          {
+            theme: next,
+            bg: expectedBg,
+            shadow: expectedShadow,
+            hintColor: expectedHint,
+          },
         )
       } catch {
         // Fall through so assertions below print the exact computed styles.
       }
-      return { expectedSidebarBg: expectedBg, expectedHintColor: expectedHint }
+      return {
+        expectedCanvasBg,
+        expectedSidebarBg: expectedBg,
+        expectedEdgeColor: expectedEdge,
+        expectedShadow,
+        expectedHintColor: expectedHint,
+      }
     }
     for (const theme of tokens.themes) {
-      const { expectedSidebarBg, expectedHintColor } = await selectTheme(theme)
+      const {
+        expectedCanvasBg,
+        expectedSidebarBg,
+        expectedEdgeColor,
+        expectedShadow,
+        expectedHintColor,
+      } = await selectTheme(theme)
       const sidebarCheck = await page.evaluate(() => {
         const aside = document.querySelector('aside[aria-label="Sidebar"]')!
         const panel = aside.firstElementChild as HTMLElement
@@ -288,14 +332,30 @@ export async function verifyWave1ShellLayout(
           'span[aria-hidden="true"]:last-child',
         )!
         const drag = panel.firstElementChild as HTMLElement
+        const dragRect = drag.getBoundingClientRect()
         const hintColor = getComputedStyle(hint).color
         void document.documentElement.offsetHeight
         return {
+          asideBg: csAside.backgroundColor,
           asidePadding: csAside.padding,
           asideWidth: aside.getBoundingClientRect().width,
+          panelWidth: panel.getBoundingClientRect().width,
+          panelOverflow: csPanel.overflow,
           radius: csPanel.borderRadius,
-          borderRightWidth: csPanel.borderRightWidth,
+          borderWidths: [
+            csPanel.borderTopWidth,
+            csPanel.borderRightWidth,
+            csPanel.borderBottomWidth,
+            csPanel.borderLeftWidth,
+          ],
+          borderColors: [
+            csPanel.borderTopColor,
+            csPanel.borderRightColor,
+            csPanel.borderBottomColor,
+            csPanel.borderLeftColor,
+          ],
           bg: csPanel.backgroundColor,
+          boxShadow: csPanel.boxShadow,
           hintColor,
           hintAfterReflow: getComputedStyle(hint).color,
           datasetTheme: document.documentElement.dataset.theme ?? null,
@@ -305,17 +365,40 @@ export async function verifyWave1ShellLayout(
           hintVar: getComputedStyle(hint)
             .getPropertyValue('--vela-on-nav-selected-hint')
             .trim(),
-          dragHeight: drag.getBoundingClientRect().height,
+          dragHeight: dragRect.height,
+          dragCenterY: (dragRect.top + dragRect.bottom) / 2,
         }
       })
       const detail = JSON.stringify({ theme, ...sidebarCheck })
-      expect(sidebarCheck.asidePadding, detail).toBe('0px')
-      expect(Math.round(sidebarCheck.asideWidth), detail).toBe(236)
-      expect(sidebarCheck.radius, detail).toBe('0px')
-      expect(sidebarCheck.borderRightWidth, detail).toBe('1px')
+      expect(sidebarCheck.asideBg, detail).toBe(expectedCanvasBg)
+      expect(sidebarCheck.asidePadding, detail).toBe('8px 0px 8px 8px')
+      expect(Math.round(sidebarCheck.asideWidth), detail).toBe(240)
+      expect(Math.round(sidebarCheck.panelWidth), detail).toBe(232)
+      expect(sidebarCheck.panelOverflow, detail).toBe('hidden')
+      expect(Number.parseFloat(sidebarCheck.radius), detail).toBeGreaterThan(0)
+      expect(sidebarCheck.radius, detail).toBe('13px')
+      expect(sidebarCheck.borderWidths, detail).toEqual([
+        '1px',
+        '1px',
+        '1px',
+        '1px',
+      ])
+      expect(sidebarCheck.borderColors, detail).toEqual([
+        expectedEdgeColor,
+        expectedEdgeColor,
+        expectedEdgeColor,
+        expectedEdgeColor,
+      ])
       expect(sidebarCheck.bg, detail).toBe(expectedSidebarBg)
+      expect(sidebarCheck.boxShadow, detail).toBe(expectedShadow)
+      if (theme === 'high-contrast') {
+        expect(sidebarCheck.boxShadow, detail).toBe('none')
+      } else {
+        expect(sidebarCheck.boxShadow, detail).not.toBe('none')
+      }
       expect(sidebarCheck.hintColor, detail).toBe(expectedHintColor)
-      expect(Math.round(sidebarCheck.dragHeight), detail).toBe(52)
+      expect(Math.round(sidebarCheck.dragHeight), detail).toBe(34)
+      expect(Math.round(sidebarCheck.dragCenterY), detail).toBe(26)
     }
 
     await selectTheme('dark')
@@ -333,13 +416,18 @@ export async function verifyWave1ShellLayout(
     const narrowCheck = await page.evaluate(() => {
       const aside = document.querySelector('aside[aria-label="Sidebar"]')!
       const panel = aside.firstElementChild as HTMLElement
+      const asideRect = aside.getBoundingClientRect()
+      const panelRect = panel.getBoundingClientRect()
       const tabs = [
         ...document.querySelectorAll(
           'nav[aria-label="Settings sections"] button',
         ),
       ]
       return {
-        sidebarClipped: panel.scrollWidth > aside.clientWidth + 0.5,
+        panelWidth: Math.round(panelRect.width),
+        sidebarClipped:
+          panel.scrollWidth > panel.clientWidth + 0.5 ||
+          panelRect.right > asideRect.right + 0.5,
         pageOverflow:
           document.documentElement.scrollWidth > window.innerWidth + 0.5,
         tabHeights: tabs.map((t) =>
@@ -348,6 +436,7 @@ export async function verifyWave1ShellLayout(
         tabCount: tabs.length,
       }
     })
+    expect(narrowCheck.panelWidth).toBe(212)
     expect(narrowCheck.sidebarClipped).toBe(false)
     expect(narrowCheck.pageOverflow).toBe(false)
     expect(narrowCheck.tabCount).toBe(6)
@@ -361,7 +450,7 @@ export async function verifyWave1ShellLayout(
           document
             .querySelector('aside[aria-label="Sidebar"]')
             ?.getBoundingClientRect().width ?? 0,
-        ) === 236,
+        ) === 240,
     )
     await sidebar.getByRole('button', { name: 'EmptyProj Local' }).click()
     await page.getByText('EmptyProj is ready.', { exact: true }).waitFor()
