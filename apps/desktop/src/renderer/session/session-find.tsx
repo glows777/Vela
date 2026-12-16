@@ -6,21 +6,47 @@ const HIGHLIGHT_ALL = 'vela-find'
 const HIGHLIGHT_CURRENT = 'vela-find-current'
 const MAX_MATCHES = 2000
 
-/** Returns every non-overlapping case-insensitive start offset of `needle` inside `haystack`. */
-export function findTextMatches(haystack: string, needle: string): number[] {
+type TextMatchSpan = { start: number; end: number }
+
+/**
+ * Returns every non-overlapping case-insensitive match of `needle` inside `haystack`
+ * as original UTF-16 spans. Case folding can change string length (for example İ
+ * U+0130 folds to i + U+0307), so folded match indices map back to the source
+ * code point boundaries.
+ */
+export function findTextMatches(
+  haystack: string,
+  needle: string,
+): TextMatchSpan[] {
   if (!needle) return []
   const lower = haystack.toLowerCase()
   const target = needle.toLowerCase()
-  const offsets: number[] = []
+  const starts: number[] = []
+  const ends: number[] = []
+  let foldedOffset = 0
+  let sourceOffset = 0
+  for (const codePoint of haystack) {
+    const folded = codePoint.toLowerCase()
+    for (let i = 0; i < folded.length; i++) {
+      starts[foldedOffset + i] = sourceOffset
+      ends[foldedOffset + i] = sourceOffset + codePoint.length
+    }
+    foldedOffset += folded.length
+    sourceOffset += codePoint.length
+  }
+  const spans: TextMatchSpan[] = []
   let from = 0
   while (from <= lower.length - target.length) {
     const at = lower.indexOf(target, from)
     if (at < 0) break
-    offsets.push(at)
+    spans.push({
+      start: starts[at]!,
+      end: ends[at + target.length - 1]!,
+    })
     from = at + target.length
-    if (offsets.length >= MAX_MATCHES) break
+    if (spans.length >= MAX_MATCHES) break
   }
-  return offsets
+  return spans
 }
 
 function clearHighlights(root: HTMLElement | null) {
@@ -57,10 +83,10 @@ function collectRanges(container: HTMLElement, query: string): Range[] {
   let current = walker.nextNode()
   while (current && ranges.length < MAX_MATCHES) {
     const text = current.nodeValue ?? ''
-    for (const offset of findTextMatches(text, query)) {
+    for (const { start, end } of findTextMatches(text, query)) {
       const range = document.createRange()
-      range.setStart(current, offset)
-      range.setEnd(current, offset + query.length)
+      range.setStart(current, start)
+      range.setEnd(current, end)
       ranges.push(range)
       if (ranges.length >= MAX_MATCHES) break
     }

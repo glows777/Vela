@@ -226,10 +226,36 @@ test('draft persistence skips transient edit keys, caps size, transfers across t
   expect(store.has(COMPOSER_DRAFTS_STORAGE_KEY)).toBe(false)
 })
 
-test('findTextMatches returns case-insensitive non-overlapping offsets', () => {
+test('findTextMatches returns case-insensitive non-overlapping UTF-16 spans', () => {
   expect(findTextMatches('Alpha beta ALPHA alpha', 'alpha')).toEqual([
-    0, 11, 17,
+    { start: 0, end: 5 },
+    { start: 11, end: 16 },
+    { start: 17, end: 22 },
   ])
-  expect(findTextMatches('aaaa', 'aa')).toEqual([0, 2])
+  expect(findTextMatches('aaaa', 'aa')).toEqual([
+    { start: 0, end: 2 },
+    { start: 2, end: 4 },
+  ])
   expect(findTextMatches('hello', '')).toEqual([])
+})
+
+test('findTextMatches maps case-folded İ offsets back to original UTF-16 bounds', () => {
+  const text = 'Second question with İstanbul and İZMİR dotted capital'
+  expect(findTextMatches(text, 'dotted')).toEqual([{ start: 40, end: 46 }])
+  expect(findTextMatches(text, 'İZ')).toEqual([{ start: 34, end: 36 }])
+  expect(findTextMatches(text, 'capital')).toEqual([{ start: 47, end: 54 }])
+  expect(findTextMatches('İstanbul tail', 'tail')).toEqual([
+    { start: 9, end: 13 },
+  ])
+  expect(findTextMatches('Final İ', 'İ')).toEqual([{ start: 6, end: 7 }])
+  expect(findTextMatches('İ', 'i\u0307')).toEqual([{ start: 0, end: 1 }])
+  expect(findTextMatches('i\u0307', 'İ')).toEqual([{ start: 0, end: 2 }])
+})
+
+test('findTextMatches preserves surrogate pairs, ASCII, and final-character spans', () => {
+  const text = 'Emoji 😀 and ASCII tail'
+  expect(findTextMatches(text, '😀')).toEqual([{ start: 6, end: 8 }])
+  expect(findTextMatches(text, 'ASCII')).toEqual([{ start: 13, end: 18 }])
+  expect(findTextMatches(text, 'tail')).toEqual([{ start: 19, end: 23 }])
+  expect(findTextMatches('😀İ😀', 'İ')).toEqual([{ start: 2, end: 3 }])
 })

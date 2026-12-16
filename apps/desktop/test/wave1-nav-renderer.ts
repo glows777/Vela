@@ -173,6 +173,20 @@ export async function verifyWave1Nav(
         text: 'Aligned the needle counts by giving Quick chats the same sibling + slot.',
         createdAt: '2026-12-16T09:13:00.000Z',
       },
+      {
+        id: 'm-unicode-1',
+        sessionId: 'qc-1',
+        role: 'user',
+        text: 'Second question with İstanbul and İZMİR dotted capital',
+        createdAt: '2026-12-16T09:14:00.000Z',
+      },
+      {
+        id: 'm-unicode-2',
+        sessionId: 'qc-1',
+        role: 'user',
+        text: 'Emoji 😀 and ASCII tail',
+        createdAt: '2026-12-16T09:15:00.000Z',
+      },
     ],
     'qc-2': [
       {
@@ -672,6 +686,83 @@ export async function verifyWave1Nav(
           { timeout: 10_000 },
         )
       })
+
+      // Case-folded Unicode offsets map back to exact original UTF-16 ranges.
+      const findPageErrors: Error[] = []
+      const onFindPageError = (error: Error) => {
+        findPageErrors.push(error)
+      }
+      page.on('pageerror', onFindPageError)
+      try {
+        for (const expected of [
+          {
+            query: 'capital',
+            text: 'Second question with İstanbul and İZMİR dotted capital',
+            start: 47,
+            end: 54,
+          },
+          {
+            query: 'İZ',
+            text: 'Second question with İstanbul and İZMİR dotted capital',
+            start: 34,
+            end: 36,
+          },
+          {
+            query: 'dotted',
+            text: 'Second question with İstanbul and İZMİR dotted capital',
+            start: 40,
+            end: 46,
+          },
+          {
+            query: '😀',
+            text: 'Emoji 😀 and ASCII tail',
+            start: 6,
+            end: 8,
+          },
+          {
+            query: 'ASCII',
+            text: 'Emoji 😀 and ASCII tail',
+            start: 13,
+            end: 18,
+          },
+          {
+            query: 'tail',
+            text: 'Emoji 😀 and ASCII tail',
+            start: 19,
+            end: 23,
+          },
+        ]) {
+          await findInput.fill(expected.query)
+          await settleFrames(page)
+          expect(findPageErrors.map((error) => error.message)).toEqual([])
+          await findBar
+            .getByText('1 of 1', { exact: true })
+            .waitFor({ timeout: 10_000 })
+          const highlights = await page.evaluate(() => {
+            const highlight = CSS.highlights?.get('vela-find')
+            if (!highlight) return []
+            return [...highlight].map((range) => ({
+              text: range.toString(),
+              start: range.startOffset,
+              end: range.endOffset,
+            }))
+          })
+          expect(highlights).toEqual([
+            {
+              text: expected.text.slice(expected.start, expected.end),
+              start: expected.start,
+              end: expected.end,
+            },
+          ])
+          expect(
+            await page
+              .locator('#root')
+              .evaluate((root) => root.childElementCount),
+          ).toBeGreaterThan(0)
+        }
+      } finally {
+        page.off('pageerror', onFindPageError)
+      }
 
       await findInput.press('Escape')
       await findBar.waitFor({ state: 'detached' })
