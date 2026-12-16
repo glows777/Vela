@@ -40,7 +40,11 @@ import {
   sleep,
   verifyDaemonVersion,
 } from './probe.ts'
-import type { DaemonHello, DaemonStatus } from './protocol.ts'
+import {
+  DAEMON_PROTOCOL_VERSION,
+  type DaemonHello,
+  type DaemonStatus,
+} from './protocol.ts'
 
 const STALE_LOCK_MS = 60_000
 const DEFAULT_START_TIMEOUT_MS = 15_000
@@ -403,6 +407,7 @@ export async function launchDaemon(
         installation,
         options.appVersion,
         options.protocolVersion,
+        replacement?.protocolVersion ?? DAEMON_PROTOCOL_VERSION,
       )
     // Only the server holding daemon.owner can reclaim a stale socket.
     mkdirSync(paths.agentDir, { recursive: true, mode: 0o700 })
@@ -468,6 +473,7 @@ export async function launchDaemon(
           record &&
           record.instanceId === hello.instanceId &&
           record.owner.fingerprint === installation.fingerprint &&
+          record.protocolVersion === hello.protocolVersion &&
           hello.appVersion === installation.version &&
           hello.socketPath === paths.socketPath
         ) {

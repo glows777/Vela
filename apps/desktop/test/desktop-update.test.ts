@@ -408,6 +408,7 @@ test('same-Core update waits for idle and GUI exit, supports rollback and preser
   })
   await plan.verify()
   expect(plan.fromVersion).toBe(plan.targetVersion)
+  expect(plan.targetProtocolVersion).toBe(build.protocolVersion)
   expect(plan.candidateId).toBe(build.sha256)
   const switching = idle.promise.then(() => plan.install())
   expect(await plan.isTargetInstalled()).toBe(false)

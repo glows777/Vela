@@ -19,6 +19,7 @@ export interface Replacement {
   previous: ServiceRecord
   target: Installation
   token?: string
+  protocolVersion?: number
 }
 
 export function servicePaths(
@@ -101,14 +102,23 @@ export function installationCommand(
   return { command: installation.executable, args }
 }
 
+export function assertProtocolVersion(value: number, label = 'target'): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`Invalid ${label} daemon protocol version: ${value}`)
+  }
+  return value
+}
+
 export function checkConstraints(
   installation: Installation,
   app?: string,
   protocol?: number,
+  expectedProtocol = DAEMON_PROTOCOL_VERSION,
 ): void {
+  assertProtocolVersion(expectedProtocol)
   if (
-    (app && app !== installation.version) ||
-    (protocol && protocol !== DAEMON_PROTOCOL_VERSION)
+    (app !== undefined && app !== installation.version) ||
+    (protocol !== undefined && protocol !== expectedProtocol)
   ) {
     throw new Error(
       `Incompatible Vela owner ${installation.root} (installed core ${installation.version}). Check "vela daemon status" and update the client or owner.`,

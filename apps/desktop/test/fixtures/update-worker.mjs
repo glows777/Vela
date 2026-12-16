@@ -67,6 +67,7 @@ export function cancelUpdate() {
 }
 export async function runUpdate(plan) {
   await plan.verify()
+  assert.equal(plan.targetProtocolVersion, build.protocolVersion)
   assert.ok(statSync(staged).isFile())
   // A fresh Electron runtime inheriting this environment must still mount it.
   const entry = execFileSync(

@@ -14,8 +14,16 @@ for (const [mode, scenario] of Object.entries({
     'reconciles an interrupted detached installer without repeating the install',
   rollback: 'restores a compatible original version after launch failure',
   newer: 'never rolls back across a database migration',
+  'newer-live':
+    'stops a live replacement without rolling back across a database migration (#954)',
+  uncommitted:
+    'stops a live replacement and reports accurate recovery when rollback is unavailable (#954)',
+  'multi-rollback':
+    'stops already-started replacements across multiple services before rollback (#954)',
+  'unverified-owner':
+    'refuses to kill an unverified daemon owner during restart failure (#954)',
   offline:
-    'requires a configured channel connection before committing readiness',
+    'requires a configured channel connection before committing readiness and rolls back cleanly',
 })) {
   test(scenario, async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'v-update-')))

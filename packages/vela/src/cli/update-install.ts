@@ -10,6 +10,8 @@ import type { CliInstallation, UpdateBindings } from './update-bindings.ts'
 const exec = promisify(execFile)
 const pkg = '@glows777/vela'
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+const protocolPattern =
+  /^export const DAEMON_PROTOCOL_VERSION = ([1-9]\d*);?\r?$/gm
 
 export function newer(target: string, current: string): boolean {
   if (!stable.test(target) || !stable.test(current.split('-')[0]!))
@@ -198,6 +200,18 @@ export async function installUpdate(
       throw new Error(`Cannot verify Vela in ${root}.`)
     return manifest.version as string
   }
+  async function installedProtocolVersion() {
+    const file = join(root, 'dist/daemon/protocol.js')
+    if (realpathSync(file) !== file || !statSync(file).isFile())
+      throw new Error(`Cannot verify Vela protocol in ${root}.`)
+    const matches = [
+      ...(await readFile(file, 'utf8')).matchAll(protocolPattern),
+    ]
+    const protocol = matches.length === 1 ? Number(matches[0]![1]) : Number.NaN
+    if (!Number.isSafeInteger(protocol) || protocol < 1)
+      throw new Error(`Cannot verify Vela protocol version in ${root}.`)
+    return protocol
+  }
   async function replace(release: Release) {
     const { exe, bin, prefix, bun, cwd } = selected
     const archive = join(dir, `${release.version}.tgz`)
@@ -266,6 +280,7 @@ export async function installUpdate(
         await replace(candidate)
       },
       installedVersion,
+      installedProtocolVersion,
       rollback: () => replace(previous),
     })
   } finally {

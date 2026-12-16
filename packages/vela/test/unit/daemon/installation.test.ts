@@ -19,6 +19,7 @@ import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from '../../../src/cli/setup.ts'
 import { stopDaemon } from '../../../src/daemon/launcher.ts'
 import { probeDaemonHello, rpcOnce } from '../../../src/daemon/probe.ts'
+import { DAEMON_PROTOCOL_VERSION } from '../../../src/daemon/protocol.ts'
 import { clientPath } from './installation-client.ts'
 
 // Run the real CLI and server in separate isolated package layouts. Bundle the
@@ -462,3 +463,338 @@ test('packaged entries share the resolver, keep same-core builds distinct and ne
     await cli(npm, ['stop'], agentDir)
   }
 }, 40000)
+
+test('desktop-only in-place update handles protocol bumps N -> N+1, recovery, mismatches, and tampering (#954)', async () => {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return
+  const mac = process.platform === 'darwin'
+  const parent = realpathSync(
+    mkdtempSync(join(import.meta.dir, '.desktop-test-')),
+  )
+  desktop = parent
+  const runId = process.env.VELA_TEST_RUN_ID
+  if (runId) {
+    writeFileSync(join(parent, 'run.id'), runId, { flag: 'wx' })
+    writeFileSync(
+      join(home, 'desktop-fixture.json'),
+      JSON.stringify({ parent, runId, inode: lstatSync(parent).ino }),
+      { flag: 'wx' },
+    )
+  }
+  const executableRel = mac ? 'Contents/MacOS/Vela' : 'Vela'
+  const resourcesRel = mac ? 'Contents/Resources' : 'resources'
+  const buildRel = join(resourcesRel, 'app.asar.unpacked/.vite/build')
+  const manifestRel = join(buildRel, 'desktop.json')
+  const daemonRel = join(buildRel, 'daemon.mjs')
+  const coreVersion = '0.13.0'
+  const fixture = join(home, 'desktop-proto.ts')
+  writeFileSync(
+    fixture,
+    `
+    import {resolve} from 'node:path'
+    Object.defineProperty(process.versions,'electron',{value:'fixture'})
+    Object.defineProperty(process,'execPath',{value:resolve(import.meta.dir,'../../../..',${JSON.stringify(mac ? 'MacOS/Vela' : 'Vela')})})
+    if (process.argv[1].endsWith('/daemon.mjs')) {
+      const {startDaemonServer}=await import(${JSON.stringify(join(src, 'daemon/server.ts'))})
+      await startDaemonServer({hostEnv:process.env,enableLark:false,enableWebhooks:false,onClosed:()=>process.exit(0)})
+    } else await import(${JSON.stringify(join(src, 'cli/main.ts'))})
+  `,
+  )
+  const buildBundle = async (protocolVersion: number) => {
+    const plugin: Bun.BunPlugin = {
+      name: `protocol-${protocolVersion}`,
+      setup(b) {
+        b.onLoad({ filter: /\/daemon\/protocol\.ts$/ }, async (args) => {
+          const source = await Bun.file(args.path).text()
+          const target = `export const DAEMON_PROTOCOL_VERSION = ${DAEMON_PROTOCOL_VERSION}`
+          if (!source.includes(target))
+            throw new Error(`Missing ${target} in ${args.path}`)
+          return {
+            contents: source.replace(
+              target,
+              `export const DAEMON_PROTOCOL_VERSION = ${protocolVersion}`,
+            ),
+            loader: 'ts',
+          }
+        })
+      },
+    }
+    const built = await Bun.build({
+      entrypoints: [fixture],
+      target: 'bun',
+      define: { __VELA_SDK_VERSION__: JSON.stringify(coreVersion) },
+      plugins: [plugin],
+    })
+    if (!built.success) throw new AggregateError(built.logs)
+    return built.outputs[0]!.text()
+  }
+  const [bundleN, bundleN1, bundleN2] = await Promise.all([
+    buildBundle(DAEMON_PROTOCOL_VERSION),
+    buildBundle(DAEMON_PROTOCOL_VERSION + 1),
+    buildBundle(DAEMON_PROTOCOL_VERSION + 2),
+  ])
+  const writeApp = (dir: string, appVersion: string, code: string) => {
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(join(dir, buildRel), { recursive: true })
+    mkdirSync(dirname(join(dir, executableRel)), { recursive: true })
+    copyFileSync(
+      process.execPath,
+      join(dir, executableRel),
+      constants.COPYFILE_FICLONE,
+    )
+    writeFileSync(join(dir, resourcesRel, 'app.asar'), 'fixture')
+    writeFileSync(
+      join(dir, manifestRel),
+      JSON.stringify({ version: appVersion, coreVersion }),
+    )
+    for (const file of ['cli.mjs', 'daemon.mjs', 'desktop-update.mjs'])
+      writeFileSync(join(dir, buildRel, file), code)
+  }
+  const root = join(parent, 'Vela.app')
+  const resources = join(root, resourcesRel)
+  const runningDir = join(home, 'proto-running')
+  const stoppedDir = join(home, 'proto-stopped')
+  const candidate = join(parent, 'candidate-app')
+  const runDesktopUpdate = async (
+    mode:
+      | 'upgrade'
+      | 'mismatch'
+      | 'tampered'
+      | 'invalid-protocol'
+      | 'recover-crash'
+      | 'recover-resume',
+    targetProtocol: number,
+    targetAppVersion = '1.1.0',
+  ) => {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        clientPath,
+        'desktop-update',
+        JSON.stringify({
+          mode,
+          root,
+          resources,
+          manifestRel,
+          daemonRel,
+          candidate,
+          runningDir,
+          stoppedDir,
+          coreVersion,
+          targetAppVersion,
+          targetProtocol,
+        }),
+      ],
+      {
+        cwd: home,
+        env: {
+          HOME: home,
+          TMPDIR: home,
+          VELA_DIR: runningDir,
+          VELA_OFFLINE: '1',
+        },
+        timeout: 25000,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    clients.add(proc)
+    const [code, stdout, stderr] = await Promise.all([
+      proc.exited,
+      proc.stdout.text(),
+      proc.stderr.text(),
+    ]).finally(() => clients.delete(proc))
+    expect(code, stderr).toBe(0)
+    return JSON.parse(stdout)
+  }
+  agents.add(runningDir)
+  agents.add(stoppedDir)
+  writeApp(root, '1.0.0', bundleN)
+  expect(
+    (
+      await run(
+        join(root, buildRel, 'cli.mjs'),
+        ['daemon', 'start'],
+        runningDir,
+      )
+    ).stderr,
+  ).toBe('')
+  expect(
+    (
+      await run(
+        join(root, buildRel, 'cli.mjs'),
+        ['daemon', 'start'],
+        stoppedDir,
+      )
+    ).stderr,
+  ).toBe('')
+  await stopDaemon({ agentDir: stoppedDir, hostEnv: { HOME: home } })
+
+  // 1. Tampered target installation is rejected before launching or committing.
+  writeApp(candidate, '1.1.0', bundleN1)
+  const tampered = await runDesktopUpdate(
+    'tampered',
+    DAEMON_PROTOCOL_VERSION + 1,
+  )
+  expect(tampered.phase).toBe('failed')
+  expect(tampered.message).toContain('Expected the verified release')
+  expect(tampered.runningProtocol).toBe(DAEMON_PROTOCOL_VERSION)
+  expect(tampered.runningFingerprintChanged).toBe(false)
+  expect(tampered.fences).toBe(0)
+  expect(
+    (
+      await run(
+        join(root, buildRel, 'cli.mjs'),
+        ['daemon', 'start'],
+        runningDir,
+      )
+    ).stderr,
+  ).toBe('')
+
+  // 2. Mismatched protocol (expects N+1, replacement serves N+2) is rejected fail-closed,
+  //    stops the spawned replacement, and rolls back to N.
+  writeApp(candidate, '1.1.0', bundleN2)
+  const mismatch = await runDesktopUpdate(
+    'mismatch',
+    DAEMON_PROTOCOL_VERSION + 1,
+  )
+  expect(mismatch.phase).toBe('failed')
+  expect(mismatch.message).toContain(
+    `expected ${DAEMON_PROTOCOL_VERSION + 1}, got ${DAEMON_PROTOCOL_VERSION + 2}`,
+  )
+  expect(mismatch.message).toContain('Previous installation restored')
+  expect(mismatch.intervention).toBeUndefined()
+  expect(mismatch.spawnedAlive).toBe(false)
+  expect(mismatch.stageExists).toBe(false)
+  expect(mismatch.fences).toBe(0)
+  expect(mismatch.installedAppVersion).toBe('1.0.0')
+  expect(mismatch.runningProtocol).toBe(DAEMON_PROTOCOL_VERSION)
+  expect(mismatch.runningFingerprintChanged).toBe(false)
+  expect(
+    (await probeDaemonHello(join(runningDir, 'vela-ipc.sock')))
+      ?.protocolVersion,
+  ).toBe(DAEMON_PROTOCOL_VERSION)
+
+  // 3. Desktop-only (same coreVersion) update N -> N+1 succeeds, commits both running
+  //    and stopped service records to N+1 + new fingerprint, cleans staging, and completes receipt.
+  writeApp(candidate, '1.1.0', bundleN1)
+  const upgraded = await runDesktopUpdate(
+    'upgrade',
+    DAEMON_PROTOCOL_VERSION + 1,
+  )
+  expect(upgraded).toMatchObject({
+    phase: 'completed',
+    receiptPhase: 'completed',
+    fences: 0,
+    stageExists: false,
+    runningProtocol: DAEMON_PROTOCOL_VERSION + 1,
+    runningFingerprintChanged: true,
+    runningInstanceChanged: true,
+    pendingExists: false,
+    stoppedProtocol: DAEMON_PROTOCOL_VERSION + 1,
+    stoppedFingerprintMatches: true,
+    oldClientRejected: true,
+    installedAppVersion: '1.1.0',
+  })
+  expect(upgraded.stoppedInstanceId).toBeUndefined()
+  expect(
+    (await probeDaemonHello(join(runningDir, 'vela-ipc.sock')))
+      ?.protocolVersion,
+  ).toBe(DAEMON_PROTOCOL_VERSION + 1)
+  expect(
+    await probeDaemonHello(join(stoppedDir, 'vela-ipc.sock')),
+  ).toBeUndefined()
+  // New N+1 CLI can cold-start the previously stopped service because its record updated to N+1.
+  expect(
+    (
+      await run(
+        join(root, buildRel, 'cli.mjs'),
+        ['daemon', 'start'],
+        stoppedDir,
+      )
+    ).stderr,
+  ).toBe('')
+  expect(
+    (await probeDaemonHello(join(stoppedDir, 'vela-ipc.sock')))
+      ?.protocolVersion,
+  ).toBe(DAEMON_PROTOCOL_VERSION + 1)
+  await stopDaemon({ agentDir: stoppedDir, hostEnv: { HOME: home } })
+
+  // 4. Invalid targetProtocolVersion fails closed before touching operations.db.
+  writeApp(candidate, '1.1.0', bundleN1)
+  expect(await runDesktopUpdate('invalid-protocol', 0)).toEqual({ ok: true })
+  rmSync(candidate, { recursive: true, force: true })
+
+  // 5. Reset to N and verify recovery when interrupted mid-restarting with N+1 already alive.
+  await stopDaemon({ agentDir: runningDir, hostEnv: { HOME: home } })
+  const recoveryDir = join(home, 'proto-recover')
+  agents.add(recoveryDir)
+  writeApp(root, '1.0.0', bundleN)
+  expect(
+    (
+      await run(
+        join(root, buildRel, 'cli.mjs'),
+        ['daemon', 'start'],
+        recoveryDir,
+      )
+    ).stderr,
+  ).toBe('')
+  rmSync(runningDir, { recursive: true, force: true })
+  rmSync(stoppedDir, { recursive: true, force: true })
+  for (const file of readdirSync(registry)) {
+    if (!file.endsWith('.json')) continue
+    const parsed = JSON.parse(readFileSync(join(registry, file), 'utf8')) as {
+      record: { agentDir: string }
+    }
+    if (parsed.record.agentDir !== recoveryDir) rmSync(join(registry, file))
+  }
+  writeApp(candidate, '1.2.0', bundleN1)
+  const spawnRecover = (mode: 'recover-crash' | 'recover-resume') => {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        clientPath,
+        'desktop-update',
+        JSON.stringify({
+          mode,
+          root,
+          resources,
+          manifestRel,
+          daemonRel,
+          candidate,
+          runningDir: recoveryDir,
+          coreVersion,
+          targetAppVersion: '1.2.0',
+          targetProtocol: DAEMON_PROTOCOL_VERSION + 1,
+        }),
+      ],
+      {
+        cwd: home,
+        env: {
+          HOME: home,
+          TMPDIR: home,
+          VELA_DIR: recoveryDir,
+          VELA_OFFLINE: '1',
+        },
+        timeout: 25000,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    )
+    clients.add(proc)
+    return Promise.all([
+      proc.exited,
+      proc.stdout.text(),
+      proc.stderr.text(),
+    ]).finally(() => clients.delete(proc))
+  }
+  const [crashCode, , crashErr] = await spawnRecover('recover-crash')
+  expect(crashCode, crashErr).toBe(44)
+  const [recCode, recOut, recErr] = await spawnRecover('recover-resume')
+  expect(recCode, recErr).toBe(0)
+  expect(JSON.parse(recOut)).toEqual({
+    phase: 'completed',
+    protocolVersion: DAEMON_PROTOCOL_VERSION + 1,
+    fingerprintChanged: true,
+    pendingExists: false,
+  })
+}, 90000)

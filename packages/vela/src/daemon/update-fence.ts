@@ -209,3 +209,17 @@ export function holdsFence(
     )
   })
 }
+
+export function fencedInstance(dir: string, id: string): string | undefined {
+  return journal((db) => {
+    const row = db
+      .prepare('SELECT installation,instance FROM fences WHERE dir=?')
+      .get(dir)
+    if (!row || typeof row.instance !== 'string' || !row.instance)
+      return undefined
+    const op = lookup(db, String(row.installation))
+    return op?.id === id && op.pid === process.pid && op.phase === 'restarting'
+      ? row.instance
+      : undefined
+  })
+}
