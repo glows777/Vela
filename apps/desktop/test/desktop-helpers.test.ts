@@ -1,5 +1,12 @@
-import { afterEach, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, expect, spyOn, test } from 'bun:test'
+import {
+  chmodSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDisconnectError } from '../src/main/disconnect-error.ts'
@@ -84,6 +91,80 @@ test('desktop preferences persist edits and ignore invalid or corrupt values', (
     theme: 'system',
     chatTextSize: 'default',
   })
+})
+
+test('corrupt or non-object desktop preferences are backed up safely instead of overwritten (#941)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-prefs-corrupt-'))
+  dirs.push(dir)
+  const filePath = join(dir, 'desktop-preferences.json')
+  const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    // ENOENT must not create a backup or log an error.
+    loadPreferences(dir)
+    expect(readdirSync(dir)).toEqual([])
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    // Corrupt JSON is moved to a .corrupt.* backup; subsequent windowBounds save preserves it.
+    writeFileSync(filePath, '{broken-json', 'utf8')
+    expect(loadPreferences(dir)).toEqual({
+      stopDaemonOnQuit: false,
+      theme: 'system',
+      chatTextSize: 'default',
+    })
+    savePreferences(
+      { windowBounds: { x: 10, y: 20, width: 900, height: 700 } },
+      dir,
+    )
+    const backups = readdirSync(dir)
+      .filter((name) => name.startsWith('desktop-preferences.json.corrupt.'))
+      .sort()
+    expect(backups).toHaveLength(1)
+    expect(readFileSync(join(dir, backups[0]!), 'utf8')).toBe('{broken-json')
+    expect(loadPreferences(dir).windowBounds).toEqual({
+      x: 10,
+      y: 20,
+      width: 900,
+      height: 700,
+    })
+
+    // Non-plain-object JSON values (array, null, primitive) also trigger collision-safe backups.
+    for (const raw of ['[]', 'null', '"text"', '42']) {
+      writeFileSync(filePath, raw, 'utf8')
+      expect(loadPreferences(dir)).toEqual({
+        stopDaemonOnQuit: false,
+        theme: 'system',
+        chatTextSize: 'default',
+      })
+    }
+    const allBackups = readdirSync(dir).filter((name) =>
+      name.startsWith('desktop-preferences.json.corrupt.'),
+    )
+    expect(allBackups).toHaveLength(5)
+    expect(
+      allBackups.map((name) => readFileSync(join(dir, name), 'utf8')).sort(),
+    ).toEqual(['"text"', '42', '[]', 'null', '{broken-json'])
+    expect(errorSpy.mock.calls.length).toBeGreaterThanOrEqual(5)
+
+    // When backup cannot rename the corrupt file (read-only parent dir), savePreferences throws
+    // loudly instead of overwriting it.
+    if (process.getuid?.() !== 0) {
+      const roDir = mkdtempSync(join(tmpdir(), 'vela-prefs-ro-'))
+      dirs.push(roDir)
+      const roFile = join(roDir, 'desktop-preferences.json')
+      writeFileSync(roFile, '{keep-me', 'utf8')
+      chmodSync(roDir, 0o500)
+      try {
+        expect(() => savePreferences({ theme: 'dark' }, roDir)).toThrow(
+          /could not be backed up/i,
+        )
+        expect(readFileSync(roFile, 'utf8')).toBe('{keep-me')
+      } finally {
+        chmodSync(roDir, 0o700)
+      }
+    }
+  } finally {
+    errorSpy.mockRestore()
+  }
 })
 
 test('routine-time resolves IANA timezones, wall clock instants, and next occurrence', () => {

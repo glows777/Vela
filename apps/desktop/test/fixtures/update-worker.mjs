@@ -6,12 +6,39 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 
-export { verifyDesktopArtifact } from '../../src/main/updates/feed.ts'
+import {
+  createDesktopFeed,
+  verifyDesktopFeed as defaultVerifyDesktopFeed,
+  verifyDesktopArtifact,
+} from '../../src/main/updates/feed.ts'
 
-const { exe, build } = JSON.parse(readFileSync(process.argv[4], 'utf8'))
+export { verifyDesktopArtifact }
+
+const { exe, build, pin, disallowNetwork, verifyPlatform, verifyArch } =
+  JSON.parse(readFileSync(process.argv[4], 'utf8'))
+if (disallowNetwork) {
+  globalThis.fetch = async () => {
+    throw Error('Unexpected direct fetch from staged updater worker')
+  }
+}
+export function verifyDesktopFeed(envelope, request) {
+  const verify = pin
+    ? createDesktopFeed(pin, globalThis.fetch).verifyDesktopFeed
+    : defaultVerifyDesktopFeed
+  return verify(envelope, {
+    ...request,
+    ...(verifyPlatform ? { platform: verifyPlatform } : {}),
+    ...(verifyArch ? { arch: verifyArch } : {}),
+  })
+}
 // This fixture emulates an installed release. No network, real package or user profile is used.
 export const selectEnvironment = () => ({ name: 'Vela' })
-export const checkDesktopFeed = async () => build
+export const checkDesktopFeed = async () => {
+  if (disallowNetwork) {
+    throw Error('Unexpected checkDesktopFeed call in staged updater worker')
+  }
+  return build
+}
 export const currentDesktopInstallation = () => resolveDesktopInstallation(exe)
 let staged
 export function resolveDesktopInstallation(executable) {

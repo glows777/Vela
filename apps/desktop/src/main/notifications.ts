@@ -12,6 +12,7 @@ export interface DesktopNotificationController {
     event: RuntimeEvent
     session: Session
     windowFocused: boolean
+    replayed?: boolean
   }): void
   dispose(): void
 }
@@ -26,13 +27,14 @@ export function createDesktopNotificationController(options: {
   let disposed = false
 
   return {
-    notifyRuntimeEvent({ event, session, windowFocused }) {
+    notifyRuntimeEvent({ event, session, windowFocused, replayed }) {
       if (disposed) return
       const payload = resolveNotificationPayload({
         event,
         session,
         windowFocused,
-        suppressed: shouldSuppressNotifications(options.env),
+        suppressed:
+          replayed === true || shouldSuppressNotifications(options.env),
       })
       if (!payload || !Notification.isSupported()) return
 

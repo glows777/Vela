@@ -1,5 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createRuntime } from '@glows777/vela'
@@ -7,6 +13,7 @@ import { createFauxModel } from '@glows777/vela/testing'
 import {
   loadPreferences,
   normalizeWorkspacePreferences,
+  pinWorkspacePreference,
   savePreferences,
 } from '../src/main/preferences.ts'
 import { createDesktopSession } from '../src/main/runtime-bridge.ts'
@@ -82,6 +89,168 @@ test('isAllowedRevealPath permits descendants of allowed roots and rejects outsi
   expect(isAllowedRevealPath(join(outside, 'secret.txt'), [root])).toBe(false)
   expect(isAllowedRevealPath('relative/path.txt', [root])).toBe(false)
   expect(isAllowedRevealPath(`${root}-sibling/file.txt`, [root])).toBe(false)
+  expect(isAllowedRevealPath('/', ['/'])).toBe(false)
+  expect(isAllowedRevealPath('/etc/passwd', ['/'])).toBe(false)
+  expect(isAllowedRevealPath('/', [root])).toBe(false)
+})
+
+test('Quick chat at homeDir or root does not allowlist home/root for revealPath or openFolderInApp (#941)', async () => {
+  const prevHome = process.env.VELA_DESKTOP_HOME
+  const fakeHome = tempDir('vela-home-allow-')
+  const secretDir = join(fakeHome, 'secret')
+  const projectDir = tempDir('vela-proj-allow-')
+  const worktreeDir = tempDir('vela-wt-allow-')
+  const archivedWorktreeDir = tempDir('vela-wt-archived-')
+  const quickWorkspace = tempDir('vela-quick-ws-')
+  const agentDir = tempDir('vela-agent-allow-')
+  const userDataDir = tempDir('vela-user-allow-')
+  const homeLink = join(tempDir('vela-link-allow-'), 'home-link')
+  mkdirSync(secretDir)
+  symlinkSync(fakeHome, homeLink)
+  process.env.VELA_DESKTOP_HOME = fakeHome
+  cleanups.push(() => {
+    if (prevHome === undefined) delete process.env.VELA_DESKTOP_HOME
+    else process.env.VELA_DESKTOP_HOME = prevHome
+  })
+
+  const fakeRt = {
+    settings: { get: async () => ({ folder: agentDir }) },
+    projects: {
+      list: async () => [
+        {
+          id: 'p-local',
+          cwd: projectDir,
+          defaultLocation: { environment: 'local', cwd: projectDir },
+        },
+      ],
+    },
+    bindings: { list: async () => [] },
+    worktrees: {
+      list: async () => [
+        {
+          id: 'wt-1',
+          projectId: 'p-local',
+          environment: 'local',
+          path: worktreeDir,
+          status: 'active',
+        },
+        {
+          id: 'wt-archived-proj',
+          projectId: 'p-archived',
+          environment: 'local',
+          path: archivedWorktreeDir,
+          status: 'active',
+        },
+      ],
+    },
+    sessions: {
+      list: async () => [
+        {
+          id: 'q-home',
+          projectId: null,
+          location: { environment: 'local', cwd: fakeHome },
+        },
+        {
+          id: 'q-home-link',
+          projectId: null,
+          location: { environment: 'local', cwd: homeLink },
+        },
+        {
+          id: 'q-root',
+          projectId: null,
+          location: { environment: 'local', cwd: '/' },
+        },
+        {
+          id: 'q-ws',
+          projectId: null,
+          location: { environment: 'local', cwd: quickWorkspace },
+        },
+      ],
+    },
+  } as unknown as import('@glows777/vela').VelaRuntime
+
+  const revealed: string[] = []
+  const opened: string[] = []
+  const openStub = async (p: string) => {
+    opened.push(p)
+  }
+
+  for (const blocked of [
+    fakeHome,
+    secretDir,
+    join(secretDir, 'id_rsa'),
+    '/',
+    archivedWorktreeDir,
+  ]) {
+    await expect(
+      handleDesktopOwnerRequest(
+        fakeRt,
+        userDataDir,
+        { method: 'revealPath', path: blocked },
+        (p) => revealed.push(p),
+        openStub,
+      ),
+    ).rejects.toThrow(/outside Vela/i)
+    await expect(
+      handleDesktopOwnerRequest(
+        fakeRt,
+        userDataDir,
+        { method: 'openFolderInApp', path: blocked, target: 'terminal' },
+        (p) => revealed.push(p),
+        openStub,
+      ),
+    ).rejects.toThrow()
+  }
+
+  // settings.folder stays allowed for revealPath; local project, active local worktree, and non-home Quick chat work for both.
+  await handleDesktopOwnerRequest(
+    fakeRt,
+    userDataDir,
+    { method: 'revealPath', path: join(agentDir, 'daemon.log') },
+    (p) => revealed.push(p),
+    openStub,
+  )
+  for (const allowed of [projectDir, worktreeDir, quickWorkspace]) {
+    await handleDesktopOwnerRequest(
+      fakeRt,
+      userDataDir,
+      { method: 'revealPath', path: allowed },
+      (p) => revealed.push(p),
+      openStub,
+    )
+    await handleDesktopOwnerRequest(
+      fakeRt,
+      userDataDir,
+      { method: 'openFolderInApp', path: allowed, target: 'editor' },
+      (p) => revealed.push(p),
+      openStub,
+    )
+  }
+  expect(revealed).toHaveLength(4)
+  expect(opened).toEqual([
+    realpathSync(projectDir),
+    realpathSync(worktreeDir),
+    realpathSync(quickWorkspace),
+  ])
+
+  // Explicitly pinning homeDir restores access to ~ and ~/secret.
+  pinWorkspacePreference(fakeHome, userDataDir)
+  await handleDesktopOwnerRequest(
+    fakeRt,
+    userDataDir,
+    { method: 'revealPath', path: secretDir },
+    (p) => revealed.push(p),
+    openStub,
+  )
+  await handleDesktopOwnerRequest(
+    fakeRt,
+    userDataDir,
+    { method: 'openFolderInApp', path: secretDir, target: 'terminal' },
+    (p) => revealed.push(p),
+    openStub,
+  )
+  expect(revealed.at(-1)).toBe(realpathSync(secretDir))
+  expect(opened.at(-1)).toBe(realpathSync(secretDir))
 })
 
 test('handleDesktopOwnerRequest reads and mutates memory, environments, catalog, and revealPath via VelaRuntime', async () => {

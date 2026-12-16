@@ -1,6 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, isAbsolute } from 'node:path'
 import type { VelaRuntime } from '@glows777/vela'
 import type {
   ExternalAppTarget,
@@ -10,8 +9,11 @@ import type {
 } from '../shared/bridge.ts'
 import type { EngineChoice } from '../shared/engine.ts'
 import {
+  canonicalizeExistingOrResolve,
+  isAllowedRevealPath,
   openFolderInExternalApp,
   readDatabaseSize,
+  validateAllowedExistingDirectory,
 } from './desktop-maintenance.ts'
 import {
   applySessionEngine,
@@ -149,52 +151,74 @@ function toMemoryNote(
   }
 }
 
-function canonicalizeExistingOrResolve(rawPath: string): string {
-  const abs = resolve(rawPath)
-  if (existsSync(abs)) {
-    try {
-      return realpathSync(abs)
-    } catch {
-      return abs
-    }
-  }
-  const tail: string[] = []
-  let cur = abs
-  while (true) {
-    const parent = dirname(cur)
-    if (parent === cur) return abs
-    tail.unshift(basename(cur))
-    cur = parent
-    if (existsSync(cur)) {
-      try {
-        return resolve(realpathSync(cur), ...tail)
-      } catch {
-        return abs
-      }
-    }
-  }
+export { isAllowedRevealPath }
+
+function isBroadStandaloneRoot(rawCwd: string, home: string): boolean {
+  const trimmed = rawCwd.trim()
+  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) return true
+  const canonical = canonicalizeExistingOrResolve(trimmed)
+  return canonical === '/' || canonical === home
 }
 
-export function isAllowedRevealPath(
-  targetPath: string,
-  allowedRoots: readonly string[],
-): boolean {
-  const trimmed = targetPath.trim()
-  if (!trimmed || !isAbsolute(trimmed)) return false
-  const resolvedTarget = canonicalizeExistingOrResolve(trimmed)
-  for (const rawRoot of allowedRoots) {
-    const rootTrimmed = rawRoot.trim()
-    if (!rootTrimmed || !isAbsolute(rootTrimmed)) continue
-    const resolvedRoot = canonicalizeExistingOrResolve(rootTrimmed)
-    if (resolvedRoot === '/') return true
+async function collectAllowedLocalRoots(
+  rt: VelaRuntime,
+  userDataDir: string,
+  includeSettingsFolder: boolean,
+): Promise<string[]> {
+  const [settings, projects, sessions, bindings, worktrees] = await Promise.all(
+    [
+      includeSettingsFolder ? rt.settings.get() : Promise.resolve(undefined),
+      rt.projects.list({ includeArchived: false }),
+      rt.sessions.list({ includeArchived: false }),
+      rt.bindings.list({ channel: 'lark' }),
+      rt.worktrees.list({ includeArchived: false }),
+    ],
+  )
+  const larkIds = getLarkProjectIds(bindings)
+  const prefs = loadPreferences(userDataDir)
+  const home = canonicalizeExistingOrResolve(
+    process.env.VELA_DESKTOP_HOME || homedir(),
+  )
+  const allowedRoots: string[] = [
+    ...(settings?.folder ? [settings.folder] : []),
+    ...(prefs.pinnedWorkspaces ?? []),
+  ]
+  const activeLocalProjectIds = new Set<string>()
+  for (const project of projects) {
+    if (larkIds.has(project.id)) continue
     if (
-      resolvedTarget === resolvedRoot ||
-      resolvedTarget.startsWith(`${resolvedRoot}${sep}`)
+      project.defaultLocation &&
+      project.defaultLocation.environment !== 'local'
     ) {
-      return true
+      continue
+    }
+    activeLocalProjectIds.add(project.id)
+    const cwd = project.defaultLocation?.cwd ?? project.cwd
+    if (cwd) allowedRoots.push(cwd)
+  }
+  for (const tree of worktrees) {
+    if (
+      tree.status === 'active' &&
+      tree.environment === 'local' &&
+      tree.path &&
+      (!tree.projectId || activeLocalProjectIds.has(tree.projectId)) &&
+      !isBroadStandaloneRoot(tree.path, home)
+    ) {
+      allowedRoots.push(tree.path)
     }
   }
-  return false
+  for (const session of sessions) {
+    if (
+      session.projectId === null &&
+      session.location?.cwd &&
+      (!session.location.environment ||
+        session.location.environment === 'local') &&
+      !isBroadStandaloneRoot(session.location.cwd, home)
+    ) {
+      allowedRoots.push(session.location.cwd)
+    }
+  }
+  return allowedRoots
 }
 
 async function resolveAllowedRevealPath(
@@ -203,33 +227,12 @@ async function resolveAllowedRevealPath(
   targetPath: string,
 ): Promise<string> {
   const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
-  if (!trimmed || !isAbsolute(trimmed)) {
+  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
     throw new Error(
       'Only absolute Vela, project, or workspace paths can be revealed',
     )
   }
-  const [settings, projects, sessions, bindings] = await Promise.all([
-    rt.settings.get(),
-    rt.projects.list({ includeArchived: false }),
-    rt.sessions.list({ includeArchived: false }),
-    rt.bindings.list({ channel: 'lark' }),
-  ])
-  const larkIds = getLarkProjectIds(bindings)
-  const prefs = loadPreferences(userDataDir)
-  const allowedRoots: string[] = [
-    settings.folder,
-    ...(prefs.pinnedWorkspaces ?? []),
-  ]
-  for (const project of projects) {
-    if (larkIds.has(project.id)) continue
-    const cwd = project.defaultLocation?.cwd ?? project.cwd
-    if (cwd) allowedRoots.push(cwd)
-  }
-  for (const session of sessions) {
-    if (session.projectId === null && session.location?.cwd) {
-      allowedRoots.push(session.location.cwd)
-    }
-  }
+  const allowedRoots = await collectAllowedLocalRoots(rt, userDataDir, true)
   if (!isAllowedRevealPath(trimmed, allowedRoots)) {
     throw new Error(
       'Cannot reveal a path outside Vela, project, or workspace folders',
@@ -243,64 +246,12 @@ async function resolveAllowedWorkspaceDir(
   userDataDir: string,
   targetPath: string,
 ): Promise<string> {
-  const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
-  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
-    throw new Error(
-      'Only absolute local project or workspace folders can be opened',
-    )
-  }
-  const [projects, sessions, bindings] = await Promise.all([
-    rt.projects.list({ includeArchived: false }),
-    rt.sessions.list({ includeArchived: false }),
-    rt.bindings.list({ channel: 'lark' }),
-  ])
-  const larkIds = getLarkProjectIds(bindings)
-  const prefs = loadPreferences(userDataDir)
-  const allowedRoots: string[] = [...(prefs.pinnedWorkspaces ?? [])]
-  for (const project of projects) {
-    if (larkIds.has(project.id)) continue
-    if (
-      project.defaultLocation &&
-      project.defaultLocation.environment !== 'local'
-    ) {
-      continue
-    }
-    const cwd = project.defaultLocation?.cwd ?? project.cwd
-    if (cwd) allowedRoots.push(cwd)
-  }
-  for (const session of sessions) {
-    if (
-      session.projectId === null &&
-      session.location?.cwd &&
-      (!session.location.environment ||
-        session.location.environment === 'local')
-    ) {
-      allowedRoots.push(session.location.cwd)
-    }
-  }
-  if (!isAllowedRevealPath(trimmed, allowedRoots)) {
-    throw new Error('Cannot open a folder outside project or workspace folders')
-  }
-  let canonical: string
-  let info: Awaited<ReturnType<typeof stat>>
-  try {
-    canonical = await realpath(trimmed)
-    info = await stat(canonical)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error('Folder does not exist on this computer')
-    }
-    throw error
-  }
-  if (!info.isDirectory()) {
-    throw new Error(
-      'Only existing local project or workspace folders can be opened',
-    )
-  }
-  if (!isAllowedRevealPath(canonical, allowedRoots)) {
-    throw new Error('Cannot open a folder outside project or workspace folders')
-  }
-  return canonical
+  const allowedRoots = await collectAllowedLocalRoots(rt, userDataDir, false)
+  return validateAllowedExistingDirectory(
+    targetPath,
+    allowedRoots,
+    'Cannot open a folder outside project or workspace folders',
+  )
 }
 
 export async function resolveSessionEngineDefaults(

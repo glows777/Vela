@@ -118,7 +118,7 @@ export async function verifyDiskDrop(
     const data = image ? redPNG : Buffer.from('note').toString('base64')
     expect({ before, read, stored: calls.slice(0, 2) }).toEqual({
       before: image ? [`data:image/png;base64,${redPNG}`] : [],
-      read: image ? name : undefined,
+      read: name,
       stored: [
         ['store', name.trimEnd(), data],
         ['store', 'paste.png', redPNG],
@@ -149,10 +149,13 @@ export async function verifyDiskDrop(
         mode === 'codex' ? 'active' : undefined,
       )
     }
-    if (!image)
-      expect(
-        await page.evaluate(() => window.imageDraft.delivered![0]),
-      ).toMatchObject({ path, isImage: false })
+    if (!image) {
+      const delivered = await page.evaluate(
+        () => window.imageDraft.delivered![0],
+      )
+      expect(delivered).toMatchObject({ dataBase64: data, isImage: false })
+      expect(delivered?.path).toBeUndefined()
+    }
   } finally {
     await setup.dispose()
     await script.dispose()

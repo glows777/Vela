@@ -26,6 +26,7 @@ import {
   fauxToolCall,
 } from '@glows777/vela/testing'
 import { $ } from 'bun'
+import { createReconnectableEventCatchUp } from '../src/main/event-catchup.ts'
 import {
   fetchDesktopMessages,
   openLocalDesktopProject,
@@ -33,7 +34,6 @@ import {
   stopDesktopTarget,
   toDesktopSession,
 } from '../src/main/runtime-bridge.ts'
-import { createReconnectableEventCatchUp } from '../src/main/runtime-events.ts'
 import { handleDesktopRoutineRequest } from '../src/main/runtime-routines.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []

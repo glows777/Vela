@@ -1,6 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getDaemonStatus } from '@glows777/vela'
 import {
@@ -19,7 +25,13 @@ import {
 import { getAppInfo } from '../app-identity.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import { activationResult } from './activation.ts'
-import { checkDesktopFeed, type DesktopTarget } from './feed.ts'
+import {
+  createDesktopFeed,
+  type DesktopTarget,
+  type FeedFetcher,
+  pinnedKey,
+} from './feed.ts'
+import { download } from './installer.ts'
 import {
   prepareRestart,
   type Restart,
@@ -52,7 +64,23 @@ export function setupUpdates(options: {
       ? 'Check for a new Desktop release.'
       : `Release updates are disabled for ${info.name}.`,
   }
+  const netFetch: FeedFetcher = async (url, init) => {
+    const response = await net.fetch(url, {
+      ...init,
+      credentials: 'omit',
+      bypassCustomProtocolHandlers: true,
+    })
+    if (/^https:/i.test(url) && /^http:/i.test(response.url)) {
+      await response.body?.cancel().catch(() => {})
+      throw Error(
+        'Refused insecure HTTP redirect while downloading Desktop update.',
+      )
+    }
+    return response
+  }
+  const { checkDesktopFeed } = createDesktopFeed(pinnedKey, netFetch)
   let worker: ChildProcess | undefined
+  let downloadAbort: AbortController | undefined
   let target: DesktopTarget | null = null
   let restoring: Restart | undefined
   let requested = process.argv.includes('--vela-desktop-update')
@@ -70,7 +98,14 @@ export function setupUpdates(options: {
     })
   }
   async function check(automatic = false) {
-    if (!release || worker || state.phase === 'checking' || restoring) return
+    if (
+      !release ||
+      worker ||
+      downloadAbort ||
+      state.phase === 'checking' ||
+      restoring
+    )
+      return
     if (
       !current ||
       current.version !== info.version ||
@@ -140,99 +175,172 @@ export function setupUpdates(options: {
         'Restart Vela and reconnect the background service before updating.',
       )
     requireWritableDesktop(current)
-    const child = spawn(
-      current.executable,
-      [
-        join(dirname(current.cli), 'desktop-update.mjs'),
-        '--apply',
-        release.sha256,
-      ],
-      {
-        cwd: '/',
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-        detached: true,
-        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-      },
-    )
-    worker = child
+    const installation = current
+    const abort = new AbortController()
+    downloadAbort = abort
     publish({
       phase: 'preparing',
       message: 'Downloading and verifying the release…',
     })
-    let saved = false
-    let quitting = false
-    let stopListening: (() => void) | undefined
-    child.on('message', (message: WorkerProgress) => {
-      if ('phase' in message) return publish(message)
-      if ('quit' in message) {
-        if (!saved || quitting) return
-        quitting = true
-        void options.quit().catch((error) => {
-          quitting = false
-          fail(error)
+
+    const spawnWorker = (
+      stagedDir: string,
+      envelopePath: string,
+      archivePath: string,
+    ) => {
+      const cleanupStage = () => {
+        rmSync(stagedDir, { recursive: true, force: true })
+      }
+      const child = spawn(
+        installation.executable,
+        [
+          join(dirname(installation.cli), 'desktop-update.mjs'),
+          '--apply',
+          release.sha256,
+        ],
+        {
+          cwd: '/',
+          env: {
+            ...process.env,
+            ELECTRON_RUN_AS_NODE: '1',
+            VELA_UPDATE_STAGED_ENVELOPE: envelopePath,
+            VELA_UPDATE_STAGED_ARCHIVE: archivePath,
+          },
+          detached: true,
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+        },
+      )
+      worker = child
+      let saved = false
+      let quitting = false
+      let stopListening: (() => void) | undefined
+      child.on('message', (message: WorkerProgress) => {
+        if ('phase' in message) return publish(message)
+        if ('quit' in message) {
+          if (!saved || quitting) return
+          quitting = true
+          void options.quit().catch((error) => {
+            quitting = false
+            fail(error)
+          })
+          return
+        }
+        publish({
+          phase: 'switching',
+          message: 'Saving drafts before restarting…',
         })
-        return
-      }
-      publish({
-        phase: 'switching',
-        message: 'Saving drafts before restarting…',
-      })
-      const win = BrowserWindow.getAllWindows()[0]
-      if (!win) return child.send('blocked')
-      const timeout = setTimeout(() => {
-        stopListening?.()
-        if (child.connected) child.send('blocked')
-      }, 15000)
-      stopListening = () => {
-        clearTimeout(timeout)
-        ipcMain.removeListener(SNAPSHOT, save)
-      }
-      async function save(
-        event: Electron.IpcMainEvent,
-        data: { drafts?: string },
-      ) {
-        if (
-          event.sender !== win?.webContents ||
-          event.senderFrame !== event.sender.mainFrame
-        )
-          return
-        stopListening?.()
-        if (typeof data.drafts !== 'string') {
+        const win = BrowserWindow.getAllWindows()[0]
+        if (!win) return child.send('blocked')
+        const timeout = setTimeout(() => {
+          stopListening?.()
           if (child.connected) child.send('blocked')
+        }, 15000)
+        stopListening = () => {
+          clearTimeout(timeout)
+          ipcMain.removeListener(SNAPSHOT, save)
+        }
+        async function save(
+          event: Electron.IpcMainEvent,
+          data: { drafts?: string },
+        ) {
+          if (
+            event.sender !== win?.webContents ||
+            event.senderFrame !== event.sender.mainFrame
+          )
+            return
+          stopListening?.()
+          if (typeof data.drafts !== 'string') {
+            if (child.connected) child.send('blocked')
+            return
+          }
+          try {
+            const { version, coreVersion, sha256 } = release
+            const record = await prepareRestart(
+              { version, coreVersion, sha256 },
+              data.drafts,
+              safeStorage,
+            )
+            if (worker !== child || !child.connected) return
+            writeRestart(pending, record)
+            saved = true
+            child.send('saved')
+          } catch {
+            if (child.connected) child.send('storage-error')
+          }
+        }
+        ipcMain.on(SNAPSHOT, save)
+        win.webContents.send(SNAPSHOT)
+      })
+      child.once('error', (error) => {
+        if (worker === child) worker = undefined
+        cleanupStage()
+        fail(error)
+      })
+      child.once('close', () => {
+        const isCurrent = worker === child
+        if (isCurrent) worker = undefined
+        stopListening?.()
+        cleanupStage()
+        if (saved && !quitting) {
+          try {
+            rmSync(pending)
+          } catch (error) {
+            fail(error)
+          }
+        }
+        if (
+          isCurrent &&
+          state.phase !== 'failed' &&
+          state.phase !== 'cancelled'
+        )
+          fail('Updater stopped. Check service status and retry.')
+      })
+    }
+
+    // Download the signed metadata and archive through Electron net.fetch so
+    // OS-configured HTTP/HTTPS/PAC/SOCKS5 proxies apply; the detached worker
+    // independently verifies the Ed25519 signature and SHA-256 before unpacking.
+    void (async () => {
+      let stagedDir: string | undefined
+      try {
+        let envelope: unknown
+        const verified = await checkDesktopFeed({
+          currentVersion: state.version,
+          platform: process.platform,
+          arch: process.arch,
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]),
+          onEnvelope: (value) => {
+            envelope = value
+          },
+        })
+        if (!verified || verified.sha256 !== release.sha256 || !envelope) {
+          throw Error(
+            'Release changed or confirmation was lost. Check for updates again.',
+          )
+        }
+        stagedDir = mkdtempSync(join(dir, '.vela-update-stage-'))
+        const envelopePath = join(stagedDir, 'envelope.json')
+        const archivePath = join(stagedDir, 'update.tar.gz')
+        writeFileSync(envelopePath, JSON.stringify(envelope), { mode: 0o600 })
+        await download(
+          verified,
+          archivePath,
+          AbortSignal.any([abort.signal, AbortSignal.timeout(900000)]),
+          netFetch,
+        )
+        abort.signal.throwIfAborted()
+        downloadAbort = undefined
+        spawnWorker(stagedDir, envelopePath, archivePath)
+      } catch (error) {
+        if (downloadAbort === abort) downloadAbort = undefined
+        if (stagedDir) rmSync(stagedDir, { recursive: true, force: true })
+        if (abort.signal.aborted) {
+          publish({ phase: 'cancelled', message: 'Update cancelled.' })
           return
         }
-        try {
-          const { version, coreVersion, sha256 } = release
-          const record = await prepareRestart(
-            { version, coreVersion, sha256 },
-            data.drafts,
-            safeStorage,
-          )
-          if (worker !== child || !child.connected) return
-          writeRestart(pending, record)
-          saved = true
-          child.send('saved')
-        } catch {
-          if (child.connected) child.send('storage-error')
-        }
+        fail(error)
       }
-      ipcMain.on(SNAPSHOT, save)
-      win.webContents.send(SNAPSHOT)
-    })
-    child.once('error', fail)
-    child.once('close', () => {
-      worker = undefined
-      stopListening?.()
-      if (saved && !quitting) {
-        try {
-          rmSync(pending)
-        } catch (error) {
-          fail(error)
-        }
-      }
-      if (state.phase !== 'failed' && state.phase !== 'cancelled')
-        fail('Updater stopped. Check service status and retry.')
-    })
+    })()
   }
 
   function request() {
@@ -288,6 +396,12 @@ export function setupUpdates(options: {
         await shell.openExternal(target.notesUrl)
       else if (
         action === 'cancel' &&
+        downloadAbort &&
+        state.phase === 'preparing'
+      )
+        downloadAbort.abort()
+      else if (
+        action === 'cancel' &&
         worker?.connected &&
         ['preparing', 'waiting'].includes(state.phase)
       )
@@ -328,6 +442,7 @@ export function setupUpdates(options: {
         typeof action === 'object' &&
         'install' in action &&
         !worker &&
+        !downloadAbort &&
         target &&
         state.phase === 'available' &&
         action.install === target.sha256
@@ -365,7 +480,7 @@ export function setupUpdates(options: {
   return {
     request,
     get active() {
-      return Boolean(worker)
+      return Boolean(worker || downloadAbort)
     },
   }
 }

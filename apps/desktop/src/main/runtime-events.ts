@@ -1,4 +1,4 @@
-import type { RuntimeEvent, VelaRuntime } from '@glows777/vela'
+import type { RuntimeEvent } from '@glows777/vela'
 import type { Event, Message, Session } from '../shared/bridge.ts'
 import {
   type DesktopClientIdTracker,
@@ -10,252 +10,68 @@ import {
 } from './runtime-session-history.ts'
 import { mapStreamRuntimeEvent } from './runtime-stream.ts'
 
-/**
- * Subscribes to `rt.events` while replaying missed `afterSeq` events across daemon reconnects
- * in strict monotonic `seq` order without duplicate delivery, advancing the committed cursor
- * only after `onEvent` finishes while `isCurrent()` holds.
- */
-export function createReconnectableEventCatchUp(options?: {
-  retryDelayMs?: number
-}) {
-  const retryDelayMs = options?.retryDelayMs ?? 150
-  let ackedSeq: number | undefined
-  let activeDrain = Promise.resolve()
-
+/** Logs and formats a single actionable IPC error event when catch-up drops a poison-pill event. */
+export function logAndBuildDroppedEventError(
+  event: RuntimeEvent,
+  error: unknown,
+): Event {
+  console.error(
+    `Dropped runtime event ${event.type} (seq=${event.seq}, sessionId=${event.sessionId}):`,
+    error,
+  )
+  const detail = error instanceof Error ? error.message : String(error)
   return {
-    drain(): Promise<void> {
-      return activeDrain
+    type: 'error',
+    channel: 'local',
+    value: {
+      code: 'EVENT_DROPPED',
+      message: `Skipped unreadable runtime event ${event.type} (seq ${event.seq}, session ${event.sessionId}) after repeated failures: ${detail}. Reload the session if output looks incomplete.`,
     },
-    bind(
-      rt: VelaRuntime,
-      onEvent: (event: RuntimeEvent) => Promise<void> | void,
-      isCurrent: () => boolean,
-      hooks?: {
-        onIngress?: (event: RuntimeEvent) => void
-        onSkipped?: (event: RuntimeEvent) => void
-        onResetBarriers?: () => void
+  }
+}
+
+/** Builds `connection` and `channel_status` desktop events from a runtime status event. */
+export function mapChannelStatusEvents(event: {
+  channel: string
+  connected: boolean
+  error?: string
+  reset?: boolean
+}): Event[] {
+  return [
+    {
+      type: 'connection',
+      channel: event.channel,
+      value: {
+        connected: event.connected,
+        ...(event.error ? { error: event.error } : {}),
       },
-    ): () => void {
-      let mode: 'baseline' | 'sync' | 'live' =
-        ackedSeq === undefined ? 'baseline' : 'sync'
-      let minLiveSeqDuringBaseline: number | undefined
-      const bufferedLive: RuntimeEvent[] = []
-      let closed = false
-      let retryTimer: ReturnType<typeof setTimeout> | undefined
-      let wakeSleep: (() => void) | undefined
-      let pumping: Promise<void> | undefined
+    },
+    {
+      type: 'channel',
+      channel: event.channel,
+      value: {
+        type: 'channel_status',
+        connected: event.connected,
+        ...(event.error ? { error: event.error } : {}),
+        ...(event.reset ? { reset: true } : {}),
+      },
+    },
+  ]
+}
 
-      const isActive = () => !closed && isCurrent()
-
-      const sleep = (ms: number) =>
-        new Promise<void>((resolve) => {
-          if (!isActive()) {
-            resolve()
-            return
-          }
-          wakeSleep = () => {
-            wakeSleep = undefined
-            resolve()
-          }
-          retryTimer = setTimeout(() => {
-            retryTimer = undefined
-            wakeSleep = undefined
-            resolve()
-          }, ms)
-          retryTimer.unref?.()
-        })
-
-      const probeTailSeq = async (): Promise<number | undefined> => {
-        if (minLiveSeqDuringBaseline !== undefined) {
-          return Math.max(0, minLiveSeqDuringBaseline - 1)
-        }
-        const first = await rt.events.list({ afterSeq: 0, limit: 1 })
-        if (!isActive()) return undefined
-        if (minLiveSeqDuringBaseline !== undefined) {
-          return Math.max(0, minLiveSeqDuringBaseline - 1)
-        }
-        if (first.length === 0) return 0
-        let lo = first[0]!.seq
-        let step = 1
-        let hi: number | undefined
-        while (isActive()) {
-          const probe = lo + step
-          const res = await rt.events.list({ afterSeq: probe, limit: 1 })
-          if (!isActive()) return undefined
-          if (minLiveSeqDuringBaseline !== undefined) {
-            return Math.max(0, minLiveSeqDuringBaseline - 1)
-          }
-          if (res.length === 0) {
-            hi = probe
-            break
-          }
-          lo = res[0]!.seq
-          step *= 2
-        }
-        if (hi === undefined) return undefined
-        while (isActive() && lo < hi) {
-          const mid = Math.floor((lo + hi) / 2)
-          const res = await rt.events.list({ afterSeq: mid, limit: 1 })
-          if (!isActive()) return undefined
-          if (minLiveSeqDuringBaseline !== undefined) {
-            return Math.max(0, minLiveSeqDuringBaseline - 1)
-          }
-          if (res.length === 0) {
-            hi = mid
-          } else {
-            lo = res[0]!.seq
-            if (lo > hi) hi = lo
-          }
-        }
-        return lo
-      }
-
-      const deliverOne = async (event: RuntimeEvent): Promise<boolean> => {
-        if (!isActive()) {
-          hooks?.onSkipped?.(event)
-          return false
-        }
-        if (ackedSeq !== undefined && event.seq <= ackedSeq) {
-          hooks?.onSkipped?.(event)
-          return true
-        }
-        await onEvent(event)
-        if (!isActive()) return false
-        if (ackedSeq === undefined || event.seq > ackedSeq) {
-          ackedSeq = event.seq
-        }
-        return true
-      }
-
-      const runPump = async (): Promise<void> => {
-        while (isActive()) {
-          if (mode === 'baseline') {
-            try {
-              const tail = await probeTailSeq()
-              if (!isActive() || tail === undefined) return
-              ackedSeq ??= tail
-              mode = 'live'
-            } catch {
-              if (!isActive()) return
-              await sleep(retryDelayMs)
-              continue
-            }
-          }
-
-          if (mode === 'sync') {
-            let cursor = ackedSeq ?? 0
-            let failedSync = false
-            while (isActive()) {
-              let page: RuntimeEvent[]
-              try {
-                page = await rt.events.list({ afterSeq: cursor, limit: 200 })
-              } catch {
-                failedSync = true
-                break
-              }
-              if (!isActive()) return
-              const orderedPage = [...page].sort((a, b) => a.seq - b.seq)
-              for (const evt of orderedPage) {
-                try {
-                  const ok = await deliverOne(evt)
-                  if (!ok) return
-                  cursor = evt.seq
-                } catch {
-                  failedSync = true
-                  break
-                }
-              }
-              if (failedSync) break
-              const lastSeq = orderedPage.at(-1)?.seq
-              if (page.length < 200 || lastSeq === undefined) break
-              cursor = lastSeq
-            }
-            if (!isActive()) return
-            if (failedSync) {
-              await sleep(retryDelayMs)
-              continue
-            }
-            mode = 'live'
-          }
-
-          if (bufferedLive.length === 0) {
-            return
-          }
-          const pending = bufferedLive.splice(0).sort((a, b) => a.seq - b.seq)
-          let failedLive = false
-          for (let i = 0; i < pending.length; i++) {
-            const live = pending[i]!
-            if (ackedSeq !== undefined && live.seq <= ackedSeq) {
-              hooks?.onSkipped?.(live)
-              continue
-            }
-            try {
-              const ok = await deliverOne(live)
-              if (!ok) return
-            } catch {
-              // Keep live + remaining buffered events unacknowledged and resync from ackedSeq.
-              bufferedLive.unshift(...pending.slice(i))
-              mode = 'sync'
-              hooks?.onResetBarriers?.()
-              failedLive = true
-              break
-            }
-          }
-          if (failedLive) {
-            if (!isActive()) return
-            await sleep(retryDelayMs)
-          }
-        }
-      }
-
-      const schedulePump = (): void => {
-        if (!isActive() || pumping) return
-        const current = runPump()
-          .catch(() => {})
-          .finally(() => {
-            pumping = undefined
-            if (isActive() && (mode !== 'live' || bufferedLive.length > 0)) {
-              schedulePump()
-            }
-          })
-        pumping = current
-        activeDrain = current
-      }
-
-      const unsub = rt.events.subscribe((event) => {
-        if (!isActive()) return
-        if (mode === 'live') {
-          hooks?.onIngress?.(event)
-        }
-        if (
-          mode === 'baseline' &&
-          (minLiveSeqDuringBaseline === undefined ||
-            event.seq < minLiveSeqDuringBaseline)
-        ) {
-          minLiveSeqDuringBaseline = event.seq
-        }
-        bufferedLive.push(event)
-        schedulePump()
-      })
-
-      schedulePump()
-
-      return () => {
-        closed = true
-        for (const buffered of bufferedLive.splice(0)) {
-          hooks?.onSkipped?.(buffered)
-        }
-        if (ackedSeq === undefined && minLiveSeqDuringBaseline !== undefined) {
-          ackedSeq = Math.max(0, minLiveSeqDuringBaseline - 1)
-        }
-        if (retryTimer) {
-          clearTimeout(retryTimer)
-          retryTimer = undefined
-        }
-        wakeSleep?.()
-        bufferedLive.length = 0
-        unsub()
-      }
+/** Builds a `channel_history_changed` desktop event from a runtime channel event. */
+export function mapChannelHistoryChangedEvent(event: {
+  channel: string
+  chatId?: string
+  sessionId?: string
+}): Event {
+  return {
+    type: 'channel',
+    channel: event.channel,
+    value: {
+      type: 'channel_history_changed',
+      ...(event.chatId ? { chatId: event.chatId } : {}),
+      ...(event.sessionId ? { sessionId: event.sessionId } : {}),
     },
   }
 }

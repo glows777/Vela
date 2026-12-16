@@ -4,7 +4,12 @@ import { createFauxModel, fauxText } from '@glows777/vela/testing'
 
 // Only this child needs Electron's main-process exports. The renderer tests
 // require the real package in the parent to locate the Electron executable.
-mock.module('electron', () => ({ app: {}, BrowserWindow: {}, dialog: {} }))
+mock.module('electron', () => ({
+  app: {},
+  BrowserWindow: {},
+  dialog: {},
+  powerMonitor: { on: () => {}, off: () => {} },
+}))
 const { createManagedDaemonClient } = await import(
   '../../src/main/runtime-connection.ts'
 )

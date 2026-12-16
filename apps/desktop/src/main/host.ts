@@ -7,6 +7,7 @@ import {
   type WebContents,
 } from 'electron'
 import {
+  type DesktopPreferences,
   EVENT,
   type Event,
   REQUEST,
@@ -16,13 +17,9 @@ import {
 } from '../shared/bridge.ts'
 import { getAppInfo, openExternalHttpUrl } from './app-identity.ts'
 import { pickNativeDialogPaths, showNativeContextMenu } from './context-menu.ts'
-import {
-  applyDesktopPreferences,
-  readConnectionState,
-  resolveSubmitDefaultDriver,
-  saveValidatedPreferences,
-} from './desktop-maintenance.ts'
+import * as maintenance from './desktop-maintenance.ts'
 import { resolveGlobalDefaultDriver } from './engine-selection.ts'
+import { createReconnectableEventCatchUp } from './event-catchup.ts'
 import { loadExternalImage } from './external-images.ts'
 import {
   createHydratedSenderTracker,
@@ -32,7 +29,7 @@ import { readImage } from './image-thumbnails.ts'
 import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
 import { loadPreferences, pinWorkspacePreference } from './preferences.ts'
-import { pickAttachments } from './runtime-attachments.ts'
+import * as attachments from './runtime-attachments.ts'
 import {
   createDesktopSession,
   DesktopClientIdTracker,
@@ -53,7 +50,9 @@ import {
   safeUserDataDir,
 } from './runtime-connection.ts'
 import {
-  createReconnectableEventCatchUp,
+  logAndBuildDroppedEventError,
+  mapChannelHistoryChangedEvent,
+  mapChannelStatusEvents,
   mapThreadUpdatedEvent,
   publishDesktopRuntimeEvent,
 } from './runtime-events.ts'
@@ -118,6 +117,7 @@ export async function startHost(options?: {
   let pendingLarkDiscovery: { chatId: string; name?: string } | undefined
   let trayHost: DesktopTrayHost | undefined
   let disposed = false
+  let cachedLocalProjectRoots: string[] = []
 
   const publish = (event: Event) => {
     if (disposed) return
@@ -156,6 +156,7 @@ export async function startHost(options?: {
       clearTimeout(timer)
     }
     retryTimersBySession.clear()
+    cachedLocalProjectRoots = []
   }
 
   let hydrateRunningStreams = async (
@@ -177,9 +178,17 @@ export async function startHost(options?: {
   const userDataDir = safeUserDataDir(conn.agentDir)
   const initialPrefs = loadPreferences(userDataDir)
   let pinnedWorkspaces = initialPrefs.pinnedWorkspaces ?? []
+  let lastRuntimeSettings: RuntimeSettingsState | undefined
   notificationsMuted = initialPrefs.notificationsMuted === true
-  const withPreferences = (state: RuntimeSettingsState): SettingsState =>
-    applyDesktopPreferences(state, userDataDir, getAppInfo())
+  const applySavedPreferences = (saved: DesktopPreferences) => {
+    pinnedWorkspaces = saved.pinnedWorkspaces ?? []
+    notificationsMuted = saved.notificationsMuted === true
+    applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
+  }
+  const withPreferences = (state: RuntimeSettingsState): SettingsState => {
+    lastRuntimeSettings = state
+    return maintenance.applyDesktopPreferences(state, userDataDir, getAppInfo())
+  }
 
   hydrateRunningStreams = async (
     rt: VelaRuntime,
@@ -258,7 +267,7 @@ export async function startHost(options?: {
       subs.push(
         eventCatchUp.bind(
           rt,
-          (event) =>
+          (event, deliveryMeta) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
               if (event.type === 'session_reset') {
@@ -362,6 +371,7 @@ export async function startHost(options?: {
                 event,
                 session: info.session,
                 windowFocused: isAnyWindowFocused(),
+                replayed: deliveryMeta.replayed,
               })
               if (
                 event.type === 'run_started' ||
@@ -392,6 +402,10 @@ export async function startHost(options?: {
             onSkipped: (event) =>
               dispatcher.releaseDurable(event.sessionId, event.seq),
             onResetBarriers: () => dispatcher.clearBarriers(),
+            onDropped: (event, error) => {
+              const notice = logAndBuildDroppedEventError(event, error)
+              if (!disposed && conn.runtime() === rt) publish(notice)
+            },
           },
         ),
       )
@@ -399,49 +413,19 @@ export async function startHost(options?: {
       subs.push(
         rt.channels.subscribe((event) => {
           if (event.type === 'channel_status') {
-            publish({
-              type: 'connection',
-              channel: event.channel,
-              value: {
-                connected: event.connected,
-                ...(event.error ? { error: event.error } : {}),
-              },
-            })
-            publish({
-              type: 'channel',
-              channel: event.channel,
-              value: {
-                type: 'channel_status',
-                connected: event.connected,
-                ...(event.error ? { error: event.error } : {}),
-                ...(event.reset ? { reset: true } : {}),
-              },
-            })
+            for (const mapped of mapChannelStatusEvents(event)) publish(mapped)
             if (event.channel === 'lark') {
               void refreshTray(rt).catch(() => {})
             }
             return
           }
           if (event.type === 'channel_history_changed') {
-            const publishHistoryChanged = () =>
-              publish({
-                type: 'channel',
-                channel: event.channel,
-                value: {
-                  type: 'channel_history_changed',
-                  ...(event.chatId ? { chatId: event.chatId } : {}),
-                  ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-                },
-              })
-            // A session-scoped refresh must not reach the renderer ahead of the commit frame it
-            // will read history for; share the dispatcher's serialized tail. The read itself then
-            // settles on that tail before fetching (see the `messages` request handler).
+            const emit = () => publish(mapChannelHistoryChangedEvent(event))
+            // Keep session-scoped refreshes behind queued commit frames on the dispatcher tail.
             if (event.sessionId) {
-              void dispatcher.enqueueTask(event.sessionId, async () =>
-                publishHistoryChanged(),
-              )
+              void dispatcher.enqueueTask(event.sessionId, async () => emit())
             } else {
-              publishHistoryChanged()
+              emit()
             }
           }
         }),
@@ -519,14 +503,13 @@ export async function startHost(options?: {
           return withPreferences(await rt.settings.saveLark(request.input))
         }
         case 'savePreferences': {
-          const saved = await saveValidatedPreferences(
-            rt,
-            userDataDir,
-            request.input,
+          applySavedPreferences(
+            await maintenance.saveValidatedPreferences(
+              rt,
+              userDataDir,
+              request.input,
+            ),
           )
-          pinnedWorkspaces = saved.pinnedWorkspaces ?? []
-          notificationsMuted = saved.notificationsMuted === true
-          applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
           return withPreferences(await rt.settings.get())
         }
         case 'pinWorkspace': {
@@ -593,19 +576,32 @@ export async function startHost(options?: {
           return deleted
         }
         case 'connection':
-          return readConnectionState(rt, request.channel, conn.disconnected)
-        case 'submit':
+          return maintenance.readConnectionState(
+            rt,
+            request.channel,
+            conn.disconnected,
+          )
+        case 'submit': {
+          const driver = await maintenance.resolveSubmitDefaultDriver(
+            rt,
+            userDataDir,
+            request,
+          )
           return submitDesktopMessage(
             rt,
             await isLarkEnabled(rt),
             clientIdTracker,
             request,
-            await resolveSubmitDefaultDriver(rt, userDataDir, request),
+            driver,
           )
+        }
         case 'stop':
           return stopDesktopTarget(rt, request)
-        case 'projects':
-          return listDesktopProjects(rt)
+        case 'projects': {
+          const projects = await listDesktopProjects(rt)
+          cachedLocalProjectRoots = maintenance.localProjectRootsFrom(projects)
+          return projects
+        }
         case 'openProject':
           return openLocalDesktopProject(
             rt,
@@ -617,6 +613,7 @@ export async function startHost(options?: {
         case 'removeProject': {
           const removed = await removeDesktopProject(rt, request.input)
           if (removed) {
+            cachedLocalProjectRoots = []
             evictSessionEventHistory(rt)
             publish({
               type: 'channel',
@@ -626,14 +623,6 @@ export async function startHost(options?: {
           }
           return removed
         }
-        case 'chooseFolder': {
-          const paths = await pickNativeDialogPaths(['openDirectory'])
-          return paths[0]
-        }
-        case 'chooseFiles':
-          return pickAttachments(
-            await pickNativeDialogPaths(['openFile', 'multiSelections']),
-          )
         case 'readImage':
           return readImage(rt, request.input, pinnedWorkspaces, current)
         case 'workspaceActivity':
@@ -649,14 +638,6 @@ export async function startHost(options?: {
           }
           return fetchDesktopMessages(rt, request.input, clientIdTracker)
         }
-        case 'openMessageLink':
-          return openExternalHttpUrl(request.url)
-        case 'copyMessageCode':
-          if (typeof request.text !== 'string') {
-            throw new Error('Code to copy must be text')
-          }
-          clipboard.writeText(request.text)
-          return
         case 'openLarkChat': {
           if (!(await isLarkEnabled(rt))) {
             throw new Error('Lark is not available in this app')
@@ -677,12 +658,15 @@ export async function startHost(options?: {
           return handleDesktopRoutineRequest(rt, undefined, request)
         default:
           if (isOwnerRequestMethod(request.method)) {
-            return handleDesktopOwnerRequest(
+            const result = await handleDesktopOwnerRequest(
               rt,
               userDataDir,
               request as OwnerRequest,
               (resolvedPath) => shell.showItemInFolder(resolvedPath),
             )
+            if (maintenance.invalidatesLocalProjectCache(request))
+              cachedLocalProjectRoots = []
+            return result
           }
           throw new Error('Unknown desktop request')
       }
@@ -713,6 +697,25 @@ export async function startHost(options?: {
       }
       if (request.method === 'restartDaemon')
         return conn.restart().then(() => {})
+      const local = await maintenance.tryHandleLocalRequest(request, {
+        disconnected: conn.disconnected,
+        agentDir: conn.agentDir,
+        userDataDir,
+        appInfo: getAppInfo(),
+        lastRuntimeSettings,
+        cachedLocalProjectRoots,
+        copyText: (text) => clipboard.writeText(text),
+        openExternalUrl: openExternalHttpUrl,
+        chooseFolder: () =>
+          pickNativeDialogPaths(['openDirectory']).then((p) => p[0]),
+        chooseFiles: () =>
+          pickNativeDialogPaths(['openFile', 'multiSelections']).then(
+            attachments.pickAttachments,
+          ),
+        revealFile: (resolvedPath) => shell.showItemInFolder(resolvedPath),
+        onPreferencesSaved: applySavedPreferences,
+      })
+      if (local.handled) return local.value
       const mutating = MUTATING_REQUEST_METHODS.has(request.method)
       if (conn.disconnected) {
         if (mutating) {
@@ -748,6 +751,7 @@ export async function startHost(options?: {
       ipcMain.removeHandler(REQUEST)
       hydratedSenders.dispose()
       clearTimersAndCache()
+      attachments.clearApprovedAttachmentPaths()
       await eventCatchUp.drain().catch(() => {})
     }
 

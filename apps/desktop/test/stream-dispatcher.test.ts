@@ -4,7 +4,7 @@ import type {
   StreamDeltaEvent,
   VelaRuntime,
 } from '@glows777/vela'
-import { createReconnectableEventCatchUp } from '../src/main/runtime-events.ts'
+import { createReconnectableEventCatchUp } from '../src/main/event-catchup.ts'
 import { toDesktopMessage } from '../src/main/runtime-history.ts'
 import {
   formatToolOutputPreview,

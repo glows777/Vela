@@ -1,14 +1,17 @@
 import { execFile, spawn } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { existsSync, realpathSync } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { RuntimeSettingsState, VelaRuntime } from '@glows777/vela'
 import type {
   AppInfo,
+  ComposerAttachment,
   Connection,
   DatabaseStorageInfo,
   DesktopPreferences,
   ExternalAppTarget,
+  Project,
   Request,
   SettingsState,
 } from '../shared/bridge.ts'
@@ -317,4 +320,219 @@ export async function readConnectionState(
     }
   }
   throw new Error(`Unknown channel: ${channel}`)
+}
+
+/** Resolves an existing path via `realpathSync`, or canonicalizes its deepest existing ancestor. */
+export function canonicalizeExistingOrResolve(rawPath: string): string {
+  const abs = resolve(rawPath)
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs)
+    } catch {
+      return abs
+    }
+  }
+  const tail: string[] = []
+  let cur = abs
+  while (true) {
+    const parent = dirname(cur)
+    if (parent === cur) return abs
+    tail.unshift(basename(cur))
+    cur = parent
+    if (existsSync(cur)) {
+      try {
+        return resolve(realpathSync(cur), ...tail)
+      } catch {
+        return abs
+      }
+    }
+  }
+}
+
+/** Returns true when `targetPath` is inside a non-root allowed directory after canonicalization. */
+export function isAllowedRevealPath(
+  targetPath: string,
+  allowedRoots: readonly string[],
+): boolean {
+  const trimmed = targetPath.trim()
+  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) return false
+  const resolvedTarget = canonicalizeExistingOrResolve(trimmed)
+  if (resolvedTarget === '/') return false
+  for (const rawRoot of allowedRoots) {
+    const rootTrimmed = rawRoot.trim()
+    if (
+      !rootTrimmed ||
+      rootTrimmed.includes('\0') ||
+      !isAbsolute(rootTrimmed)
+    ) {
+      continue
+    }
+    const resolvedRoot = canonicalizeExistingOrResolve(rootTrimmed)
+    if (resolvedRoot === '/') continue
+    if (
+      resolvedTarget === resolvedRoot ||
+      resolvedTarget.startsWith(`${resolvedRoot}${sep}`)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Validates that `targetPath` resolves to an existing directory inside `allowedRoots`. */
+export async function validateAllowedExistingDirectory(
+  targetPath: unknown,
+  allowedRoots: readonly string[],
+  outsideError: string,
+): Promise<string> {
+  const trimmed = typeof targetPath === 'string' ? targetPath.trim() : ''
+  if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
+    throw new Error(
+      'Only absolute local project or workspace folders can be opened',
+    )
+  }
+  if (!isAllowedRevealPath(trimmed, allowedRoots)) {
+    throw new Error(outsideError)
+  }
+  let canonical: string
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    canonical = await realpath(trimmed)
+    info = await stat(canonical)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error('Folder does not exist on this computer')
+    }
+    throw error
+  }
+  if (!info.isDirectory()) {
+    throw new Error(
+      'Only existing local project or workspace folders can be opened',
+    )
+  }
+  if (!isAllowedRevealPath(canonical, allowedRoots)) {
+    throw new Error(outsideError)
+  }
+  return canonical
+}
+
+/** Extracts local-environment project root directories from a desktop project listing. */
+export function localProjectRootsFrom(projects: readonly Project[]): string[] {
+  const roots: string[] = []
+  for (const project of projects) {
+    if (project.channel !== 'local') continue
+    if (project.location && project.location.environment !== 'local') continue
+    const cwd = project.location?.cwd ?? project.cwd
+    if (cwd) roots.push(cwd)
+  }
+  return roots
+}
+
+/** Returns true when a `updateProject` request archives a project or moves it off `local`. */
+export function invalidatesLocalProjectCache(request: Request): boolean {
+  if (request.method !== 'updateProject') return false
+  if (request.patch.archived === true) return true
+  if (request.patch.defaultEnvironment === undefined) return false
+  return (request.patch.defaultEnvironment?.trim() || 'local') !== 'local'
+}
+
+/** Handles daemon-free local requests and strictly scoped offline fallbacks before reconnect gating. */
+export async function tryHandleLocalRequest(
+  request: Request,
+  deps: {
+    disconnected: boolean
+    agentDir: string
+    userDataDir: string
+    appInfo: AppInfo
+    lastRuntimeSettings: RuntimeSettingsState | undefined
+    cachedLocalProjectRoots: readonly string[]
+    copyText: (text: string) => void
+    openExternalUrl: (url: string) => Promise<void>
+    chooseFolder: () => Promise<string | undefined>
+    chooseFiles: () => Promise<ComposerAttachment[]>
+    revealFile: (resolvedPath: string) => void
+    openFolder?: (dirPath: string, target: ExternalAppTarget) => Promise<void>
+    onPreferencesSaved: (saved: DesktopPreferences) => void
+  },
+): Promise<{ handled: true; value: unknown } | { handled: false }> {
+  switch (request.method) {
+    case 'copyMessageCode':
+      if (typeof request.text !== 'string') {
+        throw new Error('Code to copy must be text')
+      }
+      deps.copyText(request.text)
+      return { handled: true, value: undefined }
+    case 'openMessageLink':
+      return { handled: true, value: await deps.openExternalUrl(request.url) }
+    case 'chooseFolder':
+      return { handled: true, value: await deps.chooseFolder() }
+    case 'chooseFiles':
+      return { handled: true, value: await deps.chooseFiles() }
+    case 'databaseSize':
+      if (!deps.disconnected) return { handled: false }
+      return { handled: true, value: await readDatabaseSize(deps.agentDir) }
+    case 'revealPath': {
+      if (!deps.disconnected) return { handled: false }
+      const trimmed =
+        typeof request.path === 'string' ? request.path.trim() : ''
+      if (!trimmed || trimmed.includes('\0') || !isAbsolute(trimmed)) {
+        throw new Error(
+          'Only absolute Vela, project, or workspace paths can be revealed',
+        )
+      }
+      if (!isAllowedRevealPath(trimmed, [deps.agentDir])) {
+        throw new Error(
+          'Cannot reveal a path outside the Vela data folder while the background service is disconnected',
+        )
+      }
+      deps.revealFile(canonicalizeExistingOrResolve(trimmed))
+      return { handled: true, value: undefined }
+    }
+    case 'openFolderInApp': {
+      if (!deps.disconnected) return { handled: false }
+      if (request.target !== 'editor' && request.target !== 'terminal') {
+        throw new Error('Unsupported application target')
+      }
+      const prefs = loadPreferences(deps.userDataDir)
+      const allowedRoots = [
+        ...(prefs.pinnedWorkspaces ?? []),
+        ...deps.cachedLocalProjectRoots,
+      ]
+      const resolved = await validateAllowedExistingDirectory(
+        request.path,
+        allowedRoots,
+        'Cannot open a folder outside pinned workspaces or cached local projects while the background service is disconnected',
+      )
+      await (deps.openFolder ?? openFolderInExternalApp)(
+        resolved,
+        request.target,
+      )
+      return { handled: true, value: undefined }
+    }
+    case 'savePreferences': {
+      if (!deps.disconnected) return { handled: false }
+      if (request.input.defaultDriver !== undefined) {
+        throw new Error(
+          'Cannot change the default engine while the background service is disconnected. Reconnect and try again.',
+        )
+      }
+      if (!deps.lastRuntimeSettings) {
+        throw new Error(
+          'Cannot save preferences offline before settings have been loaded. Reconnect and try again.',
+        )
+      }
+      const saved = savePreferences(request.input, deps.userDataDir)
+      deps.onPreferencesSaved(saved)
+      return {
+        handled: true,
+        value: applyDesktopPreferences(
+          deps.lastRuntimeSettings,
+          deps.userDataDir,
+          deps.appInfo,
+        ),
+      }
+    }
+    default:
+      return { handled: false }
+  }
 }

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -20,7 +21,9 @@ import {
   desktopPlan,
   relaunch,
 } from '../src/main/updates/activation.ts'
+import { desktopAssets } from '../src/main/updates/feed.ts'
 import {
+  copyStagedArtifact,
   download,
   stageDesktop,
   unpack,
@@ -162,6 +165,234 @@ test('Electron updater extracts app.asar as one file and fingerprints its physic
     message: 'Verified staged archive',
   })
 }, 15000)
+
+test('staged Electron updater verifies Ed25519 envelope and SHA-256 with zero direct network calls (#941)', async () => {
+  const { base, exe, build } = await fixture(62, true)
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const pin = publicKey
+    .export({ format: 'der', type: 'spki' })
+    .toString('base64')
+  const archiveBytes = Buffer.from(build.url.split(',')[1]!, 'base64')
+  const metadata = {
+    schema: 1,
+    version: build.version,
+    channel: 'stable',
+    coreVersion: build.coreVersion,
+    protocolVersion: build.protocolVersion,
+    assets: desktopAssets(build.version).map(({ name: _name, ...asset }) => ({
+      ...asset,
+      size: archiveBytes.length,
+      sha256: build.sha256,
+    })),
+  }
+  const payload = JSON.stringify(metadata)
+  const envelope = {
+    payload,
+    signature: sign(null, Buffer.from(payload), privateKey).toString('base64'),
+  }
+  const stagedDir = join(base, '.vela-update-stage-test')
+  mkdirSync(stagedDir)
+  const envelopePath = join(stagedDir, 'envelope.json')
+  const archivePath = join(stagedDir, 'update.tar.gz')
+  writeFileSync(envelopePath, JSON.stringify(envelope))
+  writeFileSync(archivePath, archiveBytes)
+
+  const input = join(base, 'input-staged.json')
+  writeFileSync(
+    input,
+    JSON.stringify({
+      exe,
+      build,
+      pin,
+      disallowNetwork: true,
+      verifyPlatform: 'linux',
+      verifyArch: 'x64',
+    }),
+  )
+  const messages: unknown[] = []
+  const helper = Bun.spawn(
+    [
+      createRequire(import.meta.url)('electron'),
+      join(import.meta.dir, 'fixtures/update-worker.mjs'),
+      '--apply',
+      build.sha256,
+      input,
+    ],
+    {
+      env: {
+        HOME: base,
+        VELA_DIR: join(base, 'data'),
+        ELECTRON_RUN_AS_NODE: '1',
+        VELA_UPDATE_STAGED_ENVELOPE: envelopePath,
+        VELA_UPDATE_STAGED_ARCHIVE: archivePath,
+      },
+      serialization: 'json',
+      ipc: (message) => messages.push(message),
+      stderr: 'pipe',
+      timeout: 10000,
+    },
+  )
+  const [code, errors] = await Promise.all([
+    helper.exited,
+    new Response(helper.stderr).text(),
+  ])
+  expect(code, errors).toBe(0)
+  expect(messages).toContainEqual({
+    phase: 'cancelled',
+    message: 'Verified staged archive',
+  })
+  expect(existsSync(stagedDir)).toBe(false)
+
+  // Tampered staged archive fails SHA-256 inside the worker and still cleans up staged inputs.
+  const badDir = join(base, '.vela-update-stage-bad')
+  mkdirSync(badDir)
+  const badEnv = join(badDir, 'envelope.json')
+  const badArc = join(badDir, 'update.tar.gz')
+  const tampered = Buffer.from(archiveBytes)
+  tampered[0] = (tampered[0]! ^ 0xff) & 0xff
+  writeFileSync(badEnv, JSON.stringify(envelope))
+  writeFileSync(badArc, tampered)
+  const badHelper = Bun.spawn(
+    [
+      createRequire(import.meta.url)('electron'),
+      join(import.meta.dir, 'fixtures/update-worker.mjs'),
+      '--apply',
+      build.sha256,
+      input,
+    ],
+    {
+      env: {
+        HOME: base,
+        VELA_DIR: join(base, 'data'),
+        ELECTRON_RUN_AS_NODE: '1',
+        VELA_UPDATE_STAGED_ENVELOPE: badEnv,
+        VELA_UPDATE_STAGED_ARCHIVE: badArc,
+      },
+      serialization: 'json',
+      ipc: () => {},
+      stderr: 'pipe',
+      timeout: 10000,
+    },
+  )
+  const [badCode, badErr] = await Promise.all([
+    badHelper.exited,
+    new Response(badHelper.stderr).text(),
+  ])
+  expect(badCode).not.toBe(0)
+  expect(badErr).toContain('SHA-256')
+  expect(existsSync(badDir)).toBe(false)
+
+  // Staged paths outside .vela-update-stage-*, with wrong basenames, or via a symlinked stage dir
+  // are rejected without deleting any of the target files on disk.
+  const outsideDir = join(base, 'keep-outside')
+  mkdirSync(outsideDir)
+  const keepEnv = join(outsideDir, 'envelope.json')
+  const keepArc = join(outsideDir, 'update.tar.gz')
+  writeFileSync(keepEnv, 'keep-env')
+  writeFileSync(keepArc, 'keep-arc')
+
+  const wrongNameDir = join(base, '.vela-update-stage-wrong')
+  mkdirSync(wrongNameDir)
+  const wrongEnv = join(wrongNameDir, 'other.json')
+  const wrongArc = join(wrongNameDir, 'other.tar.gz')
+  writeFileSync(wrongEnv, 'wrong-env')
+  writeFileSync(wrongArc, 'wrong-arc')
+
+  const linkStageDir = join(base, '.vela-update-stage-link')
+  symlinkSync(outsideDir, linkStageDir)
+
+  for (const [envPath, arcPath, preserved] of [
+    [keepEnv, keepArc, [keepEnv, keepArc]],
+    [wrongEnv, wrongArc, [wrongEnv, wrongArc]],
+    [
+      join(linkStageDir, 'envelope.json'),
+      join(linkStageDir, 'update.tar.gz'),
+      [keepEnv, keepArc],
+    ],
+  ] as const) {
+    const rejected = Bun.spawn(
+      [
+        createRequire(import.meta.url)('electron'),
+        join(import.meta.dir, 'fixtures/update-worker.mjs'),
+        '--apply',
+        build.sha256,
+        input,
+      ],
+      {
+        env: {
+          HOME: base,
+          VELA_DIR: join(base, 'data'),
+          ELECTRON_RUN_AS_NODE: '1',
+          VELA_UPDATE_STAGED_ENVELOPE: envPath,
+          VELA_UPDATE_STAGED_ARCHIVE: arcPath,
+        },
+        serialization: 'json',
+        ipc: () => {},
+        stderr: 'pipe',
+        timeout: 10000,
+      },
+    )
+    const [rejCode, rejErr] = await Promise.all([
+      rejected.exited,
+      new Response(rejected.stderr).text(),
+    ])
+    expect(rejCode).not.toBe(0)
+    expect(rejErr).toContain('Invalid staged Desktop update paths')
+    for (const file of preserved) expect(existsSync(file)).toBe(true)
+  }
+
+  // copyStagedArtifact rejects symlinks and size mismatches; download routes through custom fetcher.
+  const scratchDir = scratch()
+  const linkPath = join(scratchDir, 'link.tgz')
+  const realFile = join(scratchDir, 'real.tgz')
+  writeFileSync(realFile, 'abc')
+  symlinkSync(realFile, linkPath)
+  const signal = new AbortController().signal
+  await expect(
+    copyStagedArtifact(
+      { ...target, size: 3 },
+      linkPath,
+      join(scratchDir, 'out-link.tgz'),
+      signal,
+    ),
+  ).rejects.toThrow()
+  await expect(
+    copyStagedArtifact(
+      { ...target, size: 2 },
+      realFile,
+      join(scratchDir, 'out-big.tgz'),
+      signal,
+    ),
+  ).rejects.toThrow('signed size')
+  await expect(
+    copyStagedArtifact(
+      { ...target, size: 4 },
+      realFile,
+      join(scratchDir, 'out-small.tgz'),
+      signal,
+    ),
+  ).rejects.toThrow('Incomplete download')
+  const fetched: string[] = []
+  await download(
+    { ...target, url: 'https://example.invalid/update.tgz', size: 3 },
+    join(scratchDir, 'fetched.tgz'),
+    signal,
+    async (url) => {
+      fetched.push(url)
+      return new Response('abc')
+    },
+  )
+  expect(fetched).toEqual(['https://example.invalid/update.tgz'])
+  expect(readFileSync(join(scratchDir, 'fetched.tgz'), 'utf8')).toBe('abc')
+}, 15000)
+
+test('update controller routes feed checks and archive downloads through net.fetch and cleans up staged files (#941)', async () => {
+  const fixturePath = join(import.meta.dir, 'fixtures/update-controller.ts')
+  const result = await Bun.$`${process.execPath} ${fixturePath}`
+    .env({ PATH: process.env.PATH })
+    .json()
+  expect(result.ok).toBe(true)
+})
 
 test('same-Core update waits for idle and GUI exit, supports rollback and preserves a separate CLI', async () => {
   const { base, exe, build, deps, signal } = await fixture()
