@@ -1354,6 +1354,7 @@ for (const scenario of [
   'lark-thread-menu',
   'error-card-copy-dismiss',
   'approval-age-cancel-refresh',
+  'native-permission-and-pause',
   'quick-waiting-and-unpin-error',
   'escape-and-ime-guardrails',
 ] as const) {

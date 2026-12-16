@@ -12,9 +12,9 @@ export function LiveStreamTurn({
   group?: boolean
 }) {
   if (!stream) return null
-  const { thinking, thinkingActive, text, tools, runId } = stream
+  const { thinking, thinkingActive, text, tools, runId, suspended } = stream
   if (!thinking.trim() && !thinkingActive && !text.trim() && !tools.length)
-    return (
+    return suspended ? null : (
       <span className={styles.liveTag} role="status">
         Waiting for response…
       </span>
@@ -23,6 +23,7 @@ export function LiveStreamTurn({
     ...(stream.pendingCommits?.flatMap((c) => c.blocks ?? []) ?? []),
     ...(stream.blocks ?? []),
   ]
+  const activeThinking = !suspended && thinkingActive
   return (
     <article
       className={styles.assistant}
@@ -32,17 +33,20 @@ export function LiveStreamTurn({
     >
       <div className={styles.turnHeader} aria-hidden="true" data-turn-header>
         <span className={styles.sender}>Vela</span>
-        {group ? <span className={styles.liveTag}>Live</span> : null}
+        {group && !suspended ? (
+          <span className={styles.liveTag}>Live</span>
+        ) : null}
       </div>
-      {thinkingActive && !thinking.trim() ? (
+      {activeThinking && !thinking.trim() ? (
         <span className={styles.liveTag} role="status">
           Thinking…
         </span>
       ) : null}
       <AssistantBody
         message={{ sessionId, text, thinking, tools, blocks }}
-        active={thinkingActive}
-        live
+        active={activeThinking}
+        live={!suspended}
+        suppressRollup={Boolean(suspended)}
       />
     </article>
   )

@@ -438,7 +438,9 @@ export function Home({
                                     snapshot.settings?.homeDir,
                                   ),
                               session.pendingApproval?.kind === 'tool_approval'
-                                ? `Approval for ${session.pendingApproval.toolName}`
+                                ? session.pendingApproval.replyMode === 'choice'
+                                  ? 'Tool approval'
+                                  : `Approval for ${session.pendingApproval.toolName}`
                                 : session.pendingApproval?.kind === 'question'
                                   ? 'Question for you'
                                   : 'Needs you',

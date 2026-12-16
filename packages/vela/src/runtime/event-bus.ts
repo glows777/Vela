@@ -124,6 +124,7 @@ export function appendDurableEvent(
  */
 const MAX_DELTA_BUFFER_EVENTS = 2000
 const MAX_DELTA_BUFFER_CHARS = 512 * 1024
+const MAX_DELTA_BUFFER_SESSIONS = 64
 
 function deltaSize(frame: StreamDeltaEvent): number {
   if ('delta' in frame) return frame.delta.length
@@ -142,29 +143,71 @@ export class RuntimeEventBus {
 
   constructor(private readonly db: VelaDatabase) {}
 
+  private pruneDeltaBuffers(): void {
+    if (this.activeDeltaBuffer.size < MAX_DELTA_BUFFER_SESSIONS) return
+    const nonRunning: string[] = []
+    if (this.db.open) {
+      for (const sid of this.activeDeltaBuffer.keys()) {
+        const row = this.db.get<{ state: string }>(
+          'SELECT state FROM sessions WHERE id = ?',
+          sid,
+        )
+        if (!row) this.activeDeltaBuffer.delete(sid)
+        else if (row.state !== 'running') nonRunning.push(sid)
+      }
+    }
+    for (const sid of nonRunning) {
+      if (this.activeDeltaBuffer.size < MAX_DELTA_BUFFER_SESSIONS) return
+      this.activeDeltaBuffer.delete(sid)
+    }
+    while (this.activeDeltaBuffer.size >= MAX_DELTA_BUFFER_SESSIONS) {
+      const oldest = this.activeDeltaBuffer.keys().next().value
+      if (oldest === undefined) break
+      this.activeDeltaBuffer.delete(oldest)
+    }
+  }
+
   append(input: EventInput): RuntimeEvent {
     const { payload, sessionId } = input
     return appendDurableEvent(this.db, input, () => {
-      if (payload.type === 'session_reset') {
+      if (
+        payload.type === 'session_reset' ||
+        (payload.type === 'branch_changed' && payload.navigation)
+      ) {
         this.clearDeltas(sessionId)
         return
       }
       const entry = this.activeDeltaBuffer.get(sessionId)
       if (!entry) return
-      // A user receipt can arrive while a steer is still part of the open assistant step.
-      // Tool completion settles one call. Its aggregate is durable, while the call and nearby
-      // text still belong to the live step until an assistant commit or turn boundary.
-      if (payload.type === 'tool_finished') {
+      const dropWhere = (predicate: (frame: StreamDeltaEvent) => boolean) => {
         entry.events = entry.events.filter((frame) => {
-          if (
-            frame.type !== 'tool_output_delta' ||
-            frame.runId !== payload.runId ||
-            frame.toolCallId !== payload.toolCallId
-          )
-            return true
+          if (!predicate(frame)) return true
           entry.chars -= deltaSize(frame)
           return false
         })
+      }
+      // A user receipt can arrive while a steer is still part of the open assistant step.
+      // Tool completion settles one call. Its aggregate is durable, while the call and nearby
+      // text still belong to the live step until an assistant commit or turn boundary.
+      if (payload.type === 'run_started') {
+        dropWhere((frame) => frame.runId !== payload.runId)
+      } else if (payload.type === 'tool_finished') {
+        dropWhere(
+          (frame) =>
+            frame.type === 'tool_output_delta' &&
+            frame.runId === payload.runId &&
+            frame.toolCallId === payload.toolCallId,
+        )
+      } else if (
+        payload.type === 'run_finished' &&
+        payload.status === 'waiting_human'
+      ) {
+        // Keep uncommitted reply and tool frames across an approval pause; drop only transient
+        // reasoning activity so reattaching while parked does not restore a thinking indicator.
+        dropWhere(
+          (frame) =>
+            frame.runId === payload.runId && frame.type === 'reasoning_state',
+        )
       } else if (
         payload.type === 'auto_retry_start' ||
         payload.type === 'run_finished' ||
@@ -172,11 +215,26 @@ export class RuntimeEventBus {
           (payload.message.role === 'assistant' ||
             payload.message.role === 'tool'))
       ) {
-        entry.events = entry.events.filter((frame) => {
-          if (frame.runId !== payload.runId) return true
-          entry.chars -= deltaSize(frame)
-          return false
-        })
+        dropWhere((frame) => frame.runId === payload.runId)
+      } else if (
+        payload.type === 'approval_resolved' &&
+        payload.runId &&
+        this.db.open
+      ) {
+        // Built-in wait_for_input resolutions can close a waiting_human run without run_finished.
+        const runId = payload.runId
+        const run = this.db.get<{ status: string }>(
+          'SELECT status FROM runs WHERE id = ?',
+          runId,
+        )
+        if (
+          run &&
+          run.status !== 'queued' &&
+          run.status !== 'running' &&
+          run.status !== 'waiting_human'
+        ) {
+          dropWhere((frame) => frame.runId === runId)
+        }
       }
       if (entry.events.length === 0) this.clearDeltas(sessionId)
     })
@@ -256,6 +314,7 @@ export class RuntimeEventBus {
     const event: StreamDeltaEvent = { ...delta, seq }
     let entry = this.activeDeltaBuffer.get(event.sessionId)
     if (!entry) {
+      this.pruneDeltaBuffers()
       entry = { events: [], chars: 0 }
       this.activeDeltaBuffer.set(event.sessionId, entry)
     }
@@ -295,9 +354,17 @@ export class RuntimeEventBus {
 
   /** Frames still in the active step buffer, ordered by their monotonic cursor. */
   bufferedDeltas(sessionId: string, afterSeq?: number): StreamDeltaEvent[] {
-    const events = this.activeDeltaBuffer.get(sessionId)?.events ?? []
-    if (afterSeq === undefined) return [...events]
-    return events.filter((event) => event.seq > afterSeq)
+    const entry = this.activeDeltaBuffer.get(sessionId)
+    if (!entry) return []
+    if (
+      this.db.open &&
+      !this.db.get('SELECT 1 FROM sessions WHERE id = ?', sessionId)
+    ) {
+      this.clearDeltas(sessionId)
+      return []
+    }
+    if (afterSeq === undefined) return [...entry.events]
+    return entry.events.filter((event) => event.seq > afterSeq)
   }
 
   /**

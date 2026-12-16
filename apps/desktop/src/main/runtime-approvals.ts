@@ -42,28 +42,32 @@ function parseQuestionOptions(
 
 /** Converts a runtime approval record into the serializable desktop DTO. */
 export function toPendingApproval(record: ApprovalRecord): PendingApproval {
-  const isQuestion =
+  const isWaitForInput =
     record.toolName === 'wait_for_input' && record.toolCallRowId == null
   const input =
     record.input && typeof record.input === 'object'
       ? (record.input as Record<string, unknown>)
       : undefined
   const native =
-    isQuestion && input?.native && typeof input.native === 'object'
+    isWaitForInput && input?.native && typeof input.native === 'object'
       ? (input.native as { kind?: unknown })
       : undefined
-  const replyMode: PendingApproval['replyMode'] =
-    native?.kind === 'permission'
-      ? 'choice'
-      : native?.kind === 'form'
-        ? 'answer'
-        : undefined
+  const isPermission = native?.kind === 'permission'
+  const replyMode: PendingApproval['replyMode'] = isPermission
+    ? 'choice'
+    : native?.kind === 'form'
+      ? 'answer'
+      : undefined
   const visibleInput = replyMode ? { ...input } : input
   // The provider request and accumulated answers stay in Runtime.
   if (replyMode && visibleInput) delete visibleInput.native
-  const question = isQuestion ? readNonEmptyString(input?.question) : undefined
-  const reason = isQuestion ? readNonEmptyString(input?.reason) : undefined
-  const options = isQuestion ? parseQuestionOptions(input?.options) : undefined
+  const question = isWaitForInput
+    ? readNonEmptyString(input?.question)
+    : undefined
+  const reason = isWaitForInput ? readNonEmptyString(input?.reason) : undefined
+  const options = isWaitForInput
+    ? parseQuestionOptions(input?.options)
+    : undefined
 
   return {
     id: record.id,
@@ -71,7 +75,7 @@ export function toPendingApproval(record: ApprovalRecord): PendingApproval {
     runId: record.runId,
     ...(record.toolCallId ? { toolCallId: record.toolCallId } : {}),
     toolName: record.toolName,
-    kind: isQuestion ? 'question' : 'tool_approval',
+    kind: isWaitForInput && !isPermission ? 'question' : 'tool_approval',
     summary: record.summary,
     ...(question ? { question } : {}),
     ...(reason ? { reason } : {}),

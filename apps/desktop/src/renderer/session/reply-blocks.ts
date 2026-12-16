@@ -199,8 +199,46 @@ function settleRunningTools(
   return nextList ? { ...messages, [sessionId]: nextList } : messages
 }
 
+type StreamEntryLike = {
+  runId: string
+  text: string
+  thinking: string
+  thinkingActive: boolean
+  tools: readonly (MessageToolCall & { startedAt?: number })[]
+  pendingCommits?: readonly unknown[]
+  suspended?: boolean
+}
+
+function hasStreamContent(stream: StreamEntryLike): boolean {
+  return Boolean(
+    stream.text.trim() ||
+      stream.thinking.trim() ||
+      stream.tools.length ||
+      stream.pendingCommits?.length,
+  )
+}
+
+export function resumeStream<T extends { suspended?: boolean }>(stream: T): T {
+  if (!stream.suspended) return stream
+  const { suspended: _cleared, ...resumed } = stream
+  return resumed as T
+}
+
+export function setOrDropEmptySuspended<T extends StreamEntryLike>(
+  streams: Record<string, T>,
+  sessionId: string,
+  next: T,
+): Record<string, T> {
+  if (!next.suspended || hasStreamContent(next)) {
+    return { ...streams, [sessionId]: next }
+  }
+  const copy = { ...streams }
+  delete copy[sessionId]
+  return copy
+}
+
 /** Ends a stream's active entry, records terminal run tombstones, and settles stale running tools. */
-export function finishStreamRun<T extends { runId: string }>(params: {
+export function finishStreamRun<T extends StreamEntryLike>(params: {
   streams: Record<string, T>
   messages: Record<string, Message[]>
   finishedRuns: Record<string, string[]>
@@ -214,8 +252,8 @@ export function finishStreamRun<T extends { runId: string }>(params: {
 } {
   const { streams, messages, finishedRuns, sessionId, runId, suspended } =
     params
-  // Suspending for human approval/input ends the active turn stream, but the same `runId`
-  // resumes after the decision and must not be tombstoned before tool execution completes.
+  // Suspending for human approval/input pauses the same `runId` until the decision resumes it;
+  // do not tombstone it before terminal completion or cancellation.
   const nextFinished =
     suspended || !runId
       ? finishedRuns
@@ -233,6 +271,23 @@ export function finishStreamRun<T extends { runId: string }>(params: {
     : settleRunningTools(messages, sessionId, runId, !otherRun)
   if (!cur || otherRun) {
     return { streams, messages: nextMessages, finishedRuns: nextFinished }
+  }
+  if (suspended && hasStreamContent(cur)) {
+    const tools = cur.tools.some((tool) => tool.status === 'running')
+      ? cur.tools.map((tool) => {
+          if (tool.status !== 'running') return tool
+          const { startedAt: _started, ...rest } = tool
+          return { ...rest, status: 'pending' as const }
+        })
+      : cur.tools
+    return {
+      streams: {
+        ...streams,
+        [sessionId]: { ...cur, thinkingActive: false, suspended: true, tools },
+      },
+      messages: nextMessages,
+      finishedRuns: nextFinished,
+    }
   }
   const nextStreams = { ...streams }
   delete nextStreams[sessionId]

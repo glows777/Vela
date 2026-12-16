@@ -10,6 +10,8 @@ import {
   isCommitCovered,
   legacySuffix,
   patchCommittedTool,
+  resumeStream,
+  setOrDropEmptySuspended,
   updateBlocks,
 } from './reply-blocks.ts'
 
@@ -31,6 +33,8 @@ export type LiveStreamState = {
   text: string
   thinking: string
   thinkingActive: boolean
+  /** True while the run is parked on `waiting_human` with uncommitted content kept visible. */
+  suspended?: boolean
   blocks?: ReplyBlock[]
   tools: LiveToolState[]
   textStepCommitted?: boolean
@@ -148,13 +152,10 @@ export function commitLiveStep(
   if (cur?.channel !== 'local' || message.role !== 'assistant') return undefined
   if (runId && cur.runId && runId !== cur.runId) return undefined
   if (cur.retiredCommits?.includes(message.id)) return undefined
-  return {
-    ...streams,
-    [message.sessionId]: {
-      ...clearCommittedStep(cur, message.tools),
-      retiredCommits: [...(cur.retiredCommits ?? []), message.id].slice(-20),
-    },
-  }
+  return setOrDropEmptySuspended(streams, message.sessionId, {
+    ...clearCommittedStep(cur, message.tools),
+    retiredCommits: [...(cur.retiredCommits ?? []), message.id].slice(-20),
+  })
 }
 
 /**
@@ -193,7 +194,13 @@ export function applyStreamEvent(params: {
     }
     const existing = streams[sessionId]
     if (!event.reset && existing && existing.runId === event.runId) {
-      return { streams, messages, finishedRuns }
+      return existing.suspended
+        ? {
+            streams: { ...streams, [sessionId]: resumeStream(existing) },
+            messages,
+            finishedRuns,
+          }
+        : { streams, messages, finishedRuns }
     }
     return {
       streams: {
@@ -252,6 +259,7 @@ export function applyStreamEvent(params: {
       // Activity alone cannot reopen a suspended turn. Resume and replay start the stream first.
       if (
         !cur ||
+        cur.suspended ||
         isCommitCovered(active, event.seq) ||
         active.thinkingActive === event.active
       ) {
@@ -279,7 +287,7 @@ export function applyStreamEvent(params: {
         streams: {
           ...streams,
           [sessionId]: {
-            ...active,
+            ...resumeStream(active),
             blocks: updateBlocks(active.blocks, event, params.driver),
             thinking: nextThinking,
             thinkingActive: true,
@@ -308,7 +316,7 @@ export function applyStreamEvent(params: {
         streams: {
           ...streams,
           [sessionId]: {
-            ...active,
+            ...resumeStream(active),
             thinkingActive: false,
             blocks: updateBlocks(active.blocks, event, params.driver),
             text: nextText,
@@ -370,7 +378,7 @@ export function applyStreamEvent(params: {
         streams: {
           ...streams,
           [sessionId]: {
-            ...active,
+            ...resumeStream(active),
             thinkingActive: false,
             blocks:
               idx >= 0 ? active.blocks : updateBlocks(active.blocks, event),
@@ -393,7 +401,15 @@ export function applyStreamEvent(params: {
       const liveIdx = active.tools.findLastIndex(matchTool)
       if (liveIdx >= 0) {
         const nextTools = active.tools.map((t, i) =>
-          i === liveIdx ? { ...t, output: nextOutput(t.output) } : t,
+          i === liveIdx
+            ? {
+                ...t,
+                ...(!active.suspended && t.status === 'pending'
+                  ? { status: 'running' as const, startedAt: nowMs }
+                  : {}),
+                output: nextOutput(t.output),
+              }
+            : t,
         )
         return {
           streams: {
@@ -479,15 +495,12 @@ export function applyStreamEvent(params: {
             : Math.max(cur.deltaSeqCommitted ?? -1, event.deltaSeq)
         if (channel === 'local') {
           return {
-            streams: {
-              ...streams,
-              [sessionId]: {
-                ...(cur.retiredCommits?.includes(event.messageId)
-                  ? cur
-                  : clearCommittedStep(cur)),
-                deltaSeqCommitted,
-              },
-            },
+            streams: setOrDropEmptySuspended(streams, sessionId, {
+              ...(cur.retiredCommits?.includes(event.messageId)
+                ? cur
+                : clearCommittedStep(cur)),
+              deltaSeqCommitted,
+            }),
             messages,
             finishedRuns,
           }
@@ -527,7 +540,7 @@ export function applyStreamEvent(params: {
           next = retirePendingCommit(next, commit)
         }
         return {
-          streams: { ...streams, [sessionId]: next },
+          streams: setOrDropEmptySuspended(streams, sessionId, next),
           messages,
           finishedRuns,
         }
@@ -702,7 +715,9 @@ export function retireCommittedLarkSpans(
       thinkingStepStart: thinking.length,
     }
   }
-  return state === cur ? streams : { ...streams, [sessionId]: state }
+  return state === cur
+    ? streams
+    : setOrDropEmptySuspended(streams, sessionId, state)
 }
 
 /** The assistant text committed since the last person's message, oldest first. */
@@ -756,21 +771,18 @@ export function stripCommittedStreamTurn(
   }
 
   if (remainingText === cur.text) return streams
-  return {
-    ...streams,
-    [sessionId]: {
-      ...cur,
-      blocks: legacySuffix(
-        cur.blocks,
-        remainingText,
-        remainingText || cur.thinkingActive ? cur.thinking : '',
-      ),
-      pendingCommits: undefined,
-      text: remainingText,
-      textStepCommitted: false,
-      ...(remainingText === '' && !cur.thinkingActive
-        ? { thinking: '', thinkingStepCommitted: false }
-        : {}),
-    },
-  }
+  return setOrDropEmptySuspended(streams, sessionId, {
+    ...cur,
+    blocks: legacySuffix(
+      cur.blocks,
+      remainingText,
+      remainingText || cur.thinkingActive ? cur.thinking : '',
+    ),
+    pendingCommits: undefined,
+    text: remainingText,
+    textStepCommitted: false,
+    ...(remainingText === '' && !cur.thinkingActive
+      ? { thinking: '', thinkingStepCommitted: false }
+      : {}),
+  })
 }

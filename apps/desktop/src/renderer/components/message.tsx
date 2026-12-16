@@ -715,6 +715,6 @@ export const AssistantBody = memo(function AssistantBody({
 
   return renderBlocks(blocks, {
     isLiveTurn: live || active,
-    lastBlockIsTyping: !message.id,
+    lastBlockIsTyping: live && !message.id,
   })
 })

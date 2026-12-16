@@ -72,6 +72,7 @@ export type SessionStreamDispatcher = {
     fetchToolFinishes?: () => Promise<
       ReadonlyMap<string, ToolFinish> | undefined
     >,
+    options?: { suspended?: boolean },
   ) => Promise<void>
   /** Applies a reset on the durable tail, or discards state after an immediate deletion. */
   invalidateSession: (sessionId: string, reason?: 'deleted') => void
@@ -485,6 +486,7 @@ export function createSessionStreamDispatcher(deps: {
       fetchBuffered,
       publishTo,
       fetchToolFinishes,
+      options,
     ) => {
       if (!canRun()) return Promise.resolve()
       const capture: HydrationCapture = {
@@ -603,52 +605,73 @@ export function createSessionStreamDispatcher(deps: {
           lastSeenSeq.set(sessionId, maxHydratedSeq)
         }
         const targetPublish = publishTo?.target ?? deps.publish
-        if (runId) {
-          targetPublish({
-            type: 'stream',
-            channel,
-            value: { type: 'run_started', sessionId, runId, reset: true },
-          })
-        }
-        const replayedToolFinishes: ToolFinish[] = []
-        for (const item of [...replay, ...liveTail]) {
-          const mapped = mapStreamDeltaEvent(item, channel)
-          if (mapped) targetPublish(mapped)
-          if (fetchToolFinishes && item.type === 'toolcall_end') {
-            // Live Codex call frames have a durable start queued on the tail. A snapshot-only
-            // call needs a start here so its progress or durable result can update the same row.
-            if (!capture.liveToolCalls.has(item.seq)) {
+        const suspended = options?.suspended === true
+        const hasVisible = (items: readonly StreamDeltaEvent[]) =>
+          items.some((item) => item.type !== 'reasoning_state')
+        const hasLiveActivity = hasVisible(liveTail)
+        if (!suspended || hasLiveActivity || hasVisible(replay)) {
+          if (runId) {
+            targetPublish({
+              type: 'stream',
+              channel,
+              value: { type: 'run_started', sessionId, runId, reset: true },
+            })
+          }
+          const replayedToolFinishes: ToolFinish[] = []
+          for (const item of [...replay, ...liveTail]) {
+            const mapped = mapStreamDeltaEvent(item, channel)
+            if (mapped) targetPublish(mapped)
+            if (fetchToolFinishes && item.type === 'toolcall_end') {
+              // Live Codex call frames have a durable start queued on the tail. A snapshot-only
+              // call needs a start here so its progress or durable result can update the same row.
+              if (!capture.liveToolCalls.has(item.seq)) {
+                targetPublish({
+                  type: 'stream',
+                  channel,
+                  value: {
+                    type: 'tool_started',
+                    sessionId,
+                    runId,
+                    ...item.toolCall,
+                    input: clipToolInput(item.toolCall.input),
+                  },
+                })
+              }
+              const finished = toolFinishes?.get(item.toolCall.toolCallId)
+              if (
+                finished &&
+                finished.seq < (capture.durableFrom ?? Infinity)
+              ) {
+                replayedToolFinishes.push(finished)
+              }
+            }
+          }
+          for (const finished of replayedToolFinishes) {
+            const value = mapStreamRuntimeEvent(finished)
+            if (value) targetPublish({ type: 'stream', channel, value })
+          }
+          // Only here is the replay over: the deltas captured while fetching are the tail of the same
+          // text the buffer held, so marking the boundary before them made the renderer treat the
+          // tail as fresh and stop recognising the replayed answer (#626).
+          if (runId) {
+            targetPublish({
+              type: 'stream',
+              channel,
+              value: { type: 'replay_end', sessionId, runId },
+            })
+            if (suspended && !hasLiveActivity) {
               targetPublish({
                 type: 'stream',
                 channel,
                 value: {
-                  type: 'tool_started',
+                  type: 'run_finished',
                   sessionId,
                   runId,
-                  ...item.toolCall,
-                  input: clipToolInput(item.toolCall.input),
+                  suspended: true,
                 },
               })
             }
-            const finished = toolFinishes?.get(item.toolCall.toolCallId)
-            if (finished && finished.seq < (capture.durableFrom ?? Infinity)) {
-              replayedToolFinishes.push(finished)
-            }
           }
-        }
-        for (const finished of replayedToolFinishes) {
-          const value = mapStreamRuntimeEvent(finished)
-          if (value) targetPublish({ type: 'stream', channel, value })
-        }
-        // Only here is the replay over: the deltas captured while fetching are the tail of the same
-        // text the buffer held, so marking the boundary before them made the renderer treat the
-        // tail as fresh and stop recognising the replayed answer (#626).
-        if (runId) {
-          targetPublish({
-            type: 'stream',
-            channel,
-            value: { type: 'replay_end', sessionId, runId },
-          })
         }
         if (publishTo?.others && captured.length > 0) {
           for (const item of captured) {
