@@ -54,6 +54,7 @@ export async function startDesktopTrayHost(options: {
   let pendingRt: VelaRuntime | undefined
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   const pendingWaiters: Array<() => void> = []
+  let activeWaiters: Array<() => void> = []
 
   const isInactive = () =>
     disposed || options.isDisposed() || options.isDisconnected()
@@ -74,6 +75,7 @@ export async function startDesktopTrayHost(options: {
     dirty = false
     pendingRt = undefined
     inFlight = undefined
+    flushWaiters(activeWaiters.splice(0))
     flushWaiters(pendingWaiters.splice(0))
   }
 
@@ -106,6 +108,7 @@ export async function startDesktopTrayHost(options: {
       return Promise.resolve()
     }
     const batchWaiters = pendingWaiters.splice(0)
+    activeWaiters = batchWaiters
     const targetRt = pendingRt
     pendingRt = undefined
     dirty = false
@@ -127,8 +130,11 @@ export async function startDesktopTrayHost(options: {
         }
       }
     })().finally(() => {
-      if (inFlight === work) inFlight = undefined
-      flushWaiters(batchWaiters)
+      if (inFlight === work) {
+        inFlight = undefined
+        activeWaiters = []
+      }
+      flushWaiters(batchWaiters.splice(0))
       if (seq === refreshSeq) {
         if (dirty && controller && !isInactive()) {
           if (debounceMs > 0) scheduleDebounce()

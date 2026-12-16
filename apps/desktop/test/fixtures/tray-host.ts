@@ -133,6 +133,8 @@ let disconnected = false
 let disposed = false
 let larkSavedCount = 0
 const liveSeq = 42
+const publishedErrors: string[] = []
+console.error = () => {}
 
 delete process.env.VELA_DESKTOP_DISABLE_TRAY
 const host = await startDesktopTrayHost({
@@ -147,7 +149,9 @@ const host = await startDesktopTrayHost({
   isDisconnected: () => disconnected,
   isWindowVisible: () => false,
   withPreferences: (s) => s as never,
-  publish: () => {},
+  publish: (event) => {
+    if (event.type === 'error') publishedErrors.push(event.value.code)
+  },
   revealAndPublish: () => {},
   revealAndNavigate: () => {},
 })
@@ -196,13 +200,14 @@ await pendingBeforeDisconnect
 const timersAfterDisconnect = activeTimers.size
 const afterDisconnectUpdate = updates.at(-1)
 
-// Start a refresh on rt2, hold it, verify disconnect + reconnect with hung fetch doesn't block rt2.
+// Start a refresh on rt1, hold it, verify disconnect resolves hungPromise immediately and lets rt2 refresh.
 disconnected = false
 const hungPromise = host.refresh(rt1)
 await wait(45)
 const hungFetchIndex = fetchCalls.length - 1
 disconnected = true
 host.markDisconnected()
+await hungPromise
 disconnected = false
 currentRt = rt2
 const rt2Promise = host.refresh(rt2)
@@ -211,19 +216,34 @@ const rt2Fetch = fetchCalls.at(-1)!
 const rt2UsedNewRuntime = rt2Fetch.rt === rt2
 // Resolving the old hung fetch must NOT overwrite the tray.
 fetchCalls[hungFetchIndex]!.deferred.resolve(snap(99))
-await hungPromise
 rt2Fetch.deferred.resolve(snap(5))
 await rt2Promise
 const afterRt2Resolve = updates.at(-1)
 
-// dispose cancels pending timer and resolves waiter with 0 dangling timers.
-const pendingBeforeDispose = host.refresh()
+// A rejected fetch surfaces tray_refresh_failed and clears inFlight so the next refresh succeeds.
+const failingPromise = host.refresh(rt2)
+await wait(45)
+fetchCalls.at(-1)!.deferred.reject(new Error('boom'))
+await failingPromise
+const recoveredPromise = host.refresh(rt2)
+await wait(45)
+fetchCalls.at(-1)!.deferred.resolve(snap(6))
+await recoveredPromise
+const afterRecoveryResolve = updates.at(-1)
+
+// dispose resolves an in-flight hung fetch waiter immediately and leaves 0 dangling timers.
+const hungDisposePromise = host.refresh(rt2)
+await wait(45)
+const hungDisposeFetchIndex = fetchCalls.length - 1
+const pendingBeforeDispose = host.refresh(rt2)
 disposed = true
 host.dispose()
-await pendingBeforeDispose
+await Promise.all([hungDisposePromise, pendingBeforeDispose])
+fetchCalls[hungDisposeFetchIndex]!.deferred.resolve(snap(77))
 await wait(45)
 const timersAfterDispose = activeTimers.size
 const finalFetchCount = fetchCalls.length
+const afterDisposeUpdate = updates.at(-1)
 
 console.log(
   JSON.stringify({
@@ -243,6 +263,9 @@ console.log(
     afterDisconnectUpdate,
     rt2UsedNewRuntime,
     afterRt2Resolve,
+    publishedErrors,
+    afterRecoveryResolve,
+    afterDisposeUpdate,
     timersAfterDispose,
     finalFetchCount,
     disposedTrays,

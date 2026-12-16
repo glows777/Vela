@@ -6,7 +6,6 @@ type StreamChannel = 'local' | 'lark'
 
 interface CachedOwnership {
   channel: StreamChannel | undefined
-  larkAuthorized?: boolean
   expiresAt: number
 }
 
@@ -180,32 +179,9 @@ export function createSessionOwnershipCache(options?: {
     }
 
     const isLarkAuthorized = async (sessionId: string): Promise<boolean> => {
-      const cached = readEntry(sessionId, now())
-      if (cached) {
-        if (cached.channel !== 'lark') return false
-        if (cached.larkAuthorized !== undefined) return cached.larkAuthorized
-      }
-      const epoch = generation
       const channel = await resolveChannel(sessionId).catch(() => undefined)
       if (channel !== 'lark') return false
-      const channelEntry = entries.get(sessionId)
-      let enabled: boolean
-      try {
-        enabled = await readLarkEnabled(rt)
-      } catch {
-        return false
-      }
-      if (
-        epoch === generation &&
-        activeRt === rt &&
-        channelEntry &&
-        entries.get(sessionId) === channelEntry &&
-        channelEntry.channel === 'lark' &&
-        channelEntry.expiresAt > now()
-      ) {
-        channelEntry.larkAuthorized = enabled
-      }
-      return enabled
+      return readLarkEnabled(rt).catch(() => false)
     }
 
     return { resolveChannel, isLarkAuthorized }

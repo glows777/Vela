@@ -149,8 +149,11 @@ describe('tray-host non-blocking startup and debounce/single-flight (#943)', () 
       },
       rt2UsedNewRuntime: true,
       afterRt2Resolve: { status: 'running', runningCount: 5 },
+      publishedErrors: ['tray_refresh_failed'],
+      afterRecoveryResolve: { status: 'running', runningCount: 6 },
+      afterDisposeUpdate: { status: 'running', runningCount: 6 },
       timersAfterDispose: 0,
-      finalFetchCount: 6,
+      finalFetchCount: 9,
       disposedTrays: 1,
       unrefUsed: true,
     })
@@ -854,6 +857,48 @@ describe('stream ownership cache (#943)', () => {
     gate.resolve(makeSession('s-race'))
     await staleRead
     expect(await raceResolvers.resolveChannel('s-race')).toBeUndefined()
+  })
+
+  test('does not extend Lark authorization TTL past larkEnabledCache expiry on a newer session', async () => {
+    let clock = 0
+    let larkEnabled = true
+    const cache = createSessionOwnershipCache({
+      ttlMs: 750,
+      maxEntries: 16,
+      now: () => clock,
+    })
+    const getSettings = mock(async () => ({ lark: { enabled: larkEnabled } }))
+    const rt = {
+      sessions: {
+        get: async (id: string) => makeSession(id, { projectId: 'proj-lark' }),
+      },
+      bindings: {
+        list: async () => [
+          makeLarkBinding('lark-1'),
+          makeLarkBinding('lark-2'),
+        ],
+      },
+      projects: { list: async () => [makeProject('proj-lark')] },
+      settings: { get: getSettings },
+      channels: { list: async () => [] },
+    } as unknown as VelaRuntime
+    const resolvers = cache.forRuntime(rt, () => [])
+
+    // t=0: lark-1 populates larkEnabledCache (expires at 750).
+    expect(await resolvers.isLarkAuthorized('lark-1')).toBe(true)
+    expect(getSettings).toHaveBeenCalledTimes(1)
+
+    // t=700: external CLI disables Lark without clear(); lark-2 caches channel until 1450.
+    clock = 700
+    larkEnabled = false
+    expect(await resolvers.resolveChannel('lark-2')).toBe('lark')
+    expect(await resolvers.isLarkAuthorized('lark-2')).toBe(true)
+    expect(getSettings).toHaveBeenCalledTimes(1)
+
+    // t=751: larkEnabledCache has expired; lark-2 must re-check and fail closed.
+    clock = 751
+    expect(await resolvers.isLarkAuthorized('lark-2')).toBe(false)
+    expect(getSettings).toHaveBeenCalledTimes(2)
   })
 })
 
