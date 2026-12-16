@@ -11,7 +11,7 @@ import { fileName, providerOf } from '../format.ts'
 import { errorMessage, saveModel } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Select } from '../ui/select.tsx'
-import styles from './model-form.module.css'
+import { styles } from './model-form-styles.ts'
 
 /** The select value for a provider config.json doesn't define yet. */
 const CUSTOM = ''

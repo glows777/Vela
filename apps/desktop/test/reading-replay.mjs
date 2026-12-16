@@ -15,12 +15,28 @@ const build = (source, ...args) =>
   execFileSync('bun', ['build', source, ...args, '--outdir', dir])
 let app
 try {
-  build(
-    'test/reading-replay.tsx',
-    '--target=browser',
-    '--format=iife',
-    '--define',
-    'process.env.NODE_ENV="production"',
+  execFileSync(
+    'bunx',
+    [
+      '--no-install',
+      'vite',
+      'build',
+      '--config',
+      'vite.test-renderer.config.mjs',
+      '--outDir',
+      dir,
+      '--mode',
+      'production',
+      '--logLevel',
+      'error',
+    ],
+    {
+      env: {
+        ...process.env,
+        VELA_TEST_ENTRY: 'test/reading-replay.tsx',
+        VELA_TEST_NAME: 'reading-replay',
+      },
+    },
   )
   build(
     'src/main/runtime-stream-dispatcher.ts',

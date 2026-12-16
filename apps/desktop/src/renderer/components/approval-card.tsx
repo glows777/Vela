@@ -5,7 +5,7 @@ import type {
 } from '../../shared/bridge.ts'
 import { formatApprovalAge, formatFullTime } from '../format.ts'
 import { Button } from '../ui/button.tsx'
-import styles from './approval-card.module.css'
+import { styles } from './approval-card-styles.ts'
 import { approvalDrafts } from './approval-drafts.ts'
 
 function formatPayloadPreview(input?: Record<string, unknown>): string | null {

@@ -4,7 +4,7 @@ import { errorMessage, pinWorkspace } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { vela } from '../vela.ts'
-import styles from './add-workspace.module.css'
+import { styles } from './add-workspace-styles.ts'
 
 /** Compact 520px warm modal for pinning a local Workspace folder under Sessions. */
 export function AddWorkspaceDialog({

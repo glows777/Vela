@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import styles from './session-view.module.css'
+import { styles } from './session-view-styles.ts'
 
 const HIGHLIGHT_ALL = 'vela-find'
 const HIGHLIGHT_CURRENT = 'vela-find-current'

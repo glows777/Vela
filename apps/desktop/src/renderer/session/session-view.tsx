@@ -51,8 +51,8 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
-import checkoutStyles from './checkout-controls.module.css'
 import { CheckoutBadge } from './checkout-controls.tsx'
+import { styles as checkoutStyles } from './checkout-controls-styles.ts'
 import { InspectorNavigation } from './inspector-navigation.ts'
 import { currentStage, shouldShowSessionStatusChip } from './progress.ts'
 import {
@@ -65,7 +65,7 @@ import { useSessionBranchActions } from './session-branch-actions.tsx'
 import { SessionErrorCard } from './session-error-card.tsx'
 import { SessionFindBar } from './session-find.tsx'
 import { SessionTopbar, type ThreadChrome } from './session-topbar.tsx'
-import styles from './session-view.module.css'
+import { styles } from './session-view-styles.ts'
 import type { SessionBranches } from './use-session-branches.ts'
 
 const dismissedFailures = new Map<string, string>()

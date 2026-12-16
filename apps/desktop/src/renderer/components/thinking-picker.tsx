@@ -4,7 +4,7 @@ import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import type { EngineChoice } from '../../shared/engine.ts'
 import { errorMessage } from '../errors.ts'
 import { vela } from '../vela.ts'
-import styles from './engine-picker.module.css'
+import { styles } from './engine-picker-styles.ts'
 import { levelName, levelsFor, ThinkingSlider } from './thinking-slider.tsx'
 
 const stepWidth = 36

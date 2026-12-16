@@ -4,7 +4,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { hasSessionDraft } from '../session/branch-drafts.ts'
 import { velaMotion } from '../ui/motion.ts'
-import styles from './sidebar.module.css'
+import { styles } from './sidebar-styles.ts'
 
 const disclosureTransition = {
   duration: velaMotion.duration.quick,

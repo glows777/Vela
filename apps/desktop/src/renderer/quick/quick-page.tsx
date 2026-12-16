@@ -20,7 +20,7 @@ import {
   workspaceDisplayName,
 } from '../frame/workspace-groups.ts'
 import type { Panel } from '../panel.ts'
-import styles from '../project/project-page.module.css'
+import { styles } from '../project/project-page-styles.ts'
 import { SessionInspector } from '../session/session-inspector.tsx'
 import { SessionView } from '../session/session-view.tsx'
 import { useSessionBranches } from '../session/use-session-branches.ts'

@@ -1,10 +1,11 @@
 import { AlertCircle, Check, ChevronRight, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { cn } from '../ui/cn.ts'
 import { TranscriptImage } from './image-preview.tsx'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
-import styles from './tool-card.module.css'
+import { styles } from './tool-card-styles.ts'
 import {
   extractRawToolArg,
   normalizeToolDisplay,
@@ -244,9 +245,7 @@ export function ToolCard({
         <ChevronRight
           size={13}
           aria-hidden="true"
-          className={[styles.chevron, open ? styles.chevronOpen : '']
-            .filter(Boolean)
-            .join(' ')}
+          className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
       {open ? (
@@ -271,12 +270,10 @@ export function ToolCard({
           )}
           {!tool.resultBlocks && tool.output ? (
             <pre
-              className={[
+              className={cn(
                 styles.pre,
-                tool.isError || tool.status === 'error' ? styles.preError : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
+                (tool.isError || tool.status === 'error') && styles.preError,
+              )}
             >
               {tool.output}
             </pre>

@@ -15,7 +15,7 @@ import { General } from './general.tsx'
 import { Lark } from './lark.tsx'
 import { LogsData } from './logs-data.tsx'
 import { Models } from './models.tsx'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 
 export type SettingsSection =
   | 'general'

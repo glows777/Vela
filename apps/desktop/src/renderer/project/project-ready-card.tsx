@@ -2,7 +2,7 @@ import { AlertCircle, ArrowRight, Check, Code2, Terminal } from 'lucide-react'
 import type { ExternalAppTarget, Project } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
 import { Button } from '../ui/button.tsx'
-import styles from './project-page.module.css'
+import { styles } from './project-page-styles.ts'
 
 const STARTER_ASKS = [
   {

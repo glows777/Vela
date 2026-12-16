@@ -3,7 +3,7 @@ import type { TerminalAction, TerminalStatus } from '../../shared/terminal.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 
 export function Terminal() {
   const [status, setStatus] = useState<TerminalStatus>()

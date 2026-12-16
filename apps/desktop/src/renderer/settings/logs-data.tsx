@@ -9,7 +9,7 @@ import {
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 
 export function formatStorageBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B'

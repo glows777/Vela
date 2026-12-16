@@ -16,7 +16,7 @@ import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { MacCheckboxTile } from '../ui/mac-checkbox-tile.tsx'
 import { Select } from '../ui/select.tsx'
-import styles from './project-settings.module.css'
+import { styles } from './project-settings-styles.ts'
 
 function toggleList(list: readonly string[], item: string): string[] {
   return list.includes(item)
@@ -238,7 +238,7 @@ export function ProjectSettingsEnvironment({ project }: { project: Project }) {
               </span>
             </div>
             {project.channel === 'local' ? (
-              <div className={styles.selectBox}>
+              <div>
                 <Select
                   id="proj-settings-env"
                   label="Project environment"

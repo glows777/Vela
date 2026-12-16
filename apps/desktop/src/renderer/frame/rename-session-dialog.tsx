@@ -4,7 +4,7 @@ import { Input } from '../components/field.tsx'
 import { errorMessage, renameSession } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
-import styles from './workspace-settings.module.css'
+import { styles } from './workspace-settings-styles.ts'
 
 /** Compact warm modal for renaming a standalone Workspace session or Quick chat. */
 export function RenameSessionDialog({

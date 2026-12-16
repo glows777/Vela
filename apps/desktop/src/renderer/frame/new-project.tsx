@@ -13,7 +13,7 @@ import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs.tsx'
 import { vela } from '../vela.ts'
-import styles from './new-project.module.css'
+import { styles } from './new-project-styles.ts'
 
 export function NewProjectDialog({
   open,

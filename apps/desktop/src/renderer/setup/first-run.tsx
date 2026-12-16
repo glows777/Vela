@@ -7,7 +7,7 @@ import { ModelForm } from '../settings/model-form.tsx'
 import type { Snapshot } from '../store-state.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
-import styles from './first-run.module.css'
+import { styles } from './first-run-styles.ts'
 
 function reason(settings: SettingsState, hasAgent = false): string {
   if (settings.setup.reason === 'no-model' && hasAgent)

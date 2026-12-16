@@ -17,7 +17,7 @@ import { vela } from '../vela.ts'
 import { CheckoutBadge } from './checkout-controls.tsx'
 import type { InspectorNavigation } from './inspector-navigation.ts'
 import type { currentStage } from './progress.ts'
-import styles from './session-view.module.css'
+import { styles } from './session-view-styles.ts'
 
 /**
  * The one-row header a Thread wears in the Threads drawer and the focus dialog:

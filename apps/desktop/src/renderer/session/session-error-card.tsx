@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isKeyError } from '../format.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
-import styles from './session-view.module.css'
+import { styles } from './session-view-styles.ts'
 
 const SUMMARY_MAX_LINES = 3
 const SUMMARY_MAX_CHARS = 240

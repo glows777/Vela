@@ -5,7 +5,17 @@ import {
   CircleHelp,
   CircleSlash,
 } from 'lucide-react'
-import styles from './state-mark.module.css'
+import { cn } from '../ui/cn.ts'
+
+const styles = {
+  mark: 'flex-none',
+  running: 'text-ink',
+  unstarted: 'text-muted',
+  queued: 'text-muted',
+  waiting: 'text-accent',
+  done: 'text-teal',
+  stopped: 'text-muted',
+} as const
 
 const marks = {
   running: Circle,
@@ -29,9 +39,7 @@ export function StateMark({
   const Icon = marks[state]
   return (
     <Icon
-      className={[styles.mark, quiet ? '' : styles[state]]
-        .filter(Boolean)
-        .join(' ')}
+      className={cn(styles.mark, !quiet && styles[state])}
       size={size}
       aria-hidden="true"
     />

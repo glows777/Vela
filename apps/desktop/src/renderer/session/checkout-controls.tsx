@@ -11,7 +11,7 @@ import {
   type CheckoutQuestion,
   listenForCheckoutConfirmation,
 } from './checkout-confirmation.ts'
-import styles from './checkout-controls.module.css'
+import { styles } from './checkout-controls-styles.ts'
 import { InspectorNavigation } from './inspector-navigation.ts'
 
 function useCheckoutPreview(session: Session, refresh = false) {

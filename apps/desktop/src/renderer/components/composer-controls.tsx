@@ -8,8 +8,14 @@ import {
   workspaceDisplayName,
 } from '../frame/workspace-groups.ts'
 import { Select } from '../ui/select.tsx'
-import styles from './composer-controls.module.css'
 import { EnginePicker } from './engine-picker.tsx'
+
+const styles = {
+  cluster: 'flex flex-wrap items-center gap-0.5 min-w-0',
+  iconBtn:
+    'inline-flex items-center justify-center h-[25px] min-w-[26px] px-1.5 border-0 rounded-[6px] bg-transparent text-muted text-[length:var(--vela-text-sm)] font-medium cursor-default transition-[background-color,color] duration-micro ease-vela-out hover:not-disabled:bg-fill-quiet hover:not-disabled:text-ink active:not-disabled:bg-sidebar-selected aria-pressed:bg-fill-quiet aria-pressed:text-ink disabled:opacity-45',
+  picker: 'max-w-[190px]',
+} as const
 
 const QUICK_OPTION = '__quick__'
 const CHOOSE_FOLDER_OPTION = '__choose_folder__'
