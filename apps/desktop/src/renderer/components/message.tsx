@@ -1,6 +1,5 @@
-import { Check, Copy, RotateCw } from 'lucide-react'
+import { RotateCw } from 'lucide-react'
 import {
-  type ComponentPropsWithoutRef,
   memo,
   type ReactNode,
   type Ref,
@@ -9,20 +8,15 @@ import {
   useRef,
   useState,
 } from 'react'
-import Markdown, {
-  type AllowElement,
-  type Components,
-  type ExtraProps,
-} from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { formatClock, formatFullTime } from '../format.ts'
 import type { DisplayMessage } from '../session/native-replies.ts'
 import { committedTextStarts } from '../session/reply-blocks.ts'
+import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
-import { CodeBlock } from './code-block.tsx'
-import { MarkdownImage, TranscriptImage } from './image-preview.tsx'
+import { TranscriptImage } from './image-preview.tsx'
 import { styles } from './message-styles.ts'
+import { ReplyText } from './streaming-markdown.tsx'
 import { ThinkingBlock } from './thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from './thinking-state.ts'
 import { ToolCard } from './tool-card.tsx'
@@ -34,37 +28,68 @@ import {
 } from './tool-summary.ts'
 import { UserImages } from './user-images.tsx'
 
-function MessageLink({ children, href }: ComponentPropsWithoutRef<'a'>) {
-  const [failed, setFailed] = useState(false)
-  if (!href) return <>{children}</>
-  return (
-    <>
-      <a
-        href={href}
-        onClick={(event) => {
-          const target = event.target
-          if (
-            !(target instanceof Element) ||
-            !event.currentTarget.contains(target)
-          )
-            return
-          event.preventDefault()
-          if (target.closest('button')) return
-          setFailed(false)
-          void vela.openMessageLink(href).catch(() => setFailed(true))
-        }}
-      >
-        {children}
-      </a>
-      {failed ? <span role="status"> Could not open link.</span> : null}
-    </>
-  )
+type UserIdentity = Pick<
+  Message,
+  'id' | 'role' | 'clientMessageId' | 'clientMessageIds'
+>
+
+const MAX_ANIMATED_USERS = 128
+const animatedUserTokens = new Set<string>()
+
+/** Stable React key so optimistic user sends stay mounted when their persisted row replaces them. */
+export function messageRenderKey(message: UserIdentity): string {
+  if (message.role === 'user') {
+    const clientId = message.clientMessageIds?.[0] ?? message.clientMessageId
+    if (clientId) return `client:${clientId}`
+  }
+  return message.id
 }
 
-const httpLink = (href: string) => {
-  if (!URL.canParse(href)) return ''
-  const url = new URL(href)
-  return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : ''
+function userEntranceToken(message: UserIdentity): string {
+  return message.clientMessageIds?.[0] ?? message.clientMessageId ?? message.id
+}
+
+function shouldAnimateUserEntrance(message: UserIdentity): boolean {
+  if (
+    message.role !== 'user' ||
+    (!message.id.startsWith('pending:') &&
+      !message.id.startsWith('optimistic-lark-'))
+  ) {
+    return false
+  }
+  if (
+    typeof window === 'undefined' ||
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return false
+  }
+  return !animatedUserTokens.has(userEntranceToken(message))
+}
+
+function markUserEntranceAnimated(token: string): void {
+  animatedUserTokens.delete(token)
+  animatedUserTokens.add(token)
+  if (animatedUserTokens.size <= MAX_ANIMATED_USERS) return
+  const oldest = animatedUserTokens.keys().next().value
+  if (oldest !== undefined) animatedUserTokens.delete(oldest)
+}
+
+function advanceBlockCursor(
+  list: readonly ReplyBlock[],
+  initialPreviousCall = '',
+  initialTextOrdinal = 0,
+): { previousCall: string; textOrdinal: number } {
+  let previousCall = initialPreviousCall
+  let textOrdinal = initialTextOrdinal
+  for (const block of list) {
+    if (block.type === 'tool') {
+      previousCall = block.id
+      textOrdinal = 0
+    } else if (block.type === 'text' && block.text.trim()) {
+      textOrdinal++
+    }
+  }
+  return { previousCall, textOrdinal }
 }
 
 function MessageActionRow({
@@ -139,11 +164,7 @@ function MessageActionRow({
           title={copyState}
           onClick={handleCopy}
         >
-          {copyState === 'Copied' ? (
-            <Check size={12} aria-hidden="true" />
-          ) : (
-            <Copy size={12} aria-hidden="true" />
-          )}
+          <CopyIcon copied={copyState === 'Copied'} size={12} />
           <span>{copyState}</span>
         </button>
       ) : null}
@@ -188,6 +209,25 @@ export const MessageView = memo(function MessageView({
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
   activeTodoToolId?: string | null
 }) {
+  const [enteringUser, setEnteringUser] = useState(() =>
+    shouldAnimateUserEntrance(message),
+  )
+  const userNodeRef = useRef<HTMLDivElement>(null)
+  const entranceToken =
+    message.role === 'user' ? userEntranceToken(message) : undefined
+  useEffect(() => {
+    if (!enteringUser) return
+    if (entranceToken) markUserEntranceAnimated(entranceToken)
+    // React has no synthetic onAnimationCancel prop; listen directly so theme-switching releases data-enter.
+    const node = userNodeRef.current
+    if (!node) return
+    const onCancel = (event: AnimationEvent) => {
+      if (event.animationName === 'vela-message-in') setEnteringUser(false)
+    }
+    node.addEventListener('animationcancel', onCancel)
+    return () => node.removeEventListener('animationcancel', onCancel)
+  }, [enteringUser, entranceToken])
+
   let actions = actionsForPart?.(message.id)
   if (
     !actions &&
@@ -225,6 +265,9 @@ export const MessageView = memo(function MessageView({
                     ...(answerHasTool ? {} : { tools: undefined }),
                   }
                 : answerPart,
+              answerCursor: hasSplitProcess
+                ? advanceBlockCursor(answerProcessBlocks)
+                : undefined,
             }
           })
         : undefined,
@@ -240,12 +283,20 @@ export const MessageView = memo(function MessageView({
         {message.text}
       </p>
     )
-  if (message.role === 'user')
+  if (message.role === 'user') {
+    const onUserAnimationEnd = enteringUser
+      ? (event: { animationName: string }) => {
+          if (event.animationName === 'vela-message-in') setEnteringUser(false)
+        }
+      : undefined
     return group ? (
       <div
+        ref={enteringUser ? userNodeRef : undefined}
         className={styles.person}
         data-role="user"
         data-reading-id={message.id}
+        data-enter={enteringUser ? 'true' : undefined}
+        onAnimationEnd={onUserAnimationEnd}
       >
         <div className={styles.metaLine}>
           <span className={styles.name}>{message.senderName ?? 'Someone'}</span>
@@ -258,12 +309,15 @@ export const MessageView = memo(function MessageView({
       </div>
     ) : (
       <div
+        ref={enteringUser ? userNodeRef : undefined}
         className={styles.user}
         data-role="user"
         data-reading-id={message.id}
+        data-enter={enteringUser ? 'true' : undefined}
         data-actions={
           actions || copyText || activeRetry || time ? true : undefined
         }
+        onAnimationEnd={onUserAnimationEnd}
       >
         <p className={styles.bubble}>
           <UserImages message={message} />
@@ -282,6 +336,7 @@ export const MessageView = memo(function MessageView({
         ) : null}
       </div>
     )
+  }
   if (group && message.postedByApp) {
     return (
       <div
@@ -352,8 +407,13 @@ export const MessageView = memo(function MessageView({
               </div>
             )
           }
-          const { answerPart, processParts, processMessage, answerMessage } =
-            segment
+          const {
+            answerPart,
+            processParts,
+            processMessage,
+            answerMessage,
+            answerCursor,
+          } = segment
           const anchorInRollup = processParts.some(
             (p) => partAnchor?.id === p.id,
           )
@@ -408,6 +468,8 @@ export const MessageView = memo(function MessageView({
                   message={answerMessage}
                   suppressRollup
                   activeTodoToolId={activeTodoToolId}
+                  initialPreviousCall={answerCursor?.previousCall}
+                  initialTextOrdinal={answerCursor?.textOrdinal}
                 />
                 {answerPart.id === message.id
                   ? actions
@@ -452,92 +514,6 @@ export const MessageView = memo(function MessageView({
   )
 })
 
-// Identify a top-level Markdown block by its source item and UTF-16 offset.
-// Repeated headings and paragraphs can share the same rendered text.
-type MarkdownRoot = Extract<Parameters<AllowElement>[2], { type: 'root' }>
-function markSources(index?: number, starts?: ReadonlyMap<number, number>) {
-  return () => (tree: MarkdownRoot) => {
-    const entries = starts?.entries()
-    let next = entries?.next().value
-    let currentIndex = index
-    let start = 0
-    for (const child of tree.children) {
-      if (child.type !== 'element') continue
-      const offset = child.position?.start.offset
-      if (offset === undefined) continue
-      while (next && next[1] <= offset) {
-        currentIndex = next[0]
-        start = next[1]
-        next = entries?.next().value
-      }
-      child.properties['data-source'] = `${currentIndex}:${offset - start}`
-    }
-  }
-}
-
-function MarkdownTable({
-  children,
-  node,
-}: ComponentPropsWithoutRef<'table'> & ExtraProps) {
-  return (
-    <div className={styles.table} data-source={node?.properties['data-source']}>
-      <table>{children}</table>
-    </div>
-  )
-}
-
-const REMARK_PLUGINS = [remarkGfm]
-const EMPTY_REHYPE_PLUGINS: ReturnType<typeof markSources>[] = []
-const MARKDOWN_COMPONENTS: Components = {
-  a: MessageLink,
-  pre: CodeBlock,
-  table: MarkdownTable,
-  img: ({ src, alt }) => (
-    <MarkdownImage
-      key={src}
-      src={typeof src === 'string' ? src : undefined}
-      alt={alt}
-    />
-  ),
-}
-
-const ReplyText = memo(function ReplyText({
-  text,
-  live,
-  index,
-  starts,
-}: {
-  text: string
-  live: boolean
-  index?: number
-  starts?: ReadonlyMap<number, number>
-}) {
-  const rehypePlugins = useMemo(
-    () =>
-      index !== undefined || starts
-        ? [markSources(index, starts)]
-        : EMPTY_REHYPE_PLUGINS,
-    [index, starts],
-  )
-  return (
-    <div
-      className={styles.text}
-      data-reading-text
-      data-typing={live || undefined}
-    >
-      <Markdown
-        skipHtml
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={rehypePlugins}
-        urlTransform={httpLink}
-        components={MARKDOWN_COMPONENTS}
-      >
-        {text}
-      </Markdown>
-    </div>
-  )
-})
-
 export const AssistantBody = memo(function AssistantBody({
   message,
   active = false,
@@ -545,26 +521,44 @@ export const AssistantBody = memo(function AssistantBody({
   suppressRollup = false,
   defaultRollupOpen = false,
   activeTodoToolId,
+  initialPreviousCall,
+  initialTextOrdinal,
 }: {
   message: Pick<
     Message,
-    'sessionId' | 'text' | 'thinking' | 'tools' | 'blocks' | 'durationMs'
+    | 'sessionId'
+    | 'text'
+    | 'thinking'
+    | 'tools'
+    | 'blocks'
+    | 'durationMs'
+    | 'runId'
+    | 'nativePart'
   > & { id?: string }
   active?: boolean
   live?: boolean
   suppressRollup?: boolean
   defaultRollupOpen?: boolean
   activeTodoToolId?: string | null
+  initialPreviousCall?: string
+  initialTextOrdinal?: number
 }) {
+  const runId = message.runId ?? message.nativePart?.runId
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
   const blocks = resolveMessageBlocks(message)
 
   const renderBlocks = (
     list: readonly ReplyBlock[],
-    opts: { isLiveTurn: boolean; lastBlockIsTyping: boolean },
+    opts: {
+      isLiveTurn: boolean
+      lastBlockIsTyping: boolean
+      initialPreviousCall?: string
+      initialTextOrdinal?: number
+    },
   ): ReactNode[] => {
     const lastThinking = list.findLastIndex((b) => b.type === 'thinking')
-    let previousCall = ''
+    let previousCall = opts.initialPreviousCall ?? ''
+    let textOrdinal = opts.initialTextOrdinal ?? 0
     const keys = new Set<string>()
     const nodes: ReactNode[] = []
 
@@ -589,6 +583,7 @@ export const AssistantBody = memo(function AssistantBody({
             j++
           }
           previousCall = wave.at(-1)!.id
+          textOrdinal = 0
           if (wave.length >= 2) {
             nodes.push(
               <ToolGroupRow
@@ -610,6 +605,7 @@ export const AssistantBody = memo(function AssistantBody({
           continue
         }
         previousCall = block.id
+        textOrdinal = 0
         const tool = tools.get(block.id)
         if (!tool) continue
         if (
@@ -669,6 +665,7 @@ export const AssistantBody = memo(function AssistantBody({
         )
         continue
       }
+      const blockKey = JSON.stringify([previousCall, textOrdinal++])
       nodes.push(
         <ReplyText
           key={key}
@@ -676,6 +673,11 @@ export const AssistantBody = memo(function AssistantBody({
           index={block.index}
           starts={committedTextStarts.get(message)}
           live={opts.lastBlockIsTyping && i === list.length - 1}
+          inLiveTurn={opts.isLiveTurn}
+          sessionId={message.sessionId}
+          runId={runId}
+          messageId={message.id}
+          blockKey={blockKey}
         />,
       )
     }
@@ -713,6 +715,11 @@ export const AssistantBody = memo(function AssistantBody({
           hasCommentary = true
         }
       }
+      const processCursor = advanceBlockCursor(
+        split.processBlocks,
+        initialPreviousCall,
+        initialTextOrdinal,
+      )
       const durationMs =
         message.durationMs ?? (hasToolDuration ? summedDuration : undefined)
       return (
@@ -727,11 +734,15 @@ export const AssistantBody = memo(function AssistantBody({
             {renderBlocks(split.processBlocks, {
               isLiveTurn: false,
               lastBlockIsTyping: false,
+              initialPreviousCall,
+              initialTextOrdinal,
             })}
           </TurnRollup>
           {renderBlocks(split.answerBlocks, {
             isLiveTurn: false,
             lastBlockIsTyping: false,
+            initialPreviousCall: processCursor.previousCall,
+            initialTextOrdinal: processCursor.textOrdinal,
           })}
         </>
       )
@@ -741,5 +752,7 @@ export const AssistantBody = memo(function AssistantBody({
   return renderBlocks(blocks, {
     isLiveTurn: live || active,
     lastBlockIsTyping: live && !message.id,
+    initialPreviousCall,
+    initialTextOrdinal,
   })
 })

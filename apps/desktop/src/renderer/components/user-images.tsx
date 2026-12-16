@@ -1,3 +1,4 @@
+import { memo, useCallback } from 'react'
 import type {
   Message,
   UserImage,
@@ -13,38 +14,48 @@ function Preview({
   messageId,
   index,
 }: UserImageRequest & { image: UserImage }) {
+  const draftPreview = image.source === 'draft' ? image.preview : undefined
+  const previewLoad = useCallback(
+    () =>
+      draftPreview !== undefined
+        ? Promise.resolve(draftPreview)
+        : vela.readUserImage({
+            sessionId,
+            messageId,
+            index,
+            thumbnail: true,
+          }),
+    [draftPreview, sessionId, messageId, index],
+  )
+  const load = useCallback(
+    () =>
+      draftPreview !== undefined
+        ? Promise.resolve(draftPreview)
+        : vela.readUserImage({ sessionId, messageId, index }),
+    [draftPreview, sessionId, messageId, index],
+  )
   return (
     <ImagePreview
       name={image.name}
       maxWidth={176}
-      initialSrc={image.source === 'draft' ? image.preview : undefined}
+      initialSrc={draftPreview}
       retained={image.source === 'retained'}
       missing={
         image.source === 'original'
           ? 'Original image unavailable'
           : 'Image unavailable'
       }
-      previewLoad={
-        image.source === 'draft'
-          ? async () => image.preview
-          : () =>
-              vela.readUserImage({
-                sessionId,
-                messageId,
-                index,
-                thumbnail: true,
-              })
-      }
-      load={
-        image.source === 'draft'
-          ? async () => image.preview
-          : () => vela.readUserImage({ sessionId, messageId, index })
-      }
+      previewLoad={previewLoad}
+      load={load}
     />
   )
 }
 
-export function UserImages({ message }: { message: Message }) {
+export const UserImages = memo(function UserImages({
+  message,
+}: {
+  message: Message
+}) {
   if (!message.images?.length) return null
   return (
     <span
@@ -67,4 +78,4 @@ export function UserImages({ message }: { message: Message }) {
       ))}
     </span>
   )
-}
+})

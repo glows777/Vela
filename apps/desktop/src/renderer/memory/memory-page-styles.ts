@@ -20,12 +20,13 @@ export const styles = {
   noteListItem:
     'vela-mem-note-item [&+.vela-mem-note-item]:border-t-[0.5px] [&+.vela-mem-note-item]:border-t-hairline',
   noteItem:
-    'group/note flex flex-col gap-[3px] w-full py-[10px] px-[14px] border-0 bg-transparent text-ink text-left hover:bg-menu-hover aria-[current=true]:bg-nav-selected',
+    'group/note flex flex-col gap-[3px] w-full py-[10px] px-[14px] border-0 bg-transparent text-ink text-left hover:bg-menu-hover aria-[current=true]:bg-nav-selected aria-[current=true]:dark:shadow-[inset_0_0_0_0.5px_rgba(215,246,226,0.14)]',
   noteTitle:
     'font-mono text-[length:var(--vela-text-xs)] font-semibold text-ink overflow-hidden text-ellipsis whitespace-nowrap group-aria-[current=true]/note:text-on-nav-selected',
-  noteMeta: 'text-[11px] text-subtle',
+  noteMeta:
+    'text-[11px] text-subtle tabular-nums group-aria-[current=true]/note:text-on-nav-selected-hint',
   noteDesc:
-    'text-[length:var(--vela-text-xs)] text-muted overflow-hidden text-ellipsis whitespace-nowrap',
+    'text-[length:var(--vela-text-xs)] text-muted overflow-hidden text-ellipsis whitespace-nowrap group-aria-[current=true]/note:text-on-nav-selected-hint',
   emptyRow: 'py-[16px] px-[14px] text-muted text-[length:var(--vela-text-sm)]',
   editorHead:
     'flex items-center justify-between gap-[var(--vela-space-3)] py-[12px] px-[14px] border-b border-b-line',

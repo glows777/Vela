@@ -1,12 +1,14 @@
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import type { ButtonHTMLAttributes } from 'react'
 import { forwardRef } from 'react'
 import { cn } from './cn.ts'
+import { velaMotion } from './motion.ts'
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 type ButtonSize = 'sm' | 'md' | 'lg'
 
 const BUTTON_BASE =
-  'relative inline-flex items-center justify-center gap-2 rounded-[var(--vela-radius-pill)] border font-medium leading-none whitespace-nowrap cursor-default select-none transition-[background-color,border-color,color] duration-micro ease-vela-out disabled:cursor-default disabled:opacity-45 aria-busy:cursor-progress motion-reduce:transition-none'
+  'vela-tactile relative inline-flex items-center justify-center gap-2 rounded-[var(--vela-radius-pill)] border font-medium leading-none whitespace-nowrap cursor-default select-none disabled:cursor-default disabled:opacity-45 aria-busy:cursor-progress motion-reduce:transition-none'
 
 /* Push buttons follow AppKit on macOS 26: capsules, no hover change, a darker face while pressed. */
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
@@ -48,6 +50,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     },
     ref,
   ) {
+    const reduced = useReducedMotion() ?? false
     const resolvedSize = size ?? (variant === 'primary' ? 'lg' : 'md')
     const classes = cn(
       BUTTON_BASE,
@@ -67,17 +70,36 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         onClick={loading ? (event) => event.preventDefault() : onClick}
         {...props}
       >
-        {loading ? (
-          <span
-            className="absolute top-1/2 left-1/2 -m-2 grid size-4"
-            aria-hidden="true"
-          >
-            <span className="animate-[vela-busy-spin_0.7s_linear_infinite] rounded-[var(--vela-radius-round)] border-2 border-current border-r-transparent motion-reduce:[animation-duration:0.01ms] motion-reduce:[animation-iteration-count:1]" />
-          </span>
-        ) : null}
+        <AnimatePresence initial={false}>
+          {loading ? (
+            <motion.span
+              key="spinner"
+              className="pointer-events-none absolute top-1/2 left-1/2 -m-2 grid size-4"
+              aria-hidden="true"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.78 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={
+                reduced
+                  ? { opacity: 0, transition: velaMotion.instant }
+                  : {
+                      opacity: 0,
+                      scale: 0.78,
+                      transition: { duration: velaMotion.duration.micro },
+                    }
+              }
+              transition={
+                reduced
+                  ? velaMotion.instant
+                  : { duration: velaMotion.duration.micro }
+              }
+            >
+              <span className="animate-[vela-busy-spin_0.7s_linear_infinite] rounded-[var(--vela-radius-round)] border-2 border-current border-r-transparent motion-reduce:[animation-duration:0.01ms] motion-reduce:[animation-iteration-count:1]" />
+            </motion.span>
+          ) : null}
+        </AnimatePresence>
         <span
           className={cn(
-            'inline-flex items-center justify-center gap-2',
+            'inline-flex items-center justify-center gap-2 transition-opacity duration-micro ease-standard motion-reduce:transition-none',
             loading && 'opacity-0',
           )}
         >

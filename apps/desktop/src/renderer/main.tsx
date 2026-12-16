@@ -1,3 +1,4 @@
+import { MotionConfig } from 'motion/react'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles/base.css'
@@ -33,13 +34,15 @@ void vela
     const resume = data ? restoreDrafts(data) : undefined
     createRoot(root).render(
       <StrictMode>
-        <UpdateProvider>
-          {new URLSearchParams(location.search).has('hostError') ? (
-            <HostError />
-          ) : (
-            <App resume={resume} />
-          )}
-        </UpdateProvider>
+        <MotionConfig reducedMotion="user">
+          <UpdateProvider>
+            {new URLSearchParams(location.search).has('hostError') ? (
+              <HostError />
+            ) : (
+              <App resume={resume} />
+            )}
+          </UpdateProvider>
+        </MotionConfig>
       </StrictMode>,
     )
   })

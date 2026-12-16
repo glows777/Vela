@@ -9,7 +9,8 @@ export const styles = {
   storageErrorText: 'flex-1 min-w-0',
   storageErrorDismiss:
     'grid flex-none place-items-center size-[22px] p-0 border-0 rounded-control bg-transparent text-muted cursor-default hover:bg-menu-hover hover:text-ink',
-  title: 'm-0 text-ink text-[length:var(--vela-text-sm)] font-[650]',
+  title:
+    'm-0 text-ink text-[length:var(--vela-text-sm)] font-[650] tracking-[-0.015em]',
   closeBtn:
     'grid flex-none place-items-center size-[var(--vela-control-xs)] p-0 border-0 rounded-control bg-transparent text-muted app-no-drag hover:bg-menu-hover hover:text-ink',
   scroll:
@@ -26,7 +27,7 @@ export const styles = {
   kvRow:
     'vela-inspector-kv-row flex items-center justify-between gap-[var(--vela-space-3)] py-2 px-3 [&+.vela-inspector-kv-row]:border-t-[0.5px] [&+.vela-inspector-kv-row]:border-t-hairline',
   k: 'flex-none text-muted text-[length:var(--vela-text-xs)]',
-  v: 'text-ink text-[length:var(--vela-text-xs)] font-medium text-right truncate',
+  v: 'text-ink text-[length:var(--vela-text-xs)] font-medium tabular-nums text-right truncate',
   mono: 'font-mono',
   actionRow: 'flex items-center justify-between gap-[var(--vela-space-2)]',
   notice: 'text-teal text-[length:var(--vela-text-xs)] font-semibold',

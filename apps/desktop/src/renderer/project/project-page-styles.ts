@@ -9,7 +9,7 @@ export const styles = {
     "relative flex flex-none flex-col gap-[6px] w-full pt-[10px] px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-[18px] before:content-[''] before:absolute before:top-[-24px] before:right-0 before:left-0 before:h-[24px] before:bg-[linear-gradient(to_bottom,transparent,var(--vela-white))] before:pointer-events-none",
   readyCard: 'flex flex-col gap-[12px] my-auto py-[12px] px-0',
   readyTitle:
-    'm-0 text-ink text-[length:var(--vela-text-page-title)] font-bold tracking-[-0.01em] leading-[1.2]',
+    'm-0 text-ink text-[length:var(--vela-text-page-title)] font-bold tracking-[-0.025em] leading-[1.2] text-balance',
   empty:
     'm-0 text-muted text-[length:var(--vela-text-sm)] leading-[1.5] [&_code]:text-teal [&_code]:font-mono [&_code]:text-[length:var(--vela-text-xs)]',
   trySection: 'flex flex-col gap-[8px] mt-[8px]',
@@ -24,7 +24,7 @@ export const styles = {
   emptyCard: 'max-w-[520px] m-auto p-[24px]',
   error: 'm-0 text-accent-ink text-[length:var(--vela-text-sm)]',
   offTitle:
-    'm-0 mb-[var(--vela-space-2)] text-ink text-[length:var(--vela-text-lg)] font-semibold',
+    'm-0 mb-[var(--vela-space-2)] text-ink text-[length:var(--vela-text-lg)] font-semibold tracking-[-0.025em] text-balance',
   checks:
     'flex flex-col gap-[6px] m-0 py-[10px] px-[14px] rounded-inner bg-group shadow-[inset_0_0_0_0.5px_var(--vela-hairline)] list-none',
   readyActions: 'flex flex-wrap items-center gap-[var(--vela-space-2)]',

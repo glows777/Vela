@@ -2,6 +2,7 @@ import { AlertCircle, Check, ChevronRight, Terminal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
 import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
 import { TranscriptImage } from './image-preview.tsx'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
@@ -248,7 +249,7 @@ export function ToolCard({
           className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
-      {open ? (
+      <Collapsible open={open}>
         <div className={styles.details}>
           {hasEditDiff ? (
             <EditDiffView input={tool.input} />
@@ -279,7 +280,7 @@ export function ToolCard({
             </pre>
           ) : null}
         </div>
-      ) : null}
+      </Collapsible>
     </div>
   )
 }

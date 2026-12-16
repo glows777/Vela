@@ -2,6 +2,8 @@ import { ChevronRight, GitBranch, Globe, Terminal, Wrench } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
 import { cn } from '../ui/cn.ts'
+import { Collapsible } from '../ui/collapsible.tsx'
+import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { ToolCard } from './tool-card.tsx'
 import { styles } from './tool-group-styles.ts'
 import {
@@ -73,13 +75,13 @@ export function ToolGroupRow({
           className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
-      {open ? (
+      <Collapsible open={open}>
         <div className={styles.groupList}>
           {tools.map((tool) => (
             <ToolCard key={tool.id} tool={tool} sessionId={sessionId} />
           ))}
         </div>
-      ) : null}
+      </Collapsible>
     </div>
   )
 }
@@ -97,7 +99,11 @@ export function RunningToolRow({ tool }: { tool: ToolData }) {
       role="status"
     >
       <span className={styles.livePulse} aria-hidden="true" />
-      <span className={styles.liveLabel}>Running {kind}</span>
+      <StatusShimmer
+        className={styles.liveLabel}
+        label={`Running ${kind}`}
+        active
+      />
       {arg ? <span className={styles.liveArg}>{arg}</span> : null}
     </div>
   )
@@ -143,7 +149,9 @@ export function TurnRollup({
           className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
-      {open ? <div className={styles.rollupBody}>{children}</div> : null}
+      <Collapsible open={open}>
+        <div className={styles.rollupBody}>{children}</div>
+      </Collapsible>
     </div>
   )
 }

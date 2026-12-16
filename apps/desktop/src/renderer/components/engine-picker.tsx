@@ -1,5 +1,6 @@
 import { Check, ChevronsUpDown, Search, X } from 'lucide-react'
 import { type Ref, useEffect, useId, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   type EngineAvailability,
   type EngineChoice,
@@ -121,10 +122,11 @@ export function EnginePicker({
     }
   }, [open, catalog, catalogError])
   useEffect(() => {
+    if (!open) return
     let active = true
     setChoices(undefined)
     setError('')
-    if (open && available) {
+    if (available) {
       const refresh = refreshDriver.current === driver
       refreshDriver.current = undefined
       void vela
@@ -250,15 +252,19 @@ export function EnginePicker({
         popover="auto"
         aria-label={label}
         className={`${styles.popover} ${compact ? styles.above : ''}`}
-        onToggle={(e) => {
-          const shown = e.newState === 'open'
-          setOpen(shown)
-          if (shown) {
+        onBeforeToggle={(e) => {
+          if (e.newState !== 'open') return
+          // Clear stale choices synchronously before :popover-open flips so reopening
+          // never paints or matches the previous open's model list while reload() runs.
+          flushSync(() => {
             drafts.current.clear()
             setDraft(value)
             setQuery('')
             reload()
-          }
+          })
+        }}
+        onToggle={(e) => {
+          setOpen(e.newState === 'open')
         }}
       >
         {catalog && visible.length > 1 && (

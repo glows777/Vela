@@ -96,7 +96,7 @@ export function UndoBar() {
 
   return (
     <div
-      className="fixed bottom-5 left-1/2 z-60 flex max-w-[min(460px,calc(100vw-32px))] -translate-x-1/2 translate-y-0 items-center gap-3 rounded-dialog border border-line bg-paper py-2 pr-3 pl-4 text-[length:var(--vela-text-sm)] text-ink shadow-dialog"
+      className="fixed bottom-5 left-1/2 z-60 flex max-w-[min(460px,calc(100vw-32px))] -translate-x-1/2 translate-y-0 items-center gap-3 rounded-dialog border-0 bg-paper py-2 pr-3 pl-4 text-[length:var(--vela-text-sm)] text-ink shadow-dialog"
       role="status"
       aria-live="polite"
     >

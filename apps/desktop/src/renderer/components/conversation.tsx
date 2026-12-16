@@ -1,4 +1,5 @@
 import { ArrowDown } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import {
   Component,
   createRef,
@@ -6,8 +7,64 @@ import {
   type SyntheticEvent,
 } from 'react'
 import { cn } from '../ui/cn.ts'
+import { velaMotion } from '../ui/motion.ts'
 import { styles } from './conversation-styles.ts'
 import { ImageViewerScope } from './image-preview.tsx'
+
+function JumpToBottom({
+  visible,
+  onClick,
+}: {
+  visible: boolean
+  onClick: () => void
+}) {
+  const reduced = useReducedMotion() ?? false
+  return (
+    <AnimatePresence>
+      {visible ? (
+        <motion.button
+          key="jump"
+          type="button"
+          className={styles.jumpBottom}
+          aria-label="Jump to bottom"
+          initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1, pointerEvents: 'unset' }}
+          exit={
+            reduced
+              ? {
+                  opacity: 0,
+                  pointerEvents: 'none',
+                  transition: velaMotion.instant,
+                }
+              : {
+                  opacity: 0,
+                  y: 6,
+                  scale: 0.97,
+                  pointerEvents: 'none',
+                  transition: {
+                    duration: velaMotion.duration.micro,
+                    ease: [...velaMotion.ease.standard],
+                  },
+                }
+          }
+          transition={
+            reduced
+              ? velaMotion.instant
+              : {
+                  opacity: { duration: 0.14, ease: [...velaMotion.ease.calm] },
+                  y: velaMotion.spring.snappy,
+                  scale: velaMotion.spring.snappy,
+                }
+          }
+          onClick={onClick}
+        >
+          <ArrowDown size={13} aria-hidden="true" />
+          <span>Jump to bottom</span>
+        </motion.button>
+      ) : null}
+    </AnimatePresence>
+  )
+}
 
 type Anchor = {
   id?: string
@@ -150,6 +207,7 @@ export class Conversation extends Component<
   { showJump: boolean }
 > {
   state = { showJump: false }
+  private wrap = createRef<HTMLDivElement>()
   private box = createRef<HTMLElement>()
   private place: Place = { top: 0, follow: true }
   private observer?: ResizeObserver
@@ -157,6 +215,7 @@ export class Conversation extends Component<
   private streaming?: Element
   private lastHeight = -1
   private lastClient = -1
+  private lastFade = -1
 
   componentDidMount() {
     const node = this.box.current!
@@ -305,7 +364,13 @@ export class Conversation extends Component<
   }
 
   private updateJump() {
-    const showJump = distanceFromBottom(this.box.current!) > jumpDistance
+    const node = this.box.current!
+    const fade = Math.min(1, Math.max(0, node.scrollTop / 24))
+    if (fade !== this.lastFade) {
+      this.lastFade = fade
+      this.wrap.current?.style.setProperty('--vela-fade-top', String(fade))
+    }
+    const showJump = distanceFromBottom(node) > jumpDistance
     if (this.state.showJump !== showJump) this.setState({ showJump })
   }
 
@@ -336,7 +401,7 @@ export class Conversation extends Component<
   render() {
     const { label, centered, children, place } = this.props
     return (
-      <div className={styles.wrap}>
+      <div ref={this.wrap} className={styles.wrap}>
         <section
           ref={this.box}
           className={cn(styles.conversation, centered && styles.centered)}
@@ -364,17 +429,10 @@ export class Conversation extends Component<
             {children}
           </ImageViewerScope>
         </section>
-        {this.state.showJump ? (
-          <button
-            type="button"
-            className={styles.jumpBottom}
-            aria-label="Jump to bottom"
-            onClick={this.jumpToBottom}
-          >
-            <ArrowDown size={13} aria-hidden="true" />
-            <span>Jump to bottom</span>
-          </button>
-        ) : null}
+        <JumpToBottom
+          visible={this.state.showJump}
+          onClick={this.jumpToBottom}
+        />
       </div>
     )
   }

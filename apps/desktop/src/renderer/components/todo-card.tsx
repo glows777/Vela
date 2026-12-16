@@ -20,7 +20,7 @@ const styles = {
   mark: 'grid flex-none place-items-center w-3.5 h-[18px]',
   doneMark: 'text-teal',
   progressDot:
-    'size-[7px] rounded-[var(--vela-radius-round)] bg-accent group-data-[active=true]/todo:animate-[todoPulse_1.4s_var(--vela-ease-out)_infinite] group-data-[active=true]/todo:motion-reduce:animate-none',
+    'size-[7px] rounded-[var(--vela-radius-round)] bg-accent group-data-[active=true]/todo:animate-[vela-live-pulse_var(--vela-duration-pulse)_var(--vela-ease-in-out)_infinite] group-data-[active=true]/todo:motion-reduce:animate-none',
   pendingMark: 'text-subtle',
   doneText: 'text-muted line-through',
   progressText: 'text-ink font-semibold',

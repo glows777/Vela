@@ -5,7 +5,7 @@ const styles = {
   hero: 'flex flex-col items-center gap-1.5 text-center',
   art: 'block w-[176px] h-[140px] mb-1 text-teal',
   title:
-    'm-0 text-ink text-[24px] font-bold tracking-[-0.015em] leading-[1.2] text-balance',
+    'm-0 text-ink text-[24px] font-bold tracking-[-0.025em] leading-[1.2] text-balance',
   meta: 'max-w-[440px] m-0 text-muted text-[length:var(--vela-text-sm)] leading-[1.5] text-pretty',
   actions: 'flex gap-2 mt-2.5',
 } as const

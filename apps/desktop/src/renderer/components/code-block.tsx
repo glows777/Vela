@@ -2,19 +2,31 @@ import {
   type ComponentPropsWithoutRef,
   isValidElement,
   type ReactNode,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
 import type { ExtraProps } from 'react-markdown'
 import { cn } from '../ui/cn.ts'
+import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
+import {
+  CodeBlockScopeContext,
+  consumeCodeBlockHandoff,
+  peekCodeBlockState,
+  saveCodeBlockState,
+} from './code-block-state.ts'
 import {
   normalizeCodeLanguage,
   type SyntaxTokenKind,
   tokenizeCode,
 } from './code-highlight.ts'
+
+const useBeforePaint =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 const styles = {
   codeBlock:
@@ -23,7 +35,7 @@ const styles = {
   lang: 'font-mono text-[11.5px] leading-[1.3] text-muted',
   actions: 'inline-flex flex-none items-center gap-1',
   action:
-    'py-0.5 px-2 border border-line rounded-[var(--vela-radius-sm)] bg-canvas text-muted text-[11.5px] font-medium leading-[1.4] transition-[background-color,border-color,color] duration-micro ease-standard hover:border-border-strong hover:text-ink aria-pressed:border-border-strong aria-pressed:bg-surface-active aria-pressed:text-ink motion-reduce:transition-none',
+    'inline-flex items-center gap-1 py-0.5 px-2 border border-line rounded-[var(--vela-radius-sm)] bg-canvas text-muted text-[11.5px] font-medium leading-[1.4] transition-[background-color,border-color,color] duration-micro ease-standard hover:border-border-strong hover:text-ink aria-pressed:border-border-strong aria-pressed:bg-surface-active aria-pressed:text-ink motion-reduce:transition-none',
   pre: 'm-0 py-3 px-3.5 overflow-x-auto font-mono text-[length:calc(var(--vela-chat-text-size)-1px)] leading-[1.55] break-normal',
   nowrap: 'whitespace-pre wrap-normal',
   wrap: 'whitespace-pre-wrap wrap-break-word',
@@ -81,12 +93,37 @@ export function CodeBlock({
   children,
   node,
 }: ComponentPropsWithoutRef<'pre'> & ExtraProps) {
+  const scope = useContext(CodeBlockScopeContext)
+  const rawOffset = node?.position?.start.offset
+  const offset =
+    rawOffset !== undefined ? rawOffset + (scope?.baseOffset ?? 0) : undefined
   const [copy, setCopy] = useState<'Copy' | 'Copied' | 'Could not copy'>('Copy')
-  const [wrapped, setWrapped] = useState(false)
+  const [wrapped, setWrapped] = useState(
+    () => peekCodeBlockState(scope, offset)?.wrapped ?? false,
+  )
+  const wrappedRef = useRef(wrapped)
+  wrappedRef.current = wrapped
+  const scrollLeftRef = useRef(
+    peekCodeBlockState(scope, offset)?.scrollLeft ?? 0,
+  )
   const block = useRef<HTMLPreElement>(null)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
+
+  useBeforePaint(() => {
+    const saved = consumeCodeBlockHandoff(scope, offset)
+    if (!saved) return
+    scrollLeftRef.current = saved.scrollLeft
+    if (saved.wrapped !== wrappedRef.current) {
+      wrappedRef.current = saved.wrapped
+      setWrapped(saved.wrapped)
+    }
+    const el = block.current
+    if (el && !saved.wrapped && saved.scrollLeft > 0) {
+      el.scrollLeft = saved.scrollLeft
+    }
+  }, [scope, offset])
 
   useEffect(() => {
     return () => {
@@ -128,11 +165,28 @@ export function CodeBlock({
             type="button"
             className={styles.action}
             aria-pressed={wrapped}
-            onClick={() => setWrapped((value) => !value)}
+            onClick={() => {
+              const next = !wrappedRef.current
+              wrappedRef.current = next
+              setWrapped(next)
+              saveCodeBlockState(scope, offset, {
+                wrapped: next,
+                scrollLeft: scrollLeftRef.current,
+              })
+              if (!next && scrollLeftRef.current > 0) {
+                const target = scrollLeftRef.current
+                requestAnimationFrame(() => {
+                  if (block.current && !wrappedRef.current) {
+                    block.current.scrollLeft = target
+                  }
+                })
+              }
+            }}
           >
             {wrapped ? 'No wrap' : 'Wrap'}
           </button>
           <button type="button" className={styles.action} onClick={handleCopy}>
+            <CopyIcon copied={copy === 'Copied'} size={11} />
             {copy}
           </button>
         </div>
@@ -140,6 +194,16 @@ export function CodeBlock({
       <pre
         ref={block}
         className={cn(styles.pre, wrapped ? styles.wrap : styles.nowrap)}
+        onScroll={(event) => {
+          if (wrappedRef.current) return
+          const left = event.currentTarget.scrollLeft
+          if (left === scrollLeftRef.current) return
+          scrollLeftRef.current = left
+          saveCodeBlockState(scope, offset, {
+            wrapped: wrappedRef.current,
+            scrollLeft: left,
+          })
+        }}
       >
         {tokens !== undefined ? (
           <code className={className} data-language={language}>

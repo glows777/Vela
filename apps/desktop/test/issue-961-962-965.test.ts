@@ -684,8 +684,7 @@ test('Escape in expanded thread sheet closes slash menu or cancels rename from S
     await drawer.getByRole('button', { name: 'Expand thread' }).click()
     await sheet.waitFor()
     await composer.fill('/zzzz')
-    await settleFrames()
-    expect(await slashMenu.count()).toBe(0)
+    await slashMenu.waitFor({ state: 'detached' })
     await composer.press('Escape')
     await sheet.waitFor({ state: 'hidden' })
 

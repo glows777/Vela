@@ -4,6 +4,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import type { Session } from '../../shared/bridge.ts'
 import { hasSessionDraft } from '../session/branch-drafts.ts'
 import { velaMotion } from '../ui/motion.ts'
+import { NavPill } from '../ui/nav-pill.tsx'
 import { styles } from './sidebar-styles.ts'
 
 const disclosureTransition = {
@@ -13,16 +14,28 @@ const disclosureTransition = {
 
 /** A disclosure group's children: they unfold and fold like an outline view. */
 function TreeList({ open, children }: { open: boolean; children: ReactNode }) {
-  const reduced = useReducedMotion()
+  const reduced = useReducedMotion() ?? false
   return (
     <AnimatePresence initial={false}>
       {open ? (
         <motion.ul
           className={styles.treeList}
           initial={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
-          animate={reduced ? { opacity: 1 } : { height: 'auto', opacity: 1 }}
-          exit={reduced ? { opacity: 0 } : { height: 0, opacity: 0 }}
-          transition={disclosureTransition}
+          animate={
+            reduced
+              ? { opacity: 1, transitionEnd: { overflow: 'visible' } }
+              : {
+                  height: 'auto',
+                  opacity: 1,
+                  transitionEnd: { overflow: 'visible' },
+                }
+          }
+          exit={
+            reduced
+              ? { opacity: 0, overflow: 'hidden' }
+              : { height: 0, opacity: 0, overflow: 'hidden' }
+          }
+          transition={reduced ? velaMotion.instant : disclosureTransition}
           style={{ overflow: 'hidden' }}
         >
           {children}
@@ -34,13 +47,13 @@ function TreeList({ open, children }: { open: boolean; children: ReactNode }) {
 
 /** A sidebar row that slides in when it is added after the sidebar first renders. */
 function TreeItem({ children }: { children: ReactNode }) {
-  const reduced = useReducedMotion()
+  const reduced = useReducedMotion() ?? false
   return (
     <motion.li
       layout={reduced ? false : 'position'}
       initial={reduced ? false : { opacity: 0, x: -6 }}
       animate={{ opacity: 1, x: 0 }}
-      transition={disclosureTransition}
+      transition={reduced ? velaMotion.instant : disclosureTransition}
     >
       {children}
     </motion.li>
@@ -60,6 +73,7 @@ export function SessionTree({
   expanded,
   sessions,
   activeId,
+  pillDependency,
   onHistory,
   onOpen,
   onContext,
@@ -67,6 +81,7 @@ export function SessionTree({
   expanded: boolean
   sessions: Session[]
   activeId?: string
+  pillDependency?: string
   onHistory?: () => void
   onOpen: (session: Session) => void
   onContext: (session: Session, button: HTMLButtonElement) => void
@@ -113,6 +128,13 @@ export function SessionTree({
                   onContext(session, event.currentTarget)
                 }}
               >
+                {current ? (
+                  <NavPill
+                    layoutId="sidebar-nav-pill"
+                    dependency={pillDependency}
+                    className={styles.navPill}
+                  />
+                ) : null}
                 <span
                   className={[styles.dot, sessionDotClass(session.state)].join(
                     ' ',

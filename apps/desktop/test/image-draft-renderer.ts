@@ -347,6 +347,7 @@ export async function verifyDraftRecovery(
       await page.locator('[aria-label="Attachments"] img').getAttribute('src'),
     ).toBe(`data:image/png;base64,${redPNG}`)
     await button('Remove clip.PNG').click()
+    await button('Remove clip.PNG').waitFor({ state: 'detached' })
     await alpha.fill('first')
     await page.evaluate(() =>
       window.imageDraft.attach(['slow.png', 'fast.png']),
@@ -432,6 +433,7 @@ export async function verifyDraftRecovery(
     await button('Send').click()
     await button('Remove remove.png').click()
     await finish('remove.png')
+    await button('Remove remove.png').waitFor({ state: 'detached' })
     expect(await alpha.inputValue()).toBe('next')
     expect(await names()).toEqual(['next.png', 'retry.png'])
     await alpha.press('Enter')

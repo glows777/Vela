@@ -64,14 +64,23 @@ const themeEntries: Array<readonly [string, string]> = [
   ['shadow-dialog', 'vela-dialog-shadow'],
   ['shadow-paper', 'vela-paper-shadow'],
   ['shadow-bash', 'vela-bash-shadow'],
-  // Map only motion keys present in design/tokens.json (vela-ease-snap is unused overshoot).
+  ['shadow-tab', 'vela-tab-shadow'],
+  // Map Vela's critically damped motion grammar (zero overshoot).
   ['ease-vela-out', 'vela-ease-out'],
   ['ease-standard', 'vela-ease-standard'],
+  ['ease-calm', 'vela-ease-calm'],
+  ['ease-vela-in-out', 'vela-ease-in-out'],
+  ['ease-spring', 'vela-ease-spring'],
+  ['transition-duration-instant', 'vela-duration-instant'],
   ['transition-duration-micro', 'vela-duration-micro'],
+  ['transition-duration-exit', 'vela-duration-exit'],
   ['transition-duration-fast', 'vela-duration-fast'],
   ['transition-duration-dialog', 'vela-duration-dialog'],
   ['transition-duration-quick', 'vela-duration-quick'],
+  ['transition-duration-spring', 'vela-duration-spring'],
   ['transition-duration-base', 'vela-duration-base'],
+  ['transition-duration-pulse', 'vela-duration-pulse'],
+  ['transition-duration-shimmer', 'vela-duration-shimmer'],
 ]
 const seenThemeKeys = new Set<string>()
 for (const [key, source] of themeEntries) {
