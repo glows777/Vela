@@ -177,6 +177,7 @@ export const MessageView = memo(function MessageView({
   onRetry,
   hideActions = false,
   partAnchor,
+  activeTodoToolId,
 }: {
   message: DisplayMessage
   group?: boolean
@@ -185,6 +186,7 @@ export const MessageView = memo(function MessageView({
   onRetry?: (prompt: string, messageId: string) => void
   hideActions?: boolean
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
+  activeTodoToolId?: string | null
 }) {
   let actions = actionsForPart?.(message.id)
   if (
@@ -341,7 +343,11 @@ export const MessageView = memo(function MessageView({
                 className={styles.assistant}
                 ref={partAnchor?.id === part.id ? partAnchor.ref : undefined}
               >
-                <AssistantBody message={part} suppressRollup />
+                <AssistantBody
+                  message={part}
+                  suppressRollup
+                  activeTodoToolId={activeTodoToolId}
+                />
                 {part.id === message.id ? actions : actionsForPart?.(part.id)}
               </div>
             )
@@ -371,14 +377,22 @@ export const MessageView = memo(function MessageView({
                       partAnchor?.id === part.id ? partAnchor.ref : undefined
                     }
                   >
-                    <AssistantBody message={part} suppressRollup />
+                    <AssistantBody
+                      message={part}
+                      suppressRollup
+                      activeTodoToolId={activeTodoToolId}
+                    />
                     {part.id === message.id
                       ? actions
                       : actionsForPart?.(part.id)}
                   </div>
                 ))}
                 {processMessage ? (
-                  <AssistantBody message={processMessage} suppressRollup />
+                  <AssistantBody
+                    message={processMessage}
+                    suppressRollup
+                    activeTodoToolId={activeTodoToolId}
+                  />
                 ) : null}
               </TurnRollup>
               <div
@@ -390,7 +404,11 @@ export const MessageView = memo(function MessageView({
                   partAnchor?.id === answerPart.id ? partAnchor.ref : undefined
                 }
               >
-                <AssistantBody message={answerMessage} suppressRollup />
+                <AssistantBody
+                  message={answerMessage}
+                  suppressRollup
+                  activeTodoToolId={activeTodoToolId}
+                />
                 {answerPart.id === message.id
                   ? actions
                   : actionsForPart?.(answerPart.id)}
@@ -402,6 +420,7 @@ export const MessageView = memo(function MessageView({
         <>
           <AssistantBody
             message={message}
+            activeTodoToolId={activeTodoToolId}
             defaultRollupOpen={Boolean(
               partAnchor &&
                 partAnchor.id !== message.id &&
@@ -525,6 +544,7 @@ export const AssistantBody = memo(function AssistantBody({
   live = false,
   suppressRollup = false,
   defaultRollupOpen = false,
+  activeTodoToolId,
 }: {
   message: Pick<
     Message,
@@ -534,6 +554,7 @@ export const AssistantBody = memo(function AssistantBody({
   live?: boolean
   suppressRollup?: boolean
   defaultRollupOpen?: boolean
+  activeTodoToolId?: string | null
 }) {
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
   const blocks = resolveMessageBlocks(message)
@@ -603,7 +624,11 @@ export const AssistantBody = memo(function AssistantBody({
               key={`call-${block.id}`}
               tool={tool}
               sessionId={message.sessionId}
-              active={opts.isLiveTurn}
+              active={
+                tool.name === 'todo' && activeTodoToolId !== undefined
+                  ? tool.id === activeTodoToolId
+                  : opts.isLiveTurn
+              }
             />,
           )
         }

@@ -263,6 +263,30 @@ export async function verifyPerfRegressions(
         )
       const emit = (value: StreamEvent) =>
         window.deliverPerf({ type: 'stream', channel: 'local', value })
+      const emitState = (state: 'running' | 'done') =>
+        window.deliverPerf({
+          type: 'local',
+          channel: 'local',
+          value: {
+            version: 1,
+            id: `evt-perf-state-${state}`,
+            time: '2026-12-16T00:02:00Z',
+            sessionId: 'perf',
+            type: 'session',
+            data: {
+              channel: 'local',
+              sessionId: 'perf',
+              chatKind: 'quick',
+              chatId: null,
+              projectId: null,
+              requester: { id: 'owner', name: 'You' },
+              state,
+              task: 'Perf',
+              engine: { driver: 'codex' },
+              updatedAt: '2026-12-16T00:02:00Z',
+            },
+          },
+        })
       const ids = { sessionId: 'perf', runId: 'r-live' }
 
       box.scrollTop = box.scrollHeight
@@ -271,6 +295,8 @@ export async function verifyPerfRegressions(
       box.scrollTop = Math.max(0, box.scrollHeight - box.clientHeight - 2)
       await settle()
 
+      emitState('running')
+      await settle()
       emit({ ...ids, type: 'run_started' })
       emit({
         ...ids,
@@ -311,6 +337,7 @@ export async function verifyPerfRegressions(
         : 0
 
       emit({ ...ids, type: 'run_finished' })
+      emitState('done')
       await settle()
 
       // Scroll up near the bottom to verify O(log N) capture scan.
@@ -344,6 +371,130 @@ export async function verifyPerfRegressions(
       )
       window.perfStats.countRects = false
       return window.perfStats.rowRectCalls
+    })
+
+    // A committed todo card pulses only while its running turn owns it; earlier cards,
+    // waiting state, and newer live todos follow the single active tool call.
+    const committedChecks = await chat.evaluate(async (node) => {
+      const box = node as HTMLElement
+      const settle = () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+        )
+      const emitStream = (value: StreamEvent) =>
+        window.deliverPerf({ type: 'stream', channel: 'local', value })
+      const emitSession = (state: 'running' | 'waiting' | 'done') =>
+        window.deliverPerf({
+          type: 'local',
+          channel: 'local',
+          value: {
+            version: 1,
+            id: `evt-session-${state}`,
+            time: '2026-12-16T00:02:06Z',
+            sessionId: 'perf',
+            type: 'session',
+            data: {
+              channel: 'local',
+              sessionId: 'perf',
+              chatKind: 'quick',
+              chatId: null,
+              projectId: null,
+              requester: { id: 'owner', name: 'You' },
+              state,
+              task: 'Perf',
+              engine: { driver: 'codex' },
+              updatedAt: '2026-12-16T00:02:06Z',
+            },
+          },
+        })
+      const todoCards = () =>
+        Array.from(box.querySelectorAll<HTMLElement>('[data-tool-name="todo"]'))
+      const activeTodoCount = () =>
+        box.querySelectorAll('[data-tool-name="todo"][data-active="true"]')
+          .length
+      const animatedTodoDots = () =>
+        Array.from(
+          box.querySelectorAll<Element>('[data-tool-name="todo"] *'),
+        ).filter((el) => getComputedStyle(el).animationName !== 'none').length
+
+      emitSession('running')
+      window.deliverPerf({
+        type: 'local',
+        channel: 'local',
+        value: {
+          version: 1,
+          id: 'evt-committed-todo',
+          time: '2026-12-16T00:02:05Z',
+          sessionId: 'perf',
+          type: 'message',
+          data: {
+            id: 'm-committed-todo',
+            sessionId: 'perf',
+            role: 'assistant',
+            text: '',
+            createdAt: '2026-12-16T00:02:05Z',
+            tools: [
+              {
+                id: 'todo-committed',
+                name: 'todo',
+                status: 'done',
+                input: {
+                  items: [
+                    { text: 'Committed live task', status: 'in_progress' },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      })
+      await settle()
+      const committedActive = todoCards().map((card) =>
+        card.getAttribute('data-active'),
+      )
+      const committedAnimated = animatedTodoDots()
+
+      emitStream({ sessionId: 'perf', runId: 'r-live-2', type: 'run_started' })
+      emitStream({
+        sessionId: 'perf',
+        runId: 'r-live-2',
+        type: 'tool_started',
+        toolCallId: 'todo-live-2',
+        toolName: 'todo',
+        input: { items: [{ text: 'Newer live task', status: 'in_progress' }] },
+      })
+      emitStream({
+        sessionId: 'perf',
+        runId: 'r-live-2',
+        type: 'tool_finished',
+        toolCallId: 'todo-live-2',
+        toolName: 'todo',
+        isError: false,
+      })
+      await settle()
+      const liveSuppressedCommitted = todoCards().map((card) => ({
+        active: card.getAttribute('data-active'),
+        live: card.textContent?.includes('Newer live task') ?? false,
+      }))
+
+      emitSession('waiting')
+      await settle()
+      const waitingActive = activeTodoCount()
+
+      emitStream({ sessionId: 'perf', runId: 'r-live-2', type: 'run_finished' })
+      emitSession('done')
+      await settle()
+      const endedActive = activeTodoCount()
+
+      return {
+        committedActive,
+        committedAnimated,
+        liveSuppressedCommitted,
+        waitingActive,
+        endedActive,
+      }
     })
 
     // Searching an earlier merged non-native step ID highlights it and expands the rollup.
@@ -382,6 +533,7 @@ export async function verifyPerfRegressions(
       prevDisabled,
       nextDisabled,
       ...streamChecks,
+      ...committedChecks,
       rerenderRectCalls,
       searchHighlighted,
       searchExpanded,
@@ -399,6 +551,15 @@ export async function verifyPerfRegressions(
     expect(summary.sameTable, detail).toBe(true)
     expect(summary.liveTodoActive, detail).toBe('true')
     expect(summary.liveTodoAnimated, detail).toBeGreaterThan(0)
+    expect(summary.committedActive, detail).toEqual([null, 'true'])
+    expect(summary.committedAnimated, detail).toBe(1)
+    expect(summary.liveSuppressedCommitted, detail).toEqual([
+      { active: null, live: false },
+      { active: null, live: false },
+      { active: 'true', live: true },
+    ])
+    expect(summary.waitingActive, detail).toBe(0)
+    expect(summary.endedActive, detail).toBe(0)
     expect(summary.scrollRectCalls, detail).toBeLessThan(25)
     expect(summary.rerenderRectCalls, detail).toBe(0)
     expect(summary.searchHighlighted, detail).toBe(true)

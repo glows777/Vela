@@ -16,7 +16,8 @@
   color: var(--vela-ink);
   box-shadow: var(--vela-popover-shadow);
   overscroll-behavior: contain;
-  animation: vela-popover-in var(--vela-duration-micro) var(--vela-ease-out);
+  animation: global(vela-popover-in) var(--vela-duration-micro)
+    var(--vela-ease-out);
 }
 
 .item {

@@ -3,6 +3,7 @@ import type { Page } from 'playwright'
 import type {
   DesktopBridge,
   Event,
+  Message,
   Project,
   ResolveApprovalInput,
   Session,
@@ -14,6 +15,7 @@ export type UxDeadendScenario =
   | 'stop-draft-and-queued'
   | 'slash-esc-and-ime'
   | 'lark-thread-menu'
+  | 'lark-group-todo-pulse'
   | 'error-card-copy-dismiss'
   | 'approval-age-cancel-refresh'
   | 'native-permission-and-pause'
@@ -62,6 +64,7 @@ async function installFixture(
   config: {
     projects?: Project[]
     sessions: Session[]
+    messages?: Record<string, Message[]>
     pinnedWorkspaces?: string[]
     channels?: Array<{ name: string; description: string }>
     nextMenuChoice?: string | null
@@ -127,7 +130,9 @@ async function installFixture(
             return item.projectId === projectId || item.chatId === projectId
           })
         },
-        messages: async () => ({ messages: [] }),
+        messages: async (input) => ({
+          messages: config.messages?.[input.sessionId] ?? [],
+        }),
         branchInfo: async () => ({
           native: false,
           busy: false,
@@ -426,6 +431,156 @@ export async function verifyUxDeadends(
       )
       expect(await page.evaluate(() => window.__uxDeadend?.openedLark)).toEqual(
         ['oc_group_1'],
+      )
+    } finally {
+      await script.dispose()
+    }
+    return
+  }
+
+  if (scenario === 'lark-group-todo-pulse') {
+    const larkProject: Project = {
+      id: 'oc_group_1',
+      channel: 'lark',
+      name: 'Team Lark',
+      sessionId: 'lark-root',
+    }
+    const rootSession = makeSession('lark-root', {
+      channel: 'lark',
+      chatId: 'oc_group_1',
+      chatKind: 'group',
+      projectId: 'oc_group_1',
+      task: 'Team Lark',
+      state: 'running',
+      runId: 'run-group',
+    })
+    const todoMessage = (
+      id: string,
+      toolId: string,
+      text: string,
+      createdAt: string,
+    ): Message => ({
+      id,
+      sessionId: 'lark-root',
+      role: 'assistant',
+      text: '',
+      createdAt,
+      tools: [
+        {
+          id: toolId,
+          name: 'todo',
+          status: 'done',
+          input: { items: [{ text, status: 'in_progress' }] },
+        },
+      ],
+    })
+    const script = await installFixture(page, initialSettings, {
+      channels: [
+        { name: 'local', description: 'Local' },
+        { name: 'lark', description: 'Lark' },
+      ],
+      projects: [larkProject],
+      sessions: [rootSession],
+      messages: {
+        'lark-root': [
+          todoMessage(
+            'm-todo-old',
+            'todo-old',
+            'Older committed task',
+            '2026-12-16T03:00:01.000Z',
+          ),
+          todoMessage(
+            'm-todo-new',
+            'todo-new',
+            'Latest committed task',
+            '2026-12-16T03:00:02.000Z',
+          ),
+        ],
+      },
+    })
+    try {
+      await openRenderer()
+      await sidebar.getByRole('button', { name: 'Team Lark Lark' }).click()
+      const chat = page.getByLabel('Project chat', { exact: true })
+      await chat.getByText('Latest committed task', { exact: true }).waitFor()
+      const cards = chat.locator('[data-tool-name="todo"]')
+      expect(await cards.count()).toBe(2)
+      expect(await cards.nth(0).getAttribute('data-active')).toBeNull()
+      expect(await cards.nth(1).getAttribute('data-active')).toBe('true')
+
+      await page.evaluate(() => {
+        const emit = window.__uxDeadend!.emit
+        const base = {
+          type: 'stream' as const,
+          channel: 'lark' as const,
+          value: {
+            sessionId: 'lark-root',
+            runId: 'run-group',
+          },
+        }
+        emit({ ...base, value: { ...base.value, type: 'run_started' } })
+        for (const [toolCallId, text] of [
+          ['todo-live-1', 'Live task one'],
+          ['todo-live-2', 'Live task two'],
+        ] as const) {
+          emit({
+            ...base,
+            value: {
+              ...base.value,
+              type: 'tool_started',
+              toolCallId,
+              toolName: 'todo',
+              input: { items: [{ text, status: 'in_progress' }] },
+            },
+          })
+          emit({
+            ...base,
+            value: {
+              ...base.value,
+              type: 'tool_finished',
+              toolCallId,
+              toolName: 'todo',
+              isError: false,
+            },
+          })
+        }
+      })
+      await chat.getByText('Live task two', { exact: true }).waitFor()
+      await waitUntil(
+        page,
+        () =>
+          document.querySelectorAll(
+            '[aria-label="Project chat"] [data-tool-name="todo"][data-active="true"]',
+          ).length === 1,
+        'exactly the newest live todo is active in the Lark group',
+      )
+      const activeCard = chat.locator(
+        '[data-tool-name="todo"][data-active="true"]',
+      )
+      expect(await activeCard.count()).toBe(1)
+      expect(await activeCard.textContent()).toContain('Live task two')
+      expect(await activeCard.textContent()).not.toContain('Live task one')
+      expect(await activeCard.textContent()).not.toContain(
+        'Latest committed task',
+      )
+
+      await page.evaluate(
+        (session) => {
+          window.__uxDeadend!.emit({
+            type: 'session',
+            channel: 'lark',
+            value: { session },
+          })
+        },
+        { ...rootSession, state: 'waiting' },
+      )
+      await waitUntil(
+        page,
+        () =>
+          document.querySelectorAll(
+            '[aria-label="Project chat"] [data-tool-name="todo"][data-active="true"]',
+          ).length === 0,
+        'waiting clears active todo cards in the Lark group',
       )
     } finally {
       await script.dispose()

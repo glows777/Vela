@@ -38,8 +38,8 @@
   border-radius: var(--vela-radius-round);
   opacity: 0;
   animation:
-    vela-busy-appear 1ms linear 250ms forwards,
-    vela-busy-spin 0.8s linear infinite;
+    global(vela-busy-appear) 1ms linear 250ms forwards,
+    global(vela-busy-spin) 0.8s linear infinite;
 }
 
 .threadCards {

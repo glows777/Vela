@@ -44,5 +44,22 @@
         "noExplicitAny": "error"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.module.css"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "noUnknownFunction": {
+              "level": "error",
+              "options": {
+                "ignore": ["global"]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

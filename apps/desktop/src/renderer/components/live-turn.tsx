@@ -6,10 +6,12 @@ export function LiveStreamTurn({
   stream,
   sessionId,
   group = false,
+  activeTodoToolId,
 }: {
   stream?: LiveStreamState
   sessionId: string
   group?: boolean
+  activeTodoToolId?: string | null
 }) {
   if (!stream) return null
   const { thinking, thinkingActive, text, tools, runId, suspended } = stream
@@ -47,6 +49,7 @@ export function LiveStreamTurn({
         active={activeThinking}
         live={!suspended}
         suppressRollup={Boolean(suspended)}
+        activeTodoToolId={suspended ? null : activeTodoToolId}
       />
     </article>
   )
