@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-16
+
 ### Changed
 
 - Switched the Desktop sidebar from the flush recessed pane back to a solid floating rounded paper card (`240px` track with `8px` top/bottom/left canvas gutter, `232px` card, `13px` radius, four-sided `1px` `--vela-sidebar-edge` border, `--vela-sidebar-shadow` in Light/Dark, `#ebf3ee` / `#091e1d` / `#ffffff` fills, and `DEFAULT_SIDEBAR_WIDTH` synced to `240`), while keeping the solid `canvas[theme]` `BrowserWindow` background without macOS `vibrancy: 'sidebar'` and keeping `nativeTheme.themeSource` and `setBackgroundColor` synchronized on theme changes.
