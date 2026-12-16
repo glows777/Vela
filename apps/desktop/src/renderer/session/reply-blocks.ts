@@ -138,3 +138,77 @@ export function patchCommittedTool(
     return { ...messages, [sessionId]: list.with(i, { ...message, tools }) }
   }
 }
+
+const FINISHED_RUNS_LIMIT = 8
+
+/** Settles committed calls still marked running once their run ends without `tool_finished`. */
+function settleRunningTools(
+  messages: Record<string, Message[]>,
+  sessionId: string,
+  runId: string,
+  includeUntagged: boolean,
+): Record<string, Message[]> {
+  const list = messages[sessionId]
+  if (!list) return messages
+  let nextList: Message[] | undefined
+  for (let i = 0; i < list.length; i++) {
+    const message = list[i]!
+    if (!message.tools?.length) continue
+    const messageRunId = message.runId ?? message.nativePart?.runId
+    if (runId && (messageRunId ? messageRunId !== runId : !includeUntagged))
+      continue
+    if (!message.tools.some((t) => t.status === 'running')) continue
+    const tools = message.tools.map((t) =>
+      t.status === 'running'
+        ? { ...t, status: 'error' as const, isError: true }
+        : t,
+    )
+    nextList ??= [...list]
+    nextList[i] = { ...message, tools }
+  }
+  return nextList ? { ...messages, [sessionId]: nextList } : messages
+}
+
+/** Ends a stream's active entry, records terminal run tombstones, and settles stale running tools. */
+export function finishStreamRun<T extends { runId: string }>(params: {
+  streams: Record<string, T>
+  messages: Record<string, Message[]>
+  finishedRuns: Record<string, string[]>
+  sessionId: string
+  runId: string
+  suspended?: boolean
+}): {
+  streams: Record<string, T>
+  messages: Record<string, Message[]>
+  finishedRuns: Record<string, string[]>
+} {
+  const { streams, messages, finishedRuns, sessionId, runId, suspended } =
+    params
+  // Suspending for human approval/input ends the active turn stream, but the same `runId`
+  // resumes after the decision and must not be tombstoned before tool execution completes.
+  const nextFinished =
+    suspended || !runId
+      ? finishedRuns
+      : {
+          ...finishedRuns,
+          [sessionId]: [
+            ...(finishedRuns[sessionId] ?? []).filter((id) => id !== runId),
+            runId,
+          ].slice(-FINISHED_RUNS_LIMIT),
+        }
+  const cur = streams[sessionId]
+  const otherRun = Boolean(runId && cur?.runId && cur.runId !== runId)
+  const nextMessages = suspended
+    ? messages
+    : settleRunningTools(messages, sessionId, runId, !otherRun)
+  if (!cur || otherRun) {
+    return { streams, messages: nextMessages, finishedRuns: nextFinished }
+  }
+  const nextStreams = { ...streams }
+  delete nextStreams[sessionId]
+  return {
+    streams: nextStreams,
+    messages: nextMessages,
+    finishedRuns: nextFinished,
+  }
+}

@@ -74,24 +74,30 @@ export function MessageSearchSession({
         aria-busy={!page && !error}
       >
         {page &&
-          groupNativeReplies(page.messages).map((message) => (
-            <div
-              key={message.id}
-              ref={
-                !message.parts && message.id === target.messageId
-                  ? anchor
-                  : undefined
-              }
-              data-message-id={message.parts ? undefined : message.id}
-              className={styles.row}
-            >
-              <MessageView
-                message={message}
-                partAnchor={{ id: target.messageId, ref: anchor }}
-                group={session?.channel === 'lark'}
-              />
-            </div>
-          ))}
+          groupNativeReplies(page.messages).map((message) => {
+            const matchedId =
+              !message.parts &&
+              (message.id === target.messageId ||
+                message.mergedMessageIds?.includes(target.messageId))
+                ? target.messageId
+                : undefined
+            return (
+              <div
+                key={message.id}
+                ref={matchedId ? anchor : undefined}
+                data-message-id={
+                  message.parts ? undefined : (matchedId ?? message.id)
+                }
+                className={styles.row}
+              >
+                <MessageView
+                  message={message}
+                  partAnchor={{ id: target.messageId, ref: anchor }}
+                  group={session?.channel === 'lark'}
+                />
+              </div>
+            )
+          })}
       </section>
       {session && (
         <div className={styles.dock}>

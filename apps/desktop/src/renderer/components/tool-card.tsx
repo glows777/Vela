@@ -158,7 +158,13 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
  * Tool call surface: live `bash` renders in dark `inverse` chrome with elapsed timer & tail stream,
  * while completed/non-bash tools collapse to one scannable row and expand on click.
  */
-export function ToolCard({ tool }: { tool: ToolData }) {
+export function ToolCard({
+  tool,
+  active = false,
+}: {
+  tool: ToolData
+  active?: boolean
+}) {
   const [open, setOpen] = useState(false)
 
   if (tool.name === 'bash' && tool.status === 'running') {
@@ -168,7 +174,12 @@ export function ToolCard({ tool }: { tool: ToolData }) {
   if (tool.name === 'todo' && !tool.isError && tool.status !== 'error') {
     const todoItems = parseTodoItems(tool.input)
     if (todoItems !== null) {
-      return <TodoCard items={todoItems} />
+      return (
+        <TodoCard
+          items={todoItems}
+          active={active || tool.status === 'running'}
+        />
+      )
     }
   }
 

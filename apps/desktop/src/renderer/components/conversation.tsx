@@ -1,5 +1,10 @@
 import { ArrowDown } from 'lucide-react'
-import { Component, createRef, type ReactNode } from 'react'
+import {
+  Component,
+  createRef,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react'
 import styles from './conversation.module.css'
 
 type Anchor = {
@@ -17,6 +22,13 @@ type Anchor = {
 type Place = { top: number; follow: boolean; anchor?: Anchor }
 const places = new Map<string, Place>()
 const jumpDistance = 160
+const followTolerance = 4
+const mutationOptions: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: ['style', 'class', 'hidden', 'open', 'width', 'height'],
+}
 
 type ConversationProps = {
   label: string
@@ -35,54 +47,73 @@ function distanceFromBottom(node: HTMLElement) {
 // unindexed history and for repeated indices across separate steps.
 const readingBlocks = '[data-reading-text] > *'
 
+function firstVisible<T extends Element>(
+  elements: NodeListOf<T>,
+  top: number,
+  bottom: number,
+): { element: T; index: number; rect: DOMRect } | undefined {
+  let low = 0
+  let high = elements.length
+  let rect: DOMRect | undefined
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    const candidate = elements[mid]!.getBoundingClientRect()
+    if (candidate.bottom <= top) low = mid + 1
+    else {
+      high = mid
+      rect = candidate
+    }
+  }
+  const element = elements[low]
+  if (!element || !rect || rect.top >= bottom) return
+  return { element, index: low, rect }
+}
+
 function visibleBlock(
   row: HTMLElement,
   top: number,
   bottom: number,
 ): Anchor['block'] {
-  const blocks = row.querySelectorAll(readingBlocks)
-  for (const [index, element] of blocks.entries()) {
-    const rect = element.getBoundingClientRect()
-    if (rect.bottom <= top) continue
-    if (rect.top >= bottom) break
-    return {
-      element: new WeakRef(element),
-      source: element.getAttribute('data-source') ?? undefined,
-      index,
-      offset: rect.top - top,
-    }
+  const hit = firstVisible(row.querySelectorAll(readingBlocks), top, bottom)
+  if (!hit) return
+  return {
+    element: new WeakRef(hit.element),
+    source: hit.element.getAttribute('data-source') ?? undefined,
+    index: hit.index,
+    offset: hit.rect.top - top,
   }
 }
 
 /** Track the first visible message, including the individual parts of a native reply. */
 function capture(node: HTMLElement): Anchor | undefined {
   const top = node.getBoundingClientRect().top
-  for (const row of node.querySelectorAll<HTMLElement>(
-    '[data-reading-id],[data-streaming]',
-  )) {
-    const rect = row.getBoundingClientRect()
-    if (rect.bottom <= top) continue
-    if (rect.top >= top + node.clientHeight) break
-    const id = row.dataset.readingId
-    const run = row.dataset.run
-    const previous =
-      !id && run
-        ? new Set(
-            Array.from(
-              node.querySelectorAll<HTMLElement>(
-                `[data-run="${CSS.escape(run)}"][data-reading-id]`,
-              ),
-              (el) => el.dataset.readingId!,
+  const bottom = top + node.clientHeight
+  const hit = firstVisible(
+    node.querySelectorAll<HTMLElement>('[data-reading-id],[data-streaming]'),
+    top,
+    bottom,
+  )
+  if (!hit) return
+  const row = hit.element
+  const id = row.dataset.readingId
+  const run = row.dataset.run
+  const previous =
+    !id && run
+      ? new Set(
+          Array.from(
+            node.querySelectorAll<HTMLElement>(
+              `[data-run="${CSS.escape(run)}"][data-reading-id]`,
             ),
-          )
-        : undefined
-    return {
-      id,
-      run,
-      previous,
-      offset: readingTop(row) - top,
-      block: visibleBlock(row, top, top + node.clientHeight),
-    }
+            (el) => el.dataset.readingId!,
+          ),
+        )
+      : undefined
+  return {
+    id,
+    run,
+    previous,
+    offset: readingTop(row) - top,
+    block: visibleBlock(row, top, bottom),
   }
 }
 
@@ -121,54 +152,119 @@ export class Conversation extends Component<
   private place: Place = { top: 0, follow: true }
   private observer?: ResizeObserver
   private children?: MutationObserver
+  private streaming?: Element
+  private lastHeight = -1
+  private lastClient = -1
 
   componentDidMount() {
     const node = this.box.current!
-    const observer = new ResizeObserver(() => this.restore())
+    const observer = new ResizeObserver(() => this.restore(true))
     this.observer = observer
     observer.observe(node)
-    for (const child of node.children) observer.observe(child)
+    // Keep messages as direct children of `<section>` (CSS/selectors expect it), and avoid
+    // O(N) ResizeObserver registrations by observing only the viewport, the active live turn,
+    // DOM mutations, and capturing image loads.
+    const live = node.querySelector(':scope > [data-streaming]')
+    if (live) {
+      this.streaming = live
+      observer.observe(live)
+    }
     this.children = new MutationObserver((records) => {
-      for (const record of records) {
-        for (const child of record.removedNodes)
-          if (child instanceof Element) observer.unobserve(child)
-        for (const child of record.addedNodes)
-          if (child instanceof Element) observer.observe(child)
-      }
+      this.syncStreaming(records)
+      // A scroll event may still be queued when a descendant mutates.
+      this.readScroll()
+      this.restore()
     })
-    this.children.observe(node, { childList: true })
+    this.children.observe(node, mutationOptions)
     this.open()
   }
 
   componentWillUnmount() {
     this.children?.disconnect()
     this.observer?.disconnect()
+    this.streaming = undefined
   }
 
-  getSnapshotBeforeUpdate() {
-    // A scroll event may still be queued when a delta arrives.
-    this.readScroll()
+  private syncStreaming(records: readonly MutationRecord[]) {
+    const node = this.box.current
+    const observer = this.observer
+    if (!node || !observer) return
+    for (const record of records) {
+      if (record.target !== node || record.type !== 'childList') continue
+      for (const removed of record.removedNodes) {
+        if (this.streaming && removed === this.streaming) {
+          observer.unobserve(this.streaming)
+          this.streaming = undefined
+        }
+      }
+      for (const added of record.addedNodes) {
+        if (added instanceof Element && added.hasAttribute('data-streaming')) {
+          if (this.streaming && this.streaming !== added)
+            observer.unobserve(this.streaming)
+          this.streaming = added
+          observer.observe(added)
+        }
+      }
+    }
+  }
+
+  getSnapshotBeforeUpdate(previous: ConversationProps) {
+    if (
+      previous.place !== this.props.place ||
+      previous.children !== this.props.children ||
+      previous.centered !== this.props.centered
+    ) {
+      // A scroll event may still be queued when a delta arrives.
+      this.readScroll()
+    }
     return null
   }
 
   componentDidUpdate(previous: ConversationProps) {
-    if (previous.place !== this.props.place) this.open()
-    else this.restore()
+    const records = this.children?.takeRecords() ?? []
+    if (records.length > 0) this.syncStreaming(records)
+    if (previous.place !== this.props.place) {
+      this.open()
+      return
+    }
+    if (
+      records.length === 0 &&
+      previous.children === this.props.children &&
+      previous.centered === this.props.centered
+    ) {
+      return
+    }
+    this.restore(records.length > 0)
   }
 
   private open() {
     this.place = places.get(this.props.place) ?? { top: 0, follow: true }
     places.set(this.props.place, this.place)
     this.box.current!.scrollTop = this.place.top
-    this.restore()
+    this.restore(true)
   }
 
-  private restore() {
+  private restore(force = false) {
     const node = this.box.current
     if (!node) return
+    const { scrollHeight, clientHeight, scrollTop } = node
     const { follow, anchor } = this.place
-    if (follow) node.scrollTop = node.scrollHeight
-    else if (anchor) {
+    const targetTop = Math.max(0, scrollHeight - clientHeight)
+    const sizeChanged =
+      scrollHeight !== this.lastHeight || clientHeight !== this.lastClient
+    if (
+      !force &&
+      !sizeChanged &&
+      scrollTop === this.place.top &&
+      (!follow || targetTop - scrollTop <= 0.5)
+    ) {
+      return
+    }
+    this.lastHeight = scrollHeight
+    this.lastClient = clientHeight
+    if (follow) {
+      if (targetTop - scrollTop > 0.5) node.scrollTop = scrollHeight
+    } else if (anchor) {
       const row = anchor.id
         ? node.querySelector<HTMLElement>(
             `[data-reading-id="${CSS.escape(anchor.id)}"]`,
@@ -214,10 +310,14 @@ export class Conversation extends Component<
   private readScroll() {
     const node = this.box.current!
     if (node.scrollTop === this.place.top) return
-    const follow = distanceFromBottom(node) <= 1
+    const follow = distanceFromBottom(node) <= followTolerance
     this.place.top = node.scrollTop
     this.place.follow = follow
     this.place.anchor = follow ? undefined : capture(node)
+  }
+
+  private onLoad = (event: SyntheticEvent<HTMLElement>) => {
+    if (event.target instanceof HTMLImageElement) this.restore(true)
   }
 
   private onScroll = () => {
@@ -228,7 +328,7 @@ export class Conversation extends Component<
   jumpToBottom = () => {
     this.place.follow = true
     this.place.anchor = undefined
-    this.restore()
+    this.restore(true)
   }
 
   render() {
@@ -242,6 +342,7 @@ export class Conversation extends Component<
             .join(' ')}
           aria-label={label}
           onScroll={this.onScroll}
+          onLoadCapture={this.onLoad}
         >
           {children}
         </section>

@@ -3,10 +3,15 @@ import {
   memo,
   type ReactNode,
   type Ref,
+  useMemo,
   useRef,
   useState,
 } from 'react'
-import Markdown, { type AllowElement, type ExtraProps } from 'react-markdown'
+import Markdown, {
+  type AllowElement,
+  type Components,
+  type ExtraProps,
+} from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 import { formatClock } from '../format.ts'
@@ -106,8 +111,45 @@ export const MessageView = memo(function MessageView({
   actionsForPart?: (id: string) => ReactNode
   partAnchor?: { id: string; ref: Ref<HTMLDivElement> }
 }) {
-  const actions = actionsForPart?.(message.id)
+  let actions = actionsForPart?.(message.id)
+  if (
+    !actions &&
+    !message.parts &&
+    actionsForPart &&
+    message.mergedMessageIds
+  ) {
+    for (const id of message.mergedMessageIds) {
+      if (id === message.id) continue
+      actions = actionsForPart(id)
+      if (actions) break
+    }
+  }
   const time = formatClock(message.createdAt)
+  const segments = useMemo(
+    () =>
+      message.parts
+        ? groupCompletedParts(message.parts).map((segment) => {
+            if (segment.kind === 'plain') return segment
+            const { answerPart, answerProcessBlocks, answerBlocks } = segment
+            const hasSplitProcess = answerProcessBlocks.length > 0
+            const answerHasTool = answerBlocks.some((b) => b.type === 'tool')
+            return {
+              ...segment,
+              processMessage: hasSplitProcess
+                ? { ...answerPart, blocks: answerProcessBlocks }
+                : undefined,
+              answerMessage: hasSplitProcess
+                ? {
+                    ...answerPart,
+                    blocks: answerBlocks,
+                    ...(answerHasTool ? {} : { tools: undefined }),
+                  }
+                : answerPart,
+            }
+          })
+        : undefined,
+    [message.parts],
+  )
   if (message.role === 'system')
     return (
       <p
@@ -185,8 +227,8 @@ export const MessageView = memo(function MessageView({
         <span className={styles.sender}>Vela</span>
         {group && time ? <time className={styles.time}>{time}</time> : null}
       </div>
-      {message.parts ? (
-        groupCompletedParts(message.parts).map((segment) => {
+      {segments ? (
+        segments.map((segment) => {
           if (segment.kind === 'plain') {
             const { part } = segment
             return (
@@ -203,7 +245,8 @@ export const MessageView = memo(function MessageView({
               </div>
             )
           }
-          const { answerPart, processParts } = segment
+          const { answerPart, processParts, processMessage, answerMessage } =
+            segment
           const anchorInRollup = processParts.some(
             (p) => partAnchor?.id === p.id,
           )
@@ -233,14 +276,8 @@ export const MessageView = memo(function MessageView({
                       : actionsForPart?.(part.id)}
                   </div>
                 ))}
-                {segment.answerProcessBlocks.length > 0 ? (
-                  <AssistantBody
-                    message={{
-                      ...answerPart,
-                      blocks: segment.answerProcessBlocks,
-                    }}
-                    suppressRollup
-                  />
+                {processMessage ? (
+                  <AssistantBody message={processMessage} suppressRollup />
                 ) : null}
               </TurnRollup>
               <div
@@ -252,14 +289,7 @@ export const MessageView = memo(function MessageView({
                   partAnchor?.id === answerPart.id ? partAnchor.ref : undefined
                 }
               >
-                <AssistantBody
-                  message={{
-                    ...answerPart,
-                    blocks: segment.answerBlocks,
-                    tools: undefined,
-                  }}
-                  suppressRollup
-                />
+                <AssistantBody message={answerMessage} suppressRollup />
                 {answerPart.id === message.id
                   ? actions
                   : actionsForPart?.(answerPart.id)}
@@ -269,7 +299,14 @@ export const MessageView = memo(function MessageView({
         })
       ) : (
         <>
-          <AssistantBody message={message} />
+          <AssistantBody
+            message={message}
+            defaultRollupOpen={Boolean(
+              partAnchor &&
+                partAnchor.id !== message.id &&
+                message.mergedMessageIds?.includes(partAnchor.id),
+            )}
+          />
           {actions}
         </>
       )}
@@ -284,19 +321,39 @@ function markSources(index?: number, starts?: ReadonlyMap<number, number>) {
   return () => (tree: MarkdownRoot) => {
     const entries = starts?.entries()
     let next = entries?.next().value
+    let currentIndex = index
     let start = 0
     for (const child of tree.children) {
       if (child.type !== 'element') continue
       const offset = child.position?.start.offset
       if (offset === undefined) continue
       while (next && next[1] <= offset) {
-        index = next[0]
+        currentIndex = next[0]
         start = next[1]
         next = entries?.next().value
       }
-      child.properties['data-source'] = `${index}:${offset - start}`
+      child.properties['data-source'] = `${currentIndex}:${offset - start}`
     }
   }
+}
+
+function MarkdownTable({
+  children,
+  node,
+}: ComponentPropsWithoutRef<'table'> & ExtraProps) {
+  return (
+    <div className={styles.table} data-source={node?.properties['data-source']}>
+      <table>{children}</table>
+    </div>
+  )
+}
+
+const REMARK_PLUGINS = [remarkGfm]
+const EMPTY_REHYPE_PLUGINS: ReturnType<typeof markSources>[] = []
+const MARKDOWN_COMPONENTS: Components = {
+  a: MessageLink,
+  pre: CodeBlock,
+  table: MarkdownTable,
 }
 
 const ReplyText = memo(function ReplyText({
@@ -310,6 +367,13 @@ const ReplyText = memo(function ReplyText({
   index?: number
   starts?: ReadonlyMap<number, number>
 }) {
+  const rehypePlugins = useMemo(
+    () =>
+      index !== undefined || starts
+        ? [markSources(index, starts)]
+        : EMPTY_REHYPE_PLUGINS,
+    [index, starts],
+  )
   return (
     <div
       className={styles.text}
@@ -319,23 +383,10 @@ const ReplyText = memo(function ReplyText({
       <Markdown
         skipHtml
         disallowedElements={['img']}
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={
-          index !== undefined || starts ? [markSources(index, starts)] : []
-        }
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={rehypePlugins}
         urlTransform={httpLink}
-        components={{
-          a: MessageLink,
-          pre: CodeBlock,
-          table: ({ children, node }) => (
-            <div
-              className={styles.table}
-              data-source={node?.properties['data-source']}
-            >
-              <table>{children}</table>
-            </div>
-          ),
-        }}
+        components={MARKDOWN_COMPONENTS}
       >
         {text}
       </Markdown>
@@ -348,6 +399,7 @@ export const AssistantBody = memo(function AssistantBody({
   active = false,
   live = false,
   suppressRollup = false,
+  defaultRollupOpen = false,
 }: {
   message: Pick<
     Message,
@@ -356,6 +408,7 @@ export const AssistantBody = memo(function AssistantBody({
   active?: boolean
   live?: boolean
   suppressRollup?: boolean
+  defaultRollupOpen?: boolean
 }) {
   const tools = new Map(message.tools?.map((t) => [t.id, t]))
   const blocks = resolveMessageBlocks(message)
@@ -410,7 +463,13 @@ export const AssistantBody = memo(function AssistantBody({
         ) {
           nodes.push(<RunningToolRow key={`call-${block.id}`} tool={tool} />)
         } else {
-          nodes.push(<ToolCard key={`call-${block.id}`} tool={tool} />)
+          nodes.push(
+            <ToolCard
+              key={`call-${block.id}`}
+              tool={tool}
+              active={opts.isLiveTurn}
+            />,
+          )
         }
         continue
       }
@@ -447,7 +506,12 @@ export const AssistantBody = memo(function AssistantBody({
     return nodes
   }
 
-  if (!live && !active && !suppressRollup) {
+  const hasActiveTool = Boolean(
+    message.tools?.some(
+      (t) => t.status === 'running' || t.status === 'pending',
+    ),
+  )
+  if (!live && !active && !suppressRollup && !hasActiveTool) {
     const split = splitCompletedBlocks(blocks)
     if (split.shouldRollup) {
       let toolCount = 0
@@ -482,6 +546,7 @@ export const AssistantBody = memo(function AssistantBody({
             toolCount={toolCount}
             failedCount={failedCount}
             hasCommentary={hasCommentary}
+            defaultOpen={defaultRollupOpen}
           >
             {renderBlocks(split.processBlocks, {
               isLiveTurn: false,

@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, GitBranch, Pencil } from 'lucide-react'
 import {
   useCallback,
   useContext,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -99,13 +100,39 @@ export function useSessionBranchActions(
       forgetEdit(edit.key)
     })
   }
+  const entryIndex = useMemo(() => {
+    const entries = info?.entries
+    const native = Boolean(info?.native)
+    if (!entries?.length) return undefined
+    const byId = new Map<string, (typeof entries)[number]>()
+    const childrenByParent = new Map<
+      string | null,
+      (typeof entries)[number][]
+    >()
+    for (const entry of entries) {
+      if (!byId.has(entry.id)) byId.set(entry.id, entry)
+      if (native) {
+        const parentId = entry.parentId ?? null
+        const siblings = childrenByParent.get(parentId)
+        if (siblings) siblings.push(entry)
+        else childrenByParent.set(parentId, [entry])
+      }
+    }
+    return { byId, childrenByParent }
+  }, [info?.entries, info?.native])
   const row = useCallback(
     (idOfMessage: string) => {
-      const entry = info?.entries.find((e) => e.id === idOfMessage)
-      if (!entry || !info || session.archived || session.channel !== 'local')
+      if (
+        !info ||
+        !entryIndex ||
+        session.archived ||
+        session.channel !== 'local'
+      )
         return null
+      const entry = entryIndex.byId.get(idOfMessage)
+      if (!entry) return null
       const siblings = info.native
-        ? info.entries.filter((e) => e.parentId === entry.parentId)
+        ? (entryIndex.childrenByParent.get(entry.parentId ?? null) ?? [])
         : []
       const index = siblings.findIndex((e) => e.id === entry.id)
       const switchTo = (offset: number) => {
@@ -181,6 +208,7 @@ export function useSessionBranchActions(
     },
     [
       beginEdit,
+      entryIndex,
       id,
       info,
       navigate,
