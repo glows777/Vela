@@ -10,6 +10,7 @@ export interface Frame {
   id?: number | string
 }
 export class Refusal extends Error {
+  readonly method: string
   readonly inactive: boolean
   readonly missing: boolean
   constructor(
@@ -30,6 +31,7 @@ export class Refusal extends Error {
           ? `Codex rejected ${method} (${code}): ${detail}`
           : `Codex rejected ${method} (${code}). Check CLI compatibility and configuration.`,
     )
+    this.method = method
     const normalized = raw.trim().toLowerCase()
     const normalizedThreadId =
       typeof threadId === 'string' && threadId.length > 0

@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { openDatabase } from '../../../../src/db/index.ts'
 import {
   openCodex,
   probeCodex,
 } from '../../../../src/driver/external/codex/index.ts'
 import { items } from '../../../../src/driver/external/codex/items.ts'
 import { Refusal } from '../../../../src/driver/external/codex/wire.ts'
+import { createRuntime } from '../../../../src/index.ts'
 import { closeHarnesses, harness, input } from './harness.ts'
 
 afterEach(closeHarnesses)
@@ -387,3 +391,148 @@ test('Refusal preserves sanitized bounded detail and scopes inactive/missing fla
     ).missing,
   ).toBe(false)
 })
+
+test('Codex turn/start refusal surfaces sanitized rejection and preserves binding history while drops and steer refusals stay uncertain', async () => {
+  const { options, launch } = harness()
+  const cwd = options.cwd
+  const agentDir = join(cwd, 'vela')
+  const stateFile = join(cwd, 'codex-state.json')
+  const tokenFile = join(cwd, 'control-token.txt')
+  mkdirSync(agentDir, { recursive: true })
+  writeFileSync(
+    join(agentDir, 'config.json'),
+    JSON.stringify({
+      drivers: {
+        codex: {
+          command: launch.command,
+          args: launch.args,
+          env: {
+            ...launch.env,
+            SCENARIO: 'runtime-refusal',
+            STATE_FILE: stateFile,
+            TOKEN_FILE: tokenFile,
+          },
+        },
+      },
+    }),
+  )
+  const runtime = createRuntime({ agentDir, hostEnv: launch.env })
+  const readHistory = (sessionId: string) => {
+    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+    try {
+      const row = db.get<{ value_json: string }>(
+        'SELECT value_json FROM kv_meta WHERE key = ?',
+        `native-session:${sessionId}`,
+      )
+      return row
+        ? (JSON.parse(row.value_json) as { history: string }).history
+        : undefined
+    } finally {
+      db.close()
+    }
+  }
+  const latestRunFinished = async (sessionId: string) => {
+    const events = await runtime.events.list({
+      sessionId,
+      types: ['run_finished'],
+    })
+    return events.at(-1) as
+      | { type: 'run_finished'; status: string; error?: string }
+      | undefined
+  }
+  try {
+    const project = await runtime.projects.create({
+      name: 'Codex refusal',
+      cwd,
+      defaultDriver: 'codex',
+    })
+    const sessionId = project.hubSessionId!
+
+    // Pre-turn refusal before any completed turn restores history to 'unsent'.
+    await runtime.prompt(sessionId, { text: 'refuse-first' })
+    await runtime.waitForIdle(sessionId)
+    expect(await latestRunFinished(sessionId)).toMatchObject({
+      type: 'run_finished',
+      status: 'failed',
+      error:
+        'Codex rejected turn/start (-32000): stream disconnected: upstream returned 503 overloaded',
+    })
+    expect(readHistory(sessionId)).toBe('unsent')
+
+    // Next turn succeeds even when thread/turns/list is empty and thread/resume reports no rollout.
+    await runtime.prompt(sessionId, { text: 'ok-1' })
+    await runtime.waitForIdle(sessionId)
+    expect(await latestRunFinished(sessionId)).toMatchObject({
+      status: 'completed',
+    })
+    expect(readHistory(sessionId)).toBe('confirmed')
+
+    // Post-turn refusal sanitizes credentials + control token without stray ']' and keeps history 'confirmed'.
+    await runtime.prompt(sessionId, { text: 'refuse-secret' })
+    await runtime.waitForIdle(sessionId)
+    const controlToken = readFileSync(tokenFile, 'utf8')
+    expect(controlToken.length).toBeGreaterThan(0)
+    const secretFinish = await latestRunFinished(sessionId)
+    expect(secretFinish).toMatchObject({
+      status: 'failed',
+      error:
+        "Codex rejected turn/start (-32600): lock busy; credential=[redacted] aws_secret_access_key=[redacted] secret_key=[redacted] token '[redacted]' Authorization: Bearer [redacted]",
+    })
+    expect(secretFinish?.error).not.toContain(controlToken)
+    expect(readHistory(sessionId)).toBe('confirmed')
+
+    // Refusal immediately followed by process exit still reports the rejection.
+    await runtime.prompt(sessionId, { text: 'refuse-and-exit' })
+    await runtime.waitForIdle(sessionId)
+    expect(await latestRunFinished(sessionId)).toMatchObject({
+      status: 'failed',
+      error: 'Codex rejected turn/start (-32000): capacity exhausted',
+    })
+    expect(readHistory(sessionId)).toBe('confirmed')
+
+    // Subsequent turn continues cleanly on the confirmed thread.
+    await runtime.prompt(sessionId, { text: 'ok-2' })
+    await runtime.waitForIdle(sessionId)
+    expect(await latestRunFinished(sessionId)).toMatchObject({
+      status: 'completed',
+    })
+    expect(readHistory(sessionId)).toBe('confirmed')
+
+    // A non-start Refusal (turn/steer) remains uncertain delivery.
+    await runtime.prompt(sessionId, { text: 'hold-for-steer' })
+    const deadline = Date.now() + 5000
+    while (
+      !(JSON.parse(readFileSync(stateFile, 'utf8')) as { startedTurn?: string })
+        .startedTurn
+    ) {
+      if (Date.now() > deadline) throw Error('Timed out waiting for turn start')
+      await Bun.sleep(10)
+    }
+    await runtime.steer(sessionId, 'late').catch(() => {})
+    await runtime.waitForIdle(sessionId)
+    const steerFinish = await latestRunFinished(sessionId)
+    expect(steerFinish?.status).toBe('interrupted')
+    expect(steerFinish?.error).toMatch(
+      /^Native (input delivery could not be confirmed|connection closed before completion)\. Check session history before retrying\.$/,
+    )
+    expect(steerFinish?.error).not.toContain('invalid turn state')
+    expect(readHistory(sessionId)).toBe('uncertain')
+
+    // A dropped connection mid-turn/start stays UncertainDeliveryError and leaves history 'uncertain'.
+    const dropped = await runtime.sessions.create({
+      projectId: project.id,
+      driver: 'codex',
+      location: { environment: 'local', cwd },
+    })
+    await runtime.prompt(dropped.id, { text: 'drop-mid-start' })
+    await runtime.waitForIdle(dropped.id)
+    const dropFinish = await latestRunFinished(dropped.id)
+    expect(dropFinish?.status).toBe('interrupted')
+    expect(dropFinish?.error).toMatch(
+      /^Native (input delivery could not be confirmed|connection closed before completion)\. Check session history before retrying\.$/,
+    )
+    expect(readHistory(dropped.id)).toBe('uncertain')
+  } finally {
+    await runtime.dispose()
+  }
+}, 15000)
