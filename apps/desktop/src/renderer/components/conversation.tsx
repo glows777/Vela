@@ -171,7 +171,9 @@ export class Conversation extends Component<
     }
     this.children = new MutationObserver((records) => {
       this.syncStreaming(records)
-      this.restore(true)
+      // A scroll event may still be queued when a descendant mutates.
+      this.readScroll()
+      this.restore()
     })
     this.children.observe(node, mutationOptions)
     this.open()
@@ -254,7 +256,7 @@ export class Conversation extends Component<
       !force &&
       !sizeChanged &&
       scrollTop === this.place.top &&
-      (!follow || targetTop - scrollTop <= 1)
+      (!follow || targetTop - scrollTop <= 0.5)
     ) {
       return
     }

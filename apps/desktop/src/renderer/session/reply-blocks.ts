@@ -154,7 +154,8 @@ function settleRunningTools(
   for (let i = 0; i < list.length; i++) {
     const message = list[i]!
     if (!message.tools?.length) continue
-    if (runId && (message.runId ? message.runId !== runId : !includeUntagged))
+    const messageRunId = message.runId ?? message.nativePart?.runId
+    if (runId && (messageRunId ? messageRunId !== runId : !includeUntagged))
       continue
     if (!message.tools.some((t) => t.status === 'running')) continue
     const tools = message.tools.map((t) =>
