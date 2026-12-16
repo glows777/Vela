@@ -1279,6 +1279,13 @@ test('workspace drafts survive navigation, root edits stay reachable, and deleti
   await verifyWorkspaceDrafts(page, initialSettings, openRenderer)
 }, 30000)
 
+test('Quick chats history searches its own scope before any result cap (#938)', async () => {
+  const { verifyQuickChatSearch } = await import(
+    './quick-chat-search-renderer.ts'
+  )
+  await verifyQuickChatSearch(page, initialSettings, openRenderer)
+}, 30000)
+
 test('the picker refreshes local agents and preserves the draft through failed probes and removal', async () => {
   const { verifyEnginePickerRefresh } = await import(
     './engine-picker-renderer.ts'

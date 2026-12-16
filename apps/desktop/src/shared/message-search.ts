@@ -18,6 +18,8 @@ export type WorkspaceActivityInput = {
   cwd: string
   query: string
   titleMatches: string[]
+  /** Search the sidebar Quick chats group (unpinned chats with no workspace folder). */
+  quick?: boolean
 }
 export type WorkspaceActivity = {
   sessionId: string

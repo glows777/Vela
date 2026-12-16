@@ -284,21 +284,19 @@ export async function verifyWave1Nav(
         copyMessageCode: async (text) => {
           copied.push(text)
         },
-        workspaceActivity: async () => [],
-        searchMessages: async ({ query }) => {
+        workspaceActivity: async ({ query, quick }) => {
+          if (!quick) return []
           const needle = query.toLowerCase()
-          const hits: Awaited<ReturnType<DesktopBridge['searchMessages']>> = []
-          if ('secret body marker'.includes(needle)) {
-            hits.push({
-              sessionId: 'qc-65',
-              messageId: 'm-qc65-1',
-              projectId: null,
-              snippet: 'Contains secret body marker',
-              sessionTitle: 'Needle archive quick chat',
-              archived: false,
-            })
-          }
-          return hits
+          return 'secret body marker'.includes(needle)
+            ? [
+                {
+                  sessionId: 'qc-65',
+                  messageId: 'm-qc65-1',
+                  createdAt: '2026-12-16T06:00:00.000Z',
+                  preview: 'Contains secret body marker',
+                },
+              ]
+            : []
         },
         openMessage: async ({ sessionId, messageId }) => ({
           session:
@@ -519,7 +517,7 @@ export async function verifyWave1Nav(
         await quickGroup.getByRole('button', { name: 'Show more' }).count(),
       ).toBe(0)
 
-      // View all opens Quick chats history dialog without calling workspaceActivity.
+      // View all opens Quick chats history dialog and searches Quick chats through quick-scoped workspaceActivity.
       await quickGroup
         .getByRole('button', { name: 'View all', exact: true })
         .click()
