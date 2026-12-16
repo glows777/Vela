@@ -7,6 +7,7 @@ import type {
   EngineId,
 } from './engine.ts'
 import type { LocalSubmit } from './local-submit.ts'
+import type { MainSessionBridge, MainSessionRequest } from './main-session.ts'
 import type * as MessageSearch from './message-search.ts'
 import type {
   AppInfo,
@@ -420,6 +421,7 @@ export type Event =
   | { type: 'settings'; value: SettingsState }
   | { type: 'open_settings'; section?: 'general' | 'about' }
   | { type: 'navigate_session'; sessionId: string; channel?: string }
+  | { type: 'session_reset'; channel: string; sessionId: string }
   | { type: 'error'; channel: string; value: { code: string; message: string } }
 
 type LocalEvent = {
@@ -463,6 +465,7 @@ export type ContextMenuItem =
 export interface DesktopBridge
   extends BranchBridge,
     EngineCatalogBridge,
+    MainSessionBridge<Message>,
     MaintenanceBridge,
     UpdateBridge {
   workspaceActivity(
@@ -643,6 +646,7 @@ export const EVENT = 'vela:event'
 export type Request =
   | BranchRequest
   | EngineCatalogRequest
+  | MainSessionRequest
   | MaintenanceRequest
   | { method: 'channels' }
   | { method: 'settings' }

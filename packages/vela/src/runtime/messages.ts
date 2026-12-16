@@ -51,7 +51,7 @@ export interface RuntimeMessagePage {
   prevCursor?: string
 }
 
-type RawMessageRow = {
+export type RawMessageRow = {
   id: string
   session_id: string
   run_id: string | null
@@ -116,7 +116,7 @@ function extractText(content: unknown): string {
     .join('\n')
 }
 
-function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
+export function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
   const parsed = JSON.parse(row.content_json) as Record<string, unknown>
   let text = ''
   let content: unknown = parsed
@@ -175,7 +175,10 @@ function rowToRuntimeMessage(row: RawMessageRow): RuntimeMessageRecord {
   }
 }
 
-function parseSeqCursor(value: unknown, label: 'cursor' | 'before'): number {
+export function parseSeqCursor(
+  value: unknown,
+  label: 'cursor' | 'before',
+): number {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) {
     throw new Error(`Invalid messages ${label}: "${String(value)}"`)
   }

@@ -1,8 +1,10 @@
 import type { Project, Session, SettingsState } from '../../shared/bridge.ts'
+import { NewMainSessionDialog } from '../project/new-main-session-dialog.tsx'
 import {
   ProjectSettingsDialog,
   type ProjectSettingsTab,
 } from '../project/project-settings.tsx'
+import type { MainSessionDialogState } from '../project/use-main-session.ts'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { UndoBar } from '../ui/undo-bar.tsx'
 import { AddWorkspaceDialog } from './add-workspace.tsx'
@@ -39,6 +41,7 @@ export function AppDialogs({
   onCloseProjectSettings,
   onOpenMemoryPage,
   onRemoveProject,
+  mainSession,
   renamingSession,
   onCloseRenameSession,
   deleteTarget,
@@ -69,6 +72,7 @@ export function AppDialogs({
   onCloseProjectSettings: () => void
   onOpenMemoryPage: (projectId: string) => void
   onRemoveProject: (projectId: string) => Promise<void>
+  mainSession?: MainSessionDialogState
   renamingSession?: Session
   onCloseRenameSession: () => void
   deleteTarget?: SessionDeleteTarget
@@ -128,7 +132,17 @@ export function AppDialogs({
         }}
         onOpenMemoryPage={onOpenMemoryPage}
         onRemoveProject={onRemoveProject}
+        onNewMainSession={mainSession?.openDialog}
       />
+      {mainSession ? (
+        <NewMainSessionDialog
+          target={mainSession.dialogTarget}
+          onClose={mainSession.closeDialog}
+          getResetCount={mainSession.getResetCount}
+          onRestarted={mainSession.handleRestarted}
+          onRefreshAfterFailure={mainSession.handleRefreshAfterFailure}
+        />
+      ) : null}
       <RenameSessionDialog
         open={Boolean(renamingSession)}
         session={renamingSession}

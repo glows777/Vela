@@ -127,6 +127,7 @@ async function steerInboxEventInRuntime(params: {
   inboxEventId: string
   text: string
   expectedRunId?: string
+  isRestartingSession?: (sessionId: string) => boolean
 }): Promise<boolean> {
   const { db, blobs, sessionId, inboxEventId, text } = params
   const pendingRow = db.get<{ status: string; payload_json: string }>(
@@ -134,7 +135,11 @@ async function steerInboxEventInRuntime(params: {
     inboxEventId,
     sessionId,
   )
-  if (pendingRow?.status !== 'pending') return false
+  if (
+    pendingRow?.status !== 'pending' ||
+    params.isRestartingSession?.(sessionId)
+  )
+    return false
 
   let steerText = text
   const images: Array<{ data: string; mimeType: string }> = []
@@ -191,6 +196,7 @@ async function steerInboxEventInRuntime(params: {
   )
   if (
     stillPending?.status !== 'pending' ||
+    params.isRestartingSession?.(sessionId) ||
     (params.expectedRunId &&
       !isRunControlPending(db, sessionId, params.expectedRunId, inboxEventId))
   )
@@ -239,6 +245,7 @@ export function createChannelAdapterContext(params: {
     channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
+  isRestartingSession?: (sessionId: string) => boolean
   stopSession: (
     sessionId: string,
     reason?: string,
@@ -274,6 +281,7 @@ export function createChannelAdapterContext(params: {
       msg: message,
       executeShortcut: params.executeShortcut,
       scheduleSession: params.scheduleSession,
+      isRestartingSession: params.isRestartingSession,
     })
     if (receipt.admitted) {
       params.eventBus.emitChannelEvent({
@@ -318,6 +326,7 @@ export function createChannelAdapterContext(params: {
         inboxEventId,
         text,
         expectedRunId,
+        isRestartingSession: params.isRestartingSession,
       }),
     listBindings: (filter) => params.bindings.list(filter),
     getSession: (id) => params.sessions.get(id),
@@ -352,6 +361,7 @@ export async function steerSessionInRuntime(params: {
   drivers: ReadonlyMap<string, AgentDriver>
   activeWorkers: ReadonlyMap<string, unknown>
   isStoppingSession?: (sessionId: string) => boolean
+  isRestartingSession?: (sessionId: string) => boolean
   submitPrompt: (
     input: import('./control-inbox.ts').SubmitRuntimePromptInput,
   ) => unknown
@@ -369,6 +379,7 @@ export async function steerSessionInRuntime(params: {
     drivers,
     activeWorkers,
     isStoppingSession,
+    isRestartingSession,
     submitPrompt,
     sessionId,
     text,
@@ -397,6 +408,7 @@ export async function steerSessionInRuntime(params: {
       'Steer image references and clientMessageId require a built-in Vela session',
     )
   if (
+    !(isRestartingSession?.(sessionId) ?? false) &&
     activeWorkers.has(sessionId) &&
     (driver?.capabilities?.steer ?? Boolean(driver?.steer)) &&
     driver?.steer
@@ -438,7 +450,9 @@ export async function steerSessionInRuntime(params: {
           }),
         )
       : undefined)
-  const wake = !(isStoppingSession?.(sessionId) ?? false)
+  const wake =
+    (isRestartingSession?.(sessionId) ?? false) ||
+    !(isStoppingSession?.(sessionId) ?? false)
   submitPrompt({
     sessionId,
     text,

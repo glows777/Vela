@@ -58,6 +58,7 @@ export function buildAppPaletteItems({
   togglePanel,
   toggleInspector,
   openProjectSettings,
+  openNewMainSession,
   openWorkspaceSettings,
   onRenameSession,
   onArchiveSession,
@@ -99,6 +100,7 @@ export function buildAppPaletteItems({
   togglePanel: () => void
   toggleInspector: () => void
   openProjectSettings: (projectId: string, tab?: ProjectSettingsTab) => void
+  openNewMainSession?: (project: Project) => void
   openWorkspaceSettings: (cwd: string) => void
   onRenameSession?: (session: Session) => void
   onArchiveSession?: (session: Session) => void
@@ -159,6 +161,30 @@ export function buildAppPaletteItems({
   const contextualCommands: CommandPaletteItem[] = [
     ...(activeProject
       ? [
+          ...(openNewMainSession &&
+          (activeProject.channel === 'lark'
+            ? Boolean(activeProject.sessionId)
+            : Boolean(
+                activeProject.hubSessionId ||
+                  Object.values(sessions).some(
+                    (s) =>
+                      s.channel === 'local' &&
+                      s.projectId === activeProject.id &&
+                      s.isHub,
+                  ),
+              ))
+            ? [
+                {
+                  id: 'cmd:new-main-session',
+                  group: 'Commands' as const,
+                  label: `New Main session… · ${projectName(activeProject)}`,
+                  iconKind: 'new' as const,
+                  keywords:
+                    'new main session restart coordinator reset fresh conversation',
+                  onSelect: () => openNewMainSession(activeProject),
+                },
+              ]
+            : []),
           {
             id: 'cmd:project-settings',
             group: 'Commands' as const,

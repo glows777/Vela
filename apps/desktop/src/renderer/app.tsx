@@ -34,6 +34,7 @@ import { MemoryPage } from './memory/memory-page.tsx'
 import type { Panel } from './panel.ts'
 import { ProjectPage } from './project/project-page.tsx'
 import type { ProjectSettingsTab } from './project/project-settings.tsx'
+import { useMainSession } from './project/use-main-session.ts'
 import { QuickChatPage } from './quick/quick-page.tsx'
 import { RoutinesPage } from './routines/routines-page.tsx'
 import { CheckoutConfirmationHost } from './session/checkout-controls.tsx'
@@ -357,6 +358,12 @@ export function App({ resume }: { resume?: Resume }) {
   const inProjectFullView = Boolean(fullViewSession)
 
   const hasSessionsRail = Boolean(project)
+  const mainSession = useMainSession(
+    project,
+    snapshot.sessions,
+    snapshot.connections.local?.connected !== false,
+    inProjectFullView,
+  )
 
   const toggleThreadsPanel = useCallback(() => {
     const nextOpen = inspectorOpen || inProjectFullView ? true : !threadsOpen
@@ -452,6 +459,7 @@ export function App({ resume }: { resume?: Resume }) {
       togglePanel: toggleThreadsPanel,
       toggleInspector: () => setInspectorOpen((cur) => !cur),
       openProjectSettings,
+      openNewMainSession: mainSession.openDialog,
       openWorkspaceSettings: (cwd) => setEditingWorkspaceCwd(cwd),
       onRenameSession: (target) => setRenamingSession(target),
       onArchiveSession: archiveSession,
@@ -479,6 +487,7 @@ export function App({ resume }: { resume?: Resume }) {
     openGeneralSettings,
     openProjectPage,
     openProjectSettings,
+    mainSession.openDialog,
     openQuickChat,
     openSession,
     openSettingsSection,
@@ -563,6 +572,14 @@ export function App({ resume }: { resume?: Resume }) {
       onToggleInspector={
         inspectableSession ? () => setInspectorOpen((cur) => !cur) : undefined
       }
+      onNewMainSession={
+        project && mainSession.sessionId && !inProjectFullView
+          ? () => mainSession.openDialog(project)
+          : undefined
+      }
+      previousMainCount={!inProjectFullView ? mainSession.previousCount : 0}
+      previousMainOpen={mainSession.historyOpen}
+      onTogglePreviousMain={mainSession.controller?.toggleHistory}
       onOpenProjectSettings={
         project ? (projectId) => openProjectSettings(projectId) : undefined
       }
@@ -663,6 +680,7 @@ export function App({ resume }: { resume?: Resume }) {
             fullViewSessionId={fullViewSessionId}
             inspectorOpen={inspectorOpen}
             header={headerBar}
+            mainSession={mainSession.controller}
             onFullViewSessionChange={setProjectFullViewSession}
             onCloseInspector={() => setInspectorOpen(false)}
             onOpenInspector={() => setInspectorOpen(true)}
@@ -754,6 +772,7 @@ export function App({ resume }: { resume?: Resume }) {
           navigate({ name: 'memory' })
         }}
         onRemoveProject={handleRemoveProject}
+        mainSession={mainSession}
         renamingSession={renamingSession}
         onCloseRenameSession={() => setRenamingSession(undefined)}
         deleteTarget={deleteTarget}

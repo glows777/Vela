@@ -25,6 +25,7 @@ import {
 } from '../ui/dialog.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
+import { CoordinatorRow } from './new-main-session-dialog.tsx'
 import { ProjectSettingsEnvironment } from './project-settings-environment.tsx'
 import {
   type InstructionsHandle,
@@ -52,6 +53,7 @@ export function ProjectSettingsDialog({
   onOpenChange,
   onOpenMemoryPage,
   onRemoveProject,
+  onNewMainSession,
 }: {
   open: boolean
   project?: Project
@@ -61,6 +63,7 @@ export function ProjectSettingsDialog({
   onOpenChange: (open: boolean) => void
   onOpenMemoryPage: (projectId: string) => void
   onRemoveProject: (projectId: string) => Promise<void>
+  onNewMainSession?: (project: Project) => void
 }) {
   const reduced = useReducedMotion() ?? false
   const [tab, setTab] = useState<ProjectSettingsTab>(initialTab)
@@ -513,21 +516,11 @@ export function ProjectSettingsDialog({
                                 ) : null}
                               </div>
 
-                              <div className={styles.row}>
-                                <div className={styles.rowText}>
-                                  <span className={styles.rowTitle}>
-                                    Coordinator
-                                  </span>
-                                  <span className={styles.rowSub}>
-                                    {activeProject.channel === 'lark'
-                                      ? 'Group timeline with topic threads'
-                                      : 'Main session dispatches tasks into Threads drawer'}
-                                  </span>
-                                </div>
-                                <span className={styles.activeBadge}>
-                                  Active
-                                </span>
-                              </div>
+                              <CoordinatorRow
+                                project={activeProject}
+                                onClose={() => onOpenChange(false)}
+                                onNewMainSession={onNewMainSession}
+                              />
                             </div>
                           </div>
 

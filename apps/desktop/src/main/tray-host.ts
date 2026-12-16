@@ -16,6 +16,7 @@ export const TRAY_REFRESH_METHODS = new Set<Request['method']>([
   'createSession',
   'cloneSession',
   'pinWorkspace',
+  'restartMainSession',
 ])
 
 export interface DesktopTrayHost {

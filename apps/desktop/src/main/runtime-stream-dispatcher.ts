@@ -634,6 +634,7 @@ export function createSessionStreamDispatcher(deps: {
                     runId,
                     ...item.toolCall,
                     input: clipToolInput(item.toolCall.input),
+                    replayed: true,
                   },
                 })
               }
@@ -647,7 +648,7 @@ export function createSessionStreamDispatcher(deps: {
             }
           }
           for (const finished of replayedToolFinishes) {
-            const value = mapStreamRuntimeEvent(finished)
+            const value = mapStreamRuntimeEvent(finished, { replayed: true })
             if (value) targetPublish({ type: 'stream', channel, value })
           }
           // Only here is the replay over: the deltas captured while fetching are the tail of the same

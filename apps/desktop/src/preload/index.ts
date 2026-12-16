@@ -58,6 +58,14 @@ const api: DesktopBridge = {
   previewWorktree: (sessionId) => ask({ method: 'previewWorktree', sessionId }),
   setSessionArchived: (input) => ask({ method: 'setSessionArchived', input }),
   ensureProjectHub: (input) => ask({ method: 'ensureProjectHub', input }),
+  mainSessionPreflight: (sessionId) =>
+    ask({ method: 'mainSessionPreflight', sessionId }),
+  restartMainSession: (sessionId, expectedFingerprint) =>
+    ask({ method: 'restartMainSession', sessionId, expectedFingerprint }),
+  listPreviousMainConversations: (sessionId) =>
+    ask({ method: 'listPreviousMainConversations', sessionId }),
+  readPreviousMainConversation: (input) =>
+    ask({ method: 'readPreviousMainConversation', input }),
   connection: (channel) => ask({ method: 'connection', channel }),
   submit: (channel, message) => ask({ method: 'submit', channel, message }),
   stop: (channel, target, runId) =>

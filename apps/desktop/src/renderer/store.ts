@@ -28,10 +28,10 @@ import {
   readLarkGroupHistory,
   readLarkTopicHistory,
 } from './store-history.ts'
+import { applyMainSessionReset, applyStoreLocalEvent } from './store-reset.ts'
 import { publish as rawPublish, snapshot } from './store-snapshot.ts'
 import {
   applyChannelEventState,
-  applyLocalEventState,
   deleteSessionSnapshotState,
   type LiveFailure,
   readDesktopFrame,
@@ -614,37 +614,20 @@ export async function openLarkChat(
 }
 
 function apply(value: Extract<Event, { type: 'local' }>['value']) {
-  if (value.type === 'branch_changed' && value.sessionId) {
-    const id = value.sessionId
-    if (value.data.navigation) {
-      cancelSessionSend(id)
-      applyLocalEventState({
-        value: { ...value, type: 'session_reset', data: {} },
-        snapshot,
-        attempts,
-        publish,
-        mergeSessions,
-        mergeMessages,
-        onSessionReset: clearLocalSessionState,
-      })
-      const view = [...visibleLocalSessions].find(
-        (item) => item.sessionId === id,
-      )
-      if (view) void loadLocalMessages(view.place, id)
-    }
-    window.dispatchEvent(new CustomEvent('vela-branch-changed', { detail: id }))
-    return
-  }
-  if (value.type === 'session_deleted')
-    discardSessionDrafts(value.data.sessionId)
-  applyLocalEventState({
+  applyStoreLocalEvent({
     value,
     snapshot,
     attempts,
     publish,
     mergeSessions,
     mergeMessages,
-    onSessionReset: clearLocalSessionState,
+    clearLocalSessionState,
+    reloadVisibleLocal: (id) => {
+      const view = [...visibleLocalSessions].find(
+        (item) => item.sessionId === id,
+      )
+      if (view) void loadLocalMessages(view.place, id)
+    },
   })
 }
 
@@ -732,6 +715,8 @@ export async function start() {
           }),
           batch,
         )
+      } else if (event.type === 'session_reset') {
+        markMainSessionReset('lark', event.sessionId)
       } else if (event.type === 'session' && event.channel !== 'local') {
         mergeSessions([event.value.session])
       } else if (
@@ -776,6 +761,20 @@ export async function start() {
     await reload()
   })()
   return starting
+}
+
+export function markMainSessionReset(
+  channel: 'local' | 'lark',
+  sessionId: string,
+): void {
+  applyMainSessionReset({
+    channel,
+    sessionId,
+    snapshot,
+    attempts,
+    publish,
+    applyLocal: apply,
+  })
 }
 
 export async function saveLark(input: Parameters<typeof vela.saveLark>[0]) {

@@ -959,6 +959,7 @@ test('resolveStreamHydrationTarget and suspended hydrateSession reattach without
   expect(win2.streams[sid]?.suspended).toBe(true)
   expect(win2.streams[sid]?.thinkingActive).toBe(false)
   expect(win2.streams[sid]?.tools).toMatchObject([{ id: 'c1', status: 'done' }])
+  expect('durationMs' in win2.streams[sid]!.tools[0]!).toBe(false)
   expect(win2.streams[sid]?.text).toBe('First answerSecond answer')
 
   // Group Live badge is hidden while suspended.
