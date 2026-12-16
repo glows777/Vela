@@ -24,6 +24,7 @@
 - Reopening an active Codex conversation preserves earlier replies and commands when you send a follow-up. Open a running Shell row to see its latest output. [#896](https://github.com/glows777/Vela/issues/896)
 - Preview images in the order you paste, drop or choose them. Press Enter right away, even with just a screenshot. Desktop waits for every attachment and keeps your draft if a read fails. [#896](https://github.com/glows777/Vela/issues/896)
 - Streaming replies keep their place among tool calls. Scroll up to read without snapping back, then jump to the bottom or send a message to follow again. [#896](https://github.com/glows777/Vela/issues/896)
+- Streaming replies appear at full opacity as soon as they enter the conversation. [#896](https://github.com/glows777/Vela/issues/896)
 
 - Selected local projects now keep the full sidebar highlight and aligned status dots. Use the context menu or Project Settings to remove a project. [#890](https://github.com/glows777/Vela/issues/890)
 - Desktop builds now unpack the bundled CLI and its companion files even when the temporary build path contains a hidden directory. [#884](https://github.com/glows777/Vela/issues/884)
