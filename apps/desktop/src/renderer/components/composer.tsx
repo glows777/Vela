@@ -129,7 +129,10 @@ export function Composer({
     else if (activeQuery !== null) setDismissedSlashText(text)
   }
 
-  const onDismissSlash = useEffectEvent(() => dismissSlash())
+  const onDismissSlash = useEffectEvent(() => {
+    if (composingRef.current) return
+    dismissSlash()
+  })
 
   useEffect(() => {
     const form = formRef.current
@@ -285,6 +288,7 @@ export function Composer({
         onDrop={handleDrop}
         onKeyDown={(event) => {
           if (
+            event.defaultPrevented ||
             !slashDismissible ||
             event.key !== 'Escape' ||
             composingRef.current ||

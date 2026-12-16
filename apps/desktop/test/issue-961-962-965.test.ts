@@ -560,7 +560,7 @@ test('Escape in expanded thread sheet closes slash menu or cancels rename from S
 
   const sidebar = page.getByLabel('Sidebar')
   const drawer = page.getByRole('complementary', { name: 'Threads' })
-  const sheet = page.getByRole('dialog')
+  const sheet = page.getByRole('dialog', { name: 'Worker thread' })
 
   const expectSheetOpen = async () => {
     await settleFrames()
@@ -643,6 +643,50 @@ test('Escape in expanded thread sheet closes slash menu or cancels rename from S
     // Nothing open: Escape closes sheet.
     await sheet.focus()
     await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'hidden' })
+
+    // With both slash menu and EnginePicker popover open and focus on the trigger button,
+    // Escape closes one layer per keypress: popover -> slash menu -> sheet.
+    await drawer.getByRole('button', { name: 'Expand thread' }).click()
+    await sheet.waitFor()
+    await composer.fill('/mod')
+    await slashMenu.waitFor()
+    const engineTrigger = sheet.getByRole('button', {
+      name: 'Engine and model',
+      exact: true,
+    })
+    await engineTrigger.click()
+    const enginePopover = sheet.getByRole('dialog', {
+      name: 'Engine and model',
+    })
+    await enginePopover.waitFor()
+    await engineTrigger.focus()
+    expect(
+      await engineTrigger.evaluate((el) => document.activeElement === el),
+    ).toBe(true)
+    expect(await slashMenu.isVisible()).toBe(true)
+
+    await page.keyboard.press('Escape')
+    await enginePopover.waitFor({ state: 'hidden' })
+    await settleFrames()
+    expect(await slashMenu.isVisible()).toBe(true)
+    await expectSheetOpen()
+
+    await page.keyboard.press('Escape')
+    await slashMenu.waitFor({ state: 'hidden' })
+    expect(await composer.inputValue()).toBe('/mod')
+    await expectSheetOpen()
+
+    await page.keyboard.press('Escape')
+    await sheet.waitFor({ state: 'hidden' })
+
+    // Non-forced unmatched slash query (/zzzz) does not trap Escape; sheet closes on first Escape.
+    await drawer.getByRole('button', { name: 'Expand thread' }).click()
+    await sheet.waitFor()
+    await composer.fill('/zzzz')
+    await settleFrames()
+    expect(await slashMenu.count()).toBe(0)
+    await composer.press('Escape')
     await sheet.waitFor({ state: 'hidden' })
 
     // A background slash menu in the main session does not block closing the expanded sheet.

@@ -27,9 +27,7 @@ function handleSheetEscape(event: KeyboardEvent, sheet: HTMLDivElement | null) {
   )
   if (slashHost) {
     event.preventDefault()
-    if (!(target instanceof Node && slashHost.contains(target))) {
-      slashHost.dispatchEvent(new CustomEvent(DISMISS_SLASH_EVENT))
-    }
+    slashHost.dispatchEvent(new CustomEvent(DISMISS_SLASH_EVENT))
   }
 }
 

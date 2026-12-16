@@ -316,7 +316,13 @@ export function SessionFindBar({
       className={styles.findBar}
       aria-label="Find in session"
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.key === 'Process') return
+        if (
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.key === 'Process'
+        ) {
+          return
+        }
         if (event.key === 'Escape') {
           event.preventDefault()
           event.stopPropagation()
