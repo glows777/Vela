@@ -522,7 +522,10 @@ export function listDeferredWakeSessionIds(db: VelaDatabase): string[] {
       `SELECT DISTINCT e.session_id
        FROM inbox_events e
        JOIN sessions s ON s.id = e.session_id
-       WHERE e.status = 'pending' AND e.wake = 1 AND s.state != 'waiting_human'`,
+       WHERE e.status = 'pending'
+         AND e.wake = 1
+         AND s.state != 'waiting_human'
+         AND (s.archived = 0 OR s.worktree_id IS NOT NULL)`,
     )
     .map((row) => row.session_id)
 }
@@ -586,6 +589,7 @@ export function listSessionsWithPendingWake(db: VelaDatabase): string[] {
      WHERE e.session_id IS NOT NULL
        AND e.status = 'pending'
        AND e.wake = 1
+       AND (s.archived = 0 OR s.worktree_id IS NOT NULL)
        AND NOT (
          s.kind = 'topic'
          AND NOT EXISTS (

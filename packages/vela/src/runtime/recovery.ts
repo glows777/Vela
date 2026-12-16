@@ -558,14 +558,17 @@ export function canWakeSessionInDb(
   if (!db.open) return false
   const session = sessions.get(sessionId)
   if (!session) return false
-  if (
-    db.get(
-      "SELECT 1 FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
-      sessionId,
-    )
+  // Standalone archived sessions stay asleep on leftover pending inbox rows;
+  // archived worktree sessions wake on non-passive pending input so
+  // ensureWorktreeWake can restore their checkout before claiming.
+  const archivedOrBlocked = db.get<{ archived: number; attached: number }>(
+    "SELECT s.archived, (w.id IS NOT NULL) AS attached FROM sessions s LEFT JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
+    sessionId,
   )
+  if (archivedOrBlocked)
     return Boolean(
-      session.archived &&
+      archivedOrBlocked.archived &&
+        archivedOrBlocked.attached &&
         db.get(
           "SELECT 1 FROM inbox_events WHERE session_id=? AND status='pending' AND wake=1 AND passive=0",
           sessionId,
