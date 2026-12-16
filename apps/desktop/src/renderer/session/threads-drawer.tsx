@@ -117,7 +117,6 @@ export function ThreadsDrawer({
     initialSaved.error,
   )
   const [dragging, setDragging] = useState(false)
-  const asideRef = useRef<HTMLElement>(null)
   const dragCleanupRef = useRef<(() => void) | undefined>(undefined)
   const initializedProjectRef = useRef<string | undefined>(undefined)
   const restoreOnWideRef = useRef(false)
@@ -152,15 +151,13 @@ export function ThreadsDrawer({
       )
         return
       const target = event.target as HTMLElement | null
-      const insideDrawer = Boolean(target && asideRef.current?.contains(target))
-      const inOtherInput =
-        !insideDrawer &&
+      const inEditable =
         target instanceof HTMLElement &&
         (target.isContentEditable ||
           target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT')
-      if (inOtherInput) return
+      if (inEditable) return
       event.preventDefault()
       if (activeThread) {
         onBackToList()
@@ -340,7 +337,6 @@ export function ThreadsDrawer({
     <AnimatePresence>
       {open ? (
         <motion.aside
-          ref={asideRef}
           className={styles.panel}
           style={isOverlay ? undefined : { width: resolvedWidth }}
           aria-label="Threads"

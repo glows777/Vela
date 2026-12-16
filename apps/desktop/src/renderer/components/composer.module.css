@@ -225,18 +225,26 @@
   flex: 1 1 auto;
 }
 
+.actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .send {
   display: grid;
   flex: none;
   place-items: center;
   width: 28px;
   height: 28px;
-  margin-left: auto;
   padding: 0;
   border: 0;
   border-radius: var(--vela-radius-round);
   background: var(--vela-button);
   color: var(--vela-on-button);
+  animation: vela-pop-in 180ms var(--vela-ease-standard);
   transition:
     background-color 160ms var(--vela-ease-standard),
     color 160ms var(--vela-ease-standard),
@@ -253,6 +261,15 @@
   color: var(--vela-white);
 }
 
-.send {
-  animation: vela-pop-in 180ms var(--vela-ease-standard);
+.stopSecondary {
+  background: var(--vela-fill-quiet);
+  color: var(--vela-ink);
+}
+
+.stopSecondary:hover:not(:disabled) {
+  background: var(--vela-sidebar-selected);
+}
+
+.stopSecondary:active:not(:disabled) {
+  background: var(--vela-surface-active);
 }

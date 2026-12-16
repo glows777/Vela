@@ -17,6 +17,8 @@ import {
   countWord,
   defaultHomePick,
   displayState,
+  formatApprovalAge,
+  formatFullTime,
   formatShortTime,
   larkStartHint,
   needsYou,
@@ -353,6 +355,9 @@ export function Home({
               <ul className={styles.needs}>
                 {needs.map((session) => {
                   const owner = projectOf(snapshot, session)
+                  const approvalTime =
+                    session.pendingApproval?.createdAt ?? session.updatedAt
+                  const when = formatApprovalAge(approvalTime)
                   return (
                     <li key={session.sessionId} className={styles.groupItem}>
                       <button
@@ -399,6 +404,15 @@ export function Home({
                             ].join(' · ')}
                           </span>
                         </span>
+                        {when ? (
+                          <time
+                            className={styles.time}
+                            dateTime={approvalTime}
+                            title={formatFullTime(approvalTime)}
+                          >
+                            {when}
+                          </time>
+                        ) : null}
                         <span className={styles.go}>
                           {session.pendingApproval?.kind === 'question'
                             ? 'Answer'

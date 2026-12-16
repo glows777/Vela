@@ -1444,14 +1444,14 @@ const journeyTwo = async (page: Page) => {
   await composerInput.fill('Steer while bash runs')
   const composerSend = focus.locator('form button[aria-label="Send"]')
   await composerSend.waitFor()
-  assert.equal(await composerStop.count(), 0)
+  assert.equal(await composerStop.count(), 1)
   await composerSend.click()
   await composerStop.waitFor()
   await focus
     .getByText('Steer while bash runs', { exact: true })
     .waitFor({ timeout: 30_000 })
   checks.push(
-    'A running session shows one state word, decoded live bash output, and adaptive Send/Stop steering.',
+    'A running session shows one state word, decoded live bash output, and Stop alongside Send while steering.',
   )
 
   // The tool ended and the next streaming step hangs mid-turn before commit (#571 / S5a-2)

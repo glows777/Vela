@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { shouldToggleCommandPalette } from './command-palette-model.ts'
 
-/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N). */
+/** Global keyboard shortcuts for the desktop frame (⌘K, ⌘., ⌘,, ⌘\, ⌘I, ⇧⌘I, ⌘N). */
 export function useAppShortcuts({
   ready,
   isMac,
@@ -17,6 +17,7 @@ export function useAppShortcuts({
   onTogglePanel,
   onNewWorkspaceSession,
   onNewSession,
+  onStopSession,
 }: {
   ready: boolean
   isMac: boolean
@@ -32,6 +33,7 @@ export function useAppShortcuts({
   onTogglePanel: () => void
   onNewWorkspaceSession: (cwd: string) => void
   onNewSession: () => void
+  onStopSession?: () => boolean
 }) {
   useEffect(() => {
     if (!ready) return
@@ -69,6 +71,10 @@ export function useAppShortcuts({
           event.preventDefault()
           onTogglePanel()
         }
+        return
+      }
+      if (event.key === '.' && onStopSession?.()) {
+        event.preventDefault()
         return
       }
       if (event.key === ',') {
@@ -116,5 +122,6 @@ export function useAppShortcuts({
     onTogglePanel,
     onNewWorkspaceSession,
     onNewSession,
+    onStopSession,
   ])
 }

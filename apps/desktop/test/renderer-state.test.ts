@@ -968,3 +968,18 @@ test('first run offers installed agents and restores standalone chat without a V
     initialSettings,
   )
 }, 20000)
+
+for (const scenario of [
+  'stop-draft-and-queued',
+  'slash-esc-and-ime',
+  'lark-thread-menu',
+  'error-card-copy-dismiss',
+  'approval-age-cancel-refresh',
+  'quick-waiting-and-unpin-error',
+  'escape-and-ime-guardrails',
+] as const) {
+  test(`UX dead-ends regression (#912): ${scenario}`, async () => {
+    const { verifyUxDeadends } = await import('./ux-deadends-renderer.ts')
+    await verifyUxDeadends(page, initialSettings, openRenderer, scenario)
+  }, 20_000)
+}
