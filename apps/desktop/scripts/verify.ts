@@ -25,21 +25,21 @@ import {
 } from 'playwright'
 import { managedScript } from '../../../scripts/managed-script.ts'
 import tokens from '../design/tokens.json'
-import type { DesktopBridge, Session } from '../src/shared/bridge.ts'
+import type { DesktopBridge } from '../src/shared/bridge.ts'
 import { runQuitJourney } from './quit-journey.ts'
 import { verificationEnv } from './verification-env.ts'
+import { withTimeout } from './verification-timeout.ts'
 import { verifyControls } from './verify-controls.ts'
 import { verifyLarkDiscovery } from './verify-lark-discovery.ts'
 import { seedLarkChat, verifyLarkSettings } from './verify-lark-settings.ts'
 import { GOOD_KEY, startVerifyProvider } from './verify-provider.ts'
-import { quickChatFauxTraceFile } from './verify-quick-chat-faux.ts'
+import { withQuickChatQuestionTrace } from './verify-quick-chat-trace.ts'
 import { verifyBundledFonts } from './verify-typography.ts'
 
 declare global {
   interface Window {
     vela: DesktopBridge
     observedDesktopEvents?: string[]
-    quickChatSessionUpdates?: Session[]
     /** Samples how many assistant turns hold an answer, so a duplicate draw cannot pass unseen. */
     answerTurnSampler?: { max: number; stop: () => void }
   }
@@ -2710,23 +2710,6 @@ async function verifyReasoningCommit() {
 /** Teardown problems, reported only once everything else passed so they never hide a failure. */
 const teardownIssues: string[] = []
 
-async function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms)
-      }),
-    ])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 /** The first window Electron opens, waiting out a slow first start instead of a fixed 30 s. */
 async function firstWindow(context: import('playwright').BrowserContext) {
   const deadline = Date.now() + 90_000
@@ -3453,97 +3436,6 @@ const setNextOpenDialogPaths = async (paths: string[] | null) => {
   await writeVerifyFixture('nextOpenDialogPaths', paths)
 }
 
-// Read the durable submit receipt even if the renderer or its IPC is unresponsive.
-function readQuickChatRuntimeTrace() {
-  const db = new DatabaseSync(resolve(data, 'vela.db'), { readOnly: true })
-  try {
-    const receipts = db
-      .prepare(`
-      SELECT i.id AS inboxId, i.session_id AS sessionId, i.status AS inboxStatus,
-             i.run_id AS runId, i.created_at AS submittedAt, s.project_id AS projectId,
-             s.name AS title, s.state, s.driver, s.model,
-             json_extract(i.payload_json, '$.clientMessageId') AS clientMessageId
-      FROM inbox_events i JOIN sessions s ON s.id = i.session_id
-      WHERE i.source = 'user' AND json_extract(i.payload_json, '$.text') = ?
-      ORDER BY i.created_at
-    `)
-      .all(quickChatPrompt)
-    const transitions = db.prepare(`
-      SELECT seq, payload_json FROM events WHERE session_id = ? AND type IN (
-        'run_started', 'tool_started', 'tool_finished',
-        'approval_requested', 'approval_resolved', 'run_finished'
-      ) ORDER BY seq
-    `)
-    return receipts.map((receipt) => ({
-      receipt,
-      events: transitions.all(receipt.sessionId as string).map((row) => ({
-        seq: row.seq,
-        ...JSON.parse(String(row.payload_json)),
-      })),
-    }))
-  } finally {
-    db.close()
-  }
-}
-
-async function reportQuickChatFailure(page: Page, error: unknown) {
-  const sources = {
-    runtime: Promise.resolve().then(readQuickChatRuntimeTrace),
-    faux: readFile(resolve(data, quickChatFauxTraceFile), 'utf8').then((raw) =>
-      raw
-        .trimEnd()
-        .split('\n')
-        .map((line) => JSON.parse(line)),
-    ),
-    desktop: withTimeout(
-      page.evaluate(async () => {
-        const [sessions, pendingApprovals] = await Promise.all([
-          window.vela.sessions('local', 'quick'),
-          window.vela.listApprovals(),
-        ])
-        return { sessions, pendingApprovals }
-      }),
-      3_000,
-      'Quick Chat Desktop snapshot',
-    ),
-    renderer: withTimeout(
-      page.evaluate(() => ({
-        draft: document.querySelector<HTMLTextAreaElement>(
-          'textarea[aria-label="Quick chat"]',
-        )?.value,
-        transcript: document.querySelector('main')?.innerText.slice(-2_000),
-        cards: [
-          ...document.querySelectorAll<HTMLElement>(
-            '[data-approval-kind="question"]',
-          ),
-        ].map((card) => ({
-          id: card.dataset.approvalId,
-          visible: card.checkVisibility({ visibilityProperty: true }),
-          text: card.textContent,
-        })),
-        sessionUpdates: window.quickChatSessionUpdates,
-      })),
-      3_000,
-      'Quick Chat renderer snapshot',
-    ),
-  }
-  const trace = Object.fromEntries(
-    await Promise.all(
-      Object.entries(sources).map(async ([name, source]) => {
-        try {
-          return [name, await source]
-        } catch (cause) {
-          return [name, { error: String(cause) }]
-        }
-      }),
-    ),
-  )
-  const json = JSON.stringify({ failure: String(error), ...trace }, null, 2)
-  // Hosted CI keeps the failed step's log even when it skips the artifact upload.
-  console.error(`Quick Chat question trace\n${json}`)
-  await Bun.write(resolve(evidence, 'quick-chat-question.json'), json)
-}
-
 const m3Pr1Journey = async (page: Page) => {
   const sidebar = page.getByLabel('Sidebar')
   const panel = page.getByRole('complementary', { name: 'Sessions' })
@@ -3562,35 +3454,20 @@ const m3Pr1Journey = async (page: Page) => {
     0,
     'Standalone Quick chat header has no Sessions drawer toggle',
   )
-  // This listener belongs to the current document and ends on reload or close.
-  await page.evaluate(() => {
-    const updates: Session[] = []
-    window.quickChatSessionUpdates = updates
-    window.vela.onEvent((event) => {
-      if (
-        event.type === 'session' &&
-        event.channel === 'local' &&
-        event.value.session.chatKind === 'quick'
-      ) {
-        updates.push(event.value.session)
-      }
-    })
-  })
   const card = page.getByRole('region', { name: 'Question from Vela' })
-  try {
-    await sendIn(page, 'Quick chat', quickChatPrompt)
-    await card.waitFor({ timeout: 30_000 })
-  } catch (error) {
-    await reportQuickChatFailure(page, error).catch((cause) => {
-      console.error(`Could not write the Quick Chat trace: ${cause}`)
-    })
-    throw error
-  }
-  await card.getByText(quickChatQuestion, { exact: true }).waitFor()
-  await card.getByText('Recommended', { exact: true }).waitFor()
-  await card.getByRole('button', { name: /Use Postgres/ }).waitFor()
-  await card.getByRole('button', { name: /Use SQLite/ }).waitFor()
-  await page.locator('form button[aria-label="Stop"]').waitFor()
+  await withQuickChatQuestionTrace(
+    page,
+    { data, evidence, prompt: quickChatPrompt },
+    async () => {
+      await sendIn(page, 'Quick chat', quickChatPrompt)
+      await card.waitFor({ timeout: 30_000 })
+      await card.getByText(quickChatQuestion, { exact: true }).waitFor()
+      await card.getByText('Recommended', { exact: true }).waitFor()
+      await card.getByRole('button', { name: /Use Postgres/ }).waitFor()
+      await card.getByRole('button', { name: /Use SQLite/ }).waitFor()
+      await page.locator('form button[aria-label="Stop"]').waitFor()
+    },
+  )
 
   const trayWaiting = await page.evaluate(() => window.vela.trayState())
   assert.equal(trayWaiting.status, 'waiting')
