@@ -1,9 +1,28 @@
 import { strict as assert } from 'node:assert'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
-const threadId = 'source'
-const turnId = 'active'
+let threadId = 'source'
+let turnId = 'active'
 const scenario = process.env.SCENARIO
+const runtimeRefusal = scenario === 'runtime-refusal'
+interface RefusalState {
+  nextThread: number
+  nextTurn: number
+  turnsByThread: Record<string, Array<{ id: string; status: string }>>
+  startedTurn?: string
+}
+function loadState(): RefusalState {
+  const file = process.env.STATE_FILE
+  if (!file || !existsSync(file))
+    return { nextThread: 1, nextTurn: 1, turnsByThread: {} }
+  return JSON.parse(readFileSync(file, 'utf8')) as RefusalState
+}
+function saveState(state: RefusalState) {
+  const file = process.env.STATE_FILE
+  if (file) writeFileSync(file, JSON.stringify(state))
+}
+let controlToken = ''
 const send = (frame: unknown) =>
   process.stdout.write(`${JSON.stringify(frame)}\n`)
 const emit = (method: string, params: object, id?: number) =>
@@ -210,6 +229,36 @@ for await (const line of createInterface({ input: process.stdin })) {
         })
         break
       }
+      if (runtimeRefusal) {
+        const auth = p.config?.mcp_servers?.vela_runtime?.http_headers
+          ?.Authorization as string | undefined
+        if (auth?.startsWith('Bearer ')) {
+          controlToken = auth.slice('Bearer '.length)
+          if (process.env.TOKEN_FILE)
+            writeFileSync(process.env.TOKEN_FILE, controlToken)
+        }
+        full = p.permissions === ':danger-full-access'
+        const state = loadState()
+        if (method === 'thread/resume') {
+          const prior = state.turnsByThread[p.threadId] ?? []
+          if (!prior.length) {
+            send({
+              id,
+              error: {
+                code: -32600,
+                message: `no rollout found for thread id ${p.threadId}`,
+              },
+            })
+            break
+          }
+          threadId = p.threadId
+        } else {
+          threadId = `source-${state.nextThread++}`
+          saveState(state)
+        }
+        reply(thread(threadId, cwd))
+        break
+      }
       if (method === 'thread/resume') {
         assert.equal(p.threadId, threadId)
         assert.equal(p.permissions, ':read-only')
@@ -247,6 +296,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     }
     case 'thread/turns/list': {
+      if (runtimeRefusal) {
+        const state = loadState()
+        reply({ data: state.turnsByThread[p.threadId] ?? [], nextCursor: null })
+        break
+      }
       const more = !p.cursor && (p.threadId === 'source' || scenario === 'tip')
       reply({
         data: [{ id: p.cursor ? 'two' : 'one', status: 'completed' }],
@@ -277,15 +331,74 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply({})
       break
     }
-    case 'turn/start':
+    case 'turn/start': {
       assert.equal(p.threadId, threadId)
       assert(!p.sandboxPolicy && !p.approvalPolicy && !p.approvalsReviewer)
+      if (runtimeRefusal) {
+        const text = p.input[0].text as string
+        if (text === 'refuse-first') {
+          send({
+            id,
+            error: {
+              code: -32000,
+              message: 'stream disconnected: upstream returned 503 overloaded',
+            },
+          })
+          break
+        }
+        if (text === 'refuse-secret') {
+          send({
+            id,
+            error: {
+              code: -32600,
+              message: `lock busy; credential=CCC666 aws_secret_access_key=WWW777 secret_key=abc123secret token 'QQQ888' Authorization: Bearer ${controlToken}`,
+            },
+          })
+          break
+        }
+        if (text === 'refuse-and-exit') {
+          process.stdout.write(
+            `${JSON.stringify({ id, error: { code: -32000, message: 'capacity exhausted' } })}\n`,
+            () => process.exit(1),
+          )
+          break
+        }
+        if (text === 'drop-mid-start') process.exit(1)
+        const state = loadState()
+        turnId = `turn-${state.nextTurn++}`
+        item('userMessage', `u-${turnId}`, { clientId: p.clientUserMessageId })
+        if (text === 'hold-for-steer') {
+          state.startedTurn = turnId
+          saveState(state)
+          reply({ turn: { id: turnId } })
+          break
+        }
+        item('agentMessage', `a-${turnId}`, {
+          text: `reply:${text}`,
+          phase: 'final_answer',
+        })
+        finish()
+        const turns = state.turnsByThread[threadId] ?? []
+        turns.push({ id: turnId, status: 'completed' })
+        state.turnsByThread[threadId] = turns
+        saveState(state)
+        reply({ turn: { id: turnId } })
+        break
+      }
       item('userMessage', 'first', { clientId: p.clientUserMessageId })
       prompt(p.input[0].text)
       reply({ turn: { id: turnId } })
       break
+    }
     case 'turn/steer':
       assert.equal(p.expectedTurnId, turnId)
+      if (runtimeRefusal) {
+        send({
+          id,
+          error: { code: -32602, message: 'invalid turn state' },
+        })
+        break
+      }
       if (scenario === 'inactive' || scenario === 'uncertain') {
         send({
           id,

@@ -4,6 +4,7 @@ import {
   type DragEvent,
   type ReactNode,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,8 @@ import {
 } from './slash-commands.ts'
 import { SlashMenu } from './slash-menu.tsx'
 import type { SlashExecutionResult } from './use-slash-executor.ts'
+
+export const DISMISS_SLASH_EVENT = 'vela:dismiss-slash'
 
 function formatAttachmentSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -90,6 +93,7 @@ export function Composer({
     text: string
     isError?: boolean
   } | null>(null)
+  const formRef = useRef<HTMLFormElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const composingRef = useRef(false)
 
@@ -115,6 +119,28 @@ export function Composer({
     const q = activeQuery ?? ''
     return filterSlashCommands(slashCommands, q)
   }, [slashOpen, slashCommands, activeQuery])
+
+  const slashDismissible =
+    (slashOpen && filteredCommands.length > 0) || slashForcedOpen
+
+  const dismissSlash = () => {
+    setSlashForcedOpen(false)
+    if (text === '/' && slashOpen && filteredCommands.length > 0) write('')
+    else if (activeQuery !== null) setDismissedSlashText(text)
+  }
+
+  const onDismissSlash = useEffectEvent(() => {
+    if (composingRef.current) return
+    dismissSlash()
+  })
+
+  useEffect(() => {
+    const form = formRef.current
+    if (!form || !slashDismissible) return
+    const handle = () => onDismissSlash()
+    form.addEventListener(DISMISS_SLASH_EVENT, handle)
+    return () => form.removeEventListener(DISMISS_SLASH_EVENT, handle)
+  }, [slashDismissible])
 
   useEffect(() => {
     if (activeQuery !== null || filteredCommands.length >= 0) {
@@ -248,6 +274,8 @@ export function Composer({
         </div>
       ) : null}
       <form
+        ref={formRef}
+        data-slash-open={slashDismissible ? 'true' : undefined}
         className={[
           styles.composer,
           running ? styles.running : '',
@@ -258,6 +286,33 @@ export function Composer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
+        onKeyDown={(event) => {
+          if (
+            event.defaultPrevented ||
+            !slashDismissible ||
+            event.key !== 'Escape' ||
+            composingRef.current ||
+            event.nativeEvent.isComposing
+          ) {
+            return
+          }
+          if (
+            event.target instanceof Node &&
+            !event.currentTarget.contains(event.target)
+          ) {
+            return
+          }
+          if (
+            (event.target instanceof Element &&
+              event.target.closest('[popover]')) ||
+            document.querySelector('[popover]:popover-open')
+          ) {
+            return
+          }
+          event.preventDefault()
+          event.stopPropagation()
+          dismissSlash()
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           runTextOrCommand()
@@ -386,14 +441,6 @@ export function Composer({
                 }
                 return
               }
-              if (event.key === 'Escape') {
-                event.preventDefault()
-                event.stopPropagation()
-                setSlashForcedOpen(false)
-                if (text === '/') write('')
-                else if (activeQuery !== null) setDismissedSlashText(text)
-                return
-              }
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()
                 const picked =
@@ -403,12 +450,6 @@ export function Composer({
                 if (picked) selectSlashItem(picked)
                 return
               }
-            } else if (slashForcedOpen && event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              setSlashForcedOpen(false)
-              if (activeQuery !== null) setDismissedSlashText(text)
-              return
             }
             if (event.key === 'Enter' && !event.shiftKey) {
               event.preventDefault()
