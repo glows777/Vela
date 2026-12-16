@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import type { SessionRecord, VelaRuntime } from '@glows777/vela'
 import type {
   DesktopBridge,
@@ -8,6 +9,7 @@ import type {
   DesktopMessageHit,
   WorkspaceActivityInput,
 } from '../shared/message-search.ts'
+import { normalizeWorkspacePathKey } from './preferences.ts'
 import { toDesktopSession } from './runtime-bridge.ts'
 import { toDesktopMessage } from './runtime-history.ts'
 import {
@@ -139,27 +141,33 @@ export async function desktopMessageSearch(
   }
 }
 
-/** Recheck the workspace against current host ownership before looking up any snippets. */
+/** Recheck the workspace (or Quick chats group) against current host ownership before looking up any snippets. */
 export async function workspaceActivity(
   rt: VelaRuntime,
   input: WorkspaceActivityInput,
   pinned: readonly string[],
 ) {
-  const { cwd, query, titleMatches } = input
+  const { cwd, query, titleMatches, quick } = input
   if (
-    !cwd ||
     typeof cwd !== 'string' ||
     typeof query !== 'string' ||
-    !Array.isArray(titleMatches)
+    !Array.isArray(titleMatches) ||
+    (quick !== undefined && typeof quick !== 'boolean') ||
+    (quick ? cwd !== '' : !cwd)
   )
     throw Error('Choose a workspace and enter a valid history search.')
   const [records, ctx] = await Promise.all([
     rt.sessions.list({ projectId: null }),
     getLarkContext(rt),
   ])
+  const pinnedKeys = new Set(pinned.map(normalizeWorkspacePathKey))
+  const homeKey = normalizeWorkspacePathKey(
+    process.env.VELA_DESKTOP_HOME || homedir(),
+  )
   const named = new Set(titleMatches)
   const full: string[] = [],
-    matching: string[] = []
+    matching: string[] = [],
+    quickSessions: string[] = []
   await Promise.all(
     records.map(async (record) => {
       const folder = await standaloneWorkspace(rt, record)
@@ -177,18 +185,42 @@ export async function workspaceActivity(
         record.archived
       )
         return
-      const path =
-        (folder ?? record.location?.cwd)?.trim().replace(/[/\\]+$/, '') || '/'
-      if (path !== cwd || !(folder || record.location?.cwd)) return
+      const raw = folder ?? record.location?.cwd
+      if (quick) {
+        // Mirror the sidebar's Quick chats group: no folder, or the unpinned home directory.
+        if (raw?.trim()) {
+          const key = normalizeWorkspacePathKey(raw)
+          if (pinnedKeys.has(key) || key !== homeKey) return
+        }
+        if (!query || named.has(record.id)) full.push(record.id)
+        else quickSessions.push(record.id)
+        return
+      }
+      const path = raw?.trim().replace(/[/\\]+$/, '') || '/'
+      if (path !== cwd || !raw) return
       if (!query || named.has(record.id)) full.push(record.id)
       else matching.push(record.id)
     }),
   )
-  const rows = await Promise.all([
+  const [fullRows, matchingRows, quickHits] = await Promise.all([
     full.length ? rt.sessions.activity({ sessionIds: full }) : [],
     matching.length
       ? rt.sessions.activity({ sessionIds: matching, query })
       : [],
+    // Keep the FTS matching semantics (including non-ASCII case folding) while
+    // applying the result cap only inside the Quick chats scope.
+    quickSessions.length
+      ? rt.sessions.searchMessages({ query, sessionIds: quickSessions })
+      : [],
   ])
-  return rows.flat()
+  return [
+    ...fullRows,
+    ...matchingRows,
+    ...quickHits.map(({ sessionId, messageId, createdAt, snippet }) => ({
+      sessionId,
+      messageId,
+      createdAt,
+      preview: snippet,
+    })),
+  ]
 }

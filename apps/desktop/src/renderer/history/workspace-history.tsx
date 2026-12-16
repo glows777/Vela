@@ -82,10 +82,6 @@ function useActivity(
 ): ActivityResponse | undefined {
   const cwd = normalizeWorkspacePath(workspace.cwd)
   const isQuickChats = !cwd
-  const sessionById = useMemo(
-    () => new Map(workspace.sessions.map((s) => [s.sessionId, s])),
-    [workspace.sessions],
-  )
   const titleMatches = useMemo(
     () =>
       term
@@ -119,22 +115,11 @@ function useActivity(
     let active = true
     const timer = window.setTimeout(
       () => {
-        const request = isQuickChats
-          ? vela.searchMessages({ query: term }).then((hits) =>
-              hits.flatMap((hit) => {
-                const session = sessionById.get(hit.sessionId)
-                if (!session) return []
-                return [
-                  {
-                    sessionId: hit.sessionId,
-                    messageId: hit.messageId,
-                    createdAt: session.updatedAt,
-                    preview: hit.snippet,
-                  },
-                ]
-              }),
-            )
-          : vela.workspaceActivity({ cwd, query: term, titleMatches })
+        const request = vela.workspaceActivity(
+          isQuickChats
+            ? { cwd: '', query: term, titleMatches, quick: true }
+            : { cwd, query: term, titleMatches },
+        )
         void request
           .then((rows) => {
             if (active) setResponse({ key, rows })
@@ -149,7 +134,7 @@ function useActivity(
       active = false
       window.clearTimeout(timer)
     }
-  }, [isQuickChats, key, term, cwd, titleMatches, sessionById])
+  }, [isQuickChats, key, term, cwd, titleMatches])
   if (quickIdleResponse) return quickIdleResponse
   return response?.key === key ? response : undefined
 }
