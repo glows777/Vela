@@ -42,6 +42,7 @@ export function LiveStreamTurn({
       <AssistantBody
         message={{ sessionId, text, thinking, tools, blocks }}
         active={thinkingActive}
+        live
       />
     </article>
   )

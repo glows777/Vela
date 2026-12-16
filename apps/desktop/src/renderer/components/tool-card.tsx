@@ -4,27 +4,9 @@ import type { MessageToolCall } from '../../shared/bridge.ts'
 import { TodoCard } from './todo-card.tsx'
 import { parseTodoItems } from './todo-model.ts'
 import styles from './tool-card.module.css'
+import { extractRawToolArg, normalizeToolDisplay } from './tool-summary.ts'
 
 type ToolData = MessageToolCall & { startedAt?: number }
-
-function summarizeToolArg(name: string, input: unknown): string {
-  if (typeof input === 'string') return input
-  if (typeof input !== 'object' || input === null) return ''
-  const rec = input as Record<string, unknown>
-  const primary =
-    rec.path ??
-    rec.file_path ??
-    rec.command ??
-    rec.pattern ??
-    rec.query ??
-    rec.url ??
-    rec.id
-  if (typeof primary === 'string' && primary.trim()) {
-    return primary.trim().replace(/\s+/g, ' ')
-  }
-  if (name === 'ls' && rec.directory === undefined) return '.'
-  return ''
-}
 
 function formatDuration(ms?: number): string {
   if (ms === undefined || !Number.isFinite(ms)) return ''
@@ -130,7 +112,7 @@ function RunningBashCard({ tool }: { tool: ToolData }) {
     tool.startedAt ? Math.max(0, Date.now() - tool.startedAt) : 0,
   )
   const outRef = useRef<HTMLPreElement>(null)
-  const command = summarizeToolArg('bash', tool.input) || 'bash'
+  const command = extractRawToolArg('bash', tool.input) || 'bash'
 
   useEffect(() => {
     const start = tool.startedAt ?? Date.now()
@@ -190,11 +172,12 @@ export function ToolCard({ tool }: { tool: ToolData }) {
     }
   }
 
-  const arg = summarizeToolArg(tool.name, tool.input)
+  const { kind, arg } = normalizeToolDisplay(tool)
   const duration = formatDuration(tool.durationMs)
   const inputText = formatInputBlock(tool.input)
   const hasEditDiff =
-    tool.name === 'edit' && extractEditHunks(tool.input).length > 0
+    (tool.name === 'edit' || tool.name === 'fileChange') &&
+    extractEditHunks(tool.input).length > 0
   const statusLabel =
     tool.status === 'running'
       ? 'running'
@@ -228,7 +211,7 @@ export function ToolCard({ tool }: { tool: ToolData }) {
           )}
         </span>
         <span className={styles.srOnly}>{statusLabel}, </span>
-        <code className={styles.name}>{tool.name}</code>
+        <code className={styles.name}>{kind}</code>
         {arg ? <span className={styles.arg}>{arg}</span> : null}
         <span className={styles.spacer} />
         {duration ? <span className={styles.duration}>{duration}</span> : null}

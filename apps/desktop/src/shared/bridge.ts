@@ -129,7 +129,12 @@ export type MessageToolCall = {
 
 /** Indexed within one assistant step. Execution events update calls by ID. */
 export type ReplyBlock =
-  | { type: 'text' | 'thinking'; text: string; index?: number }
+  | {
+      type: 'text' | 'thinking'
+      text: string
+      index?: number
+      commentary?: boolean
+    }
   | { type: 'tool'; id: string; index?: number }
 
 export type UserImage =
@@ -163,6 +168,8 @@ export type Message = {
   thinking?: string
   /** Persisted tool invocations rendered as collapsible rows. */
   tools?: MessageToolCall[]
+  /** Persisted turn duration in milliseconds for completed external turns. */
+  durationMs?: number
   /**
    * Persisted assistant message a Lark history row was delivered as, when the row carries a
    * delivery receipt. The live commit and the history row match on this ID, never on text.

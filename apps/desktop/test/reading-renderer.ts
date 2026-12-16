@@ -127,6 +127,11 @@ export async function verifyReading(
         }
         await settle()
         for (const button of box.querySelectorAll<HTMLButtonElement>(
+          '[data-tool-group] button[aria-expanded="false"]',
+        ))
+          button.click()
+        await settle()
+        for (const button of box.querySelectorAll<HTMLButtonElement>(
           '[data-tool-name] button[aria-expanded="false"]',
         ))
           button.click()
@@ -148,7 +153,9 @@ export async function verifyReading(
         await settle()
         checks.push({
           count,
-          expanded: box.querySelectorAll('[aria-expanded=true]').length,
+          expanded: box.querySelectorAll(
+            '[data-tool-name] [aria-expanded=true]',
+          ).length,
           y,
           drift: box.scrollTop - top,
           height: box.clientHeight,
@@ -299,6 +306,11 @@ export async function verifyReading(
           await settle()
           if (mode === 'expanded') {
             for (const button of box.querySelectorAll<HTMLButtonElement>(
+              '[data-streaming] [data-tool-group] button[aria-expanded="false"]',
+            ))
+              button.click()
+            await settle()
+            for (const button of box.querySelectorAll<HTMLButtonElement>(
               '[data-streaming] [data-tool-name] button[aria-expanded="false"]',
             ))
               button.click()
@@ -312,7 +324,9 @@ export async function verifyReading(
         const position = () =>
           row().querySelectorAll('h2')[12]!.getBoundingClientRect().top -
           box.getBoundingClientRect().top
-        const expanded = row().querySelectorAll('[aria-expanded=true]').length
+        const expanded = row().querySelectorAll(
+          '[data-tool-name] [aria-expanded=true]',
+        ).length
         box.scrollTop = box.scrollHeight
         await settle()
         box.scrollTop += position() - 50
@@ -367,10 +381,24 @@ export async function verifyReading(
         await settle()
         if (
           !row().dataset.readingId ||
-          row().querySelectorAll('[data-tool-name]').length !== 5
+          !row().querySelector('[data-turn-rollup="true"]')
         )
-          throw Error('Missing committed tool rows')
+          throw Error('Missing completed turn rollup')
         positions.push({ mode, start, end: position(), expanded })
+        const rollupToggle = row().querySelector<HTMLButtonElement>(
+          '[data-turn-rollup="true"] > button[aria-expanded="false"]',
+        )
+        rollupToggle?.click()
+        await settle()
+        const groupToggle = row().querySelector<HTMLButtonElement>(
+          '[data-tool-group="true"] > button[aria-expanded="false"]',
+        )
+        groupToggle?.click()
+        await settle()
+        if (row().querySelectorAll('[data-tool-name]').length !== 5)
+          throw Error('Missing committed tool rows inside rollup')
+        rollupToggle?.click()
+        await settle()
         if (mode === 'closed') {
           const beforeImage = position()
           const delayed = image.cloneNode() as HTMLImageElement

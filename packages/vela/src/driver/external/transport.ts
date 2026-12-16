@@ -95,6 +95,7 @@ export interface ExternalPeer {
       kind: 'text_delta' | 'thinking_delta',
       text: string,
       index: number,
+      commentary?: boolean,
     ) => void,
     tool?: (update: NativeToolUpdate) => void,
     events?: NativeEvents,

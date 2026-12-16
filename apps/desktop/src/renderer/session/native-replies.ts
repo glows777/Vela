@@ -1,4 +1,4 @@
-import type { Message } from '../../shared/bridge.ts'
+import type { Message, ReplyBlock } from '../../shared/bridge.ts'
 
 export type DisplayMessage = Message & { parts?: Message[] }
 
@@ -12,6 +12,110 @@ function hasContent(part: Message) {
   return Boolean(
     part.text.trim() || part.thinking?.trim() || part.tools?.length,
   )
+}
+
+function blocksOfMessage(
+  msg: Message,
+  treatTextAsCommentary: boolean,
+): ReplyBlock[] {
+  if (msg.blocks?.length) {
+    return treatTextAsCommentary
+      ? msg.blocks.map((b) =>
+          b.type === 'text' ? { ...b, commentary: true } : b,
+        )
+      : [...msg.blocks]
+  }
+  const out: ReplyBlock[] = []
+  if (msg.thinking?.trim()) out.push({ type: 'thinking', text: msg.thinking })
+  if (msg.text.trim() && treatTextAsCommentary) {
+    out.push({ type: 'text', text: msg.text, commentary: true })
+  }
+  if (msg.tools?.length) {
+    for (const tool of msg.tools) out.push({ type: 'tool', id: tool.id })
+  }
+  if (msg.text.trim() && !treatTextAsCommentary) {
+    out.push({ type: 'text', text: msg.text })
+  }
+  return out
+}
+
+function mergeConsecutiveRunSteps(
+  rows: readonly DisplayMessage[],
+): DisplayMessage[] {
+  const result: DisplayMessage[] = []
+  let i = 0
+  while (i < rows.length) {
+    const first = rows[i]!
+    if (
+      first.role !== 'assistant' ||
+      !first.runId ||
+      first.nativePart ||
+      first.parts ||
+      first.postedByApp ||
+      first.sourceMessageId
+    ) {
+      result.push(first)
+      i++
+      continue
+    }
+    let j = i + 1
+    while (j < rows.length) {
+      const next = rows[j]!
+      if (
+        next.role !== 'assistant' ||
+        next.runId !== first.runId ||
+        next.nativePart ||
+        next.parts ||
+        next.postedByApp ||
+        next.sourceMessageId
+      ) {
+        break
+      }
+      j++
+    }
+    if (j - i === 1) {
+      result.push(first)
+      i++
+      continue
+    }
+    const span = rows.slice(i, j)
+    const last = span.at(-1)!
+    const hasRunningTool = span.some((m) =>
+      m.tools?.some((t) => t.status === 'running' || t.status === 'pending'),
+    )
+    if (hasRunningTool || !last.text.trim()) {
+      result.push(...span)
+      i = j
+      continue
+    }
+    const blocks = span.flatMap((m, idx) =>
+      blocksOfMessage(m, idx < span.length - 1),
+    )
+    const tools = span.flatMap((m) => m.tools ?? [])
+    const thinking = span
+      .map((m) => m.thinking)
+      .filter(Boolean)
+      .join('\n\n')
+    const startMs = Date.parse(first.createdAt)
+    const endMs = Date.parse(last.createdAt)
+    const spanDuration =
+      Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+        ? endMs - startMs
+        : undefined
+    result.push({
+      ...last,
+      blocks,
+      ...(thinking ? { thinking } : {}),
+      ...(tools.length ? { tools } : {}),
+      ...(last.durationMs !== undefined
+        ? { durationMs: last.durationMs }
+        : spanDuration !== undefined
+          ? { durationMs: spanDuration }
+          : {}),
+    })
+    i = j
+  }
+  return result
 }
 
 /** Combine only in the view. The terminal receipt follows all inputs and owns the visible position. */
@@ -61,5 +165,7 @@ export function groupNativeReplies(rows: readonly Message[]): DisplayMessage[] {
       ...(tools.length ? { tools } : {}),
     }
   }
-  return visible.filter((row): row is DisplayMessage => row !== undefined)
+  return mergeConsecutiveRunSteps(
+    visible.filter((row): row is DisplayMessage => row !== undefined),
+  )
 }

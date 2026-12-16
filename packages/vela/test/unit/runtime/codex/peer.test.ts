@@ -149,12 +149,14 @@ test('one turn covers both confirmed sends even when completion races steer ACK'
   await peer.set('thought_level', 'off')
   const first = input('start'),
     second = input('steer')
-  const deltas: string[] = [],
+  const deltas: Array<{ kind: string; text: string; commentary?: boolean }> =
+      [],
     states: boolean[] = [],
     tools: string[] = []
   const running = peer.prompt(
     first,
-    (_, text) => deltas.push(text),
+    (kind, text, _index, commentary) =>
+      deltas.push({ kind, text, ...(commentary ? { commentary } : {}) }),
     (tool) => tools.push(tool.status!),
     {
       result: () => {
@@ -180,7 +182,11 @@ test('one turn covers both confirmed sends even when completion races steer ACK'
     totalTokens: 56,
   })
   expect(states).toEqual([true, false])
-  expect(deltas).toEqual(['summary', 'final'])
+  expect(deltas).toEqual([
+    { kind: 'text_delta', text: 'checking', commentary: true },
+    { kind: 'thinking_delta', text: 'summary' },
+    { kind: 'text_delta', text: 'final' },
+  ])
   expect(tools).toEqual(['in_progress', 'in_progress', 'completed'])
   expect(await peer.steer(input('late'))).toBe(false)
 })
