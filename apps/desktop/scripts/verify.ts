@@ -25,19 +25,21 @@ import {
 } from 'playwright'
 import { managedScript } from '../../../scripts/managed-script.ts'
 import tokens from '../design/tokens.json'
-import type { DesktopBridge } from '../src/shared/bridge.ts'
+import type { DesktopBridge, Session } from '../src/shared/bridge.ts'
 import { runQuitJourney } from './quit-journey.ts'
 import { verificationEnv } from './verification-env.ts'
 import { verifyControls } from './verify-controls.ts'
 import { verifyLarkDiscovery } from './verify-lark-discovery.ts'
 import { seedLarkChat, verifyLarkSettings } from './verify-lark-settings.ts'
 import { GOOD_KEY, startVerifyProvider } from './verify-provider.ts'
+import { quickChatFauxTraceFile } from './verify-quick-chat-faux.ts'
 import { verifyBundledFonts } from './verify-typography.ts'
 
 declare global {
   interface Window {
     vela: DesktopBridge
     observedDesktopEvents?: string[]
+    quickChatSessionUpdates?: Session[]
     /** Samples how many assistant turns hold an answer, so a duplicate draw cannot pass unseen. */
     answerTurnSampler?: { max: number; stop: () => void }
   }
@@ -47,6 +49,7 @@ managedScript('verify')
 // The verification driver also makes SDK calls during cleanup.
 delete process.env.VELA_DAEMON_SOCKET
 const root = resolve(import.meta.dir, '..')
+const packagedOption = process.argv.indexOf('--packaged')
 const evidence = process.env.VELA_DESKTOP_EVIDENCE!
 const scratch = await realpath(
   await mkdtemp(resolve(tmpdir(), 'vela-desktop-')),
@@ -63,6 +66,8 @@ const larkWorkspace = resolve(scratch, 'lark-local')
 const scenario = resolve(scratch, 'faux.json')
 const larkScenario = resolve(scratch, 'lark-faux.json')
 const larkOffScenario = resolve(scratch, 'lark-off-faux.json')
+const quickChatPrompt = 'Check database choice'
+const quickChatQuestion = 'Which database should we use?'
 /** The fake Lark's seed history and the person's scripted messages. */
 const larkDir = resolve(scratch, 'lark')
 async function pick(
@@ -145,7 +150,12 @@ await Bun.write(
         limits: { retryBaseMs: 3_000 },
         extensions: disabledConfig
           ? ['-builtin:web', '-builtin:lark']
-          : ['builtin:collaboration'],
+          : [
+              'builtin:collaboration',
+              ...(packagedOption < 0 && !staleModel && !brokenAuth
+                ? [resolve(import.meta.dir, 'verify-quick-chat-faux.ts')]
+                : []),
+            ],
         ...(staleModel ? { model: 'removed-provider/some-model' } : {}),
       }),
 )
@@ -244,7 +254,7 @@ await Bun.write(
           {
             name: 'wait_for_input',
             input: {
-              question: 'Which database should we use?',
+              question: quickChatQuestion,
               reason: 'Needed before generating the schema.',
               options: [
                 {
@@ -3443,6 +3453,97 @@ const setNextOpenDialogPaths = async (paths: string[] | null) => {
   await writeVerifyFixture('nextOpenDialogPaths', paths)
 }
 
+// Read the durable submit receipt even if the renderer or its IPC is unresponsive.
+function readQuickChatRuntimeTrace() {
+  const db = new DatabaseSync(resolve(data, 'vela.db'), { readOnly: true })
+  try {
+    const receipts = db
+      .prepare(`
+      SELECT i.id AS inboxId, i.session_id AS sessionId, i.status AS inboxStatus,
+             i.run_id AS runId, i.created_at AS submittedAt, s.project_id AS projectId,
+             s.name AS title, s.state, s.driver, s.model,
+             json_extract(i.payload_json, '$.clientMessageId') AS clientMessageId
+      FROM inbox_events i JOIN sessions s ON s.id = i.session_id
+      WHERE i.source = 'user' AND json_extract(i.payload_json, '$.text') = ?
+      ORDER BY i.created_at
+    `)
+      .all(quickChatPrompt)
+    const transitions = db.prepare(`
+      SELECT seq, payload_json FROM events WHERE session_id = ? AND type IN (
+        'run_started', 'tool_started', 'tool_finished',
+        'approval_requested', 'approval_resolved', 'run_finished'
+      ) ORDER BY seq
+    `)
+    return receipts.map((receipt) => ({
+      receipt,
+      events: transitions.all(receipt.sessionId as string).map((row) => ({
+        seq: row.seq,
+        ...JSON.parse(String(row.payload_json)),
+      })),
+    }))
+  } finally {
+    db.close()
+  }
+}
+
+async function reportQuickChatFailure(page: Page, error: unknown) {
+  const sources = {
+    runtime: Promise.resolve().then(readQuickChatRuntimeTrace),
+    faux: readFile(resolve(data, quickChatFauxTraceFile), 'utf8').then((raw) =>
+      raw
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+    ),
+    desktop: withTimeout(
+      page.evaluate(async () => {
+        const [sessions, pendingApprovals] = await Promise.all([
+          window.vela.sessions('local', 'quick'),
+          window.vela.listApprovals(),
+        ])
+        return { sessions, pendingApprovals }
+      }),
+      3_000,
+      'Quick Chat Desktop snapshot',
+    ),
+    renderer: withTimeout(
+      page.evaluate(() => ({
+        draft: document.querySelector<HTMLTextAreaElement>(
+          'textarea[aria-label="Quick chat"]',
+        )?.value,
+        transcript: document.querySelector('main')?.innerText.slice(-2_000),
+        cards: [
+          ...document.querySelectorAll<HTMLElement>(
+            '[data-approval-kind="question"]',
+          ),
+        ].map((card) => ({
+          id: card.dataset.approvalId,
+          visible: card.checkVisibility({ visibilityProperty: true }),
+          text: card.textContent,
+        })),
+        sessionUpdates: window.quickChatSessionUpdates,
+      })),
+      3_000,
+      'Quick Chat renderer snapshot',
+    ),
+  }
+  const trace = Object.fromEntries(
+    await Promise.all(
+      Object.entries(sources).map(async ([name, source]) => {
+        try {
+          return [name, await source]
+        } catch (cause) {
+          return [name, { error: String(cause) }]
+        }
+      }),
+    ),
+  )
+  const json = JSON.stringify({ failure: String(error), ...trace }, null, 2)
+  // Hosted CI keeps the failed step's log even when it skips the artifact upload.
+  console.error(`Quick Chat question trace\n${json}`)
+  await Bun.write(resolve(evidence, 'quick-chat-question.json'), json)
+}
+
 const m3Pr1Journey = async (page: Page) => {
   const sidebar = page.getByLabel('Sidebar')
   const panel = page.getByRole('complementary', { name: 'Sessions' })
@@ -3461,13 +3562,31 @@ const m3Pr1Journey = async (page: Page) => {
     0,
     'Standalone Quick chat header has no Sessions drawer toggle',
   )
-  await sendIn(page, 'Quick chat', 'Check database choice')
-
+  // This listener belongs to the current document and ends on reload or close.
+  await page.evaluate(() => {
+    const updates: Session[] = []
+    window.quickChatSessionUpdates = updates
+    window.vela.onEvent((event) => {
+      if (
+        event.type === 'session' &&
+        event.channel === 'local' &&
+        event.value.session.chatKind === 'quick'
+      ) {
+        updates.push(event.value.session)
+      }
+    })
+  })
   const card = page.getByRole('region', { name: 'Question from Vela' })
-  await card.waitFor({ timeout: 30_000 })
-  await card
-    .getByText('Which database should we use?', { exact: true })
-    .waitFor()
+  try {
+    await sendIn(page, 'Quick chat', quickChatPrompt)
+    await card.waitFor({ timeout: 30_000 })
+  } catch (error) {
+    await reportQuickChatFailure(page, error).catch((cause) => {
+      console.error(`Could not write the Quick Chat trace: ${cause}`)
+    })
+    throw error
+  }
+  await card.getByText(quickChatQuestion, { exact: true }).waitFor()
   await card.getByText('Recommended', { exact: true }).waitFor()
   await card.getByRole('button', { name: /Use Postgres/ }).waitFor()
   await card.getByRole('button', { name: /Use SQLite/ }).waitFor()
@@ -3478,20 +3597,41 @@ const m3Pr1Journey = async (page: Page) => {
   assert.ok(trayWaiting.waitingCount >= 1)
   assert.ok(
     trayWaiting.waitingItems.some((item) =>
-      item.subtitle.includes('Which database should we use?'),
+      item.subtitle.includes(quickChatQuestion),
     ),
   )
 
-  const pendingApprovals = await page.evaluate(() =>
-    window.vela.listApprovals(),
+  const quickSessions = await page.evaluate(() =>
+    window.vela.sessions('local', 'quick'),
   )
-  assert.ok(
-    pendingApprovals.some(
-      (item) =>
-        item.kind === 'question' &&
-        item.question === 'Which database should we use?' &&
-        item.options?.length === 2,
-    ),
+  const intendedSessions = quickSessions.filter(
+    (item) => item.task === quickChatPrompt,
+  )
+  assert.equal(
+    intendedSessions.length,
+    1,
+    'One Quick Chat session owns the database prompt',
+  )
+  const quickSession = intendedSessions[0]!
+  const quickSessionId = quickSession.sessionId
+  assert.equal(quickSession.projectId, null)
+  const visibleApprovals = await page.evaluate(
+    (id) => window.vela.listApprovals(id),
+    quickSessionId,
+  )
+  assert.equal(
+    visibleApprovals.length,
+    1,
+    'The intended session has one pending question',
+  )
+  const approval = visibleApprovals[0]!
+  assert.equal(approval.sessionId, quickSessionId)
+  assert.equal(approval.id, await card.getAttribute('data-approval-id'))
+  assert.equal(approval.kind, 'question')
+  assert.equal(approval.question, quickChatQuestion)
+  assert.deepEqual(
+    approval.options?.map((option) => option.id),
+    ['pg', 'sqlite'],
   )
 
   await themes(page, 'm3-approval-card')
@@ -3501,16 +3641,37 @@ const m3Pr1Journey = async (page: Page) => {
     .getByText('Confirmed Postgres for the schema.', { exact: true })
     .waitFor({ timeout: 30_000 })
   await card.waitFor({ state: 'detached' })
-
-  const quickSessionId = await page.evaluate(async () => {
-    const quickSessions = await window.vela.sessions('local', 'quick')
-    const found = quickSessions.find(
-      (item) => item.task === 'Check database choice' || item.hasActivity,
-    )
-    return found?.sessionId
-  })
-  assert.ok(quickSessionId, 'Quick chat session exists for reload check')
   await waitForIdle(page, quickSessionId)
+
+  const runtime = await connectRuntime({
+    agentDir: data,
+    hostEnv: {},
+    autoStart: false,
+  })
+  try {
+    const events = await runtime.events.list({ sessionId: quickSessionId })
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === 'approval_requested')
+        .filter((event) => event.toolName === 'wait_for_input')
+        .map((event) => event.approvalId),
+      [approval.id],
+      'Runtime created the visible question once',
+    )
+    assert.deepEqual(
+      events
+        .filter((event) => event.type === 'approval_resolved')
+        .map(({ approvalId, decision, optionId }) => ({
+          approvalId,
+          decision,
+          optionId,
+        })),
+      [{ approvalId: approval.id, decision: 'approved', optionId: 'pg' }],
+      'Selecting Postgres resolves the question exactly once',
+    )
+  } finally {
+    await runtime.dispose()
+  }
 
   const clearedApprovals = await page.evaluate(() =>
     window.vela.listApprovals(),
@@ -3529,18 +3690,21 @@ const m3Pr1Journey = async (page: Page) => {
   assert.equal(
     await page
       .getByRole('region', { name: 'Session messages' })
-      .getByText('Check database choice', { exact: true })
+      .getByText(quickChatPrompt, { exact: true })
       .count(),
     1,
     'Reloaded Quick chat renders user message once',
   )
-  const persistedCidCount = await page.evaluate(async (sid) => {
-    const res = await window.vela.messages({ sessionId: sid, limit: 20 })
-    const userMsg = res.messages.find(
-      (msg) => msg.role === 'user' && msg.text === 'Check database choice',
-    )
-    return userMsg?.clientMessageIds?.length ?? 0
-  }, quickSessionId!)
+  const persistedCidCount = await page.evaluate(
+    async ({ id, prompt }) => {
+      const res = await window.vela.messages({ sessionId: id, limit: 20 })
+      const userMsg = res.messages.find(
+        (msg) => msg.role === 'user' && msg.text === prompt,
+      )
+      return userMsg?.clientMessageIds?.length ?? 0
+    },
+    { id: quickSessionId, prompt: quickChatPrompt },
+  )
   assert.ok(
     persistedCidCount >= 1,
     'User message preserves durable clientMessageIds after reload',
@@ -3559,7 +3723,7 @@ const m3Pr1Journey = async (page: Page) => {
 
   await setNextContextMenuChoice('Delete session')
   await sidebar
-    .getByRole('button', { name: 'Check database choice', exact: true })
+    .getByRole('button', { name: quickChatPrompt, exact: true })
     .click({ button: 'right' })
   await clickThatCloses(
     page
@@ -3570,7 +3734,7 @@ const m3Pr1Journey = async (page: Page) => {
   await setNextContextMenuChoice(null)
 
   checks.push(
-    'Desktop ApprovalCard, listApprovals/resolveApproval IPC, and trayState waiting-to-idle round-trip work end to end.',
+    'Quick Chat shows one structured database question and resolves Postgres exactly once, with approval IPC, tray state, and reload verified.',
   )
 }
 
@@ -6177,9 +6341,8 @@ async function groupDiscoveryJourney() {
   )
 }
 try {
-  const option = process.argv.indexOf('--packaged')
-  if (option >= 0) {
-    const path = process.argv[option + 1]
+  if (packagedOption >= 0) {
+    const path = process.argv[packagedOption + 1]
     assert(path, 'Pass the packaged .app path')
     await packaged(resolve(root, '../..', path))
   } else if (
