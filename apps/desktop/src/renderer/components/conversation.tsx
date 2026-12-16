@@ -5,7 +5,8 @@ import {
   type ReactNode,
   type SyntheticEvent,
 } from 'react'
-import styles from './conversation.module.css'
+import { cn } from '../ui/cn.ts'
+import { styles } from './conversation-styles.ts'
 import { ImageViewerScope } from './image-preview.tsx'
 
 type Anchor = {
@@ -338,9 +339,7 @@ export class Conversation extends Component<
       <div className={styles.wrap}>
         <section
           ref={this.box}
-          className={[styles.conversation, centered ? styles.centered : '']
-            .filter(Boolean)
-            .join(' ')}
+          className={cn(styles.conversation, centered && styles.centered)}
           aria-label={label}
           onScroll={this.onScroll}
           onLoadCapture={this.onLoad}

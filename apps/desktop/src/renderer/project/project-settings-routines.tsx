@@ -7,7 +7,7 @@ import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { showUndo } from '../ui/undo-bar.tsx'
 import { vela } from '../vela.ts'
-import styles from './project-settings.module.css'
+import { styles } from './project-settings-styles.ts'
 
 const EMPTY_TARGETS: Project[] = []
 

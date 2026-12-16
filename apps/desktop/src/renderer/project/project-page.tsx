@@ -53,7 +53,7 @@ import {
 } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { LarkOff } from './lark-off.tsx'
-import styles from './project-page.module.css'
+import { styles } from './project-page-styles.ts'
 import { ProjectReadyCard } from './project-ready-card.tsx'
 import { ProjectThreadFocus } from './project-thread-focus.tsx'
 import { SessionCard } from './session-card.tsx'

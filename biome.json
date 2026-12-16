@@ -27,6 +27,11 @@
     "indentWidth": 2,
     "lineEnding": "lf"
   },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
   "javascript": {
     "formatter": {
       "quoteStyle": "single",
@@ -44,22 +49,5 @@
         "noExplicitAny": "error"
       }
     }
-  },
-  "overrides": [
-    {
-      "includes": ["**/*.module.css"],
-      "linter": {
-        "rules": {
-          "correctness": {
-            "noUnknownFunction": {
-              "level": "error",
-              "options": {
-                "ignore": ["global"]
-              }
-            }
-          }
-        }
-      }
-    }
-  ]
+  }
 }

@@ -8,7 +8,7 @@ import { savePreferences } from '../store.ts'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { Row } from './row.tsx'
-import styles from './settings-page.module.css'
+import { styles } from './settings-page-styles.ts'
 import { Terminal } from './terminal.tsx'
 
 const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [

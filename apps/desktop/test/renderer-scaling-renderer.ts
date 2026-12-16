@@ -1,7 +1,8 @@
 import { expect } from 'bun:test'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { $ } from 'bun'
 import type { Page } from 'playwright'
 import type {
   DesktopBridge,
@@ -31,60 +32,21 @@ declare global {
   }
 }
 
-const PROBE_TARGETS: Array<{ suffix: string; name: string }> = [
-  { suffix: 'src/renderer/app.tsx', name: 'App' },
-  { suffix: 'src/renderer/frame/sidebar.tsx', name: 'Sidebar' },
-  { suffix: 'src/renderer/frame/header-bar.tsx', name: 'HeaderBar' },
-  { suffix: 'src/renderer/home/home.tsx', name: 'Home' },
-  { suffix: 'src/renderer/project/project-page.tsx', name: 'ProjectPage' },
-  { suffix: 'src/renderer/session/session-view.tsx', name: 'SessionView' },
-  {
-    suffix: 'src/renderer/frame/app-palette.ts',
-    name: 'buildAppPaletteItems',
-  },
-  { suffix: 'src/renderer/format.ts', name: 'visibleMessages' },
-]
-
 async function buildInstrumentedRenderer(outDir: string): Promise<string> {
   const desktop = resolve(import.meta.dir, '..')
   await mkdir(outDir, { recursive: true })
-  const built = await Bun.build({
-    entrypoints: [join(desktop, 'src/renderer/main.tsx')],
-    outdir: outDir,
-    target: 'browser',
-    format: 'iife',
-    define: { 'process.env.NODE_ENV': '"development"' },
-    plugins: [
-      {
-        name: 'scaling-probe',
-        setup(build) {
-          build.onLoad({ filter: /\.(?:ts|tsx)$/ }, async (args) => {
-            const norm = args.path.replaceAll('\\', '/')
-            const target = PROBE_TARGETS.find((item) =>
-              norm.endsWith(item.suffix),
-            )
-            if (!target) return undefined
-            const raw = await readFile(args.path, 'utf8')
-            const marker = `export function ${target.name}(`
-            if (!raw.includes(marker)) {
-              throw new Error(`Missing ${marker} in ${args.path}`)
-            }
-            const renamed = raw.replace(
-              marker,
-              `function __orig_${target.name}(`,
-            )
-            const wrapper = `\nexport function ${target.name}(...args: Parameters<typeof __orig_${target.name}>) { (globalThis as { __scalingProbe?: { hit: (k: string, a: unknown[]) => void } }).__scalingProbe?.hit(${JSON.stringify(target.name)}, args); return __orig_${target.name}(...args) }\n`
-            return {
-              contents: renamed + wrapper,
-              loader: norm.endsWith('.tsx') ? 'tsx' : 'ts',
-            }
-          })
-        },
-      },
-    ],
-  })
-  if (!built.success) {
-    throw new Error(built.logs.map((log) => log.message).join('\n'))
+  const built =
+    await $`bunx --no-install vite build --config vite.test-renderer.config.mjs --outDir ${outDir} --mode development --logLevel error`
+      .cwd(desktop)
+      .env({ ...process.env, VELA_SCALING_PROBE: '1' })
+      .quiet()
+      .nothrow()
+  if (built.exitCode !== 0) {
+    throw new Error(
+      built.stderr.toString().trim() ||
+        built.stdout.toString().trim() ||
+        `vite build failed with exit code ${built.exitCode}`,
+    )
   }
   const htmlPath = join(outDir, 'index.html')
   await Bun.write(

@@ -37,9 +37,14 @@ function splitTopLevel(value: string, separator: string): string[] {
   let quote: string | undefined
   for (let i = 0; i < value.length; i++) {
     const char = value[i]!
+    if (char === '\\') {
+      current += value.slice(i, i + 2)
+      i++
+      continue
+    }
     if (quote) {
       current += char
-      if (char === quote && value[i - 1] !== '\\') quote = undefined
+      if (char === quote) quote = undefined
       continue
     }
     if (char === '"' || char === "'") {
@@ -103,8 +108,12 @@ function parseRules(css: string): {
   let quote: string | undefined
   while (index < source.length) {
     const char = source[index]!
+    if (char === '\\') {
+      index += 2
+      continue
+    }
     if (quote) {
-      if (char === quote && source[index - 1] !== '\\') quote = undefined
+      if (char === quote) quote = undefined
       index++
       continue
     }

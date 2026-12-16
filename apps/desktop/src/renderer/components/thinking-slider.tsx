@@ -7,7 +7,7 @@ import {
 } from 'react'
 import { THINKING_LEVELS } from '../../shared/bridge.ts'
 import type { EngineModels } from '../../shared/engine.ts'
-import styles from './thinking-slider.module.css'
+import { styles } from './thinking-slider-styles.ts'
 
 export function levelsFor(
   choices: EngineModels,
@@ -110,7 +110,9 @@ export function ThinkingSlider({
         data-count={levels.length}
         data-dragging={drag.current !== null || scrub !== undefined}
         data-disabled={disabled}
-        style={{ '--position': Math.max(0, pos) / last } as CSSProperties}
+        style={
+          { '--vela-slider-position': Math.max(0, pos) / last } as CSSProperties
+        }
         onPointerDown={(e) => {
           if (disabled || !e.isPrimary || e.button !== 0) return
           e.preventDefault()

@@ -6,8 +6,8 @@ import { Button } from '../ui/button.tsx'
 import { ConfirmDialog } from '../ui/confirm-dialog.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
-import form from './model-form.module.css'
-import styles from './settings-page.module.css'
+import { styles as form } from './model-form-styles.ts'
+import { styles } from './settings-page-styles.ts'
 
 export function Lark({ settings }: { settings: SettingsState['lark'] }) {
   const [id, setId] = useState(settings.appId)

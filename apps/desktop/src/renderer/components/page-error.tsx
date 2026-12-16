@@ -1,6 +1,12 @@
 import { X } from 'lucide-react'
 import { dismissPageError } from '../store.ts'
-import styles from './page-error.module.css'
+import { cn } from '../ui/cn.ts'
+
+const styles = {
+  banner: 'flex items-start justify-between gap-2',
+  dismiss:
+    'grid flex-none place-items-center min-w-6 min-h-6 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-inherit hover:bg-bubble',
+} as const
 
 export function PageError({
   message,
@@ -12,7 +18,7 @@ export function PageError({
   onDismiss?: () => void
 }) {
   return (
-    <div className={[className, styles.banner].filter(Boolean).join(' ')}>
+    <div className={cn(className, styles.banner)}>
       <span role="alert">{message}</span>
       <button
         type="button"

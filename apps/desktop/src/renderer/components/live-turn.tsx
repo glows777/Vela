@@ -1,6 +1,6 @@
 import type { LiveStreamState } from '../session/stream-state.ts'
-import styles from './message.module.css'
 import { AssistantBody } from './message.tsx'
+import { styles } from './message-styles.ts'
 
 export function LiveStreamTurn({
   stream,

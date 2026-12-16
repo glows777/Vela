@@ -8,7 +8,20 @@ const root = resolve(import.meta.dir, '..')
 
 async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
   const definedTokens = new Set(Object.keys(tokens.tokens))
+  const generatedTokensPath = 'src/styles/tokens.generated.css'
+  const generatedTokens = await Bun.file(
+    resolve(desktopRoot, generatedTokensPath),
+  ).text()
+  for (const block of generatedTokens.matchAll(
+    /@theme\s+inline\s*\{([^}]*)\}/g,
+  )) {
+    for (const match of block[1]!.matchAll(/(--[\w-]+)\s*:/g)) {
+      definedTokens.add(match[1]!.slice(2))
+    }
+  }
   for await (const path of new Glob('src/styles/**/*.css').scan(desktopRoot)) {
+    // tokens.ts --check already guards the generated file and its --vela-* source tokens.
+    if (path === generatedTokensPath) continue
     const source = await Bun.file(resolve(desktopRoot, path)).text()
     for (const match of source.matchAll(/(--[\w-]+)\s*:/g)) {
       const name = match[1]!
@@ -27,7 +40,11 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
     for (const match of source.matchAll(/var\(\s*(--[\w-]+)/g)) {
       const varName = match[1]!
       const key = varName.slice(2)
-      if (!definedTokens.has(key) && !localDeclarations.has(key)) {
+      if (
+        !key.startsWith('tw-') &&
+        !definedTokens.has(key) &&
+        !localDeclarations.has(key)
+      ) {
         throw new Error(
           `Undefined CSS variable ${varName} in ${path}. Define it in design/tokens.json (--vela-*) or locally.`,
         )

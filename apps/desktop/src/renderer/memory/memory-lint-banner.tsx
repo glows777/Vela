@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button } from '../ui/button.tsx'
-import styles from './memory-page.module.css'
+import { styles } from './memory-page-styles.ts'
 
 export type LintIssueItem = {
   key: string
@@ -30,11 +30,7 @@ export function MemoryLintBanner({
         {visible.map((issue) => (
           <li key={issue.key}>
             {onSelectNote ? (
-              <button
-                type="button"
-                className={styles.lintLink}
-                onClick={() => onSelectNote(issue.name)}
-              >
+              <button type="button" onClick={() => onSelectNote(issue.name)}>
                 <code>{issue.name}</code>
               </button>
             ) : (

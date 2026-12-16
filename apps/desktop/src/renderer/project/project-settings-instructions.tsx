@@ -12,7 +12,7 @@ import {
 } from '../owner-api.ts'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
-import styles from './project-settings.module.css'
+import { styles } from './project-settings-styles.ts'
 
 export type InstructionsHandle = {
   save: () => Promise<void>

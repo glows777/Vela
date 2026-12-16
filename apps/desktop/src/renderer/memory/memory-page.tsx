@@ -32,7 +32,7 @@ import {
   memoryNoteKey,
 } from './memory-model.ts'
 import { MemoryNoteEditor } from './memory-note-editor.tsx'
-import styles from './memory-page.module.css'
+import { styles } from './memory-page-styles.ts'
 import { useMemoryNoteEditor } from './use-memory-note-editor.tsx'
 
 const CATEGORY_TABS: ReadonlyArray<{

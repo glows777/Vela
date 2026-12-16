@@ -1,4 +1,4 @@
-import styles from './row.module.css'
+import { styles } from './row-styles.ts'
 
 /** One fact about the configuration, and the file it lives in. */
 export function Row({

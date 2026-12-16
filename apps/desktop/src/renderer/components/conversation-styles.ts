@@ -1,0 +1,9 @@
+/** Tailwind class map for `conversation.tsx`. */
+export const styles = {
+  conversation:
+    'vela-conversation flex flex-1 flex-col gap-[18px] w-full min-h-0 overflow-y-auto [overflow-anchor:none] py-[var(--vela-space-2)] [&>article[data-role=assistant]+article[data-role=assistant]_[data-turn-header]]:hidden',
+  centered: 'py-5 px-[max(24px,calc((100%-var(--vela-chat-max))/2))]',
+  wrap: 'relative flex flex-1 flex-col min-h-0',
+  jumpBottom:
+    'absolute bottom-[var(--vela-space-3)] left-1/2 z-[5] inline-flex items-center gap-[var(--vela-space-1)] py-[var(--vela-space-1)] px-[var(--vela-space-3)] border border-line rounded-[var(--vela-radius-pill)] bg-paper text-ink text-[length:var(--vela-text-xs)] shadow-dialog -translate-x-1/2',
+} as const

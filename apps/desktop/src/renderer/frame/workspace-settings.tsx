@@ -20,7 +20,7 @@ import {
   normalizeWorkspacePath,
   workspaceDisplayName,
 } from './workspace-groups.ts'
-import styles from './workspace-settings.module.css'
+import { styles } from './workspace-settings-styles.ts'
 
 /** Compact 520px warm modal for editing a Workspace's display name and default model. */
 export function WorkspaceSettingsDialog({

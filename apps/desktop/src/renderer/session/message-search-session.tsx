@@ -7,7 +7,7 @@ import { errorMessage } from '../errors.ts'
 import { sendInSession } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
-import styles from './message-search-session.module.css'
+import { styles } from './message-search-session-styles.ts'
 import { groupNativeReplies } from './native-replies.ts'
 
 type SearchWindow = Awaited<ReturnType<DesktopBridge['openMessage']>>

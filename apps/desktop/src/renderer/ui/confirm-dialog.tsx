@@ -1,6 +1,5 @@
 import { useRef } from 'react'
 import { Button } from './button.tsx'
-import styles from './confirm-dialog.module.css'
 import { Dialog, DialogContent } from './dialog.tsx'
 
 export function ConfirmDialog({
@@ -31,7 +30,7 @@ export function ConfirmDialog({
           if (trigger?.isConnected) trigger.focus()
         }}
       >
-        <footer className={styles.actions}>
+        <footer className="flex justify-end gap-2">
           <Button ref={cancel} variant="secondary" onClick={onCancel}>
             Cancel
           </Button>

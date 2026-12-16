@@ -6,8 +6,8 @@ import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { errorMessage } from '../store.ts'
 import { Button } from '../ui/button.tsx'
 import { vela } from '../vela.ts'
-import aboutStyles from './about.module.css'
-import styles from './settings-page.module.css'
+import { styles as aboutStyles } from './about-styles.ts'
+import { styles } from './settings-page-styles.ts'
 import { UpdateControls, useServiceBuild } from './updates.tsx'
 
 /** Vela facing the reader: she signs the colophon. */

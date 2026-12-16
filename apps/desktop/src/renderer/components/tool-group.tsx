@@ -1,8 +1,9 @@
 import { ChevronRight, GitBranch, Globe, Terminal, Wrench } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
+import { cn } from '../ui/cn.ts'
 import { ToolCard } from './tool-card.tsx'
-import styles from './tool-group.module.css'
+import { styles } from './tool-group-styles.ts'
 import {
   formatRollupLabel,
   normalizeToolDisplay,
@@ -69,9 +70,7 @@ export function ToolGroupRow({
         <ChevronRight
           size={13}
           aria-hidden="true"
-          className={[styles.chevron, open ? styles.chevronOpen : '']
-            .filter(Boolean)
-            .join(' ')}
+          className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
       {open ? (
@@ -141,9 +140,7 @@ export function TurnRollup({
         <ChevronRight
           size={13}
           aria-hidden="true"
-          className={[styles.chevron, open ? styles.chevronOpen : '']
-            .filter(Boolean)
-            .join(' ')}
+          className={cn(styles.chevron, open && styles.chevronOpen)}
         />
       </button>
       {open ? <div className={styles.rollupBody}>{children}</div> : null}

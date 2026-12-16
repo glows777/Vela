@@ -3,7 +3,7 @@ import type { Project } from '../../shared/bridge.ts'
 import { projectName } from '../format.ts'
 import type { Snapshot } from '../store.ts'
 import { Button } from '../ui/button.tsx'
-import styles from './project-page.module.css'
+import { styles } from './project-page-styles.ts'
 
 /** Offline placeholder shown when a Lark-backed project cannot reach Lark. */
 export function LarkOff({

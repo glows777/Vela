@@ -22,13 +22,14 @@ import {
   useRef,
   useState,
 } from 'react'
-import styles from './command-palette.module.css'
+import { cn } from '../ui/cn.ts'
 import {
   type CommandPaletteGroup,
   type CommandPaletteIconKind,
   type CommandPaletteItem,
   filterPaletteItems,
 } from './command-palette-model.ts'
+import { styles } from './command-palette-styles.ts'
 
 import {
   type PaletteMessageProps,
@@ -323,11 +324,7 @@ export function CommandPalette({
                         tabIndex={-1}
                         role="option"
                         aria-selected={active}
-                        className={
-                          active
-                            ? `${styles.item} ${styles.active}`
-                            : styles.item
-                        }
+                        className={cn(styles.item, active && styles.active)}
                         onMouseEnter={() => setActiveIndex(entry.flatIndex)}
                         onClick={() => choose(entry)}
                       >
