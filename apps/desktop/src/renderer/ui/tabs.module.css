@@ -38,5 +38,5 @@
   color: var(--vela-ink);
   font-size: var(--vela-text-md);
   line-height: var(--vela-leading-body);
-  animation: vela-tab-fade-in 130ms var(--vela-ease-out);
+  animation: global(vela-tab-fade-in) 130ms var(--vela-ease-out);
 }

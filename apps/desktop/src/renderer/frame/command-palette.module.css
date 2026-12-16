@@ -20,7 +20,7 @@
   box-shadow: var(--vela-dialog-shadow);
   translate: -50% 0;
   transform-origin: 50% 0;
-  animation: vela-palette-in 180ms var(--vela-ease-standard);
+  animation: global(vela-palette-in) 180ms var(--vela-ease-standard);
 }
 
 .palette:focus {

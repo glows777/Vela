@@ -28,7 +28,7 @@
 
 /* Keep incoming reply text legible throughout its entrance. */
 .conversation > :global([data-role="user"]:last-of-type) {
-  animation: vela-message-in 240ms var(--vela-ease-standard);
+  animation: global(vela-message-in) 240ms var(--vela-ease-standard);
 }
 
 @media (prefers-reduced-motion: no-preference) {
