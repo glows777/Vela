@@ -180,6 +180,7 @@ export async function listDesktopSessions(
   channel: string,
   chatId?: string,
   pinnedWorkspaces: readonly string[] = [],
+  throughSeq?: number,
 ): Promise<Session[]> {
   const ctx = await getLarkContext(rt)
   if (channel === 'lark') {
@@ -198,7 +199,9 @@ export async function listDesktopSessions(
       )
     })
     const built = await Promise.all(
-      matching.map((record) => buildDesktopSession(record, ctx, rt)),
+      matching.map((record) =>
+        buildDesktopSession(record, ctx, rt, throughSeq),
+      ),
     )
     return built
       .filter(
@@ -233,7 +236,7 @@ export async function listDesktopSessions(
           record,
           ctx,
           rt,
-          undefined,
+          throughSeq,
           pinnedWorkspaces,
           titles,
         ),
@@ -297,12 +300,15 @@ export async function listDesktopProjects(rt: VelaRuntime): Promise<Project[]> {
 export async function fetchDesktopTraySnapshot(
   rt: VelaRuntime,
   pinnedWorkspaces: readonly string[] = [],
+  throughSeq?: number,
 ): Promise<TraySnapshot> {
   const settings = await rt.settings.get()
   const larkEnabled = settings.lark.enabled
   const [localSessions, larkSessions, statuses] = await Promise.all([
-    listDesktopSessions(rt, 'local', undefined, pinnedWorkspaces),
-    larkEnabled ? listDesktopSessions(rt, 'lark') : Promise.resolve([]),
+    listDesktopSessions(rt, 'local', undefined, pinnedWorkspaces, throughSeq),
+    larkEnabled
+      ? listDesktopSessions(rt, 'lark', undefined, [], throughSeq)
+      : Promise.resolve([]),
     larkEnabled ? rt.channels.list() : Promise.resolve([]),
   ])
   const larkStatus = statuses.find((s) => s.name === 'lark')

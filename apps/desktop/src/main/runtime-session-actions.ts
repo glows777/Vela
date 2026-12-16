@@ -92,8 +92,10 @@ export async function runDesktopSessionCommand(
   input: string,
 ): Promise<SessionCommandResult> {
   await requireLocalSession(rt, sessionId)
-  const existing = await rt.events.list({ sessionId }).catch(() => [])
-  const baselineSeq = existing[existing.length - 1]?.seq ?? 0
+  const existing = await rt.events
+    .list({ sessionId, order: 'desc', limit: 1 })
+    .catch(() => [])
+  const baselineSeq = existing[0]?.seq ?? 0
   const seenSeqs = new Set<number>()
   const notices: string[] = []
   const unsub = rt.events.subscribe((event) => {

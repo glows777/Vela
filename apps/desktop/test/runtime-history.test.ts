@@ -38,7 +38,16 @@ function makeRuntimeForHistory(
   const listEvents: VelaRuntime['events']['list'] = async ({
     afterSeq = 0,
     limit = 200,
-  } = {}) => events.filter((event) => event.seq > afterSeq).slice(0, limit)
+    types,
+    order = 'asc',
+  } = {}) => {
+    const typeSet = types ? new Set(types) : undefined
+    const filtered = events.filter(
+      (event) => event.seq > afterSeq && (!typeSet || typeSet.has(event.type)),
+    )
+    const ordered = order === 'desc' ? [...filtered].reverse() : filtered
+    return ordered.slice(0, limit)
+  }
   return {
     sessions: {
       get: async (id: string) => (id === session.id ? session : null),
@@ -122,9 +131,34 @@ test('run summaries and failure messages share a paginated scan and read only ne
   expect(messages.map((message) => [message.id, message.text])).toEqual([
     ['failed-run-one', 'Task failed: Connection lost\n\nTry again'],
   ])
-  expect(list.mock.calls.map(([options]) => options?.afterSeq)).toEqual([
-    undefined,
-    200,
+  expect(
+    list.mock.calls.map(([options]) => ({
+      afterSeq: options?.afterSeq,
+      order: options?.order,
+      types: options?.types,
+    })),
+  ).toEqual([
+    {
+      afterSeq: undefined,
+      order: 'desc',
+      types: [
+        'run_started',
+        'run_finished',
+        'approval_resolved',
+        'session_reset',
+        'branch_changed',
+      ],
+    },
+    {
+      afterSeq: undefined,
+      order: undefined,
+      types: ['run_finished', 'session_reset', 'branch_changed'],
+    },
+    {
+      afterSeq: undefined,
+      order: undefined,
+      types: ['message_committed'],
+    },
   ])
 
   events.push(
@@ -144,8 +178,39 @@ test('run summaries and failure messages share a paginated scan and read only ne
   ])
   expect(nextSummary.failure?.runId).toBe('run-two')
   expect(nextMessages.map(({ id }) => id)).toEqual(['failed-run-two'])
-  expect(list.mock.calls.map(([options]) => options?.afterSeq)).toEqual([
-    0, 201,
+  expect(
+    list.mock.calls.map(([options]) => ({
+      afterSeq: options?.afterSeq,
+      order: options?.order,
+      types: options?.types,
+    })),
+  ).toEqual([
+    {
+      afterSeq: 200,
+      order: undefined,
+      types: ['run_finished', 'session_reset', 'branch_changed'],
+    },
+    {
+      afterSeq: undefined,
+      order: 'desc',
+      types: [
+        'run_started',
+        'run_finished',
+        'approval_resolved',
+        'session_reset',
+        'branch_changed',
+      ],
+    },
+    {
+      afterSeq: 201,
+      order: undefined,
+      types: ['run_finished', 'session_reset', 'branch_changed'],
+    },
+    {
+      afterSeq: 202,
+      order: undefined,
+      types: ['message_committed'],
+    },
   ])
 })
 
@@ -178,8 +243,29 @@ test('evicting session events clears both the run summary and failure messages',
   ])
   expect(summary).toEqual({})
   expect(messages).toEqual([])
-  expect(list.mock.calls.map(([options]) => options?.afterSeq)).toEqual([
-    undefined,
+  expect(
+    list.mock.calls.map(([options]) => ({
+      afterSeq: options?.afterSeq,
+      order: options?.order,
+      types: options?.types,
+    })),
+  ).toEqual([
+    {
+      afterSeq: undefined,
+      order: 'desc',
+      types: [
+        'run_started',
+        'run_finished',
+        'approval_resolved',
+        'session_reset',
+        'branch_changed',
+      ],
+    },
+    {
+      afterSeq: undefined,
+      order: undefined,
+      types: ['run_finished', 'session_reset', 'branch_changed'],
+    },
   ])
 })
 

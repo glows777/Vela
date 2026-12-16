@@ -53,19 +53,48 @@ function normalizeBounds(value: unknown): WindowBounds | undefined {
   }
 }
 
+const WORKSPACE_PATH_CACHE_TTL_MS = 5_000
+const WORKSPACE_PATH_CACHE_MAX = 256
+const workspacePathCache = new Map<
+  string,
+  { value: string; expiresAt: number }
+>()
+
 export function normalizeWorkspacePathKey(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
+  const now = Date.now()
+  const cached = workspacePathCache.get(trimmed)
+  if (cached) {
+    workspacePathCache.delete(trimmed)
+    if (cached.expiresAt > now) {
+      workspacePathCache.set(trimmed, cached)
+      return cached.value
+    }
+  }
   let normalized = trimmed
+  let existingDir = false
   try {
     if (existsSync(trimmed) && statSync(trimmed).isDirectory()) {
       normalized = realpathSync(trimmed)
+      existingDir = true
     }
   } catch {
     normalized = trimmed
   }
-  if (normalized === '/') return '/'
-  return normalized.replace(/[/\\]+$/, '') || normalized
+  const result =
+    normalized === '/' ? '/' : normalized.replace(/[/\\]+$/, '') || normalized
+  if (existingDir) {
+    if (workspacePathCache.size >= WORKSPACE_PATH_CACHE_MAX) {
+      const oldest = workspacePathCache.keys().next().value
+      if (oldest !== undefined) workspacePathCache.delete(oldest)
+    }
+    workspacePathCache.set(trimmed, {
+      value: result,
+      expiresAt: now + WORKSPACE_PATH_CACHE_TTL_MS,
+    })
+  }
+  return result
 }
 
 function normalizePinnedWorkspaces(value: unknown): string[] {

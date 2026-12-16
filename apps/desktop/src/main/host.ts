@@ -28,6 +28,7 @@ import {
 import { readImage } from './image-thumbnails.ts'
 import { desktopMessageSearch, workspaceActivity } from './message-search.ts'
 import { createDesktopNotificationController } from './notifications.ts'
+import { createSessionOwnershipCache } from './ownership-cache.ts'
 import { loadPreferences, pinWorkspacePreference } from './preferences.ts'
 import * as attachments from './runtime-attachments.ts'
 import {
@@ -62,7 +63,6 @@ import {
   fetchDesktopTraySnapshot,
   listDesktopProjects,
   listDesktopSessions,
-  resolveSessionOwnershipFresh,
 } from './runtime-listing.ts'
 import {
   handleDesktopOwnerRequest,
@@ -110,6 +110,8 @@ export async function startHost(options?: {
 }): Promise<DesktopHostController> {
   const clientIdTracker = new DesktopClientIdTracker()
   const eventCatchUp = createReconnectableEventCatchUp()
+  const liveSeq = () => eventCatchUp.liveSeq()
+  const ownershipCache = createSessionOwnershipCache()
   const retryTimersBySession = new Map<string, ReturnType<typeof setTimeout>>()
   let activeDispatcher: SessionStreamDispatcher | undefined
   let activeDispatcherRt: VelaRuntime | undefined
@@ -148,6 +150,7 @@ export async function startHost(options?: {
 
   const clearTimersAndCache = () => {
     if (activeDispatcherRt) evictSessionEventHistory(activeDispatcherRt)
+    ownershipCache.clear()
     activeDispatcher?.dispose()
     activeDispatcher = undefined
     activeDispatcherRt = undefined
@@ -180,8 +183,11 @@ export async function startHost(options?: {
   let pinnedWorkspaces = initialPrefs.pinnedWorkspaces ?? []
   let lastRuntimeSettings: RuntimeSettingsState | undefined
   notificationsMuted = initialPrefs.notificationsMuted === true
+  const syncPinned = (next: readonly string[] | undefined) => {
+    pinnedWorkspaces = ownershipCache.syncPinned(pinnedWorkspaces, next)
+  }
   const applySavedPreferences = (saved: DesktopPreferences) => {
-    pinnedWorkspaces = saved.pinnedWorkspaces ?? []
+    syncPinned(saved.pinnedWorkspaces)
     notificationsMuted = saved.notificationsMuted === true
     applyWindowTheme(BrowserWindow.getAllWindows(), saved.theme)
   }
@@ -225,6 +231,7 @@ export async function startHost(options?: {
           .status(record.id)
           .catch(() => undefined)
         const runId = status?.activeRunId ?? ''
+        ownershipCache.invalidate(record.id)
         await dispatcher.hydrateSession(
           record.id,
           runId,
@@ -243,21 +250,7 @@ export async function startHost(options?: {
       activeDispatcher?.dispose()
       const dispatcher = createSessionStreamDispatcher({
         isActive: () => !disposed && conn.runtime() === rt,
-        resolveChannel: async (sessionId) => {
-          const ownership = await resolveSessionOwnershipFresh(
-            rt,
-            sessionId,
-            pinnedWorkspaces,
-          )
-          return ownership?.channel
-        },
-        isLarkAuthorized: async (sessionId) => {
-          const [enabled, ownership] = await Promise.all([
-            isLarkEnabled(rt).catch(() => false),
-            resolveSessionOwnershipFresh(rt, sessionId).catch(() => undefined),
-          ])
-          return enabled && ownership?.channel === 'lark'
-        },
+        ...ownershipCache.forRuntime(rt, () => pinnedWorkspaces),
         publish,
       })
       activeDispatcher = dispatcher
@@ -270,23 +263,28 @@ export async function startHost(options?: {
           (event, deliveryMeta) =>
             dispatcher.enqueueDurable(event.sessionId, event.seq, async () => {
               if (disposed || conn.runtime() !== rt) return
+              observeSessionHistoryEvent(rt, event)
+              ownershipCache.onRuntimeEvent(event)
               if (event.type === 'session_reset') {
                 evictSessionEventHistory(rt, event.sessionId)
                 dispatcher.invalidateSession(event.sessionId)
-              } else {
-                observeSessionHistoryEvent(rt, event)
-                if (
-                  event.type === 'run_finished' &&
-                  event.status !== 'waiting_human'
-                ) {
-                  clientIdTracker.onRunFinished(event.runId)
-                }
+              } else if (
+                event.type === 'thread_updated' &&
+                event.reason === 'deleted'
+              ) {
+                evictSessionEventHistory(rt, event.threadSessionId)
+              } else if (
+                event.type === 'run_finished' &&
+                event.status !== 'waiting_human'
+              ) {
+                clientIdTracker.onRunFinished(event.runId)
               }
+              const throughSeq = deliveryMeta.replayed ? undefined : event.seq
               const info = await buildDesktopSession(
                 event.sessionId,
                 undefined,
                 rt,
-                event.seq,
+                throughSeq,
                 pinnedWorkspaces,
               )
               if (!info || disposed || conn.runtime() !== rt) return
@@ -304,7 +302,7 @@ export async function startHost(options?: {
                         event.threadSessionId,
                         undefined,
                         rt,
-                        event.seq,
+                        throughSeq,
                         pinnedWorkspaces,
                       )
                 if (disposed || conn.runtime() !== rt) return
@@ -413,6 +411,7 @@ export async function startHost(options?: {
       subs.push(
         rt.channels.subscribe((event) => {
           if (event.type === 'channel_status') {
+            ownershipCache.clear()
             for (const mapped of mapChannelStatusEvents(event)) publish(mapped)
             if (event.channel === 'lark') {
               void refreshTray(rt).catch(() => {})
@@ -455,6 +454,8 @@ export async function startHost(options?: {
     trayHost = await startDesktopTrayHost({
       getRuntime: () => conn.runtime(),
       getPinnedWorkspaces: () => pinnedWorkspaces,
+      getLiveSeq: liveSeq,
+      onLarkSaved: () => ownershipCache.clear(),
       isDisposed: () => disposed,
       isDisconnected: () => conn.disconnected,
       isWindowVisible: isAnyWindowVisible,
@@ -517,7 +518,7 @@ export async function startHost(options?: {
             request.cwd,
             userDataDir,
           )
-          pinnedWorkspaces = preferences.pinnedWorkspaces ?? []
+          syncPinned(preferences.pinnedWorkspaces)
           return { cwd, settings: withPreferences(await rt.settings.get()) }
         }
         case 'discoverLarkGroup': {
@@ -543,6 +544,7 @@ export async function startHost(options?: {
             request.channel,
             request.chatId,
             pinnedWorkspaces,
+            liveSeq(),
           )
         case 'createSession': {
           const wsDefaults = request.input.projectId
@@ -556,9 +558,9 @@ export async function startHost(options?: {
           return createDesktopSession(rt, request.input, wsDefaults)
         }
         case 'renameSession':
-          return renameDesktopSession(rt, request.input)
+          return renameDesktopSession(rt, request.input, liveSeq())
         case 'setSessionArchived':
-          return setDesktopSessionArchived(rt, request.input)
+          return setDesktopSessionArchived(rt, request.input, liveSeq())
         case 'ensureProjectHub':
           return ensureLocalProjectHub(rt, request.input)
         case 'deleteSession': {
@@ -650,7 +652,7 @@ export async function startHost(options?: {
           return
         }
         case 'trayState':
-          return fetchDesktopTraySnapshot(rt, pinnedWorkspaces)
+          return fetchDesktopTraySnapshot(rt, pinnedWorkspaces, liveSeq())
         case 'listRoutines':
         case 'createRoutine':
         case 'editRoutine':
@@ -678,6 +680,7 @@ export async function startHost(options?: {
       sender?: WebContents,
     ) => {
       const result = await executeRequest(rt, request, sender)
+      ownershipCache.afterRequest(request, result)
       if (
         TRAY_REFRESH_METHODS.has(request.method) ||
         (request.method === 'savePreferences' &&

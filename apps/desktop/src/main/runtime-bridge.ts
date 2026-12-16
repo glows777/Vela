@@ -67,7 +67,6 @@ function mapSessionState(
   ) {
     return 'stopped'
   }
-  if (session.state === 'idle' && !lastRunStatus) return 'done'
   return 'done'
 }
 
@@ -338,6 +337,7 @@ export async function createDesktopSession(
 async function hydrateLocalDesktopSession(
   runtime: VelaRuntime,
   session: SessionRecord,
+  throughSeq?: number,
 ): Promise<Session> {
   const ownership: SessionOwnership = {
     channel: 'local',
@@ -356,7 +356,7 @@ async function hydrateLocalDesktopSession(
   const active = Boolean(status?.activeRunId || session.state === 'running')
   const summary = active
     ? { status: 'running' }
-    : await fetchLastRunSummary(runtime, session, { active: false })
+    : await fetchLastRunSummary(runtime, session, { active: false, throughSeq })
   return toDesktopSession(
     session,
     ownership,
@@ -373,6 +373,7 @@ async function hydrateLocalDesktopSession(
 export async function renameDesktopSession(
   runtime: VelaRuntime,
   input: { sessionId: string; name: string },
+  throughSeq?: number,
 ): Promise<Session | undefined> {
   const naming = sessionNaming(runtime)
   const intent = Symbol()
@@ -383,7 +384,7 @@ export async function renameDesktopSession(
       session.id,
       input.name.trim() || null,
     )
-    return hydrateLocalDesktopSession(runtime, renamed)
+    return hydrateLocalDesktopSession(runtime, renamed, throughSeq)
   } finally {
     if (naming.get(input.sessionId) === intent) naming.delete(input.sessionId)
   }
@@ -392,13 +393,13 @@ export async function renameDesktopSession(
 export async function setDesktopSessionArchived(
   runtime: VelaRuntime,
   input: { sessionId: string; archived: boolean },
+  throughSeq?: number,
 ): Promise<Session | undefined> {
   const checked = await requireLocalSession(runtime, input.sessionId)
-  if (checked.kind === 'hub') {
+  if (checked.kind === 'hub')
     throw new Error('Cannot archive a project Main session')
-  }
   const updated = await runtime.sessions.setArchived(checked.id, input.archived)
-  return hydrateLocalDesktopSession(runtime, updated)
+  return hydrateLocalDesktopSession(runtime, updated, throughSeq)
 }
 
 export async function ensureLocalProjectHub(
@@ -790,8 +791,6 @@ export async function openLocalDesktopProject(
   try {
     return await opening
   } finally {
-    if (locks.get(canonicalCwd) === opening) {
-      locks.delete(canonicalCwd)
-    }
+    if (locks.get(canonicalCwd) === opening) locks.delete(canonicalCwd)
   }
 }

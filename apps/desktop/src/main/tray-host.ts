@@ -25,10 +25,15 @@ export interface DesktopTrayHost {
   dispose(): void
 }
 
+const DEFAULT_REFRESH_DEBOUNCE_MS = 250
+
 /** Coordinates the Electron menu-bar Tray lifecycle, Lark toggle, and live snapshot refreshes. */
 export async function startDesktopTrayHost(options: {
   getRuntime: () => VelaRuntime
   getPinnedWorkspaces: () => readonly string[]
+  getLiveSeq?: () => number | undefined
+  onLarkSaved?: () => void
+  debounceMs?: number
   isDisposed: () => boolean
   isDisconnected: () => boolean
   isWindowVisible: () => boolean
@@ -37,8 +42,42 @@ export async function startDesktopTrayHost(options: {
   revealAndPublish: (postEvent?: Event) => void
   revealAndNavigate: (sessionId?: string, channel?: string) => void
 }): Promise<DesktopTrayHost> {
+  const debounceMs = Math.max(
+    0,
+    options.debounceMs ?? DEFAULT_REFRESH_DEBOUNCE_MS,
+  )
   let controller: DesktopTrayController | undefined
+  let disposed = false
   let refreshSeq = 0
+  let inFlight: Promise<void> | undefined
+  let dirty = false
+  let pendingRt: VelaRuntime | undefined
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  const pendingWaiters: Array<() => void> = []
+  let activeWaiters: Array<() => void> = []
+
+  const isInactive = () =>
+    disposed || options.isDisposed() || options.isDisconnected()
+
+  const flushWaiters = (waiters: Array<() => void>) => {
+    for (const resolve of waiters) resolve()
+  }
+
+  const clearPendingTimer = () => {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer)
+      debounceTimer = undefined
+    }
+  }
+
+  const resetPending = () => {
+    clearPendingTimer()
+    dirty = false
+    pendingRt = undefined
+    inFlight = undefined
+    flushWaiters(activeWaiters.splice(0))
+    flushWaiters(pendingWaiters.splice(0))
+  }
 
   const surfaceTrayError = (cause: unknown) => {
     console.error('Desktop tray refresh failed:', cause)
@@ -54,36 +93,83 @@ export async function startDesktopTrayHost(options: {
     })
   }
 
-  const refresh = async (targetRt?: VelaRuntime) => {
-    if (options.isDisposed() || options.isDisconnected()) return
+  const scheduleDebounce = () => {
+    clearPendingTimer()
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined
+      void runFlush()
+    }, debounceMs)
+    debounceTimer.unref?.()
+  }
+
+  const runFlush = (): Promise<void> => {
+    if (!controller || isInactive()) {
+      resetPending()
+      return Promise.resolve()
+    }
+    const batchWaiters = pendingWaiters.splice(0)
+    activeWaiters = batchWaiters
+    const targetRt = pendingRt
+    pendingRt = undefined
+    dirty = false
     const rt = targetRt ?? options.getRuntime()
     const seq = ++refreshSeq
-    try {
-      const snapshot = await fetchDesktopTraySnapshot(
-        rt,
-        options.getPinnedWorkspaces(),
-      )
-      if (!options.isDisposed() && seq === refreshSeq) {
-        controller?.update(snapshot)
+    const work = (async () => {
+      try {
+        const snapshot = await fetchDesktopTraySnapshot(
+          rt,
+          options.getPinnedWorkspaces(),
+          options.getLiveSeq?.(),
+        )
+        if (!disposed && !options.isDisposed() && seq === refreshSeq) {
+          controller?.update(snapshot)
+        }
+      } catch (cause) {
+        if (!disposed && !options.isDisposed() && seq === refreshSeq) {
+          surfaceTrayError(cause)
+        }
       }
-    } catch (cause) {
-      if (!options.isDisposed() && seq === refreshSeq) {
-        surfaceTrayError(cause)
+    })().finally(() => {
+      if (inFlight === work) {
+        inFlight = undefined
+        activeWaiters = []
       }
-    }
+      flushWaiters(batchWaiters.splice(0))
+      if (seq === refreshSeq) {
+        if (dirty && controller && !isInactive()) {
+          if (debounceMs > 0) scheduleDebounce()
+          else void runFlush()
+        } else if (dirty) {
+          resetPending()
+        }
+      }
+    })
+    inFlight = work
+    return work
+  }
+
+  const refresh = (targetRt?: VelaRuntime): Promise<void> => {
+    if (!controller || isInactive()) return Promise.resolve()
+    pendingRt = targetRt
+    return new Promise<void>((resolve) => {
+      pendingWaiters.push(resolve)
+      if (inFlight) {
+        dirty = true
+        return
+      }
+      if (debounceMs > 0) {
+        scheduleDebounce()
+        return
+      }
+      void runFlush()
+    })
   }
 
   if (app.isReady() && process.env.VELA_DESKTOP_DISABLE_TRAY !== '1') {
-    const initialSnapshot = await fetchDesktopTraySnapshot(
-      options.getRuntime(),
-      options.getPinnedWorkspaces(),
-    ).catch((cause) => {
-      surfaceTrayError(cause)
-      return buildTraySnapshot({
-        sessions: [],
-        larkEnabled: false,
-        larkConnected: false,
-      })
+    const initialSnapshot = buildTraySnapshot({
+      sessions: [],
+      larkEnabled: false,
+      larkConnected: false,
     })
 
     controller = createDesktopTray({
@@ -107,6 +193,7 @@ export async function startDesktopTrayHost(options: {
         void rt.settings
           .saveLark({ enabled: nextEnabled })
           .then((nextState) => {
+            options.onLarkSaved?.()
             options.publish({
               type: 'settings',
               value: options.withPreferences(nextState),
@@ -127,13 +214,15 @@ export async function startDesktopTrayHost(options: {
       },
       onQuit: () => app.quit(),
     })
+    void runFlush()
   }
 
   return {
     refresh,
     markDisconnected: () => {
-      if (options.isDisposed()) return
+      if (disposed || options.isDisposed()) return
       refreshSeq += 1
+      resetPending()
       controller?.update(
         buildTraySnapshot({
           sessions: [],
@@ -144,6 +233,11 @@ export async function startDesktopTrayHost(options: {
       )
     },
     refreshMenu: () => controller?.refreshMenu(),
-    dispose: () => controller?.dispose(),
+    dispose: () => {
+      disposed = true
+      refreshSeq += 1
+      resetPending()
+      controller?.dispose()
+    },
   }
 }
